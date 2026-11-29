@@ -4,12 +4,38 @@
 
 **Created**: 2026-11-29
 
-**Status**: Proposal (investigated; not implemented)
+**Status**: Refuted as an internal cache (2026-11-29); the real path is a prepared-statement API (below)
 
-**Input**: The conclusion of `specs/002-sqlite-update-delete-parity/tasks.md` §Phase 9: the `parse`/
-classification stage is 34.5 % of the profiled UPDATE pass and the deferred-span/allocation route is
-wall-neutral (NET11 §2). The only material lever left on `parse` is to stop re-scanning the *shape* of
-every distinct-literal statement.
+**Refutation (internal shape-cache, 2026-11-29).** The plan above assumed a template cache could skip
+the per-statement structural scan. It cannot, and the measurement/analysis says so:
+
+- To build the template key (`SET score = ? WHERE id = ?`) you must first **scan the statement** to find
+  the literals — the same `TryScanCanonicalDml` pass the classifier already pays. A cache hit therefore
+  cannot skip the scan; it can only skip the *structure resolution that follows it*
+  (`Columns.IndexOf`, `IsComputedSetValue`, `IsBareColumnIdent`, `IsSimpleWhereValueSpan`).
+- That structure resolution is **microscopic**: `IsComputedSetValue` short-circuits on a plain literal
+  (`IsPlainSetLiteral`) with no column scan, `Columns.IndexOf` is ~6 string compares, and the two span
+  predicates are short. The 497 B/call of `parse` is the **5 string allocations** (each used as a
+  dictionary key or typed value) + the **`ParseValue`** of each literal + the scan — none of which a
+  shape cache can remove.
+- An **exact-SQL** cache (no normalisation) would skip everything on a hit, but the benchmark's batch is
+  `UPDATE … SET score = {v} WHERE id = {i}` for 10.000 **distinct** `i`/`v`, so it **misses every time** —
+  which is exactly why the DML half of the compiled-plan cache reads as "unused" (session 75).
+
+So an internal shape cache is **structurally neutral on the raw-SQL arm** (the same lesson as Phase 9 and
+Phase 10: the safe, contained levers are exhausted on this shape). Do not re-open it as an internal
+cache.
+
+**The real path: a prepared-statement batch API.** The only way to skip the per-statement scan is for the
+**caller** to supply the template once and the parameters per row —
+`ExecuteBatchPrepared(string template, IReadOnlyList<Dictionary<string, object>> parameters)` — so the
+engine classifies the template **once** (keyed by its exact text, which now repeats) and binds parameters
+per row. That is a real, buildable feature, but it measures a **different (prepared) workload**, not the
+raw-SQL arm the SQLite comparison uses — so it belongs in its own benchmark arm (`--pk-prepared`), never
+as a replacement for the raw arm. Its acceptance is "prepared beats raw by a measured margin", measured
+against the same-run raw arm, not against SQLite's raw arm as if it were the same shape.
+
+---
 
 ## User Scenarios & Testing *(mandatory)*
 
