@@ -83,15 +83,16 @@ public sealed class SharpCoreDBConnection : DbConnection
     public IDatabase? DbInstance => _database;
 
     /// <summary>
-    /// Executes a parameterised batch of one canonical UPDATE shape through the prepared-statement path:
-    /// the database classifies the SQL template <b>once</b> and binds each row's parameters, instead of
-    /// re-parsing a raw statement per row (measured ~4,7× the raw <c>ExecuteBatchSQL</c> path on the
-    /// benchmark schema). Delegates to <see cref="IDatabase.ExecuteBatchPrepared"/>, so ADO.NET, Dapper and
-    /// linq2DB callers can use the prepared path through the connection.
+    /// Executes a parameterised batch of one canonical UPDATE or DELETE shape through the
+    /// prepared-statement path: the database classifies the SQL template <b>once</b> and binds each row's
+    /// parameters, instead of re-parsing a raw statement per row (measured ~4,7× the raw
+    /// <c>ExecuteBatchSQL</c> path on the benchmark schema). Delegates to
+    /// <see cref="IDatabase.ExecuteBatchPrepared"/>, so ADO.NET, Dapper and linq2DB callers can use the
+    /// prepared path through the connection.
     /// </summary>
-    /// <param name="sqlTemplate">The parameterised canonical UPDATE template.</param>
+    /// <param name="sqlTemplate">The parameterised canonical UPDATE or DELETE template.</param>
     /// <param name="parameterSets">One parameter dictionary (keyed by <c>@name</c>) per row.</param>
-    /// <returns>The number of rows matched and updated.</returns>
+    /// <returns>The number of rows matched, updated or deleted.</returns>
     public int ExecuteBatchPrepared(string sqlTemplate, IReadOnlyList<Dictionary<string, object?>> parameterSets)
     {
         if (_state != ConnectionState.Open || _database is null)

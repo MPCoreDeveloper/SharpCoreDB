@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 > New entries start here, above `[2.2.0]`.
 
+### Added
+
+- **`ExecuteBatchPrepared` now accepts the canonical DELETE template, not only UPDATE.** `DELETE FROM <t> WHERE <key> = @param` is classified **once** for the whole batch (through the same `TryScanCanonicalDml` the raw SQL batch classifier uses) and each parameter set binds its already-typed key into `DeleteBatchStructured` — the same primary-key / hash-index / contiguous resolvers the SQL batch DELETE path runs — instead of re-scanning and re-parsing a raw statement per row. The UPDATE template and the method signature are unchanged, so no caller or interface breaks. A DELETE template whose WHERE value is a literal (not an `@parameter`), a non-canonical statement, or a parameter set missing the WHERE key throws `ArgumentException`; a null key is rejected by `DeleteBatchStructured`. Pinned by `ExecuteBatchPreparedTests` — `Delete_RemovesEveryParameterSet` (PK shape) and `Delete_OnIndexedColumn_ResolvesThroughHashIndex` (the benchmark's indexed-column shape) both failed before the change (**2 failures**) and pass after, plus `DeleteNonParameterTemplate_Throws` for the rejection. No storage, format, encryption or durability change: the branch runs inside the same `RunInBatchTransaction` every batch path uses.
+
 ## [2.2.0] - 2026-11-28
 
 > **`2.2.0`** was cut from this line's `HEAD` on 2026-11-28. The .NET 11 dependency majors (EF Core / ASP.NET

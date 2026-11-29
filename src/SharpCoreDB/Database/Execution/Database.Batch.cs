@@ -1297,7 +1297,9 @@ public partial class Database
     /// <c>ParseValue</c> (the values are already typed), no per-row predicate string. This is the
     /// prepared path the raw-SQL batch cannot take; it is measured separately (the <c>--pk-prepared</c>
     /// benchmark arm). The template must be a canonical
-    /// <c>UPDATE &lt;t&gt; SET &lt;col&gt; = @setParam WHERE &lt;key&gt; = @whereParam</c>.
+    /// <c>UPDATE &lt;t&gt; SET &lt;col&gt; = @setParam WHERE &lt;key&gt; = @whereParam</c> or
+    /// <c>DELETE FROM &lt;t&gt; WHERE &lt;key&gt; = @whereParam</c>; for a DELETE the typed key goes
+    /// straight into <c>DeleteBatchStructured</c>, the same resolver the SQL batch DELETE path runs.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public int ExecuteBatchPrepared(string sqlTemplate, IReadOnlyList<Dictionary<string, object?>> parameterSets)
@@ -1310,16 +1312,24 @@ public partial class Database
         }
 
         // Classify the SHAPE once — TryScanCanonicalDml reads `@score` / `@id` as the value halves.
-        if (!TryScanCanonicalDml(sqlTemplate, out var tableName, out var setCol, out var setValRaw, out var whereCol, out var whereValRaw) ||
-            setCol.Length == 0)
+        // Both canonical verbs are accepted: UPDATE leaves a SET half, DELETE leaves it empty.
+        if (!TryScanCanonicalDml(sqlTemplate, out var tableName, out var setCol, out var setValRaw, out var whereCol, out var whereValRaw))
         {
             throw new ArgumentException(
-                "The template must be a canonical UPDATE <t> SET <col> = <lit> WHERE <key> = <lit>.", nameof(sqlTemplate));
+                "The template must be a canonical UPDATE <t> SET <col> = <lit> WHERE <key> = <lit> " +
+                "or DELETE FROM <t> WHERE <key> = <lit>.", nameof(sqlTemplate));
         }
 
-        if (setValRaw.Length < 2 || setValRaw[0] != '@' || whereValRaw.Length < 2 || whereValRaw[0] != '@')
+        var whereParam = whereValRaw; // e.g. "@id"
+        if (whereParam.Length < 2 || whereParam[0] != '@')
         {
-            throw new ArgumentException("The SET and WHERE values must be parameters (@name).", nameof(sqlTemplate));
+            throw new ArgumentException("The WHERE value must be a parameter (@name).", nameof(sqlTemplate));
+        }
+
+        bool isDelete = setCol.Length == 0;
+        if (!isDelete && (setValRaw.Length < 2 || setValRaw[0] != '@'))
+        {
+            throw new ArgumentException("The SET value must be a parameter (@name).", nameof(sqlTemplate));
         }
 
         if (!tables.TryGetValue(tableName, out var table) || table is not DataStructures.Table concrete)
@@ -1327,8 +1337,29 @@ public partial class Database
             throw new InvalidOperationException($"Table '{tableName}' does not exist.");
         }
 
-        var setParam = setValRaw;     // e.g. "@score"
-        var whereParam = whereValRaw; // e.g. "@id"
+        // DELETE FROM <t> WHERE <key> = @whereParam — the DELETE twin of the UPDATE prepared path. The
+        // canonical scanner leaves setCol/setValRaw empty for a DELETE, so the verb is unambiguous here.
+        // The typed key goes straight into DeleteBatchStructured, whose PK / hash-index / contiguous
+        // resolvers are exactly the ones the SQL batch DELETE path runs — the classification is paid once
+        // for the whole batch instead of once per statement.
+        if (isDelete)
+        {
+            var keys = new List<(string KeyColumn, object? KeyValue)>(parameterSets.Count);
+            foreach (var parameters in parameterSets)
+            {
+                ArgumentNullException.ThrowIfNull(parameters);
+                if (!parameters.TryGetValue(whereParam, out var whereValue))
+                {
+                    throw new ArgumentException($"A parameter set is missing '{whereParam}'.", nameof(parameterSets));
+                }
+
+                keys.Add((whereCol, whereValue));
+            }
+
+            return RunInBatchTransaction(() => concrete.DeleteBatchStructured(keys));
+        }
+
+        var setParam = setValRaw; // e.g. "@score"
 
         var ops = new List<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, Dictionary<string, object> Updates)>(parameterSets.Count);
         foreach (var parameters in parameterSets)

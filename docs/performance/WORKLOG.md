@@ -5457,3 +5457,112 @@ One consequence worth stating precisely, because it is easy to misread the red a
 - Commit: five commits on `release/net11-ga-20261112` (`f2d4bc6b`, `a514f496`, `da492ad3`, `242f2faa`, `c8a28519`), pushed. **Not merged** — merging to `master` runs `pack` and publishes to NuGet.org.
 - NEXT: (1) **owner, blocks the release** — bump `Aspire.Hosting` and `Aspire.Hosting.AppHost` to **13.6.5** in `Directory.Packages.props` (NU1903 / CVE-2026-120006); that turns the three `Build and Test` jobs into full build+test runs on the runners. (2) **owner** — version metadata (`Version`/`AssemblyVersion`/`FileVersion`, `<PackageReleaseNotes>`), the tag, the merge that packs and publishes (or **Manual NuGet Publish** with an explicit `packVersion`), the GitHub release with §1–§3 of `GA_RELEASE_NOTES.md`, and the image push. (3) **optional, no longer blocking** — re-record the baseline from an elevated quiet shell; the capability statistic is already reproducible to ~1 % on the UPDATE cells. (4) unchanged queue head — P2's deferred-span classification for UPDATE, gated on a measured timing win.
 
+
+### 2026-11-29 (session 88) — prepared DELETE landed; "we are behind on READ/INSERT" re-read against the code and corrected
+
+- Session: 88 (owner: "I thought we were only still behind on UPDATE and INSERT — give that extra attention besides the READ finding, and write a good spec-kit plan").
+- Command(s): DELETE branch added to `Database.ExecuteBatchPrepared`; `dotnet build tests/SharpCoreDB.Tests/SharpCoreDB.Tests.csproj -c Release -f net11.0`; MTP `-filterVSTest 'FullyQualifiedName~ExecuteBatchPreparedTests'`; `git stash` of only `Database.Batch.cs` for the red proof; wider suite with the CI category filter; the eight standing canaries; `specs/004-read-insert-delete-parity/{spec,plan,tasks}.md`.
+- Regime: GA SDK `11.0.100` / runtime `11.0.0`, Release/JIT. No new wall-clock verdict is claimed for this change (correctness + red→green is the deliverable); the ratios quoted below are the same-run `--pk` numbers already recorded in `specs/002`.
+- Verdict: **SHIPPED — prepared DELETE (red 2 failures → green 0).** The READ and INSERT "behind" premises are **FINDINGS, corrected**: READ's parse is already skipped and `ExecuteQueryStruct` already exists; INSERT is ahead on plaintext and behind only by the deliberate encryption tax. UPDATE's remaining lever is write-volume, which is a durability decision (`BLOCKED`, owner).
+
+**1. Prepared DELETE — the one remaining safe, contained lever.** `ExecuteBatchPrepared` accepted only the canonical UPDATE template; the canonical DELETE halves (`table`, `whereCol`, `whereValRaw`) were already produced by `TryScanCanonicalDml` and then discarded by the `setCol.Length == 0` rejection. The branch now binds each parameter set's already-typed key into `DeleteBatchStructured` — the same PK / hash-index / contiguous resolvers the SQL batch DELETE path and the SQL-free `DeleteBatch` run — inside the same `RunInBatchTransaction` every batch path uses. Signature unchanged, so no caller or interface breaks. Non-canonical templates, a literal WHERE value and a missing parameter still throw `ArgumentException`; a null key is rejected by `DeleteBatchStructured`. Red→green proven by stashing only `Database.Batch.cs`: **Failed: 2 → Failed: 0** (the two positive DELETE tests), with the pre-existing UPDATE test and non-parameter rejection green on both sides.
+
+**2. The READ finding, corrected before it was built.** The earlier hypothesis was "the SQL READ re-parses per call, so a compiled SELECT plan is the lever". Reading `Database.Execution.ExecuteQuery` → `SqlParser.ExecuteQuery(CachedQueryPlan)` showed the point-lookup shape **already skips the parse**: `SimpleSelectPlan.TryCreate` + `TrySelectIndexedPointLookup` resolve `WHERE indexed_col = @param` straight through the hash index with no WHERE-string rebuild and no SQL re-parse, and the benchmark's READ arm (`SELECT * FROM docs WHERE name = @name`) is exactly that shape. The residual `ExecuteQuery` gap is the `List<Dictionary<string,object>>` materialisation (one boxed `object` per column in `DeserializeRowWithSimd` / `DeserializeRowFixedWidth`), which is **inherent to the `ExecuteQuery` contract** — and the StructRow SQL read already exists as `ExecuteQueryStruct`. **Nothing was built for a "compiled SELECT"; the honest guidance is `ExecuteQueryStruct` for a caller that needs Direct-READ shape through SQL.** (No engine change: the fast paths were already there and are pinned by their tests.)
+
+**3. INSERT — "behind" only in the encrypted default.** Same-run `--pk`: FW **plaintext** INSERT 199.364–230.983 vs SQLite 185.766 (**1,07–1,35× ahead**); FW **at-rest** 167.421 (**~0,90×**). The at-rest gap is the encryption tax (~1,34×, already down from 1,90× by the cipher pool + nonce counter, session 62), which SQLite never pays because its benchmark arm is plaintext. The only knob left is the existing opt-in `EnableBatchEncryption`; the honest floor is the GCM framing (28 B/record) + AES work. **No defect to fix.**
+
+**4. UPDATE/DELETE raw — the remaining lever is write-volume, which is durability.** The safe levers are landed: the contiguous fixed-width patch (Phase 7, `row-locate` alloc −21 %, gap ~1,4× → ~1,2×) and the prepared UPDATE API (PR #534, 4,69× raw). What is left is the write **volume**: 10.000 × ~620 B = **6,2 MB per batch** to change one 8 B field, with `commit` + `commit-ovw-*` ~19 % of the profiled pass and `commit-ovw-write` 0,1 % (so it is not I/O syscalls). A field-level in-place write and a WAL-fsync-policy change are **durability/write-path changes** — recorded `BLOCKED` on the owner, with the evidence in `specs/002` Phase 10 and `specs/004` US4.
+
+- Verification: build **0 errors**; `ExecuteBatchPreparedTests` **5/5** (2 failed with the src change stashed); wider suite `Category!=Debug&Category!=Manual&Category!=Performance` **2985 / 0 failed / 6 skipped**, exit 0; the eight standing canaries **57 / 0 failed**; `specs/004` spec+plan+tasks written; `docs/CHANGELOG.md` entry added under `[Unreleased]`.
+- Commit: none — nothing committed or pushed.
+- NEXT: (1) **owner decision (BLOCKED)** — field-level in-place write (`OverwriteFieldAt`) and/or the WAL fsync policy vs SQLite `synchronous=NORMAL`, with the reopen round-trip matrix as the durability gate; this is the only lever that can move raw UPDATE/DELETE below ~0,83×. (2) optional — a `--pk` read arm comparing `ExecuteQueryStruct` against `FindByIndex` on the same run, so StructRow SQL parity is a measured column rather than an inference (`specs/004` T015). (3) optional — a `--pk-prepared`-style DELETE arm to quote the prepared DELETE wall number (the correctness/red→green proof is already in). (4) owner-only — merge; the agent does not push to `master`.
+
+
+### 2026-11-29 (session 88, addendum) — the commit flush's page-read lever REFUTED and reverted: commit 10,6 → 32,0 ms
+
+- Session: 88 (addendum — the surviving candidate from the field-level-write / WAL-fsync investigation, built and measured against `--pk-profile`).
+- Command(s): implemented full-page assembly in `Storage.Append.cs`'s `FlushOverwritePages` (+ `CanAssemblePage`, `IndexCrossPageRecords`, a `commit-ovw-read` stage, the `CommitOverwritePagesRead`/`CommitOverwritePagesAssembled` counters and `CommitOverwritePageAssemblyTests`); `--pk-profile` with the PRE (stashed) and POST binaries; an instrumented split (`sort`/`index`/`precheck`/`loop`); reverted both source files and deleted the test.
+- Regime: GA SDK `11.0.100` / runtime `11.0.0`, Release/JIT, `SHARPCOREDB_BENCH_TEMP=D:\scdb-bench-tmp`. No quiet-machine verdict is claimed — the direction is a 3× regression in `commit`, far outside this box's noise.
+- Verdict: **REJECTED, reverted in the same session. The page-read premise does not hold in the `--pk` flow.**
+
+**What was tried.** A page whose complete new content is its own overwritten records was assembled from the buffered payloads without reading the file (length prefixes derived from `payload.Length` under the same-length overwrite invariant), with cross-page records indexed by both pages they touch. The premise: the code's own 2026-09-21 note measured **~17,5 ms of page READS** in a 29,8 ms flush.
+
+**The measurement (same box, PRE = stashed change, POST = the change):**
+
+| stage | PRE (ms) | POST (ms) |
+|---|---:|---:|
+| `commit` | **10,6** | **32,0** |
+| `commit-ovw-prep` | 5,1 | 5,1 |
+| `commit-ovw-write` | 0,1 (2 calls) | 0,6 (284 calls) |
+| `commit-ovw-read` | — | 0 (absent — every page assembled) |
+| pages | 2 coalesced runs read | **1 read · 283 assembled** |
+| UPDATE ops/s | 105.652 | 85.538 |
+
+Instrumented POST split: `sort 1,28 ms · index 0,60 ms · precheck 5,20 ms · loop 16,04 ms`.
+
+**Why the premise was wrong.** The pre-change flush coalesces consecutive pages into ONE read + ONE write (≤1 MB per range) — **2 reads and 2 writes** for the whole 10.000-row batch, and both reads are **page-cache hits** because `TryBulkUpdateContiguousFixedWidth` has just read the same span into `raw`. The 17,5 ms figure came from a cold page set; the benchmark's data file is **11,6 MB**, so it is resident after the insert phase. Removing cache-hit reads saves ~nothing, and the replacement costs 284 coverage passes (5,2 ms) plus **284 per-page writes instead of 2 coalesced 1 MB writes** (16,0 ms).
+
+**What the wider suite caught in the first cut (worth keeping as a lesson).** A length prefix that straddles a page **end** (not just a page start) produced a 2-byte `WriteInt32LittleEndian` → `ArgumentOutOfRangeException`, surfaced by `FixedWidthBulkDeleteTests.AscendingUpdateBatch_BatchedPageFlush_AppliesEveryRow_AcrossReopen`. Fixed by disqualifying straddling pages, after which the wider suite read **2986 / 0 failed / 6 skipped** and the canaries **58 / 0** — but the perf verdict was already negative, so the change did not ship. The lesson: for a page-granular flush, a byte-level optimisation must also be verified **at both page boundaries**.
+
+**Settled by evidence, not left open.** (1) **Field-level write**: the flush is page-granular read-modify-write, so smaller patches change neither the page count, the reads, nor the writes — its only saving is transient buffer memory (~6 MB/batch) and the row-locate copies, i.e. wall-neutral. (2) **WAL-fsync policy**: the comparator's SharpCoreDB arm already runs `WalDurabilityMode = Async` (`Program.cs` — `FullSync` only via `SHARPCOREDB_WAL_DURABILITY=fullsync`), the overwrite writes are OS-buffered (`RandomAccess.Write`, `FileOptions.None`) and `transactionBuffer.Flush()` is empty for a pure UPDATE batch — so the measured `commit` contains **no fsync**. SQLite's `synchronous=NORMAL` posture is already matched; `FullSync` stays the library default and is not weakened.
+
+- Verification: pre-revert wider suite **2986 / 0 / 6**, canaries **58 / 0**, the caught defect fixed and both rails green; after the revert the tree is back to the green state (source files at `HEAD`, test deleted, `specs/005` records the refutation).
+- Commit: none — nothing committed or pushed.
+- NEXT: (1) the raw UPDATE arm's honest remaining cost is `parse` (20-34 %) — solved for prepared callers by `ExecuteBatchPrepared` (4,69×), with the internal DML shape cache refuted in `specs/003` — and the `row-locate` span read, which is the data movement a patch needs. (2) `specs/005` is the closed record for the commit-flush lever; do not re-open it without a cold, larger-than-cache data set to measure against. (3) owner-only — merge; the agent does not push to `master`.
+
+
+### 2026-11-29 (session 88, addendum 2) — §5.4 providers re-validation + the three harness arms + a documented gate re-run
+
+- Session: 88 (addendum 2 — brief §5.4, due after every core change; the prepared-DELETE branch is the core change, session count for §5.4 = 1 of 1).
+- Command(s): built and ran the six provider suites; `--pk`, `--pk-default`, `--multirowinsert` on the clean build; `scripts/quiet-machine.ps1` then `-Apply -StopServices`; `--gate` **twice** (the first failed, the re-run passed — documented, not a silent retry).
+- Regime: GA SDK `11.0.100` / runtime `11.0.0`, Release/JIT, `SHARPCOREDB_BENCH_TEMP=D:\scdb-bench-tmp`. The quiet check returned **NOISY**: `WSearch` (needs elevation — the known privilege limit) and 12 idle build servers (shut down by `-Apply`). The gate has passed on this box with `WSearch` running (attempts 9/10; sessions 64–67).
+- Verdict: **§5.4 DONE — no provider re-introduces row-by-row overhead; the three arms are recorded on the clean build; the gate PASSED on the documented re-run.**
+
+**Providers (six suites, current build, all exit 0):** EF Core **116**, Functional.Dapper **3**, Functional.Linq2DB **96**, Functional **98**, Functional.EntityFrameworkCore **3**, Provider.Sync **135** = **451 tests / 0 failed**. (YesSql and `Data.Provider` have no separate suite — exercised inside the core and functional projects, as §5.4 records.)
+
+**`--pk` (fair-PK, median of the harness's paired reps, same-run SQLite):**
+
+| arm | INSERT | READ | UPDATE | DELETE |
+|---|---:|---:|---:|---:|
+| SharpCoreDB legacy plaintext | 231.480 | 149.107 | 383.212 | 562.936 |
+| SharpCoreDB FW plaintext | **248.930** | **178.155** | **742.853** | **833.423** |
+| SharpCoreDB FW at-rest | 215.972 | 130.481 | 353.933 | 585.161 |
+| SQLite (reference) | 187.158 | 124.156 | 811.484 | 1.088.660 |
+
+Gap (SQLite ÷ ours; >1 means SQLite faster): INSERT **0,8× legacy / 0,8× FW / 0,9× at-rest** (we are
+**1,11–1,25× ahead**), READ **0,8× / 0,7× / 1,0×** (FW plaintext **1,43× ahead**), UPDATE **2,1× / 1,1× / 2,3×**
+(FW plaintext 0,91× — the prepared-API and contiguous-patch work has brought the raw arm to ~parity), DELETE
+**1,9× / 1,3× / 1,9×**. At-rest tax, same arm shape: INSERT **1,15×**, READ **1,37×**, UPDATE **2,10×**,
+DELETE **1,42×** — the encrypted/default gap is the deliberate tax (SQLite's arm is plaintext), reported beside
+the plaintext numbers as §III requires.
+
+**`--pk-default` (default config, PK-less, not like-for-like — trap 4):** INSERT **1,22×** (1,21–1,29),
+READ **1,10×** (0,91–1,11 — straddles 1,0, inside the box's noise), UPDATE **0,58×** (0,53–0,59), DELETE
+**0,63×** (0,54–0,65). INSERT and READ ahead on the default arm too.
+
+**`--multirowinsert` (the INSERT budget, clean build):** **100.203 rows/s**, **3.143 B/row**,
+data file **2.320.000 B**, overflow arena **0 B** — byte-identical to the record; stages: `dispatch` 35,1 %,
+`table-batch` 18,2 %, `validate` 12,3 %, `encode` 11,3 %, `row-build` 7,6 %, `parse` 6,3 %, `index-maint` 2,3 %,
+`engine-write` 1,4 %, `commit` 1,0 %. The remaining INSERT cost is the SQL dispatch/parse + the serialized
+record itself — §5.1's close note stands, no new lever.
+
+**Gate — documented re-run.** Run 1: **FAILED** on `default UPDATE` capability (**1,56×** vs baseline, band
+1,50). Nothing in this session touches that path (`git diff` is `ExecuteBatchPrepared` + doc comments + specs +
+the bulk-delete tests; `Storage.Append.cs` and `Table.CRUD.cs` are at `HEAD`), and the same code path measured
+363,6K on the raw arm. The quiet check named `WSearch` + 12 build servers; `-Apply -StopServices` shut the
+servers (WSearch needs elevation). Run 2: **GATE PASSED** — 8/8 capability metrics `ok`, `default UPDATE`
+**1,16×** (285.720 best-of-reps). The first failure was the box, as the gate's own guidance predicts; both runs
+are recorded here rather than retried silently.
+
+- Verification: provider suites **451 / 0**; build 0 errors; core suite **2985 / 0 / 6** and canaries **58 / 0**
+  (recorded in the previous addendum, post-revert); `--gate` **PASSED** (re-run).
+- Commit: the prepared-DELETE branch + `specs/004` + `specs/005` + this worklog, committed on
+  `perf/002-sqlite-update-delete-parity` and pushed as a feature branch. **Not merged** — merging runs `pack`
+  and publishes, which stays an owner action.
+- NEXT: (1) **owner-only** — merge the feature branch; the agent stops at the push. (2) The fair-PK plaintext
+  arm is now **INSERT 1,25× / READ 1,43× ahead, UPDATE 0,91×, DELETE 0,77×**; the raw UPDATE/DELETE remainder
+  has no safe lever left (`specs/005` closed the commit-flush candidate; `parse` is solved for prepared callers
+  at 4,69×; the DML shape cache is refuted in `specs/003`), so a next session needs a **new** lever or an owner
+  decision before re-opening it. (3) Optional measurement gap — a `--pk` DELETE/INSERT arm for the prepared API
+  to quote those wall numbers (correctness/red→green already proven).
+
