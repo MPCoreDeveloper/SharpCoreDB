@@ -221,6 +221,18 @@ class Program
             return;
         }
 
+        // Optional: --flush-per-row → the #532 durability-barrier A/B. Writes N single rows through
+        // ITable.Insert and flushes after each, once with IDatabase.Flush() (the "make it durable" call
+        // that used to re-serialize every table's metadata) and once with ITable.Flush() (the table-only
+        // flush that never did). On the fixed build the two converge; before the fix IDatabase.Flush()
+        // paid a full schema serialization + meta.dat rewrite per row (the reporter measured 1,368 vs
+        // 2,271 ops/sec on NTFS, ~1.45 ms of metadata work per operation).
+        if (args.Any(a => a.Equals("--flush-per-row", StringComparison.OrdinalIgnoreCase)))
+        {
+            RunFlushPerRowBenchmark(ParseEngineType(args));
+            return;
+        }
+
         // Optional: --inserttest → focused SQL-vs-Direct insert micro-benchmark (median of N runs).
         if (args.Any(a => a.Equals("--inserttest", StringComparison.OrdinalIgnoreCase)))
         {
@@ -1515,6 +1527,109 @@ class Program
             SqlValidationMode = SharpCoreDB.Services.SqlQueryValidator.ValidationMode.Disabled,
             StrictParameterValidation = false
         };
+    }
+
+    /// <summary>
+    /// The #532 durability-barrier A/B in one process: N single-row writes through
+    /// <see cref="SharpCoreDB.Interfaces.ITable.Insert(Dictionary{string, object})"/>, each followed by
+    /// <b>either</b> <c>IDatabase.Flush()</c> (the "make the row durable" call that used to re-serialize
+    /// every table's metadata and rewrite <c>meta.dat</c>) <b>or</b> <c>ITable.Flush()</c> (the table-only
+    /// flush that never did). Same table, same inserts, same machine, interleaved and reported as a median.
+    /// On the fixed build the two converge; before the fix <c>IDatabase.Flush()</c> paid the full schema
+    /// serialization per row (the reporter measured 1,368 vs 2,271 ops/sec on NTFS).
+    /// </summary>
+    static void RunFlushPerRowBenchmark(SharpCoreDB.Interfaces.StorageEngineType engineType)
+    {
+        const int rows = 5_000;
+        const int reps = 2;
+
+        var services = new ServiceCollection();
+        services.AddSharpCoreDB();
+        var sp = services.BuildServiceProvider();
+        var factory = sp.GetRequiredService<DatabaseFactory>();
+        var config = BuildConfig(engineType);
+        var dbPath = Path.Combine(BenchTempDirectory(), $"scdb-flush-per-row-{Guid.NewGuid()}");
+
+        Console.WriteLine($"FLUSH-PER-ROW (#532) — engine={engineType}, rows={rows:N0}/arm, reps={reps}, "
+            + $"at-rest records={config.EnableAtRestRecordEncryption}");
+
+        using var db = (SharpCoreDB.Database)factory.Create(
+            dbPath: dbPath,
+            masterPassword: BenchDbPassword,
+            isReadOnly: false,
+            config: config);
+
+        try
+        {
+            db.ExecuteSQL("CREATE TABLE docs (id INTEGER, name TEXT)");
+            if (!db.TryGetTable("docs", out var tbl) || tbl is not SharpCoreDB.Interfaces.ITable table)
+            {
+                Console.WriteLine("  [error] table 'docs' not found");
+                return;
+            }
+
+            // Warmup: JIT + first-file allocation, on a throwaway range of ids.
+            for (var i = 0; i < 200; i++)
+            {
+                table.Insert(new Dictionary<string, object> { ["id"] = -1 - i, ["name"] = "warm" });
+                table.Flush();
+            }
+            db.Flush();
+
+            static double RunArm(SharpCoreDB.Database db, SharpCoreDB.Interfaces.ITable table, int rows, bool databaseFlush)
+            {
+                var sw = Stopwatch.StartNew();
+                for (var i = 0; i < rows; i++)
+                {
+                    table.Insert(new Dictionary<string, object> { ["id"] = i, ["name"] = "row" + i });
+                    if (databaseFlush)
+                    {
+                        db.Flush();
+                    }
+                    else
+                    {
+                        table.Flush();
+                    }
+                }
+                sw.Stop();
+                return sw.Elapsed.TotalSeconds;
+            }
+
+            var dbSecs = new List<double>();
+            var tableSecs = new List<double>();
+            for (var rep = 0; rep < reps; rep++)
+            {
+                dbSecs.Add(RunArm(db, table, rows, databaseFlush: true));
+                tableSecs.Add(RunArm(db, table, rows, databaseFlush: false));
+            }
+
+            static double Median(List<double> v)
+            {
+                v.Sort();
+                return v.Count % 2 == 1 ? v[v.Count / 2] : (v[v.Count / 2 - 1] + v[v.Count / 2]) / 2.0;
+            }
+
+            var dbMed = Median(dbSecs);
+            var tableMed = Median(tableSecs);
+            Console.WriteLine($"  IDatabase.Flush() per row : {dbMed:F2}s  ({rows / dbMed:N0} ops/sec)");
+            Console.WriteLine($"  ITable.Flush()    per row : {tableMed:F2}s  ({rows / tableMed:N0} ops/sec)");
+            Console.WriteLine($"  database/table gap        : under 1.00x the database flush is the slower one "
+                + $"({(dbMed / tableMed):F2}x table time)");
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(dbPath))
+                {
+                    Directory.Delete(dbPath, true);
+                }
+            }
+            catch
+            {
+                // best-effort cleanup
+            }
+        }
     }
 
     /// <summary>
