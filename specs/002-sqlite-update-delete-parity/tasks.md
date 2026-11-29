@@ -64,3 +64,14 @@ T001→T002; T003/T004 foundational; T005→T006→T007→T008; T009/T010 gate c
 
 **Why this is not landed in the current turn:** it is ~15 coordinated signature changes across the shared UPDATE core + dispatcher, and a blind landing risks the `ReopenRoundTripMatrixTests` / `format` / durability canaries for a predicted-neutral timing result. The baseline is green (27/27 of the fixed-width + reopen canaries, this session), so the tree is clean for the dedicated session.
 
+### Phase 6a — what the live attempt revealed (2026-11-29, reverted)
+
+A mechanical `Dictionary<string,object>` → `IReadOnlyDictionary<string,object>` widening was attempted and **reverted** (tree clean, build green). It confirmed the refactor is mechanical but genuinely cascading, and pinned the exact edit list for the dedicated session:
+
+1. **The widening cascades through more helpers than the plan first listed.** Beyond `TryPatchOrSerializeRow` / `TryOverwriteFixedWidthInPlace` / `TryOverwriteFieldsInPlaceActual` / `TryCaptureIndexedOldValues` / `TryDecodeIndexedOldValues` (`Table.Serialization.cs`), it also reaches `TryResolveRuntimeOffsets`, `AllUpdatedColumnsFit` (`Table.Serialization.cs`), and `ValidateBatchKeyChanges`, `ValidateBatchKeyChangesCore`, `UpdateTouchesKeyColumns`, `TryGetUpdateValue` plus the local `changes` list type (`Table.UniqueKeys.cs`). Each widened signature reveals the next.
+2. **Variance blocks widening the adapter INPUT signatures.** `IReadOnlyList<(… Dictionary Updates)>` is not `IReadOnlyList<(… IReadOnlyDictionary Updates)>` (value-tuple + generic invariance). So `UpdateMultiple` and `UpdateMultipleStructured` keep `Dictionary` inputs and convert element-wise when building the internal `structured` list.
+3. **The public `ITable` surface must stay `Dictionary`.** `Update`, `UpdateAffectedCount`, `UpdateByPrimaryKey` implement `ITable`; widening them breaks the interface. Widen only private/internal helpers (a widened *callee* accepts a `Dictionary` argument).
+4. **`BatchClassification.UpdatesByTable` and the `BatchOperationList<…>` element type** and the `TryParseUpdateForBatch` out-tuple must widen together (`Database.Batch.cs`), or the bucket add is a type mismatch.
+
+The concrete, verified sequence and the `SingleItemUpdate` addition are therefore a focused session, not a drive-by. This is the same conclusion `NET11_C15_PERFORMANCE_PLAN.md` P2 records.
+
