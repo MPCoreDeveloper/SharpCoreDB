@@ -136,3 +136,25 @@ applied + a non-parameter template throws); wider suite **3087 / 0 failed / 22 s
 uses. It does not "close" the raw UPDATE gap (~0.83×, the contiguous-patch win) — it proves the engine
 serves prepared callers far faster than raw SQL, which is the honest, correct claim.
 
+## Provider threading (2026-11-29)
+
+The prepared path is threaded through the **ADO.NET connection** — the base layer that Dapper and
+linq2DB sit on:
+
+- **`SharpCoreDBConnection.ExecuteBatchPrepared(template, parameterSets)`** (`SharpCoreDB.Data.Provider`)
+  delegates to `IDatabase.ExecuteBatchPrepared`, so an ADO.NET / Dapper / linq2DB caller that holds a
+  `SharpCoreDBConnection` can use the prepared batch directly (connection must be open; raw path kept
+  everywhere else). It is a thin, additive delegate — no existing execution path changes.
+
+**What does *not* auto-fit, and why (recorded so it is not re-attempted blindly):**
+- **EF Core**: `SharpCoreDBModificationCommandBatchFactory` creates `SingularModificationCommandBatch`
+  — one command per batch — so EF's `SaveChanges` executes each modification individually through EF's
+  own `IRelationalCommand`, never an engine batch call. Using prepared-batch from EF needs a **custom
+  `ModificationCommandBatch`** that collects canonical parameterised UPDATEs and calls
+  `ExecuteBatchPrepared`; that changes EF's batching behaviour and needs its own statement/parameter
+  matrix, so it is a separate feature, not a wire-through.
+- **Dapper / linq2DB**: they execute *singular* parameterised commands (Dapper's `Execute(sql, list)`
+  loops per parameter set; linq2DB issues a set-based `UPDATE`), so there is no same-shaped batch at
+  that layer to hook automatically. Their callers use the connection helper explicitly.
+- **Single-file storage**: `NotSupportedException` — the raw `ExecuteBatchSQL` path only.
+
