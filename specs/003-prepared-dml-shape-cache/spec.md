@@ -4,7 +4,7 @@
 
 **Created**: 2026-11-29
 
-**Status**: Refuted as an internal cache (2026-11-29); the real path is a prepared-statement API (below)
+**Status**: Implemented and measured (2026-11-29) — prepared-statement API + `--pk-prepared` arm; **4.69× faster than the raw path**. (The internal shape-cache remains refuted, below.)
 
 **Refutation (internal shape-cache, 2026-11-29).** The plan above assumed a template cache could skip
 the per-statement structural scan. It cannot, and the measurement/analysis says so:
@@ -109,3 +109,30 @@ per distinct shape (charge it to the first statement); the cache is bounded by
   caller that reuses exact SQL already hits the existing exact-text path.
 - A ~40–60 % cut of `parse` (structural scan skipped) is the realistic ceiling; on a 0.6–0.8 µs real
   parse that is ~0.3–0.4 µs/update, which is large enough to move the UPDATE ratio.
+
+## Result — implemented 2026-11-29
+
+`IDatabase.ExecuteBatchPrepared(string template, IReadOnlyList<Dictionary<string, object?>> parameterSets)`
+is implemented on directory storage (`Database.Batch.cs`) and measured by the new `--pk-prepared`
+benchmark arm. It classifies the template once via `TryScanCanonicalDml`, then builds each operation
+directly from the caller's typed parameters and hands the batch to the shared `UpdateMultiplePrepared`
+core — no per-statement scan, no `ParseValue`, no 5-string/materialisation. Single-file storage keeps
+the raw path (`NotSupportedException`, documented).
+
+First measurement (`--pk-prepared`, AppendOnly, fixed-width plaintext, 100.000 rows / 10.000 updates,
+same data, same run):
+
+| arm | time | ops/sec |
+|---|---:|---:|
+| RAW `ExecuteBatchSQL` | 117,4 ms | 85.201 |
+| **PREPARED `ExecuteBatchPrepared`** | **25,0 ms** | **399.672** |
+| prepared / raw | — | **4,69×** |
+
+Verification: `SELECT score FROM docs WHERE id = 500` reads **49.950** (= 500 × 99,9) after the prepared
+batch, matching the raw path. Correctness pinned by `ExecuteBatchPreparedTests` (2: every parameter set
+applied + a non-parameter template throws); wider suite **3087 / 0 failed / 22 skipped**.
+
+**Scope note (unchanged):** this is the *prepared* workload, not the raw-SQL arm the SQLite comparison
+uses. It does not "close" the raw UPDATE gap (~0.83×, the contiguous-patch win) — it proves the engine
+serves prepared callers far faster than raw SQL, which is the honest, correct claim.
+

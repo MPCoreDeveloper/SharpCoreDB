@@ -1291,6 +1291,63 @@ public partial class Database
     }
 
     /// <summary>
+    /// Executes a parameterised batch of ONE canonical statement shape (a prepared statement): the
+    /// template is classified <b>once</b> by <see cref="TryScanCanonicalDml"/>, then each row binds its
+    /// parameters into the shared <c>UpdateMultiplePrepared</c> core — no per-statement scan, no
+    /// <c>ParseValue</c> (the values are already typed), no per-row predicate string. This is the
+    /// prepared path the raw-SQL batch cannot take; it is measured separately (the <c>--pk-prepared</c>
+    /// benchmark arm). The template must be a canonical
+    /// <c>UPDATE &lt;t&gt; SET &lt;col&gt; = @setParam WHERE &lt;key&gt; = @whereParam</c>.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public int ExecuteBatchPrepared(string sqlTemplate, IReadOnlyList<Dictionary<string, object?>> parameterSets)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sqlTemplate);
+        ArgumentNullException.ThrowIfNull(parameterSets);
+        if (parameterSets.Count == 0)
+        {
+            return 0;
+        }
+
+        // Classify the SHAPE once — TryScanCanonicalDml reads `@score` / `@id` as the value halves.
+        if (!TryScanCanonicalDml(sqlTemplate, out var tableName, out var setCol, out var setValRaw, out var whereCol, out var whereValRaw) ||
+            setCol.Length == 0)
+        {
+            throw new ArgumentException(
+                "The template must be a canonical UPDATE <t> SET <col> = <lit> WHERE <key> = <lit>.", nameof(sqlTemplate));
+        }
+
+        if (setValRaw.Length < 2 || setValRaw[0] != '@' || whereValRaw.Length < 2 || whereValRaw[0] != '@')
+        {
+            throw new ArgumentException("The SET and WHERE values must be parameters (@name).", nameof(sqlTemplate));
+        }
+
+        if (!tables.TryGetValue(tableName, out var table) || table is not DataStructures.Table concrete)
+        {
+            throw new InvalidOperationException($"Table '{tableName}' does not exist.");
+        }
+
+        var setParam = setValRaw;     // e.g. "@score"
+        var whereParam = whereValRaw; // e.g. "@id"
+
+        var ops = new List<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, Dictionary<string, object> Updates)>(parameterSets.Count);
+        foreach (var parameters in parameterSets)
+        {
+            ArgumentNullException.ThrowIfNull(parameters);
+            if (!parameters.TryGetValue(setParam, out var setValue) ||
+                !parameters.TryGetValue(whereParam, out var whereValue))
+            {
+                throw new ArgumentException($"A parameter set is missing '{setParam}' or '{whereParam}'.", nameof(parameterSets));
+            }
+
+            var updates = new Dictionary<string, object>(1) { [setCol] = setValue ?? DBNull.Value };
+            ops.Add((string.Empty, whereCol, whereValue, null, updates));
+        }
+
+        return RunInBatchTransaction(() => concrete.UpdateMultiplePrepared(ops));
+    }
+
+    /// <summary>
     /// ✅ PHASE 3: Optimized batch SQL execution with prepared statement caching.
     /// Uses cached parsers for repeated INSERT schemas, reducing parsing overhead by ~40%.
     /// ✅ FIX: Always use outer transaction to prevent concurrent write corruption.

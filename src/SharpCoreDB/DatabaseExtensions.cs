@@ -335,6 +335,14 @@ internal sealed class SingleFileDatabase : IDatabase, IDisposable, IAsyncDisposa
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// The prepared-batch path is a multi-file (directory) storage optimisation; single-file storage
+    /// keeps the raw <see cref="ExecuteBatchSQL(IEnumerable{string})"/> path.
+    /// </summary>
+    public int ExecuteBatchPrepared(string sqlTemplate, IReadOnlyList<Dictionary<string, object?>> parameterSets) =>
+        throw new NotSupportedException(
+            "ExecuteBatchPrepared is supported on multi-file (directory) storage; in single-file mode use ExecuteBatchSQL with raw SQL.");
+
     public void CreateUser(string username, string password) => throw new NotSupportedException("User management is not supported in single-file mode");
     public bool Login(string username, string password) => false;
 
