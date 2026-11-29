@@ -116,3 +116,22 @@ The fixed arm is better in 2 of 3 pairs and tied in the third — a consistent d
 
 **Conclusion / real lever:** material `parse` improvement needs a **prepared/template DML shape cache** — normalise a statement's literals, classify the *shape* once, and bind literals per row — i.e. the DML half of the compiled-plan cache that session 75's cleanup found had no reader. That is a feature (normalisation rules, cache invalidation, a full statement/parameter/type matrix), not a micro-optimisation, and it is the honest answer for anyone re-opening this item. The larger *modelled* lever remains **`commit`/`commit-overwrites` ~27 %** (buffered-overwrite write-volume, a durability trade).
 
+### Phase 10 — the `commit`/write-volume lever investigated (2026-11-29)
+
+Full `--pk-profile`, AppendOnly fixed-width plaintext, 10.000 updates over 100.000 rows (profiled pass
+86 ms):
+
+| stage | total ms | calls | share | B/call |
+|---|---:|---:|---:|---:|
+| parse | 28,9 | 10.000 | 35,4 % | 497 |
+| row-locate (contiguous read/patch) | 24,9 | 1 | 30,5 % | 5,05 M |
+| commit | 10,8 | 1 | 13,2 % | 1,86 M |
+| commit-ovw-prep | 5,0 | 1 | 6,1 % | 652 K |
+| commit-ovw-write | 0,1 | 2 | 0,1 % | 0 |
+
+- **The I/O syscalls are already refuted as the cost** (the code's own 2026-09-21 note: coalescing 640 page writes into 4 moved nothing). `commit-ovw-write` is 0,1 %.
+- **`commit-ovw-prep` is the 10.000-entry iteration itself**, not the page-bucket lookup: a last-page cache in `BucketOverwritesByPage` (reuse the previous page's bucket for adjacent records) was implemented and measured — **5,2 → 5,0 ms, within noise** — and reverted ("the same is not a win").
+- **The real lever is the write VOLUME.** A same-length in-place overwrite rewrites the whole fixed-width record (~620 B) even when a single field (`score`, 8 B) changed: 10.000 × 620 B = **6,2 MB per batch**. A **field-level in-place write** — `OverwriteFieldAt(recordPosition + fieldOffset, 8 bytes)` that patches only the changed field bytes and records the change in the WAL — would cut the touched bytes ~75× and could move the commit dramatically.
+
+**Why it is not landed:** a field-level write is a **write-path / durability change**. The current model buffers the whole record and fsyncs it at commit; a field-level write must keep WAL replay and crash atomicity identical (a torn 8-byte field write must not be observable). The constitution (§I) makes durability non-negotiable, so this is an **owner decision with new evidence**, not a drive-by — the same class as decision 5/6 in `INSERT_UPDATE_PERFORMANCE_PLAN.md` §0.1. Recorded here as the single largest remaining modelled lever on UPDATE, fully scoped.
+
