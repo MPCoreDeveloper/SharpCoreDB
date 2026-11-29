@@ -1,0 +1,66 @@
+# Tasks: Close the SQLite UPDATE/DELETE gap
+
+**Input**: `/specs/002-sqlite-update-delete-parity/{spec,plan}.md`
+
+**Tests**: Allocation canary is required (deterministic floor). Wall-clock is noise-dominated; the
+allocation column + same-run ratio carry the verdict.
+
+## Phase 1: Setup / measurement
+
+- [x] T001 Capture the same-run baseline: `--pk` FW plaintext INSERT 230.983 / READ 138.795 / UPDATE 548.970 (0,73×) / DELETE 636.395 (0,82×) vs SQLite 171.670 / 107.380 / 752.439 / 780.019.
+- [ ] T002 [P] Record the `parse` stage share on both arms via `--pk-profile` (`SHARPCOREDB_WRITE_PROFILE`) as the before-number.
+
+## Phase 2: Foundational
+
+- [x] T003 Add `BatchUpdateClassificationAllocationTests` (allocation canary, `[Trait("Category","Allocation")]`) pinning the current B/statement for a warmed 2.000-statement canonical UPDATE batch.
+- [ ] T004 Add `DatabaseConfig.EnableDeferredSpanClassification` (default false) + XML doc (default-off, format-neutral).
+
+## Phase 3: US3 — deferred-span classification (P1)
+
+- [ ] T005 [US3] Make `TryScanCanonicalDml` return `ReadOnlySpan<char>` halves (C# 15 `ref struct` result); callers materialise only the strings the lookup needs.
+- [ ] T006 [US3] Add the single-assignment path: `UpdateAssignment(string Column, object Value)` + `UpdateMultiplePreparedSingle`, running the identical core body; the `Dictionary` is materialised only on the `SelectInternal` fallback.
+- [ ] T007 [US3] Wire the classifier to the single-assignment path when `EnableDeferredSpanClassification` is on; the text route is unchanged when off.
+- [ ] T008 [US3] Prove the allocation canary red→green: ceiling lowered to the post-change B/statement.
+
+### Tests for US1/US2 (correctness matrix) ⚠️
+
+- [ ] T009 [P] [US1] Full statement/parameter/type matrix: single/multi-column SET, quoted/bracketed keys, all operators (`=`,`<>`,`<`,`>`), unquoted literals, computed SET, missing WHERE — on columnar, page-based and single-file storage, with the flag on and off.
+- [ ] T010 [P] [US2] DELETE matrix: canonical and non-canonical (`WHERE id IN`, `WHERE col = <lit>`), deferred-index contract preserved (`DeferredDeleteIndexTests`).
+
+## Phase 4: Measurement & shipping gate
+
+- [ ] T011 [US1] `--pk` + `--pk-default` interleaved A/B (flag on/off), median-of-3: UPDATE ratio ≥ 1,0×, INSERT/READ ≥ 1,0×; encrypted and `NoEncryptMode` side by side.
+- [ ] T012 Ship only on a measured win; if "the same", record as **not shipped** (NET11 rail) and keep the canary.
+
+## Phase 5: Polish
+
+- [ ] T013 Standing canaries green: `ReopenRoundTripMatrixTests`, `FormatCompatPolicyTests`, `FixedWidthBulkUpdateTests`, `FixedWidthBulkDeleteTests`, `FixedWidthPatchTests`, `WritePathProfilerTests`, `FixedWidthInlineValueTests`, `SingleFileDirectoryParityTests`.
+- [ ] T014 `--gate` PASSED (capability statistic); wider core suite green.
+- [ ] T015 Worklog entry with `Session:`/`Verdict:`/`NEXT:` (append-only).
+
+## Dependencies
+
+T001→T002; T003/T004 foundational; T005→T006→T007→T008; T009/T010 gate correctness before T011; T011 gates T012; T013–T015 last.
+
+---
+
+## Phase 6 (execution-ready design, verified this session)
+
+**Verified facts that make the refactor safe in principle:**
+- The `updates` dictionary is **read-only** on the `UpdateMultipleCore` path — a grep for `updates.(Remove|Clear|Add|TryAdd)` and `updates[…] =` over `Table.CRUD.cs` returns **nothing**. So widening the parameter type from `Dictionary<string, object>` to `IReadOnlyDictionary<string, object>` is source-compatible for every `Dictionary` producer.
+- The only per-statement heap allocation on the canonical UPDATE path is `new Dictionary<string,object> { [setCol] = parsed }` (~216–240 B of the ~497 B `parse` allocation). The 5 strings and the boxed value remain necessary (they are used as lookup keys / typed values).
+
+**Minimal viable design — widen, then add a value-type-free single-item view:**
+1. Add `DatabaseConfig.EnableDeferredSpanClassification` (default **false**).
+2. Widen the tuple's `Updates` field from `Dictionary<string, object>` to `IReadOnlyDictionary<string, object>` at:
+   - `Database.Batch.cs:1431` (`UpdatesByTable`), `:1519` (`BatchOperationList<…>`), the `TryParseUpdateForBatch` out-tuple and its three `operation = …` assignments.
+   - `Table.CRUD.cs:2415`, `:2446` (`UpdateMultiplePrepared`), `:2473`, `:2516` (`UpdateMultipleCore`), `:3171` (`TryBulkUpdateContiguousFixedWidth`).
+3. Widen the helper params on the `UpdateMultipleCore` path to `IReadOnlyDictionary<string, object>`: `TryPatchOrSerializeRow` (:1978), `TryOverwriteFixedWidthInPlace`, `TryOverwriteFieldsInPlaceActual`, `TryDecodeIndexedOldValues`, `TryCaptureIndexedOldValues`. Leave the **public** `Update`/`UpdateAffectedCount`/`UpdateByPrimaryKey`/`UpdateMultiple` input signatures as `Dictionary` (widening a callee is safe; changing a public API is not).
+4. Add `internal sealed class SingleItemUpdate : IReadOnlyDictionary<string, object>` (Count=1, one Key/Value, `ContainsKey`/`TryGetValue`/`Keys`/`Values`/`this[]`/`GetEnumerator`) — ~80 B vs a `Dictionary`'s ~216 B.
+5. In `TryParseUpdateForBatch`, when the flag is on, pass `new SingleItemUpdate(setCol, parsed ?? DBNull.Value)` instead of the `Dictionary`; the fallback (`SelectInternal`) materialises a `Dictionary` only when it actually runs.
+6. Prove with `--pk-profile` that `parse`'s `B/call` drops (deterministic — no quiet machine needed for the allocation column), and with `--pk` interleaved A/B for the ratio (quiet machine for the verdict).
+
+**Honest predicted outcome:** the allocation drops (~+130 B/statement = ~27 % of `parse` allocation), but `parse` is ~35 % of the *profiled* pass and allocation is ~12 % of per-statement cost (NET11 §2), so the wall win is low-single-digit and likely inside this box's noise. Per the NET11 rail, that is a **“not shipped”** outcome unless a quiet-machine A/B shows a real timing win. The change is therefore only worth landing if the allocation canary is treated as the accepted deliverable (the same basis P1's insert work was accepted on).
+
+**Why this is not landed in the current turn:** it is ~15 coordinated signature changes across the shared UPDATE core + dispatcher, and a blind landing risks the `ReopenRoundTripMatrixTests` / `format` / durability canaries for a predicted-neutral timing result. The baseline is green (27/27 of the fixed-width + reopen canaries, this session), so the tree is clean for the dedicated session.
+
