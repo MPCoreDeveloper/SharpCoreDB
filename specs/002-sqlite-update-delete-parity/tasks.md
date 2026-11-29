@@ -106,3 +106,13 @@ Box quieted with `scripts/quiet-machine.ps1` (`-Apply` stopped the build servers
 
 The fixed arm is better in 2 of 3 pairs and tied in the third — a consistent direction on top of the deterministic −21 % allocation. The box still has a 1,1–1,5× per-run spread (WSearch), so the exact ratio wants more reps, but the sign is not in doubt: the plaintext UPDATE gap moved ~1,4× → ~1,2× (≈0,71× → ≈0,83× of SQLite). INSERT (≈1,1× ahead) and READ are structurally untouched by the change and unchanged in the runs.
 
+### Phase 9 — the `parse` lever investigated to a conclusion (2026-11-29)
+
+`parse`/classification is 34,5 % of the *profiled* UPDATE pass, so it was the next target. The investigation (this time reading the classifier bodies, not the ratio) ruled it out as a safe contained win:
+
+- `IsComputedSetValue` **short-circuits for a plain literal** (`IsPlainSetLiteral` → `false` with no column scan), so the value side is not the cost.
+- The only per-statement `O(columns)` scan left, `Columns.IndexOf(setCol)`, is ~60 K string compares over 10 K statements (~0,06 ms) — negligible, and not cleanly cacheable without an `ITable` interface change.
+- The real per-statement allocation is the 5 strings + a one-entry `Dictionary<string,object>` + the boxed value (~497 B). The deferred-span idea targets the `Dictionary`. A mechanical `Dictionary<string,object>` → `IReadOnlyDictionary<string,object>` widening **compiles** (done and reverted), but a `SingleItemUpdate` only saves ~30–100 B because every `IReadOnlyDictionary` consumer enumerates through the interface (iterator/state-machine allocations) — and NET11 §2 already prices allocation at ~12 % of the per-statement cost, so the wall is neutral. This is exactly the P2 gate ("allocation alone is not enough; ship only on a measured timing win") and it **fails** it. The widening was reverted (neutral type churn is not a win).
+
+**Conclusion / real lever:** material `parse` improvement needs a **prepared/template DML shape cache** — normalise a statement's literals, classify the *shape* once, and bind literals per row — i.e. the DML half of the compiled-plan cache that session 75's cleanup found had no reader. That is a feature (normalisation rules, cache invalidation, a full statement/parameter/type matrix), not a micro-optimisation, and it is the honest answer for anyone re-opening this item. The larger *modelled* lever remains **`commit`/`commit-overwrites` ~27 %** (buffered-overwrite write-volume, a durability trade).
+
