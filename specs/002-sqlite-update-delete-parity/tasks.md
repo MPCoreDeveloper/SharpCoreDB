@@ -75,3 +75,21 @@ A mechanical `Dictionary<string,object>` → `IReadOnlyDictionary<string,object>
 
 The concrete, verified sequence and the `SingleItemUpdate` addition are therefore a focused session, not a drive-by. This is the same conclusion `NET11_C15_PERFORMANCE_PLAN.md` P2 records.
 
+### Phase 7 — a SAFE lever was found and landed (2026-11-29)
+
+A deeper read of the full `--pk-profile` (all stages, not just the top two) overturned the "whole-file snapshot" hypothesis and found a real, contained win in the **contiguous fixed-width UPDATE patch** (`TryBulkUpdateContiguousFixedWidth`):
+
+- **The whole-file snapshot is a dead end for this arm.** `TryLoadWholeFileForUpdatePatch` returns `(null, false)` immediately when `_fixedWidthRecords` is set, so a fixed-width `--pk` update never loads it (the profile's `row-snapshot` is 0,2 %). It only serves the legacy variable-length layout.
+- **The `row-locate` 30,7 % stage allocates ~one record per row for nothing.** The patch loop allocated a fresh `new byte[layout.FixedSize]` per row *and* `TryOverwriteFixedWidthInPlace` allocated a second copy. The per-row buffer is required (the storage layer buffers the array **reference** — `BufferOrWriteOverwriteInPlace` stores `record`, and plaintext `EncryptRecord` returns the same instance, so a shared scratch corrupts every row — caught by 3 canaries), but the **second** copy is not.
+- **The gate ran an O(columns) linear scan per statement** (`for c … Columns[c].Equals(updateKey, OrdinalIgnoreCase)`), while the shared `GetColumnIndexCache()` already exists — 10.000 × columns string compares per batch.
+
+**Landed (safe, contained):** a span-in-place `TryOverwriteFixedWidthInPlaceSpan` (patches the caller's per-row buffer, no second `byte[]`) + the O(1) column cache in the gate.
+
+**Measured:**
+- Deterministic: `row-locate` allocation **6,41 MB → 5,05 MB per batch (−21 %)**; one record alloc per row instead of two.
+- `--pk` FW plaintext UPDATE **0,73× → 0,83–0,89×** across clean runs (UPDATE 548.970 → 632.755 ops/s on the cleanest run; SQLite reference 710–726K, noisy as always — needs a quiet-machine A/B to certify the exact ratio).
+- INSERT 0,9× gap (≈1,1× **ahead**) and READ 0,7–1,0× — **no regression**.
+- Correctness: canaries **53/53**, wider suite **3085 / 0 failed / 22 skipped**.
+
+The bigger remaining levers (per the same profile) are **`parse`/classification 34,5 %** (the deferred-span P2, still predicted-neutral on wall) and **`commit`/`commit-overwrites` ~27 %** (the buffered-overwrite flush — a durability/write-volume trade, not a free win).
+
