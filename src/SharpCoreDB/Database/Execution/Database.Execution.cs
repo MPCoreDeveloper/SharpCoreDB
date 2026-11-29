@@ -164,6 +164,7 @@ public partial class Database
             
             if (!isReadOnly && IsSchemaChangingCommand(sql))
             {
+                _schemaDirty = true;
                 ForceSave();
                 ApplyColumnarCompactionThresholdToTables();
             }
@@ -228,6 +229,7 @@ public partial class Database
             
             if (!isReadOnly && IsSchemaChangingCommand(sql))
             {
+                _schemaDirty = true;
                 ForceSave();
                 ApplyColumnarCompactionThresholdToTables();
             }
@@ -311,6 +313,7 @@ public partial class Database
             
             if (!isReadOnly && IsSchemaChangingCommand(sql))
             {
+                _schemaDirty = true;
                 ForceSave();
                 ApplyColumnarCompactionThresholdToTables();
             }
@@ -373,6 +376,7 @@ public partial class Database
             
             if (!isReadOnly && IsSchemaChangingCommand(sql))
             {
+                _schemaDirty = true;
                 ForceSave();
                 ApplyColumnarCompactionThresholdToTables();
             }
