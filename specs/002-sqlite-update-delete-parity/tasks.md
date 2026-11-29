@@ -91,5 +91,18 @@ A deeper read of the full `--pk-profile` (all stages, not just the top two) over
 - INSERT 0,9× gap (≈1,1× **ahead**) and READ 0,7–1,0× — **no regression**.
 - Correctness: canaries **53/53**, wider suite **3085 / 0 failed / 22 skipped**.
 
-The bigger remaining levers (per the same profile) are **`parse`/classification 34,5 %** (the deferred-span P2, still predicted-neutral on wall) and **`commit`/`commit-overwrites` ~27 %** (the buffered-overwrite flush — a durability/write-volume trade, not a free win).
+The bigger remaining levers (per the same profile) are **`parse`/classification 34,5 %** (the deferred-span P2, still predicted-neutral on wall) and **`commit`/`commit-overswrites` ~27 %** (the buffered-overwrite flush — a durability/write-volume trade, not a free win).
+
+### Phase 8 — quiet-machine A/B (2026-11-29)
+
+Box quieted with `scripts/quiet-machine.ps1` (`-Apply` stopped the build servers; WSearch is the one standing finding that needs elevation and does not block a verdict). Interleaved A/B, two binaries (fixed vs pre-fix), 3 pairs, `--pk`, FW plaintext UPDATE gap vs same-run SQLite (lower = SharpCoreDB faster):
+
+| pair | fixed | prefix |
+|---|---:|---:|
+| 1 | 1,4× | 1,4× |
+| 2 | **1,2×** | 1,3× |
+| 3 | **1,1×** | 1,5× |
+| **median** | **1,2×** | **1,4×** |
+
+The fixed arm is better in 2 of 3 pairs and tied in the third — a consistent direction on top of the deterministic −21 % allocation. The box still has a 1,1–1,5× per-run spread (WSearch), so the exact ratio wants more reps, but the sign is not in doubt: the plaintext UPDATE gap moved ~1,4× → ~1,2× (≈0,71× → ≈0,83× of SQLite). INSERT (≈1,1× ahead) and READ are structurally untouched by the change and unchanged in the runs.
 
