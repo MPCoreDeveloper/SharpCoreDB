@@ -4,9 +4,31 @@
 
 **Created**: 2026-11-30
 
-**Status**: Plan approved (roadmap item, `docs/PROJECT_STATUS.md` › Roadmap / TODO).
+**Status**: **VERIFIED DONE — the roadmap item was stale.** Both halves were already implemented; this session
+verified them end to end instead of re-implementing them.
+
+## Verification record (2026-11-30)
+
+- **US1 is already in place**: `BTreeIndexManager.CreateBTreeIndex` is a closed-generic `switch` (one arm per
+  `DataType`) that the compiler and trimmer can see, with the comment naming it the replacement for the
+  `GetBTreeIndexType` + `Activator.CreateInstance` pair (IL3050); `ITypeErasedIndex` replaces
+  `GetType().GetMethod("Add")` / `("FindRange")`. No reflection remains on that path.
+- **US2 is already in place**: `AotJsonSerializer` builds the one `JsonSerializerOptions` with a resolver
+  chosen by the runtime — the framework reflection resolver where
+  `JsonSerializer.IsReflectionEnabledByDefault` is true (the JIT path, byte-identical JSON) and the
+  source-generated `SharpCoreDBJsonContext` + `SharpCoreDBAotJsonContext` where it is false (Native AOT /
+  trimming). Every call site resolves `GetTypeInfo<T>()` instead of the reflection overloads
+  (`SingleFileTable`'s row blocks, `Database.Core`'s metadata, `StorageMigrator`, `OptInRowParser`,
+  `UserService`, `DatabaseMigrator`).
+- **Measured (the DoD)**: `dotnet publish tools/SharpCoreDB.AotSmoke -c Release -r win-x64 -p:PublishAot=true`
+  → **0 errors, 0 IL/AOT warnings** across the whole `SharpCoreDB` assembly; the published native exe reports
+  `JsonSerializer.IsReflectionEnabledByDefault = False` and **PASS, exit 0** — 1000 inserts, point lookup,
+  StructRow point + full scan, reopen, full vacuum, full-at-rest encryption + password/key rotation.
+- **Consequence**: no code change this session; the item is recorded as verified so the next session does not
+  re-open it. The evidence is reproducible with the two commands above.
 
 ## Why
+
 
 `tools/SharpCoreDB.AotSmoke` publishes and runs (exit 0), but the trim/AOT analyzers still warn on
 reflection that a Native AOT publish cannot see: the B-tree factory resolves its implementation with

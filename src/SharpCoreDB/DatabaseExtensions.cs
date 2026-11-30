@@ -143,7 +143,7 @@ public class DatabaseFactory(IServiceProvider services)
 /// <c>docs/storage/SINGLE_FILE_SQL_LIMITATIONS.md</c> for the complete support matrix.
 /// </para>
 /// </summary>
-internal sealed class SingleFileDatabase : IDatabase, IDisposable, IAsyncDisposable
+internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDisposable, IAsyncDisposable
 {
     private readonly IStorageProvider _storageProvider;
     private readonly string _dbPath;

@@ -5616,3 +5616,38 @@ require fixed-width + an explicit PK; the only shared change is the lock merge).
 - NEXT: (1) **plan 007** (Native AOT cleanup) — the next safe item; (2) **plan 008** (single-file metadata
   parity); (3) **plan 009** needs owner decisions (four items with evidence); (4) owner-only — merge.
 
+
+### 2026-11-30 (session 89, addendum) — plan 007 VERIFIED DONE (0 IL/AOT warnings, smoke pass) + plan 008 shipped (`SingleFileDatabase : IMetadataProvider`)
+
+- Session: 89 (addendum — owner: "ga naar de volgende plan"; items 007 and 008; session count per item = 1 of 1 each).
+- Command(s): `dotnet publish tools/SharpCoreDB.AotSmoke -c Release -r win-x64 -p:PublishAot=true`; the published native exe; one-line interface addition + `SingleFileMetadataParityTests`; red proof by removing the interface; wider suite; canaries; `--gate`.
+- Regime: GA SDK `11.0.100` / runtime `11.0.0`, Release/JIT, `SHARPCOREDB_BENCH_TEMP=D:\scdb-bench-tmp`; quiet check **NOISY** (WSearch = the standing privilege finding; build servers shut down).
+- Verdict: **007 VERIFIED DONE (the roadmap item was stale — both halves were already implemented); 008 SHIPPED (one-line interface + red→green parity test).**
+
+**007 — Native AOT cleanup: already done, verified end to end.** `BTreeIndexManager.CreateBTreeIndex` is the
+closed-generic `switch` that replaced the `GetBTreeIndexType` + `Activator.CreateInstance` pair (IL3050), and
+`ITypeErasedIndex` replaced `GetType().GetMethod("Add")`/`("FindRange")`. `AotJsonSerializer` picks its resolver
+by runtime (`JsonSerializer.IsReflectionEnabledByDefault`) — reflection where available, the source-generated
+`SharpCoreDBJsonContext` + `SharpCoreDBAotJsonContext` under AOT — and every call site resolves
+`GetTypeInfo<T>()`. Measured: the AOT publish of the whole engine + smoke tool reports **0 errors and 0
+IL/AOT warnings**; the native exe prints `IsReflectionEnabledByDefault = False` and **PASS, exit 0** (1000
+inserts, point lookup, StructRow point + full scan, reopen, full vacuum, at-rest encryption + password/key
+rotation). No code change; the item is recorded as verified so it is not re-opened.
+
+**008 — single-file metadata parity: shipped.** `SingleFileDatabase` already had `GetTables()`/`GetColumns()`
+(via `IDatabase`) but did not declare `IMetadataProvider`, so `db is IMetadataProvider` was true for a directory
+database and false for a `.scdb` file. One interface was added to the class declaration (implicit
+implementation, the shape `Database` uses); the methods already answered from the single-file catalog.
+`SingleFileMetadataParityTests` asserts the probe for both modes, the table listing, and column-for-column
+equality (table, name, data type, ordinal, nullability, collation). Red proof: removing the interface makes the
+test fail with `single-file database must be an IMetadataProvider`; restoring it is green.
+
+- Verification: AOT publish **0 errors / 0 IL-AOT warnings**, native smoke **PASS exit 0**; build 0 errors;
+  focused 18/18; wider suite **2988 / 0 failed / 6 skipped**; canaries **60 / 0**; `--gate` **PASSED**
+  (`raw UPDATE` 1,42× and `default UPDATE` 1,36× were `watch` on a loaded box, both under the 1,5× threshold).
+- Commit: the interface line + the parity test + specs 007/008 + CHANGELOG + this worklog, committed on
+  `perf/002-sqlite-update-delete-parity` and pushed. Not merged.
+- NEXT: (1) **plan 009** — the four owner decisions (single-file PK/composite keys §11, single-file `COLLATE`
+  §10, `INTEGER` affinity §6, optional Zstandard) are written up with evidence and need the owner; (2) optional
+  — the `--pk` prepared DELETE/INSERT measurement arms; (3) owner-only — merge.
+
