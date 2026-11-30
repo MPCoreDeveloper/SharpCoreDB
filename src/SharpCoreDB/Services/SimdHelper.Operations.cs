@@ -302,9 +302,11 @@ public static partial class SimdHelper
                 Vector128<byte> rightVec = AdvSimd.LoadVector128(pRight + i);
                 
                 Vector128<byte> cmp = AdvSimd.CompareEqual(leftVec, rightVec);
-                
-                // Check if all lanes are equal (all bits set to 1)
-                if (!AdvSimd.Arm64.MinAcross(cmp).Equals(Vector64.Create((byte)0xFF)))
+
+                // MinAcross writes the minimum into lane 0 only; the other lanes are undefined (zero).
+                // Comparing the whole Vector64 against all-0xFF therefore rejected equal buffers on ARM —
+                // SequenceEqual returned false for any equal pair of 16 bytes or more. Read lane 0.
+                if (AdvSimd.Arm64.MinAcross(cmp).ToScalar() != 0xFF)
                     return false;
             }
 
