@@ -11,8 +11,9 @@ reported separately so an untested file cannot look "survived".
 
 ## Tooling
 
-- **Stryker.NET 5.1.0**, pinned as a local tool in `.config/dotnet-tools.json`
-  (`dotnet tool restore` once per clone). No package version, `global.json`, or CI workflow was changed.
+- **Stryker.NET 5.2.0**, pinned as a local tool in `.config/dotnet-tools.json` (dependabot PR #539, merged
+  2026-11-30 after the tool pin moved from 5.1.0; `dotnet tool restore` once per clone). No package version,
+  `global.json`, or CI workflow was changed by that bump.
 - Runner is **`mtp`** (Microsoft.Testing.Platform), because `dotnet test` does not work in this repository —
   the same reason the test suites are run as executables (see `AGENTS.md`). xunit.v3 4.0.3 ships
   `xunit.v3.mtp-v2`; no downgrade and no `xunit.v3.mtp-off` was needed.
