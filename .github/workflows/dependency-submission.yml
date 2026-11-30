@@ -35,4 +35,4 @@ jobs:
         dotnet-version: '11.0.x'
 
     - name: Submit dependencies
-      uses: advanced-security/component-detection-dependency-submission-action@v0.2.0
+      uses: advanced-security/component-detection-dependency-submission-action@v0.2.1
