@@ -41,6 +41,41 @@ public sealed class DatabaseFlushMetadataTests : IDisposable
     private Database Open() => (Database)_factory.Create(_dbPath, "pwd");
 
     /// <summary>
+    /// Every schema-changing entry point carries its own `_schemaDirty = true` (the four `ExecuteSQL`
+    /// overloads and the batch dispatcher). The flag is internal, so this test asserts the observable
+    /// contract instead: each DDL statement is applied, and a data-only flush afterwards still adds no
+    /// metadata save — which only holds when the DDL branch, not `Flush`, is what persisted the schema.
+    /// </summary>
+    [Fact]
+    public void SchemaChangingStatements_ThroughEveryExecuteOverload_PersistWithoutADataFlushRewrite()
+    {
+        using var db = Open();
+
+        db.ExecuteSQL("CREATE TABLE t_sync (id INTEGER PRIMARY KEY)");
+        db.ExecuteSQL("ALTER TABLE t_sync ADD COLUMN a TEXT");
+        db.ExecuteSQL("CREATE TABLE t_params (id INTEGER PRIMARY KEY)", new Dictionary<string, object?>());
+        db.ExecuteSQLAsync("CREATE TABLE t_async (id INTEGER PRIMARY KEY)").GetAwaiter().GetResult();
+        db.ExecuteSQLAsync("CREATE TABLE t_async_params (id INTEGER PRIMARY KEY)", new Dictionary<string, object?>())
+            .GetAwaiter().GetResult();
+        db.ExecuteBatchSQL(
+        [
+            "CREATE TABLE t_batch (id INTEGER PRIMARY KEY, v TEXT)",
+            "INSERT INTO t_batch (id, v) VALUES (1, 'x')",
+        ]);
+
+        var afterDdl = db.MetadataSaveCount;
+        db.ExecuteSQL("INSERT INTO t_sync (id) VALUES (1)");
+        db.Flush();
+
+        Assert.Equal(afterDdl, db.MetadataSaveCount);
+        var tables = db.GetTables();
+        foreach (var expected in new[] { "t_sync", "t_params", "t_async", "t_async_params", "t_batch" })
+        {
+            Assert.Contains(tables, t => t.Name == expected);
+        }
+    }
+
+    /// <summary>
     /// A data-only flush must not serialize the schema again. This is the defect itself: the old
     /// implementation called SaveMetadata() unconditionally at the end of Flush().
     /// </summary>
