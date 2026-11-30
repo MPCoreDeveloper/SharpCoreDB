@@ -221,9 +221,9 @@ public sealed class SimdHelperTests
     }
 
     [Fact]
-    public void DeserializeBatchInt32_ScalarPath_ReadsFlagsAndValues()
+    public void DeserializeBatchInt32_ReadsFlagsAndValues_AtEveryLength()
     {
-        // 1-byte flag + 4-byte little-endian value, per item (the scalar tail layout).
+        // 1-byte flag + 4-byte little-endian value, per item; a NULL consumes only its flag byte.
         byte[] data =
         [
             1, .. BitConverter.GetBytes(42),
@@ -235,6 +235,24 @@ public sealed class SimdHelperTests
         Assert.Equal(11, SimdHelper.DeserializeBatchInt32(data, results));
         Assert.Equal([42, 0, -7], results);
         Assert.Equal(0, SimdHelper.DeserializeBatchInt32(data, []));
+
+        // Nine items — wider than the AVX2 block this method used to read — must parse identically.
+        byte[] longData =
+        [
+            1, .. BitConverter.GetBytes(1),
+            1, .. BitConverter.GetBytes(2),
+            1, .. BitConverter.GetBytes(3),
+            1, .. BitConverter.GetBytes(4),
+            0,
+            1, .. BitConverter.GetBytes(6),
+            1, .. BitConverter.GetBytes(7),
+            1, .. BitConverter.GetBytes(8),
+            1, .. BitConverter.GetBytes(9),
+        ];
+        int[] longResults = new int[9];
+
+        Assert.Equal(41, SimdHelper.DeserializeBatchInt32(longData, longResults));
+        Assert.Equal([1, 2, 3, 4, 0, 6, 7, 8, 9], longResults);
     }
 
     [Fact]
@@ -251,38 +269,39 @@ public sealed class SimdHelperTests
     [Fact]
     public void DeserializeBatchInt64_ReadsInterleavedFlagsAndValues()
     {
-        // Every item occupies 9 bytes whether or not it is null: a null is its flag byte plus eight
-        // reserved (zero) value bytes, because the batch reader steps by i * 9.
+        // 1 flag + 8 value bytes per item; a NULL consumes only its flag byte. Five items — wider than the
+        // AVX2 block this method used to read — prove the layout does not depend on the CPU.
         byte[] data =
         [
             1, .. BitConverter.GetBytes(9_000_000_000L),
-            0, .. new byte[8],
+            0,
             1, .. BitConverter.GetBytes(-5L),
             1, .. BitConverter.GetBytes(7L),
+            1, .. BitConverter.GetBytes(long.MaxValue),
         ];
-        long[] results = new long[4];
+        long[] results = new long[5];
 
-        Assert.Equal(36, SimdHelper.DeserializeBatchInt64(data, results));
-        Assert.Equal([9_000_000_000L, 0, -5L, 7L], results);
+        Assert.Equal(37, SimdHelper.DeserializeBatchInt64(data, results));
+        Assert.Equal([9_000_000_000L, 0, -5L, 7L, long.MaxValue], results);
     }
 
     [Fact]
-    public void DeserializeBatchDouble_ReadsTheFlagBlockThenTheValues()
+    public void DeserializeBatchDouble_ReadsInterleavedFlagsAndValues()
     {
-        // The double batch layout is the flags of the batch first, then the four values contiguously
-        // (unlike the int64/decimal readers, which interleave flag and value per item).
+        // 1 flag + 8 value bytes per item; a NULL consumes only its flag byte. Five items — wider than the
+        // AVX2 block this method used to read — so the same fixture runs on x64 and on the ARM macOS runner.
         byte[] data =
         [
-            1, 1, 0, 1,
-            .. BitConverter.GetBytes(2.5),
-            .. BitConverter.GetBytes(-0.25),
-            .. BitConverter.GetBytes(9.0), // reserved bytes behind a null flag: must be ignored
-            .. BitConverter.GetBytes(1.5),
+            1, .. BitConverter.GetBytes(2.5),
+            1, .. BitConverter.GetBytes(-0.25),
+            0,
+            1, .. BitConverter.GetBytes(1.5),
+            1, .. BitConverter.GetBytes(-7.75),
         ];
-        double[] results = new double[4];
+        double[] results = new double[5];
 
-        Assert.Equal(36, SimdHelper.DeserializeBatchDouble(data, results));
-        Assert.Equal([2.5, -0.25, 0.0, 1.5], results);
+        Assert.Equal(37, SimdHelper.DeserializeBatchDouble(data, results));
+        Assert.Equal([2.5, -0.25, 0.0, 1.5, -7.75], results);
     }
 
     [Fact]
