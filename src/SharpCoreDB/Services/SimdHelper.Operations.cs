@@ -908,12 +908,12 @@ public static partial class SimdHelper
                 for (; i < vectorizedLength; i += 8)
                 {
                     Vector128<ushort> data = AdvSimd.LoadVector128((ushort*)(srcPtr + i));
-                    
-                    // Narrow to bytes (extracts lower byte of each ushort)
+
+                    // Narrow to bytes (keeps the low byte of each ushort) and store exactly eight bytes.
+                    // ToVector128Unsafe() leaves the upper lane undefined, so storing it wrote 16 bytes —
+                    // past the encoded output and past the buffer when destination.Length == source.Length.
                     Vector64<byte> narrowed = AdvSimd.ExtractNarrowingSaturateLower(data);
-                    
-                    // Store 8 bytes
-                    AdvSimd.Store(dstPtr + i, narrowed.ToVector128Unsafe());
+                    *(ulong*)(dstPtr + i) = narrowed.AsUInt64().ToScalar();
                 }
             }
 
