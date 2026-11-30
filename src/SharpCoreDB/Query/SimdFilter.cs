@@ -52,10 +52,19 @@ public static class SimdFilter
     /// <returns>Element count of the widest supported vector, or 1 when only the scalar path is available.</returns>
     public static int VectorSize<T>()
         where T : struct
-        => Avx512F.IsSupported ? Vector512<T>.Count
-            : Avx2.IsSupported ? Vector256<T>.Count
-            : Sse2.IsSupported ? Vector128<T>.Count
-            : 1;
+    {
+        if (Avx512F.IsSupported)
+        {
+            return Vector512<T>.Count;
+        }
+
+        if (Avx2.IsSupported)
+        {
+            return Vector256<T>.Count;
+        }
+
+        return Sse2.IsSupported ? Vector128<T>.Count : 1;
+    }
 
     // ========================================
     // Integer Filters

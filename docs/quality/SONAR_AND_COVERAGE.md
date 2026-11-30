@@ -9,6 +9,28 @@ owner action. It exists so the same investigation is not repeated and so the two
 
 Gate definitions live in SonarCloud, not in this repository. Current status on `master`: **OK**.
 
+### Issue backlog (2026-11-30): 307 open findings, triaged by rule
+
+SonarCloud **automatic analysis** reports 307 open issues (all `CODE_SMELL`; no open bug or
+vulnerability). Read by rule, and what was decided:
+
+| Rule | Count | Decision |
+|---|---|---|
+| `csharpsquid:S3776` cognitive complexity | 80 (+11 in PowerShell tooling) | **Accepted by design** in the SQL parser/generator and the SIMD dispatch chains. Splitting those methods would add call frames and indirection to hot paths the gates measure — the same reason the code already carries `// NOSONAR:S3776 - <reason>` on `SingleFileTable.UpdateAffectedCount`, `UpdateBatch` and `Insert`. New methods that trip the rule get the same annotated suppression with the reason, not a refactor. |
+| `csharpsquid:S1192` repeated string literal | 33 (17 in `SqlParser.InformationSchema.cs`, 14 in the comparative benchmark) | **Accepted**: the literals are the SQL standard's column names (`table_catalog`, `ordinal_position`, …). A constant would introduce a second name for the same standard token and make the row builders harder to read against the spec. |
+| `csharpsquid:S3358` nested ternary | 28 | **Fixed (24 sites)** on 2026-11-30 across `Table.CRUD`, `Table.UniqueKeys`, `SqlOrderBy`, `SqlScalarExpression`, `SqlParser.DML`, `SqlParser.InformationSchema`, `SubqueryExecutor`, `SimdAggregates`, `PlatformOptimizations`, `SimdFilter`. The remainder are re-reported at stale line numbers (automatic analysis ran before the fixes; see below). |
+| `csharpsquid:S3267` loop can be simplified with LINQ | 25 (mostly `SharpCoreDB.VectorSearch` and the search index) | **Rejected**: a LINQ rewrite allocates an enumerator and a delegate per row on paths the performance brief measures. S127 (below) and this rule are the two where "simpler" costs throughput. |
+| `csharpsquid:S127` loop counter modified in body | 24 | **Accepted**: the SQL scanners advance the index over quotes, escapes and parentheses by design (`SqlLiteralScanner`, `SqlInPredicate`, `SqlLikePattern`, `PreparedStatements`). The rule's suggested rewrite would need an explicit state machine for the same result. |
+| `csharpsquid:S4136` / `S2325` / `S108` / `S2094` / `S3871` / `S3376` / `S6588` / `S1125` / `S1481` / `S2589` / `S1066` / `S3928` / `S6667` / `S3218` / `S2696` / `S1939` / `S1133` / `S2933` / `S3247` / `S3626` / `S4144` / `S1694` / `S125` | 1–9 each | **Triaged individually**; several are stale (they name members that use instance state, e.g. `HasTriggersFor` reads `_triggers`/`_triggerLock`) and most of the rest sit in `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/Program.cs` or tooling scripts. The live ones are fixed as the files are touched. |
+| `powershelldre:S8677` / `S8657` / `S8659`, `typescript:S7503` / `S9382`, `javascript:S9382`, `shell:S7677`, `githubactions:S7689`, `python:S6546`, `Web:S9379` | 1–18 each | Tooling scripts and the demo web pages, not the engine. Triaged when those files change. |
+
+**Why the line numbers are stale:** automatic analysis runs on a pushed commit, so its findings name
+the revision it last saw. Several reported sites (e.g. `Table.CRUD.cs:2776`) now hold comments or
+already-refactored code. Read a finding against the **current** file before acting on it — the
+2026-11-30 pass fixed 24 real sites this way and left the rest for the next push's re-analysis.
+
+### Gate conditions (state on `master`)
+
 | Condition | Threshold | Value | Note |
 |---|---|---|---|
 | New reliability rating | A | A | 1.0 |
@@ -66,6 +88,50 @@ Two different systems report coverage today, and neither is Sonar:
   excluded with `Category!=Allocation`.
 - **codecov.** `artifacts/coverage/*.cobertura.xml` is uploaded unpinned to codecov, which reports **42.51% of
   59,211 lines** on `master` (2026-11-13) and enforces the 50%-of-new-lines patch status.
+
+### Measured coverage (2026-11-30, `perf/002-sqlite-update-delete-parity`)
+
+`pwsh tools/measure-coverage.ps1 -Filter 'Category!=Debug&Category!=Manual&Category!=Performance&Category!=Allocation'`
+run over the four CI suites, all green (3 060 + 255 + 116 + 96 tests):
+
+| Assembly | Lines | Covered | Rate |
+|---|---|---|---|
+| `SharpCoreDB` (engine) | 44,026 | 25,058 | **56.92%** |
+| `SharpCoreDB.Functional.Linq2DB` | 225 | 212 | 94.22% |
+| `SharpCoreDB.VectorSearch` | 2,302 | 1,934 | 84.01% |
+| `SharpCoreDB.Graph` | 1,813 | 1,223 | 67.46% |
+| `SharpCoreDB.Data.Provider` | 828 | 379 | 45.77% |
+| `SharpCoreDB.EntityFrameworkCore` | 2,525 | 1,006 | 39.84% |
+| `SharpCoreDB.Extensions` | 2,100 | 335 | 15.95% |
+| `SharpCoreDB.Client` | 326 | 35 | 10.74% |
+| `SharpCoreDB.Functional` | 456 | 45 | 9.87% |
+| `SharpCoreDB.Distributed` | 5,660 | 475 | 8.39% |
+| `SharpCoreDB.Graph.Advanced` | 1,629 | 64 | 3.93% |
+| `SharpCoreDB.Client.Protocol` | 901 | 0 | 0.00% |
+| **TOTAL** | **62,791** | **30,766** | **49.00%** |
+
+Baseline in this session was **47.89%** (30,104 / 62,864) with the same filter; the four suites added on
+2026-11-30 (`SimdHelperTests`, `PageBasedAdapterTests`, `CorruptionDetectorTests`, `SingleFileKeyMoveTests`)
+moved the engine assembly 55.32% → 56.92%.
+
+### The target: a tiered floor, because 90% of the whole repository is a different project
+
+A 90% whole-repository line rate would need **56,512 covered lines — 25,746 more than today**, i.e. more
+than the entire engine assembly's current coverage again, across 12 assemblies and their own fixtures
+(protocol, distributed, EF Core, Graph.Advanced). Written down honestly: that is a multi-month body of work,
+not a session's, and a blanket number also hides where the risk is. The floors below are the actionable
+version, and `tools/measure-coverage.ps1 -Floor` can enforce any of them per run:
+
+| Tier | Assemblies | Floor now | Next gate |
+|---|---|---|---|
+| Core engine | `SharpCoreDB` | **50%** (measured 56.92%) | 60% when the `SqlParser`/`Table` partials gain their case matrices |
+| Adapters with real suites | `VectorSearch` 84.01%, `Graph` 67.46%, `Data.Provider` 45.77%, `EntityFrameworkCore` 39.84%, `Functional.Linq2DB` 94.22% | peak −2 (the codecov rule) | raise each as its own suite grows |
+| Optional packages with little or no suite | `Distributed` 8.39%, `Graph.Advanced` 3.93%, `Extensions` 15.95%, `Functional` 9.87%, `Client`/`Client.Protocol` | none yet | a suite per package, then a floor |
+| Generated / unreachable-branch code | `SharpCoreDBJsonContext` (source-generated), SIMD fallbacks off-CPU | excluded where codecov.yml excludes it | — |
+
+Read a rate as "lines executed", never as "behaviour pinned": mutation testing (`docs/quality/MUTATION_TESTING.md`)
+is the second question, and a slice can be green at 70% line coverage and 30% mutation score. The two belong
+together.
 
 **Sonar has no coverage measures at all**, because the project is analysed by SonarCloud *automatic analysis*,
 which cannot import a coverage report. That is also why the gate's `new_coverage` condition shows an empty value:

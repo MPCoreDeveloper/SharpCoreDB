@@ -1,6 +1,6 @@
 # SharpCoreDB Documentation Index
 
-**Status:** Active documentation set (`2.1.0` — net11.0 / C# 15 preview on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
+**Status:** Active documentation set (`2.2.1` — net11.0 / C# 15 preview on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
 
 ## 0. Manual (start here)
 
@@ -203,7 +203,7 @@ guide explaining when SharpCoreDB is fastest.
 - `../.github/CODING_STANDARDS.md`
 - `../.github/SIMD_STANDARDS.md`
 - `quality/SONAR_AND_COVERAGE.md` — SonarCloud gate and coverage state
-- `quality/MUTATION_TESTING.md` — Stryker.NET setup, calibrated baseline, the blocked engine-project scope
+- `quality/MUTATION_TESTING.md` — Stryker.NET setup, calibrated baselines per slice, and the engine-project scope (runnable since 2026-11-13 with a `test-case-filter`)
 
 ## Documentation Governance
 

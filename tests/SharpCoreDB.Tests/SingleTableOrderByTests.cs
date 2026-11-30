@@ -102,9 +102,7 @@ public sealed class SingleTableOrderByTests : IDisposable
         Assert.Equal(expectedIds, ids);
     }
 
-    [Fact(Skip = "Single-file storage does not record a column's declared COLLATE (it is neither parsed nor persisted, " +
-                 "and its WHERE evaluator has no collation support): an owner decision on extending the column-entry " +
-                 "format is pending. See docs/sharpcoredb-known-issues.md, 'Single-file storage ignores COLLATE'.")]
+    [Fact]
     public void OrderBy_ColumnDeclaredNoCase_OnSingleFile_SortsCaseInsensitively()
     {
         var db = Open("single-file");

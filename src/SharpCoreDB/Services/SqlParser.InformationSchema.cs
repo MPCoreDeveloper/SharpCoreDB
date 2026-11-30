@@ -800,13 +800,18 @@ public partial class SqlParser
             var column = ResolveInformationSchemaOrderColumn(spec, projection, declaredColumns);
             object? KeySelector(Dictionary<string, object> row) => row.TryGetValue(column, out var value) ? value : null;
 
-            ordered = ordered is null
-                ? descending
+            if (ordered is null)
+            {
+                ordered = descending
                     ? rows.OrderByDescending(KeySelector, InformationSchemaValueComparer.Instance)
-                    : rows.OrderBy(KeySelector, InformationSchemaValueComparer.Instance)
-                : descending
+                    : rows.OrderBy(KeySelector, InformationSchemaValueComparer.Instance);
+            }
+            else
+            {
+                ordered = descending
                     ? ordered.ThenByDescending(KeySelector, InformationSchemaValueComparer.Instance)
                     : ordered.ThenBy(KeySelector, InformationSchemaValueComparer.Instance);
+            }
         }
 
         return ordered?.ToList() ?? rows;
