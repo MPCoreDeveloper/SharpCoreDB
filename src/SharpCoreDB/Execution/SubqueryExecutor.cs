@@ -459,9 +459,18 @@ public sealed class SubqueryExecutor
         foreach (var item in orderBy.Items)
         {
             var key = AstExecutor.OrderKeySelector(item);
-            ordered = ordered is null
-                ? item.IsAscending ? rows.OrderBy(key, SqlOrderBy.KeyComparer.Instance) : rows.OrderByDescending(key, SqlOrderBy.KeyComparer.Instance)
-                : item.IsAscending ? ordered.ThenBy(key, SqlOrderBy.KeyComparer.Instance) : ordered.ThenByDescending(key, SqlOrderBy.KeyComparer.Instance);
+            if (ordered is null)
+            {
+                ordered = item.IsAscending
+                    ? rows.OrderBy(key, SqlOrderBy.KeyComparer.Instance)
+                    : rows.OrderByDescending(key, SqlOrderBy.KeyComparer.Instance);
+            }
+            else
+            {
+                ordered = item.IsAscending
+                    ? ordered.ThenBy(key, SqlOrderBy.KeyComparer.Instance)
+                    : ordered.ThenByDescending(key, SqlOrderBy.KeyComparer.Instance);
+            }
         }
 
         return [.. ordered!];

@@ -259,12 +259,19 @@ public static partial class SimdHelper
                     int batchOffset = batch * batchSize;
                     int dataOffset = batch * (1 + 8) * batchSize;
 
-                    // Load 4 double values with null handling
-                    var values = Avx.LoadVector256((double*)(dataPtr + dataOffset + batchSize)); // Skip null flags
-
-                    // Apply null masking (simplified - assumes no nulls for performance)
-                    // In production, would need proper null flag processing
+                    // Layout: the batch's null flags first (one byte each), then the values contiguously.
+                    var values = Avx.LoadVector256((double*)(dataPtr + dataOffset + batchSize));
                     Avx.Store(resultPtr + batchOffset, values);
+
+                    // A zero flag means null: write 0.0 for that slot. Up to 2.1.4 the vector path skipped
+                    // this ("assumes no nulls for performance") and returned the reserved bytes as a value.
+                    for (int i = 0; i < batchSize; i++)
+                    {
+                        if (dataPtr[dataOffset + i] == 0)
+                        {
+                            results[batchOffset + i] = 0.0;
+                        }
+                    }
 
                     processed += batchSize;
                     bytesConsumed += batchSize * 9;
@@ -285,8 +292,17 @@ public static partial class SimdHelper
                     int batchOffset = batch * batchSize;
                     int dataOffset = batch * (1 + 8) * batchSize;
 
+                    // Layout: the batch's null flags first (one byte each), then the values contiguously.
                     var values = Sse2.LoadVector128((double*)(dataPtr + dataOffset + batchSize));
                     Sse2.Store(resultPtr + batchOffset, values);
+
+                    for (int i = 0; i < batchSize; i++)
+                    {
+                        if (dataPtr[dataOffset + i] == 0)
+                        {
+                            results[batchOffset + i] = 0.0;
+                        }
+                    }
 
                     processed += batchSize;
                     bytesConsumed += batchSize * 9;

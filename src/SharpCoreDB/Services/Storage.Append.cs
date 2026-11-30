@@ -702,21 +702,24 @@ public partial class Storage
         {
             if (inTransaction)
             {
-                // Only records already flushed to disk (offset below the buffered-appends boundary)
-                // can be overwritten in place; still-buffered records fall back to append.
-                if (!bufferedFileBaseLengths.TryGetValue(path, out long baseLength))
-                {
-                    baseLength = File.Exists(path) ? new FileInfo(path).Length : 0;
-                    bufferedFileBaseLengths[path] = baseLength;
-                }
-
-                if (offset + 4 + recordLength > baseLength)
-                {
-                    return false;
-                }
-
                 lock (appendLock)
                 {
+                    // Only records already flushed to disk (offset below the buffered-appends boundary)
+                    // can be overwritten in place; still-buffered records fall back to append.
+                    // The base-length cache is a plain Dictionary and is therefore resolved INSIDE this
+                    // lock: the contiguous fast-patch batch calls this method from parallel workers
+                    // (plan 006 US2), and an outside-the-lock read/write would race on it.
+                    if (!bufferedFileBaseLengths.TryGetValue(path, out long baseLength))
+                    {
+                        baseLength = File.Exists(path) ? new FileInfo(path).Length : 0;
+                        bufferedFileBaseLengths[path] = baseLength;
+                    }
+
+                    if (offset + 4 + recordLength > baseLength)
+                    {
+                        return false;
+                    }
+
                     if (!bufferedOverwrites.TryGetValue(path, out var overwrites))
                     {
                         overwrites = new Dictionary<long, byte[]>();

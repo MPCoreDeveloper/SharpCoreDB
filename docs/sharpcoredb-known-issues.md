@@ -13,7 +13,7 @@ SharpCoreDB repository: <https://github.com/MPCoreDeveloper/SharpCoreDB/issues>
 
 ---
 
-## 1. 🔴 Table data is NOT encrypted even with `EnableBatchEncryption=true`
+## 1. ✅ FIXED — Table data is NOT encrypted even with `EnableBatchEncryption=true`
 
 > ✅ **RESOLVED (opt-in).** Storage now supports per-record AES-256-GCM at-rest encryption
 > behind `DatabaseConfig.EnableAtRestRecordEncryption` — **default `true` since the v2.1 flip
@@ -61,7 +61,7 @@ when `!noEncryption`, and `FlushBufferedAppends` should actually write the encry
 
 ---
 
-## 2. 🟠 `Table.Insert` throws `ArgumentOutOfRangeException` after reopening a database
+## 2. ✅ FIXED — `Table.Insert` throws `ArgumentOutOfRangeException` after reopening a database
 
 > ✅ **RESOLVED (verified 2026-10-10, 2.1.0).** `Database.Core.Load()` now pads *all seven* per-column
 > lists to `Columns.Count`, including the two this report found short:
@@ -89,7 +89,7 @@ column count.
 
 ---
 
-## 3. 🟠 Single-file (.scdb) mode has a no-op B-tree index
+## 3. ✅ FIXED — Single-file (.scdb) mode has a no-op B-tree index
 
 > ✅ **RESOLVED (verified 2026-10-10, 2.1.0).** `SingleFileTable` now keeps a primary-key hash index
 > (`_pkIndex`, marked "Issue A1" in `src/SharpCoreDB/SingleFileTable.cs`) built from the PK column, so
@@ -115,15 +115,26 @@ mode.
 
 ---
 
-## 4. 🟡 No read-after-write consistency without an explicit `Flush()`
+## 4. ✅ FIXED — No read-after-write consistency without an explicit `Flush()`
 
-> ✅ **RESOLVED (verified 2026-10-10, 2.1.0).** `Database.ExecuteQuery` now flushes pending **batch**
+> ✅ **RESOLVED in two layers.** (1) 2026-10-10, 2.1.0 — `Database.ExecuteQuery` flushes pending **batch**
 > writes before running the query (`src/SharpCoreDB/Database/Execution/Database.Execution.cs`,
 > "FIX (Known Issue 4)"), so rows written through `ITable.Insert` / `UpdateByPrimaryKey` are visible to
 > `FindByPrimaryKey` / `Select()` without an explicit `db.Flush()`. One asymmetry is deliberate and
 > documented in the code: a plain `_metadataDirty` flag is *not* flushed, because SQL `INSERT`s are
 > already visible in-memory on the default engine and a blanket metadata flush there costs more than it
 > buys. `IDatabase.Flush()` remains the explicit durability boundary.
+>
+> (2) **2026-11-30 — the storage-provider layer, found by the first `PageBasedAdapter` test ever written.**
+> `SingleFileStorageProvider.WriteBlockAsync` only *queues* the bytes for the write-behind worker, and
+> `ReadBlockAsync` read the file without draining the queue: a read issued in between saw the zero fill of
+> an unwritten region, reported a checksum mismatch and *repaired the registry entry to match the zeros*, so
+> the block was lost even to later reads (a `PageBasedAdapter` insert therefore failed with `Page full`).
+> `ReadBlockAsync` now flushes pending writes before reading, and the pending-writes flag is cleared only
+> when the queue is empty (a write enqueued during a flush was hidden from `HasPendingChanges`, letting
+> `FlushAsync` early-return and leave it queued). Pinned by
+> `PageBasedAdapterTests.Insert_ThenRead_RoundTripsTheRecord` and `Reopen_SeesThePersistedTableAndItsRecords`;
+> see `docs/CHANGELOG.md` `[Unreleased] → Fixed`.
 
 **Location:** `src/SharpCoreDB/Database/Execution/Database.Execution.cs`
 
@@ -143,7 +154,7 @@ explicit `IDatabase.Flush()` perform.)
 
 ---
 
-## 5. 🟡 SQL parameter validation does not match `@`-prefixed keys
+## 5. ✅ FIXED — SQL parameter validation does not match `@`-prefixed keys
 
 > ✅ **RESOLVED (verified 2026-10-10, 2.1.0).** `SqlQueryValidator` normalises keys before comparing:
 > `NormalizeKey` strips a leading `@` or `:` (its comment states "a @-prefixed key and an unprefixed key
@@ -166,7 +177,7 @@ its behavior is consistent with `SqlParser.ResolveParameter`.
 
 ---
 
-## 6. 🟡 `INTEGER` columns map to Int32 instead of Int64
+## 6. 🟡 `INTEGER` columns map to Int32 instead of Int64 (opt-in exists for SQLite affinity)
 
 > ⚠️ **STILL TRUE BY DEFAULT, with an opt-in (verified 2026-10-10, 2.1.0).** `INTEGER` →
 > `DataType.Integer` (Int32) remains the default, for backward compatibility with existing databases and
@@ -474,9 +485,20 @@ persisted as `ColumnFlags.Unique`, but no write path checks it. **Why it is open
 
 ---
 
-## 10. 🟡 OPEN (owner decision) — Single-file storage ignores a column's declared `COLLATE`
+## 10. ✅ FIXED (plan 009, D2=A) — Single-file storage ignores a column's declared `COLLATE`
 
-> ⚠️ **STILL TRUE (verified 2026-11-17), pending an owner decision** on the column-entry format extension below.
+> ✅ **FIXED (2026-11-30, `specs/009-owner-decisions` D2=A).** The owner approved the format extension:
+> the collation is persisted in free bits 8–11 of `ColumnDefinitionEntry.Flags` (a file written before
+> decodes to 0 = BINARY, i.e. its old behaviour, so old files keep working). `COLLATE NOCASE | RTRIM |
+> BINARY | UNICODE` is parsed by the single-file DDL, reloaded on reopen, honoured by the WHERE evaluator
+> (`=`, ranges, BETWEEN — the ordinal fast path is bypassed for such a column), by ORDER BY, and by key
+> uniqueness (the tuple key canonicalises through `CanonicalKeyPart`: upper-invariant for NOCASE, trimmed
+> for RTRIM, culture-upper for UNICODE). The last part was still wrong after the first delivery: RTRIM
+> compared ordinally and a NOCASE key accepted `'aa'` and `'AA'` as distinct rows while `WHERE k = 'AA'`
+> matched both — fixed on 2026-11-30. Pinned by `SingleFileCollationTests` (WHERE equality/range/BETWEEN,
+> BINARY staying case-sensitive, ORDER BY, RTRIM, reopen) and the `NoCaseKey_*` / `RTrimKey_*` cases in
+> `SingleFileKeyMoveTests`. The previously skipped
+> `SingleTableOrderByTests.OrderBy_ColumnDeclaredNoCase_OnSingleFile_SortsCaseInsensitively` runs and passes.
 
 Found 2026-11-17. On single-file storage `CREATE TABLE t (name TEXT COLLATE NOCASE)` behaves as BINARY: `WHERE
 name = 'X'` does not match `'x'`, and `ORDER BY name` sorts case-sensitively. Directory storage honours it.
@@ -485,25 +507,26 @@ Three gaps make it up: the single-file `CREATE TABLE` parser (`DatabaseExtension
 single-file column entry (`ColumnDefinitionEntry`, 48 bytes) has no collation field; and the single-file WHERE
 evaluator (`SingleFileTable.EvaluateSingleCondition`) is static and has no collation support.
 
-**Decision needed:** persisting the collation means claiming spare bits of `ColumnDefinitionEntry.Flags` (bits 8–11
-would hold `CollationType`; a file written before reads as 0 = BINARY, today's behaviour). That is compatible with
-`docs/manual/upgrade-and-downgrade.md` — old files keep working, downgrade is already unsupported — but it is an
-on-disk format extension. A `Locale(…)` collation would still need a name field. Pinned by the skipped
-`SingleTableOrderByTests.OrderBy_ColumnDeclaredNoCase_OnSingleFile_SortsCaseInsensitively`.
+**Decision needed (given):** persisting the collation meant claiming spare bits of `ColumnDefinitionEntry.Flags` (bits 8–11
+hold `CollationType`; a file written before reads as 0 = BINARY, today's behaviour). That is compatible with
+`docs/manual/upgrade-and-downgrade.md` — old files keep working, downgrade is already unsupported. A
+`Locale(…)` collation would still need a name field.
 
 ---
 
-## 11. 🔴 OPEN (owner decision) — PRIMARY KEY uniqueness and composite keys
+## 11. ✅ FIXED (plan 009, D1=A) — PRIMARY KEY uniqueness and composite keys
 
-> ⚠️ **STILL TRUE for single-file storage (verified 2026-11-17), pending an owner decision** on modelling composite
-> keys there. Single-file enforcement was implemented and backed out because of the compatibility hazard below.
-> **Directory storage is fixed for tables created from `fix/composite-keys-update-atomicity-orderby` on:** a composite
-> key — table-level `PRIMARY KEY (a, b)`, `CONSTRAINT name PRIMARY KEY (a, b)`, or `PRIMARY KEY` written on several
-> columns as EF Core's `EnsureCreated` writes it — is enforced as SQLite enforces it in a rowid table: a UNIQUE
-> constraint over all its columns, the row id staying the storage key (`CompositeKeyTests`). A directory table created
-> earlier keeps the key it was created with (its last key column; the other columns were never recorded) and needs to
-> be re-created to drop the false violations. The table-level form was worse than described below: it was read as a
-> column called `PRIMARY` (or `CONSTRAINT`) that became the key, always NULL, so such a table held one row.
+> ✅ **FIXED (2026-11-30, `specs/009-owner-decisions` D1=A).** Single-file tables created by this version
+> persist **every** key column and set a marker bit (6) in the table entry, and the key tuple's uniqueness is
+> enforced on INSERT, multi-row INSERT and every UPDATE path; files written before the marker stay unenforced
+> (their key columns were never recorded, and enforcing there could reject legitimate rows). A composite key
+> is enforced as SQLite enforces it in a rowid table: a UNIQUE constraint over all its columns. The 2026-11-30
+> follow-up closed the remaining write paths and made the check atomic: all four UPDATE paths validate the
+> prospective tuple **before** the first write (one shared `ApplyMatchedUpdates`), `UpdateByPrimaryKey` had no
+> uniqueness check at all, and `DELETE FROM t` without a WHERE clause left every key claimed. Pinned by the
+> enabled single-file cases in `PrimaryKeyUniquenessTests`, `CompositeKeyTests` (all modes) and
+> `SingleFileKeyMoveTests` (17 cases, 9 red before). Directory storage was fixed on
+> `fix/composite-keys-update-atomicity-orderby` earlier (see below).
 
 Found 2026-11-17 while fixing single-file constraint enforcement.
 
@@ -535,11 +558,11 @@ single-file cases in `PrimaryKeyUniquenessTests`.
 | 1 | Table data not encrypted | 🔴 High | Provider-level AES-256-GCM | **Fixed** — per-record AES-256-GCM on by default (`EnableAtRestRecordEncryption`), flippable since 2026-09-13 |
 | 2 | `Table.Insert` AOORE after reopen | 🟠 Medium | `RepairTableSchemaLists()` | **Fixed** — `Load()` pads every per-column list |
 | 3 | Single-file no-op index | 🟠 Medium | Directory mode forced | **Fixed** — `SingleFileTable` keeps a PK hash index |
-| 4 | No read-after-write flush | 🟡 Low | Flush calls in provider | **Fixed** — `ExecuteQuery` flushes pending batch writes |
+| 4 | No read-after-write flush | 🟡 Low | Flush calls in provider | **Fixed in two layers** — `ExecuteQuery` flushes pending batch writes; the storage provider drains its write-behind queue before a block read (§4) |
 | 5 | SQL validator `@` prefix | 🟡 Low | Keys without `@` prefix | **Fixed** — `NormalizeKey` strips `@` / `:` |
 | 6 | INTEGER → Int32 | 🟡 Low | `BIGINT` columns | **Still the default** — opt in with `UseSqliteIntegerAffinity` |
 | 7 | Bound text re-parsed as SQL | 🔴 High | Write through `ITable.Insert` instead of SQL text | **Fixed** — one `SqlLiteralScanner` (SQL/SQLite: a doubled quote is one quote, a backslash is data) behind every scanner; `ParseValue` strips one pair and un-collapses doubling; a tuple with too many values is rejected. `ParameterLiteralRoundTripTests` 74/74 |
-| 8 | PK-changing UPDATE loses/duplicates a row | 🔴 High | — | **Fixed on directory storage** — every UPDATE path validates the new key first; single-file part tracked in §11 |
-| 9 | Column `UNIQUE` not enforced | 🟠 Medium | — | **Fixed on directory storage** — automatic unique index, composite `UNIQUE (a, b)` included; single-file still open (format decision, §10/§11) |
-| 10 | Single-file ignores `COLLATE` | 🟡 Low | — | **Open, owner decision** — needs a column-entry format extension (§10) |
-| 11 | PK uniqueness / composite keys | 🔴 High | — | **Fixed on directory storage for new tables** (composite key = UNIQUE over its columns); **open, owner decision** for single-file storage, which enforces no PK uniqueness (§11) |
+| 8 | PK-changing UPDATE loses/duplicates a row | 🔴 High | — | **Fixed on both storage modes** — every UPDATE path validates the prospective key before writing; single-file moved to one shared atomic applier on 2026-11-30 (`ApplyMatchedUpdates`) |
+| 9 | Column `UNIQUE` not enforced | 🟠 Medium | — | **Fixed on directory storage** — automatic unique index, composite `UNIQUE (a, b)` included; single-file column-level `UNIQUE` remains open (PK/composite keys are fixed, §11) |
+| 10 | Single-file ignores `COLLATE` | 🟡 Low | — | **Fixed (D2=A)** — parsed, persisted (flags bits 8–11), reloaded, honoured in WHERE/ORDER BY/keys; RTRIM and collation-aware key uniqueness added 2026-11-30 (§10) |
+| 11 | PK uniqueness / composite keys | 🔴 High | — | **Fixed (D1=A)** on both modes for tables created by this version — every key column persisted + marker bit, tuple uniqueness on INSERT/multi-row/UPDATE; older files stay unenforced by design (§11) |
