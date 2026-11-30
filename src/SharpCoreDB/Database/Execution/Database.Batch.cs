@@ -1798,6 +1798,7 @@ public partial class Database
 
         if (!isReadOnly && statements.Any(IsSchemaChangingCommand))
         {
+            _schemaDirty = true;
             SaveMetadata();
         }
     }

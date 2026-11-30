@@ -91,6 +91,28 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
     // Track if metadata needs to be flush
     private bool _metadataDirty;
 
+    /// <summary>
+    /// Diagnostic counter: how many times <see cref="SaveMetadata"/> has serialized and written the
+    /// schema on this instance. Visible to the test assembly (<c>SharpCoreDB.Tests</c> via
+    /// <c>InternalsVisibleTo</c>) so <c>DatabaseFlushMetadataTests</c> can prove that a data-only
+    /// <see cref="Flush"/> does not rewrite the schema (issue #532). Not part of the public API.
+    /// </summary>
+    internal int MetadataSaveCount { get; private set; }
+
+    /// <summary>
+    /// True when the schema (table/column/constraint set) changed since the last
+    /// <see cref="SaveMetadata"/> persisted it. This is deliberately separate from
+    /// <see cref="_metadataDirty"/>: the latter tracks pending <b>data</b> writes (set by INSERT/UPDATE/
+    /// DELETE and consumed by the SELECT-visibility flush), whereas this flag tracks <b>schema</b>
+    /// changes only. <see cref="Flush"/> consults it so a data-only flush no longer re-serializes every
+    /// table's metadata (issue #532) — the schema is persisted eagerly on the DDL path by
+    /// <see cref="ForceSave"/> and by the batch dispatcher, so this flag is normally already clear by
+    /// the time a data-only flush runs. It remains the source of truth for
+    /// <see cref="SaveMetadata"/>'s dirty gate and a safety net for any future schema path that defers
+    /// the save.
+    /// </summary>
+    private bool _schemaDirty;
+
     // ✅ 1.9.5: ULID encoding generation of this database.
     // true  = created by 1.9.5+ (or already migrated) → ULIDs are spec-compliant.
     // false = created before 1.9.5 → may contain legacy-encoded ULIDs, see MigrateLegacyUlids().
@@ -552,6 +574,8 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
     /// </summary>
     private void SaveMetadata()
     {
+        MetadataSaveCount++;
+
         // v2 (AOT readiness): strongly-typed DTO preserves the legacy anonymous-type JSON shape.
         var tablesList = tables.Values.OfType<Table>().Select(t => new TableMetadataDto
         {
@@ -620,6 +644,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
         }
         
         _metadataDirty = false;
+        _schemaDirty = false;
     }
 
     /// <summary>
@@ -793,7 +818,17 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
                 storageEngine.Flush();
             }
             
-            SaveMetadata();
+            // Issue #532: only serialize the schema when it actually changed. A data-only flush used to
+            // call SaveMetadata() unconditionally, paying a full TableMetadataDto build + JSON
+            // serialization + meta.dat rewrite on every per-row durability barrier (~1.45 ms/op NTFS,
+            // ~25 ms/op ReFS). The DDL path persists the schema eagerly through ForceSave(), so
+            // _schemaDirty is clear here on a data-only flush and this branch is skipped. The data
+            // flush above (WAL batch buffer, tables, storage provider, storage engine) is unchanged, so
+            // durability is untouched.
+            if (_schemaDirty)
+            {
+                SaveMetadata();
+            }
             _metadataDirty = false;
         }
         catch (Exception ex)

@@ -100,6 +100,23 @@ public class DatabaseConfig
     /// <c>docs/performance/INSERT_UPDATE_PERFORMANCE_PLAN.md</c> §3-1c and §3-1d.
     /// </para>
     /// <para>
+    /// <b>Behaviour change in 2.2.0 (issue #531):</b> this property defaulted to <see langword="false"/>
+    /// up to 2.0.0.x and defaults to <see langword="true"/> on the 2.2.0 line. Beyond the write/scan
+    /// costs above, consumers upgrading from 2.0.0.x see a <b>point-read cost</b>: every point read
+    /// decrypts the record envelope, measured at <b>≈1.66×</b> (≈40% of read throughput) on a store
+    /// whose payloads the caller already seals itself. The secure default is deliberate (the
+    /// constitution requires encryption at rest), so this is documented rather than flipped back; it is
+    /// recorded here and in <c>docs/CHANGELOG.md</c> so an upgrade is not mistaken for a regression.
+    /// </para>
+    /// <para>
+    /// <b>Interaction with <see cref="EnableBatchEncryption"/>:</b> the two are different layers.
+    /// <see cref="EnableBatchEncryption"/> batches the encryption of rows during a bulk write (fewer
+    /// cipher calls on a large insert) but still ends with the same encrypted record format. This
+    /// property is the per-record at-rest <i>posture</i> — what the data file holds on disk, read back
+    /// one record at a time. Turning batch encryption on does not remove the per-record point-read
+    /// decryption cost described above; it only makes the bulk write cheaper.
+    /// </para>
+    /// <para>
     /// ⚠️ FORMAT: a file is encrypted only when it was CREATED with this option on. A pre-existing
     /// plaintext database stays byte-for-byte readable and is never mixed with encrypted records — but
     /// its tables are upgraded to the encrypted format when they are compacted, because compaction
