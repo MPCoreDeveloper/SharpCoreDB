@@ -5842,6 +5842,10 @@ from the intended regime, not a silent default.
 
 - Verification: build **0 errors**; **4 968 / 0 / 1** across 17 suites; gate **PASSED** (8/8 `ok`); quiet-machine
   state as documented (WSearch the only finding, privilege-limited).
+- **Confirmation run (cleanly invoked, `dotnet run … -- --gate`, no wrapper quoting):** PASSED again, 8/8 `ok` —
+  raw INSERT 1,06× · raw READ 1,00× · raw UPDATE **1,19×** · raw DELETE 1,06× · default INSERT 1,13× ·
+  default READ 1,20× · default UPDATE 1,12× · default DELETE 1,00× — with an empty stderr, so the first run's
+  quoting artefact is confirmed harmless and the verdict reproduces.
 - Commit: this worklog addendum + the `PROJECT_STATUS` verification line, on
   `perf/002-sqlite-update-delete-parity`, pushed. No `src`/test change was needed — this entry records a
   verification, not a fix.
