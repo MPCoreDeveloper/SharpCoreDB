@@ -319,8 +319,12 @@ public partial class Database
             
             return type switch
             {
-                DataType.Integer => int.TryParse(value, out var i) ? i : 0,
-                DataType.Long => long.TryParse(value, out var l) ? l : 0L,
+                // A value that is a NUMBER but does not fit the column must not silently become 0: the
+                // single-statement path (SqlParser.ParseValue -> ParseInt32Checked) already throws the
+                // actionable message, and the batch path must agree — a silent 0 stores a value the
+                // caller never wrote. Text that is not a number keeps the historical lenient 0.
+                DataType.Integer => ParseIntegerForBatch(value, DataType.Integer),
+                DataType.Long => ParseIntegerForBatch(value, DataType.Long),
                 DataType.Real => double.TryParse(value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0.0,
                 DataType.Decimal => decimal.TryParse(value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var m) ? m : 0m,
                 DataType.Boolean => ParseBooleanFast(value),
@@ -329,6 +333,56 @@ public partial class Database
                 _ => value.ToString()
             };
         }
+
+        /// <summary>
+        /// Parses an INTEGER / BIGINT literal for the batch INSERT path. A value that is a <b>number</b> but
+        /// does not fit the column's type throws the same actionable message the single-statement path
+        /// (<c>SqlParser.ParseValue</c> → <c>ParseInt32Checked</c>) throws; text that is not a number keeps
+        /// the historical lenient 0. Before this, a too-large value was stored as 0 — silent corruption.
+        /// </summary>
+        /// <param name="value">The literal text (quotes already removed).</param>
+        /// <param name="type">The target column type (Integer or Long).</param>
+        /// <returns>The parsed value, or 0 for non-numeric text.</returns>
+        private static object ParseIntegerForBatch(ReadOnlySpan<char> value, DataType type)
+        {
+            if (type == DataType.Integer)
+            {
+                if (int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var intValue))
+                {
+                    return intValue;
+                }
+
+                if (IsNumericText(value))
+                {
+                    throw new InvalidOperationException(
+                        $"Value '{value}' exceeds the Int32 range for an INTEGER column. " +
+                        "Declare the column as BIGINT or LONG, or set " +
+                        "DatabaseConfig.UseSqliteIntegerAffinity = true to map INTEGER to Int64 (SQLite behavior).");
+                }
+
+                return 0;
+            }
+
+            if (long.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var longValue))
+            {
+                return longValue;
+            }
+
+            if (IsNumericText(value))
+            {
+                throw new InvalidOperationException(
+                    $"Value '{value}' exceeds the Int64 range for a BIGINT column. " +
+                    "Declare the column as DECIMAL to keep integral values beyond Int64.");
+            }
+
+            return 0L;
+        }
+
+        /// <summary>True when the text is a number of any numeric type (used to tell "too big" from "not a number").</summary>
+        private static bool IsNumericText(ReadOnlySpan<char> value) =>
+            long.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _) ||
+            decimal.TryParse(value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out _) ||
+            double.TryParse(value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out _);
 
         /// <summary>
         /// Reads one VALUES element as SQLite does under option 2 of issue #525: a computed expression (constant
@@ -1288,6 +1342,94 @@ public partial class Database
         where = match.Groups[2].Value.Trim();
 
         return tables.ContainsKey(tableName) && !string.IsNullOrWhiteSpace(where);
+    }
+
+    /// <summary>
+    /// Executes a parameterised batch of ONE canonical statement shape (a prepared statement): the
+    /// template is classified <b>once</b> by <see cref="TryScanCanonicalDml"/>, then each row binds its
+    /// parameters into the shared <c>UpdateMultiplePrepared</c> core — no per-statement scan, no
+    /// <c>ParseValue</c> (the values are already typed), no per-row predicate string. This is the
+    /// prepared path the raw-SQL batch cannot take; it is measured separately (the <c>--pk-prepared</c>
+    /// benchmark arm). The template must be a canonical
+    /// <c>UPDATE &lt;t&gt; SET &lt;col&gt; = @setParam WHERE &lt;key&gt; = @whereParam</c> or
+    /// <c>DELETE FROM &lt;t&gt; WHERE &lt;key&gt; = @whereParam</c>; for a DELETE the typed key goes
+    /// straight into <c>DeleteBatchStructured</c>, the same resolver the SQL batch DELETE path runs.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public int ExecuteBatchPrepared(string sqlTemplate, IReadOnlyList<Dictionary<string, object?>> parameterSets)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sqlTemplate);
+        ArgumentNullException.ThrowIfNull(parameterSets);
+        if (parameterSets.Count == 0)
+        {
+            return 0;
+        }
+
+        // Classify the SHAPE once — TryScanCanonicalDml reads `@score` / `@id` as the value halves.
+        // Both canonical verbs are accepted: UPDATE leaves a SET half, DELETE leaves it empty.
+        if (!TryScanCanonicalDml(sqlTemplate, out var tableName, out var setCol, out var setValRaw, out var whereCol, out var whereValRaw))
+        {
+            throw new ArgumentException(
+                "The template must be a canonical UPDATE <t> SET <col> = <lit> WHERE <key> = <lit> " +
+                "or DELETE FROM <t> WHERE <key> = <lit>.", nameof(sqlTemplate));
+        }
+
+        var whereParam = whereValRaw; // e.g. "@id"
+        if (whereParam.Length < 2 || whereParam[0] != '@')
+        {
+            throw new ArgumentException("The WHERE value must be a parameter (@name).", nameof(sqlTemplate));
+        }
+
+        bool isDelete = setCol.Length == 0;
+        if (!isDelete && (setValRaw.Length < 2 || setValRaw[0] != '@'))
+        {
+            throw new ArgumentException("The SET value must be a parameter (@name).", nameof(sqlTemplate));
+        }
+
+        if (!tables.TryGetValue(tableName, out var table) || table is not DataStructures.Table concrete)
+        {
+            throw new InvalidOperationException($"Table '{tableName}' does not exist.");
+        }
+
+        // DELETE FROM <t> WHERE <key> = @whereParam — the DELETE twin of the UPDATE prepared path. The
+        // canonical scanner leaves setCol/setValRaw empty for a DELETE, so the verb is unambiguous here.
+        // The typed key goes straight into DeleteBatchStructured, whose PK / hash-index / contiguous
+        // resolvers are exactly the ones the SQL batch DELETE path runs — the classification is paid once
+        // for the whole batch instead of once per statement.
+        if (isDelete)
+        {
+            var keys = new List<(string KeyColumn, object? KeyValue)>(parameterSets.Count);
+            foreach (var parameters in parameterSets)
+            {
+                ArgumentNullException.ThrowIfNull(parameters);
+                if (!parameters.TryGetValue(whereParam, out var whereValue))
+                {
+                    throw new ArgumentException($"A parameter set is missing '{whereParam}'.", nameof(parameterSets));
+                }
+
+                keys.Add((whereCol, whereValue));
+            }
+
+            return RunInBatchTransaction(() => concrete.DeleteBatchStructured(keys));
+        }
+
+        var setParam = setValRaw; // e.g. "@score"
+
+        var ops = new List<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, Dictionary<string, object> Updates)>(parameterSets.Count);
+        foreach (var parameters in parameterSets)
+        {
+            ArgumentNullException.ThrowIfNull(parameters);
+            if (!parameters.TryGetValue(setParam, out var setValue) ||
+                !parameters.TryGetValue(whereParam, out var whereValue))
+            {
+                throw new ArgumentException($"A parameter set is missing '{setParam}' or '{whereParam}'.", nameof(parameterSets));
+            }
+
+            var updates = new Dictionary<string, object>(1) { [setCol] = setValue ?? DBNull.Value };
+            ops.Add((string.Empty, whereCol, whereValue, null, updates));
+        }
+
+        return RunInBatchTransaction(() => concrete.UpdateMultiplePrepared(ops));
     }
 
     /// <summary>

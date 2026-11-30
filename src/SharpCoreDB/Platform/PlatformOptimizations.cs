@@ -182,12 +182,29 @@ public static class PlatformOptimizations
     /// Gets the widest SIMD register width this machine can actually run, in bytes
     /// (64 = AVX-512, 32 = AVX2, 16 = SSE2/NEON, 1 = scalar fallback).
     /// </summary>
-    public static int SimdRegisterWidthBytes =>
-        System.Runtime.Intrinsics.X86.Avx512F.IsSupported ? Vector512<byte>.Count
-        : System.Runtime.Intrinsics.X86.Avx2.IsSupported ? Vector256<byte>.Count
-        : System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported ? Vector128<byte>.Count
-        : System.Runtime.Intrinsics.X86.Sse2.IsSupported ? Vector128<byte>.Count
-        : 1;
+    public static int SimdRegisterWidthBytes
+    {
+        get
+        {
+            if (System.Runtime.Intrinsics.X86.Avx512F.IsSupported)
+            {
+                return Vector512<byte>.Count;
+            }
+
+            if (System.Runtime.Intrinsics.X86.Avx2.IsSupported)
+            {
+                return Vector256<byte>.Count;
+            }
+
+            if (System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported ||
+                System.Runtime.Intrinsics.X86.Sse2.IsSupported)
+            {
+                return Vector128<byte>.Count;
+            }
+
+            return 1;
+        }
+    }
 
     /// <summary>
     /// Gets platform optimization information for diagnostics
