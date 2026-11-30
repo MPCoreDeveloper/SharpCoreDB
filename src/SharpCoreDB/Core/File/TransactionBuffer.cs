@@ -365,11 +365,21 @@ public class TransactionBuffer : IDisposable
             }
             else
             {
+                // The transaction ends with this flush, so close it BEFORE draining the list.
+                // Storage.WriteBytes() buffers every write through this same buffer while isInTransaction is
+                // true, so draining re-entered BufferWrite(), added to the very collection being enumerated
+                // and threw "Collection was modified" for any commit with two or more pending writes — a
+                // batch that creates a table and then inserts rows did exactly that. With the flag cleared
+                // first, each drained write is written straight through, which is what committing means.
+                // BufferWrite()'s auto-flush path re-begins the transaction immediately after this call, so
+                // it is unaffected.
+                isInTransaction = false;
+
                 foreach (var write in pendingWrites)
                 {
                     storage.WriteBytes(write.FilePath, write.Data);
                 }
-                
+
                 pendingWrites.Clear();
                 totalPendingBytes = 0;
             }
