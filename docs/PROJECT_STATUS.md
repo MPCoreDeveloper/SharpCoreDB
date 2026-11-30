@@ -6,19 +6,20 @@
 
 ## Current Status
 
-The **current release is `2.2.1` (2026-11-30)** — the quality patch on the net11.0 / C# 15 line. It carries
+The **current release is `2.2.1` (2026-11-30)** — the quality patch on the net11.0 / C# 15 line, **published to
+NuGet.org on 2026-11-30** (28 packages; `SharpCoreDB` 2.2.1 verified through the NuGet v3 API). It carries
 the plan-009 owner decisions (D1=A composite keys enforced, D2=A `COLLATE` persisted, D3=B batch INT overflow
 throws, D4=C in-box Zstandard confirmed), prepared-batch DELETE parity, parallel AES-GCM for the batch crypto
-path (−19% at-rest UPDATE tax), `SingleFileDatabase : IMetadataProvider`, the AOT re-verification, and the
-2026-11-30 test pass: four new suites over previously untested surfaces (`PageBasedAdapter`,
-`CorruptionDetector`, `SimdHelper`, single-file key moves) and **six product defects they found, all fixed
-red→green** (storage-provider read-your-writes, `PageBasedAdapter` persistence, single-file UPDATE statement
-atomicity, RTRIM/collation-aware key uniqueness, `HorizontalSum`, `DeserializeBatchDouble`). Known issues
-**§10 and §11 are closed** and **§4 is fixed at the provider layer**. Validated across all 17 test projects:
-**4,968 tests / 0 failed / 1 skipped**; line coverage of the shipped assemblies **49.00%** (engine assembly
-**56.92%**); the write-path gate **PASSED** (8/8 capability metrics `ok`, worst `raw UPDATE` 1.22×, tolerance
-1.50×). Quality state, the tiered coverage floors and the SonarCloud triage:
-[`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md); mutation baselines:
+path (−19% at-rest UPDATE tax), `SingleFileDatabase : IMetadataProvider`, the AOT re-verification, the #532
+metadata-flush gate, and the 2026-11-30 test pass: four new suites over previously untested surfaces
+(`PageBasedAdapter`, `CorruptionDetector`, `SimdHelper`, single-file key moves) plus a **transaction-buffer
+commit defect and four ARM defects** (batch deserializer layouts, the NEON ASCII store overrun, `SequenceEqual`
+lane-0 reduction, the ARM vector width) — all fixed red→green. Known issues **§10 and §11 are closed** and
+**§4 is fixed at the provider layer**. Validated across all 17 test projects: **4,968 tests / 0 failed /
+1 skipped** before the #532 and dependency merges, core suite **3,071 / 0 / 1** on the final tree; line coverage
+of the shipped assemblies **49.00%** (engine assembly **56.92%**); the write-path gate **PASSED** (8/8 capability
+metrics `ok`, worst `raw UPDATE` 1.22×, tolerance 1.50×). Quality state, the tiered coverage floors and the
+SonarCloud triage: [`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md); mutation baselines:
 [`quality/MUTATION_TESTING.md`](quality/MUTATION_TESTING.md). Notes: [`CHANGELOG.md`](CHANGELOG.md) ›
 `[2.2.1]`.
 

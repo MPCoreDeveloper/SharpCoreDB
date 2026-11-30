@@ -5897,5 +5897,29 @@ description now names 2.2.1.
 - NEXT: (1) **owner-only** — merge. (2) The tiered coverage climb (engine 60 %, then a suite per optional
   package). (3) Re-read SonarCloud after the push's re-analysis.
 
+### 2026-11-30 (session 90, addendum 3) — 2.2.1 published, three ARM defects and a transaction bug fixed, 8 PRs handled
+
+- Session: 90 (addendum 3 — owner: "kunnen we deze ook nog nalopen? PRs + notifications, alles controleren en afhandelen").
+- Command(s): `git merge --no-ff` per PR branch (7 dependabot + `fix/532-metadata-flush-cost`) · `dotnet build SharpCoreDB.CI.slnf -c Release` · the MTP suites · the public GitHub Actions/checks API for CI verdicts and the SonarCloud API for the issue backlog · `GITHUB_MARK_REPOSITORY_NOTIFICATIONS_AS_READ`.
+- Regime: GA SDK `11.0.100` / runtime `11.0.0`, Release/JIT.
+- Verdict: **2.2.1 is live on NuGet.org (publish run green, `SharpCoreDB` 2.2.1 nuspec HTTP 200); 3 ARM defects + 1 transaction defect fixed red→green; all 8 open PRs merged; notifications triaged and marked read.**
+
+**The release went out.** After the merge, `CI/CD Pipeline` on `86f60518` came back **green on windows, ubuntu and macOS** plus coverage and pack, and `Publish to NuGet.org` (run 46400043193, triggered for `39f4e88`) completed **success**: trusted-publishing login, dependency-ordered push, release summary — all green. Verified independently of the run: `https://api.nuget.org/v3-flatcontainer/sharpcoredb/2.2.1/sharpcoredb.nuspec` returns HTTP 200 with `<version>2.2.1</version>`. The first two master runs were red on `macos-latest` and therefore never published (skipped) — which is exactly what turned the ARM bugs below up.
+
+**Three ARM defects the macOS runner found (all fixed, each red→green via the new annotation step).**
+1. The batch deserializers read *flags-first* in their AVX2/SSE2 paths and *flag-then-value* in their scalar tails (`Int64` the other way round: a fixed 9-byte stride in blocks, flag-only for a NULL in the tail), so the same buffer meant different things per CPU — `DeserializeBatchDouble`'s vector path also ignored null flags. All four readers now implement one layout everywhere.
+2. `EncodeAsciiToUtf8Simd`'s NEON path stored `narrowed.ToVector128Unsafe()` — 16 bytes with an undefined upper lane — where 8 belong, writing past the encoded output (past the buffer when destination == source length).
+3. `SequenceEqual`'s NEON path compared the whole `Vector64` from `AdvSimd.Arm64.MinAcross` against all-`0xFF`; `MinAcross` writes lane 0 only, so equal buffers ≥16 bytes compared **unequal** on ARM. `GetOptimalVectorSizeBytes` also ignored `AdvSimd` and reported 4 instead of 16.
+
+**The transaction defect (found while finishing #533).** `TransactionBuffer.Flush()` enumerated `pendingWrites` while `Storage.WriteBytes()` re-entered the buffer (`BufferWrite`), so a commit with two or more pending writes threw "Collection was modified": `ExecuteBatchSQL(["CREATE TABLE …", "INSERT …", "INSERT …"])` failed at commit while an insert-only batch passed. `Flush()` now closes the transaction before draining. Pinned by `BatchTransactionFlushTests` (red with that exception, green with a reopen assertion after); core suite **3064 / 0 / 1** with the fix.
+
+**CI reliability.** The mutation-testing workflow's required `Aggregate` check failed on every PR without the `mutation` label (the aggregator threw when nothing had run); the job is now skipped when no slice ran and the script reports an empty aggregate with exit 0. A new `if: failure()` step surfaces failing test names as check-run annotations — the raw log needs an authenticated download, and that step is what named the ARM tests above.
+
+**Pull requests — all 8 handled.** Every branch was updated with master (carrying the ARM and CI fixes), re-verified, and merged with `--no-ff` when its checks were green: #533 (metadata flush gate + its DDL-overload coverage test, codecov/patch 44.44 % → success), #535, #536, #537, #539, #540, #541, #542. The dependency bumps are recorded in `docs/CHANGELOG.md` `[2.2.1] → Changed`; `MUTATION_TESTING.md` now names the 5.2.0 tool pin. The unread notifications (dependabot PR threads and the master push runs) were triaged and marked read through the GitHub API.
+
+- Verification: `SharpCoreDB.CI.slnf` **0 errors** on the final tree; core suite **3071 / 0 / 1** (on the #533 head, which equals the merged master); linq2db **96 / 0** and EF Core **116 / 0** with the new package versions.
+- NEXT: (1) watch the `CI/CD Pipeline` run on `434dddc5..5864a43a` (the dependency and #533 merges) and the publish follow-up — the version is already on NuGet.org, so a re-publish skips every existing package; (2) the tiered coverage climb (engine 60 %); (3) re-read SonarCloud after the master push's re-analysis.
+
+
   line numbers show. (4) Optional — the `--pk` prepared DELETE/INSERT measurement arms.
 
