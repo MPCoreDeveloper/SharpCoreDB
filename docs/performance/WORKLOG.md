@@ -5878,6 +5878,18 @@ description now names 2.2.1.
 - Merge: `perf/002-sqlite-update-delete-parity` → `master` with a `--no-ff` merge commit; pushing `master` runs
   `.github/workflows/ci.yml` (build + tests + pack) and, after a green run, `publish.yml` publishes 2.2.1 to
   NuGet.org through trusted publishing.
+- **The first master run caught a real platform defect (fixed in `155419ba`).** `CI/CD Pipeline` on `dea9aa1`
+  was green on Windows, Ubuntu and the coverage job but **red on `macos-latest` → Test SharpCoreDB.Tests**,
+  so `publish.yml` was skipped. Root cause found by reading the code: `DeserializeBatchInt32` and
+  `DeserializeBatchDouble` read a flags-first layout in their AVX2/SSE2 paths and a flag-then-value layout in
+  their scalar tails, and `DeserializeBatchInt64` stepped 9 bytes per item in its blocks while its tail
+  consumed only the flag — the new tests pinned the x64 layout, so the ARM runner (no AVX2/SSE2) parsed the
+  same fixture differently. `DeserializeBatchDouble`'s vector path also ignored null flags. All four readers
+  now implement the flag-then-value layout on every platform, and `EncodeAsciiToUtf8Simd`'s NEON path — which
+  stored `ToVector128Unsafe()` (16 bytes, undefined upper lane) where 8 belong, overrunning the buffer when
+  destination == source length — now stores exactly eight bytes. Tests pin a span wider than the old vector
+  block plus a NULL item, so the fixture behaves identically on x64 and ARM. Validated: core **3062 / 0 / 1**,
+  `SimdHelperTests` **25 / 0**.
 - NEXT: (1) watch the `CI/CD Pipeline` run on `master` and the `publish.yml` follow-up; (2) the tiered
   coverage climb (engine 60 %, then a suite per optional package); (3) re-read SonarCloud after the master
   push's re-analysis.

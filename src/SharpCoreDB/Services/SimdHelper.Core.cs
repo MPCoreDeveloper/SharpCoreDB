@@ -44,13 +44,16 @@ public static partial class SimdHelper
 
     /// <summary>
     /// Gets the optimal vector size in bytes for this hardware.
-    /// Returns: 64 (Vector512), 32 (Vector256), 16 (Vector128), or 4 (Scalar)
+    /// <summary>
+    /// Returns: 64 (Vector512), 32 (Vector256), 16 (Vector128), or 4 (Scalar).
     /// NEW in Phase 2D: Simplified SIMD selection.
+    /// ARM NEON is 128-bit like SSE2, so it answers 16 — up to 2.2.1 the property ignored <c>AdvSimd</c> and
+    /// reported 4 on ARM, under-sizing any caller that allocated by it.
     /// </summary>
     public static int GetOptimalVectorSizeBytes =>
         IsVector512Supported ? 64 :
         IsAvx2Supported ? 32 :
-        IsSse2Supported ? 16 : 4;
+        (IsSse2Supported || IsAdvSimdSupported) ? 16 : 4;
 
     /// <summary>
     /// Gets a human-readable description of SIMD capabilities on this hardware.
