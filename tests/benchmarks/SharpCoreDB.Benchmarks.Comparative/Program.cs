@@ -291,6 +291,16 @@ class Program
             return;
         }
 
+        // Optional: --pk-prepared → the prepared-statement path vs the raw-SQL path on the same data:
+        // the same 10.000 `UPDATE docs SET score = <v> WHERE id = <i>` updates, once through
+        // ExecuteBatchSQL (raw SQL, one parse per statement) and once through ExecuteBatchPrepared
+        // (template classified once, parameters bound per row). Reports prepared/raw, not SQLite.
+        if (args.Any(a => a.Equals("--pk-prepared", StringComparison.OrdinalIgnoreCase)))
+        {
+            RunPkPreparedBenchmark(ParseEngineType(args));
+            return;
+        }
+
         // Optional: --pk-default → fair PK comparison using PURE default DatabaseConfig
         // (NoEncryptMode stays at its default false, no harness-only flags). Proves that the
         // out-of-the-box default path engages the fixed-width fast paths vs SQLite.
@@ -4124,6 +4134,86 @@ class Program
         Console.WriteLine();
         Console.WriteLine($"  INSERT: {result.InsertOpsPerSec:N0} ops/sec ({result.InsertTime * 1_000_000 / InsertCount:F2} µs/row)");
         Console.WriteLine("  Per-statement stages fire once per InsertBatch call; per-row stages fire once per row.");
+    }
+
+    /// <summary>
+    /// Prepared-statement path vs the raw-SQL path, same data, same run: 10.000
+    /// <c>UPDATE docs SET score = &lt;v&gt; WHERE id = &lt;i&gt;</c> updates through <c>ExecuteBatchSQL</c>
+    /// (raw, one parse per statement) and through <c>ExecuteBatchPrepared</c> (template classified once,
+    /// parameters bound per row). Acceptance is "prepared beats raw by a measured margin" — it reports
+    /// prepared/raw, never against SQLite's raw arm as if the shapes were the same.
+    /// </summary>
+    static void RunPkPreparedBenchmark(SharpCoreDB.Interfaces.StorageEngineType engineType)
+    {
+        const int rows = 100_000;
+        const int updates = 10_000;
+        var services = new ServiceCollection();
+        services.AddSharpCoreDB();
+        var sp = services.BuildServiceProvider();
+        var factory = sp.GetRequiredService<DatabaseFactory>();
+        var config = BuildConfig(engineType);
+        var dbPath = Path.Combine(BenchTempDirectory(), $"scdb-pk-prepared-{Guid.NewGuid()}");
+        Console.WriteLine($"=== PREPARED vs RAW UPDATE (--pk-prepared), engine={engineType}, {rows:N0} rows / {updates:N0} updates ===");
+
+        using var db = (SharpCoreDB.Database)factory.Create(dbPath: dbPath, masterPassword: BenchDbPassword, isReadOnly: false, config: config);
+        try
+        {
+            db.ExecuteSQL("CREATE TABLE docs (id INTEGER PRIMARY KEY, name TEXT, score REAL)");
+            for (int b = 0; b < rows; b += 10_000)
+            {
+                var batch = new List<Dictionary<string, object>>(10_000);
+                for (int i = b; i < b + 10_000; i++)
+                {
+                    batch.Add(new Dictionary<string, object> { ["id"] = i, ["name"] = $"User{i}", ["score"] = i * 0.5 });
+                }
+
+                db.InsertBatch("docs", batch);
+            }
+
+            db.Flush();
+            db.ExecuteSQL("UPDATE docs SET score = 1.0 WHERE id = 0"); // warm-up
+
+            var raw = new List<string>(updates);
+            var paramSets = new List<Dictionary<string, object?>>(updates);
+            for (int i = 0; i < updates; i++)
+            {
+                raw.Add(string.Format(CultureInfo.InvariantCulture, "UPDATE docs SET score = {0:F1} WHERE id = {1}", i * 99.9, i));
+                paramSets.Add(new Dictionary<string, object?> { ["@score"] = i * 99.9, ["@id"] = i });
+            }
+
+            const string template = "UPDATE docs SET score = @score WHERE id = @id";
+
+            var sw = Stopwatch.StartNew();
+            db.ExecuteBatchSQL(raw);
+            sw.Stop();
+            var rawOps = updates / sw.Elapsed.TotalSeconds;
+
+            sw.Restart();
+            db.ExecuteBatchPrepared(template, paramSets);
+            sw.Stop();
+            var preparedOps = updates / sw.Elapsed.TotalSeconds;
+
+            Console.WriteLine($"  RAW       ExecuteBatchSQL      : {updates / rawOps * 1000:F1} ms  ({rawOps:N0} ops/sec)");
+            Console.WriteLine($"  PREPARED  ExecuteBatchPrepared : {updates / preparedOps * 1000:F1} ms  ({preparedOps:N0} ops/sec)");
+            Console.WriteLine($"  prepared / raw                 : {preparedOps / rawOps:F2}x  (>1 = prepared faster)");
+
+            var chk = db.ExecuteQuery("SELECT score FROM docs WHERE id = @id", new Dictionary<string, object?> { ["@id"] = 500 });
+            Console.WriteLine($"  verify id=500 score={chk[0]["score"]} (expected {500 * 99.9})");
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(dbPath))
+                {
+                    Directory.Delete(dbPath, true);
+                }
+            }
+            catch
+            {
+                // best-effort cleanup
+            }
+        }
     }
 
     static void RunPkComparison(SharpCoreDB.Interfaces.StorageEngineType engineType)

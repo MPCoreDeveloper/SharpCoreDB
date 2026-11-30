@@ -92,6 +92,12 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     // Maintained incrementally on every row mutation and rebuilt on cache load / rollback.
     private readonly Dictionary<string, List<Dictionary<string, object>>> _pkIndex = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// The tuple form of every row's modelled primary-key columns (see <see cref="GetTupleKey"/>), for the
+    /// single-file uniqueness check. Empty while the file predates the key-modelled marker.
+    /// </summary>
+    private readonly HashSet<string> _pkTupleKeys = new(StringComparer.Ordinal);
+
     // Comparison operators in precedence order for simple-condition fast-path parsing
     // (must match EvaluateSingleCondition's ordering: >= before >, etc.).
     private static readonly string[] SingleFileConditionOperators = [">=", "<=", "!=", "<>", "=", ">", "<"];
@@ -196,6 +202,22 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     public string DataFile { get; set; } = storageProvider.RootPath;
 
     /// <inheritdoc />
+    /// <summary>
+    /// Gets or sets the column indexes of the table's primary key — every key column, in declaration order.
+    /// Single-file storage records all of them (plan 009 D1): a composite key is a UNIQUE constraint over
+    /// the tuple, and <see cref="PrimaryKeyIndex"/> keeps the last key column as the storage key, exactly as
+    /// it behaved before composite keys were modelled.
+    /// </summary>
+    public List<int> PrimaryKeyColumnIndexes { get; set; } = [];
+
+    /// <summary>
+    /// Gets or sets a value indicating whether this table's key columns were written by a version that
+    /// models them (the <see cref="ColumnDefinitionEntry.KeyModelledFlag"/> marker). Only then is single-file
+    /// PRIMARY KEY uniqueness enforced: an old file's key columns were never recorded, so enforcing there
+    /// could reject legitimate rows.
+    /// </summary>
+    public bool KeysModelled { get; set; }
+
     public int PrimaryKeyIndex { get; set; } = -1;
 
     /// <inheritdoc />
@@ -256,6 +278,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         {
             ApplyDefaults(row);
             ValidateNotNull(row, rowIndex: null);
+            EnforceTupleUniqueness(row);
             _rowCache.Add(row);
             IndexRow(row);
             _isDirty = true;
@@ -279,11 +302,26 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
         lock (_tableLock)
         {
-            // Every row is checked before any is cached, so a NOT NULL violation leaves no part of the batch behind.
+            // Every row is checked before any is cached, so a NOT NULL or duplicate-key violation leaves no
+            // part of the batch behind. The duplicate check covers both the rows already held and the rows
+            // of this statement (a key repeated inside it must fail too).
+            HashSet<string>? batchKeys = KeysModelled && PrimaryKeyColumnIndexes.Count > 0
+                ? new HashSet<string>(StringComparer.Ordinal)
+                : null;
             for (int i = 0; i < rows.Count; i++)
             {
                 ApplyDefaults(rows[i]);
                 ValidateNotNull(rows[i], rowIndex: i);
+
+                if (batchKeys is not null)
+                {
+                    var tupleKey = GetTupleKey(rows[i]);
+                    if (tupleKey is not null && (_pkTupleKeys.Contains(tupleKey) || !batchKeys.Add(tupleKey)))
+                    {
+                        var columns = string.Join(", ", PrimaryKeyColumnIndexes.Select(c => $"{Name}.{Columns[c]}"));
+                        throw new InvalidOperationException($"UNIQUE constraint failed: {columns}");
+                    }
+                }
             }
 
             for (int i = 0; i < rows.Count; i++)
@@ -369,9 +407,10 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
         if (!string.IsNullOrWhiteSpace(orderBy))
         {
+            var comparer = GetOrderComparer(orderBy);
             results = asc
-                ? [.. results.OrderBy(row => GetOrderKey(row, orderBy))]
-                : [.. results.OrderByDescending(row => GetOrderKey(row, orderBy))];
+                ? [.. results.OrderBy(row => GetOrderKey(row, orderBy), comparer)]
+                : [.. results.OrderByDescending(row => GetOrderKey(row, orderBy), comparer)];
         }
 
         return true;
@@ -389,7 +428,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         return condition;
     }
 
-    private static IEnumerable<Dictionary<string, object>> ApplyCondition(
+    private IEnumerable<Dictionary<string, object>> ApplyCondition(
         IEnumerable<Dictionary<string, object>> rows, string? where)
     {
         var condition = NormalizeWhereCondition(where);
@@ -399,22 +438,51 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         }
 
         // Fast path: a simple "col op value" condition is parsed ONCE and
-        // evaluated per row without per-row regex/IN/AND/OR parsing.
-        var fastPredicate = TryCreateSimpleConditionPredicate(condition);
+        // evaluated per row without per-row regex/IN/AND/OR parsing. A column that declares a non-binary
+        // collation keeps the condition off it: the compiled predicate compares ordinally, so a NOCASE
+        // column would miss the case-insensitive matches the declared collation promises.
+        var fastPredicate = ConditionTouchesNonBinaryCollation(condition)
+            ? null
+            : TryCreateSimpleConditionPredicate(condition);
         return fastPredicate is not null
             ? rows.Where(fastPredicate)
             : rows.Where(row => EvaluateCondition(row, condition));
     }
 
-    private static IEnumerable<Dictionary<string, object>> ApplyOrderBy(
+    private IEnumerable<Dictionary<string, object>> ApplyOrderBy(
         IEnumerable<Dictionary<string, object>> rows, string orderBy, bool asc)
     {
-        if (asc)
+        var comparer = GetOrderComparer(orderBy);
+        return asc
+            ? rows.OrderBy(row => GetOrderKey(row, orderBy), comparer)
+            : rows.OrderByDescending(row => GetOrderKey(row, orderBy), comparer);
+    }
+
+    /// <summary>
+    /// The comparer an ORDER BY on <paramref name="column"/> uses: the column's declared collation for text
+    /// (single-file mode now persists it), NULLs first — the order SQLite sorts them in for both directions.
+    /// </summary>
+    /// <param name="column">The ORDER BY column.</param>
+    /// <returns>The comparer for the row keys.</returns>
+    private IComparer<object?> GetOrderComparer(string column) =>
+        Comparer<object?>.Create((a, b) => CompareOrderKeys(a, b, column));
+
+    /// <summary>Compares two ORDER BY keys, honouring the column's collation for text and NULLs-first.</summary>
+    private int CompareOrderKeys(object? a, object? b, string column)
+    {
+        bool aNull = a is null or DBNull;
+        bool bNull = b is null or DBNull;
+        if (aNull || bNull)
         {
-            return rows.OrderBy(row => GetOrderKey(row, orderBy));
+            return aNull == bNull ? 0 : (aNull ? -1 : 1);
         }
 
-        return rows.OrderByDescending(row => GetOrderKey(row, orderBy));
+        if (a is string first && b is string second)
+        {
+            return CompareText(first, second, CollationForColumn(column));
+        }
+
+        return Comparer<object>.Default.Compare(a, b);
     }
 
     private static object? GetOrderKey(Dictionary<string, object> row, string orderBy)
@@ -422,6 +490,41 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
     /// <inheritdoc />
     public void Update(string? where, Dictionary<string, object> updates) => UpdateAffectedCount(where, updates);
+
+    /// <summary>
+    /// True when an UPDATE sets a key column: the storage key (always) or — when the file models its keys —
+    /// any composite key column. Both the PK index and the tuple set have to follow such an update.
+    /// </summary>
+    private bool UpdatesTouchKeyColumn(Dictionary<string, object> updates) =>
+        UpdatesTouchKeyColumn((IEnumerable<string>)updates.Keys);
+
+    /// <summary>
+    /// True when any of the update's column names is a key column: the storage key always, and — when the
+    /// file models its keys — any composite key column. Both the PK index and the tuple set have to follow.
+    /// </summary>
+    private bool UpdatesTouchKeyColumn(IEnumerable<string> columnNames)
+    {
+        if (PrimaryKeyIndex < 0)
+        {
+            return false;
+        }
+
+        foreach (var column in columnNames)
+        {
+            if (string.Equals(column, Columns[PrimaryKeyIndex], StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (KeysModelled &&
+                PrimaryKeyColumnIndexes.Any(i => string.Equals(column, Columns[i], StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <inheritdoc />
     public int UpdateAffectedCount(string? where, Dictionary<string, object> updates) // NOSONAR:S3776 - single-pass single-file UPDATE with PK/hash/scan resolution + change bookkeeping; the SQL row store shares this path
@@ -436,16 +539,18 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             condition = condition[6..].Trim();
         }
 
-        bool updatesTouchPk = PrimaryKeyIndex >= 0 &&
-            updates.Keys.Any(k => string.Equals(k, Columns[PrimaryKeyIndex], StringComparison.OrdinalIgnoreCase));
+        bool updatesTouchPk = UpdatesTouchKeyColumn(updates);
 
         // SQLite raises NOT NULL only for a row the UPDATE actually changes, so it is checked at the first match,
         // before anything is written.
         var notNullViolation = FindNotNullViolation(updates);
 
-        int affected = 0;
+        int affected;
         lock (_tableLock)
         {
+            // Two phases, as SQLite's statement atomicity requires: every NOT NULL and key-move check runs
+            // before the first row is written, so a rejected UPDATE leaves the table exactly as it was.
+            var matched = new List<(Dictionary<string, object> Row, Dictionary<string, object> Values)>();
             foreach (var row in _rowCache)
             {
                 if (string.IsNullOrWhiteSpace(condition) || EvaluateCondition(row, condition))
@@ -455,27 +560,11 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                         throw new InvalidOperationException($"Column '{notNullViolation}' cannot be NULL");
                     }
 
-                    string? oldPkKey = updatesTouchPk ? GetPkKey(row) : null;
-
-                    foreach (var update in updates)
-                    {
-                        row[update.Key] = update.Value;
-                    }
-
-                    if (oldPkKey is not null)
-                    {
-                        var newPkKey = GetPkKey(row);
-                        if (!string.Equals(oldPkKey, newPkKey, StringComparison.Ordinal))
-                        {
-                            UnindexRow(row, oldPkKey);
-                            IndexRow(row);
-                        }
-                    }
-
-                    _isDirty = true;
-                    affected++;
+                    matched.Add((row, updates));
                 }
             }
+
+            affected = ApplyMatchedUpdates(matched, updatesTouchPk);
         }
 
         // ✅ CRITICAL FIX: Only flush if not in transaction
@@ -508,11 +597,9 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             condition = condition[6..].Trim();
         }
 
-        bool updatesTouchPk = PrimaryKeyIndex >= 0 &&
-            updates.Keys.Concat(computed.Select(c => c.Key))
-                .Any(k => string.Equals(k, Columns[PrimaryKeyIndex], StringComparison.OrdinalIgnoreCase));
+        bool updatesTouchPk = UpdatesTouchKeyColumn(updates.Keys.Concat(computed.Select(c => c.Key)));
 
-        int affected = 0;
+        int affected;
         lock (_tableLock)
         {
             // Every value is computed from the row as it was before the statement, and checked, before any row changes.
@@ -538,28 +625,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 matched.Add((row, values));
             }
 
-            foreach (var (row, values) in matched)
-            {
-                string? oldPkKey = updatesTouchPk ? GetPkKey(row) : null;
-
-                foreach (var update in values)
-                {
-                    row[update.Key] = update.Value;
-                }
-
-                if (oldPkKey is not null)
-                {
-                    var newPkKey = GetPkKey(row);
-                    if (!string.Equals(oldPkKey, newPkKey, StringComparison.Ordinal))
-                    {
-                        UnindexRow(row, oldPkKey);
-                        IndexRow(row);
-                    }
-                }
-
-                _isDirty = true;
-                affected++;
-            }
+            affected = ApplyMatchedUpdates(matched, updatesTouchPk);
         }
 
         if (AutoFlush && _isDirty && !_isInTransaction)
@@ -582,7 +648,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         if (PrimaryKeyIndex < 0) return;
 
         var pkColumn = Columns[PrimaryKeyIndex];
-        bool updatesTouchPk = updates.Keys.Any(k => string.Equals(k?.ToString(), pkColumn, StringComparison.OrdinalIgnoreCase));
+        bool updatesTouchPk = updates.Values.Any(UpdatesTouchKeyColumn);
 
         lock (_tableLock)
         {
@@ -598,24 +664,21 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                     continue;
                 }
 
-                string? oldPkKey = updatesTouchPk ? GetPkKey(row) : null;
-
-                foreach (var update in rowUpdates)
+                if (updatesTouchPk)
                 {
-                    row[update.Key] = update.Value;
+                    // A moved key must not land on another row (plan 009 D1); the shared applier checks the
+                    // prospective key set before writing and re-indexes afterwards.
+                    ApplyMatchedUpdates([(row, rowUpdates)], true);
                 }
-
-                if (oldPkKey is not null)
+                else
                 {
-                    var newPkKey = GetPkKey(row);
-                    if (!string.Equals(oldPkKey, newPkKey, StringComparison.Ordinal))
+                    foreach (var update in rowUpdates)
                     {
-                        UnindexRow(row, oldPkKey);
-                        IndexRow(row);
+                        row[update.Key] = update.Value;
                     }
-                }
 
-                _isDirty = true;
+                    _isDirty = true;
+                }
             }
         }
 
@@ -644,6 +707,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             {
                 _rowCache.Clear();
                 _pkIndex.Clear();
+                _pkTupleKeys.Clear();
             }
             else
             {
@@ -749,8 +813,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// <inheritdoc />
     /// <remarks>
     /// ✅ FIX (Known Issue 3): Update by primary key now works in single-file mode.
-    /// The primary key value itself is not re-validated after update; if the caller changes
-    /// the PK column, the row becomes addressable only by the new value.
+    /// A key-column change is validated like every other UPDATE path (plan 009 D1): the prospective key must
+    /// not land on another row, and the row becomes addressable only by its new value.
     /// </remarks>
     public bool UpdateByPrimaryKey(object key, Dictionary<string, object> updates)
     {
@@ -770,24 +834,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             if (keyStr is not null && _pkIndex.TryGetValue(keyStr, out var rows) && rows.Count > 0)
             {
                 var row = rows[0];
-                string? oldPkKey = GetPkKey(row);
-
-                foreach (var update in updates)
-                {
-                    row[update.Key] = update.Value;
-                }
-
-                if (oldPkKey is not null)
-                {
-                    var newPkKey = GetPkKey(row);
-                    if (!string.Equals(oldPkKey, newPkKey, StringComparison.Ordinal))
-                    {
-                        UnindexRow(row, oldPkKey);
-                        IndexRow(row);
-                    }
-                }
-
-                _isDirty = true;
+                ApplyMatchedUpdates([(row, updates)], UpdatesTouchKeyColumn(updates));
                 found = true;
             }
         }
@@ -1214,6 +1261,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         var types = new List<DataType>(columnDefs.Count);
         var isAuto = new List<bool>(columnDefs.Count);
         var isNotNull = new List<bool>(columnDefs.Count);
+        var collations = new List<CollationType>(columnDefs.Count);
+        var primaryKeyColumns = new List<int>(2);
 
         foreach (var entry in columnDefs)
         {
@@ -1221,17 +1270,23 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             types.Add((DataType)entry.DataType);
             isAuto.Add((entry.Flags & (uint)ColumnFlags.AutoIncrement) != 0);
             isNotNull.Add((entry.Flags & (uint)ColumnFlags.NotNull) != 0);
+            collations.Add(ColumnDefinitionEntry.GetCollation(entry));
 
             if ((entry.Flags & (uint)ColumnFlags.PrimaryKey) != 0)
             {
+                primaryKeyColumns.Add(columns.Count - 1);
                 PrimaryKeyIndex = columns.Count - 1;
             }
+
+            KeysModelled |= ColumnDefinitionEntry.IsKeyModelled(entry);
         }
 
         Columns = columns;
         ColumnTypes = types;
         IsAuto = isAuto;
         IsNotNull = isNotNull;
+        ColumnCollations = collations;
+        PrimaryKeyColumnIndexes = primaryKeyColumns;
     }
 
     private void InitializeColumnMetadata()
@@ -1335,20 +1390,181 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         return null;
     }
 
+    /// <summary>
+    /// The composite primary-key form of a row — its key columns' canonical string forms joined by U+001F,
+    /// or <c>null</c> when any key column is NULL (SQLite treats NULLs as distinct, so such a row cannot
+    /// collide) or the table models no key.
+    /// </summary>
+    private string? GetTupleKey(Dictionary<string, object> row)
+    {
+        if (PrimaryKeyColumnIndexes.Count == 0)
+        {
+            return null;
+        }
+
+        var parts = new string[PrimaryKeyColumnIndexes.Count];
+        for (int i = 0; i < parts.Length; i++)
+        {
+            int columnIndex = PrimaryKeyColumnIndexes[i];
+            if (columnIndex < 0 || columnIndex >= Columns.Count ||
+                !row.TryGetValue(Columns[columnIndex], out var value) || value is null or DBNull)
+            {
+                return null;
+            }
+
+            parts[i] = CanonicalKeyPart(columnIndex, value);
+        }
+
+        return string.Join('\u001F', parts);
+    }
+
+    /// <summary>
+    /// The canonical form of one key-column value for the tuple key, under the column's declared collation
+    /// (plan 009 D2): upper-invariant for <c>COLLATE NOCASE</c>, culture-upper for
+    /// <c>COLLATE UNICODE</c>, trailing whitespace trimmed for <c>COLLATE RTRIM</c>, invariant text otherwise.
+    /// Canonicalising here keeps the uniqueness set consistent with the collation-aware WHERE and ORDER BY
+    /// evaluators — a NOCASE key rejects <c>'bb'</c> after <c>'BB'</c> just as <c>WHERE k = 'BB'</c> finds both.
+    /// </summary>
+    /// <param name="columnIndex">Index of the key column.</param>
+    /// <param name="value">The row's value for that column.</param>
+    /// <returns>The canonical key part.</returns>
+    private string CanonicalKeyPart(int columnIndex, object value)
+    {
+        var text = Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
+        var collation = columnIndex < ColumnCollations.Count ? ColumnCollations[columnIndex] : CollationType.Binary;
+        return collation switch
+        {
+            CollationType.NoCase => text.ToUpperInvariant(),
+            CollationType.UnicodeCaseInsensitive => text.ToUpper(System.Globalization.CultureInfo.CurrentCulture),
+            CollationType.RTrim => text.TrimEnd(),
+            _ => text,
+        };
+    }
+
+    /// <summary>
+    /// Applies a fully validated multi-row UPDATE. The prospective primary-key tuple set is built first and
+    /// every moved key is checked against it — a key move must not land on another row, including two matched
+    /// rows moving onto the same key (plan 009 D1) — so a rejected statement writes nothing. The caller holds
+    /// <see cref="_tableLock"/> and has already applied the NOT NULL checks.
+    /// </summary>
+    /// <param name="matched">Each matched row with the values the statement applies to it.</param>
+    /// <param name="updatesTouchKey">Whether any applied column participates in the key.</param>
+    /// <returns>The number of rows changed.</returns>
+    private int ApplyMatchedUpdates(
+        List<(Dictionary<string, object> Row, Dictionary<string, object> Values)> matched,
+        bool updatesTouchKey)
+    {
+        HashSet<string>? reserved = null;
+        if (updatesTouchKey && KeysModelled && PrimaryKeyColumnIndexes.Count > 0)
+        {
+            reserved = new HashSet<string>(_pkTupleKeys, StringComparer.Ordinal);
+            foreach (var (row, _) in matched)
+            {
+                if (GetTupleKey(row) is { } oldKey)
+                {
+                    reserved.Remove(oldKey);
+                }
+            }
+
+            foreach (var (row, values) in matched)
+            {
+                var prospective = new Dictionary<string, object>(row);
+                foreach (var update in values)
+                {
+                    if (prospective.ContainsKey(update.Key))
+                    {
+                        prospective[update.Key] = update.Value;
+                    }
+                }
+
+                // Add returns false when the key already belongs to an untouched row or an earlier move.
+                if (GetTupleKey(prospective) is { } newKey && !reserved.Add(newKey))
+                {
+                    ThrowUniqueViolation();
+                }
+            }
+        }
+
+        foreach (var (row, values) in matched)
+        {
+            string? oldPkKey = updatesTouchKey ? GetPkKey(row) : null;
+            foreach (var update in values)
+            {
+                row[update.Key] = update.Value;
+            }
+
+            if (oldPkKey is not null)
+            {
+                var newPkKey = GetPkKey(row);
+                if (!string.Equals(oldPkKey, newPkKey, StringComparison.Ordinal))
+                {
+                    UnindexRow(row, oldPkKey);
+                    IndexRow(row);
+                }
+            }
+
+            _isDirty = true;
+        }
+
+        // The prospective set replaces the old one: it carries every untouched row's key plus each moved key.
+        if (reserved is not null)
+        {
+            _pkTupleKeys.Clear();
+            _pkTupleKeys.UnionWith(reserved);
+        }
+
+        return matched.Count;
+    }
+
+    /// <summary>Throws SQLite's UNIQUE error for the table's modelled key columns.</summary>
+    private void ThrowUniqueViolation() =>
+        throw new InvalidOperationException(
+            $"UNIQUE constraint failed: {string.Join(", ", PrimaryKeyColumnIndexes.Select(i => $"{Name}.{Columns[i]}"))}");
+
+    /// <summary>
+    /// Enforces the modelled primary key (plan 009 D1): with the marker present, the key tuple must be
+    /// unique — a composite key is a UNIQUE constraint over its columns, as SQLite enforces it in a rowid
+    /// table. A file written before the marker carries no modelled key, so nothing is enforced there (its
+    /// key columns were never recorded, and enforcing could reject legitimate rows).
+    /// </summary>
+    /// <param name="row">The row about to be added, or the updated row.</param>
+    /// <param name="replacing">The tuple this row already occupied (an UPDATE that keeps its key), or null.</param>
+    private void EnforceTupleUniqueness(Dictionary<string, object> row, string? replacing = null)
+    {
+        if (!KeysModelled || PrimaryKeyColumnIndexes.Count == 0)
+        {
+            return;
+        }
+
+        var key = GetTupleKey(row);
+        if (key is null || string.Equals(key, replacing, StringComparison.Ordinal) || !_pkTupleKeys.Contains(key))
+        {
+            return;
+        }
+
+        ThrowUniqueViolation();
+    }
+
     /// <summary>Adds a row to the primary-key index (no-op without a PK or null PK).</summary>
     private void IndexRow(Dictionary<string, object> row)
     {
         var key = GetPkKey(row);
-        if (key is null)
-            return;
-
-        if (!_pkIndex.TryGetValue(key, out var list))
+        if (key is not null)
         {
-            list = new List<Dictionary<string, object>>(1);
-            _pkIndex[key] = list;
+            if (!_pkIndex.TryGetValue(key, out var list))
+            {
+                list = new List<Dictionary<string, object>>(1);
+                _pkIndex[key] = list;
+            }
+
+            list.Add(row);
         }
 
-        list.Add(row);
+        var tupleKey = GetTupleKey(row);
+        if (tupleKey is not null)
+        {
+            _pkTupleKeys.Add(tupleKey);
+        }
     }
 
     /// <summary>Removes a row from the primary-key index. <paramref name="key"/> is the key to
@@ -1357,10 +1573,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     private void UnindexRow(Dictionary<string, object> row, string? key = null)
     {
         key ??= GetPkKey(row);
-        if (key is null)
-            return;
-
-        if (_pkIndex.TryGetValue(key, out var list))
+        if (key is not null && _pkIndex.TryGetValue(key, out var list))
         {
             list.Remove(row);
             if (list.Count == 0)
@@ -1368,12 +1581,19 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 _pkIndex.Remove(key);
             }
         }
+
+        var tupleKey = GetTupleKey(row);
+        if (tupleKey is not null)
+        {
+            _pkTupleKeys.Remove(tupleKey);
+        }
     }
 
     /// <summary>Rebuilds the primary-key index from the current row cache (cache load / rollback).</summary>
     private void RebuildPkIndex()
     {
         _pkIndex.Clear();
+        _pkTupleKeys.Clear();
         foreach (var row in _rowCache)
         {
             IndexRow(row);
@@ -1894,7 +2114,66 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     }
 
 
-    private static bool EvaluateCondition(Dictionary<string, object> row, string condition)
+    /// <summary>
+    /// The collation a condition/ORDER BY on <paramref name="column"/> uses: the column's declared collation
+    /// (single-file mode persists it), binary when the column declares none.
+    /// </summary>
+    /// <param name="column">The column name as written in the statement.</param>
+    /// <returns>The column's collation.</returns>
+    private CollationType CollationForColumn(string column)
+    {
+        for (int i = 0; i < Columns.Count; i++)
+        {
+            if (!string.Equals(Columns[i], column, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            return i < ColumnCollations.Count ? ColumnCollations[i] : CollationType.Binary;
+        }
+
+        return CollationType.Binary;
+    }
+
+    /// <summary>
+    /// Compares two text values under a collation: ordinal for Binary (and Null), ordinal-ignore-case for
+    /// NoCase, culture-ignore-case for UnicodeCaseInsensitive, and ordinal after trimming trailing whitespace
+    /// for RTrim — SQLite's RTRIM, where <c>'abc ' = 'abc'</c>.
+    /// </summary>
+    /// <param name="a">The row's value.</param>
+    /// <param name="b">The literal or bound value.</param>
+    /// <param name="collation">The column's collation.</param>
+    /// <returns>The comparison result, as <see cref="string.Compare(string, string, StringComparison)"/>.</returns>
+    private static int CompareText(string a, string b, CollationType collation) =>
+        collation switch
+        {
+            CollationType.NoCase => string.Compare(a, b, StringComparison.OrdinalIgnoreCase),
+            CollationType.UnicodeCaseInsensitive => string.Compare(a, b, StringComparison.CurrentCultureIgnoreCase),
+            CollationType.RTrim => string.CompareOrdinal(a.TrimEnd(), b.TrimEnd()),
+            _ => string.CompareOrdinal(a, b),
+        };
+
+    /// <summary>
+    /// True when the condition names a column that declares a non-binary collation. Such a condition must not
+    /// take the compiled ordinal fast path, or a NOCASE column would miss the case-insensitive matches.
+    /// </summary>
+    /// <param name="condition">The WHERE condition text.</param>
+    /// <returns>True when a non-binary column is referenced.</returns>
+    private bool ConditionTouchesNonBinaryCollation(string condition)
+    {
+        for (int i = 0; i < Columns.Count && i < ColumnCollations.Count; i++)
+        {
+            if (ColumnCollations[i] != CollationType.Binary &&
+                condition.Contains(Columns[i], StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool EvaluateCondition(Dictionary<string, object> row, string condition)
     {
         var trimmedCondition = condition.Trim();
 
@@ -1978,7 +2257,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         return name.Length > 0 && !char.IsDigit(name[0]);
     }
 
-    private static bool EvaluateSingleCondition(Dictionary<string, object> row, string condition)
+    private bool EvaluateSingleCondition(Dictionary<string, object> row, string condition)
     {
         var trimmed = condition.Trim();
 
@@ -2045,9 +2324,10 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 return valD >= lowD && valD <= highD;
             }
 
-            // Fallback: string comparison
-            return string.CompareOrdinal(rowVal.ToString(), lowStr) >= 0 &&
-                   string.CompareOrdinal(rowVal.ToString(), highStr) <= 0;
+            // Fallback: string comparison, honouring the column's declared collation (plan 009 D2).
+            var textCollation = CollationForColumn(col);
+            return CompareText(rowVal.ToString() ?? string.Empty, lowStr, textCollation) >= 0 &&
+                   CompareText(rowVal.ToString() ?? string.Empty, highStr, textCollation) <= 0;
         }
 
         // ✅ Issue #339/#340: support IN / NOT IN lists, SQLite VALUES forms and tuple
@@ -2145,7 +2425,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             };
         }
 
-        var comparison = string.Compare(rowValue.ToString(), valueStr, StringComparison.Ordinal);
+        var comparison = CompareText(rowValue.ToString() ?? string.Empty, valueStr, CollationForColumn(columnName));
         return op switch
         {
             "=" => comparison == 0,
