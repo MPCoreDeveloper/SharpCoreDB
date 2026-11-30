@@ -4,10 +4,19 @@
 
 **Created**: 2026-11-30
 
-**Status**: Decision notes — **no code lands without an owner decision**. Evidence source:
-`docs/sharpcoredb-known-issues.md` (§6, §10, §11) and `docs/PROJECT_STATUS.md` › Roadmap.
+**Status**: **Decisions taken 2026-11-30 — D1=A, D2=A, D3=B delivered; D4=C BLOCKED on the package rail.** Evidence source: `docs/sharpcoredb-known-issues.md` (§6, §10, §11) and `docs/PROJECT_STATUS.md` › Roadmap.
+
+## Decision record (2026-11-30)
+
+| Decision | Answer | Outcome |
+|---|---|---|
+| D1 — single-file PK uniqueness + composite keys | **A** | **Delivered.** Every key column is parsed and persisted (`ColumnFlags.PrimaryKey` on each), a free bit (`ColumnDefinitionEntry.KeyModelledFlag`, bit 6) marks the file as key-modelled, and `SingleFileTable` enforces the key tuple's uniqueness on INSERT / multi-row INSERT / every UPDATE path. A file written before the marker carries zero there and stays unenforced — its key columns were never recorded. `PrimaryKeyIndex` (the storage key) is still the last key column, so existing behaviour is unchanged. The four previously-skipped `PrimaryKeyUniquenessTests` single-file cases now run and pass (duplicate insert, multi-row against existing, duplicate within the statement, after reopen). |
+| D2 — single-file `COLLATE` | **A** | **Delivered.** `COLLATE NOCASE` / `RTRIM` is parsed by the single-file DDL, persisted in the free bits 8-11 of the column flags (`ColumnDefinitionEntry.GetCollation`/`SetCollation`), reloaded on reopen, and honoured by the WHERE evaluator (with the compiled ordinal fast path bypassed for such a column) and by ORDER BY (single-file comparer and `SqlOrderBy`). `Locale(…)` stays out of scope (needs a name field). The previously-skipped `SingleTableOrderByTests.OrderBy_ColumnDeclaredNoCase_OnSingleFile_SortsCaseInsensitively` now runs and passes; `SingleFileCollationTests` adds WHERE equality/range and reopen coverage. |
+| D3 — `INTEGER` affinity | **B** | **Delivered as the no-decision half, plus two fixes the message depended on.** Int32 stays the default. The batch INSERT literal path used to store a too-large number as **0** — it now throws the same actionable message as the single-statement path; and the single-file DDL used to hardcode `UseSqliteIntegerAffinity: false`, so the opt-in the message names had no effect there — it now reads the config. `IntegerAffinityTests` (3 cases, red→green). |
+| D4 — optional Zstandard | **C** (implement now) | **BLOCKED — package rail.** .NET 11 ships no inbox Zstandard: `System.IO.Compression.dll` 11.0.0 contains ZLib/Brotli but no Zstd type (verified). Zstd therefore needs a third-party package (`ZstdSharp`/`ZstdNet`) plus a version in `Directory.Packages.props`, which the standing policy keeps with the owner. Two ways forward: (a) authorise the package + version, or (b) ship the optional compression layer with the inbox `ZLib`/`Brotli` codec behind the same opt-in and plug Zstd in when authorised. No code lands until that choice is made. |
 
 ## Why
+
 
 Four remaining items are not engineering tasks but **decisions**: each changes an on-disk format extension
 or a compatibility default. The evidence and the exact trade-offs are written down here so a decision can be

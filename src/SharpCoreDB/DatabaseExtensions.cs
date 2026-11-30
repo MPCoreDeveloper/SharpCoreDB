@@ -988,7 +988,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var isAuto = new List<bool>();
         var isNotNull = new List<bool>();
         var isUnique = new List<bool>();
+        var columnCollations = new List<CollationType>();
         var primaryKeyIndex = -1;
+        var primaryKeyIndexes = new List<int>(2);
 
         var foreignKeys = new List<ForeignKeyConstraint>();
         var uniqueConstraints = new List<List<string>>();
@@ -1033,15 +1035,18 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 {
                     var pkColsStr = pkMatch.Groups[1].Value;
                     var pkCols = pkColsStr.Split(',').Select(c => c.Trim().Trim('"', '`', '[', ']', '\'')).ToArray();
-                    if (pkCols.Length > 1)
+
+                    // Plan 009 D1: every key column is recorded — a composite key is a UNIQUE over its columns,
+                    // as SQLite enforces it — and the last key column stays the storage key (PrimaryKeyIndex),
+                    // which is exactly what this form did before composite keys were modelled.
+                    foreach (var pkColName in pkCols)
                     {
-                        throw new NotSupportedException("Composite primary keys are not supported in single-file mode.");
-                    }
-                    var pkColName = pkCols[0];
-                    var idx = columns.FindIndex(c => c.Equals(pkColName, StringComparison.OrdinalIgnoreCase));
-                    if (idx >= 0)
-                    {
-                        primaryKeyIndex = idx;
+                        var idx = columns.FindIndex(c => c.Equals(pkColName, StringComparison.OrdinalIgnoreCase));
+                        if (idx >= 0)
+                        {
+                            primaryKeyIndexes.Add(idx);
+                            primaryKeyIndex = idx;
+                        }
                     }
                 }
                 continue;
@@ -1072,9 +1077,15 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
             // ✅ One shared affinity resolver (see SqlTypeAffinity) instead of a local copy: DOUBLE and
             // FLOAT resolve to REAL and INT/SMALLINT to INTEGER, as SQLite's affinity rules require.
-            // This legacy path never read the UseSqliteIntegerAffinity opt-in, so integer affinity
-            // keeps its historical Int32 mapping here.
-            columnTypes.Add(SqlTypeAffinity.Resolve(typeStr, useSqliteIntegerAffinity: false));
+            // The opt-in is honoured here: this legacy path used to hardcode `false`, so
+            // `UseSqliteIntegerAffinity = true` had no effect in single-file mode while the overflow
+            // message told the caller to set it.
+            columnTypes.Add(SqlTypeAffinity.Resolve(typeStr, useSqliteIntegerAffinity: _options.DatabaseConfig?.UseSqliteIntegerAffinity ?? false));
+
+            // `name TEXT COLLATE NOCASE` is parsed and persisted (plan 009 D2): the collation travels in the
+            // free bits 8-11 of the column flags, and a file written before this keeps zero there, which
+            // decodes to BINARY — the behaviour those files had.
+            columnCollations.Add(ParseDeclaredCollation(upper));
 
             // Parse column constraints from the full definition string
             var isPrimary = upper.Contains("PRIMARY") && upper.Contains("KEY");
@@ -1126,16 +1137,23 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             if (isPrimary)
             {
                 primaryKeyIndex = colIndex;
+                primaryKeyIndexes.Add(colIndex);
             }
 
             colIndex++;
         }
 
         var table = new SingleFileTable(tableName, columns, columnTypes, primaryKeyIndex, isNotNull, isAuto, _storageProvider);
+        // Plan 009 D1: record every key column and mark the file as key-modelled, so a reopen enforces the
+        // same uniqueness it enforced on the session that created it. A file written before the marker keeps
+        // zero there and stays unenforced — its key columns were never recorded.
+        table.PrimaryKeyColumnIndexes = primaryKeyIndexes;
+        table.KeysModelled = primaryKeyIndexes.Count > 0;
         table.ForeignKeys = foreignKeys;
         table.ColumnCheckExpressions = columnCheckExpressions;
         table.TableCheckConstraints = tableCheckConstraints;
         table.UniqueConstraints = uniqueConstraints;
+        table.ColumnCollations = columnCollations;
         // B6: forward the database config's fixed-width flag so new single-file tables store
         // binary fixed-width records (with the overflow block) instead of JSON rows.
         table.SetFixedWidthRecords(_options.DatabaseConfig?.FixedWidthRecordLayout ?? false);
@@ -1152,7 +1170,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         for (int i = 0; i < columns.Count; i++)
         {
             var flags = ColumnFlags.None;
-            if (i == primaryKeyIndex) flags |= ColumnFlags.PrimaryKey;
+            if (primaryKeyIndexes.Contains(i)) flags |= ColumnFlags.PrimaryKey;
             if (i < isAuto.Count && isAuto[i]) flags |= ColumnFlags.AutoIncrement;
             if (i < isNotNull.Count && isNotNull[i]) flags |= ColumnFlags.NotNull;
             if (i < isUnique.Count && isUnique[i]) flags |= ColumnFlags.Unique;
@@ -1165,11 +1183,44 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 CheckLength = 0
             };
             SetColumnName(ref entry, columns[i]);
+            ColumnDefinitionEntry.SetCollation(ref entry, i < columnCollations.Count ? columnCollations[i] : CollationType.Binary);
+            if (primaryKeyIndexes.Contains(i))
+            {
+                ColumnDefinitionEntry.MarkKeyModelled(ref entry);
+            }
+
             columnEntries.Add(entry);
         }
 
         _tableDirectoryManager.CreateTable(table, 0, columnEntries, []);
         _tableDirectoryManager.Flush();
+    }
+
+    /// <summary>
+    /// Reads a column definition's declared collation (`… COLLATE NOCASE`) for the single-file DDL. Only the
+    /// names SharpCoreDB defines are recognised; anything else — including an absent clause — is BINARY, which
+    /// is also what a file written before the collation was persisted decodes to.
+    /// </summary>
+    /// <param name="upperColumnDefinition">The column definition, upper-cased.</param>
+    /// <returns>The declared collation.</returns>
+    private static CollationType ParseDeclaredCollation(string upperColumnDefinition)
+    {
+        int at = upperColumnDefinition.IndexOf("COLLATE", StringComparison.Ordinal);
+        if (at < 0)
+        {
+            return CollationType.Binary;
+        }
+
+        var rest = upperColumnDefinition[(at + "COLLATE".Length)..].TrimStart();
+        int end = rest.IndexOfAny([' ', '\n', '\r', '\t', ',', ')']);
+        var name = (end < 0 ? rest : rest[..end]).Trim();
+
+        return name switch
+        {
+            "NOCASE" => CollationType.NoCase,
+            "RTRIM" => CollationType.RTrim,
+            _ => CollationType.Binary,
+        };
     }
 
     /// <summary>

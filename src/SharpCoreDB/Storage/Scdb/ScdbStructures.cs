@@ -985,6 +985,48 @@ public struct ColumnDefinitionEntry
     
     /// <summary>Maximum column name length</summary>
     public const int MAX_COLUMN_NAME_LENGTH = 31;
+
+    /// <summary>
+    /// First bit of the packed collation code in <see cref="Flags"/> (bits 8-11). Bits 0-5 are taken by
+    /// <see cref="ColumnFlags"/>, so the code lives in the free bits above them.
+    /// </summary>
+    public const int CollationShift = 8;
+
+    /// <summary>Mask of the packed collation code in <see cref="Flags"/>.</summary>
+    public const uint CollationMask = 0xFu << CollationShift;
+
+    /// <summary>
+    /// Reads the column's persisted collation. A file written before collation was persisted has zero in
+    /// those bits, which decodes to <see cref="CollationType.Binary"/> — the behaviour those files had — so
+    /// old files keep working unchanged.
+    /// </summary>
+    /// <param name="entry">The column entry to read.</param>
+    /// <returns>The column's collation (BINARY when the bits are zero).</returns>
+    public static CollationType GetCollation(ColumnDefinitionEntry entry) =>
+        (CollationType)((entry.Flags & CollationMask) >> CollationShift);
+
+    /// <summary>Writes the column's collation into the free bits 8-11 of <see cref="Flags"/>.</summary>
+    /// <param name="entry">The column entry to update.</param>
+    /// <param name="collation">The collation to persist.</param>
+    public static void SetCollation(ref ColumnDefinitionEntry entry, CollationType collation) =>
+        entry.Flags = (entry.Flags & ~CollationMask) | (((uint)collation & 0xF) << CollationShift);
+
+    /// <summary>
+    /// The "key modelled" marker (bit 6, free between <see cref="ColumnFlags"/>'s bits 0-5 and the collation
+    /// bits 8-11). A writer that understands composite keys sets it on every key column; a file written
+    /// before that reads zero, which is how single-file enforcement tells a new, fully modelled key from an
+    /// old file whose key columns were never recorded. Old readers ignore it (they test named bits only).
+    /// </summary>
+    public const uint KeyModelledFlag = 1u << 6;
+
+    /// <summary>True when the column entry was written by a version that modelled the table's key columns.</summary>
+    /// <param name="entry">The column entry to test.</param>
+    /// <returns>True when the marker is set.</returns>
+    public static bool IsKeyModelled(ColumnDefinitionEntry entry) => (entry.Flags & KeyModelledFlag) != 0;
+
+    /// <summary>Sets the "key modelled" marker on a key column.</summary>
+    /// <param name="entry">The column entry to update.</param>
+    public static void MarkKeyModelled(ref ColumnDefinitionEntry entry) => entry.Flags |= KeyModelledFlag;
 }
 
 /// <summary>

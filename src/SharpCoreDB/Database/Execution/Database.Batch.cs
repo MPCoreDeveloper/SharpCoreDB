@@ -319,8 +319,12 @@ public partial class Database
             
             return type switch
             {
-                DataType.Integer => int.TryParse(value, out var i) ? i : 0,
-                DataType.Long => long.TryParse(value, out var l) ? l : 0L,
+                // A value that is a NUMBER but does not fit the column must not silently become 0: the
+                // single-statement path (SqlParser.ParseValue -> ParseInt32Checked) already throws the
+                // actionable message, and the batch path must agree — a silent 0 stores a value the
+                // caller never wrote. Text that is not a number keeps the historical lenient 0.
+                DataType.Integer => ParseIntegerForBatch(value, DataType.Integer),
+                DataType.Long => ParseIntegerForBatch(value, DataType.Long),
                 DataType.Real => double.TryParse(value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0.0,
                 DataType.Decimal => decimal.TryParse(value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var m) ? m : 0m,
                 DataType.Boolean => ParseBooleanFast(value),
@@ -329,6 +333,56 @@ public partial class Database
                 _ => value.ToString()
             };
         }
+
+        /// <summary>
+        /// Parses an INTEGER / BIGINT literal for the batch INSERT path. A value that is a <b>number</b> but
+        /// does not fit the column's type throws the same actionable message the single-statement path
+        /// (<c>SqlParser.ParseValue</c> → <c>ParseInt32Checked</c>) throws; text that is not a number keeps
+        /// the historical lenient 0. Before this, a too-large value was stored as 0 — silent corruption.
+        /// </summary>
+        /// <param name="value">The literal text (quotes already removed).</param>
+        /// <param name="type">The target column type (Integer or Long).</param>
+        /// <returns>The parsed value, or 0 for non-numeric text.</returns>
+        private static object ParseIntegerForBatch(ReadOnlySpan<char> value, DataType type)
+        {
+            if (type == DataType.Integer)
+            {
+                if (int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var intValue))
+                {
+                    return intValue;
+                }
+
+                if (IsNumericText(value))
+                {
+                    throw new InvalidOperationException(
+                        $"Value '{value}' exceeds the Int32 range for an INTEGER column. " +
+                        "Declare the column as BIGINT or LONG, or set " +
+                        "DatabaseConfig.UseSqliteIntegerAffinity = true to map INTEGER to Int64 (SQLite behavior).");
+                }
+
+                return 0;
+            }
+
+            if (long.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var longValue))
+            {
+                return longValue;
+            }
+
+            if (IsNumericText(value))
+            {
+                throw new InvalidOperationException(
+                    $"Value '{value}' exceeds the Int64 range for a BIGINT column. " +
+                    "Declare the column as DECIMAL to keep integral values beyond Int64.");
+            }
+
+            return 0L;
+        }
+
+        /// <summary>True when the text is a number of any numeric type (used to tell "too big" from "not a number").</summary>
+        private static bool IsNumericText(ReadOnlySpan<char> value) =>
+            long.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _) ||
+            decimal.TryParse(value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out _) ||
+            double.TryParse(value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out _);
 
         /// <summary>
         /// Reads one VALUES element as SQLite does under option 2 of issue #525: a computed expression (constant

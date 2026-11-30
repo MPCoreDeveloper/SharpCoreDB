@@ -5651,3 +5651,46 @@ test fail with `single-file database must be an IMetadataProvider`; restoring it
   §10, `INTEGER` affinity §6, optional Zstandard) are written up with evidence and need the owner; (2) optional
   — the `--pk` prepared DELETE/INSERT measurement arms; (3) owner-only — merge.
 
+
+### 2026-11-30 (session 89, addendum 3) — owner decisions D1=A / D2=A / D3=B shipped on single-file storage; D4=C BLOCKED on the package rail
+
+- Session: 89 (addendum 3 — owner answered D1=A, D2=A, D3=B, D4=C; session count per item = 1 of 1 for each).
+- Command(s): single-file DDL/format changes (key columns + collation), `SingleFileTable` enforcement, batch literal parser fix, `IntegerAffinityTests` (3), `SingleFileCollationTests` (3), four previously-skipped `PrimaryKeyUniquenessTests` cases enabled, the skipped ORDER BY collation test enabled; wider suite; canaries; `--gate`.
+- Regime: GA SDK `11.0.100` / runtime `11.0.0`, Release/JIT, `SHARPCOREDB_BENCH_TEMP=D:\scdb-bench-tmp`; quiet check NOISY (WSearch = the standing privilege finding; build servers shut down).
+- Verdict: **D1, D2, D3 SHIPPED (all red→green); D4 BLOCKED with evidence — no inbox Zstandard in .NET 11.**
+
+**D1=A — single-file key modelling + enforcement.** The parser now records **every** key column (the table-level
+`PRIMARY KEY (a, b)` form no longer throws, and inline declarations accumulate) and the writer flags each of
+them plus a free marker bit (`ColumnDefinitionEntry.KeyModelledFlag`, bit 6). `SingleFileTable` collects them on
+reload, keeps the last as the storage key (unchanged behaviour), and enforces the key tuple's uniqueness on
+INSERT, multi-row INSERT (validate-all-then-add, so a duplicate inside the statement keeps no row) and all three
+UPDATE paths — a moved key cannot land on another row. A file written before the marker stays unenforced, which
+is what makes this safe for existing databases. The four skipped `PrimaryKeyUniquenessTests` single-file cases
+now pass (duplicate, multi-row against existing, duplicate within the statement, after reopen).
+
+**D2=A — single-file `COLLATE`.** Parsed in the DDL, persisted in the free flag bits 8–11
+(`GetCollation`/`SetCollation`), reloaded on reopen and honoured by the WHERE evaluator (`ComparisonForColumn`,
+with the compiled ordinal fast path bypassed for such a column) and by ORDER BY (single-file comparer; the SQL
+layer's `SqlOrderBy` already read `ColumnCollations`). The skipped
+`OrderBy_ColumnDeclaredNoCase_OnSingleFile_SortsCaseInsensitively` test now runs and passes; `SingleFileCollationTests`
+covers WHERE equality/range, BINARY staying case-sensitive, ordering and a reopen. Red proof: reverting the
+reader makes the reopen test fail.
+
+**D3=B — Int32 stays the default, but its two defects are fixed.** The batch literal path stored an out-of-range
+INTEGER as **0** (silent corruption) — it now throws the same actionable message as the single-statement path,
+keeping the lenient 0 only for non-numeric text; and the single-file DDL hardcoded `UseSqliteIntegerAffinity: false`,
+so the opt-in the message names had no effect there — it now reads the config. Both proven red.
+
+**D4=C — BLOCKED (package rail).** Verified that .NET 11's `System.IO.Compression.dll` (11.0.0) has ZLib but
+**no Zstandard/Zstd**, so Zstd needs a third-party package and a version in `Directory.Packages.props` — a
+standing owner rail. Recorded in `specs/009` with the two ways forward: authorise `ZstdSharp` (+ version), or
+ship the opt-in compression layer over the inbox `ZLib`/`Brotli` codec and plug Zstd in later.
+
+- Verification: build **0 errors**; focused rays **86/86**; wider suite **2994 / 0 failed / 1 skipped**;
+  canaries **75 / 0**; `--gate` **PASSED** (8/8 capability `ok`, `raw UPDATE` 1,30× watch only).
+- Commit: the three fixes + the enabled tests + `specs/009` + CHANGELOG + this worklog, committed on
+  `perf/002-sqlite-update-delete-parity` and pushed. Not merged.
+- NEXT: (1) **owner** — decide D4's route (package authorisation or the inbox-codec variant); everything else
+  in plans 006–009 is delivered or verified. (2) optional — the `--pk` prepared DELETE/INSERT measurement arms.
+  (3) owner-only — merge.
+
