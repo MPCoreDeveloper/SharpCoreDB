@@ -5566,3 +5566,53 @@ are recorded here rather than retried silently.
   decision before re-opening it. (3) Optional measurement gap — a `--pk` DELETE/INSERT arm for the prepared API
   to quote those wall numbers (correctness/red→green already proven).
 
+
+### 2026-11-30 (session 89) — plans 006–009 written; plan 006 US1+US2 shipped: at-rest UPDATE tax 1,945× → 1,585× (−19 %)
+
+- Session: 89 (owner: "werk 1,2,3,4 uit als plan en start dan aan 1"; item = plan 006, session count for it = 1 of 2).
+- Command(s): wrote `specs/006-parallel-record-encryption/spec.md`, `specs/007-native-aot-cleanup/spec.md`, `specs/008-single-file-metadata-parity/spec.md`, `specs/009-owner-decisions/spec.md`; implemented US1 (parallel span decrypt) + US2 (parallel record seal); `ParallelRecordEncryptionTests`; red proofs by flipping each guard; PRE/POST `--pk` A/B (4 pairs); wider suite; canaries; `--gate` twice (first failed, documented re-run passed).
+- Regime: GA SDK `11.0.100` / runtime `11.0.0`, Release/JIT, `SHARPCOREDB_BENCH_TEMP=D:\scdb-bench-tmp`; quiet check **NOISY** (WSearch = the standing privilege finding; build servers shut down by `-Apply`).
+- Verdict: **SHIPPED — plan 006 US1+US2, at-rest UPDATE tax −19 % (median), DELETE directionally better, byte-identical results, no format/encryption-strength/durability change.**
+
+**The four plans (deliverable half of the request).** 006 parallel record encryption (this session's code);
+007 Native AOT cleanup (interface B-tree factory + source-gen JSON); 008 single-file metadata parity
+(`SingleFileDatabase : IMetadataProvider`); 009 the four owner decisions with evidence
+(single-file PK/composite keys §11, single-file `COLLATE` §10, `INTEGER` affinity §6, optional Zstandard).
+
+**What shipped (006 US1+US2).** `TryReadContiguousFixedWidthRecords` decrypts the contiguous span on
+`Parallel.For` when `count >= 64`; `TryBulkUpdateContiguousFixedWidth` seals the patched payloads the same way
+for encrypted files. Both latch a failure (no early worker return) so the whole batch still rejects as one, and
+both are safe because `AesGcmEncryption` already keeps one cipher per thread and derives nonces from an
+`Interlocked` counter. `BufferOrWriteOverwriteInPlace`'s base-length cache moved INSIDE `appendLock` — it was
+outside, a latent race once the batch path calls it from parallel workers. Diagnostics:
+`BulkContiguousParallelDecryptBatches` / `BulkContiguousParallelEncryptBatches`; `ParallelRecordEncryptionTests`
+(2 cases) asserts both engage above the threshold, neither below it, and a full-scan-after-reopen equality.
+
+**Red proofs.** Decrypt guard off → `Expected: 1, Actual: 0`, Failed 1. Seal guard off → same. Restored, 2/2.
+
+**Measurement** (`--pk`, PRE binary vs POST, 4 pairs; tax = at-rest ÷ plaintext **within the run**):
+
+| pair | POST UPDATE | PRE UPDATE | POST DELETE | PRE DELETE |
+|---|---:|---:|---:|---:|
+| 1 (US1) | 1,61 | 1,81 | 1,55 | 1,86 |
+| 2 (US1) | 2,16 | 2,07 | 1,61 | 1,68 |
+| 3 (US1+US2) | **1,56** | **2,05** | **1,16** | **1,40** |
+| 4 (US1+US2) | **1,61** | **1,84** | 1,44 | 1,30 |
+
+US1 alone: neutral on UPDATE (the write-side seal dominates — which is why US2 exists) and better on DELETE in
+2/2 pairs. US1+US2: UPDATE tax median **1,945 → 1,585** (−19 %), POST better in both pairs; DELETE mixed
+(1,16 vs 1,40; 1,44 vs 1,30) — box noise dominates that cell. READ is untouched by the change (point-read
+decrypt path); its movement in the table is noise and is not claimed.
+
+**Gate — documented re-run.** Run 1 **FAILED** (`default UPDATE` capability 1,61× on a NOISY box); quiet check
++ `-Apply`, build servers shut down; run 2 **GATE PASSED**, 8/8 `ok` (`default UPDATE` **1,10×**, `raw UPDATE`
+1,23×). The failing cell is the PK-less legacy arm, which this change does not enter (the parallel branches
+require fixed-width + an explicit PK; the only shared change is the lock merge).
+
+- Verification: build **0 errors**; focused rails **38/38**; wider suite **2987 / 0 failed / 6 skipped**;
+  canaries **59 / 0**; gate **PASSED** (re-run).
+- Commit: `Table.CRUD.cs` + `Storage.Append.cs` + `ParallelRecordEncryptionTests.cs` + specs 006–009 +
+  CHANGELOG + this worklog, committed on `perf/002-sqlite-update-delete-parity` and pushed. Not merged.
+- NEXT: (1) **plan 007** (Native AOT cleanup) — the next safe item; (2) **plan 008** (single-file metadata
+  parity); (3) **plan 009** needs owner decisions (four items with evidence); (4) owner-only — merge.
+
