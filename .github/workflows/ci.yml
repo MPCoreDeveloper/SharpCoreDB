@@ -163,6 +163,27 @@ jobs:
         CI: "true"
         GITHUB_ACTIONS: "true"
 
+    # When a suite fails, surface the failing test names as annotations. A run's raw log needs an
+    # authenticated download, so a red macOS/Linux run otherwise reports only "exit code 1" to anyone
+    # reading it through the API; these `::error::` lines become check-run annotations that are public,
+    # and they name the test plus the first line of its message.
+    - name: Surface failed tests
+      if: failure()
+      shell: pwsh
+      run: |
+        $trxFiles = Get-ChildItem -Path ./TestResults -Recurse -Filter *.trx -ErrorAction SilentlyContinue
+        if (-not $trxFiles) { Write-Host 'No TRX files to inspect.'; exit 0 }
+        foreach ($file in $trxFiles) {
+          [xml]$trx = Get-Content -LiteralPath $file.FullName
+          $failed = @($trx.TestRun.Results.UnitTestResult | Where-Object { $_.outcome -eq 'Failed' })
+          foreach ($test in $failed) {
+            $raw = $test.Output.ErrorInfo.Message
+            $first = if ($raw) { ($raw -split "`n")[0].Trim() } else { '(no message)' }
+            Write-Host "::error file=$($file.BaseName).trx::FAILED $($test.testName): $first"
+          }
+          Write-Host "$($file.Name): $($failed.Count) failed of $($trx.TestRun.Results.UnitTestResult.Count)"
+        }
+
     - name: Upload test results
       if: always()
       uses: actions/upload-artifact@v7

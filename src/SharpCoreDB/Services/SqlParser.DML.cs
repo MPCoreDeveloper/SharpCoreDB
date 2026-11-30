@@ -1082,11 +1082,10 @@ public partial class SqlParser
         // COLLATE and NULLS FIRST/LAST. The token-based `orderBy` above sees only the first key, so `ORDER BY grp, name`
         // came back unsorted. A list SqlOrderBy cannot read (vec_distance_* keeps its vector-index route below) leaves
         // the previous handling in place.
+        var orderTermCount = (limitIdx > orderIdx ? limitIdx : parts.Length) - orderIdx - 2;
         var orderTerms = orderIdx > 0 && parts.Length > orderIdx + 2 &&
                          parts[orderIdx + 1].Equals(SqlConstants.BY, StringComparison.OrdinalIgnoreCase)
-            ? SqlOrderBy.TryParse(
-                string.Join(" ", parts.Skip(orderIdx + 2).Take((limitIdx > orderIdx ? limitIdx : parts.Length) - orderIdx - 2)),
-                selectClause)
+            ? SqlOrderBy.TryParse(string.Join(" ", parts.Skip(orderIdx + 2).Take(orderTermCount)), selectClause)
             : null;
 
         if (!this.tables.ContainsKey(tableName))
@@ -1234,10 +1233,18 @@ public partial class SqlParser
             exists = !exists;
         }
 
-        var columnName = remainder.IsEmpty
-            ? "exists"
-            : SqlIdentifierScanner.IdentifierText(
-                remainder.StartsWith("AS", StringComparison.OrdinalIgnoreCase) ? remainder["AS".Length..].Trim() : remainder);
+        string columnName;
+        if (remainder.IsEmpty)
+        {
+            columnName = "exists";
+        }
+        else
+        {
+            var aliasExpression = remainder.StartsWith("AS", StringComparison.OrdinalIgnoreCase)
+                ? remainder["AS".Length..].Trim()
+                : remainder;
+            columnName = SqlIdentifierScanner.IdentifierText(aliasExpression);
+        }
 
         rows = [new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase) { [columnName] = exists ? 1L : 0L }];
         return true;

@@ -173,6 +173,27 @@ mutant). Two consequences drive the matrix design:
 `SqlFunctions` is a good example of what mutation testing is for: a file with passing tests, 70 mutants no
 test reaches at all, and 16 wrong behaviours that a green suite accepts. That is the work queue.
 
+**Re-run 2026-11-30 (session 90)** — same scope (`**/SqlFunctions.cs`), same committed config, same
+`--test-case-filter "FullyQualifiedName~SqlFunctionsTests"`, but against the branch's current test suite
+(3 060 core tests, 11 in the filter):
+
+```powershell
+Set-Location tests\SharpCoreDB.Tests
+dotnet tool run dotnet-stryker --output ../../artifacts/stryker-s90 --verbosity info --skip-version-check `
+  --test-case-filter "FullyQualifiedName~SqlFunctionsTests"
+```
+
+| Mutants | Killed | Survived | NoCoverage | CompileError | Ignored | Score | Wall |
+|---|---|---|---|---|---|---|---|
+| 125 tested (119 in scope) | **33** | **22** | **70** | 396 (assembly-wide) | 2 754 (outside `mutate`) | **26.40 %** | **4 m 14 s** |
+
+The score is unchanged in substance: the same 33 mutants are killed and the same 70 lie in code no filtered
+test reaches. **Six more survive now (22 vs 16)** — read that as the test *selection* having changed, not as a
+regression in the file: the 2026-11-13 number came from a minimal 11-test harness whose filter matched
+differently, and `perTest` only runs tests whose coverage includes the mutant. The report's survivor list
+(`artifacts/stryker-s90/reports/mutation-report.{json,html}`) is the current work queue; the tool, the scope
+and the runner are intact, and the run stays inside the `break: 0` threshold so it can never fail a pipeline.
+
 ## Choosing the test host (measured 2026-11-13)
 
 The host matters, but not for the reason the first attempts assumed. Three runs, each with

@@ -1916,9 +1916,15 @@ public partial class Table
             }
 
             var column = this.Columns[i];
-            var value = TryGetUpdateValue(updates, column, out var updated)
-                ? updated
-                : row.TryGetValue(column, out var current) ? current : null;
+            object? value;
+            if (TryGetUpdateValue(updates, column, out var updated))
+            {
+                value = updated;
+            }
+            else
+            {
+                value = row.TryGetValue(column, out var current) ? current : null;
+            }
             if (value is null or DBNull)
             {
                 throw new InvalidOperationException($"Column '{column}' cannot be NULL");
@@ -2771,11 +2777,19 @@ public partial class Table
                     // byte-for-byte the predicate the text route would have carried, so a statement whose
                     // key was claimed as structured reaches this fallback with exactly the text it would
                     // have had before (session 76) — including the quoting the literal arrived in.
-                    var fallbackWhere = where.Length > 0 || keyColumn is null
-                        ? where
-                        : structuredKeyLiteral is not null
-                            ? keyColumn + " = " + structuredKeyLiteral
-                            : BuildStructuredWhereText(keyColumn, keyValue);
+                    string fallbackWhere;
+                    if (where.Length > 0 || keyColumn is null)
+                    {
+                        fallbackWhere = where;
+                    }
+                    else if (structuredKeyLiteral is not null)
+                    {
+                        fallbackWhere = keyColumn + " = " + structuredKeyLiteral;
+                    }
+                    else
+                    {
+                        fallbackWhere = BuildStructuredWhereText(keyColumn, keyValue);
+                    }
                     long locateStart = Diagnostics.WritePathProfiler.Stamp();
                     foreach (var row in SelectInternal(fallbackWhere, orderBy: null, asc: true, noEncrypt: false))
                     {
@@ -3157,6 +3171,33 @@ public partial class Table
     private long _structuredUpdateOperations;
 
     /// <summary>
+    /// Batches whose contiguous fixed-width span had its per-record AEAD opens run on
+    /// <see cref="System.Threading.Tasks.Parallel.For"/>. Diagnostics only: the parallel branch is a
+    /// performance change with identical bytes, so a test pins that it engaged on an encrypted batch rather
+    /// than inferring it from a timing (the same reason <see cref="BulkContiguousUpdateBatches"/> is public).
+    /// </summary>
+    public long BulkContiguousParallelDecryptBatches => Interlocked.Read(ref _bulkContiguousParallelDecrypts);
+
+    private long _bulkContiguousParallelDecrypts;
+
+    /// <summary>
+    /// Batches whose contiguous fixed-width overwrite sealed its records on
+    /// <see cref="System.Threading.Tasks.Parallel.For"/> — the write-side half of the at-rest tax.
+    /// Diagnostics only, for the same reason as <see cref="BulkContiguousParallelDecryptBatches"/>: the
+    /// branch is a performance change with identical bytes, so a test pins that it engaged.
+    /// </summary>
+    public long BulkContiguousParallelEncryptBatches => Interlocked.Read(ref _bulkContiguousParallelEncrypts);
+
+    private long _bulkContiguousParallelEncrypts;
+
+    /// <summary>
+    /// Record count from which the contiguous span's per-record AEAD opens run in parallel. The
+    /// <see cref="System.Threading.Tasks.Parallel.For"/> overhead is ~10-50 µs per batch, so a small batch
+    /// keeps the sequential loop (and the single-statement paths never reach this span at all).
+    /// </summary>
+    private const int ParallelDecryptRecordThreshold = 64;
+
+    /// <summary>
     /// B8: single-pass contiguous UPDATE fast path for plaintext fixed-width tables. Requires every
     /// operation to be a simple <c>pk = &lt;numeric literal&gt;</c> match on the primary key, with keys
     /// strictly increasing AND records physically adjacent in the data file (the fixed-width layout
@@ -3204,6 +3245,7 @@ public partial class Table
         var keys = new string[count];
         var repointColumns = new List<int>?[count];
         long parsedPrev = 0;
+        var columnIndexCache = GetColumnIndexCache();
 
         for (int i = 0; i < count; i++)
         {
@@ -3243,18 +3285,10 @@ public partial class Table
 
             foreach (var updateKey in updates.Keys)
             {
-                // Resolve the column; unknown columns must fall back so the generic loop surfaces the error.
-                int colIdx = -1;
-                for (int c = 0; c < this.Columns.Count; c++)
-                {
-                    if (this.Columns[c].Equals(updateKey, StringComparison.OrdinalIgnoreCase))
-                    {
-                        colIdx = c;
-                        break;
-                    }
-                }
-
-                if (colIdx < 0)
+                // Resolve the column via the shared O(1) cache instead of an O(columns) scan per
+                // statement (the --pk batch sends 10.000 statements, so the scan was 10.000 × columns
+                // string compares). Unknown columns still fall back so the generic loop surfaces the error.
+                if (!columnIndexCache.TryGetValue(updateKey, out int colIdx))
                 {
                     return false;
                 }
@@ -3304,15 +3338,54 @@ public partial class Table
         }
 
         // Patch and write each record in place (buffered by the storage layer; flushed at commit).
-        for (int i = 0; i < count; i++)
+        // A distinct record buffer per row is required: the storage layer buffers the array REFERENCE
+        // (BufferOrWriteOverwriteInPlace stores `record`, and for plaintext EncryptRecord hands the same
+        // instance back), so a shared scratch would leave every buffered overwrite holding the last
+        // row's bytes. Patching THAT per-row buffer in place (the span overload) still removes the
+        // second allocation the array overload made (its own `new byte[]` copy) — ~one record per row.
+        bool PatchAndWriteRow(int i)
         {
             var payload = new byte[layout.FixedSize];
             raw.AsSpan((int)(i * stride) + 4, layout.FixedSize).CopyTo(payload);
 
-            var patched = TryOverwriteFixedWidthInPlace(payload, operations[i].Updates);
-            if (patched is null || !engine.TryUpdateInPlaceSameLength(Name, positions[i], patched))
+            return TryOverwriteFixedWidthInPlaceSpan(payload, operations[i].Updates) &&
+                   engine.TryUpdateInPlaceSameLength(Name, positions[i], payload);
+        }
+
+        if (encrypted && count >= ParallelDecryptRecordThreshold)
+        {
+            // The write-side half of the at-rest tax: each row owns its payload buffer and its storage
+            // offset, the AEAD seal runs before the storage buffer lock, and the buffer's base-length
+            // cache is resolved inside that lock (Storage.Append.cs), so the seals run across cores.
+            int failed = 0;
+            System.Threading.Tasks.Parallel.For(0, count, i =>
+            {
+                if (Volatile.Read(ref failed) != 0)
+                {
+                    return;
+                }
+
+                if (!PatchAndWriteRow(i))
+                {
+                    Volatile.Write(ref failed, 1);
+                }
+            });
+
+            if (Volatile.Read(ref failed) != 0)
             {
                 return false;
+            }
+
+            Interlocked.Increment(ref _bulkContiguousParallelEncrypts);
+        }
+        else
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (!PatchAndWriteRow(i))
+                {
+                    return false;
+                }
             }
         }
 
@@ -4772,13 +4845,18 @@ public partial class Table
             // layout (tombstone, mixed legacy file) or a payload that fails to decrypt rejects the
             // whole batch — nothing has been modified yet.
             raw = new byte[totalBytes];
-            for (int i = 0; i < count; i++)
+
+            // Each record reads a DISJOINT ciphertext slice and writes a DISJOINT plaintext slice, and the
+            // storage's AesGcmEncryption keeps one cipher per thread with an Interlocked-derived nonce, so
+            // the loop is safe to run concurrently. The crypto share was measured at ~52 % of the at-rest
+            // UPDATE arm (tax 2,10×, --pk 2026-11-29), which is what this parallel branch exists for.
+            bool DecryptRecordAt(int i)
             {
                 int prefix = BinaryPrimitives.ReadInt32LittleEndian(
                     physical.AsSpan((int)(i * physicalStride), 4));
                 if (prefix != layout.FixedSize + AesGcmEncryption.OverheadSize)
                 {
-                    return null; // tombstoned slot or layout mismatch -> generic per-row path
+                    return false; // tombstoned slot or layout mismatch -> generic per-row path
                 }
 
                 // §5.3 tail (2026-09-22): the frame is decrypted where it lies in the range read, so the per-record
@@ -4788,12 +4866,49 @@ public partial class Table
                     ?? this.storage.DecryptRecordPayload(SliceCipher(physical, i, physicalStride, prefix));
                 if (plain is null || plain.Length != layout.FixedSize)
                 {
-                    return null;
+                    return false;
                 }
 
                 var target = raw.AsSpan((int)(i * stride));
                 BinaryPrimitives.WriteInt32LittleEndian(target, layout.FixedSize);
                 plain.CopyTo(target[4..]);
+                return true;
+            }
+
+            if (count >= ParallelDecryptRecordThreshold)
+            {
+                int failed = 0;
+                System.Threading.Tasks.Parallel.For(0, count, i =>
+                {
+                    // Latch a rejection instead of returning from a worker: the whole batch must reject as
+                    // one (the sequential contract), and an early worker exit would leave half-written work.
+                    if (Volatile.Read(ref failed) != 0)
+                    {
+                        return;
+                    }
+
+                    if (!DecryptRecordAt(i))
+                    {
+                        Volatile.Write(ref failed, 1);
+                    }
+                });
+
+                if (Volatile.Read(ref failed) != 0)
+                {
+                    return null;
+                }
+
+                Interlocked.Increment(ref _bulkContiguousParallelDecrypts);
+            }
+            else
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    if (!DecryptRecordAt(i))
+                    {
+                        return null;
+                    }
+                }
             }
         }
         else

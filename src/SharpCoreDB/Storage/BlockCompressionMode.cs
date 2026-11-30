@@ -30,8 +30,8 @@ public enum BlockCompressionMode
     /// <summary>
     /// Zstandard compression (excellent speed/ratio balance).
     /// Best for: general-purpose database blocks, telemetry, mixed workloads.
-    /// Requires .NET 11+ (System.IO.Compression.ZstandardStream).
-    /// On this runtime, using this mode will throw NotSupportedException.
+    /// Uses the .NET 11+ in-box <c>System.IO.Compression.ZstandardStream</c>; on an older target framework the
+    /// mode throws <see cref="PlatformNotSupportedException"/>.
     /// </summary>
     Zstd = 3
 }

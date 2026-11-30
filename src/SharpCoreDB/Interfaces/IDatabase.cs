@@ -60,6 +60,20 @@ public interface IDatabase : IAsyncDisposable
     void ExecuteBatchSQL(IEnumerable<string> sqlStatements);
 
     /// <summary>
+    /// Executes a parameterised batch of ONE canonical statement shape (a prepared statement): the SQL
+    /// template is classified <b>once</b> and each row binds its parameters, so no statement is scanned or
+    /// parsed per row. The template must be a canonical
+    /// <c>UPDATE &lt;t&gt; SET &lt;col&gt; = @setParam WHERE &lt;key&gt; = @whereParam</c> or
+    /// <c>DELETE FROM &lt;t&gt; WHERE &lt;key&gt; = @whereParam</c>; parameter keys include the leading
+    /// <c>@</c>. This is the prepared path the raw-SQL batch cannot take (measured by the
+    /// <c>--pk-prepared</c> benchmark arm).
+    /// </summary>
+    /// <param name="sqlTemplate">The parameterised canonical UPDATE or DELETE template.</param>
+    /// <param name="parameterSets">One parameter dictionary (keyed by <c>@name</c>) per row.</param>
+    /// <returns>The number of rows matched, updated or deleted.</returns>
+    int ExecuteBatchPrepared(string sqlTemplate, IReadOnlyList<Dictionary<string, object?>> parameterSets);
+
+    /// <summary>
     /// Executes multiple SQL commands in a batch asynchronously.
     /// </summary>
     /// <param name="sqlStatements">Collection of SQL statements to execute.</param>

@@ -727,6 +727,46 @@ public partial class Table
     }
 
     /// <summary>
+    /// Span-in-place sibling of <see cref="TryOverwriteFixedWidthInPlace"/>: patches the updated slots
+    /// of a fixed-width record <b>inside the caller's buffer</b> instead of allocating a copy, so the
+    /// contiguous fixed-width UPDATE/DELETE fast path can reuse one scratch buffer for the whole batch.
+    /// The array overload allocated a fresh <c>byte[]</c> result per row (plus the caller's own copy),
+    /// which is ~one record per row on the batch-DML hot path. Returns false when an updated column is
+    /// unknown or the record length does not match the layout, exactly as the array overload returns null.
+    /// </summary>
+    private bool TryOverwriteFixedWidthInPlaceSpan(Span<byte> record, Dictionary<string, object> updates)
+    {
+        var layout = GetFixedWidthLayout();
+        if (record.Length != layout.FixedSize)
+        {
+            return false;
+        }
+
+        var arena = GetOverflowArena();
+        var columnIndexCache = GetColumnIndexCache();
+
+        foreach (var (column, value) in updates)
+        {
+            if (!columnIndexCache.TryGetValue(column, out int colIdx) || colIdx < 0 || colIdx >= layout.ColumnCount)
+            {
+                return false;
+            }
+
+            var slot = record.Slice(layout.Offsets[colIdx], layout.SlotSizes[colIdx]);
+            if (layout.IsVariable[colIdx])
+            {
+                WriteVariableSlotInPlace(arena, slot, value, ColumnTypes[colIdx]);
+            }
+            else
+            {
+                _ = WriteTypedValueToSpan(slot, value, ColumnTypes[colIdx]);
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// Patches one variable-length slot of a fixed-width record in place, growing into a new
     /// overflow block (or reusing a freed same-length block) and freeing the previous one.
     /// A NULL value clears the slot entirely.
