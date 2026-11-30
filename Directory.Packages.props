@@ -61,7 +61,7 @@
     <PackageVersion Include="HtmlSanitizer" Version="11.0.26" />
     <PackageVersion Include="KubernetesClient" Version="21.0.8" />
     <PackageVersion Include="LiteDB" Version="5.0.21" />
-    <PackageVersion Include="linq2db" Version="6.5.1" />
+    <PackageVersion Include="linq2db" Version="6.6.0" />
     <PackageVersion Include="MailKit" Version="5.0.0" />
     <PackageVersion Include="Markdig" Version="1.6.0" />
     <PackageVersion Include="MessagePack" Version="3.1.12" />
