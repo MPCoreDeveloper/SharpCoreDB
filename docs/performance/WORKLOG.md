@@ -5782,5 +5782,71 @@ by the second full run.
 - NEXT: (1) **owner-only** — merge. (2) The tiered coverage climb: engine 60 % (case matrices for the
   `SqlParser`/`Table` partials), then a suite per optional package (`Distributed`, `Graph.Advanced`,
   `Client.Protocol`). (3) Re-read SonarCloud after this push's automatic analysis and fix whatever the fresh
+
+### 2026-11-30 (session 90, addendum 1) — Owner-requested full verification: all 17 suites and the write-path gate, both green
+
+- Session: 90 (addendum 1 — the "no regressions, check everything" pass; session count for this verification = 1 of 1).
+- Command(s): `dotnet restore SharpCoreDB.CI.slnf --configfile NuGet.Config /p:UseLocalProjectReferences=true` · `dotnet build SharpCoreDB.CI.slnf -c Release --no-restore /p:ContinuousIntegrationBuild=true /p:UseLocalProjectReferences=true` · 13 further test projects built individually with `/p:UseLocalProjectReferences=true` · every MTP suite with CI's `Category!=Debug&Category!=Manual&Category!=Performance` · `pwsh scripts/quiet-machine.ps1 -Apply -BenchTempDir D:\scdb-bench-tmp` · `dotnet run -c Release --project tests/benchmarks/SharpCoreDB.Benchmarks.Comparative /p:UseLocalProjectReferences=true -- --gate`.
+- Regime: GA SDK `11.0.100` / runtime `11.0.0`, Release/JIT; `SHARPCOREDB_BENCH_TEMP=D:\scdb-bench-tmp`; Defender exclusion proven in force (control ÷ data open 1,81×), build servers shut down, CPU idle, disk queue 0; `WSearch` running (the documented privilege limit — the gate has passed with it five times).
+- Verdict: **NO REGRESSION — 4 968 tests / 0 failed / 1 skipped across all 17 test projects, and the write-path gate PASSED (8/8 capability metrics `ok`, worst `raw UPDATE` 1,22×).**
+
+**The full suite, all 17 projects** (CI filter; the four CI suites plus the thirteen CI does not build, each
+built and run locally with project references so it exercises this tree, not a package):
+
+| Suite | Total | Failed |
+|---|---|---|
+| `SharpCoreDB.Tests` (core, Allocation canaries included) | 3 062 | 0 |
+| `SharpCoreDB.VectorSearch.Tests` | 255 | 0 |
+| `SharpCoreDB.Server.IntegrationTests` | 208 | 0 |
+| `SharpCoreDB.Search.Tests` | 257 | 0 |
+| `SharpCoreDB.Analytics.Tests` | 393 | 0 |
+| `SharpCoreDB.Provider.Sync.Tests` | 135 | 0 |
+| `SharpCoreDB.EntityFrameworkCore.Tests` | 116 | 0 |
+| `SharpCoreDB.CQRS.Tests` | 99 | 0 |
+| `SharpCoreDB.Functional.Tests` | 98 | 0 |
+| `SharpCoreDB.Functional.Linq2DB.Tests` | 96 | 0 |
+| `SharpCoreDB.EventSourcing.Tests` | 90 | 0 |
+| `SharpCoreDB.Identity.Tests` | 53 | 0 |
+| `SharpCoreDB.Graph.Advanced.Tests` | 50 | 0 |
+| `SharpCoreDB.Projections.Tests` | 44 | 0 |
+| `SharpCoreDB.HybridSearch.Tests` | 6 | 0 |
+| `SharpCoreDB.Functional.Dapper.Tests` | 3 | 0 |
+| `SharpCoreDB.Functional.EntityFrameworkCore.Tests` | 3 | 0 |
+| **TOTAL** | **4 968** | **0** (1 skipped) |
+
+Build: `SharpCoreDB.CI.slnf` **0 errors / 305 warnings**; the 13 extra suites **0 errors** each. Nothing needed
+a fix — the suite found no regression from the session's provider/UPDATE/SIMD changes.
+
+**The write-path gate** (`--gate`, 3 reps, tolerance 1,50×, 8 discarded warm-up reps; median decides, and the
+baseline carries best-of-reps entries so capability decides the verdict):
+
+| Metric | Baseline | Current (best) | Ratio | Verdict |
+|---|---|---|---|---|
+| raw INSERT | 213 624 | 210 948 | **1,01×** | ok |
+| raw READ | 189 046 | 189 036 | **1,00×** | ok |
+| raw UPDATE | 477 824 | 390 736 | **1,22×** | ok (watch candidate) |
+| raw DELETE | 552 971 | 544 108 | **1,02×** | ok |
+| default INSERT | 193 369 | 190 513 | **1,01×** | ok |
+| default READ | 147 968 | 140 842 | **1,05×** | ok |
+| default UPDATE | 332 458 | 318 587 | **1,04×** | ok |
+| default DELETE | 158 846 | 158 196 | **1,00×** | ok |
+
+**GATE PASSED: nothing is slower than baseline × 1,50.** The median table additionally shows
+`default UPDATE` at **1,37×** (verdict `watch`): that cell's median is disturbance-dominated (22–35 ms window;
+its best rep agrees across runs to 1 %), which is exactly the reason the gate reads best-of-reps when the
+baseline carries it — and `raw UPDATE`'s median is **1,09×** in the same run. The one launcher artefact: the
+gate process printed `D:\scdb-bench-tmp: The term … is not recognized` on stderr because the nested
+`$env:` assignment in the `-Command` string was mis-quoted; the regime lines in the report confirm the data
+dir and SQLite reference were applied (the variable was inherited from the parent shell), so the verdict is
+from the intended regime, not a silent default.
+
+- Verification: build **0 errors**; **4 968 / 0 / 1** across 17 suites; gate **PASSED** (8/8 `ok`); quiet-machine
+  state as documented (WSearch the only finding, privilege-limited).
+- Commit: this worklog addendum + the `PROJECT_STATUS` verification line, on
+  `perf/002-sqlite-update-delete-parity`, pushed. No `src`/test change was needed — this entry records a
+  verification, not a fix.
+- NEXT: (1) **owner-only** — merge. (2) The tiered coverage climb (engine 60 %, then a suite per optional
+  package). (3) Re-read SonarCloud after the push's re-analysis.
+
   line numbers show. (4) Optional — the `--pk` prepared DELETE/INSERT measurement arms.
 

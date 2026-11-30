@@ -11,11 +11,13 @@
 crypto path (−19% at-rest UPDATE tax), `SingleFileDatabase : IMetadataProvider`, AOT re-verification and
 the four owner decisions (D1=A composite keys enforced, D2=A `COLLATE` persisted, D3=B batch INT overflow
 throws, D4=C in-box Zstandard confirmed). The 2026-11-30 quality pass on the same branch: core suite
-**3,060 tests / 0 failed / 1 skipped**; line coverage of the shipped assemblies **49.00%** (engine assembly
+**3,062 tests / 0 failed / 1 skipped**; line coverage of the shipped assemblies **49.00%** (engine assembly
 **56.92%**; four new suites — `SimdHelperTests`, `PageBasedAdapterTests`, `CorruptionDetectorTests`,
 `SingleFileKeyMoveTests` — plus six product defects they found, all fixed with red→green tests); known
-issues **§10 and §11 are closed** and **§4 is fixed at the provider layer**. Quality state, the tiered
-coverage floors and the SonarCloud triage:
+issues **§10 and §11 are closed** and **§4 is fixed at the provider layer**. Full verification of the same
+branch: **4,968 tests / 0 failed / 1 skipped across all 17 test projects** and the write-path gate
+**PASSED** (8/8 capability metrics `ok`, worst `raw UPDATE` 1.22×, tolerance 1.50×). Quality state, the
+tiered coverage floors and the SonarCloud triage:
 [`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md); mutation baselines:
 [`quality/MUTATION_TESTING.md`](quality/MUTATION_TESTING.md).
 
