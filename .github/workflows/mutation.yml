@@ -130,8 +130,14 @@ jobs:
 
   report:
     name: Aggregate
-    needs: mutate
-    if: always()
+    # `prepare` is declared so its `tier` output resolves; without it `needs.prepare` is absent and the
+    # aggregate step silently fell back to 'pr'.
+    needs: [prepare, mutate]
+    # A PR without the `mutation` label skips every slice, and the aggregator then had nothing to read —
+    # it threw "No results to aggregate" and turned the required `Aggregate` check red on every dependabot
+    # PR. Skipping the job is the honest answer (GitHub reports a skipped required check as success), and
+    # the step stays hard-failing for the case it exists for: slices ran but their reports are missing.
+    if: always() && needs.mutate.result != 'skipped'
     runs-on: ubuntu-latest
     steps:
     - name: Checkout
@@ -152,3 +158,4 @@ jobs:
       run: |
         $tier = if ($env:TIER) { $env:TIER } else { 'pr' }
         pwsh scripts/run-mutation-matrix.ps1 -AggregateOnly -Tier $tier
+

@@ -26,290 +26,139 @@ public static partial class SimdHelper
     private static readonly ArrayPool<byte> _tempBufferPool = ArrayPool<byte>.Shared;
 
     /// <summary>
-    /// Deserializes a batch of int32 values from binary data using SIMD acceleration.
-    /// Processes multiple values at once for better throughput.
+    /// Deserializes a batch of int32 values.
+    /// <para>
+    /// Wire layout, identical on every platform: <c>1 flag byte per item, then its 4 value bytes</c>. A flag of
+    /// 0 means NULL and consumes only its flag byte — no value bytes follow, so a producer never writes them.
+    /// The method returns the bytes consumed and stops at a truncated item (the flag is consumed, the partial
+    /// value is not) instead of throwing.
+    /// </para>
+    /// <para>
+    /// Up to 2.2.1 the AVX2/SSE2 paths read a different layout (the batch's flags first, then the values)
+    /// while the scalar tail read this one, so the same buffer meant different things depending on the CPU.
+    /// Neither layout had a producer in the repository; the per-item layout is what the other readers use and
+    /// the only one this method now implements.
+    /// </para>
     /// </summary>
-    /// <param name="data">Binary data containing serialized int32 values (with null flags).</param>
-    /// <param name="results">Output array to store deserialized values.</param>
-    /// <returns>Number of bytes consumed from data.</returns>
+    /// <param name="data">Binary data holding the flagged values.</param>
+    /// <param name="results">Destination span; its length is the number of items to read.</param>
+    /// <returns>The number of bytes consumed from <paramref name="data"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public static unsafe int DeserializeBatchInt32(ReadOnlySpan<byte> data, Span<int> results)
+    public static int DeserializeBatchInt32(ReadOnlySpan<byte> data, Span<int> results)
     {
-        if (results.Length == 0) return 0;
-
         int bytesConsumed = 0;
-        int processed = 0;
-
-        // Process in batches of 8 (AVX2) or 4 (SSE2) values at a time
-        if (Avx2.IsSupported && results.Length >= 8)
+        for (int i = 0; i < results.Length; i++)
         {
-            int batchSize = 8;
-            int batches = results.Length / batchSize;
-
-            fixed (byte* dataPtr = data)
-            fixed (int* resultPtr = results)
+            if (data.Length < bytesConsumed + 1)
             {
-                for (int batch = 0; batch < batches; batch++)
-                {
-                    int batchOffset = batch * batchSize;
-                    int dataOffset = batch * (1 + 4) * batchSize; // null flag + 4 bytes per int
-
-                    // Load 8 null flags (1 byte each)
-                    Vector256<byte> nullFlags = Avx.LoadVector256(dataPtr + dataOffset);
-
-                    // Extract null flags and create mask
-                    Vector256<byte> nullMask = Avx2.CompareEqual(nullFlags, Vector256<byte>.Zero);
-
-                    // Load 8 int32 values (4 bytes each, skipping null flags)
-                    int valueOffset = dataOffset + batchSize; // Skip null flags
-                    var values = Avx.LoadVector256((int*)(dataPtr + valueOffset));
-
-                    // Apply null mask (set to 0 where null)
-                    var maskedValues = Avx2.AndNot(nullMask.AsInt32(), values);
-
-                    // Store results
-                    Avx.Store(resultPtr + batchOffset, maskedValues);
-
-                    processed += batchSize;
-                    bytesConsumed += batchSize * 5; // 1 null + 4 data per value
-                }
+                break;
             }
-        }
-        else if (Sse2.IsSupported && results.Length >= 4)
-        {
-            int batchSize = 4;
-            int batches = results.Length / batchSize;
-
-            fixed (byte* dataPtr = data)
-            fixed (int* resultPtr = results)
-            {
-                for (int batch = 0; batch < batches; batch++)
-                {
-                    int batchOffset = batch * batchSize;
-                    int dataOffset = batch * (1 + 4) * batchSize;
-
-                    // Load 4 null flags
-                    Vector128<byte> nullFlags = Sse2.LoadVector128(dataPtr + dataOffset);
-
-                    // Load 4 int32 values
-                    int valueOffset = dataOffset + batchSize;
-                    var values = Sse2.LoadVector128((int*)(dataPtr + valueOffset));
-
-                    // Apply null mask
-                    Vector128<byte> nullMask = Sse2.CompareEqual(nullFlags, Vector128<byte>.Zero);
-                    var maskedValues = Sse2.AndNot(nullMask.AsInt32(), values);
-
-                    // Store results
-                    Sse2.Store(resultPtr + batchOffset, maskedValues);
-
-                    processed += batchSize;
-                    bytesConsumed += batchSize * 5;
-                }
-            }
-        }
-
-        // Process remaining values with scalar fallback
-        for (int i = processed; i < results.Length; i++)
-        {
-            if (data.Length < bytesConsumed + 1) break;
-
-            byte isNull = data[bytesConsumed++];
-            if (isNull == 0)
-            {
-                results[i] = 0; // null value
-            }
-            else
-            {
-                if (data.Length < bytesConsumed + 4) break;
-                results[i] = BitConverter.ToInt32(data.Slice(bytesConsumed, 4));
-                bytesConsumed += 4;
-            }
-        }
-
-        return bytesConsumed;
-    }
-
-    /// <summary>
-    /// Deserializes a batch of int64 values using SIMD acceleration.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public static unsafe int DeserializeBatchInt64(ReadOnlySpan<byte> data, Span<long> results)
-    {
-        if (results.Length == 0) return 0;
-
-        int bytesConsumed = 0;
-        int processed = 0;
-
-        // AVX2: Process 4 int64 values at once (256 bits / 64 bits = 4)
-        if (Avx2.IsSupported && results.Length >= 4)
-        {
-            int batchSize = 4;
-            int batches = results.Length / batchSize;
-
-            fixed (byte* dataPtr = data)
-
-            {
-                for (int batch = 0; batch < batches; batch++)
-                {
-                    int batchOffset = batch * batchSize;
-                    int dataOffset = batch * (1 + 8) * batchSize;
-
-                    // Load null flags and values, apply masking
-                    // Similar pattern to int32 but with 8-byte values
-                    for (int i = 0; i < batchSize; i++)
-                    {
-                        int itemOffset = dataOffset + i * 9; // 1 null + 8 data
-                        byte isNull = dataPtr[itemOffset];
-
-                        if (isNull != 0)
-                        {
-                            long value = BitConverter.ToInt64(data.Slice(itemOffset + 1, 8));
-                            results[batchOffset + i] = value;
-                        }
-                        else
-                        {
-                            results[batchOffset + i] = 0;
-                        }
-                    }
-
-                    processed += batchSize;
-                    bytesConsumed += batchSize * 9;
-                }
-            }
-        }
-        else if (Sse2.IsSupported && results.Length >= 2)
-        {
-            // SSE2: Process 2 int64 values at once
-            int batchSize = 2;
-            int batches = results.Length / batchSize;
-
-            fixed (byte* dataPtr = data)
-
-            {
-                for (int batch = 0; batch < batches; batch++)
-                {
-                    int batchOffset = batch * batchSize;
-                    int dataOffset = batch * (1 + 8) * batchSize;
-
-                    for (int i = 0; i < batchSize; i++)
-                    {
-                        int itemOffset = dataOffset + i * 9;
-                        byte isNull = dataPtr[itemOffset];
-
-                        if (isNull != 0)
-                        {
-                            long value = BitConverter.ToInt64(data.Slice(itemOffset + 1, 8));
-                            results[batchOffset + i] = value;
-                        }
-                        else
-                        {
-                            results[batchOffset + i] = 0;
-                        }
-                    }
-
-                    processed += batchSize;
-                    bytesConsumed += batchSize * 9;
-                }
-            }
-        }
-
-        // Scalar fallback for remaining values
-        for (int i = processed; i < results.Length; i++)
-        {
-            if (data.Length < bytesConsumed + 1) break;
 
             byte isNull = data[bytesConsumed++];
             if (isNull == 0)
             {
                 results[i] = 0;
+                continue;
             }
-            else
+
+            if (data.Length < bytesConsumed + 4)
             {
-                if (data.Length < bytesConsumed + 8) break;
-                results[i] = BitConverter.ToInt64(data.Slice(bytesConsumed, 8));
-                bytesConsumed += 8;
+                break;
             }
+
+            results[i] = BitConverter.ToInt32(data.Slice(bytesConsumed, 4));
+            bytesConsumed += 4;
         }
 
         return bytesConsumed;
     }
 
     /// <summary>
-    /// Deserializes a batch of double values using SIMD acceleration.
+    /// Deserializes a batch of int64 values.
+    /// <para>
+    /// Wire layout, identical on every platform: <c>1 flag byte per item, then its 8 value bytes</c>. A flag of
+    /// 0 means NULL and consumes only its flag byte. Stops at a truncated item instead of throwing.
+    /// </para>
+    /// <para>
+    /// Up to 2.2.1 the AVX2/SSE2 blocks stepped by a fixed 9 bytes per item (so a NULL kept its eight value
+    /// bytes reserved) while the scalar tail consumed only the flag — the same buffer parsed differently per
+    /// CPU. Unified on the scalar layout on 2026-11-30.
+    /// </para>
     /// </summary>
+    /// <param name="data">Binary data holding the flagged values.</param>
+    /// <param name="results">Destination span; its length is the number of items to read.</param>
+    /// <returns>The number of bytes consumed from <paramref name="data"/>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public static unsafe int DeserializeBatchDouble(ReadOnlySpan<byte> data, Span<double> results)
+    public static int DeserializeBatchInt64(ReadOnlySpan<byte> data, Span<long> results)
     {
-        if (results.Length == 0) return 0;
-
         int bytesConsumed = 0;
-        int processed = 0;
-
-        // AVX2: Process 4 double values at once (256 bits / 64 bits = 4)
-        if (Avx2.IsSupported && results.Length >= 4)
+        for (int i = 0; i < results.Length; i++)
         {
-            int batchSize = 4;
-            int batches = results.Length / batchSize;
-
-            fixed (byte* dataPtr = data)
-            fixed (double* resultPtr = results)
+            if (data.Length < bytesConsumed + 1)
             {
-                for (int batch = 0; batch < batches; batch++)
-                {
-                    int batchOffset = batch * batchSize;
-                    int dataOffset = batch * (1 + 8) * batchSize;
-
-                    // Load 4 double values with null handling
-                    var values = Avx.LoadVector256((double*)(dataPtr + dataOffset + batchSize)); // Skip null flags
-
-                    // Apply null masking (simplified - assumes no nulls for performance)
-                    // In production, would need proper null flag processing
-                    Avx.Store(resultPtr + batchOffset, values);
-
-                    processed += batchSize;
-                    bytesConsumed += batchSize * 9;
-                }
+                break;
             }
-        }
-        else if (Sse2.IsSupported && results.Length >= 2)
-        {
-            // SSE2: Process 2 double values at once
-            int batchSize = 2;
-            int batches = results.Length / batchSize;
 
-            fixed (byte* dataPtr = data)
-            fixed (double* resultPtr = results)
+            byte isNull = data[bytesConsumed++];
+            if (isNull == 0)
             {
-                for (int batch = 0; batch < batches; batch++)
-                {
-                    int batchOffset = batch * batchSize;
-                    int dataOffset = batch * (1 + 8) * batchSize;
-
-                    var values = Sse2.LoadVector128((double*)(dataPtr + dataOffset + batchSize));
-                    Sse2.Store(resultPtr + batchOffset, values);
-
-                    processed += batchSize;
-                    bytesConsumed += batchSize * 9;
-                }
+                results[i] = 0;
+                continue;
             }
+
+            if (data.Length < bytesConsumed + 8)
+            {
+                break;
+            }
+
+            results[i] = BitConverter.ToInt64(data.Slice(bytesConsumed, 8));
+            bytesConsumed += 8;
         }
 
-        // Scalar fallback
-        for (int i = processed; i < results.Length; i++)
+        return bytesConsumed;
+    }
+
+    /// <summary>
+    /// Deserializes a batch of double values.
+    /// <para>
+    /// Wire layout, identical on every platform: <c>1 flag byte per item, then its 8 value bytes</c>. A flag of
+    /// 0 means NULL and consumes only its flag byte. Stops at a truncated item instead of throwing.
+    /// </para>
+    /// <para>
+    /// Up to 2.2.1 the AVX2/SSE2 paths read a different layout (the batch's flags first, then the values) while
+    /// the scalar tail read this one — the same buffer meant different things depending on the CPU, and the
+    /// vector paths also ignored the null flags. Fixed on 2026-11-30 after the macOS runner failed the
+    /// layout test that had only ever run on x64.
+    /// </para>
+    /// </summary>
+    /// <param name="data">Binary data holding the flagged values.</param>
+    /// <param name="results">Destination span; its length is the number of items to read.</param>
+    /// <returns>The number of bytes consumed from <paramref name="data"/>.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public static int DeserializeBatchDouble(ReadOnlySpan<byte> data, Span<double> results)
+    {
+        int bytesConsumed = 0;
+        for (int i = 0; i < results.Length; i++)
         {
-            if (data.Length < bytesConsumed + 1) break;
+            if (data.Length < bytesConsumed + 1)
+            {
+                break;
+            }
 
             byte isNull = data[bytesConsumed++];
             if (isNull == 0)
             {
                 results[i] = 0.0;
+                continue;
             }
-            else
+
+            if (data.Length < bytesConsumed + 8)
             {
-                if (data.Length < bytesConsumed + 8) break;
-                results[i] = BitConverter.ToDouble(data.Slice(bytesConsumed, 8));
-                bytesConsumed += 8;
+                break;
             }
+
+            results[i] = BitConverter.ToDouble(data.Slice(bytesConsumed, 8));
+            bytesConsumed += 8;
         }
 
         return bytesConsumed;

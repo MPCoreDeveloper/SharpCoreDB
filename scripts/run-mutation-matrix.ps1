@@ -305,7 +305,16 @@ else {
     }
 }
 
-if ($results.Count -eq 0) { throw 'No results to aggregate (nothing under artifacts/mutation).' }
+if ($results.Count -eq 0) {
+    # `-AggregateOnly` renders whatever the slices produced. Nothing ran — a PR without the `mutation`
+    # label, or a manual aggregate before any batch — is not a failure: the summary says so and the exit
+    # code is 0. A slicing run keeps the hard failure, because there the reports must exist.
+    if ($AggregateOnly) {
+        Write-Host 'No mutation reports to aggregate (no slice ran).'
+        exit 0
+    }
+    throw 'No results to aggregate (nothing under artifacts/mutation).'
+}
 
 # ---- aggregate ----
 New-Item -ItemType Directory -Force -Path $artifactRoot | Out-Null

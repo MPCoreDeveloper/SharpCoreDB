@@ -82,11 +82,23 @@ public static class SimdAggregates
     /// This reports capability, not the tier a specific call takes — a call on a 4-element span runs the
     /// scalar tail even on an AVX-512 host. Read it together with the length of the input.
     /// </remarks>
-    public static SimdTier MaxTier =>
-        Avx512F.IsSupported ? SimdTier.Avx512
-        : Avx2.IsSupported ? SimdTier.Avx2
-        : Sse2.IsSupported ? SimdTier.Sse2
-        : SimdTier.Scalar;
+    public static SimdTier MaxTier
+    {
+        get
+        {
+            if (Avx512F.IsSupported)
+            {
+                return SimdTier.Avx512;
+            }
+
+            if (Avx2.IsSupported)
+            {
+                return SimdTier.Avx2;
+            }
+
+            return Sse2.IsSupported ? SimdTier.Sse2 : SimdTier.Scalar;
+        }
+    }
 
     /// <summary>Gets a value indicating whether any hardware vector tier is available.</summary>
     public static bool IsHardwareAccelerated => MaxTier != SimdTier.Scalar;
