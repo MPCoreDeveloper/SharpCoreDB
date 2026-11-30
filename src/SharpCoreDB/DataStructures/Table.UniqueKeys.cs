@@ -414,11 +414,19 @@ public partial class Table
             }
 
             // The same WHERE text UpdateMultipleCore falls back to for a structured operation.
-            var whereText = where.Length > 0 || keyColumn is null
-                ? where
-                : keyLiteral is not null
-                    ? keyColumn + " = " + keyLiteral
-                    : BuildStructuredWhereText(keyColumn, keyValue);
+            string whereText;
+            if (where.Length > 0 || keyColumn is null)
+            {
+                whereText = where;
+            }
+            else if (keyLiteral is not null)
+            {
+                whereText = keyColumn + " = " + keyLiteral;
+            }
+            else
+            {
+                whereText = BuildStructuredWhereText(keyColumn, keyValue);
+            }
 
             changes.Add((ResolveUpdateRows(whereText).ConvertAll(r => r.Row), updates));
         }

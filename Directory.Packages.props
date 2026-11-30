@@ -2,7 +2,7 @@
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
-    <SharpCoreDBVersion>2.2.0</SharpCoreDBVersion>
+    <SharpCoreDBVersion>2.2.1</SharpCoreDBVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageVersion Include="SharpCoreDB" Version="$(SharpCoreDBVersion)" />
@@ -22,10 +22,12 @@
     <PackageVersion Include="SharpCoreDB.Functional.Linq2DB" Version="$(SharpCoreDBVersion)" />
     <PackageVersion Include="SharpCoreDB.Graph" Version="$(SharpCoreDBVersion)" />
     <PackageVersion Include="SharpCoreDB.Graph.Advanced" Version="$(SharpCoreDBVersion)" />
+    <PackageVersion Include="SharpCoreDB.HybridSearch" Version="$(SharpCoreDBVersion)" />
     <PackageVersion Include="SharpCoreDB.Identity" Version="$(SharpCoreDBVersion)" />
     <PackageVersion Include="SharpCoreDB.Projections" Version="$(SharpCoreDBVersion)" />
     <PackageVersion Include="SharpCoreDB.Provider.Sync" Version="$(SharpCoreDBVersion)" />
     <PackageVersion Include="SharpCoreDB.Provider.YesSql" Version="$(SharpCoreDBVersion)" />
+    <PackageVersion Include="SharpCoreDB.Search" Version="$(SharpCoreDBVersion)" />
     <PackageVersion Include="SharpCoreDB.Serilog.Sinks" Version="$(SharpCoreDBVersion)" />
     <PackageVersion Include="SharpCoreDB.Server" Version="$(SharpCoreDBVersion)" />
     <PackageVersion Include="SharpCoreDB.Server.Core" Version="$(SharpCoreDBVersion)" />

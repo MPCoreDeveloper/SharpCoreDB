@@ -360,6 +360,12 @@ public sealed class PageBasedAdapter : IStorageEngine, IDisposable
             // Save table metadata before disposing
             SaveTableMetadata();
             
+            // The provider is shared (see the note below), so it is not disposed here — but everything this
+            // adapter wrote (page blocks and the table metadata) is still queued in the provider's write-behind
+            // buffer, registry included. Without this flush a reopen of the same file loses every page written
+            // through the adapter. FlushAsync drains the queue, flushes the block registry and fsyncs.
+            _storageProvider.FlushAsync().GetAwaiter().GetResult();
+
             _disposed = true;
         }
         

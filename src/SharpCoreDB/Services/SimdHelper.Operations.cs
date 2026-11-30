@@ -302,9 +302,11 @@ public static partial class SimdHelper
                 Vector128<byte> rightVec = AdvSimd.LoadVector128(pRight + i);
                 
                 Vector128<byte> cmp = AdvSimd.CompareEqual(leftVec, rightVec);
-                
-                // Check if all lanes are equal (all bits set to 1)
-                if (!AdvSimd.Arm64.MinAcross(cmp).Equals(Vector64.Create((byte)0xFF)))
+
+                // MinAcross writes the minimum into lane 0 only; the other lanes are undefined (zero).
+                // Comparing the whole Vector64 against all-0xFF therefore rejected equal buffers on ARM —
+                // SequenceEqual returned false for any equal pair of 16 bytes or more. Read lane 0.
+                if (AdvSimd.Arm64.MinAcross(cmp).ToScalar() != 0xFF)
                     return false;
             }
 
@@ -908,12 +910,12 @@ public static partial class SimdHelper
                 for (; i < vectorizedLength; i += 8)
                 {
                     Vector128<ushort> data = AdvSimd.LoadVector128((ushort*)(srcPtr + i));
-                    
-                    // Narrow to bytes (extracts lower byte of each ushort)
+
+                    // Narrow to bytes (keeps the low byte of each ushort) and store exactly eight bytes.
+                    // ToVector128Unsafe() leaves the upper lane undefined, so storing it wrote 16 bytes —
+                    // past the encoded output and past the buffer when destination.Length == source.Length.
                     Vector64<byte> narrowed = AdvSimd.ExtractNarrowingSaturateLower(data);
-                    
-                    // Store 8 bytes
-                    AdvSimd.Store(dstPtr + i, narrowed.ToVector128Unsafe());
+                    *(ulong*)(dstPtr + i) = narrowed.AsUInt64().ToScalar();
                 }
             }
 
@@ -1094,13 +1096,21 @@ public static partial class SimdHelper
                     var v = Vector128.LoadUnsafe(ref *(ptr + i));
                     if (Sse41.IsSupported)
                     {
-                        var converted = Sse41.ConvertToVector128Int64(v);
-                        accumulator = Sse2.Add(accumulator, converted);
+                        // ConvertToVector128Int64 widens only the LOW two int32s of the lane, so the upper
+                        // half is shifted into place and accumulated too — up to 2.1.4 it was skipped, and a
+                        // five-element span summed as 8 instead of 15.
+                        var low = Sse41.ConvertToVector128Int64(v);
+                        var high = Sse41.ConvertToVector128Int64(Sse2.ShiftRightLogical128BitLane(v, 8));
+                        accumulator = Sse2.Add(accumulator, Sse2.Add(low, high));
+                    }
+                    else
+                    {
+                        sum += data[i] + (long)data[i + 1] + data[i + 2] + data[i + 3];
                     }
                 }
 
                 // Horizontal sum
-                sum = accumulator.GetElement(0) + accumulator.GetElement(1);
+                sum += accumulator.GetElement(0) + accumulator.GetElement(1);
             }
         }
 

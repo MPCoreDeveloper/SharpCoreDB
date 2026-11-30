@@ -50,7 +50,7 @@ public sealed class PrimaryKeyUniquenessTests : IDisposable
 
     [Theory]
     [InlineData("directory")]
-    [InlineData("single-file", Skip = "Single-file storage does not enforce PRIMARY KEY uniqueness, and cannot do so safely yet: its format persists the PrimaryKey flag on one column only, so a composite key (EF Core declares one inline PRIMARY KEY per key column) is indistinguishable from a single-column key. See docs/sharpcoredb-known-issues.md, §11.")]
+    [InlineData("single-file")]
     public void Insert_DuplicatePrimaryKey_IsRejected(string mode)
     {
         var (db, _) = Open(mode);
@@ -62,7 +62,7 @@ public sealed class PrimaryKeyUniquenessTests : IDisposable
 
     [Theory]
     [InlineData("directory")]
-    [InlineData("single-file", Skip = "Single-file storage does not enforce PRIMARY KEY uniqueness, and cannot do so safely yet: its format persists the PrimaryKey flag on one column only, so a composite key (EF Core declares one inline PRIMARY KEY per key column) is indistinguishable from a single-column key. See docs/sharpcoredb-known-issues.md, §11.")]
+    [InlineData("single-file")]
     public void MultiRowInsert_RepeatingAnExistingKey_KeepsNoRowOfTheStatement(string mode)
     {
         var (db, _) = Open(mode);
@@ -74,7 +74,7 @@ public sealed class PrimaryKeyUniquenessTests : IDisposable
 
     [Theory]
     [InlineData("directory")]
-    [InlineData("single-file", Skip = "Single-file storage does not enforce PRIMARY KEY uniqueness, and cannot do so safely yet: its format persists the PrimaryKey flag on one column only, so a composite key (EF Core declares one inline PRIMARY KEY per key column) is indistinguishable from a single-column key. See docs/sharpcoredb-known-issues.md, §11.")]
+    [InlineData("single-file")]
     public void MultiRowInsert_RepeatingAKeyWithinTheStatement_KeepsNoRow(string mode)
     {
         var (db, _) = Open(mode);
@@ -94,7 +94,7 @@ public sealed class PrimaryKeyUniquenessTests : IDisposable
         Assert.Empty(db.ExecuteQuery("SELECT id FROM t"));
     }
 
-    [Fact(Skip = "Single-file storage does not enforce PRIMARY KEY uniqueness, and cannot do so safely yet: its format persists the PrimaryKey flag on one column only, so a composite key (EF Core declares one inline PRIMARY KEY per key column) is indistinguishable from a single-column key. See docs/sharpcoredb-known-issues.md, §11.")]
+    [Fact]
     public void Insert_DuplicatePrimaryKey_AfterReopen_IsRejectedOnSingleFile()
     {
         var (db, path) = Open("single-file");
