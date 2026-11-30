@@ -577,7 +577,7 @@ public enum BlockFlags : uint
     /// <summary>Block has uncommitted changes</summary>
     Dirty = 1 << 0,
     
-    /// <summary>Block is compressed (reserved, always 0 for .scdb)</summary>
+    /// <summary>Block is compressed (see <c>ScdbFileHeader.CompressionMode</c> for the algorithm)</summary>
     Compressed = 1 << 1,
     
     /// <summary>Block is encrypted with AES-256-GCM</summary>

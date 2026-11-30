@@ -18,9 +18,27 @@ using SharpCoreDB.Storage;
 /// </summary>
 internal static class SingleFileDatabaseBatchExtension
 {
-    // ✅ NEW: Cache for prepared INSERT statements to avoid repeated parsing
+    // ✅ NEW: Cache for prepared INSERT statements to avoid repeated parsing.
+    // The key carries the table's COLUMN SIGNATURE, not just its name: this cache is static, so a
+    // name-only key let two databases whose tables share a name but not a shape poison each other —
+    // the second database's rows were mapped through the first's column list, which surfaced as
+    // "Column 'name' cannot be NULL" on a perfectly valid INSERT (caught by the wider suite when two
+    // single-file tests used `docs` with different columns). Including the columns and their types makes
+    // the entry valid for exactly one shape; two databases with the same shape may still share it.
     private static readonly Dictionary<string, PreparedInsertStatement> _insertStatementCache = new();
     private static readonly object _cacheLock = new object();
+
+    /// <summary>Upper bound on cached shapes, so a schema-churning caller cannot grow it without limit.</summary>
+    private const int InsertStatementCacheCapacity = 256;
+
+    /// <summary>The cache key for a table's INSERT shape: name + ordered columns + their types.</summary>
+    private static string InsertShapeKey(string tableName, List<string> columns, List<DataType> columnTypes) =>
+        string.Concat(
+            tableName,
+            "\u001F",
+            string.Join(",", columns),
+            "\u001F",
+            string.Join(",", columnTypes));
 
     /// <summary>
     /// Prepared INSERT statement metadata for fast repeated inserts.
@@ -264,13 +282,15 @@ internal static class SingleFileDatabaseBatchExtension
                 return null;
             }
 
-            // Try to get cached metadata for this table
-            PreparedInsertStatement? cachedStmt = null;
+            // Try to get cached metadata for this table SHAPE (name + columns + types — see the field's note:
+            // a name-only key mixed two databases' schemas).
+            var shapeKey = InsertShapeKey(tableName, table.Columns, table.ColumnTypes);
+            PreparedInsertStatement? cachedStmt;
             lock (_cacheLock)
             {
-                _insertStatementCache.TryGetValue(tableName, out cachedStmt);
+                _insertStatementCache.TryGetValue(shapeKey, out cachedStmt);
             }
-            
+
             // If not cached, create and cache it
             if (cachedStmt == null)
             {
@@ -283,10 +303,15 @@ internal static class SingleFileDatabaseBatchExtension
                         .Select((col, idx) => (col, idx))
                         .ToDictionary(x => x.col, x => x.idx)
                 };
-                
+
                 lock (_cacheLock)
                 {
-                    _insertStatementCache[tableName] = cachedStmt;
+                    if (_insertStatementCache.Count >= InsertStatementCacheCapacity)
+                    {
+                        _insertStatementCache.Clear();
+                    }
+
+                    _insertStatementCache[shapeKey] = cachedStmt;
                 }
             }
 

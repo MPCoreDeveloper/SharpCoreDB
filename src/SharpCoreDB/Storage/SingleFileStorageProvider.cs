@@ -900,7 +900,8 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                     offset = registryEnd;
                 }
 
-                // ✅ Compression: set the Compressed flag if this block was compressed.
+                // ✅ Compression: set the Compressed flag if this block was compressed (the algorithm lives in
+                // the file header's CompressionMode, which ValidateHeader enforces on open).
                 var flags = (uint)BlockFlags.Dirty;
                 if (isCompressed)
                 {
@@ -1242,7 +1243,8 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                     result = _encryption.Decrypt(result);
                 }
 
-                // ✅ Compression: decompress after decrypt if the block was compressed.
+                // ✅ Compression: decompress after decrypt. ValidateHeader has already proved the file's
+                // recorded mode equals the configured one, so the option IS the block's mode here.
                 if ((entry.Flags & (uint)BlockFlags.Compressed) != 0)
                 {
                     result = BlockCompressor.Decompress(result, _compressionMode);

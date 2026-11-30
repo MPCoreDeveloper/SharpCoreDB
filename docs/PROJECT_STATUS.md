@@ -153,8 +153,9 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
     `docs/performance/INSERT_UPDATE_PERFORMANCE_PLAN.md` §11.
   - [ ] **PageBased UPDATE** (4.9× behind on the fixed-width layout) — profiled, needs the same
     instrumentation the append-only batch path has.
-- [ ] **.NET 11 / C# 15 migration** (after Nov 2026 GA) — Runtime Async, AVX-VNNI-512/SVE2 behind
-  `SIMD_ENABLED`, optional Zstandard compression.
+- [ ] **.NET 11 / C# 15 migration** (after Nov 2026 GA) — Runtime Async ✅, optional Zstandard compression ✅
+  (`DatabaseOptions.BlockCompression = BlockCompressionMode.Zstd`, in-box .NET 11 `ZstandardStream`, header-recorded
+  mode enforced on open), AVX-VNNI-512/SVE2 behind `SIMD_ENABLED` still open.
 - [ ] **Native AOT warning cleanup** — interface-based B-tree factory (replace `GetMethod`/
   `Activator.CreateInstance`), source-gen `.scdb`/`ParseVectorValue` JSON.
 - [ ] **Single-file metadata parity:** make `SingleFileDatabase` explicitly implement
