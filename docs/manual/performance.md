@@ -1,6 +1,6 @@
 # 7. Performance Guide
 
-> **The headline:** SharpCoreDB v2.1.0 is the current *performance-first* release, on the .NET 11 /
+> **The headline:** SharpCoreDB v2.2.1 is the current *performance-first* release, on the .NET 11 /
 > C# 15 line. The v1.x gap (point reads/updates/deletes ~16–52x behind SQLite, because every update
 > appended a new row) is closed as an engine behaviour, and re-measured on 2026-10-11 (`92794084`)
 > the **default posture is INSERT 1,17x (1,03–1,27) and READ 1,13x (1,12–1,15) ahead of SQLite** while

@@ -7,7 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-> New entries start here, above `[2.2.0]`.
+> New entries start here, above `[2.2.1]`.
+
+## [2.2.1] - 2026-11-30
+
+> **`2.2.1`** is the quality release on the net11.0 / C# 15 line: four new test suites over previously
+> untested public surfaces, six product defects found by them and fixed red→green (storage-provider
+> read-your-writes and its durability flag, `PageBasedAdapter` persistence, single-file UPDATE statement
+> atomicity, RTRIM/collation-aware key uniqueness, `HorizontalSum`, `DeserializeBatchDouble`), the plan-009
+> owner decisions (D1=A composite keys, D2=A `COLLATE`), prepared-batch DELETE parity, parallel AES-GCM for
+> the batch crypto path, `SingleFileDatabase : IMetadataProvider`, and 24 SonarCloud S3358 sites refactored.
+> Validated across all 17 test projects: **4,968 tests / 0 failed / 1 skipped**; line coverage **49.00 %**
+> (engine assembly 56.92 %); the mutation baseline re-measured (26.40 % on the `SqlFunctions` slice); the
+> write-path gate **PASSED** (8/8 capability metrics `ok`, tolerance 1.50×).
 
 ### Added
 

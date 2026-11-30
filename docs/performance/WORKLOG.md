@@ -5849,6 +5849,39 @@ from the intended regime, not a silent default.
 - Commit: this worklog addendum + the `PROJECT_STATUS` verification line, on
   `perf/002-sqlite-update-delete-parity`, pushed. No `src`/test change was needed — this entry records a
   verification, not a fix.
+
+### 2026-11-30 (session 90, addendum 2) — Release 2.2.1: version bump, docs to the current state, merge to `master`
+
+- Session: 90 (addendum 2 — owner instruction: "1 subminor omhoog", merge, documentation to the current state).
+- Command(s): version bump of the 28 packable `src` projects + `Directory.Packages.props` (`SharpCoreDBVersion`; the missing `Search` and `HybridSearch` `PackageVersion` entries added) · `dotnet restore`/`build SharpCoreDB.CI.slnf -c Release /p:UseLocalProjectReferences=true` · focused `DocumentationConsistencyTests` + `SingleFileKeyMoveTests` + `SingleFileCollationTests` + `PageBasedAdapterTests` · `git merge --no-ff perf/002-sqlite-update-delete-parity` into `master`.
+- Regime: GA SDK `11.0.100` / runtime `11.0.0`, Release/JIT.
+- Verdict: **2.2.1 cut and merged — version metadata consistent across 28 packages, all documentation at the current state, build 0 errors, focused suites 45/45.**
+
+**The version bump.** `2.2.0` → `2.2.1` in the 28 packable `src` projects, `Directory.Packages.props`'s
+`SharpCoreDBVersion`, and the one `SharpCoreDB.csproj` file-version block (`AssemblyVersion` stays `2.2.0.0`,
+the convention `2.1.4` set: a patch does not move the assembly-binding line; `FileVersion` moves to
+`2.2.1.0`). Two family members (`SharpCoreDB.Search`, `SharpCoreDB.HybridSearch`) had no central
+`PackageVersion` entry — a real consumer-side gap, now closed, so the central list matches the 28 packable
+projects. Tools/tests keep their own `2.1.0` — they are not packed.
+
+**Documentation, brought to the current state.** `README.md` (current release, previous-release, the two-line
+table, a new "What's new in v2.2.1", the 30 install commands at 2.2.1), `docs/CHANGELOG.md` (`[Unreleased]`
+→ `[2.2.1] - 2026-11-30` with the release summary and a fresh stub), `docs/PROJECT_STATUS.md` (version,
+status, current-release narrative, history line), `docs/INDEX.md`, `docs/README.md`,
+`docs/manual/performance.md`, and the package guides' install snippets (`docs/manual/quickstart.md`,
+`docs/analytics`, `docs/cqrs`, `docs/graphrag`, `docs/scdb/PRODUCTION_GUIDE.md`, `docs/Vectors`). Historical
+references (`[2.2.0]`, `2.1.0-RC.3_WHAT_CHANGED.md`, release notes) stay as they are. `AGENTS.md`'s line
+description now names 2.2.1.
+
+- Verification: `SharpCoreDB.CI.slnf` **0 errors** after the bump; `DocumentationConsistencyTests` +
+  `SingleFileKeyMoveTests` + `SingleFileCollationTests` + `PageBasedAdapterTests` **45 / 0**.
+- Merge: `perf/002-sqlite-update-delete-parity` → `master` with a `--no-ff` merge commit; pushing `master` runs
+  `.github/workflows/ci.yml` (build + tests + pack) and, after a green run, `publish.yml` publishes 2.2.1 to
+  NuGet.org through trusted publishing.
+- NEXT: (1) watch the `CI/CD Pipeline` run on `master` and the `publish.yml` follow-up; (2) the tiered
+  coverage climb (engine 60 %, then a suite per optional package); (3) re-read SonarCloud after the master
+  push's re-analysis.
+
 - NEXT: (1) **owner-only** — merge. (2) The tiered coverage climb (engine 60 %, then a suite per optional
   package). (3) Re-read SonarCloud after the push's re-analysis.
 
