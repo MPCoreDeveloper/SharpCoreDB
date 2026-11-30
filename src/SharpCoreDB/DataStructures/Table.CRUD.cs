@@ -1916,9 +1916,15 @@ public partial class Table
             }
 
             var column = this.Columns[i];
-            var value = TryGetUpdateValue(updates, column, out var updated)
-                ? updated
-                : row.TryGetValue(column, out var current) ? current : null;
+            object? value;
+            if (TryGetUpdateValue(updates, column, out var updated))
+            {
+                value = updated;
+            }
+            else
+            {
+                value = row.TryGetValue(column, out var current) ? current : null;
+            }
             if (value is null or DBNull)
             {
                 throw new InvalidOperationException($"Column '{column}' cannot be NULL");
@@ -2771,11 +2777,19 @@ public partial class Table
                     // byte-for-byte the predicate the text route would have carried, so a statement whose
                     // key was claimed as structured reaches this fallback with exactly the text it would
                     // have had before (session 76) — including the quoting the literal arrived in.
-                    var fallbackWhere = where.Length > 0 || keyColumn is null
-                        ? where
-                        : structuredKeyLiteral is not null
-                            ? keyColumn + " = " + structuredKeyLiteral
-                            : BuildStructuredWhereText(keyColumn, keyValue);
+                    string fallbackWhere;
+                    if (where.Length > 0 || keyColumn is null)
+                    {
+                        fallbackWhere = where;
+                    }
+                    else if (structuredKeyLiteral is not null)
+                    {
+                        fallbackWhere = keyColumn + " = " + structuredKeyLiteral;
+                    }
+                    else
+                    {
+                        fallbackWhere = BuildStructuredWhereText(keyColumn, keyValue);
+                    }
                     long locateStart = Diagnostics.WritePathProfiler.Stamp();
                     foreach (var row in SelectInternal(fallbackWhere, orderBy: null, asc: true, noEncrypt: false))
                     {

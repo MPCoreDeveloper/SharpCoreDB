@@ -2,9 +2,22 @@
 
 **Version:** 2.2.0 (`master`, net11.0 / C# 15 preview) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
 **Status:** ✅ v2.2.0 released on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
-**Last Updated:** November 28, 2026
+**Last Updated:** November 30, 2026
 
 ## Current Status
+
+**Unreleased branch work (`perf/002-sqlite-update-delete-parity`, not merged — owner action).** Plans
+`specs/004`–`specs/009` are delivered: prepared-batch DELETE parity, parallel AES-GCM for the batch
+crypto path (−19% at-rest UPDATE tax), `SingleFileDatabase : IMetadataProvider`, AOT re-verification and
+the four owner decisions (D1=A composite keys enforced, D2=A `COLLATE` persisted, D3=B batch INT overflow
+throws, D4=C in-box Zstandard confirmed). The 2026-11-30 quality pass on the same branch: core suite
+**3,060 tests / 0 failed / 1 skipped**; line coverage of the shipped assemblies **49.00%** (engine assembly
+**56.92%**; four new suites — `SimdHelperTests`, `PageBasedAdapterTests`, `CorruptionDetectorTests`,
+`SingleFileKeyMoveTests` — plus six product defects they found, all fixed with red→green tests); known
+issues **§10 and §11 are closed** and **§4 is fixed at the provider layer**. Quality state, the tiered
+coverage floors and the SonarCloud triage:
+[`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md); mutation baselines:
+[`quality/MUTATION_TESTING.md`](quality/MUTATION_TESTING.md).
 
 The **current release is `2.2.0` (2026-11-28)** — a minor release: the .NET 11 dependency majors (EF Core /
 ASP.NET Core / Extensions **11.0.0**, Aspire.Hosting **17.0.0**, MailKit/MimeKit **5.0.0**, Serilog **11.0.0**),

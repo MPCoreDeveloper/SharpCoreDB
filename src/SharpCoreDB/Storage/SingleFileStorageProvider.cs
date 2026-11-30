@@ -1180,6 +1180,16 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
+        // Read-your-writes: WriteBlockAsync only queues the bytes (the write-behind worker persists them
+        // later), so a read issued right after a write would otherwise read the zero fill of an unwritten
+        // region, see a checksum mismatch and "self-heal" the registry to match the zeros — losing the
+        // block. Draining the queue first (outside _ioGate, which this method takes below) makes a read
+        // observe every write issued before it, which is what PageBasedAdapter and the storage tests rely on.
+        if (Volatile.Read(ref _hasPendingWrites) != 0)
+        {
+            await FlushPendingWritesAsync(cancellationToken, flushToDisk: false).ConfigureAwait(false);
+        }
+
         await _ioGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -1554,7 +1564,14 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             }
         }
 
-        Volatile.Write(ref _hasPendingWrites, 0);
+        // Clear the flag only when nothing is left in the queue. A write enqueued while this flush ran set the
+        // flag after its own enqueue, and resetting it here would make HasPendingChanges report clean — a
+        // following FlushAsync would then early-return and leave that write queued until the background
+        // worker's next tick: a durability gap if the process closes the file in between.
+        if (_writeQueue.Reader.Count == 0)
+        {
+            Volatile.Write(ref _hasPendingWrites, 0);
+        }
     }
 
     /// <inheritdoc/>

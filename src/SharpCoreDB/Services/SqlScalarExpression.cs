@@ -279,9 +279,12 @@ internal static class SqlScalarExpression
             {
                 _pos++;
                 var operand = ParseUnary();
-                return operand is Literal { Value: long l } ? new Literal(-l)
-                    : operand is Literal { Value: double d } ? new Literal(-d)
-                    : new Negate(operand);
+                if (operand is Literal { Value: long l })
+                {
+                    return new Literal(-l);
+                }
+
+                return operand is Literal { Value: double d } ? new Literal(-d) : new Negate(operand);
             }
 
             if (_pos < text.Length && text[_pos] == '+')
@@ -376,7 +379,12 @@ internal static class SqlScalarExpression
                 int depth = 0;
                 while (_pos < text.Length && (text[_pos] != ')' || depth > 0))
                 {
-                    depth += text[_pos] == '(' ? 1 : text[_pos] == ')' ? -1 : 0;
+                    depth += text[_pos] switch
+                    {
+                        '(' => 1,
+                        ')' => -1,
+                        _ => 0,
+                    };
                     _pos++;
                 }
 
@@ -667,9 +675,12 @@ internal static class SqlScalarExpression
                     var v => (long)ToText(v).Length,
                 };
             case "SUBSTR" or "SUBSTRING":
-                return a.Length is < 2 or > 3 || Arg(0) is null || Arg(1) is null || (a.Length == 3 && Arg(2) is null)
-                    ? null
-                    : Substr(ToText(Arg(0)), ToInteger(Arg(1)), a.Length == 3 ? ToInteger(Arg(2)) : null);
+                if (a.Length is < 2 or > 3 || Arg(0) is null || Arg(1) is null || (a.Length == 3 && Arg(2) is null))
+                {
+                    return null;
+                }
+
+                return Substr(ToText(Arg(0)), ToInteger(Arg(1)), a.Length == 3 ? ToInteger(Arg(2)) : null);
             case "TRIM" or "LTRIM" or "RTRIM":
             {
                 if (Arg(0) is null || (a.Length > 1 && Arg(1) is null))
@@ -714,7 +725,12 @@ internal static class SqlScalarExpression
             case "NULLIF":
                 return a.Length == 2 && TryCompare(Arg(0), Arg(1), out var cmp) && cmp == 0 ? null : Arg(0);
             case "IIF":
-                return a.Length == 3 ? (IsTrue(Arg(0)) == true ? Arg(1) : Arg(2)) : null;
+                if (a.Length != 3)
+                {
+                    return null;
+                }
+
+                return IsTrue(Arg(0)) == true ? Arg(1) : Arg(2);
             case "TYPEOF":
                 return Arg(0) switch
                 {
@@ -962,9 +978,22 @@ internal static class SqlScalarExpression
     private static long ToInteger(object? value) => ToNumber(value) switch
     {
         long l => l,
-        double d when !double.IsNaN(d) => d >= 9.2e18 ? long.MaxValue : d <= -9.2e18 ? long.MinValue : (long)Math.Truncate(d),
+        double d when !double.IsNaN(d) => ClampToLong(d),
         _ => 0L,
     };
+
+    /// <summary>Truncates a finite double to a long, saturating outside the representable range.</summary>
+    /// <param name="value">The number to truncate.</param>
+    /// <returns>The truncated value, or the saturated bound.</returns>
+    private static long ClampToLong(double value)
+    {
+        if (value >= 9.2e18)
+        {
+            return long.MaxValue;
+        }
+
+        return value <= -9.2e18 ? long.MinValue : (long)Math.Truncate(value);
+    }
 
     private static double ToReal(object? value) => ToNumber(value) switch
     {
@@ -1047,7 +1076,15 @@ internal static class SqlScalarExpression
         return true;
     }
 
-    private static int ClassOf(object value, bool numeric) => numeric ? 0 : value is byte[] ? 2 : 1;
+    private static int ClassOf(object value, bool numeric)
+    {
+        if (numeric)
+        {
+            return 0;
+        }
+
+        return value is byte[] ? 2 : 1;
+    }
 
     private static bool IsWholeNumber(string text)
     {

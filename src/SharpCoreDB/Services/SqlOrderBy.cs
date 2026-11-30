@@ -37,12 +37,20 @@ internal static class SqlOrderBy
             bool yNull = y is null or DBNull;
             if (xNull || yNull)
             {
-                return xNull == yNull ? 0 : xNull ? -1 : 1;
+                if (xNull == yNull)
+                {
+                    return 0;
+                }
+
+                return xNull ? -1 : 1;
             }
 
-            return x is string xs && y is string ys
-                ? string.CompareOrdinal(xs, ys)
-                : SqlScalarExpression.TryCompare(x, y, out var c) ? c : 0;
+            if (x is string xs && y is string ys)
+            {
+                return string.CompareOrdinal(xs, ys);
+            }
+
+            return SqlScalarExpression.TryCompare(x, y, out var comparison) ? comparison : 0;
         }
     }
 

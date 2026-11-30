@@ -93,4 +93,43 @@ public sealed class SingleFileCollationTests : IDisposable
         }
         finally { (db as IDisposable)?.Dispose(); }
     }
+
+    [Fact]
+    public void RTrimColumn_WhereEquality_IgnoresTrailingWhitespace_AndSurvivesReopen()
+    {
+        var db = Open();
+        try
+        {
+            db.ExecuteSQL("CREATE TABLE r (id INTEGER PRIMARY KEY, rc TEXT COLLATE RTRIM, bin TEXT)");
+            db.ExecuteSQL("INSERT INTO r VALUES (1, 'abc  ', 'abc  ')");
+            db.ExecuteSQL("INSERT INTO r VALUES (2, 'abc', 'abc')");
+        }
+        finally { (db as IDisposable)?.Dispose(); }
+
+        db = Open();
+        try
+        {
+            // RTRIM: the trailing blanks do not count, so both rows equal 'abc'.
+            Assert.Equal(new[] { 1, 2 }, Ids(db, "SELECT id FROM r WHERE rc = 'abc'"));
+            // The undeclared column stays BINARY and distinguishes them.
+            Assert.Equal(new[] { 2 }, Ids(db, "SELECT id FROM r WHERE bin = 'abc'"));
+        }
+        finally { (db as IDisposable)?.Dispose(); }
+    }
+
+    [Fact]
+    public void RTrimColumn_OrderBy_TreatsTrailingWhitespaceAsEqual()
+    {
+        var db = Open();
+        try
+        {
+            db.ExecuteSQL("CREATE TABLE r (id INTEGER PRIMARY KEY, rc TEXT COLLATE RTRIM)");
+            // Insertion order makes the tie visible: RTRIM sorts 'a ' and 'a' equal, so the second key decides
+            // (ids 1, 2); ordinal BINARY would sort 'a' before 'a ' and answer 2, 1.
+            db.ExecuteSQL("INSERT INTO r VALUES (1, 'a ')");
+            db.ExecuteSQL("INSERT INTO r VALUES (2, 'a')");
+            Assert.Equal(new[] { 1, 2 }, Ids(db, "SELECT id FROM r ORDER BY rc, id"));
+        }
+        finally { (db as IDisposable)?.Dispose(); }
+    }
 }

@@ -1094,13 +1094,21 @@ public static partial class SimdHelper
                     var v = Vector128.LoadUnsafe(ref *(ptr + i));
                     if (Sse41.IsSupported)
                     {
-                        var converted = Sse41.ConvertToVector128Int64(v);
-                        accumulator = Sse2.Add(accumulator, converted);
+                        // ConvertToVector128Int64 widens only the LOW two int32s of the lane, so the upper
+                        // half is shifted into place and accumulated too — up to 2.1.4 it was skipped, and a
+                        // five-element span summed as 8 instead of 15.
+                        var low = Sse41.ConvertToVector128Int64(v);
+                        var high = Sse41.ConvertToVector128Int64(Sse2.ShiftRightLogical128BitLane(v, 8));
+                        accumulator = Sse2.Add(accumulator, Sse2.Add(low, high));
+                    }
+                    else
+                    {
+                        sum += data[i] + (long)data[i + 1] + data[i + 2] + data[i + 3];
                     }
                 }
 
                 // Horizontal sum
-                sum = accumulator.GetElement(0) + accumulator.GetElement(1);
+                sum += accumulator.GetElement(0) + accumulator.GetElement(1);
             }
         }
 
