@@ -74,7 +74,8 @@ public class BliteBatchInsertBenchmark : BenchmarkContext
             services: serviceProvider,
             dbPath: _dbPath,
             masterPassword: "benchmark-password-123",
-            isReadOnly: false
+            isReadOnly: false,
+            config: BenchmarkDatabaseConfig.ForRowThroughput()
         );
 
         // Create schema

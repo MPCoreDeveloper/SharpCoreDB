@@ -39,6 +39,21 @@ class Program
 
         var allResults = new Dictionary<string, object>();
 
+        // Switches for the scale point the method document asks for and the default run cannot pay for:
+        // Z4 at 1M vectors costs a full index rebuild per ef point (~55 min at the measured rate), so it is
+        // opt-in; --recall-only skips Z1-Z3 when only that point is wanted.
+        bool recallOnly = args.Any(a => a.Equals("--recall-only", StringComparison.OrdinalIgnoreCase));
+        int recallScale = ParseRecallScale(args);
+        int[] recallEfPoints = ParseRecallEfPoints(args, recallScale > 100_000);
+
+        // M and efConstruction are the build-side knobs; recall at a fixed M is expected to fall as N grows,
+        // so a scale question is only answered by holding one of them and moving the other.
+        int recallM = ParseRecallInt(args, "--recall-m=", 16);
+        int recallEfConstruction = ParseRecallInt(args, "--recall-efc=", 200);
+
+        if (!recallOnly)
+        {
+
         // ── Z1: Index Build ──
         Console.WriteLine("━━━ Z1: Index Build ━━━");
         allResults["Z1_IndexBuild"] = RunIndexBuild();
@@ -54,9 +69,11 @@ class Program
         allResults["Z3_Throughput"] = RunThroughput();
         Console.WriteLine();
 
+        }
+
         // ── Z4: Recall@K ──
         Console.WriteLine("━━━ Z4: Recall@K ━━━");
-        allResults["Z4_Recall"] = RunRecall();
+        allResults["Z4_Recall"] = RunRecall(recallScale, recallEfPoints, recallM, recallEfConstruction);
         Console.WriteLine();
 
         // Save JSON results
@@ -235,22 +252,21 @@ class Program
     // ══════════════════════════════════════════════════
     // Z4: Recall@K — accuracy vs brute-force
     // ══════════════════════════════════════════════════
-    static object RunRecall()
+    static object RunRecall(int indexSize, int[] efSearchPoints, int m, int efConstruction)
     {
-        const int IndexSize = 10_000;
         const int Dimensions = 128;
         const int NumQueries = 100;
         const int K = 10;
+        const int DefaultEfSearch = 50;
 
         // BENCHMARK_METHOD.md §Z4 specifies a recall/latency CURVE over ef_search, not one number at the
         // default. Measured 2026-12-03 with the single default point: 65.6 %, a figure that says more about
         // ef=50 than about the engine — nothing showed where the curve lands at a working ef, so the point
-        // read as the engine's ceiling. Five points × 100 queries is what the method document asks for.
-        int[] efSearchPoints = [10, 50, 100, 200, 500];
-        const int DefaultEfSearch = 50;
+        // read as the engine's ceiling. The curve, and the scale, are now callers' arguments.
 
-        Console.Write($"  Building index ({IndexSize:N0} vectors) ... ");
-        var vectors = GenerateVectors(IndexSize, Dimensions, seed: 42);
+
+        Console.Write($"  Generating {indexSize:N0} vectors ... ");
+        var vectors = GenerateVectors(indexSize, Dimensions, seed: 42);
         Console.WriteLine("done");
 
         var queryVectors = GenerateVectors(NumQueries, Dimensions, seed: 99);
@@ -259,8 +275,8 @@ class Program
         var groundTruth = new HashSet<long>[NumQueries];
         for (int q = 0; q < NumQueries; q++)
         {
-            var distances = new (long Id, float Dist)[IndexSize];
-            for (int i = 0; i < IndexSize; i++)
+            var distances = new (long Id, float Dist)[indexSize];
+            for (int i = 0; i < indexSize; i++)
             {
                 distances[i] = (i, CosineDistance(queryVectors[q], vectors[i]));
             }
@@ -272,10 +288,16 @@ class Program
         Console.WriteLine("done");
 
         var curve = new List<object>(efSearchPoints.Length);
-        var defaultPointRecall = 0.0;
+
+        // The headline cell is the default ef when the caller measured it, otherwise the first point that
+        // was asked for — a run that does not include ef=50 must not print a 0,0 % "at ef=50" line.
+        var headlineEf = efSearchPoints.Contains(DefaultEfSearch) ? DefaultEfSearch : efSearchPoints[0];
+        var headlineRecall = 0.0;
         foreach (int efSearch in efSearchPoints)
         {
-            var index = BuildIndex(vectors, Dimensions, efSearch);
+            Console.Write($"  Building index ({indexSize:N0} vectors, M={m}, efc={efConstruction}, ef={efSearch}) ... ");
+            var index = BuildIndex(vectors, Dimensions, efSearch, m, efConstruction);
+            Console.WriteLine("done");
 
             // Warm-up, so the first query of a point does not carry the JIT and tier ramp: each point's
             // p50 has to be comparable with the next point's (plan §5.3 — discard, then publish).
@@ -302,9 +324,9 @@ class Program
             var p50 = latencies[(int)(NumQueries * 0.50)];
             var p99 = latencies[(int)((NumQueries - 1) * 0.99)];
 
-            if (efSearch == DefaultEfSearch)
+            if (efSearch == headlineEf)
             {
-                defaultPointRecall = recall;
+                headlineRecall = recall;
             }
 
             Console.WriteLine($"  ef={efSearch,3}: Recall@{K} = {recall:P1}   p50={p50:F3}ms  p99={p99:F3}ms");
@@ -318,17 +340,17 @@ class Program
             });
         }
 
-        Console.WriteLine($"  Recall@{K} = {defaultPointRecall:P1} at ef={DefaultEfSearch} ({IndexSize:N0} vectors, {NumQueries} queries)");
+        Console.WriteLine($"  Recall@{K} = {headlineRecall:P1} at ef={headlineEf} ({indexSize:N0} vectors, {NumQueries} queries)");
 
         var results = new List<object>
         {
             new
             {
                 K,
-                IndexSize,
+                IndexSize = indexSize,
                 Queries = NumQueries,
-                EfSearch = DefaultEfSearch,
-                RecallPercent = Math.Round(defaultPointRecall * 100, 1),
+                EfSearch = headlineEf,
+                RecallPercent = Math.Round(headlineRecall * 100, 1),
                 RecallVsLatency = curve
             }
         };
@@ -376,6 +398,75 @@ class Program
     // ══════════════════════════════════════════════════
     // Helpers
     // ══════════════════════════════════════════════════
+    /// <summary>
+    /// Z4's index size: 10 000 by default, <c>--recall-1m</c> for the method document's 1M point, and
+    /// <c>--recall-scale=N</c> for anything between the two — an intermediate scale is what separates a
+    /// smooth scaling curve from a defect that only appears past some size.
+    /// </summary>
+    static int ParseRecallScale(string[] args)
+    {
+        foreach (var arg in args)
+        {
+            if (arg.Equals("--recall-1m", StringComparison.OrdinalIgnoreCase))
+            {
+                return 1_000_000;
+            }
+
+            if (arg.StartsWith("--recall-scale=", StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(arg["--recall-scale=".Length..], out var scale)
+                && scale > 0)
+            {
+                return scale;
+            }
+        }
+
+        return 10_000;
+    }
+
+    /// <summary>
+    /// Z4's ef_search points: the §Z4 set for the 10k curve, and one point at a large scale because every
+    /// point rebuilds the whole index. <c>--recall-ef=200,500</c> overrides both, so a scale question can
+    /// be answered with two points on one build set instead of five.
+    /// </summary>
+    static int[] ParseRecallEfPoints(string[] args, bool singlePointDefault)
+    {
+        foreach (var arg in args)
+        {
+            if (!arg.StartsWith("--recall-ef=", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var parsed = arg["--recall-ef=".Length..]
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(text => int.TryParse(text, out var ef) && ef > 0 ? ef : 0)
+                .ToArray();
+
+            if (parsed.Length > 0 && parsed.All(ef => ef > 0))
+            {
+                return parsed;
+            }
+        }
+
+        return singlePointDefault ? [200] : [10, 50, 100, 200, 500];
+    }
+
+    /// <summary>One positive integer switch (<c>--name=value</c>), or the given default.</summary>
+    static int ParseRecallInt(string[] args, string prefix, int defaultValue)
+    {
+        foreach (var arg in args)
+        {
+            if (arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(arg[prefix.Length..], out var value)
+                && value > 0)
+            {
+                return value;
+            }
+        }
+
+        return defaultValue;
+    }
+
     static float[][] GenerateVectors(int count, int dimensions, int seed)
     {
         var random = new Random(seed);
@@ -399,14 +490,14 @@ class Program
         return vectors;
     }
 
-    static HnswIndex BuildIndex(float[][] vectors, int dimensions, int efSearch = 50)
+    static HnswIndex BuildIndex(float[][] vectors, int dimensions, int efSearch = 50, int m = 16, int efConstruction = 200)
     {
         var config = new HnswConfig
         {
             Dimensions = dimensions,
             DistanceFunction = DistanceFunction.Cosine,
-            M = 16,
-            EfConstruction = 200,
+            M = m,
+            EfConstruction = efConstruction,
             EfSearch = efSearch
         };
         var index = new HnswIndex(config);

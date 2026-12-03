@@ -1,7 +1,7 @@
 # SharpCoreDB HNSW vs Zvec (Alibaba) — Vector Search Benchmark Report
 
 **Date:** 2026-03-06  
-**SharpCoreDB Version:** 1.7.0 (.NET 10, C# 14)  
+**SharpCoreDB Version:** 2.2.1 (.NET 11, C# 15 preview). The Z1-Z3 figures were recorded on the net11.0 line and the Z4 recall curve was re-measured on 2026-12-03; re-running the harness on a newer build is the way to refresh them.  
 **Zvec Version:** 0.2.0 (C++, Proxima engine)
 
 ---
@@ -56,7 +56,7 @@ All vector distance computations use SIMD acceleration:
 
 | | SharpCoreDB (measured) | Zvec (published) |
 |---|---|---|
-| **Language** | C# / .NET 10 (SIMD: AVX2 + FMA) | C++ / SIMD (AVX-512) |
+| **Language** | C# / .NET 11 (SIMD: AVX2 + FMA) | C++ / SIMD (AVX-512) |
 | **CPU** | Intel i7-10850H (6C/12T, AVX2+FMA) | High-end server (AVX-512) |
 | **OS** | Windows 10 | Linux |
 | **Memory** | 32 GB | N/A (server-class) |
@@ -137,7 +137,7 @@ same curve, not because the index cannot reach 96%.
 | Feature | SharpCoreDB | Zvec (Alibaba) |
 |---|---|---|
 | **Type** | Full SQL database + vector search | Dedicated vector database |
-| **Language** | C# (.NET 10) | C++ |
+| **Language** | C# (.NET 11) | C++ |
 | **SIMD Acceleration** | ✅ AVX-512 / AVX2+FMA / SSE / ARM NEON (adaptive) | ✅ AVX-512 only (hard requirement) |
 | **ARM Support** | ✅ ARM NEON (AdvSimd) | ❌ x86 only |
 | **SQL Support** | ✅ Full SQL | ❌ None |

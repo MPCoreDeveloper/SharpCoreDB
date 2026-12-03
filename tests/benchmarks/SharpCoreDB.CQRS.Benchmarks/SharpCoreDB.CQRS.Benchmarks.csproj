@@ -19,6 +19,10 @@
   <ItemGroup>
     <PackageReference Include="BenchmarkDotNet" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <!-- The command-dispatch API (ICommand, ICommandHandler<T>, CommandDispatchResult, the dispatchers and
+         their DI extensions) moved to the standalone SharpDispatch package in 2.1.0; SharpCoreDB.CQRS
+         references it for the outbox side, so this project needs the reference directly. -->
+    <PackageReference Include="SharpDispatch" />
     
   </ItemGroup>
 

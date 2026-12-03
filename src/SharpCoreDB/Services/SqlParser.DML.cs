@@ -910,21 +910,11 @@ public partial class SqlParser
     /// </summary>
     private void ExecuteSelect(string sql, string[] parts, bool noEncrypt)
     {
-        var results = ExecuteSelectQuery(sql, parts, noEncrypt);
-
-        // ✅ FIX: Skip console output in CI environments to prevent log overflow
-        // GitHub Actions sets CI=true, Azure DevOps sets TF_BUILD=true
-        if (Environment.GetEnvironmentVariable("CI") is not null ||
-            Environment.GetEnvironmentVariable("TF_BUILD") is not null ||
-            Environment.GetEnvironmentVariable("GITHUB_ACTIONS") is not null)
-        {
-            return;
-        }
-
-        foreach (var row in results)
-        {
-            Console.WriteLine(string.Join(", ", row.Select(kv => $"{kv.Key}: {kv.Value ?? "NULL"}")));
-        }
+        // Rows are the caller's to read through ExecuteQuery. Printing them here made the library write its
+        // own result set to the process's stdout, skipped only when CI/TF_BUILD/GITHUB_ACTIONS was set:
+        // measured 2026-12-03, one 100 000-row benchmark phase produced a 10 GB log and the read phase was
+        // still adding 49 MB per minute when it was stopped. Pinned by ExecuteSelectConsoleSilenceTests.
+        ExecuteSelectQuery(sql, parts, noEncrypt);
     }
 
     /// <summary>

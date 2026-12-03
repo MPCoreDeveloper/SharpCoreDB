@@ -7,6 +7,7 @@ namespace SharpCoreDB.CQRS.Benchmarks;
 
 using BenchmarkDotNet.Attributes;
 using Microsoft.Extensions.DependencyInjection;
+using SharpDispatch;
 
 /// <summary>
 /// Compares dispatch overhead across the three available <see cref="ICommandDispatcher"/> implementations.
