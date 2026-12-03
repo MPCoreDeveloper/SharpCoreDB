@@ -206,6 +206,91 @@ public static class ArtifactVerifier
         }
     }
 
+    /// <summary>
+    /// Validate a full v2 manifest against the reader's limits and capabilities: the structural
+    /// checks above, plus declared counts/dimensions and the required feature bits. An in-memory
+    /// index manifest carries no components; it must instead advertise
+    /// <see cref="ArtifactFeatures.InMemory"/>.
+    /// </summary>
+    /// <exception cref="ArtifactException">A limit is exceeded, the manifest contradicts itself, or
+    /// the reader cannot serve a required feature.</exception>
+    public static void ValidateManifest(
+        ArtifactManifest manifest,
+        ArtifactLimits limits,
+        ReaderCapabilities capabilities)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(limits);
+        ArgumentNullException.ThrowIfNull(capabilities);
+
+        if (manifest.FormatVersion < capabilities.FormatMin || manifest.FormatVersion > capabilities.FormatMax)
+        {
+            throw ArtifactException.Unsupported(
+                $"artifact format version {manifest.FormatVersion} is outside this reader's range " +
+                $"{capabilities.FormatMin}..{capabilities.FormatMax}");
+        }
+
+        if (manifest.Components.Count > 0 || manifest.RangeMap is not null)
+        {
+            ValidateManifest(manifest.FormatVersion, manifest.Components, manifest.RangeMap, limits, capabilities);
+        }
+        else if (!manifest.Reader.RequiredFeatures.Contains(ArtifactFeatures.InMemory, StringComparer.Ordinal))
+        {
+            throw ArtifactException.Invalid(
+                "manifest declares no components and does not advertise artifact.in-memory.v1, " +
+                "so there is nothing to verify");
+        }
+
+        ArtifactCounts counts = manifest.Counts;
+        if (counts.Chunks < 0 || counts.Documents < 0 || counts.Terms < 0 ||
+            counts.Vectors is < 0 || counts.Dimensions is < 0)
+        {
+            throw ArtifactException.Invalid("manifest declares a negative count");
+        }
+
+        if (counts.Chunks > limits.MaxChunks)
+        {
+            throw ArtifactException.Limit(
+                $"manifest declares {counts.Chunks} chunks, limit is {limits.MaxChunks}");
+        }
+
+        if (counts.Vectors.HasValue != counts.Dimensions.HasValue)
+        {
+            throw ArtifactException.Invalid(
+                "manifest declares vectors without dimensions, or dimensions without vectors");
+        }
+
+        if (manifest.ManifestVersion >= 2)
+        {
+            if (counts.Vectors is long vectors && vectors != manifest.Count)
+            {
+                throw ArtifactException.Invalid(
+                    $"manifest Counts.Vectors {vectors} disagrees with Count {manifest.Count}");
+            }
+
+            if (counts.Dimensions is int declaredDimensions && declaredDimensions != manifest.Dimensions)
+            {
+                throw ArtifactException.Invalid(
+                    $"manifest Counts.Dimensions {declaredDimensions} disagrees with Dimensions {manifest.Dimensions}");
+            }
+        }
+
+        if (counts.Dimensions is int dimensions && dimensions > limits.MaxDimensions)
+        {
+            throw ArtifactException.Limit(
+                $"manifest declares {dimensions} dimensions, limit is {limits.MaxDimensions}");
+        }
+
+        foreach (string feature in manifest.Reader.RequiredFeatures)
+        {
+            if (!capabilities.Features.Contains(feature))
+            {
+                throw ArtifactException.Unsupported(
+                    $"reader does not advertise required feature {feature}");
+            }
+        }
+    }
+
     /// <summary>Lowercase-hex SHA-256 of a component's bytes (the value a manifest records).</summary>
     public static string Sha256Hex(ReadOnlySpan<byte> bytes)
         => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();

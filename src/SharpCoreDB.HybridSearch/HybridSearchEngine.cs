@@ -6,6 +6,7 @@
 namespace SharpCoreDB.HybridSearch;
 
 using System.Globalization;
+using SharpCoreDB.Diagnostics;
 using SharpCoreDB.Search.Lexical;
 using SharpCoreDB.VectorSearch;
 using SharpCoreDB.VectorSearch.Fusion;
@@ -16,11 +17,17 @@ public sealed record HybridSearchOptions
     /// <summary>How many candidates each leg contributes before fusion. Default 100.</summary>
     public int LegLimit { get; init; } = 100;
 
-    /// <summary>Weight applied to the lexical leg's reciprocal rank.</summary>
+    /// <summary>Weight applied to the lexical leg's reciprocal rank (used when <see cref="FusionAlpha"/> is null).</summary>
     public double LexicalWeight { get; init; } = 1.0;
 
-    /// <summary>Weight applied to the vector leg's reciprocal rank.</summary>
+    /// <summary>Weight applied to the vector leg's reciprocal rank (used when <see cref="FusionAlpha"/> is null).</summary>
     public double VectorWeight { get; init; } = 1.0;
+
+    /// <summary>
+    /// When set, overrides <see cref="LexicalWeight"/>/<see cref="VectorWeight"/> as
+    /// <c>(alpha, 1 - alpha)</c>. 0 = vector-only, 1 = lexical-only. A leg with weight 0 is not run.
+    /// </summary>
+    public double? FusionAlpha { get; init; }
 
     /// <summary>The RRF constant (60 is conventional).</summary>
     public double RrfK { get; init; } = 60.0;
@@ -33,13 +40,33 @@ public sealed record HybridHit(
     int? LexicalRank,
     int? VectorRank,
     float? LexicalScore,
-    float? VectorScore);
+    float? VectorScore)
+{
+    /// <summary>
+    /// Gets the raw fused key. It is the id as a string for a row-id leg, and a chunk id such as
+    /// <c>s1#0</c> for an artifact-backed leg — in which case <see cref="Id"/> is 0 and this is the
+    /// authoritative identifier.
+    /// </summary>
+    public string ChunkId { get; init; } = string.Empty;
+}
 
-/// <summary>The fused result plus how many candidates each leg produced.</summary>
+/// <summary>The fused result plus how many candidates each leg produced, and why.</summary>
 public sealed record HybridSearchResult(
     IReadOnlyList<HybridHit> Hits,
     int LexicalCandidateCount,
-    int VectorCandidateCount);
+    int VectorCandidateCount)
+{
+    /// <summary>
+    /// Gets the lexical leg's diagnostics, or null when the leg did not run (zero weight or no query).
+    /// </summary>
+    public CandidateDiagnostics? LexicalDiagnostics { get; init; }
+
+    /// <summary>
+    /// Gets the vector leg's diagnostics, or null when the leg did not run or its engine cannot explain
+    /// itself (HNSW does not implement <see cref="IVectorDiagnosable"/> yet).
+    /// </summary>
+    public CandidateDiagnostics? VectorDiagnostics { get; init; }
+}
 
 /// <summary>
 /// Hybrid (lexical + vector) retrieval: run both legs, then fuse by rank.
@@ -54,12 +81,25 @@ public sealed class HybridSearchEngine
     private readonly FullTextIndex? _lexical;
     private readonly IVectorIndex? _vector;
     private readonly HybridSearchOptions _options;
+    private readonly VectorSearchOptions? _vectorOptions;
+    private readonly bool _optionsProvided;
 
-    /// <summary>Initialize the engine over an optional lexical leg and an optional vector leg.</summary>
+    /// <summary>
+    /// Initialize the engine over an optional lexical leg and an optional vector leg.
+    /// </summary>
+    /// <param name="lexical">The lexical leg, when any.</param>
+    /// <param name="vector">The vector leg, when any.</param>
+    /// <param name="options">Per-query knobs; defaults apply when null.</param>
+    /// <param name="vectorOptions">
+    /// The vector-search options whose <see cref="VectorSearchOptions.HybridFusionAlpha"/> is used as
+    /// the default balance when no <paramref name="options"/> instance is supplied (an explicitly
+    /// supplied <see cref="HybridSearchOptions"/> is authoritative, including its default weights).
+    /// </param>
     public HybridSearchEngine(
         FullTextIndex? lexical = null,
         IVectorIndex? vector = null,
-        HybridSearchOptions? options = null)
+        HybridSearchOptions? options = null,
+        VectorSearchOptions? vectorOptions = null)
     {
         if (lexical is null && vector is null)
         {
@@ -69,6 +109,8 @@ public sealed class HybridSearchEngine
         _lexical = lexical;
         _vector = vector;
         _options = options ?? new HybridSearchOptions();
+        _vectorOptions = vectorOptions;
+        _optionsProvided = options is not null;
     }
 
     /// <summary>Run the configured legs and fuse them.</summary>
@@ -79,11 +121,17 @@ public sealed class HybridSearchEngine
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(k);
 
+        FusionWeights weights = ResolveWeights();
+
         IReadOnlyList<Candidate> lexicalCandidates = [];
-        if (_lexical is not null && !string.IsNullOrWhiteSpace(query))
+        CandidateDiagnostics? lexicalDiagnostics = null;
+        if (_lexical is not null && weights.Lexical > 0 && !string.IsNullOrWhiteSpace(query))
         {
-            var lexical = new List<Candidate>();
-            foreach (LexicalHit hit in _lexical.Search(query, _options.LegLimit))
+            CandidateBatch<LexicalHit> batch = _lexical.SearchDiagnosed(query, _options.LegLimit);
+            lexicalDiagnostics = batch.Diagnostics;
+
+            var lexical = new List<Candidate>(batch.Count);
+            foreach (LexicalHit hit in batch.Candidates)
             {
                 lexical.Add(new Candidate(Key(hit.Id), hit.Score));
             }
@@ -92,10 +140,23 @@ public sealed class HybridSearchEngine
         }
 
         IReadOnlyList<Candidate> vectorCandidates = [];
-        if (_vector is not null && embedding is not null)
+        CandidateDiagnostics? vectorDiagnostics = null;
+        if (_vector is not null && weights.Vector > 0 && embedding is not null)
         {
-            var vector = new List<Candidate>();
-            foreach (VectorSearchResult hit in _vector.Search(embedding, _options.LegLimit))
+            IReadOnlyList<VectorSearchResult> vectorHits;
+            if (_vector is IVectorDiagnosable diagnosable)
+            {
+                CandidateBatch<VectorSearchResult> batch = diagnosable.SearchDiagnosed(embedding, _options.LegLimit);
+                vectorDiagnostics = batch.Diagnostics;
+                vectorHits = batch.Candidates;
+            }
+            else
+            {
+                vectorHits = _vector.Search(embedding, _options.LegLimit);
+            }
+
+            var vector = new List<Candidate>(vectorHits.Count);
+            foreach (VectorSearchResult hit in vectorHits)
             {
                 vector.Add(new Candidate(Key(hit.Id), hit.Distance));
             }
@@ -103,7 +164,6 @@ public sealed class HybridSearchEngine
             vectorCandidates = vector;
         }
 
-        var weights = new FusionWeights(_options.LexicalWeight, _options.VectorWeight, _options.RrfK);
         IReadOnlyList<FusedHit> fused = ReciprocalRankFusion.Fuse(lexicalCandidates, vectorCandidates, weights);
 
         var hits = new List<HybridHit>(Math.Min(k, fused.Count));
@@ -114,16 +174,76 @@ public sealed class HybridSearchEngine
                 break;
             }
 
+            // The fused key is a string on purpose (a sealed artifact keys its chunks "s1#0"); a leg
+            // that uses numeric row ids keeps working, and one that does not is no longer an exception.
+            long.TryParse(hit.ChunkId, NumberStyles.Integer, CultureInfo.InvariantCulture, out long id);
+
             hits.Add(new HybridHit(
-                long.Parse(hit.ChunkId, CultureInfo.InvariantCulture),
+                id,
                 hit.Score,
                 hit.LexicalRank,
                 hit.VectorRank,
                 hit.LexicalScore,
-                hit.VectorScore));
+                hit.VectorScore)
+            {
+                ChunkId = hit.ChunkId,
+            });
         }
 
-        return new HybridSearchResult(hits, lexicalCandidates.Count, vectorCandidates.Count);
+        return new HybridSearchResult(hits, lexicalCandidates.Count, vectorCandidates.Count)
+        {
+            LexicalDiagnostics = lexicalDiagnostics,
+            VectorDiagnostics = vectorDiagnostics,
+        };
+    }
+
+    /// <summary>
+    /// Resolves the fusion weights: an explicit <see cref="HybridSearchOptions.FusionAlpha"/> wins;
+    /// otherwise the ambient <see cref="VectorSearchOptions.HybridFusionAlpha"/> applies when the
+    /// caller supplied no <see cref="HybridSearchOptions"/> instance at all; otherwise the explicit
+    /// leg weights (or their defaults) are used.
+    /// </summary>
+    private FusionWeights ResolveWeights()
+    {
+        double? alpha = _options.FusionAlpha;
+        if (alpha is null && _vectorOptions is not null && !_optionsProvided)
+        {
+            alpha = _vectorOptions.HybridFusionAlpha;
+        }
+
+        if (alpha is { } value)
+        {
+            if (!double.IsFinite(value) || value < 0.0 || value > 1.0)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(HybridSearchOptions.FusionAlpha),
+                    value,
+                    "fusion alpha must be finite and within [0, 1] (0 = vector-only, 1 = lexical-only)");
+            }
+
+            // 0 = vector-only, 1 = lexical-only: the two weights must sum to 1 so the scalar has the
+            // meaning the options document gives it.
+            return new FusionWeights(value, 1.0 - value, _options.RrfK);
+        }
+
+        double lexicalWeight = _options.LexicalWeight;
+        double vectorWeight = _options.VectorWeight;
+        if (!double.IsFinite(lexicalWeight) || lexicalWeight < 0.0 ||
+            !double.IsFinite(vectorWeight) || vectorWeight < 0.0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(HybridSearchOptions.LexicalWeight),
+                $"leg weights must be finite and non-negative (lexical={lexicalWeight}, vector={vectorWeight})");
+        }
+
+        if (lexicalWeight == 0.0 && vectorWeight == 0.0)
+        {
+            throw new ArgumentException(
+                "at least one of LexicalWeight and VectorWeight must be positive",
+                nameof(HybridSearchOptions));
+        }
+
+        return new FusionWeights(lexicalWeight, vectorWeight, _options.RrfK);
     }
 
     private static string Key(long id) => id.ToString(CultureInfo.InvariantCulture);

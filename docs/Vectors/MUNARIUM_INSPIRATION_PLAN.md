@@ -26,7 +26,7 @@ We did **not** copy Rust code, Tantivy, or the full store trait. Everything buil
 | munarium module | SharpCoreDB counterpart | Status |
 |---|---|---|
 | `canonical.rs` | `Artifacts/CanonicalJson.cs` — RFC 8785 JCS, **floats refused**, explicit nulls, UTF-16 key sort; `CanonicalParam` (no float variant, `Ratio()` → decimal string) | ✅ |
-| `model.rs` | `Artifacts/ArtifactManifest.cs` (canonical id), `ArtifactComponents.cs` (`ArtifactComponent`, `ArtifactRangeMapRef`, `ArtifactLimits`, `ReaderCapabilities`) | ✅ (components/limits/reader range; `BuildSpec`/`probes` still open) |
+| `model.rs` | `Artifacts/BuildSpec.cs`, `ArtifactBuildPlan.cs`, `ArtifactProbe.cs`, `ArtifactCounts.cs`, `ArtifactManifest.cs` (v2), `ArtifactComponents.cs` (`ArtifactComponent`, `ArtifactRangeMapRef`, `ArtifactLimits`, `ReaderCapabilities`) | ✅ (v2 identity, components/limits/reader range/probes; seal/open + probe execution still open) |
 | `verify.rs` | `Artifacts/ArtifactVerifier.cs` — path normalization, **limits before allocation**, `VerifyManifestBytes` (fetched bytes), `VerifyComponent` | ✅ |
 | `fusion.rs` | `Fusion/ReciprocalRankFusion.cs` (RANKS, NaN-last total order) + `Fusion/PoolMerge.cs` (domain-aware interleave + diagnostics) | ✅ |
 | `vector.rs` | `Index/FlatIndex.cs` — contiguous SoA, lock-free snapshot reads, zero-alloc scan, non-finite rejection, deterministic tie-break (the exact **oracle**) | ✅ |
@@ -39,14 +39,22 @@ We did **not** copy Rust code, Tantivy, or the full store trait. Everything buil
 | `shard.rs` | `Shard/ShardLayout.cs` — stable FNV-1a partitioning + pool mapping | ✅ |
 | `lib.rs` | `Artifacts/ArtifactError.cs` (6-class taxonomy), `Artifacts/ArtifactCacheKey.cs` (tenant isolation + traversal guard) | ✅ |
 | Hybrid assembly | **`src/SharpCoreDB.HybridSearch`** — `HybridSearchEngine` runs the lexical + vector legs and fuses by rank | ✅ |
-| `BuildSpec` / `probes` / true C# 15 `union` | — | ⬜ open (see §5) |
+| `BuildSpec` / `probes` / true C# 15 `union` | `BuildSpec`/plan/probe types are in `Artifacts/*` (v2) | ✅ `BuildSpec` + plan + probe **types**; ⬜ probe execution, seal/open and true C# 15 `union` (see §5) |
+
+> **Product wiring note (2026-11-30).** ✅ in this table means "implemented as a library type with
+> tests". `HydrationCache`, `ChunkRecords`, `RoutingSignals` and `ShardLayout` have no product caller.
+> `UseContentVerifiedArtifacts` now builds and self-verifies a v2 manifest in `VectorIndexManager`, and
+> `HybridFusionAlpha` is read by `HybridSearchEngine` when it is constructed with
+> `VectorSearchOptions`. The current gaps and the milestone that wires the rest are in
+> [`MUNARIUM_GAP_ANALYSIS_ROUND2.md`](MUNARIUM_GAP_ANALYSIS_ROUND2.md) §4.9/§5.
 
 
 ## 3. Behaviour notes
 
 - `ArtifactManifest.WithComputedId()` produces the canonical SHA-256 `ArtifactId` (the id itself and the audit timestamp are excluded from the hash), so the id is deterministic and reproducible.
 - `IVerifiableIndex.Verify()` is **content-addressed**: it recomputes the expected manifest's canonical id. Tampering with any content field (`Count`, `Dimensions`, `BuildParams`, …) is therefore reported as `VerificationFailed` and should be quarantined; a genuine match returns `Success`; a count/dimension mismatch on an otherwise identical id returns `LimitExceeded`.
-- `DiskAnnIndex.Search` currently performs an exact (linear) scan behind the DiskANN API. Graph-beam traversal and selective "disk" layers are the next step for the >10M-vector target.
+- `DiskAnnIndex.Search` is a real Vamana greedy beam search over the built graph (seeded init, robust
+  prune with alpha, medoid entry, `MeasureRecallAgainstExact`), not a linear scan.
 
 ## 4. Verification (2.1.0-RC.3)
 
@@ -56,8 +64,8 @@ We did **not** copy Rust code, Tantivy, or the full store trait. Everything buil
 
 ## 5. Open follow-ups
 
-1. **`BuildSpec` + `probes`** — the logical-corpus document and semantic probes are the two model
-   pieces not yet ported.
+1. **Probe execution + seal/open** — the `BuildSpec`/plan/probe types landed in the v2 manifest, but
+   nothing seals components or runs a probe yet; that is the next milestone (§4.2 in round 2).
 2. **True C# 15 `union` types** for `BuildResult` once the syntax ships at GA (currently a `record`
    hierarchy).
 3. **Vector-search performance** — the build's back-edge pruning is the cost centre (see
@@ -74,6 +82,6 @@ We did **not** copy Rust code, Tantivy, or the full store trait. Everything buil
 
 Verification against the real `munarium-datastore` crate (2026-09-13) found the implementation is
 narrower than the phase table suggests. The full module-by-module comparison and the ranked list of
-upstream pieces still worth borrowing live in [`MUNARIUM_GAP_ANALYSIS.md`](MUNARIUM_GAP_ANALYSIS.md).
-Headline gaps: the artifact id is **not** RFC-8785-canonical, `DiskAnnIndex` is a **linear scan**, and
-the hybrid-fusion weight is **not wired** into any result path.
+upstream pieces still worth borrowing live in [`MUNARIUM_GAP_ANALYSIS.md`](MUNARIUM_GAP_ANALYSIS.md);
+the current state (2026-11-30, after canonicalization/Vamana/RRF landed) and the remaining artifact
+lifecycle gaps are in [`MUNARIUM_GAP_ANALYSIS_ROUND2.md`](MUNARIUM_GAP_ANALYSIS_ROUND2.md).

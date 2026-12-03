@@ -29,11 +29,17 @@ public sealed partial class DiskAnnIndex
     private void BuildGraph()
     {
         int length = _length;
-        var neighborSlots = new List<int>[length];
+
+        // Sized to the storage CAPACITY, not the current length: an incremental insert appends a slot
+        // and must be able to link it without copying this array.
+        var neighborSlots = new List<int>[_capacity];
         for (int i = 0; i < length; i++)
         {
             neighborSlots[i] = new List<int>(_config.MaxNeighbors);
         }
+
+        GraphBuildCount++;
+        _tombstones = 0;
 
         var liveSlots = new List<int>(_liveCount);
         for (int s = 0; s < length; s++)

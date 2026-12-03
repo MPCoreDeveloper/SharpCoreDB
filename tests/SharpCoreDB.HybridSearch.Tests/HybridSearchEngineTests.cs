@@ -116,6 +116,96 @@ public class HybridSearchEngineTests
     }
 
     [Fact]
+    public void FusionAlpha_Zero_RunsOnlyTheVectorLeg()
+    {
+        FullTextIndex lexical = Lexical((1, "boston tea"));
+        using FlatIndex vector = Vector(
+            (1, [1.0f, 0.0f, 0.0f, 0.0f]),
+            (2, [0.0f, 1.0f, 0.0f, 0.0f]));
+
+        var engine = new HybridSearchEngine(
+            lexical,
+            vector,
+            vectorOptions: new VectorSearchOptions { HybridFusionAlpha = 0.0f });
+
+        HybridSearchResult result = engine.Search("boston tea", [0.0f, 1.0f, 0.0f, 0.0f], 2);
+
+        Assert.Equal(2, result.Hits[0].Id);
+        Assert.Equal(0, result.LexicalCandidateCount);
+        Assert.True(result.VectorCandidateCount > 0);
+    }
+
+    [Fact]
+    public void FusionAlpha_One_RunsOnlyTheLexicalLeg()
+    {
+        FullTextIndex lexical = Lexical((1, "boston tea"));
+        using FlatIndex vector = Vector(
+            (1, [1.0f, 0.0f, 0.0f, 0.0f]),
+            (2, [0.0f, 1.0f, 0.0f, 0.0f]));
+
+        var engine = new HybridSearchEngine(
+            lexical,
+            vector,
+            vectorOptions: new VectorSearchOptions { HybridFusionAlpha = 1.0f });
+
+        HybridSearchResult result = engine.Search("boston tea", [0.0f, 1.0f, 0.0f, 0.0f], 2);
+
+        Assert.Equal(1, result.Hits[0].Id);
+        Assert.True(result.LexicalCandidateCount > 0);
+        Assert.Equal(0, result.VectorCandidateCount);
+    }
+
+    [Fact]
+    public void ExplicitLegWeights_OverrideTheAmbientAlpha()
+    {
+        FullTextIndex lexical = Lexical((1, "boston tea"));
+        using FlatIndex vector = Vector(
+            (1, [1.0f, 0.0f, 0.0f, 0.0f]),
+            (2, [0.0f, 1.0f, 0.0f, 0.0f]));
+
+        var engine = new HybridSearchEngine(
+            lexical,
+            vector,
+            new HybridSearchOptions { LexicalWeight = 1.0, VectorWeight = 1.0 },
+            vectorOptions: new VectorSearchOptions { HybridFusionAlpha = 0.0f });
+
+        HybridSearchResult result = engine.Search("boston tea", [0.0f, 1.0f, 0.0f, 0.0f], 2);
+
+        Assert.True(result.LexicalCandidateCount > 0);
+        Assert.True(result.VectorCandidateCount > 0);
+    }
+
+    [Fact]
+    public void FusionAlphaOnOptions_OverridesExplicitWeights()
+    {
+        FullTextIndex lexical = Lexical((1, "boston tea"));
+        using FlatIndex vector = Vector(
+            (1, [1.0f, 0.0f, 0.0f, 0.0f]),
+            (2, [0.0f, 1.0f, 0.0f, 0.0f]));
+
+        var engine = new HybridSearchEngine(
+            lexical,
+            vector,
+            new HybridSearchOptions { LexicalWeight = 10.0, VectorWeight = 10.0, FusionAlpha = 1.0 });
+
+        HybridSearchResult result = engine.Search("boston tea", [0.0f, 1.0f, 0.0f, 0.0f], 2);
+
+        Assert.True(result.LexicalCandidateCount > 0);
+        Assert.Equal(0, result.VectorCandidateCount);
+    }
+
+    [Fact]
+    public void InvalidFusionAlpha_Throws()
+    {
+        FullTextIndex lexical = Lexical((1, "boston tea"));
+        using FlatIndex vector = Vector((1, [0.0f, 1.0f, 0.0f, 0.0f]));
+        var engine = new HybridSearchEngine(lexical, vector, new HybridSearchOptions { FusionAlpha = 1.5 });
+
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => engine.Search("boston", [0.0f, 1.0f, 0.0f, 0.0f], 1));
+    }
+
+    [Fact]
     public void An_engine_needs_at_least_one_leg()
         => Assert.Throws<ArgumentException>(() => new HybridSearchEngine());
 }

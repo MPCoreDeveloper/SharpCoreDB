@@ -6,9 +6,7 @@ namespace SharpCoreDB.VectorSearch;
 
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
+using SharpCoreDB.Diagnostics;
 using SharpCoreDB.VectorSearch; // for VectorSearchOptions.BuildResult
 using SharpCoreDB.VectorSearch.Artifacts;
 
@@ -23,8 +21,17 @@ using SharpCoreDB.VectorSearch.Artifacts;
 /// and volatile neighbor arrays. Writes (Insert/Remove) are serialized via <see cref="Lock"/>.
 /// </para>
 /// </summary>
-public sealed class HnswIndex : IVectorIndex, IVerifiableIndex
+public sealed class HnswIndex : IVectorIndex, IVerifiableIndex, IVectorDiagnosable
 {
+    /// <summary>Engine id recorded in an artifact manifest.</summary>
+    public const string EngineId = "hnsw";
+
+    /// <summary>Engine revision (this pure-C# HNSW implementation).</summary>
+    public const string EngineRevision = "1.0.0-csharp-hnsw";
+
+    /// <summary>The envelope feature bit an HNSW artifact requires.</summary>
+    public const string FeatureBit = ArtifactFeatures.Hnsw;
+
     private readonly ConcurrentDictionary<long, HnswNode> _nodes = new();
     private readonly HnswConfig _config;
     private readonly Lock _writeLock = new();
@@ -78,22 +85,26 @@ public sealed class HnswIndex : IVectorIndex, IVerifiableIndex
         {
             if (_manifest is null)
             {
-                _manifest = new ArtifactManifest
+                var parameters = new Dictionary<string, CanonicalParam>(StringComparer.Ordinal)
                 {
-                    IndexVersionId = $"idx-hnsw-{_config.Dimensions}-{_config.M}-{_config.EfConstruction}",
-                    Dimensions = _config.Dimensions,
-                    Count = Count,
-                    IndexType = IndexType,
-                    DistanceFunction = DistanceFunction,
-                    HybridFusionAlpha = "0.5", // default, can be overridden via options
-                    BuildParams = new()
-                    {
-                        ["M"] = _config.M,
-                        ["EfConstruction"] = _config.EfConstruction,
-                        ["EfSearch"] = _config.EfSearch
-                    }
-                }.WithComputedId();
+                    ["M"] = _config.M,
+                    ["EfConstruction"] = _config.EfConstruction,
+                    ["EfSearch"] = _config.EfSearch,
+                };
+
+                _manifest = IndexArtifact.CreateManifest(
+                    IndexType,
+                    Dimensions,
+                    Count,
+                    DistanceFunction,
+                    EngineId,
+                    EngineRevision,
+                    FeatureBit,
+                    VectorKind.Approximate,
+                    graphParameters: parameters,
+                    buildParameters: parameters);
             }
+
             return _manifest;
         }
     }
@@ -102,31 +113,18 @@ public sealed class HnswIndex : IVectorIndex, IVerifiableIndex
     public BuildResult Verify(ArtifactManifest expectedManifest)
     {
         ArgumentNullException.ThrowIfNull(expectedManifest);
-        var current = Manifest;
-
-        // Content-addressed verification: recompute the id from the expected manifest's fields so a
-        // manifest whose claimed id no longer matches its own content is detected as tampered/drifted.
-        var recomputedExpected = expectedManifest.WithComputedId();
-        if (current.ArtifactId != recomputedExpected.ArtifactId || current.ArtifactId != expectedManifest.ArtifactId)
-        {
-            return new BuildResult.VerificationFailed(
-                "Manifest hash mismatch - possible tampering or version drift",
-                current.ArtifactId);
-        }
-
-        if (expectedManifest.Dimensions != Dimensions || expectedManifest.Count != Count)
-        {
-            return new BuildResult.LimitExceeded("dimension or count mismatch", Count, expectedManifest.Count);
-        }
-
-        return new BuildResult.Success(current.ArtifactId, 0);
+        return IndexArtifact.Verify(Manifest, expectedManifest);
     }
 
     /// <inheritdoc />
-    public byte[] SerializeManifest()
-    {
-        return Encoding.UTF8.GetBytes(JsonSerializer.Serialize(Manifest));
-    }
+    /// <remarks>
+    /// Returns the CANONICAL bytes whose SHA-256 is the artifact id — the same document
+    /// <see cref="ArtifactManifest.CanonicalBytes"/> hashes and <see cref="ArtifactVerifier.VerifyManifestBytes"/>
+    /// checks on the open path. A plain <c>JsonSerializer.Serialize</c> here would emit a different
+    /// document (pretty-printed, with the live audit timestamp, without the pinned audit fields), so the
+    /// manifest this index wrote could never pass the library's own verification.
+    /// </remarks>
+    public byte[] SerializeManifest() => Manifest.CanonicalBytes();
 
     /// <inheritdoc />
     public long EstimatedMemoryBytes
@@ -147,6 +145,7 @@ public sealed class HnswIndex : IVectorIndex, IVerifiableIndex
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void Add(long id, ReadOnlySpan<float> vector)
     {
+        _manifest = null;
         if (vector.Length != _config.Dimensions)
         {
             throw new ArgumentException(
@@ -190,7 +189,7 @@ public sealed class HnswIndex : IVectorIndex, IVerifiableIndex
                 int maxConn = layer == 0 ? _config.EffectiveMaxM0 : _config.M;
 
                 // Search for candidates at this layer
-                var candidates = SearchLayer(queryVec, currentBest, _config.EfConstruction, layer);
+                var candidates = SearchLayer(queryVec, currentBest, _config.EfConstruction, layer, counters: null, out _);
 
                 // Select best neighbors
                 var selectedIds = SelectNeighbors(queryVec, candidates, maxConn);
@@ -230,6 +229,7 @@ public sealed class HnswIndex : IVectorIndex, IVerifiableIndex
     /// <inheritdoc />
     public bool Remove(long id)
     {
+        _manifest = null;
         lock (_writeLock)
         {
             if (!_nodes.TryRemove(id, out var removedNode))
@@ -272,7 +272,49 @@ public sealed class HnswIndex : IVectorIndex, IVerifiableIndex
     /// <inheritdoc />
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public IReadOnlyList<VectorSearchResult> Search(ReadOnlySpan<float> query, int k)
+        => SearchCore(query, k, counters: null, out _, out _);
+
+    /// <summary>
+    /// The graph search, with the diagnostics that explain its answer: the ef it used, the nodes it
+    /// visited, the distances it computed, and whether layer 0 drained or the beam cut the list.
+    /// </summary>
+    /// <param name="query">The query vector. Length must equal <see cref="Dimensions"/>.</param>
+    /// <param name="k">Maximum number of results.</param>
+    /// <returns>The candidates plus their diagnostics.</returns>
+    public CandidateBatch<VectorSearchResult> SearchDiagnosed(ReadOnlySpan<float> query, int k)
     {
+        var counters = new HnswSearchCounters();
+        IReadOnlyList<VectorSearchResult> results = SearchCore(query, k, counters, out int fetched, out int rejected);
+        int ef = Math.Max(_config.EfSearch, k);
+
+        return new CandidateBatch<VectorSearchResult>(
+            results,
+            new CandidateDiagnostics
+            {
+                Requested = k,
+                CandidateLimit = ef,
+                Fetched = fetched,
+                Accepted = results.Count,
+                Rejected = rejected,
+                RejectionReason = rejected > 0 ? "rank_cutoff" : null,
+                DistanceComputations = counters.DistanceComputations,
+                Visited = counters.Visited,
+                SearchList = ef,
+                Exhausted = counters.FrontierDrained,
+            });
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private IReadOnlyList<VectorSearchResult> SearchCore(
+        ReadOnlySpan<float> query,
+        int k,
+        HnswSearchCounters? counters,
+        out int fetched,
+        out int rejected)
+    {
+        fetched = 0;
+        rejected = 0;
+
         if (query.Length != _config.Dimensions)
         {
             throw new ArgumentException(
@@ -283,25 +325,38 @@ public sealed class HnswIndex : IVectorIndex, IVerifiableIndex
 
         var ep = _entryPoint;
         if (ep is null)
+        {
+            // Nothing to search: exhausted rather than cut.
+            counters?.MarkDrained();
             return [];
+        }
 
         float[] queryArr = query.ToArray();
 
         // Phase 1: Greedy traverse from top layer to layer 1
         var currentBest = ep;
         float currentDist = ComputeDistance(queryArr, ep.Vector);
+        counters?.CountDistance();
 
         for (int layer = _maxLevel; layer > 0; layer--)
         {
-            (currentBest, currentDist) = GreedyClosest(queryArr, currentBest, currentDist, layer);
+            (currentBest, currentDist) = GreedyClosest(queryArr, currentBest, currentDist, layer, counters);
         }
 
         // Phase 2: Search layer 0 with ef = max(efSearch, k)
         int ef = Math.Max(_config.EfSearch, k);
-        var candidates = SearchLayer(queryArr, currentBest, ef, layer: 0);
+        var candidates = SearchLayer(queryArr, currentBest, ef, layer: 0, counters, out bool drained);
+        if (counters is not null)
+        {
+            counters.FrontierDrained = drained;
+        }
+
+        fetched = candidates.Count;
 
         // Return top-k from candidates
         int resultCount = Math.Min(k, candidates.Count);
+        rejected = fetched - resultCount;
+
         var results = new VectorSearchResult[resultCount];
         for (int i = 0; i < resultCount; i++)
         {
@@ -319,6 +374,7 @@ public sealed class HnswIndex : IVectorIndex, IVerifiableIndex
             _nodes.Clear();
             _entryPoint = null;
             _maxLevel = 0;
+            _manifest = null;
         }
     }
 
@@ -357,6 +413,7 @@ public sealed class HnswIndex : IVectorIndex, IVerifiableIndex
     /// <param name="isEntryPoint">Whether this node is the graph entry point.</param>
     public void RestoreNode(long id, float[] vector, int maxLayer, long[][] neighbors, bool isEntryPoint)
     {
+        _manifest = null;
         var node = new HnswNode(id, vector, maxLayer);
         node.Neighbors = neighbors;
         _nodes[id] = node;
@@ -382,7 +439,7 @@ public sealed class HnswIndex : IVectorIndex, IVerifiableIndex
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private (HnswNode Node, float Distance) GreedyClosest(
-        float[] query, HnswNode startNode, float startDist, int layer)
+        float[] query, HnswNode startNode, float startDist, int layer, HnswSearchCounters? counters = null)
     {
         var current = startNode;
         float currentDist = startDist;
@@ -400,6 +457,8 @@ public sealed class HnswIndex : IVectorIndex, IVerifiableIndex
                 if (_nodes.TryGetValue(neighborId, out var neighborNode))
                 {
                     float dist = ComputeDistance(query, neighborNode.Vector);
+                    counters?.CountDistance();
+                    counters?.Visit();
                     if (dist < currentDist)
                     {
                         current = neighborNode;
@@ -420,10 +479,17 @@ public sealed class HnswIndex : IVectorIndex, IVerifiableIndex
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private List<VectorSearchResult> SearchLayer(
-        float[] query, HnswNode entryNode, int ef, int layer)
+        float[] query,
+        HnswNode entryNode,
+        int ef,
+        int layer,
+        HnswSearchCounters? counters,
+        out bool drained)
     {
         var visited = new HashSet<long> { entryNode.Id };
         float entryDist = ComputeDistance(query, entryNode.Vector);
+        counters?.CountDistance();
+        counters?.Visit();
 
         // Candidates: min-heap (closest first for expansion)
         var candidates = new PriorityQueue<long, float>();
@@ -453,10 +519,13 @@ public sealed class HnswIndex : IVectorIndex, IVerifiableIndex
                 if (!visited.Add(neighborId))
                     continue;
 
+                counters?.Visit();
+
                 if (!_nodes.TryGetValue(neighborId, out var neighborNode))
                     continue;
 
                 float dist = ComputeDistance(query, neighborNode.Vector);
+                counters?.CountDistance();
 
                 // Add to results if there's room or it's better than the worst
                 if (results.Count < ef || dist < results.WorstDistance)
@@ -466,6 +535,10 @@ public sealed class HnswIndex : IVectorIndex, IVerifiableIndex
                 }
             }
         }
+
+        // The loop ends either because the candidate queue drained (the graph is exhausted) or because
+        // the closest remaining candidate was worse than the worst result (the beam cut the list).
+        drained = candidates.Count == 0;
 
         return [.. results.ToSortedArray()];
     }
@@ -619,5 +692,30 @@ public sealed class HnswIndex : IVectorIndex, IVerifiableIndex
     private float ComputeDistance(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
     {
         return DistanceMetrics.Compute(a, b, _config.DistanceFunction);
+    }
+
+    /// <summary>
+    /// Per-query work counters. A class so the search mutates one instance and the plain path passes
+    /// null and allocates nothing.
+    /// </summary>
+    private sealed class HnswSearchCounters
+    {
+        /// <summary>Gets the number of distances computed.</summary>
+        public long DistanceComputations { get; private set; }
+
+        /// <summary>Gets the number of nodes examined.</summary>
+        public long Visited { get; private set; }
+
+        /// <summary>Gets or sets a value indicating whether layer 0 drained instead of being cut.</summary>
+        public bool FrontierDrained { get; set; }
+
+        /// <summary>Count one distance computation.</summary>
+        public void CountDistance() => DistanceComputations++;
+
+        /// <summary>Count one examined node.</summary>
+        public void Visit() => Visited++;
+
+        /// <summary>Record that there was nothing to search.</summary>
+        public void MarkDrained() => FrontierDrained = true;
     }
 }

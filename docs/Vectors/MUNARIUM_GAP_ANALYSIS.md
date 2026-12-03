@@ -4,6 +4,12 @@
 **Reference source (local):** `D:\repos\MPCoreDeveloper\munarium\server\src\munarium-datastore\src`
 **Upstream:** <https://github.com/iokaio/munarium/tree/main/server/src/munarium-datastore/src>
 
+> **Round-2 re-verification (2026-11-30):** this file is the **2026-09-13 snapshot** and its headline
+> is now partly stale (the canonical writer, real Vamana search and rank fusion landed afterwards).
+> For the current state and what is still missing, read
+> [`MUNARIUM_GAP_ANALYSIS_ROUND2.md`](MUNARIUM_GAP_ANALYSIS_ROUND2.md). Keep this file as the history
+> of what the RC.3 slice actually contained.
+
 > **Why this document exists.** The earlier `MUNARIUM_INSPIRATION_PLAN.md` claimed the
 > integration was complete. Verification against the real crate showed it is a **thin slice**
 > (~7,000 lines of Rust upstream; SharpCoreDB implemented a handful of types). This file records

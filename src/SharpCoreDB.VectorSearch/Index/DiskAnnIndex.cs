@@ -26,7 +26,7 @@ using SharpCoreDB.VectorSearch.Artifacts;
 /// </list>
 /// Storage is a contiguous struct-of-arrays, so traversal touches one linear buffer.
 /// </remarks>
-public sealed partial class DiskAnnIndex : IVectorIndex, IVerifiableIndex
+public sealed partial class DiskAnnIndex : IVectorIndex, IVerifiableIndex, IVectorDiagnosable
 {
     /// <summary>Engine id recorded in an artifact manifest.</summary>
     public const string EngineId = "diskann";
@@ -35,7 +35,7 @@ public sealed partial class DiskAnnIndex : IVectorIndex, IVerifiableIndex
     public const string EngineRevision = "1.0.0-csharp-vamana";
 
     /// <summary>The envelope feature bit an approximate artifact requires.</summary>
-    public const string FeatureBit = "vector.diskann.v1";
+    public const string FeatureBit = ArtifactFeatures.DiskAnn;
 
     private const long Tombstone = long.MinValue;
     private const int RngSeed = 0x5EED;
@@ -52,6 +52,13 @@ public sealed partial class DiskAnnIndex : IVectorIndex, IVerifiableIndex
 
     private volatile Graph? _graph;
     private ArtifactManifest? _manifest;
+    private int _tombstones;
+
+    /// <summary>
+    /// Gets the number of times the Vamana graph has been (re)built. An insert into a built index does
+    /// not increment it — that is the observable contract of the incremental path.
+    /// </summary>
+    public long GraphBuildCount { get; private set; }
 
     /// <summary>Initializes a new DiskANN (Vamana) index.</summary>
     /// <param name="config">Graph and vector parameters.</param>

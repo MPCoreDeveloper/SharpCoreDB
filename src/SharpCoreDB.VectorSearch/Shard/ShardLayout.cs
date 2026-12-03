@@ -5,20 +5,29 @@
 
 namespace SharpCoreDB.VectorSearch.Shard;
 
+using System.Text;
+
 /// <summary>
 /// A deterministic shard/partition plan: which shard a chunk belongs to, and which pool serves it.
 /// </summary>
 /// <remarks>
 /// Routing a chunk to a shard must be reproducible across processes and runs, so the hash is
-/// <b>FNV-1a 64</b> and not <see cref="string.GetHashCode()"/> — the latter is randomized per process
-/// by design, which would silently place the same chunk on a different shard after every restart.
+/// <b>FNV-1a 64 over the UTF-8 bytes</b> and not <see cref="string.GetHashCode()"/> — the latter is
+/// randomized per process by design, which would silently place the same chunk on a different shard
+/// after every restart. UTF-8 (rather than folded UTF-16 code units) is what makes the value agree
+/// with an FNV-1a implementation in another language.
+/// <para>
+/// <b>Policy version 2:</b> version 1 folded UTF-16 code units while documenting UTF-8. ASCII ids
+/// hash identically; a non-ASCII id may move once. The version is recorded so a stored routing
+/// decision stays interpretable.
+/// </para>
 /// This is deliberately only the <i>plan</i>: SharpCoreDB has no coordinator process, so the layout
 /// is consumed by a caller (the distributed package, a fan-out query, a partitioner).
 /// </remarks>
 public sealed class ShardLayout
 {
     /// <summary>The routing policy version, recorded so a decision stays interpretable.</summary>
-    public const uint PolicyVersion = 1;
+    public const uint PolicyVersion = 2;
 
     private readonly string[] _pools;
 
@@ -85,7 +94,7 @@ public sealed class ShardLayout
         return shards;
     }
 
-    /// <summary>FNV-1a 64 over the UTF-8 bytes of the value: stable across processes and platforms.</summary>
+    /// <summary>FNV-1a 64 over the UTF-8 bytes of the value: stable across processes, platforms and languages.</summary>
     public static ulong Fnv1a64(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
@@ -94,11 +103,9 @@ public sealed class ShardLayout
         const ulong prime = 1099511628211UL;
 
         ulong hash = offsetBasis;
-        foreach (char c in value)
+        foreach (byte b in Encoding.UTF8.GetBytes(value))
         {
-            // Fold UTF-16 into bytes so the hash does not depend on the platform's char width.
-            hash = (hash ^ (byte)c) * prime;
-            hash = (hash ^ (byte)(c >> 8)) * prime;
+            hash = (hash ^ b) * prime;
         }
 
         return hash;

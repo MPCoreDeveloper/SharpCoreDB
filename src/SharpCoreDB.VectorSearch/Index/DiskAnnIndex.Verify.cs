@@ -5,8 +5,6 @@
 
 namespace SharpCoreDB.VectorSearch.Index;
 
-using System.Text;
-using System.Text.Json;
 using SharpCoreDB.VectorSearch;
 using SharpCoreDB.VectorSearch.Artifacts;
 
@@ -22,25 +20,20 @@ public sealed partial class DiskAnnIndex
     public BuildResult Verify(ArtifactManifest expectedManifest)
     {
         ArgumentNullException.ThrowIfNull(expectedManifest);
-        ArtifactManifest current = Manifest;
-
-        ArtifactManifest recomputedExpected = expectedManifest.WithComputedId();
-        if (current.ArtifactId != recomputedExpected.ArtifactId || current.ArtifactId != expectedManifest.ArtifactId)
-        {
-            return new BuildResult.VerificationFailed("Artifact ID mismatch - content changed or corrupted", current.ArtifactId);
-        }
-
-        if (current.Count != expectedManifest.Count || current.Dimensions != expectedManifest.Dimensions)
-        {
-            return new BuildResult.LimitExceeded("Count or dimensions mismatch", current.Count, expectedManifest.Count);
-        }
-
-        return new BuildResult.Success(current.ArtifactId, 0);
+        return IndexArtifact.Verify(Manifest, expectedManifest);
     }
 
-    /// <summary>UTF-8 bytes of the manifest's JSON representation (for storage/persistence).</summary>
-    public byte[] SerializeManifest()
-        => Encoding.UTF8.GetBytes(JsonSerializer.Serialize(Manifest));
+    /// <summary>
+    /// The CANONICAL bytes whose SHA-256 is the artifact id — the exact document
+    /// <see cref="ArtifactManifest.CanonicalBytes"/> hashes and <see cref="ArtifactVerifier.VerifyManifestBytes"/>
+    /// checks on the open path.
+    /// </summary>
+    /// <remarks>
+    /// A plain <c>JsonSerializer.Serialize</c> here would emit a different document (pretty-printed,
+    /// with the live audit timestamp, without the pinned audit fields), so the manifest this index
+    /// wrote could never pass the library's own verification.
+    /// </remarks>
+    public byte[] SerializeManifest() => Manifest.CanonicalBytes();
 
     /// <summary>
     /// Crossover test helper: measures recall@K of this approximate index against the exact

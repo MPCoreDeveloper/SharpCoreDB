@@ -5,6 +5,7 @@
 
 namespace SharpCoreDB.VectorSearch.Index;
 
+using SharpCoreDB.Diagnostics;
 using SharpCoreDB.VectorSearch;
 
 /// <summary>Greedy beam search for <see cref="DiskAnnIndex"/>.</summary>
@@ -30,6 +31,50 @@ public sealed partial class DiskAnnIndex
         => Search(query, k, _config.QuerySearchListSize);
 
     /// <summary>
+    /// The beam search, with the diagnostics that explain its answer: how many distance computations it
+    /// performed, how many nodes it marked visited, the beam width it used, and whether it ran out of
+    /// graph (<see cref="CandidateDiagnostics.Exhausted"/> = true) or was cut by the beam (false).
+    /// </summary>
+    /// <param name="query">The query vector. Length must equal <see cref="Dimensions"/>.</param>
+    /// <param name="k">Maximum number of results.</param>
+    /// <param name="searchListSize">Beam width for this query; the configured floor when null.</param>
+    /// <returns>The candidates plus their diagnostics.</returns>
+    public CandidateBatch<VectorSearchResult> SearchDiagnosed(ReadOnlySpan<float> query, int k)
+        => SearchDiagnosed(query, k, searchListSize: null);
+
+    /// <summary>
+    /// The beam search, with the diagnostics that explain its answer: how many distance computations it
+    /// performed, how many nodes it marked visited, the beam width it used, and whether it ran out of
+    /// graph (<see cref="CandidateDiagnostics.Exhausted"/> = true) or was cut by the beam (false).
+    /// </summary>
+    /// <param name="query">The query vector. Length must equal <see cref="Dimensions"/>.</param>
+    /// <param name="k">Maximum number of results.</param>
+    /// <param name="searchListSize">Beam width for this query; the configured floor when null.</param>
+    /// <returns>The candidates plus their diagnostics.</returns>
+    public CandidateBatch<VectorSearchResult> SearchDiagnosed(ReadOnlySpan<float> query, int k, int? searchListSize)
+    {
+        var counters = new SearchCounters();
+        int beamRequest = searchListSize ?? _config.QuerySearchListSize;
+        IReadOnlyList<VectorSearchResult> results = SearchCore(query, k, beamRequest, counters, out int fetched, out int rejected);
+
+        return new CandidateBatch<VectorSearchResult>(
+            results,
+            new CandidateDiagnostics
+            {
+                Requested = k,
+                CandidateLimit = Math.Max(k, beamRequest),
+                Fetched = fetched,
+                Accepted = results.Count,
+                Rejected = rejected,
+                RejectionReason = rejected > 0 ? "tombstone" : null,
+                DistanceComputations = counters.DistanceComputations,
+                Visited = counters.Visited,
+                SearchList = Math.Max(k, beamRequest),
+                Exhausted = counters.FrontierDrained,
+            });
+    }
+
+    /// <summary>
     /// Searches with an explicit search-list (beam) size, overriding the configured floor. Raising
     /// the beam trades latency for recall without touching the graph; lowering it buys latency.
     /// </summary>
@@ -38,7 +83,22 @@ public sealed partial class DiskAnnIndex
     /// <param name="searchListSize">Beam width for this query (must be positive).</param>
     /// <returns>Results ordered by ascending distance (closest first).</returns>
     public IReadOnlyList<VectorSearchResult> Search(ReadOnlySpan<float> query, int k, int searchListSize)
+        => SearchCore(query, k, searchListSize, counters: null, out _, out _);
+
+    /// <summary>
+    /// The beam search itself. <paramref name="counters"/> is null on the plain path, so a normal query
+    /// allocates nothing for diagnostics it will not read.
+    /// </summary>
+    private IReadOnlyList<VectorSearchResult> SearchCore(
+        ReadOnlySpan<float> query,
+        int k,
+        int searchListSize,
+        SearchCounters? counters,
+        out int fetched,
+        out int rejected)
     {
+        fetched = 0;
+        rejected = 0;
         if (query.Length != _config.Dimensions)
         {
             throw new ArgumentException(
@@ -50,6 +110,8 @@ public sealed partial class DiskAnnIndex
 
         if (_liveCount == 0)
         {
+            // An empty index is exhausted rather than cut: there was nothing to find.
+            counters?.MarkDrained();
             return [];
         }
 
@@ -62,12 +124,13 @@ public sealed partial class DiskAnnIndex
 
         if (graph is null || graph.EntrySlot < 0)
         {
+            counters?.MarkDrained();
             return [];
         }
 
         // The effective beam is the query floor, widened when the caller asks for more than the floor.
         int beam = Math.Max(k, searchListSize);
-        List<(int Slot, float Distance)> hits = GreedySearchCore(query, beam, graph, excludeSlot: -1);
+        List<(int Slot, float Distance)> hits = GreedySearchCore(query, beam, graph, excludeSlot: -1, counters);
 
         int take = Math.Min(k, hits.Count);
         var results = new VectorSearchResult[take];
@@ -89,6 +152,10 @@ public sealed partial class DiskAnnIndex
             results[produced++] = new VectorSearchResult(id, distance);
         }
 
+        // What the traversal produced, and how many of those rows were removed before publication.
+        fetched = hits.Count;
+        rejected = hits.Count - produced;
+
         if (produced == take)
         {
             return results;
@@ -106,7 +173,12 @@ public sealed partial class DiskAnnIndex
     /// The returned list is per-thread scratch, valid until the next search on this thread; callers
     /// consume it immediately (both call sites do).
     /// </remarks>
-    private List<(int Slot, float Distance)> GreedySearchCore(ReadOnlySpan<float> query, int beam, Graph graph, int excludeSlot)
+    private List<(int Slot, float Distance)> GreedySearchCore(
+        ReadOnlySpan<float> query,
+        int beam,
+        Graph graph,
+        int excludeSlot,
+        SearchCounters? counters = null)
     {
         List<(int Slot, float Distance)> hits = t_hitsScratch ??= [];
         hits.Clear();
@@ -140,6 +212,7 @@ public sealed partial class DiskAnnIndex
         }
 
         visitedStamp[graph.EntrySlot] = stamp;
+        counters?.Visit();
 
         PriorityQueue<int, float> frontier = t_frontierScratch ??= new PriorityQueue<int, float>();
         frontier.Clear();
@@ -154,6 +227,7 @@ public sealed partial class DiskAnnIndex
         float querySquaredNorm = cosine ? DistanceMetrics.SquaredNorm(query) : 0f;
 
         float entryDistance = DistanceTo(query, graph.EntrySlot, cosine, querySquaredNorm);
+        counters?.CountDistance();
         frontier.Enqueue(graph.EntrySlot, entryDistance);
         best.Enqueue(graph.EntrySlot, -entryDistance);
 
@@ -175,8 +249,10 @@ public sealed partial class DiskAnnIndex
                 }
 
                 visitedStamp[neighbor] = stamp;
+                counters?.Visit();
 
                 float distance = DistanceTo(query, neighbor, cosine, querySquaredNorm);
+                counters?.CountDistance();
                 if (best.Count < beam)
                 {
                     frontier.Enqueue(neighbor, distance);
@@ -200,6 +276,12 @@ public sealed partial class DiskAnnIndex
             hits.Add((slot, -negativeDistance));
             hitSet.Add(slot);
         }
+        // The loop ends either because the frontier drained (nothing better is reachable: the beam
+        // exhausted the graph) or because the beam bound was hit (the beam cut the list).
+        if (counters is not null)
+        {
+            counters.FrontierDrained = frontier.Count == 0;
+        }
 
         hits.Sort(static (a, b) =>
         {
@@ -215,5 +297,30 @@ public sealed partial class DiskAnnIndex
     {
         var query = _data.AsSpan(slot * _config.Dimensions, _config.Dimensions);
         return GreedySearchCore(query, beam, new Graph(neighborSlots, entrySlot, _length), slot);
+    }
+
+    /// <summary>
+    /// Per-query work counters. A class (not a struct) so the traversal mutates one instance and the
+    /// plain search path can pass null and allocate nothing.
+    /// </summary>
+    private sealed class SearchCounters
+    {
+        /// <summary>Gets the number of distances computed.</summary>
+        public long DistanceComputations { get; private set; }
+
+        /// <summary>Gets the number of nodes marked visited (the entry point included).</summary>
+        public long Visited { get; private set; }
+
+        /// <summary>Gets or sets a value indicating whether the traversal drained the frontier.</summary>
+        public bool FrontierDrained { get; set; }
+
+        /// <summary>Count one distance computation.</summary>
+        public void CountDistance() => DistanceComputations++;
+
+        /// <summary>Count one visited node.</summary>
+        public void Visit() => Visited++;
+
+        /// <summary>Record that there was nothing to traverse at all.</summary>
+        public void MarkDrained() => FrontierDrained = true;
     }
 }

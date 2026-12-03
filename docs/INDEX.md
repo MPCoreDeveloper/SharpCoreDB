@@ -138,7 +138,8 @@ guide explaining when SharpCoreDB is fastest.
 - `Vectors/README.md`
 - `Vectors/DISKANN_SQL_DDL.md` — `CREATE VECTOR INDEX … USING DISKANN` SQL DDL
 - `Vectors/MUNARIUM_INSPIRATION_PLAN.md` — munarium-inspired implementation record + phase status
-- `Vectors/MUNARIUM_GAP_ANALYSIS.md` — verified module-by-module gaps + borrowed-goodies backlog
+- `Vectors/MUNARIUM_GAP_ANALYSIS.md` — 2026-09-13 verified module-by-module gaps + borrowed-goodies backlog (historical snapshot)
+- `Vectors/MUNARIUM_GAP_ANALYSIS_ROUND2.md` — ⭐ **current (2026-11-30) round-2 analysis + implementation update**: manifest v2/`idx2-` identity, wired `UseContentVerifiedArtifacts`/`HybridFusionAlpha`, UTF-8 shard hash, the remaining seal/open/probes/diagnostics gaps and the M1–M4 sequence
 - `Vectors/GRAPHRAG_WITH_DISKANN_EXAMPLE.md` — end-to-end GraphRAG + DISKANN workflow: setup, DDL, conditional ingestion, hybrid query, artifact verification
 - `Vectors/PERFORMANCE_NOTES.md` — measured vector-search numbers + open performance work
 - `performance/INSERT_UPDATE_PERFORMANCE_PLAN.md` — ⭐ **Insert & Update Performance Plan** (write-path phased plan: measurement protocol, encryption-tax removal, in-place records, targets, owner decisions)
