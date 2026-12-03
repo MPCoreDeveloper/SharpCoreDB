@@ -10,8 +10,12 @@
 ## 2.1.0 changes (munarium-inspired)
 
 - `DiskAnnIndex` + `DiskAnnConfig` — high-recall ANN index, crossover-tested against the exact `FlatIndex`.
-- `ArtifactManifest` + canonical SHA-256 `ArtifactId` + `IVerifiableIndex.Verify()` — immutable, content-verified index artifacts.
-- `HybridFusionAlpha` in `VectorSearchOptions` — lexical/vector fusion weight.
+- `ArtifactManifest` v2 + canonical SHA-256 `ArtifactId` + `IVerifiableIndex.Verify()` — a logical `idx2-…` index version derived from the `BuildSpec`, a physical artifact id that covers the `ArtifactBuildPlan`, engines/components/counts/reader range/probes on the manifest, and in-memory verification.
+- Sealed artifacts — `ShardWriter` → `SealedArtifact` → `OpenShard` (milestone M2). `Seal(spec, plan, store)` writes the records, the exact flat vector component and the canonical spec/plan, computes the v2 manifest from their hashes, and `PublishManifest` writes `manifest.json` last; `OpenShard.Open(store, artifactId)` re-verifies all of it — fetched manifest bytes → re-hash → limits/capabilities → every component → the sealed spec/plan identities → declared counts → probes — and then answers `Records`, `Record` and `VectorCandidates`. `Bytes` (checked readers), `FlatVectorComponent`, `ArtifactManifestCodec` and `SealingPlan` complete the layer. The lexical leg, diagnosed candidates and incremental DiskANN are still open; see `MUNARIUM_GAP_ANALYSIS_ROUND2.md` §9.
+- Diagnostics and query plans (milestone M3). `SharpCoreDB.Diagnostics.CandidateDiagnostics` + `CandidateBatch<T>` and `SearchDiagnosed` on the flat, DiskANN and lexical engines (requested / fetched / accepted / rejected / reason / work / exhausted), per-leg diagnostics on `HybridSearchResult`, and `LexicalPlan` — terms, phrase groups, demotions, `MinimumShouldMatch` and the analyzer contract — which the string API now routes through. HNSW does not implement `IVectorDiagnosable` yet, and the serialized lexical component (`lexical/index.bin`) is still open.
+- Sealed lexical leg, every engine explaining itself, incremental DiskANN, hydration policy and multi-pool merging (milestone M4). `LexicalIndexBlob` serializes a `FullTextIndex` deterministically; `ShardWriter.AddLexical` seals it as `lexical/index.bin` and `OpenShard.Open(..., lexicalFactory: LexicalIndexReader.FromBytes)` searches it — a lexical probe runs instead of being refused. `HnswIndex` implements `IVectorDiagnosable`; `DiskAnnIndex` links an insert into the published graph without rebuilding it (`GraphBuildCount` is the observable) and compacts its storage; `HydrationCache` gains `ResidencyClass`, leases, a low watermark and manifest-aware hydration; `MultiPoolSearch` merges several pools through `PoolMerge` and reports per-pool `RoutingEvidence`. Still open: GraphRAG's ranking, a sealed HNSW/DiskANN graph component, server fan-out and DiskANN storage compaction.
+- A sealed graph vector component (HNSW and DiskANN). A built graph travels with the artifact as `vector/graph.bin`: `DiskAnnIndex.ToGraphBytes`/`FromGraphBytes` serialize vectors, ids, adjacency and the entry slot, `HnswPersistence` already did so for HNSW, `ShardWriter.AddVectorGraph` seals it under `vector.hnsw.v1`/`vector.diskann.v1`, and `OpenShard` reconstructs the engine from the sealed bytes instead of recomputing it. GraphRAG also gained an opt-in hybrid retrieval (`GraphRagHybridOptions.FusionAlpha`). Still open: `ShardLayout`'s server fan-out.
+- Hybrid retrieval is rank-based reciprocal-rank fusion in `SharpCoreDB.HybridSearch` (`HybridSearchOptions.LexicalWeight` / `VectorWeight` / `FusionAlpha`). `VectorSearchOptions.HybridFusionAlpha` supplies the default balance when the engine is constructed with those options and no explicit `HybridSearchOptions`.
 - `BuildResult` (Success / VerificationFailed / LimitExceeded) — strict, pattern-matchable verification outcomes.
 - SQL DDL for the new index type (see `DISKANN_SQL_DDL.md`).
 
@@ -257,15 +261,15 @@ point) is in [`PERFORMANCE_NOTES.md`](PERFORMANCE_NOTES.md).
 
 New properties (munarium-inspired):
 
-- `UseContentVerifiedArtifacts` — enables immutable manifest + SHA256 verification.
-- `HybridFusionAlpha` — controls lexical vs vector weight in hybrid scoring (0.0 = vector-only).
+- `UseContentVerifiedArtifacts` — when true, `VectorIndexManager.BuildIndex` requires an `IVerifiableIndex`, computes its v2 manifest, verifies it before publishing, and retains it for `GetManifest` / `SerializeManifest` / `VerifyIndex`. A build that cannot produce a verified manifest fails.
+- `HybridFusionAlpha` — the default lexical/vector balance for `SharpCoreDB.HybridSearch.HybridSearchEngine` when it is constructed with these options and no explicit `HybridSearchOptions`. 0.0 = vector-only, 1.0 = lexical-only. `HybridSearchOptions.FusionAlpha` overrides it per query.
 - `BuildResult` record for type-safe build/verification outcomes.
 
 ```csharp
 var options = new VectorSearchOptions
 {
-    UseContentVerifiedArtifacts = true,
-    HybridFusionAlpha = 0.6f,           // 60% lexical weight
+    UseContentVerifiedArtifacts = true,  // build fails unless the manifest verifies
+    HybridFusionAlpha = 0.6f,            // default for a HybridSearchEngine built with these options
     // ... existing HNSW/quantization options
 };
 ```
@@ -465,6 +469,7 @@ A: Check your insert statements. NULLs are not indexed and won't appear in dista
 
 - [Vector Technical Specification](TECHNICAL_SPEC.md)
 - [Vector Performance Tuning](PERFORMANCE_TUNING.md)
+- [Munarium round-2 gap analysis](MUNARIUM_GAP_ANALYSIS_ROUND2.md) — current state, remaining gaps, M1–M4 plan
 - [SQLite → SharpCoreDB Migration](../migration/SQLITE_VECTORS_TO_SHARPCORE.md)
 - [SharpCoreDB Manual](../manual/README.md)
 

@@ -18,26 +18,27 @@ public sealed partial class DiskAnnIndex
         {
             if (_manifest is null)
             {
-                _manifest = new ArtifactManifest
+                var parameters = new Dictionary<string, CanonicalParam>(StringComparer.Ordinal)
                 {
-                    IndexVersionId = $"idx-diskann-{_config.Dimensions}-{_config.MaxNeighbors}-{_config.ConstructionSearchListSize}",
-                    Dimensions = Dimensions,
-                    Count = Count,
-                    IndexType = IndexType,
-                    DistanceFunction = DistanceFunction,
-                    HybridFusionAlpha = "0.5",
-                    BuildParams = new()
-                    {
-                        ["Engine"] = EngineId,
-                        ["EngineRevision"] = EngineRevision,
-                        ["FeatureBit"] = FeatureBit,
-                        ["MaxNeighbors"] = _config.MaxNeighbors,
-                        ["ConstructionSearchListSize"] = _config.ConstructionSearchListSize,
-                        ["QuerySearchListSize"] = _config.QuerySearchListSize,
-                        ["Alpha"] = CanonicalParam.Ratio(_config.Alpha),
-                        ["TargetRecall"] = CanonicalParam.Ratio(_config.TargetRecall),
-                    },
-                }.WithComputedId();
+                    ["MaxNeighbors"] = _config.MaxNeighbors,
+                    ["ConstructionSearchListSize"] = _config.ConstructionSearchListSize,
+                    ["QuerySearchListSize"] = _config.QuerySearchListSize,
+                    ["Alpha"] = CanonicalParam.Ratio(_config.Alpha),
+                    ["TargetRecall"] = CanonicalParam.Ratio(_config.TargetRecall),
+                    ["BuildPasses"] = _config.BuildPasses,
+                };
+
+                _manifest = IndexArtifact.CreateManifest(
+                    IndexType,
+                    Dimensions,
+                    Count,
+                    DistanceFunction,
+                    EngineId,
+                    EngineRevision,
+                    FeatureBit,
+                    VectorKind.Approximate,
+                    graphParameters: parameters,
+                    buildParameters: parameters);
             }
 
             return _manifest;
@@ -81,7 +82,15 @@ public sealed partial class DiskAnnIndex
             _idToSlot[id] = slot;
             _length++;
             _liveCount++;
-            Invalidate();
+            _manifest = null;
+
+            if (_graph is null)
+            {
+                // Nothing built yet: the next search builds the graph over everything, including this row.
+                return;
+            }
+
+            InsertSlotIntoGraph(slot);
         }
     }
 
@@ -97,7 +106,24 @@ public sealed partial class DiskAnnIndex
 
             _ids[slot] = Tombstone;
             _liveCount--;
-            Invalidate();
+            _manifest = null;
+            _tombstones++;
+
+            // A tombstoned slot stays in the graph's edges (traversal skips it when it builds results),
+            // so a few deletes cost nothing. Past the first threshold the graph is rebuilt from the live
+            // rows; past the second the storage itself is rewritten, because a churned index would
+            // otherwise keep every dead slot.
+            if (_graph is not null && _tombstones > TombstoneRebuildThreshold)
+            {
+                _graph = null;
+                _tombstones = 0;
+            }
+
+            if (TombstoneCount > 2 * TombstoneRebuildThreshold)
+            {
+                Compact();
+            }
+
             return true;
         }
     }
@@ -115,6 +141,7 @@ public sealed partial class DiskAnnIndex
             _liveCount = 0;
             _graph = null;
             _manifest = null;
+            _tombstones = 0;
         }
     }
 
@@ -136,6 +163,16 @@ public sealed partial class DiskAnnIndex
         Array.Copy(_ids, newIds, _length);
         _data = newData;
         _ids = newIds;
+
+        // The published graph's neighbour array is capacity-sized, so it has to grow with the store or
+        // an incremental insert would have nowhere to put the new slot's edges.
+        if (_graph is { } graph)
+        {
+            var grownSlots = new List<int>[newCapacity];
+            Array.Copy(graph.NeighborSlots, grownSlots, graph.NeighborSlots.Length);
+            _graph = new Graph(grownSlots, graph.EntrySlot, graph.Length);
+        }
+
         _capacity = newCapacity;
     }
 }

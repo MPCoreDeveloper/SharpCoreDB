@@ -5,6 +5,8 @@
 namespace SharpCoreDB.VectorSearch;
 
 using System.Runtime.CompilerServices;
+using SharpCoreDB.Diagnostics;
+using SharpCoreDB.VectorSearch.Artifacts;
 
 /// <summary>
 /// Brute-force exact vector search index. Guarantees 100% recall and is the <b>correctness
@@ -18,8 +20,17 @@ using System.Runtime.CompilerServices;
 /// publish), so reads are lock-free and never observe a half-written row. Removals leave a
 /// tombstone so a concurrent scan never sees a shifted slot.
 /// </remarks>
-public sealed class FlatIndex : IVectorIndex
+public sealed class FlatIndex : IVectorIndex, IVerifiableIndex, IVectorDiagnosable
 {
+    /// <summary>Engine id recorded in an artifact manifest.</summary>
+    public const string EngineId = "flat";
+
+    /// <summary>Engine revision (this pure-C# exact scan).</summary>
+    public const string EngineRevision = "1.0.0-csharp-flat";
+
+    /// <summary>The envelope feature bit an exact flat artifact requires.</summary>
+    public const string FeatureBit = ArtifactFeatures.Flat;
+
     private const long Tombstone = long.MinValue;
 
     private readonly int _dimensions;
@@ -32,6 +43,7 @@ public sealed class FlatIndex : IVectorIndex
     private int _capacity;
     private int _length;
     private int _liveCount;
+    private ArtifactManifest? _manifest;
 
     private volatile Snapshot _snapshot;
 
@@ -68,10 +80,50 @@ public sealed class FlatIndex : IVectorIndex
     public long EstimatedMemoryBytes => ((long)_capacity * _dimensions * sizeof(float)) + ((long)_capacity * sizeof(long)) + 128;
 
     /// <inheritdoc />
+    public ArtifactManifest Manifest
+    {
+        get
+        {
+            if (_manifest is null)
+            {
+                var parameters = new Dictionary<string, CanonicalParam>(StringComparer.Ordinal)
+                {
+                    ["Dimensions"] = Dimensions,
+                };
+
+                _manifest = IndexArtifact.CreateManifest(
+                    IndexType,
+                    Dimensions,
+                    Count,
+                    DistanceFunction,
+                    EngineId,
+                    EngineRevision,
+                    FeatureBit,
+                    VectorKind.Exact,
+                    graphParameters: null,
+                    buildParameters: parameters);
+            }
+
+            return _manifest;
+        }
+    }
+
+    /// <inheritdoc />
+    public BuildResult Verify(ArtifactManifest expectedManifest)
+    {
+        ArgumentNullException.ThrowIfNull(expectedManifest);
+        return IndexArtifact.Verify(Manifest, expectedManifest);
+    }
+
+    /// <inheritdoc />
+    public byte[] SerializeManifest() => Manifest.CanonicalBytes();
+
+    /// <inheritdoc />
     /// <exception cref="ArgumentException">The vector has the wrong dimensionality or holds a non-finite value.</exception>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void Add(long id, ReadOnlySpan<float> vector)
     {
+        _manifest = null;
         if (vector.Length != _dimensions)
         {
             throw new ArgumentException(
@@ -115,6 +167,7 @@ public sealed class FlatIndex : IVectorIndex
     /// <inheritdoc />
     public bool Remove(long id)
     {
+        _manifest = null;
         lock (_writeLock)
         {
             if (!_idToSlot.Remove(id, out int slot))
@@ -181,6 +234,37 @@ public sealed class FlatIndex : IVectorIndex
         return results;
     }
 
+    /// <summary>
+    /// The exact scan, with the diagnostics that explain it: how many rows were scanned, how many were
+    /// tombstoned, and that the scan necessarily saw every live row.
+    /// </summary>
+    /// <param name="query">The query vector. Length must equal <see cref="Dimensions"/>.</param>
+    /// <param name="k">Maximum number of results.</param>
+    /// <returns>The candidates plus their diagnostics.</returns>
+    public CandidateBatch<VectorSearchResult> SearchDiagnosed(ReadOnlySpan<float> query, int k)
+    {
+        IReadOnlyList<VectorSearchResult> results = Search(query, k);
+
+        Snapshot snap = _snapshot;
+        int live = snap.LiveCount;
+        int rejected = Math.Max(0, live - results.Count);
+
+        return new CandidateBatch<VectorSearchResult>(
+            results,
+            new CandidateDiagnostics
+            {
+                Requested = k,
+                CandidateLimit = k,
+                Fetched = live,
+                Accepted = results.Count,
+                Rejected = rejected,
+                RejectionReason = rejected > 0 ? "rank_cutoff" : null,
+                DistanceComputations = live,
+                Visited = snap.Length,
+                Exhausted = true,
+            });
+    }
+
     /// <inheritdoc />
     public void Clear()
     {
@@ -192,6 +276,7 @@ public sealed class FlatIndex : IVectorIndex
             _ids = new long[_capacity];
             _length = 0;
             _liveCount = 0;
+            _manifest = null;
             _snapshot = new Snapshot(_data, _ids, 0, 0);
         }
     }

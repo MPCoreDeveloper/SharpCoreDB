@@ -85,10 +85,12 @@ All tests pass on .NET 11 RC.
 
 - `SqlParser.DDL.cs` updated to parse `DISKANN`.
 - Metadata stored on table for `VectorIndexManager` / extension to consume.
-- `DiskAnnIndex` uses existing SIMD distances, `TopKHeap`, and `ArtifactManifest` for verification.
-- Future: Full graph traversal (greedy search + prune) + memory-mapped layers for true on-disk operation.
+- `DiskAnnIndex` uses existing SIMD distances, `TopKHeap`, and `ArtifactManifest` for manifest-id verification.
+- Future: incremental graph insert/prune and memory-mapped layers for true on-disk operation.
 
-This completes the munarium-inspired vector pipeline: immutable verified artifacts, hybrid fusion, DiskANN high-recall indexing, C# 15 union results, and full SQL DDL support.
+The DDL selects the index kind and the graph parameters. The wider munarium artifact pipeline
+(sealed `BuildSpec`/plan/manifest with components, probes and an open path) is **not** part of this
+DDL; see [`MUNARIUM_GAP_ANALYSIS_ROUND2.md`](MUNARIUM_GAP_ANALYSIS_ROUND2.md) §4.1–4.3.
 
 See also:
 - `docs/Vectors/MUNARIUM_INSPIRATION_PLAN.md`

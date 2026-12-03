@@ -7,9 +7,31 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using SharpCoreDB.Text;
 using SharpCoreDB.VectorSearch;
+using SharpCoreDB.VectorSearch.Fusion;
 
 namespace SharpCoreDB.Graph.Advanced.GraphRAG;
+
+/// <summary>
+/// Options for the hybrid (lexical + vector) GraphRAG retrieval.
+/// </summary>
+/// <remarks>
+/// The lexical leg is a bounded term-overlap score over each node's <c>content</c> column, not BM25:
+/// this package does not reference the lexical index, and pretending otherwise would hide which score
+/// actually ranked a node. The two legs are fused by <b>rank</b>, never by raw value.
+/// </remarks>
+public sealed record GraphRagHybridOptions
+{
+    /// <summary>Gets the lexical query text (use the vector-only search when there is none).</summary>
+    public required string Query { get; init; }
+
+    /// <summary>Gets the fusion balance: 0 = vector-only, 1 = lexical-only, 0.5 = balanced.</summary>
+    public double FusionAlpha { get; init; } = 0.5;
+
+    /// <summary>Gets the RRF constant (60 is conventional).</summary>
+    public double RrfK { get; init; } = 60.0;
+}
 
 /// <summary>
 /// Vector search integration for GraphRAG semantic similarity.
@@ -145,9 +167,7 @@ public static class VectorSearchIntegration
                     ?? row.Keys.First();
                 var embeddingKey = row.Keys.FirstOrDefault(key => string.Equals(key, "embedding", StringComparison.OrdinalIgnoreCase))
                     ?? row.Keys.Last();
-                var embeddingText = Convert.ToString(row[embeddingKey], CultureInfo.InvariantCulture)
-                    ?? throw new InvalidOperationException("Embedding value was null.");
-                var storedEmbedding = ParseEmbeddingText(embeddingText);
+                var storedEmbedding = ReadEmbedding(row[embeddingKey]);
                 var similarityScore = Math.Clamp(1.0 - DistanceMetrics.CosineDistance(storedEmbedding, queryEmbedding), 0.0, 1.0);
 
                 return (
@@ -163,8 +183,100 @@ public static class VectorSearchIntegration
     }
 
     /// <summary>
-    /// Generates mock embeddings for testing (in production, use real embedding models).
+    /// Hybrid node retrieval: the semantic leg fused with a lexical leg over each node's content.
     /// </summary>
+    /// <param name="database">The database instance.</param>
+    /// <param name="tableName">The embedding table (created by <see cref="CreateEmbeddingTableAsync"/>).</param>
+    /// <param name="queryEmbedding">The query embedding.</param>
+    /// <param name="options">The lexical query and the fusion balance.</param>
+    /// <param name="topK">Number of results to return.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The fused (nodeId, score) pairs, best first.</returns>
+    public static Task<List<(ulong nodeId, double score)>> HybridSemanticSimilaritySearchAsync(
+        Database database,
+        string tableName,
+        float[] queryEmbedding,
+        GraphRagHybridOptions options,
+        int topK = 10,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(database);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+        ArgumentNullException.ThrowIfNull(queryEmbedding);
+        ArgumentNullException.ThrowIfNull(options);
+        if (topK <= 0) throw new ArgumentOutOfRangeException(nameof(topK));
+        if (!double.IsFinite(options.FusionAlpha) || options.FusionAlpha < 0.0 || options.FusionAlpha > 1.0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                options.FusionAlpha,
+                "fusion alpha must be finite and within [0, 1] (0 = vector-only, 1 = lexical-only)");
+        }
+
+        IReadOnlyList<string> queryTerms = ContentTerms(options.Query);
+
+        var vectorLeg = new List<Candidate>();
+        var lexicalLeg = new List<Candidate>();
+
+        foreach (var row in database.ExecuteQuery($"SELECT node_id, content, embedding FROM {tableName}", []))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var nodeIdKey = row.Keys.FirstOrDefault(key => string.Equals(key, "node_id", StringComparison.OrdinalIgnoreCase))
+                ?? row.Keys.First();
+            var embeddingKey = row.Keys.FirstOrDefault(key => string.Equals(key, "embedding", StringComparison.OrdinalIgnoreCase))
+                ?? row.Keys.Last();
+
+            ulong nodeId = Convert.ToUInt64(row[nodeIdKey], CultureInfo.InvariantCulture);
+            string key = nodeId.ToString(CultureInfo.InvariantCulture);
+
+            float distance = DistanceMetrics.CosineDistance(ReadEmbedding(row[embeddingKey]), queryEmbedding);
+            vectorLeg.Add(new Candidate(key, distance));
+
+            if (queryTerms.Count > 0)
+            {
+                var contentKey = row.Keys.FirstOrDefault(k => string.Equals(k, "content", StringComparison.OrdinalIgnoreCase));
+                string content = contentKey is null
+                    ? string.Empty
+                    : Convert.ToString(row[contentKey], CultureInfo.InvariantCulture) ?? string.Empty;
+
+                double overlap = TermOverlap(queryTerms, content);
+                if (overlap > 0.0)
+                {
+                    // Fusion consumes ranks, so the lexical "score" only has to order its leg; a smaller
+                    // number means a better match, matching the vector leg's convention.
+                    lexicalLeg.Add(new Candidate(key, (float)(1.0 - overlap)));
+                }
+            }
+        }
+
+        if (vectorLeg.Count == 0)
+        {
+            return Task.FromResult(new List<(ulong nodeId, double score)>());
+        }
+
+        // Fusion assigns ranks from position, so each leg is handed over best-first.
+        vectorLeg.Sort(static (a, b) => a.Score.CompareTo(b.Score));
+        lexicalLeg.Sort(static (a, b) => a.Score.CompareTo(b.Score));
+
+        var weights = new FusionWeights(options.FusionAlpha, 1.0 - options.FusionAlpha, options.RrfK);
+        IReadOnlyList<FusedHit> fused = ReciprocalRankFusion.Fuse(lexicalLeg, vectorLeg, weights);
+
+        var results = new List<(ulong nodeId, double score)>(Math.Min(topK, fused.Count));
+        foreach (FusedHit hit in fused)
+        {
+            if (results.Count == topK)
+            {
+                break;
+            }
+
+            results.Add((ulong.Parse(hit.ChunkId, CultureInfo.InvariantCulture), hit.Score));
+        }
+
+        return Task.FromResult(results);
+    }
+
+    /// <summary>Generates mock embeddings for testing (in production, use real embedding models).</summary>
     /// <param name="nodeIds">Node IDs to generate embeddings for.</param>
     /// <param name="dimensions">Embedding dimensions.</param>
     /// <param name="seed">Random seed for reproducible results.</param>
@@ -203,6 +315,83 @@ public static class VectorSearchIntegration
         return embeddings;
     }
 
+    /// <summary>The query's distinct content (non-stop) terms, lower-cased.</summary>
+    private static IReadOnlyList<string> ContentTerms(string query)
+    {
+        var terms = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string token in Tokenize(query))
+        {
+            if (seen.Add(token) && !EnglishStopWords.IsStopTerm(token))
+            {
+                terms.Add(token);
+            }
+        }
+
+        return terms;
+    }
+
+    /// <summary>How much of the query's vocabulary a node's content holds, in [0, 1].</summary>
+    private static double TermOverlap(IReadOnlyList<string> queryTerms, string content)
+    {
+        if (queryTerms.Count == 0 || string.IsNullOrWhiteSpace(content))
+        {
+            return 0.0;
+        }
+
+        var contentTerms = new HashSet<string>(Tokenize(content), StringComparer.Ordinal);
+        int present = 0;
+        foreach (string term in queryTerms)
+        {
+            if (contentTerms.Contains(term))
+            {
+                present++;
+            }
+        }
+
+        return (double)present / queryTerms.Count;
+    }
+
+    private static IEnumerable<string> Tokenize(string text)
+    {
+        var current = new System.Text.StringBuilder(16);
+        foreach (char ch in text)
+        {
+            if (char.IsLetterOrDigit(ch))
+            {
+                current.Append(char.ToLowerInvariant(ch));
+                continue;
+            }
+
+            if (current.Length > 0)
+            {
+                yield return current.ToString();
+                current.Clear();
+            }
+        }
+
+        if (current.Length > 0)
+        {
+            yield return current.ToString();
+        }
+    }
+
+    /// <summary>
+    /// Reads a stored vector whatever shape the engine returned it in: SharpCoreDB hands a
+    /// <c>VECTOR</c> column back as <c>float[]</c>, while older rows and other providers carry the
+    /// textual form. Reading every value with <c>Convert.ToString</c> produced
+    /// <c>"System.Single[]"</c> and a <see cref="FormatException"/> — which is what this fixes.
+    /// </summary>
+    private static float[] ReadEmbedding(object? value) => value switch
+    {
+        null => throw new InvalidOperationException("Embedding value was null."),
+        float[] typed => typed,
+        ReadOnlyMemory<float> memory => memory.ToArray(),
+        IEnumerable<float> sequence => sequence.ToArray(),
+        _ => ParseEmbeddingText(Convert.ToString(value, CultureInfo.InvariantCulture)
+            ?? throw new InvalidOperationException("Embedding value was null.")),
+    };
+
     /// <summary>
     /// Parses vector text returned by SharpCoreDB into a float array.
     /// </summary>
@@ -234,9 +423,9 @@ public static class VectorSearchIntegration
     /// <param name="embedding2">Second embedding.</param>
     /// <returns>Cosine similarity (1.0 = identical, 0.0 = orthogonal, -1.0 = opposite).</returns>
     /// <summary>
-    /// Munarium-inspired hybrid semantic similarity that respects VectorSearchOptions.HybridFusionAlpha
-    /// when both lexical and vector indexes are present.
-    /// Falls back to pure vector cosine similarity otherwise.
+    /// Munarium-inspired semantic similarity hook. The current implementation is pure vector cosine;
+    /// hybrid fusion lives in <c>SharpCoreDB.HybridSearch.HybridSearchEngine</c>, which reads
+    /// <see cref="VectorSearchOptions.HybridFusionAlpha"/> when it is constructed with those options.
     /// </summary>
     public static double ComputeSemanticSimilarity(float[] embedding1, float[] embedding2)
     {

@@ -8,6 +8,14 @@ This example shows a complete **GraphRAG** workflow with the new `DISKANN` index
 - Hybrid fusion (`HybridFusionAlpha`).
 - `SharpCoreDB.EventSourcing` (conditional appends for immutable event streams).
 
+> **Status note (2026-11-30).** The DISKANN and SQL parts below work. `UseContentVerifiedArtifacts`
+> now makes `VectorIndexManager` build and self-verify a v2 manifest, and `HybridFusionAlpha` is read
+> by `HybridSearchEngine` when it is constructed with `VectorSearchOptions`. **This GraphRAG
+> integration itself** still computes pure cosine (no DISKANN, no fusion, no `Manifest` on its
+> result), so its hybrid/artifact lines remain the planned end state. The current gaps and the
+> milestone that closes them are in
+> [`MUNARIUM_GAP_ANALYSIS_ROUND2.md`](MUNARIUM_GAP_ANALYSIS_ROUND2.md) §4.2/§4.9.
+
 ## 1. Setup (C# — .NET 11 RC)
 
 ```csharp

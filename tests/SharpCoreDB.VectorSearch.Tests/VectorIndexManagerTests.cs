@@ -5,6 +5,7 @@
 namespace SharpCoreDB.VectorSearch.Tests;
 
 using SharpCoreDB.VectorSearch;
+using SharpCoreDB.VectorSearch.Artifacts;
 
 /// <summary>
 /// Tests for <see cref="VectorIndexManager"/> — manages live IVectorIndex instances.
@@ -148,6 +149,96 @@ public sealed class VectorIndexManagerTests : IDisposable
 
         // Assert
         Assert.True(_manager.TotalMemoryBytes > 0);
+    }
+
+    [Fact]
+    public void UseContentVerifiedArtifacts_Disabled_RetainsNoManifest()
+    {
+        var table = new FakeVectorTable(dimensions: 4, rowCount: 5);
+        _manager.BuildIndex(table, "docs", "embedding", VectorIndexType.Flat);
+
+        Assert.Equal(0, _manager.ManifestCount);
+        Assert.Null(_manager.GetManifest("docs", "embedding"));
+        Assert.Null(_manager.SerializeManifest("docs", "embedding"));
+        Assert.Null(_manager.VerifyIndex("docs", "embedding"));
+    }
+
+    [Theory]
+    [InlineData(VectorIndexType.Flat)]
+    [InlineData(VectorIndexType.Hnsw)]
+    [InlineData(VectorIndexType.DiskAnn)]
+    public void UseContentVerifiedArtifacts_Build_RetainsAVerifiedV2Manifest(VectorIndexType type)
+    {
+        using var manager = new VectorIndexManager(new VectorSearchOptions
+        {
+            UseContentVerifiedArtifacts = true,
+        });
+        var table = new FakeVectorTable(dimensions: 4, rowCount: 10);
+
+        manager.BuildIndex(table, "docs", "embedding", type);
+
+        ArtifactManifest? manifest = manager.GetManifest("docs", "embedding");
+        Assert.NotNull(manifest);
+        Assert.Equal(2, manifest.ManifestVersion);
+        Assert.Equal(1, manager.ManifestCount);
+
+        byte[] bytes = manager.SerializeManifest("docs", "embedding")!;
+        ArtifactVerifier.VerifyManifestBytes(bytes, manifest.ArtifactId);
+
+        Assert.IsType<BuildResult.Success>(manager.VerifyIndex("docs", "embedding"));
+    }
+
+    [Fact]
+    public void UseContentVerifiedArtifacts_DropIndex_RemovesTheManifest()
+    {
+        using var manager = new VectorIndexManager(new VectorSearchOptions
+        {
+            UseContentVerifiedArtifacts = true,
+        });
+        var table = new FakeVectorTable(dimensions: 4, rowCount: 5);
+        manager.BuildIndex(table, "docs", "embedding", VectorIndexType.Hnsw);
+
+        Assert.Equal(1, manager.ManifestCount);
+        Assert.True(manager.DropIndex("docs", "embedding"));
+
+        Assert.Equal(0, manager.ManifestCount);
+        Assert.Null(manager.GetManifest("docs", "embedding"));
+    }
+
+    [Fact]
+    public void UseContentVerifiedArtifacts_MutatedIndex_FailsVerification()
+    {
+        using var manager = new VectorIndexManager(new VectorSearchOptions
+        {
+            UseContentVerifiedArtifacts = true,
+        });
+        var table = new FakeVectorTable(dimensions: 4, rowCount: 5);
+        IVectorIndex index = manager.BuildIndex(table, "docs", "embedding", VectorIndexType.Flat);
+
+        index.Add(999, [0.5f, 0.5f, 0.5f, 0.5f]);
+
+        Assert.IsType<BuildResult.VerificationFailed>(manager.VerifyIndex("docs", "embedding"));
+    }
+
+    [Fact]
+    public void UseContentVerifiedArtifacts_Rebuild_ReplacesTheManifest()
+    {
+        using var manager = new VectorIndexManager(new VectorSearchOptions
+        {
+            UseContentVerifiedArtifacts = true,
+        });
+        var first = new FakeVectorTable(dimensions: 4, rowCount: 5);
+        var second = new FakeVectorTable(dimensions: 4, rowCount: 15);
+
+        manager.BuildIndex(first, "docs", "embedding", VectorIndexType.Flat);
+        ArtifactManifest firstManifest = manager.GetManifest("docs", "embedding")!;
+
+        manager.BuildIndex(second, "docs", "embedding", VectorIndexType.Flat);
+        ArtifactManifest secondManifest = manager.GetManifest("docs", "embedding")!;
+
+        Assert.Equal(1, manager.ManifestCount);
+        Assert.Equal(15, secondManifest.Count);
+        Assert.NotEqual(firstManifest.ArtifactId, secondManifest.ArtifactId, StringComparer.Ordinal);
     }
 
     public void Dispose() => _manager.Dispose();

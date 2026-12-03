@@ -58,7 +58,7 @@
     "@grpc/proto-loader": "^0.8.1",
     "axios": "^1.9.0",
     "google-protobuf": "^4.0.3",
-    "ws": "^8.18.3"
+    "ws": "^8.23.0"
   },
   "devDependencies": {
     "@types/jest": "^30.0.0",
@@ -83,6 +83,7 @@
   "overrides": {
     "protobufjs": "^7.6.5",
     "minimatch": "^11.0.1",
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "glob": "^14.0.6"
   }
 }

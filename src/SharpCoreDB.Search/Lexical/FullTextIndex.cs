@@ -5,6 +5,8 @@
 
 namespace SharpCoreDB.Search.Lexical;
 
+using SharpCoreDB.Diagnostics;
+
 /// <summary>
 /// An in-memory full-text index: an inverted index with positions, scored with Okapi BM25.
 /// </summary>
@@ -13,7 +15,7 @@ namespace SharpCoreDB.Search.Lexical;
 /// definition of a term. A query whose analyzed terms contain an adjacent pair (a phrase) gets a
 /// bounded boost — positions are stored precisely so that rule is possible.
 /// </remarks>
-public sealed class FullTextIndex
+public sealed partial class FullTextIndex
 {
     /// <summary>BM25 term-frequency saturation.</summary>
     public const double K1 = 1.2;
@@ -75,27 +77,57 @@ public sealed class FullTextIndex
     /// Score the index for a query and return the best <paramref name="k"/> hits (higher score first,
     /// ties broken by id so results are reproducible).
     /// </summary>
-    public IReadOnlyList<LexicalHit> Search(string query, int k)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(k);
-        if (_ids.Count == 0)
-        {
-            return [];
-        }
+    public IReadOnlyList<LexicalHit> Search(string query, int k) => Search(LexicalPlan.FromQuery(query), k);
 
-        IReadOnlyList<string> terms = LexicalAnalyzer.Terms(query);
-        if (terms.Count == 0)
+    /// <summary>Score the index for a plan and return the best <paramref name="k"/> hits.</summary>
+    public IReadOnlyList<LexicalHit> Search(LexicalPlan plan, int k) => SearchDiagnosed(plan, k).Candidates;
+
+    /// <summary>Score the index for a plain query, with the diagnostics that explain the list.</summary>
+    public CandidateBatch<LexicalHit> SearchDiagnosed(string query, int k)
+        => SearchDiagnosed(LexicalPlan.FromQuery(query), k);
+
+    /// <summary>
+    /// Score the index for a plan. The plan's terms are already analyzed, so nothing is re-derived here;
+    /// a plan produced by a different analyzer contract is refused rather than reinterpreted.
+    /// </summary>
+    /// <param name="plan">The analyzed query.</param>
+    /// <param name="k">Maximum number of hits.</param>
+    /// <exception cref="NotSupportedException">The plan was analyzed by a different contract.</exception>
+    /// <exception cref="ArgumentException">The plan is malformed.</exception>
+    public CandidateBatch<LexicalHit> SearchDiagnosed(LexicalPlan plan, int k)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(k);
+        plan.Validate();
+
+        if (!string.Equals(plan.AnalyzerContract, LexicalAnalyzer.ContractVersion, StringComparison.Ordinal))
         {
-            return [];
+            throw new NotSupportedException(
+                $"the plan was analyzed by '{plan.AnalyzerContract}', this index by " +
+                $"'{LexicalAnalyzer.ContractVersion}'; the terms mean different things, so the plan is " +
+                "refused rather than reinterpreted");
         }
 
         double averageLength = AverageDocumentLength;
+        if (_ids.Count == 0 || plan.Terms.Count == 0 || averageLength <= 0.0)
+        {
+            return EmptyBatch(plan, k);
+        }
+
         int documents = _ids.Count;
         var scores = new Dictionary<long, double>();
+        var matchedTerms = new Dictionary<long, int>();
+        var scoredTerms = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (string term in terms)
+        foreach (PlanTerm planTerm in plan.Terms)
         {
-            if (!_postings.TryGetValue(term, out List<Posting>? postings) || postings.Count == 0)
+            // A plan may repeat a term; scoring it twice would double-weight the query by accident.
+            if (!scoredTerms.Add(planTerm.Text))
+            {
+                continue;
+            }
+
+            if (!_postings.TryGetValue(planTerm.Text, out List<Posting>? postings) || postings.Count == 0)
             {
                 continue;
             }
@@ -113,22 +145,66 @@ public sealed class FullTextIndex
                 scores[posting.Id] = scores.TryGetValue(posting.Id, out double existing)
                     ? existing + contribution
                     : contribution;
+
+                // One posting per (term, document), so this counts the distinct planned terms matched.
+                matchedTerms[posting.Id] = matchedTerms.TryGetValue(posting.Id, out int seen) ? seen + 1 : 1;
             }
         }
 
-        if (scores.Count == 0)
+        int matched = scores.Count;
+        if (matched == 0)
         {
-            return [];
+            return EmptyBatch(plan, k);
         }
 
-        IReadOnlyList<(string First, string Second)> phrases = LexicalAnalyzer.AdjacentTerms(query);
-        if (phrases.Count > 0)
+        var phrasePairs = new List<(string First, string Second)>();
+        foreach (IReadOnlyList<PlanTerm> group in plan.Phrases)
+        {
+            for (int i = 0; i + 1 < group.Count; i++)
+            {
+                phrasePairs.Add((group[i].Text, group[i + 1].Text));
+            }
+        }
+
+        if (phrasePairs.Count > 0)
         {
             foreach (long id in scores.Keys.ToList())
             {
-                if (ContainsEveryPhrase(id, phrases))
+                if (ContainsEveryPhrase(id, phrasePairs))
                 {
                     scores[id] *= PhraseBoost;
+                }
+            }
+        }
+
+        // A demotion keeps a document eligible and only lowers its score, so a demoted term cannot be
+        // used to hide a document — that is a filter's job, and the plan has one for it.
+        foreach (PlanDemotion demotion in plan.Demotions)
+        {
+            if (!_postings.TryGetValue(demotion.Contains, out List<Posting>? postings))
+            {
+                continue;
+            }
+
+            foreach (Posting posting in postings)
+            {
+                if (scores.TryGetValue(posting.Id, out double score))
+                {
+                    scores[posting.Id] = score * demotion.Multiplier;
+                }
+            }
+        }
+
+        bool minimumShouldMatchRemoved = false;
+        if (plan.MinimumShouldMatch > 0)
+        {
+            foreach (long id in scores.Keys.ToList())
+            {
+                int matchedCount = matchedTerms.TryGetValue(id, out int count) ? count : 0;
+                if (matchedCount < plan.MinimumShouldMatch)
+                {
+                    scores.Remove(id);
+                    minimumShouldMatchRemoved = true;
                 }
             }
         }
@@ -145,8 +221,38 @@ public sealed class FullTextIndex
             return byScore != 0 ? byScore : a.Id.CompareTo(b.Id);
         });
 
-        return hits.Take(k).ToList();
+        List<LexicalHit> page = hits.Take(k).ToList();
+        string? reason = minimumShouldMatchRemoved ? "below_minimum_should_match"
+            : hits.Count > page.Count ? "rank_cutoff"
+            : null;
+
+        return new CandidateBatch<LexicalHit>(
+            page,
+            new CandidateDiagnostics
+            {
+                Requested = k,
+                CandidateLimit = k,
+                Fetched = matched,
+                Accepted = page.Count,
+                Rejected = matched - page.Count,
+                RejectionReason = reason,
+                Terms = scoredTerms.Count,
+                Exhausted = hits.Count <= k,
+            });
     }
+
+    private static CandidateBatch<LexicalHit> EmptyBatch(LexicalPlan plan, int k) => new(
+        [],
+        new CandidateDiagnostics
+        {
+            Requested = k,
+            CandidateLimit = k,
+            Fetched = 0,
+            Accepted = 0,
+            Rejected = 0,
+            Terms = plan.Terms.Count,
+            Exhausted = true,
+        });
 
     private bool ContainsEveryPhrase(long id, IReadOnlyList<(string First, string Second)> phrases)
     {

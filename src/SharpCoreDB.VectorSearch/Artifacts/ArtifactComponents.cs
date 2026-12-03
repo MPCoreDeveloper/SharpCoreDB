@@ -5,6 +5,31 @@
 
 namespace SharpCoreDB.VectorSearch.Artifacts;
 
+/// <summary>
+/// The feature bits an artifact envelope can require. A reader advertises the ones it can serve; an
+/// unknown required bit is a refusal, never an ignored field.
+/// </summary>
+public static class ArtifactFeatures
+{
+    /// <summary>The records component format.</summary>
+    public const string Records = "records.v1";
+
+    /// <summary>The serialized lexical (full-text) component.</summary>
+    public const string Lexical = "lexical.fulltext.v1";
+
+    /// <summary>An in-memory index manifest with no sealed components.</summary>
+    public const string InMemory = "artifact.in-memory.v1";
+
+    /// <summary>The exact flat vector engine.</summary>
+    public const string Flat = "vector.flat.v1";
+
+    /// <summary>The HNSW vector engine.</summary>
+    public const string Hnsw = "vector.hnsw.v1";
+
+    /// <summary>The Vamana/DiskANN vector engine.</summary>
+    public const string DiskAnn = "vector.diskann.v1";
+}
+
 /// <summary>What a sealed artifact component is for.</summary>
 public enum ArtifactComponentPurpose
 {
@@ -103,13 +128,20 @@ public sealed class ReaderCapabilities
     /// <summary>Feature bits this reader advertises.</summary>
     public required IReadOnlySet<string> Features { get; init; }
 
-    /// <summary>The v1 reader: format 1..1, <c>records.v1</c>, plus <c>vector.diskann.v1</c> when the engine is compiled in.</summary>
+    /// <summary>The v1 reader: format 1..1, records, in-memory, lexical and flat/HNSW vectors, plus DiskANN when compiled in.</summary>
     public static ReaderCapabilities V1(bool vectorDiskAnn = true)
     {
-        var features = new HashSet<string>(StringComparer.Ordinal) { "records.v1" };
+        var features = new HashSet<string>(StringComparer.Ordinal)
+        {
+            ArtifactFeatures.Records,
+            ArtifactFeatures.InMemory,
+            ArtifactFeatures.Lexical,
+            ArtifactFeatures.Flat,
+            ArtifactFeatures.Hnsw,
+        };
         if (vectorDiskAnn)
         {
-            features.Add("vector.diskann.v1");
+            features.Add(ArtifactFeatures.DiskAnn);
         }
 
         return new ReaderCapabilities { FormatMin = 1, FormatMax = 1, Features = features };

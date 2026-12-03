@@ -56,6 +56,20 @@ public static class ReciprocalRankFusion
         ArgumentNullException.ThrowIfNull(vector);
         weights ??= new FusionWeights();
 
+        if (!double.IsFinite(weights.Lexical) || weights.Lexical < 0 ||
+            !double.IsFinite(weights.Vector) || weights.Vector < 0 ||
+            !double.IsFinite(weights.RrfK) || weights.RrfK <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(weights),
+                "fusion weights must be finite and non-negative, and RrfK must be finite and positive");
+        }
+
+        if (weights.Lexical == 0 && weights.Vector == 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(weights), "at least one leg weight must be positive");
+        }
+
         var builders = new Dictionary<string, FusedHitBuilder>(StringComparer.Ordinal);
         ApplyLeg(lexical, weights.Lexical, weights.RrfK, isLexical: true, builders);
         ApplyLeg(vector, weights.Vector, weights.RrfK, isLexical: false, builders);
@@ -82,6 +96,13 @@ public static class ReciprocalRankFusion
         bool isLexical,
         Dictionary<string, FusedHitBuilder> builders)
     {
+        if (weight <= 0)
+        {
+            // A zero-weight leg is not fused at all: carrying its candidates at score 0 would still
+            // add them to the result set and make "alpha = 0" mean "vector-first", not "vector-only".
+            return;
+        }
+
         for (int i = 0; i < leg.Count; i++)
         {
             Candidate candidate = leg[i];

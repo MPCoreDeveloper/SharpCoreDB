@@ -6,6 +6,7 @@ namespace SharpCoreDB.VectorSearch;
 
 using System.Collections.Concurrent;
 using SharpCoreDB.Interfaces;
+using SharpCoreDB.VectorSearch.Artifacts;
 using SharpCoreDB.VectorSearch.Index;
 
 /// <summary>
@@ -16,6 +17,7 @@ using SharpCoreDB.VectorSearch.Index;
 public sealed class VectorIndexManager : IDisposable
 {
     private readonly ConcurrentDictionary<string, IVectorIndex> _indexes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ArtifactManifest> _manifests = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _buildLock = new();
     private readonly VectorSearchOptions _options;
 
@@ -53,6 +55,42 @@ public sealed class VectorIndexManager : IDisposable
     public bool HasIndex(string tableName, string columnName)
         => _indexes.ContainsKey(MakeKey(tableName, columnName));
 
+    /// <summary>Gets the number of retained content-verified manifests.</summary>
+    public int ManifestCount => _manifests.Count;
+
+    /// <summary>
+    /// Gets the canonical manifest retained for a content-verified build, or null when the option is
+    /// off or the index was not built. The manifest is the one the build self-verified.
+    /// </summary>
+    public ArtifactManifest? GetManifest(string tableName, string columnName)
+        => _manifests.TryGetValue(MakeKey(tableName, columnName), out ArtifactManifest? manifest)
+            ? manifest
+            : null;
+
+    /// <summary>
+    /// Gets the canonical manifest bytes (the document whose SHA-256 is the artifact id), or null
+    /// when no content-verified manifest is retained for the index.
+    /// </summary>
+    public byte[]? SerializeManifest(string tableName, string columnName)
+        => GetManifest(tableName, columnName)?.CanonicalBytes();
+
+    /// <summary>
+    /// Verifies the live index against the manifest retained at build time. Returns null when no
+    /// content-verified manifest exists; otherwise the build result (Success or a failure).
+    /// </summary>
+    public BuildResult? VerifyIndex(string tableName, string columnName)
+    {
+        string key = MakeKey(tableName, columnName);
+        if (!_manifests.TryGetValue(key, out ArtifactManifest? manifest))
+        {
+            return null;
+        }
+
+        return _indexes.TryGetValue(key, out IVectorIndex? index) && index is IVerifiableIndex verifiable
+            ? verifiable.Verify(manifest)
+            : null;
+    }
+
     /// <summary>
     /// Builds a vector index by reading all existing vector data from the table.
     /// If an index already exists for this column, it is replaced.
@@ -84,6 +122,8 @@ public sealed class VectorIndexManager : IDisposable
                 oldIndex.Dispose();
             }
 
+            _manifests.TryRemove(key, out _);
+
             // Read all rows to determine dimensions and populate index
             var rows = table.Select();
             int dimensions = DetectDimensions(rows, columnName);
@@ -107,6 +147,45 @@ public sealed class VectorIndexManager : IDisposable
             }
 
             _indexes[key] = index;
+
+            if (_options.UseContentVerifiedArtifacts)
+            {
+                // The flag is not decoration: a build under it must produce a canonical manifest and
+                // verify it before the index is published. A failure is a failed build, not a warning.
+                if (index is not IVerifiableIndex verifiable)
+                {
+                    index.Dispose();
+                    _indexes.TryRemove(key, out _);
+                    throw new NotSupportedException(
+                        $"Vector index type {indexType} does not support content-verified artifacts");
+                }
+
+                ArtifactManifest manifest = verifiable.Manifest;
+                BuildResult verification = verifiable.Verify(manifest);
+                if (verification is not BuildResult.Success)
+                {
+                    index.Dispose();
+                    _indexes.TryRemove(key, out _);
+                    throw ArtifactException.Integrity(
+                        $"Index {key} failed content verification after build: {verification}");
+                }
+
+                // Also check the bytes a caller would store, not only the in-memory object: the open
+                // path verifies the FETCHED bytes, so that is the document this build must produce.
+                try
+                {
+                    ArtifactVerifier.VerifyManifestBytes(verifiable.SerializeManifest(), manifest.ArtifactId);
+                }
+                catch (ArtifactException)
+                {
+                    index.Dispose();
+                    _indexes.TryRemove(key, out _);
+                    throw;
+                }
+
+                _manifests[key] = manifest;
+            }
+
             return index;
         }
     }
@@ -118,6 +197,7 @@ public sealed class VectorIndexManager : IDisposable
     public bool DropIndex(string tableName, string columnName)
     {
         var key = MakeKey(tableName, columnName);
+        _manifests.TryRemove(key, out _);
         if (_indexes.TryRemove(key, out var index))
         {
             index.Dispose();
@@ -136,6 +216,7 @@ public sealed class VectorIndexManager : IDisposable
         }
 
         _indexes.Clear();
+        _manifests.Clear();
     }
 
     private IVectorIndex CreateIndex(VectorIndexType indexType, int dimensions, HnswConfig? config)

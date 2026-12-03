@@ -44,17 +44,21 @@ public sealed class VectorSearchOptions
     public int MaxMemoryMB { get; set; } = 256;
 
     /// <summary>
-    /// Munarium-inspired: Enable content-verified immutable artifacts for indexes.
-    /// When true, every built index gets a canonical manifest + SHA256 artifact_id.
-    /// Supports verify-before-use and reproducible RAG caches. (v2.1 RC)
+    /// Munarium-inspired: require a canonical, self-verified artifact manifest for every index built
+    /// by <see cref="VectorIndexManager"/>. When true, the built index must implement
+    /// <c>IVerifiableIndex</c>; its v2 manifest is computed, verified, and retained for
+    /// <c>GetManifest</c> / <c>SerializeManifest</c> / <c>VerifyIndex</c>. A build that cannot produce
+    /// a verified manifest fails instead of publishing an unverified index.
     /// Default: false (opt-in for backward compatibility).
     /// </summary>
     public bool UseContentVerifiedArtifacts { get; set; } = false;
 
     /// <summary>
-    /// Munarium-inspired: Hybrid fusion weight for lexical vs vector scores.
-    /// 0.0 = pure vector, 1.0 = pure lexical, 0.5 = balanced (default).
-    /// Used in hybrid search when both lexical and vector indexes exist.
+    /// Munarium-inspired: the default lexical/vector balance used by
+    /// <c>SharpCoreDB.HybridSearch.HybridSearchEngine</c> when it is constructed with these options
+    /// and no explicit <c>HybridSearchOptions</c> instance. An explicit instance is authoritative.
+    /// 0.0 = vector-only, 1.0 = lexical-only, 0.5 = balanced (default). Mapped to
+    /// <c>(LexicalWeight, VectorWeight) = (alpha, 1 - alpha)</c>.
     /// </summary>
     public float HybridFusionAlpha { get; set; } = 0.5f;
 
