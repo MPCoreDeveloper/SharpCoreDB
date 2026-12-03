@@ -1,0 +1,58 @@
+{
+  "SharpCoreDB (SQL, PK, legacy, plaintext)": {
+    "Reps": 3,
+    "SqlitePragmas": null,
+    "InsertTime": 0.4592737,
+    "InsertOpsPerSec": 217735,
+    "ReadTime": 0.062169,
+    "ReadOpsPerSec": 160851,
+    "UpdateTime": 0.0211559,
+    "UpdateOpsPerSec": 472681,
+    "DeleteTime": 0.0216564,
+    "DeleteOpsPerSec": 461757,
+    "UpdateMeasured": true,
+    "DeleteMeasured": true
+  },
+  "SharpCoreDB (SQL, PK, fixed-width, plaintext)": {
+    "Reps": 3,
+    "SqlitePragmas": null,
+    "InsertTime": 0.4323952,
+    "InsertOpsPerSec": 231269,
+    "ReadTime": 0.0554931,
+    "ReadOpsPerSec": 180202,
+    "UpdateTime": 0.0128683,
+    "UpdateOpsPerSec": 777103,
+    "DeleteTime": 0.0127087,
+    "DeleteOpsPerSec": 786862,
+    "UpdateMeasured": true,
+    "DeleteMeasured": true
+  },
+  "SharpCoreDB (SQL, PK, fixed-width, at-rest default)": {
+    "Reps": 3,
+    "SqlitePragmas": null,
+    "InsertTime": 0.4830832,
+    "InsertOpsPerSec": 207003,
+    "ReadTime": 0.0754019,
+    "ReadOpsPerSec": 132622,
+    "UpdateTime": 0.0282635,
+    "UpdateOpsPerSec": 353813,
+    "DeleteTime": 0.0158796,
+    "DeleteOpsPerSec": 629738,
+    "UpdateMeasured": true,
+    "DeleteMeasured": true
+  },
+  "SQLite": {
+    "Reps": 3,
+    "SqlitePragmas": "journal_mode=wal, synchronous=1",
+    "InsertTime": 0.5252934,
+    "InsertOpsPerSec": 190369,
+    "ReadTime": 0.0811476,
+    "ReadOpsPerSec": 123232,
+    "UpdateTime": 0.0121948,
+    "UpdateOpsPerSec": 820021,
+    "DeleteTime": 0.0095761,
+    "DeleteOpsPerSec": 1044266,
+    "UpdateMeasured": true,
+    "DeleteMeasured": true
+  }
+}

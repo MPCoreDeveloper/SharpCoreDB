@@ -11,7 +11,7 @@ dotnet add package SharpCoreDB.CQRS --version 1.7.0
 ## 2) Define a command and handler
 
 ```csharp
-using SharpCoreDB.CQRS;
+using SharpDispatch;
 
 public readonly record struct PlaceOrderCommand(string OrderId, decimal Amount) : ICommand;
 
@@ -23,10 +23,10 @@ public sealed class PlaceOrderCommandHandler : ICommandHandler<PlaceOrderCommand
 
         if (string.IsNullOrWhiteSpace(command.OrderId) || command.Amount <= 0)
         {
-            return Task.FromResult(CommandDispatchResult.Failure("Invalid order command."));
+            return Task.FromResult(CommandDispatchResult.Fail("Invalid order command."));
         }
 
-        return Task.FromResult(CommandDispatchResult.Success());
+        return Task.FromResult(CommandDispatchResult.Ok());
     }
 }
 ```
@@ -37,6 +37,7 @@ public sealed class PlaceOrderCommandHandler : ICommandHandler<PlaceOrderCommand
 using Microsoft.Extensions.DependencyInjection;
 using SharpCoreDB;
 using SharpCoreDB.CQRS;
+using SharpDispatch; // the dispatch API — ICommand, ICommandHandler<T>, CommandDispatchResult, AddCommandHandler
 
 var services = new ServiceCollection();
 services.AddSharpCoreDB();

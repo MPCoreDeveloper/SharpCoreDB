@@ -72,7 +72,7 @@ public readonly record struct PlaceOrderCommand(string OrderId, decimal Amount) 
 ### 3.2 Handler
 
 ```csharp
-using SharpCoreDB.CQRS;
+using SharpDispatch;
 
 public sealed class PlaceOrderCommandHandler : ICommandHandler<PlaceOrderCommand>
 {
@@ -82,15 +82,15 @@ public sealed class PlaceOrderCommandHandler : ICommandHandler<PlaceOrderCommand
 
         if (string.IsNullOrWhiteSpace(command.OrderId))
         {
-            return Task.FromResult(CommandDispatchResult.Failure("OrderId is required."));
+            return Task.FromResult(CommandDispatchResult.Fail("OrderId is required."));
         }
 
         if (command.Amount <= 0)
         {
-            return Task.FromResult(CommandDispatchResult.Failure("Amount must be > 0."));
+            return Task.FromResult(CommandDispatchResult.Fail("Amount must be > 0."));
         }
 
-        return Task.FromResult(CommandDispatchResult.Success());
+        return Task.FromResult(CommandDispatchResult.Ok());
     }
 }
 ```
@@ -114,6 +114,7 @@ Console.WriteLine(result.Success);
 ```csharp
 using Microsoft.Extensions.DependencyInjection;
 using SharpCoreDB.CQRS;
+using SharpDispatch; // ICommandDispatcher and AddCommandHandler live in the SharpDispatch package
 
 var services = new ServiceCollection();
 services.AddSharpCoreDBCqrs();

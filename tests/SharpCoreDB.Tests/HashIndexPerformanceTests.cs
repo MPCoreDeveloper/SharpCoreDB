@@ -12,6 +12,9 @@ public class HashIndexPerformanceTests
 {
     private const string UnsafeEqualityIndexEnvironmentVariable = "SHARPCOREDB_USE_UNSAFE_EQUALITY_INDEX";
 
+    /// <summary>The query both arms run, so the A/B differs only in whether the index exists.</summary>
+    private const string SelectByProjectSql = "SELECT * FROM time_entries WHERE project = 'project_0'";
+
     private readonly string _testDbPath;
     private readonly IServiceProvider _serviceProvider;
     private readonly ITestOutputHelper _output;
@@ -55,29 +58,62 @@ public class HashIndexPerformanceTests
             db.Flush();
             _output.WriteLine("Data insertion complete.");
 
-            var sw1 = Stopwatch.StartNew();
-            for (int i = 0; i < 1000; i++)
+            // Warm-up — the first queries in a fresh process pay tier-0 JIT for the query path, and the
+            // first read of each page pays the disk hit. Discarded before either side is timed, so the
+            // ratio compares two warm measurements. Measured 2026-12-03: without this, a noisy run on a
+            // shared box landed on exactly the 0.80 boundary and failed the guard.
+            const int WarmUpQueries = 200;
+            for (int i = 0; i < WarmUpQueries; i++)
             {
-                db.ExecuteSQL("SELECT * FROM time_entries WHERE project = 'project_0'");
+                db.ExecuteSQL(SelectByProjectSql);
             }
-            sw1.Stop();
-            var withoutIndexMs = sw1.ElapsedMilliseconds;
-            _output.WriteLine($"Without index: 1000 queries took {withoutIndexMs}ms");
+
+            _output.WriteLine("Warm-up complete.");
+
+            // The published cell is the MEDIAN of R rounds, not one round: a single GC or disk stall on a
+            // shared machine can decide one measurement (plan §5.3).
+            const int Rounds = 3;
+            const int QueriesPerRound = 1000;
+
+            var withoutIndexRounds = new List<double>(Rounds);
+            for (int round = 0; round < Rounds; round++)
+            {
+                var sw = Stopwatch.StartNew();
+                for (int i = 0; i < QueriesPerRound; i++)
+                {
+                    db.ExecuteSQL(SelectByProjectSql);
+                }
+
+                sw.Stop();
+                withoutIndexRounds.Add(sw.Elapsed.TotalMilliseconds);
+                _output.WriteLine($"Without index, round {round + 1}: {sw.Elapsed.TotalMilliseconds:F1}ms");
+            }
+
+            var withoutIndexMs = Median(withoutIndexRounds);
 
             _output.WriteLine("Creating hash index on 'project' column...");
             db.ExecuteSQL("CREATE INDEX idx_project ON time_entries (project)");
 
-            var sw2 = Stopwatch.StartNew();
-            for (int i = 0; i < 1000; i++)
+            var withIndexRounds = new List<double>(Rounds);
+            for (int round = 0; round < Rounds; round++)
             {
-                db.ExecuteSQL("SELECT * FROM time_entries WHERE project = 'project_0'");
-            }
-            sw2.Stop();
-            var withIndexMs = sw2.ElapsedMilliseconds;
-            _output.WriteLine($"With index: 1000 queries took {withIndexMs}ms");
+                var sw = Stopwatch.StartNew();
+                for (int i = 0; i < QueriesPerRound; i++)
+                {
+                    db.ExecuteSQL(SelectByProjectSql);
+                }
 
-            var speedup = (double)withoutIndexMs / withIndexMs;
-            _output.WriteLine($"Speedup: {speedup:F2}x faster with hash index ({backendScope.BackendName})");
+                sw.Stop();
+                withIndexRounds.Add(sw.Elapsed.TotalMilliseconds);
+                _output.WriteLine($"With index, round {round + 1}: {sw.Elapsed.TotalMilliseconds:F1}ms");
+            }
+
+            var withIndexMs = Median(withIndexRounds);
+
+            // A round can legitimately be sub-millisecond, so guard the division and report
+            // "unmeasurably faster" instead of Infinity.
+            var speedup = withIndexMs > 0 ? withoutIndexMs / withIndexMs : double.PositiveInfinity;
+            _output.WriteLine($"Median speedup: {speedup:F2}x faster with hash index ({backendScope.BackendName})");
 
             Assert.True(speedup >= 0.8, $"Index should not degrade performance significantly for backend '{backendScope.BackendName}', got {speedup:F2}x speedup");
         }
@@ -215,6 +251,19 @@ public class HashIndexPerformanceTests
                 Directory.Delete(_testDbPath, true);
             }
         }
+    }
+
+    /// <summary>
+    /// Median of the measured rounds — the published cell, so one stalled round cannot decide a
+    /// noise-sensitive guard (plan §5.3).
+    /// </summary>
+    private static double Median(List<double> values)
+    {
+        values.Sort();
+        var middle = values.Count / 2;
+        return values.Count % 2 == 1
+            ? values[middle]
+            : (values[middle - 1] + values[middle]) / 2.0;
     }
 
     private sealed class UnsafeEqualityIndexScope : IDisposable
