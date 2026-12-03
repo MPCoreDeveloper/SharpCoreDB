@@ -108,16 +108,27 @@ All vector distance computations use SIMD acceleration:
 
 ## Z4: Recall@10 (10K index, 100 queries)
 
-| Metric | SharpCoreDB | Zvec (typical HNSW) |
-|---|---|---|
-| **Recall@10** | **65.5%** | 95%+ |
+The recall/latency curve that `BENCHMARK_METHOD.md` §Z4 specifies — ef_search ∈ {10, 50, 100, 200, 500},
+100 queries per point, each point measured after a 20-query warm-up. Measured 2026-12-03 on .NET 11,
+M=16, ef_construction=200, cosine distance on normalised 128-D vectors:
 
-**Analysis:** SharpCoreDB's recall is lower than expected. This suggests the HNSW implementation may need tuning:
-- **ef_search** parameter (search-time neighbors to explore) may be too low
-- **M** parameter (max connections per layer) at 16 is standard
-- **ef_construction** at 200 is good for build quality
+| ef_search | Recall@10 | p50 | p99 |
+|---|---|---|---|
+| 10 | 25.8% | 0.079 ms | 0.235 ms |
+| **50 (default)** | **66.1%** | 0.207 ms | 0.319 ms |
+| 100 | 85.2% | 0.462 ms | 1.216 ms |
+| 200 | **96.0%** | 0.634 ms | 1.208 ms |
+| 500 | 99.8% | 1.330 ms | 2.491 ms |
 
-**Recommendation:** Expose and tune `ef_search` parameter. Typical HNSW implementations achieve 95%+ recall@10 with ef_search=100-200.
+**Analysis:** recall is a dial, not a ceiling. At the shipped default (`EfSearch = 50`) the engine returns
+66% of the true top-10; at `ef_search = 200` it returns **96.0% at 0.63 ms p50**, which is the HNSW
+standard that Zvec's 95%+ figure refers to. An earlier revision of this document reported the default
+point alone (65.5%) and read it as the implementation's accuracy — one parameter value presented as an
+engine limit, which the curve above refutes.
+
+**Recommendation:** for accuracy-sensitive workloads raise `HnswConfig.EfSearch` to 100-200 (2-3× the
+latency for +20 to +30 recall points). The default stays at 50 because it is the throughput end of the
+same curve, not because the index cannot reach 96%.
 
 ---
 
@@ -141,7 +152,7 @@ All vector distance computations use SIMD acceleration:
 | **Index Build (100K)** | 573 vec/sec (AVX2) | ~10,000+ vec/sec (est., AVX-512) |
 | **Search Latency (K=10)** | 0.53ms p50 | <0.5ms p50 (est.) |
 | **QPS (8 threads)** | 9,231 | 15,000+ |
-| **Recall@10** | 65.5% (needs ef_search tuning) | 95%+ |
+| **Recall@10** | 66.1% at the default ef_search=50; **96.0% at ef=200** (0.63 ms p50) | 95%+ |
 | **Scalability** | 100K tested | 10M+ proven |
 
 ---
@@ -156,7 +167,7 @@ All vector distance computations use SIMD acceleration:
 
 4. **SharpCoreDB wins on versatility** — native .NET, full SQL, Windows + Linux + macOS + ARM support, CRUD + vector + transactions in one engine. No Python/C++ bridge needed.
 
-5. **Recall needs tuning** — 65.5% recall@10 is below the HNSW standard of 95%+. Exposing and tuning `ef_search` parameter should fix this.
+5. **Recall is a parameter dial, not a gap** — at the default `ef_search=50` recall@10 is 66.1%; at 200 it is **96.0% at 0.63 ms p50**, and at 500 it is 99.8%. That is the same accuracy band the HNSW standard is quoted from; the default sits at the throughput end of the curve.
 
 6. **Different tools, different jobs:**
    - **Zvec:** When you need maximum vector search throughput on Linux AVX-512 servers

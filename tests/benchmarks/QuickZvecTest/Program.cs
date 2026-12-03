@@ -241,49 +241,97 @@ class Program
         const int Dimensions = 128;
         const int NumQueries = 100;
         const int K = 10;
-        var results = new List<object>();
+
+        // BENCHMARK_METHOD.md §Z4 specifies a recall/latency CURVE over ef_search, not one number at the
+        // default. Measured 2026-12-03 with the single default point: 65.6 %, a figure that says more about
+        // ef=50 than about the engine — nothing showed where the curve lands at a working ef, so the point
+        // read as the engine's ceiling. Five points × 100 queries is what the method document asks for.
+        int[] efSearchPoints = [10, 50, 100, 200, 500];
+        const int DefaultEfSearch = 50;
 
         Console.Write($"  Building index ({IndexSize:N0} vectors) ... ");
         var vectors = GenerateVectors(IndexSize, Dimensions, seed: 42);
-        var index = BuildIndex(vectors, Dimensions);
         Console.WriteLine("done");
 
         var queryVectors = GenerateVectors(NumQueries, Dimensions, seed: 99);
 
-        Console.Write($"  Computing brute-force ground truth ... ");
-        // Brute-force ground truth
-        double totalRecall = 0;
+        Console.Write("  Computing brute-force ground truth ... ");
+        var groundTruth = new HashSet<long>[NumQueries];
         for (int q = 0; q < NumQueries; q++)
         {
-            // HNSW results
-            var hnswResults = index.Search(queryVectors[q].AsSpan(), K);
-            var hnswIds = new HashSet<long>(hnswResults.Select(r => r.Id));
-
-            // Brute-force
             var distances = new (long Id, float Dist)[IndexSize];
             for (int i = 0; i < IndexSize; i++)
             {
-                float dist = CosineDistance(queryVectors[q], vectors[i]);
-                distances[i] = (i, dist);
+                distances[i] = (i, CosineDistance(queryVectors[q], vectors[i]));
             }
+
             Array.Sort(distances, (a, b) => a.Dist.CompareTo(b.Dist));
-            var trueTopK = new HashSet<long>(distances.Take(K).Select(d => d.Id));
-
-            // Recall = intersection / K
-            int hits = hnswIds.Intersect(trueTopK).Count();
-            totalRecall += (double)hits / K;
+            groundTruth[q] = new HashSet<long>(distances.Take(K).Select(d => d.Id));
         }
-        var recall = totalRecall / NumQueries;
-        Console.WriteLine($"done");
-        Console.WriteLine($"  Recall@{K} = {recall:P1} ({IndexSize:N0} vectors, {NumQueries} queries)");
 
-        results.Add(new
+        Console.WriteLine("done");
+
+        var curve = new List<object>(efSearchPoints.Length);
+        var defaultPointRecall = 0.0;
+        foreach (int efSearch in efSearchPoints)
         {
-            K,
-            IndexSize,
-            Queries = NumQueries,
-            RecallPercent = Math.Round(recall * 100, 1)
-        });
+            var index = BuildIndex(vectors, Dimensions, efSearch);
+
+            // Warm-up, so the first query of a point does not carry the JIT and tier ramp: each point's
+            // p50 has to be comparable with the next point's (plan §5.3 — discard, then publish).
+            for (int i = 0; i < 20; i++)
+            {
+                index.Search(queryVectors[i % NumQueries].AsSpan(), K);
+            }
+
+            var latencies = new double[NumQueries];
+            var totalRecall = 0.0;
+            for (int q = 0; q < NumQueries; q++)
+            {
+                var sw = Stopwatch.StartNew();
+                var hnswResults = index.Search(queryVectors[q].AsSpan(), K);
+                sw.Stop();
+                latencies[q] = sw.Elapsed.TotalMilliseconds;
+
+                var hnswIds = new HashSet<long>(hnswResults.Select(r => r.Id));
+                totalRecall += (double)hnswIds.Intersect(groundTruth[q]).Count() / K;
+            }
+
+            var recall = totalRecall / NumQueries;
+            Array.Sort(latencies);
+            var p50 = latencies[(int)(NumQueries * 0.50)];
+            var p99 = latencies[(int)((NumQueries - 1) * 0.99)];
+
+            if (efSearch == DefaultEfSearch)
+            {
+                defaultPointRecall = recall;
+            }
+
+            Console.WriteLine($"  ef={efSearch,3}: Recall@{K} = {recall:P1}   p50={p50:F3}ms  p99={p99:F3}ms");
+            curve.Add(new
+            {
+                EfSearch = efSearch,
+                K,
+                RecallPercent = Math.Round(recall * 100, 1),
+                P50ms = Math.Round(p50, 3),
+                P99ms = Math.Round(p99, 3)
+            });
+        }
+
+        Console.WriteLine($"  Recall@{K} = {defaultPointRecall:P1} at ef={DefaultEfSearch} ({IndexSize:N0} vectors, {NumQueries} queries)");
+
+        var results = new List<object>
+        {
+            new
+            {
+                K,
+                IndexSize,
+                Queries = NumQueries,
+                EfSearch = DefaultEfSearch,
+                RecallPercent = Math.Round(defaultPointRecall * 100, 1),
+                RecallVsLatency = curve
+            }
+        };
         return results;
     }
 
@@ -351,14 +399,15 @@ class Program
         return vectors;
     }
 
-    static HnswIndex BuildIndex(float[][] vectors, int dimensions)
+    static HnswIndex BuildIndex(float[][] vectors, int dimensions, int efSearch = 50)
     {
         var config = new HnswConfig
         {
             Dimensions = dimensions,
             DistanceFunction = DistanceFunction.Cosine,
             M = 16,
-            EfConstruction = 200
+            EfConstruction = 200,
+            EfSearch = efSearch
         };
         var index = new HnswIndex(config);
         for (int i = 0; i < vectors.Length; i++)
