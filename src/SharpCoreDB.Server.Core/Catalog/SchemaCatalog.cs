@@ -39,6 +39,8 @@ public static class SchemaCatalog
     /// <param name="IsPrimaryKey">Whether the column is part of the primary key.</param>
     /// <param name="IsUnique">Whether the column has a single-column UNIQUE constraint.</param>
     /// <param name="IsAutoIncrement">Whether the column is auto-generated.</param>
+    /// <param name="DefaultValue">Declared literal default value, or <c>null</c>.</param>
+    /// <param name="DefaultExpression">Declared default expression, or <c>null</c>.</param>
     public sealed record ColumnDescriptor(
         string Name,
         SharpCoreDB.DataType Type,
@@ -46,7 +48,9 @@ public static class SchemaCatalog
         bool IsNullable,
         bool IsPrimaryKey,
         bool IsUnique,
-        bool IsAutoIncrement);
+        bool IsAutoIncrement,
+        object? DefaultValue = null,
+        string? DefaultExpression = null);
 
     /// <summary>An index of a table.</summary>
     /// <param name="Name">Index name.</param>
@@ -102,13 +106,25 @@ public static class SchemaCatalog
             for (int i = 0; i < table.Columns.Count; i++)
             {
                 var column = table.Columns[i];
-                schema.Columns.Add(new Proto.ColumnMetadata
+                var columnMetadata = new Proto.ColumnMetadata
                 {
                     Name = column.Name,
                     Type = ToProtocolType(column.Type),
                     Nullable = column.IsNullable,
                     Ordinal = i,
-                });
+                    // Issue #559: surface the identity/default flags the embedded ColumnInfo already exposes,
+                    // so a remote schema consumer matches the local one instead of guessing.
+                    IsUnique = column.IsUnique,
+                    IsAutoIncrement = column.IsAutoIncrement,
+                    DefaultExpression = column.DefaultExpression ?? string.Empty,
+                };
+
+                if (column.DefaultValue is not null && column.DefaultExpression is null)
+                {
+                    columnMetadata.DefaultValue = ToParameterValue(column.DefaultValue);
+                }
+
+                schema.Columns.Add(columnMetadata);
             }
 
             foreach (var constraint in table.Constraints)
@@ -211,7 +227,9 @@ public static class SchemaCatalog
                 column.IsNullable,
                 column.IsPrimaryKey,
                 column.IsUnique,
-                column.IsAutoIncrement));
+                column.IsAutoIncrement,
+                column.DefaultValue,
+                column.DefaultExpression));
         }
 
         return descriptors;
@@ -254,6 +272,52 @@ public static class SchemaCatalog
         }
 
         return indexes;
+    }
+
+    /// <summary>Maps a CLR default value to a protocol <see cref="Proto.ParameterValue"/> (issue #559).</summary>
+    /// <param name="value">The CLR value stored on the column.</param>
+    /// <returns>The protocol value.</returns>
+    public static Proto.ParameterValue ToParameterValue(object? value)
+    {
+        var parameterValue = new Proto.ParameterValue();
+        switch (value)
+        {
+            case null:
+                break;
+            case int intValue:
+                parameterValue.IntValue = intValue;
+                break;
+            case long longValue:
+                parameterValue.LongValue = longValue;
+                break;
+            case double doubleValue:
+                parameterValue.DoubleValue = doubleValue;
+                break;
+            case float floatValue:
+                parameterValue.DoubleValue = floatValue;
+                break;
+            case decimal decimalValue:
+                parameterValue.DoubleValue = (double)decimalValue;
+                break;
+            case bool boolValue:
+                parameterValue.BoolValue = boolValue;
+                break;
+            case string stringValue:
+                parameterValue.StringValue = stringValue;
+                break;
+            case DateTime dateTimeValue:
+                parameterValue.TimestampValue = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTime(
+                    DateTime.SpecifyKind(dateTimeValue, DateTimeKind.Utc));
+                break;
+            case Guid guidValue:
+                parameterValue.GuidValue = guidValue.ToString();
+                break;
+            default:
+                parameterValue.StringValue = value.ToString() ?? string.Empty;
+                break;
+        }
+
+        return parameterValue;
     }
 
     /// <summary>Maps an engine column type to the protocol enum.</summary>
