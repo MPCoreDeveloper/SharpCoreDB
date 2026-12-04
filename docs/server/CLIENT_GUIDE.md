@@ -38,6 +38,16 @@ token or a client certificate for the methods that are not public (`Connect` and
 not attach it yourself, and a connection string without a password is rejected as
 `InvalidCredentials` rather than failing later.
 
+Need mutual TLS, a retry policy or a custom `HttpHandler`? Pass a pre-configured invoker and the client uses it
+instead of the channel it would build from the connection string — `Database`, `Username` and `Password` still
+drive the handshake:
+
+```csharp
+var channel = GrpcChannel.ForAddress("https://db.internal:5001", new GrpcChannelOptions { /* SslCredentials, … */ });
+await using var connection = new SharpCoreDBConnection(
+    "Database=appdb;Username=admin;Password=secret", channel);
+```
+
 ### Connection String Parameters
 
 | Parameter | Default | Description |

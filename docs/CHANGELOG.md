@@ -26,7 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GrpcMethodName` (`src/SharpCoreDB.Server.Core/Security/GrpcMethodName.cs`) is the new public
   `Service/Method` resolver both the interceptor and the RBAC map use, and
   `DatabaseAuthorizationService.HasAnyGrantsAsync` exposes the "does this principal own a grant at all" rule
-  that the interceptor now shares with `SessionManager`.
+  that the interceptor now shares with `SessionManager`. `SharpCoreDBConnection` also gained a
+  `(connectionString, CallInvoker)` constructor, so a caller can bring its own channel — client certificates,
+  retry policy, a custom `HttpHandler` — instead of the one the client builds from the connection string;
+  `SharpCoreDBConnectionAuthTests` drives the real client over a recording `CallInvoker` and asserts the
+  `authorization: Bearer …` metadata on `ExecuteNonQuery`, `ExecuteQuery`, `BeginTransaction`,
+  `CommitTransaction` and `RollbackTransaction` (and that it is absent when the server issues no token; 1 of
+  the 3 facts fails with the header injection disabled).
 
 ### Changed
 
