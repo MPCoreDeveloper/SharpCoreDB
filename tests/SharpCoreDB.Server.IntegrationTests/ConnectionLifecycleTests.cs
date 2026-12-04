@@ -6,6 +6,9 @@
 using Grpc.Core;
 using SharpCoreDB.Server.Protocol;
 using CoreDatabaseService = SharpCoreDB.Server.Core.DatabaseService;
+// Aliased rather than `using SharpCoreDB.Server.Core;`: that namespace also declares HealthStatus, which
+// would collide with SharpCoreDB.Server.Protocol.HealthStatus used below.
+using ProductVersion = SharpCoreDB.Server.Core.ProductVersion;
 
 namespace SharpCoreDB.Server.IntegrationTests;
 
@@ -45,7 +48,35 @@ public sealed class ConnectionLifecycleTests : IAsyncLifetime
         // Assert
         Assert.Equal(ConnectionStatus.Success, response.Status);
         Assert.False(string.IsNullOrWhiteSpace(response.SessionId));
-        Assert.Equal("1.5.0", response.ServerVersion);
+        // Derived, not the "1.5.0" literal this used to pin (see Connect_ReportsTheAssemblyProductVersion).
+        Assert.Equal(ProductVersion.Current, response.ServerVersion);
+    }
+
+    [Fact]
+    public async Task Connect_ReportsTheAssemblyProductVersion()
+    {
+        // Arrange — the handshake answered ServerVersion = "1.5.0" on a 2.3.1 build, so any client that shows
+        // the negotiated server version (SCDMS does) displayed a release many minors old. ProductVersion is
+        // the single resolver behind this field, the REST root document, the detailed health payload and the
+        // PostgreSQL-wire version() string.
+        var request = new ConnectRequest
+        {
+            DatabaseName = "testdb",
+            UserName = "admin",
+            Password = "admin123",
+            ClientName = "IntegrationTest",
+            ClientVersion = "1.0.0",
+        };
+        var assemblyVersion = typeof(ProductVersion).Assembly.GetName().Version!.ToString(3);
+
+        // Act
+        var response = await _service.Connect(request, TestServerCallContext.Create());
+
+        // Assert
+        Assert.Equal(ConnectionStatus.Success, response.Status);
+        Assert.Equal(ProductVersion.Current, response.ServerVersion);
+        Assert.Equal(assemblyVersion, response.ServerVersion);
+        Assert.NotEqual("1.5.0", response.ServerVersion);
     }
 
     [Fact]

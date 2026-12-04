@@ -3,6 +3,8 @@
 // Licensed under the MIT License.
 // </copyright>
 
+using ProductVersion = SharpCoreDB.Server.Core.ProductVersion;
+
 namespace SharpCoreDB.Server.IntegrationTests;
 
 /// <summary>
@@ -63,5 +65,23 @@ public sealed class ObservabilityContractTests : IAsyncLifetime
         Assert.True(health.Protocols.ContainsKey("rest"));
         Assert.True(health.TotalRequests >= 1);
         Assert.True(health.FailedRequests >= 1);
+    }
+
+    [Fact]
+    public void GetDetailedHealth_ReportsTheAssemblyProductVersion()
+    {
+        // Arrange — the payload hardcoded Version = "1.7.0", so a monitoring system (and SCDMS, which
+        // renders it) could not tell a 2.3.1 server from a 1.7.0 one. Every surface now reads the same
+        // resolver, ProductVersion.Current, and this pins the health payload to it.
+        var healthService = _fixture.GetHealthCheckService();
+        var assemblyVersion = typeof(ProductVersion).Assembly.GetName().Version!.ToString(3);
+
+        // Act
+        var health = healthService.GetDetailedHealth();
+
+        // Assert
+        Assert.Equal(ProductVersion.Current, health.Version);
+        Assert.Equal(assemblyVersion, health.Version);
+        Assert.NotEqual("1.7.0", health.Version);
     }
 }

@@ -19,10 +19,12 @@ namespace SharpCoreDB.Server.Core.Catalog;
 /// </summary>
 public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
 {
-    // Server version advertised to clients (pg_catalog `version()`). Derived from the assembly and the
-    // running runtime so it cannot go stale — it previously hardcoded a "1.7.0 on .NET 10" literal.
+    // Server version advertised to clients (pg_catalog `version()`). Derived through ProductVersion — the
+    // single resolver the REST root document, the detailed health payload and the gRPC ConnectResponse use
+    // too — so it cannot go stale: each of those call sites used to carry its own literal, and three of them
+    // had drifted by the 2.3.1 build.
     private static readonly string ServerVersion =
-        $"SharpCoreDB {typeof(PgCatalogService).Assembly.GetName().Version?.ToString(3) ?? "2.x"} on .NET {Environment.Version.Major} (PostgreSQL protocol compatible)";
+        $"SharpCoreDB {ProductVersion.Current} on .NET {Environment.Version.Major} (PostgreSQL protocol compatible)";
 
     // Catalog table/view names that this service handles
     private static readonly HashSet<string> KnownCatalogSources = new(StringComparer.OrdinalIgnoreCase)

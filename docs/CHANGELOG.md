@@ -5,6 +5,22 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+> **The container release path, and the version the server reports about itself.** Producing the 2.3.1 server
+> image for SCDMS (which pins the published container) turned up four defects; each is fixed here with a
+> red→green test or a live container check, and the image the workflow now publishes is
+> `ghcr.io/mpcoredeveloper/sharpcoredb-server:2.3.1` + `:latest` on `linux/amd64` and `linux/arm64`.
+
+### Fixed
+
+- **The server reported the wrong version of itself on three surfaces.** The REST root document and the detailed health payload both answered `"version": "1.7.0"`, and the gRPC `ConnectResponse.ServerVersion` answered `"1.5.0"`, on a `2.3.1` build — measured 2026-12-04 against the freshly built container (`{"name":"SharpCoreDB Server","version":"1.7.0",…}` from `curl -k https://localhost:8443/`), so a client that displays the negotiated server version shows a release nobody is running, and monitoring cannot tell a patched server from an unpatched one. The four surfaces now read one resolver, `ProductVersion.Current` (`src/SharpCoreDB.Server.Core/ProductVersion.cs`), which the PostgreSQL-wire `version()` string had already been fixed to do on its own — that copy is folded in too. Pinned by `ConnectionLifecycleTests.Connect_ReportsTheAssemblyProductVersion` and `ObservabilityContractTests.GetDetailedHealth_ReportsTheAssemblyProductVersion` (3 of the 6 focused cases failed with the literals restored).
+- **No container image could be published for a release that carries no `v*` tag**, which is how 2.2.0, 2.2.1, 2.3.0 and 2.3.1 all shipped: `.github/workflows/docker-publish.yml` only fired on a tag push, so GHCR still answered `latest` = `2.1.4` while `master` was three releases past it — and SCDMS had to pin the stale tag. The workflow now also accepts a `version` on `workflow_dispatch` (publishes `<version>` + `latest`; an empty `version` still publishes only the short SHA, so a scratch build cannot move `latest`), and a last step reads the version back out of the pushed image's `org.opencontainers.image.version` label and its `/app/.project-version`.
+- **The container compiled the server differently from every package and from CI.** `Directory.Build.targets` was not copied into the build context, so `Features=runtime-async=on` — the repository-wide .NET 11 Runtime Async switch — was absent from the image's `net11.0` build.
+- **A hardcoded `ARG VERSION=2.1.4` in the Dockerfile labelled every image built without `--build-arg` with a version superseded three releases earlier.** The build now reads `<Version>` from `src/SharpCoreDB.Server/SharpCoreDB.Server.csproj` (before the restore, so a mismatch fails in seconds rather than after a full build), refuses to build when a passed `VERSION` disagrees with it, and writes the project version into the image. `dev` is the default, so a local build never claims a release it is not. Verified both ways: `--build-arg VERSION=9.9.9` fails with `image version '9.9.9' does not match the project version '2.3.1'`, `--build-arg VERSION=2.3.1` labels `2.3.1` and reports `2.3.1` in `/app/.project-version`.
+- **The local Docker test harness could never become healthy.** `scripts/test-server-docker.ps1` wrote the dev PFX password into `Server__Security__TlsPrivateKeyPath`, which the server only reads for PEM certificates, instead of `Server__Security__TlsCertificatePassword` — so Kestrel opened a password-protected PFX without a password and threw during startup. Both the script and `docker-compose.override.local.yml` now set the password where it is read; the container reaches `healthy` and answers `https://localhost:8443/health` with `200 Healthy`.
+- **The image advertised two of its three listeners.** `EXPOSE` listed gRPC (5001) and the HTTPS API (8443) while the PostgreSQL-wire binary protocol listens on 5433 by default (`EnableBinaryProtocol`), so publishing that endpoint needed a guess. `EXPOSE` and the sample compose file now include 5433.
+
 ## [2.3.1] - 2026-12-04
 
 > **The transaction-and-ALTER patch.** Five defects found by re-running [#546](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/546)'s

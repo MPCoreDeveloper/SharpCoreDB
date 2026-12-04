@@ -7,10 +7,18 @@
 # repo's SDK pin can never fail the container build on a missing SDK. `sdk:11.0` / `aspnet:11.0` resolve
 # to the GA images since 2026-11-10 and carry the runtime that .NET 11 Runtime Async compiles against.
 FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
+
+# The released version, passed by .github/workflows/docker-publish.yml. `dev` is the honest default for
+# a local build: the previous hardcoded `ARG VERSION=2.1.4` labelled every image built without the
+# argument with a version that had been superseded three releases earlier (2.1.4 → 2.3.1).
+ARG VERSION=dev
 WORKDIR /src
 
-# Copy solution-level files first for layer caching
-COPY Directory.Build.props Directory.Packages.props* ./
+# Copy solution-level files first for layer caching. Directory.Build.targets is not optional: it carries
+# the repository's .NET 11 Runtime Async switch (Features=runtime-async=on for every net11.0 project), so
+# leaving it out of the build context compiled the server in this image differently from the packages
+# and from CI.
+COPY Directory.Build.props Directory.Build.targets Directory.Packages.props* ./
 COPY *.sln ./
 
 # Copy project files (restore layer)
@@ -29,6 +37,23 @@ COPY src/SharpCoreDB.EntityFrameworkCore/SharpCoreDB.EntityFrameworkCore.csproj 
 COPY src/SharpCoreDB.Provider.Sync/SharpCoreDB.Provider.Sync.csproj src/SharpCoreDB.Provider.Sync/
 COPY src/SharpCoreDB.Data.Provider/SharpCoreDB.Data.Provider.csproj src/SharpCoreDB.Data.Provider/
 
+# Release identity comes from the project file — the one place a released version is declared. This runs
+# before the restore on purpose: a version that does not match the code must fail in seconds, not after a
+# full build. The value the build actually produces is written into the image (.project-version) further
+# down, so an image can never be tagged with a version its code does not carry.
+RUN declared="$(dotnet msbuild src/SharpCoreDB.Server/SharpCoreDB.Server.csproj -getProperty:Version | tr -d '\r' | tail -n 1 | tr -d '[:space:]')" \
+    && if [ -z "$declared" ]; then \
+         echo "ERROR: src/SharpCoreDB.Server/SharpCoreDB.Server.csproj declares no <Version>." >&2; \
+         exit 1; \
+       fi \
+    && if [ "$VERSION" != "dev" ] && [ "$VERSION" != "$declared" ]; then \
+         echo "ERROR: image version '$VERSION' does not match the project version '$declared'." >&2; \
+         echo "       Publish the version SharpCoreDB.Server.csproj declares, or bump the project first." >&2; \
+         exit 1; \
+       fi \
+    && echo "SharpCoreDB.Server project version: $declared (image version label: $VERSION)" \
+    && printf '%s\n' "$declared" > /src/.project-version
+
 RUN dotnet restore src/SharpCoreDB.Server/SharpCoreDB.Server.csproj
 
 # Copy source and publish
@@ -38,9 +63,14 @@ RUN dotnet publish src/SharpCoreDB.Server/SharpCoreDB.Server.csproj \
     -o /app/publish \
     --no-restore
 
+# The version the build verified above travels with the code, so `cat /app/.project-version` in a running
+# container answers which source version the image was built from — even for a local build labelled `dev`.
+RUN cp /src/.project-version /app/publish/.project-version
+
 # ── Stage 2: Runtime ──
 FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS runtime
-ARG VERSION=2.1.4
+# Must match src/SharpCoreDB.Server/SharpCoreDB.Server.csproj; the build stage above fails if it does not.
+ARG VERSION=dev
 WORKDIR /app
 
 # Install runtime dependencies for health checks
@@ -80,8 +110,10 @@ ENV ASPNETCORE_URLS="https://+:5001;https://+:8443" \
     DOTNET_EnableDiagnostics=0 \
     DOTNET_gcServer=1
 
-# Expose gRPC (5001) and HTTPS API (8443) ports
-EXPOSE 5001 8443
+# Expose gRPC (5001) and HTTPS API (8443) ports. 5433 is the PostgreSQL-wire binary protocol listener, which
+# ServerConfiguration enables by default (EnableBinaryProtocol, BinaryProtocolPort = 5433) — leaving it out
+# of EXPOSE hid a working endpoint from anyone reading the image, so publishing it needed a guess.
+EXPOSE 5001 8443 5433
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

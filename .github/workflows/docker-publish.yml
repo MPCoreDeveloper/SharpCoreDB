@@ -1,3 +1,22 @@
+# SharpCoreDB server container → ghcr.io/mpcoredeveloper/sharpcoredb-server.
+#
+# Two ways in:
+#   * the push of a `v*` release tag (v2.0* excluded: that line is parked on release/v2.0 with its own
+#     net10.0 Dockerfile). Publishes `<version>` and `latest`.
+#   * `workflow_dispatch` with `version` filled in — the path for a release that carries no git tag.
+#     Publishes the same two tags. An empty `version` publishes the short SHA only, so a scratch build
+#     can never move `latest`.
+#
+# Why the manual path exists (measured 2026-12-04): four releases — 2.2.0, 2.2.1, 2.3.0 and 2.3.1 — went
+# to NuGet.org without a `v*` tag ever being created, so this workflow never ran and GHCR still answered
+# `latest` = `2.1.4`. That stale tag is what SCDMS and `SCDMS.Aspire.Hosting` had to pin, and it is why
+# SCDMS's own docs recorded the 2.3.1 server image as "not published". A release is only finished when its
+# image exists, and the image must not depend on a tag somebody remembered to create.
+#
+# The published version must equal `<Version>` in src/SharpCoreDB.Server/SharpCoreDB.Server.csproj:
+# the Dockerfile fails the build when the two disagree, and the last step here reads the version back out
+# of the pushed image, so tag, code and version label cannot drift apart.
+
 name: Docker
 
 on:
@@ -7,6 +26,15 @@ on:
     # that line is parked on release/v2.0 with its own net10.0 Dockerfile.
     tags: [ 'v*', '!v2.0*' ]
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version to publish, e.g. 2.3.1 (tags <version> and latest). Empty = the commit SHA, tagged with that SHA only.'
+        required: false
+        default: ''
+      reason:
+        description: 'Why this publish is needed (recorded in the run summary).'
+        required: false
+        default: 'Publish the release image'
 
 env:
   REGISTRY: ghcr.io
@@ -16,6 +44,7 @@ jobs:
   build-and-push:
     name: Build & push SharpCoreDB server image
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
@@ -27,15 +56,37 @@ jobs:
     - name: Compute image tags
       id: meta
       shell: pwsh
+      env:
+        REF_TYPE: ${{ github.ref_type }}
+        REF_NAME: ${{ github.ref_name }}
+        SHA: ${{ github.sha }}
+        INPUT_VERSION: ${{ inputs.version }}
       run: |
-        $version = if ("${{ github.ref_type }}" -eq 'tag') { "${{ github.ref_name }}".TrimStart('v') } else { "${{ github.sha }}".Substring(0, 7) }
-        $tags = @("${{ env.IMAGE_NAME }}:$version")
-        if ("${{ github.ref_type }}" -eq 'tag') {
+        $release = $false
+        if ($env:REF_TYPE -eq 'tag') {
+          $version = $env:REF_NAME.TrimStart('v')
+          $release = $true
+        }
+        elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_VERSION)) {
+          $version = $env:INPUT_VERSION.Trim()
+          $release = $true
+        }
+        else {
+          $version = $env:SHA.Substring(0, 7)
+        }
+
+        if ($release -and $version -notmatch '^[0-9]+(\.[0-9]+){2,3}(-[0-9A-Za-z.-]+)?$') {
+          throw "Version '$version' is not a release version (expected e.g. 2.3.1 or 2.1.0-RC.3)."
+        }
+
+        $tags = @("${{ env.IMAGE_NAME }}:${version}")
+        if ($release) {
           $tags += "${{ env.IMAGE_NAME }}:latest"
         }
-        Write-Host "Version: $version"
+        Write-Host "Version: ${version} (release: ${release})"
         Write-Host "Tags: $($tags -join ', ')"
-        "version=$version" >> $env:GITHUB_OUTPUT
+        "version=${version}" >> $env:GITHUB_OUTPUT
+        "release=$($release.ToString().ToLower())" >> $env:GITHUB_OUTPUT
         "tags=$($tags -join ',')" >> $env:GITHUB_OUTPUT
 
     - name: Set up QEMU
@@ -67,3 +118,41 @@ jobs:
           org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           org.opencontainers.image.version=${{ steps.meta.outputs.version }}
           org.opencontainers.image.revision=${{ github.sha }}
+
+    # Reads the version back out of the artifact a consumer would pull. The Dockerfile already refuses a
+    # build whose VERSION disagrees with the project, so this step catches the other half: a build-arg that
+    # never reached the label, or a `.project-version` that did not travel with the code.
+    - name: Verify the published image carries the release version
+      if: steps.meta.outputs.release == 'true'
+      shell: pwsh
+      env:
+        IMAGE: ${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
+        VERSION: ${{ steps.meta.outputs.version }}
+      run: |
+        docker pull --platform linux/amd64 $env:IMAGE
+        if ($LASTEXITCODE -ne 0) { throw "docker pull failed for $env:IMAGE" }
+
+        $label = (docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' $env:IMAGE | Out-String).Trim()
+        $code  = (docker run --rm --platform linux/amd64 --entrypoint cat $env:IMAGE /app/.project-version | Out-String).Trim()
+        Write-Host "image label version:  $label"
+        Write-Host "code project version: $code"
+
+        if ($label -ne $env:VERSION) { throw "The published image labels itself '$label', not '$env:VERSION'." }
+        if ($code -ne $env:VERSION) { throw "The code inside the published image is version '$code', not '$env:VERSION'." }
+
+    - name: Create release summary
+      if: always()
+      env:
+        REASON: ${{ github.event_name == 'workflow_dispatch' && inputs.reason || 'Release tag' }}
+      run: |
+        {
+          echo "## SharpCoreDB server container"
+          echo ""
+          echo "- Trigger: \`${{ github.event_name }}\` by @${{ github.actor }}"
+          echo "- Reason: ${REASON}"
+          echo "- Version: \`${{ steps.meta.outputs.version }}\` (release: \`${{ steps.meta.outputs.release }}\`)"
+          echo "- Tags: \`${{ steps.meta.outputs.tags }}\`"
+          echo "- Platforms: \`linux/amd64\`, \`linux/arm64\`"
+          echo ""
+          echo "Pull: \`docker pull ${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}\`"
+        } >> "$GITHUB_STEP_SUMMARY"

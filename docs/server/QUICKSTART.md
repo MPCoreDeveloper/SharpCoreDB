@@ -23,7 +23,7 @@ docker compose -f src/SharpCoreDB.Server/docker-compose.yml up -d
 
 ```bash
 curl -fsk https://localhost:8443/api/v1/health
-# → {"status":"healthy","version":"1.7.0",...}
+# → {"status":"healthy","version": "2.3.1",...}
 ```
 
 ### 3. Execute Your First Query

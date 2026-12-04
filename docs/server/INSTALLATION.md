@@ -87,6 +87,7 @@ The `docker-compose.yml` exposes two ports:
 | 5001 | gRPC (HTTP/2 + HTTP/3) | Primary protocol — high-performance streaming |
 | 8443 | HTTPS REST API | Secondary — JSON/HTTP for web clients |
 | 8443 | WebSocket (`/ws`) | Tertiary — real-time JSON streaming |
+| 5433 | PostgreSQL wire (binary) | External — `EnableBinaryProtocol`, on by default; add `-p 5433:5433` (the image `EXPOSE`s it) |
 
 #### Environment Variables
 
@@ -112,7 +113,7 @@ environment:
 ### Build Custom Image
 
 ```bash
-docker build -t sharpcoredb/server:1.7.0 -f src/SharpCoreDB.Server/Dockerfile .
+docker build -t sharpcoredb-server:local -f src/SharpCoreDB.Server/Dockerfile .
 ```
 
 ---
@@ -343,7 +344,7 @@ After installing on any platform, verify the server is running:
 curl -fsk https://localhost:8443/api/v1/health
 
 # Expected response:
-# {"status":"healthy","timestamp":"...","version":"1.7.0",...}
+# {"status":"healthy","timestamp":"...","version": "2.3.1",...}
 
 # 2. Detailed health (no auth required)
 curl -fsk https://localhost:8443/api/v1/health/detailed
