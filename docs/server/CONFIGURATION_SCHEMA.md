@@ -304,12 +304,13 @@ the effective configuration — the shipped `appsettings.json` sets them all.
 ## 6. Docker
 
 The published image is `ghcr.io/mpcoredeveloper/sharpcoredb-server`, built by
-`.github/workflows/docker-publish.yml` in two ways: on a `v*` tag push (excluding the parked `v2.0*` line),
-and by `workflow_dispatch` with the `version` input filled in — the path for a release that carries no tag,
-which is how 2.2.0 … 2.3.1 shipped. Both publish `<version>` and `latest` for `linux/amd64` and
-`linux/arm64`. The version passed must equal `<Version>` in
-`src/SharpCoreDB.Server/SharpCoreDB.Server.csproj`; the Dockerfile refuses the build otherwise and the
-workflow verifies the label and the code version of the pushed image.
+`.github/workflows/docker-publish.yml` in three ways: **automatically** when `CI/CD Pipeline` finishes green
+on `master` (the release path — it reads `<Version>` from `SharpCoreDB.Server.csproj` and skips the build
+when GHCR already carries that tag), on a `v*` tag push (excluding the parked `v2.0*` line), and by
+`workflow_dispatch` with the `version` input when a release has to be re-published. The release paths
+publish `<version>` and `latest` for `linux/amd64` and `linux/arm64`; the version must equal `<Version>` in
+`src/SharpCoreDB.Server/SharpCoreDB.Server.csproj` — the Dockerfile refuses the build otherwise, and the
+workflow reads the version label and the code version back out of the pushed image.
 
 ```yaml
 services:

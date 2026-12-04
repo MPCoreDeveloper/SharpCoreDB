@@ -9,8 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 > **The container release path, and the version the server reports about itself.** Producing the 2.3.1 server
 > image for SCDMS (which pins the published container) turned up six defects; each is fixed here with a
-> red→green test or a live container check, and the image the workflow now publishes is
+> red→green test or a live container check. The image is now produced by the release itself:
 > `ghcr.io/mpcoredeveloper/sharpcoredb-server:2.3.1` + `:latest` on `linux/amd64` and `linux/arm64`.
+
+### Changed
+
+- **The server container is part of the release now, instead of a manual afterthought.** `docker-publish.yml`
+  also triggers on a green `CI/CD Pipeline` run on `master`: it reads `<Version>` from
+  `SharpCoreDB.Server.csproj`, publishes `<version>` + `latest` when GHCR does not already carry that tag,
+  and skips the multi-arch build when it does (so every other master push costs one registry call, and a
+  failed CI run never publishes). `scripts/validate-docker-workflow.ps1` runs the workflow's real
+  tag/version script block against five simulated events — the tag, dispatch-with-version, dispatch-without,
+  the green-master path and a nonsense version — and is a step of the ubuntu CI leg. Proved red by removing
+  the tag's `TrimStart('v')` (1 of 5 cases failed) and green after restoring it. `docs/CONTRIBUTING.md`'s
+  release process now lists the image as a release output rather than a follow-up step.
 
 ### Fixed
 
