@@ -504,6 +504,11 @@ public partial class Table : ITable, IDisposable
         // v2: schema changed — invalidate the cached StructRow schema.
         _cachedVariableSchema = null;
 
+        // The fixed-width record layout is positional: a new column changes every record's width, so the
+        // cached layout must be recomputed or the next read decodes the old records with the new column
+        // list and throws IndexOutOfRangeException (issue #546 follow-up).
+        _fixedWidthLayout = null;
+
         // Handle UNIQUE constraint
         if (columnDef.IsUnique)
         {
@@ -538,6 +543,10 @@ public partial class Table : ITable, IDisposable
 
         if (PrimaryKeyIndex > idx)
             PrimaryKeyIndex--;
+
+        // A dropped column changes every record's width; the cached positional layout has to go with it.
+        _fixedWidthLayout = null;
+        _cachedVariableSchema = null;
 
         UniqueConstraints.RemoveAll(uc => uc.Any(c => c.Equals(columnName, StringComparison.OrdinalIgnoreCase)));
         ForeignKeys.RemoveAll(fk => fk.ColumnName.Equals(columnName, StringComparison.OrdinalIgnoreCase));

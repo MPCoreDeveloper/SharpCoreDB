@@ -103,6 +103,60 @@ public sealed class AdoNetProviderTransactionTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("directory")]
+    [InlineData("single-file")]
+    public void Commit_OnTheSameConnection_SeesTheCommittedRows(string mode)
+    {
+        // Issue #546 follow-up: `Database.EndBatchUpdate` rebuilt the primary-key index by clearing it and then
+        // looking each row's storage position up in that same, now empty, index — so nothing was re-indexed and
+        // every read through the still-open connection returned no rows (the reopen-based cases above missed it
+        // because reopening rebuilds the index from storage).
+        var connectionString = NewDatabase(mode);
+
+        using var connection = new SharpCoreDBConnection(connectionString);
+        connection.Open();
+        Execute(connection, "CREATE TABLE tx_people (id INTEGER PRIMARY KEY, name TEXT)");
+        Execute(connection, "INSERT INTO tx_people (id, name) VALUES (1, 'Ada')");
+
+        using (var transaction = connection.BeginTransaction())
+        {
+            Execute(connection, "INSERT INTO tx_people (id, name) VALUES (2, 'Bob')");
+            transaction.Commit();
+        }
+
+        Assert.Equal(new[] { "1:Ada", "2:Bob" }, ReadRows(connection, "SELECT id, name FROM tx_people ORDER BY id"));
+    }
+
+    [Theory]
+    [InlineData("directory")]
+    [InlineData("single-file")]
+    public void Rollback_AfterAReopen_DiscardsTheInsertedRows(string mode)
+    {
+        // Issue #546 follow-up: the rollback removed the index entries but the record itself stayed in the file
+        // (append-only storage), so the reopen's index rebuild resurrected the "rolled back" row.
+        var connectionString = NewDatabase(mode);
+
+        using (var connection = new SharpCoreDBConnection(connectionString))
+        {
+            connection.Open();
+            Execute(connection, "CREATE TABLE tx_people (id INTEGER PRIMARY KEY, name TEXT)");
+            Execute(connection, "INSERT INTO tx_people (id, name) VALUES (1, 'Ada')");
+
+            using (var transaction = connection.BeginTransaction())
+            {
+                Execute(connection, "INSERT INTO tx_people (id, name) VALUES (2, 'Bob')");
+                transaction.Rollback();
+            }
+        }
+
+        using (var connection = new SharpCoreDBConnection(connectionString))
+        {
+            connection.Open();
+            Assert.Equal(new[] { "1:Ada" }, ReadRows(connection, "SELECT id, name FROM tx_people ORDER BY id"));
+        }
+    }
+
     private string NewDatabase(string mode)
     {
         var path = Path.Combine(_root, mode == "single-file" ? $"db_{Guid.NewGuid():N}.scdb" : $"db_{Guid.NewGuid():N}");

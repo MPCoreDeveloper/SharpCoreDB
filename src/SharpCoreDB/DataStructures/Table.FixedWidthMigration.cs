@@ -117,6 +117,94 @@ public partial class Table
     }
 
     /// <summary>
+    /// Rewrites every stored record after a schema change (<c>ALTER TABLE ADD/DROP COLUMN</c>) so the file
+    /// matches the table's current column set.
+    /// <para>
+    /// The fixed-width layout is positional: a record written for two columns cannot be decoded once the
+    /// table has three, and the decoder throws <c>IndexOutOfRangeException</c> on the next read — which is
+    /// what <c>ALTER TABLE t ADD COLUMN b TEXT</c> on a table with rows did before this method existed
+    /// (measured 2026-12-03; a reopen hid it because the load path rebuilds the layout from metadata).
+    /// The caller passes the rows it read <em>before</em> mutating the schema, because they can no longer
+    /// be read afterwards. The records are written to a temp file and swapped in atomically, the same
+    /// pattern as <see cref="MigrateToFixedWidth"/>.
+    /// </para>
+    /// </summary>
+    /// <param name="rowsBeforeSchemaChange">Rows read with the pre-change layout.</param>
+    internal void RewriteFixedWidthRecordsForSchemaChange(List<Dictionary<string, object>> rowsBeforeSchemaChange)
+    {
+        ArgumentNullException.ThrowIfNull(rowsBeforeSchemaChange);
+
+        rwLock.EnterWriteLock();
+        try
+        {
+            // A column added by the ALTER has no value in the rows read before it. SQLite fills the declared
+            // DEFAULT, and NULL when there is none — not the type's zero value an INSERT would use — so this
+            // resolves the added column itself rather than reusing the insert resolver.
+            for (int columnIndex = 0; columnIndex < Columns.Count; columnIndex++)
+            {
+                var column = Columns[columnIndex];
+                var value = ResolveAddedColumnValue(columnIndex);
+                foreach (var row in rowsBeforeSchemaChange)
+                {
+                    if (!row.ContainsKey(column))
+                    {
+                        row[column] = value;
+                    }
+                }
+            }
+
+            _fixedWidthLayout = null;
+
+            var records = new List<byte[]>(rowsBeforeSchemaChange.Count);
+            foreach (var row in rowsBeforeSchemaChange)
+            {
+                records.Add(SerializeRowFixedWidth(row));
+            }
+
+            WriteMigratedRecordsAndSwap(DataFile + ".alter.tmp", records);
+
+            Interlocked.Exchange(ref _cachedRowCount, rowsBeforeSchemaChange.Count);
+
+            if (PrimaryKeyIndex >= 0)
+            {
+                RebuildPrimaryKeyIndexFromDisk();
+            }
+        }
+        finally
+        {
+            rwLock.ExitWriteLock();
+        }
+    }
+
+    /// <summary>
+    /// The value an <c>ALTER TABLE … ADD COLUMN</c> gives the rows that already exist: an auto value, else the
+    /// declared <c>DEFAULT</c> (expression or constant, coerced to the column's type), else NULL — SQLite's rule.
+    /// </summary>
+    /// <param name="columnIndex">The added column's ordinal.</param>
+    /// <returns>The value for an existing row.</returns>
+    private object ResolveAddedColumnValue(int columnIndex)
+    {
+        if (columnIndex < IsAuto.Count && IsAuto[columnIndex])
+        {
+            return GenerateAutoValue(ColumnTypes[columnIndex], columnIndex);
+        }
+
+        if (columnIndex < DefaultExpressions.Count && DefaultExpressions[columnIndex] is { } expression)
+        {
+            return TypeConverter.CoerceToType(
+                TypeConverter.EvaluateDefaultExpression(expression, ColumnTypes[columnIndex]),
+                ColumnTypes[columnIndex]);
+        }
+
+        if (columnIndex < DefaultValues.Count && DefaultValues[columnIndex] is { } declared)
+        {
+            return TypeConverter.CoerceToType(declared, ColumnTypes[columnIndex]);
+        }
+
+        return DBNull.Value;
+    }
+
+    /// <summary>
     /// Writes the migrated fixed-width records to <paramref name="tempPath"/> and atomically swaps
     /// it over <see cref="DataFile"/>. Any leftover temp file from an earlier failed migration is
     /// removed first; on failure the temp file is cleaned up and the exception re-thrown.

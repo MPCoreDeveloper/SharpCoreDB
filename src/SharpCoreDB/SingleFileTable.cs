@@ -1403,6 +1403,32 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         }
     }
 
+    /// <summary>
+    /// Re-persists the row cache after <see cref="RollbackTransaction"/> restored it.
+    /// <para>
+    /// Issue #546 follow-up: the rollback restored the in-memory cache, but a row inserted inside the
+    /// transaction could already have reached the data block, so a reopen read it back — measured
+    /// 2026-12-03 with the ADO.NET provider on a <c>.scdb</c> database: 1 row in the session after
+    /// <c>Rollback()</c>, 2 rows after reopening. Writing the restored cache once, after the storage
+    /// transaction has been rolled back, makes the block match the rolled-back state instead of
+    /// whatever leaked out of the transaction.
+    /// </para>
+    /// </summary>
+    internal void PersistRestoredStateAfterRollback()
+    {
+        lock (_tableLock)
+        {
+            if (_rowCache is null)
+            {
+                return;
+            }
+
+            _isDirty = true;
+        }
+
+        FlushCache();
+    }
+
     /// <summary>Returns the ordinal string key for a row's primary key value, or null when the
     /// table has no PK / the value is null.</summary>
     private string? GetPkKey(Dictionary<string, object> row)
@@ -1754,11 +1780,15 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 else if (i < DefaultExpressions.Count && DefaultExpressions[i] is { } expression)
                 {
                     // A DEFAULT expression is evaluated per row, as SQLite does (issue #546).
-                    row[col] = TypeConverter.EvaluateDefaultExpression(expression, ColumnTypes[i]) ?? DBNull.Value;
+                    row[col] = TypeConverter.CoerceToType(
+                        TypeConverter.EvaluateDefaultExpression(expression, ColumnTypes[i]),
+                        ColumnTypes[i]);
                 }
                 else if (DefaultValues.Count > i && DefaultValues[i] is { } declared)
                 {
-                    row[col] = declared;
+                    // A folded constant default (`DEFAULT (2 * 3)`) arrives as the folded CLR type, which is
+                    // not necessarily the column's — the writer requires the column's own type (issue #546).
+                    row[col] = TypeConverter.CoerceToType(declared, ColumnTypes[i]);
                 }
                 else
                 {

@@ -6085,3 +6085,25 @@ The 1M point first read as a defect — same engine, same parameters, 96 % → 6
 
 - Verification: `SharpCoreDB.CI.slnf` **0 errors** (316 warnings, the standing noise) · core suite **3 142 / 0 / 1** · server integration **219 / 0 / 0** · documentation-consistency **9 / 0**.
 - NEXT: the merge into `master` (which runs `pack` and `publish.yml` → NuGet) is the owner's step — the branch `fix/546-schema-discovery-2.3.0` and its pull request are prepared and pushed; nothing else is open.
+
+### 2026-12-04 (session 93, addendum 6) — the published 2.3.0 failed the reporter's case: five defects fixed, 2.3.1 shipped
+
+- Session: 93 (addendum 6) — the closing rule caught what the green suite did not. `2.3.0` was published at 06:24 UTC, and re-running `%TEMP%\scdb-issue546-probe` against the **published** packages (4 combinations: directory/single-file × password/none) failed 2a/2b/3a/4a and then crashed on `DEFAULT (2 * 3)`.
+- Command(s): the probe against nuget.org `2.3.0` and against a `ProjectReference` build (identical failures → real code, not packaging) · `SharpCoreDB.Tests.exe -filterVSTest '…AdoNetProviderTransactionTests|…CreateTableDefaultValueTests|…AlterTableColumnShapeTests'` · the CI-filtered core suite · the server suite · `dotnet build SharpCoreDB.CI.slnf`.
+- Regime: GA SDK `11.0.100` / runtime `11.0.0`, Release, Windows 10.0.26300.
+- Verdict: **five defects, all fixed red→green, released as `2.3.1`.**
+
+**1. A committed transaction destroyed the primary-key index (the severe one).** `Table.RebuildPrimaryKeyIndexInternal` — called from `Database.EndBatchUpdate`, i.e. every ADO.NET `transaction.Commit()` — did `Index.Clear()` and then asked *that same index* for each row's storage position, so `Found` was always false and **nothing was re-inserted**. Reads resolve rows through this index, so every `SELECT` on a table with a PRIMARY KEY returned **zero rows for the rest of the connection's life**; a reopen recovered, which is exactly what the existing test did (it asserted after reopening) — that is why it was green. Now rebuilt from the storage engine's records (`GetAllRecords` + `ExtractPrimaryKeyStringFromRecord`, collation preserved), the same shape as the reopen and PageBased rebuilds.
+
+**2. A folded constant `DEFAULT` crashed the insert.** `INTEGER DEFAULT (2 * 3)` is folded to `long`; an `INTEGER` column is `Int32`; the fixed-width writer needs the column's own type → `InvalidCastException: Unable to cast object of type 'System.Int64' to type 'System.Int32'`. One coercion, `TypeConverter.CoerceToType`, now serves `Table.ResolveAbsentColumnValue` and `SingleFileTable.ApplyDefaults`.
+
+**3. A default read back from the metadata JSON was a `JsonElement`.** My own regression, introduced by (2): the coercion saw `JsonElement` and threw `… 'System.Text.Json.JsonElement' to type 'System.IConvertible'`. `CoerceToType` unwraps JSON scalars first.
+
+**4. Directory `ALTER TABLE … ADD/DROP COLUMN` left every row unreadable.** `FixedWidthCodec.DeserializeRow` threw `IndexOutOfRangeException` after `ADD COLUMN` on a table with rows: the positional layout was cached in `_fixedWidthLayout` and never invalidated, and the stored records still had the old width. `AddColumn`/`DropColumn` invalidate the layout, and the DDL reads the rows before the change, rewrites them under the new column set (temp file + atomic swap + index rebuild). An added column takes its declared `DEFAULT`, else NULL (SQLite's rule) — pinned by `AddColumn_OnATableWithRows_KeepsTheExistingRowsReadable` after the first attempt returned the type's zero value instead.
+
+**5. A rolled-back insert came back after a reopen.** Measured: 0 rows in the session after `Rollback()`, **1 row after reopening**, on both layouts. The record is already in the file (append-only storage) and the reopen rebuilds the PK index from the records, so the index-only rollback was undone. Directory: `RemoveInsertedRowsForRollback` tombstones the recorded storage positions (`storage.TombstoneRecords`) before `storage.Rollback()`, replacing the two duplicated loops (EF path and batch path). Single-file: `SingleFileTable.PersistRestoredStateAfterRollback` re-writes the restored cache after the storage transaction is rolled back.
+
+- Proof red→green: with `git stash push -- src` (tests kept), **8 of 32** focused cases failed — `Commit_OnTheSameConnection_…` (directory), `Rollback_AfterAReopen_…` (both), `Insert_FoldedArithmeticDefault_…` (directory), `Directory_Reopen_AppliesBothDefaultKinds…`, and 3 of the 4 `AlterTableColumnShapeTests`; restored, 32/32 pass.
+- Verification: core suite **3 153 / 0 / 1** (3 142 + 11) · server **219 / 0 / 0** · `SharpCoreDB.CI.slnf` **0 errors**.
+- Release: `2.3.0` → **`2.3.1`** in the 28 packable projects + `Directory.Packages.props`; CHANGELOG `[2.3.1]`, README, `PROJECT_STATUS` and the hub docs updated; the four-combination probe re-run against the published `2.3.1` before the issue is closed.
+- NEXT: owner-only — nothing technical is open on #546 once the 2.3.1 probe passes.
