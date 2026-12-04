@@ -589,6 +589,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
             IsAuto = t.IsAuto,
             IsNotNull = t.IsNotNull,
             DefaultValues = t.DefaultValues,
+            DefaultExpressions = t.DefaultExpressions,
             UniqueConstraints = t.UniqueConstraints,
             ForeignKeys = t.ForeignKeys,  // Added for Phase 1.2
             ColumnCollations = t.ColumnCollations,  // ✅ COLLATE Phase 1: Persist per-column collation

@@ -6,6 +6,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SharpCoreDB.Server.Core;
+using SharpCoreDB.Server.Core.Catalog;
 using SharpCoreDB.Server.Core.Observability;
 using SharpCoreDB.Server.Core.Security;
 using SharpCoreDB.Server.Core.Tenancy;
@@ -265,13 +266,26 @@ public sealed class DatabaseController(
         {
             await using var connection = await db.GetConnectionAsync(cancellationToken);
 
-            // Query actual table list from SharpCoreDB metadata
-            var dbTables = connection.Database.GetTables();
-            var tableInfos = dbTables.Select(t => new RestTableInfo
-            {
-                Name = t.Name,
-                Columns = [],
-            }).ToArray();
+            // Query actual table list and columns from the same reader the gRPC GetSchema RPC uses, so the two
+            // protocols cannot describe the same database differently. Up to now the REST endpoint returned every
+            // table with an empty column list (issue #546 follow-up).
+            var tableInfos = SchemaCatalog.ReadTables(connection.Database)
+                .Select(table => new RestTableInfo
+                {
+                    Name = table.Name,
+                    RowIdColumn = table.RowIdColumn,
+                    Columns = [.. table.Columns.Select((column, ordinal) => new ColumnInfo
+                    {
+                        Name = column.Name,
+                        Type = column.TypeName,
+                        Nullable = column.IsNullable,
+                        Ordinal = ordinal,
+                        IsPrimaryKey = column.IsPrimaryKey,
+                        IsUnique = column.IsUnique,
+                        IsAutoIncrement = column.IsAutoIncrement,
+                    })],
+                })
+                .ToArray();
 
             return Ok(new SchemaResponse
             {
@@ -649,6 +663,18 @@ public sealed record ColumnInfo
 
     /// <summary>Whether column is nullable.</summary>
     public required bool Nullable { get; init; }
+
+    /// <summary>Zero-based ordinal position in the table's column list.</summary>
+    public int Ordinal { get; init; }
+
+    /// <summary>Whether the column is part of the primary key.</summary>
+    public bool IsPrimaryKey { get; init; }
+
+    /// <summary>Whether the column has a single-column UNIQUE constraint.</summary>
+    public bool IsUnique { get; init; }
+
+    /// <summary>Whether the column is auto-generated.</summary>
+    public bool IsAutoIncrement { get; init; }
 }
 
 /// <summary>Execute request parameters.</summary>
@@ -727,6 +753,9 @@ public sealed record RestTableInfo
 
     /// <summary>Number of rows in table.</summary>
     public long? RowCount { get; init; }
+
+    /// <summary>Stable row locator for a table without a declared key, else null.</summary>
+    public string? RowIdColumn { get; init; }
 }
 
 /// <summary>Database list response.</summary>

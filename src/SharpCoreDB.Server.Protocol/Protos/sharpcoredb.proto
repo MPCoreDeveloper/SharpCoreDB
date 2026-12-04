@@ -167,6 +167,7 @@ message ColumnMetadata {
   int32 max_length = 4;  // For strings
   int32 precision = 5;   // For decimals
   int32 scale = 6;       // For decimals
+  int32 ordinal = 7;     // Zero-based ordinal position in TableSchema.columns (issue #546)
 }
 
 enum DataType {
@@ -379,6 +380,7 @@ message TableSchema {
   string name = 1;
   repeated ColumnMetadata columns = 2;
   repeated ConstraintSchema constraints = 3;
+  string row_id_column = 4;  // Documented stable row locator for a keyless table (issue #546)
 }
 
 message ConstraintSchema {
@@ -409,6 +411,8 @@ enum IndexType {
   HASH = 1;
   VECTOR_HNSW = 2;
   FULLTEXT = 3;
+  FLAT = 4;      // vector engine without a graph (added by issue #546)
+  DISKANN = 5;   // Vamana graph (added by issue #546)
 }
 
 message CreateTableRequest {

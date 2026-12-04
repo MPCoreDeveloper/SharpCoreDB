@@ -184,14 +184,6 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     // SHARPCOREDB_BATCH_LOG_PATH to redirect the log file).
     private static bool? _batchLogEnabled;
 
-    // Compiled ONCE (not per query): the previous Regex.Match(sql, pattern, ...) call here
-    // created a new Regex instance for EVERY single-file SELECT — a per-operation allocation
-    // of several hundred bytes on the single-file hot path.
-    private static readonly Regex PragmaTableInfoRegex = new(
-        @"^PRAGMA\s+table_info\s*\(\s*[""'`\[]?(\w+)[""'`\]]?\s*\)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled,
-        TimeSpan.FromSeconds(1));
-
     private static bool IsBatchLogEnabled()
     {
         if (_batchLogEnabled is not null)
@@ -281,11 +273,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         List<TableInfo> list = new(_tables.Count);
         foreach (var kvp in _tables)
         {
-            list.Add(new TableInfo
-            {
-                Name = kvp.Key,
-                Type = "TABLE"
-            });
+            list.Add(MetadataProjection.DescribeTable(kvp.Key, kvp.Value));
         }
 
         return list;
@@ -299,27 +287,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         if (!_tables.TryGetValue(tableName, out var table))
             return [];
 
-        var columns = table.Columns;
-        var types = table.ColumnTypes;
-        var collations = table.ColumnCollations;
-        List<ColumnInfo> list = new(columns.Count);
-
-        for (int i = 0; i < columns.Count; i++)
-        {
-            var collation = i < collations.Count ? collations[i] : CollationType.Binary;
-
-            list.Add(new ColumnInfo
-            {
-                Table = tableName,
-                Name = columns[i],
-                DataType = types[i].ToString(),
-                Ordinal = i,
-                IsNullable = true,
-                Collation = collation == CollationType.Binary ? null : collation.ToString().ToUpperInvariant()
-            });
-        }
-
-        return list;
+        return MetadataProjection.DescribeColumns(tableName, table, includeHidden: false);
     }
 
     public IDatabase Initialize(string dbPath, string masterPassword) => this;
@@ -436,11 +404,12 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             ];
         }
 
-        // PRAGMA table_info(tableName) — used by FluentMigrator ColumnExists / DefaultValueExists
-        var pragmaMatch = PragmaTableInfoRegex.Match(sql.Trim());
-        if (pragmaMatch.Success)
+        // PRAGMA table_info(tableName) — SQLite's schema probe, used by FluentMigrator ColumnExists /
+        // DefaultValueExists. Answered by SqlPragma, the same implementation directory storage uses, so both
+        // layouts report the same rows for the same DDL (issue #546).
+        if (SqlPragma.TryExecuteTableInfo(sql, _tables, out var pragmaRows))
         {
-            return ExecutePragmaTableInfo(pragmaMatch.Groups[1].Value);
+            return pragmaRows;
         }
 
         // sqlite_master index queries — used by FluentMigrator IndexExists
@@ -996,6 +965,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var uniqueConstraints = new List<List<string>>();
         var columnCheckExpressions = new List<string?>();
         var tableCheckConstraints = new List<string>();
+        var defaultValues = new List<object?>();
+        var defaultExpressions = new List<string?>();
 
         var colIndex = 0;
         // ✅ Use quote-aware splitting to handle DEFAULT values containing commas
@@ -1134,6 +1105,20 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             isNotNull.Add(notNull);
             isUnique.Add(unique);
 
+            // The declared DEFAULT, read by the same shared reader directory storage uses (issue #546).
+            SqlDefaultClause.TryRead(trimmed, out var declaredDefault, out var declaredDefaultExpression);
+            defaultValues.Add(declaredDefault);
+            defaultExpressions.Add(declaredDefaultExpression);
+
+            // A declared column-level UNIQUE is recorded as a constraint, not only as a flag: the flag cannot be
+            // told apart from an inline PRIMARY KEY's implied uniqueness after reopen, so the constraint list is
+            // what metadata discovery reports (issue #546) and what a future enforcement pass will read. The
+            // composite `UNIQUE (a, b)` form is recorded where it is parsed (table-level branch above).
+            if (unique && !isPrimary)
+            {
+                uniqueConstraints.Add([colName]);
+            }
+
             if (isPrimary)
             {
                 primaryKeyIndex = colIndex;
@@ -1154,6 +1139,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         table.TableCheckConstraints = tableCheckConstraints;
         table.UniqueConstraints = uniqueConstraints;
         table.ColumnCollations = columnCollations;
+        table.DefaultValues = defaultValues;
+        table.DefaultExpressions = defaultExpressions;
         // B6: forward the database config's fixed-width flag so new single-file tables store
         // binary fixed-width records (with the overflow block) instead of JSON rows.
         table.SetFixedWidthRecords(_options.DatabaseConfig?.FixedWidthRecordLayout ?? false);
@@ -1166,25 +1153,51 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         _tables[tableName] = table;
 
         // Register table schema with the directory manager so it persists on disk
-        var columnEntries = new List<ColumnDefinitionEntry>(columns.Count);
-        for (int i = 0; i < columns.Count; i++)
+        var columnEntries = BuildColumnEntries(table);
+        _tableDirectoryManager.CreateTable(table, 0, columnEntries, [], defaultValues, defaultExpressions);
+        _tableDirectoryManager.Flush();
+    }
+
+    /// <summary>
+    /// Builds the persisted column entries from the live table — the one place the single-file schema becomes
+    /// directory bytes, shared by <c>CREATE TABLE</c> and every <c>ALTER TABLE</c> that rewrites the column block.
+    /// </summary>
+    /// <param name="table">The table whose current schema is persisted.</param>
+    /// <returns>One entry per column, in ordinal order.</returns>
+    private static List<ColumnDefinitionEntry> BuildColumnEntries(SingleFileTable table)
+    {
+        var keyColumns = table.PrimaryKeyColumnIndexes;
+        var columnEntries = new List<ColumnDefinitionEntry>(table.Columns.Count);
+
+        for (int i = 0; i < table.Columns.Count; i++)
         {
             var flags = ColumnFlags.None;
-            if (primaryKeyIndexes.Contains(i)) flags |= ColumnFlags.PrimaryKey;
-            if (i < isAuto.Count && isAuto[i]) flags |= ColumnFlags.AutoIncrement;
-            if (i < isNotNull.Count && isNotNull[i]) flags |= ColumnFlags.NotNull;
-            if (i < isUnique.Count && isUnique[i]) flags |= ColumnFlags.Unique;
+            if (keyColumns.Contains(i)) flags |= ColumnFlags.PrimaryKey;
+            if (i < table.IsAuto.Count && table.IsAuto[i]) flags |= ColumnFlags.AutoIncrement;
+            if (i < table.IsNotNull.Count && table.IsNotNull[i]) flags |= ColumnFlags.NotNull;
+
+            // The CREATE parser writes Unique for a declared UNIQUE and for an inline PRIMARY KEY; the reopen path
+            // separates them with the PrimaryKey flag (LoadSchemaFromProvider), so the marker is preserved here.
+            if (keyColumns.Contains(i) ||
+                table.UniqueConstraints.Any(uc => uc.Count == 1 && uc[0].Equals(table.Columns[i], StringComparison.OrdinalIgnoreCase)))
+            {
+                flags |= ColumnFlags.Unique;
+            }
 
             var entry = new ColumnDefinitionEntry
             {
-                DataType = (uint)columnTypes[i],
+                DataType = (uint)table.ColumnTypes[i],
                 Flags = (uint)flags,
                 DefaultValueLength = 0,
                 CheckLength = 0
             };
-            SetColumnName(ref entry, columns[i]);
-            ColumnDefinitionEntry.SetCollation(ref entry, i < columnCollations.Count ? columnCollations[i] : CollationType.Binary);
-            if (primaryKeyIndexes.Contains(i))
+
+            SetColumnName(ref entry, table.Columns[i]);
+            ColumnDefinitionEntry.SetCollation(
+                ref entry,
+                i < table.ColumnCollations.Count ? table.ColumnCollations[i] : CollationType.Binary);
+
+            if (keyColumns.Contains(i))
             {
                 ColumnDefinitionEntry.MarkKeyModelled(ref entry);
             }
@@ -1192,7 +1205,20 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             columnEntries.Add(entry);
         }
 
-        _tableDirectoryManager.CreateTable(table, 0, columnEntries, []);
+        return columnEntries;
+    }
+
+    /// <summary>
+    /// Persists a single-file table's schema after an <c>ALTER TABLE</c>: the rows are flushed so the data block uses
+    /// the new shape, then the column block and the directory entry are rewritten. Without this the ALTER changed the
+    /// in-memory table only and a reopen lost it (issue #546 follow-up).
+    /// </summary>
+    /// <param name="table">The table whose altered schema is persisted.</param>
+    private void PersistSingleFileSchema(SingleFileTable table)
+    {
+        table.Flush();
+        _tableDirectoryManager.UpdateColumnDefinitions(
+            table, BuildColumnEntries(table), table.DefaultValues, table.DefaultExpressions);
         _tableDirectoryManager.Flush();
     }
 
@@ -1389,10 +1415,20 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         {
             var oldName = renameTo.Groups[1].Value;
             var newName = renameTo.Groups[2].Value;
-            if (_tables.TryGetValue(oldName, out var tbl))
+            if (_tables.TryGetValue(oldName, out var tblToRename))
             {
-                _tables.Remove(oldName);
-                _tables[newName] = tbl;
+                if (tblToRename is SingleFileTable singleFileTable)
+                {
+                    // A rename persists: the blocks are name-keyed, so they move with the table and the old name's
+                    // blocks are removed (issue #546 follow-up: this used to change the in-memory dictionary only).
+                    RenameSingleFileTable(oldName, newName, singleFileTable);
+                }
+                else
+                {
+                    _tables.Remove(oldName);
+                    tblToRename.Name = newName;
+                    _tables[newName] = tblToRename;
+                }
             }
             return;
         }
@@ -1407,27 +1443,30 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             var oldCol = renameCol.Groups[2].Value;
             var newCol = renameCol.Groups[3].Value;
             if (_tables.TryGetValue(tableName, out var tbl))
+            {
                 tbl.RenameColumn(oldCol, newCol);
+                if (tbl is SingleFileTable singleFile)
+                {
+                    PersistSingleFileSchema(singleFile);
+                }
+            }
             return;
         }
 
-        // ALTER TABLE tableName ADD [COLUMN] colName TYPE ...
+        // ALTER TABLE tableName ADD [COLUMN] colName TYPE ... [constraints]
         var addCol = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+[""'`\[]?(\w+)[""'`\]]?\s+ADD\s+(?:COLUMN\s+)?[""'`\[]?(\w+)[""'`\]]?\s+(\w+)",
+            @"ALTER\s+TABLE\s+[""'`\[]?(\w+)[""'`\]]?\s+ADD\s+(?:COLUMN\s+)?(?<definition>[^;]+)\s*;?\s*$",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (addCol.Success)
         {
             var tableName = addCol.Groups[1].Value;
-            var colName = addCol.Groups[2].Value;
-            var typeStr = addCol.Groups[3].Value.ToUpperInvariant();
-
-            // ✅ One shared affinity resolver (see SqlTypeAffinity) instead of a local copy. This legacy
-            // path never read the UseSqliteIntegerAffinity opt-in, so integer affinity keeps its
-            // historical Int32 mapping here.
-            var dataType = SqlTypeAffinity.Resolve(typeStr, useSqliteIntegerAffinity: false);
             if (_tables.TryGetValue(tableName, out var tbl))
             {
-                tbl.AddColumn(new ColumnDefinition { Name = colName, DataType = dataType.ToString() });
+                tbl.AddColumn(ParseAddedColumn(addCol.Groups["definition"].Value));
+                if (tbl is SingleFileTable singleFile)
+                {
+                    PersistSingleFileSchema(singleFile);
+                }
             }
             return;
         }
@@ -1441,39 +1480,101 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             var tableName = dropCol.Groups[1].Value;
             var colName = dropCol.Groups[2].Value;
             if (_tables.TryGetValue(tableName, out var tbl))
+            {
                 tbl.DropColumn(colName);
+                if (tbl is SingleFileTable singleFile)
+                {
+                    PersistSingleFileSchema(singleFile);
+                }
+            }
             return;
         }
     }
 
-    private List<Dictionary<string, object>> ExecutePragmaTableInfo(string tableName)
+    /// <summary>
+    /// Parses the column definition of an <c>ALTER TABLE … ADD COLUMN</c>: name, type, and the constraints the
+    /// single-file DDL understands — <c>NOT NULL</c>, <c>UNIQUE</c>, <c>AUTO</c>, <c>PRIMARY KEY</c>, <c>COLLATE</c>
+    /// and <c>DEFAULT</c> (through the shared <see cref="SqlDefaultClause"/> reader). Up to this change only the name
+    /// and type were read, so the added column lost every constraint (issue #546 follow-up).
+    /// </summary>
+    /// <param name="definition">The text after <c>ADD [COLUMN]</c>.</param>
+    /// <returns>The parsed column definition.</returns>
+    private static ColumnDefinition ParseAddedColumn(string definition)
     {
-        var result = new List<Dictionary<string, object>>();
-        if (!_tables.TryGetValue(tableName, out var table))
-            return result;
-
-        for (int i = 0; i < table.Columns.Count; i++)
+        var trimmed = definition.Trim();
+        var tokens = trimmed.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length < 2)
         {
-            var colName = table.Columns[i];
-            var dataType = i < table.ColumnTypes.Count ? table.ColumnTypes[i] : DataType.String;
-            var notNull = i < table.IsNotNull.Count && table.IsNotNull[i];
-            var isPk = table.PrimaryKeyIndex == i;
-            var dflt = (object?)null;
-            if (table.DefaultValues is { Count: > 0 } && i < table.DefaultValues.Count)
-                dflt = table.DefaultValues[i];
-
-            result.Add(new Dictionary<string, object>
-            {
-                ["cid"] = i,
-                ["name"] = colName,
-                ["type"] = DataTypeToSqlName(dataType),
-                ["notnull"] = notNull ? 1 : 0,
-                ["dflt_value"] = dflt ?? DBNull.Value,
-                ["pk"] = isPk ? 1 : 0
-            });
+            throw new InvalidOperationException(
+                $"ALTER TABLE … ADD COLUMN needs a name and a type: {definition}");
         }
 
-        return result;
+        var upper = trimmed.ToUpperInvariant();
+        SqlDefaultClause.TryRead(trimmed, out var defaultValue, out var defaultExpression);
+
+        return new ColumnDefinition
+        {
+            Name = tokens[0].Trim('"', '`', '[', ']', '\''),
+            DataType = SqlTypeAffinity.Resolve(tokens[1], useSqliteIntegerAffinity: false).ToString(),
+            IsAutoIncrement = upper.Contains("AUTO", StringComparison.Ordinal),
+            IsNotNull = upper.Contains("NOT NULL", StringComparison.Ordinal),
+            IsPrimaryKey = upper.Contains("PRIMARY", StringComparison.Ordinal) &&
+                           upper.Contains("KEY", StringComparison.Ordinal),
+            IsUnique = upper.Contains("UNIQUE", StringComparison.Ordinal),
+            DefaultValue = defaultValue,
+            DefaultExpression = defaultExpression,
+            Collation = ParseDeclaredCollation(upper),
+        };
+    }
+
+    /// <summary>
+    /// Persists <c>ALTER TABLE … RENAME TO</c> for a single-file table: the name-keyed column and index blocks are
+    /// copied, the rows are written under the new name, the directory entry is re-keyed and the old blocks removed.
+    /// </summary>
+    /// <param name="oldName">Current table name.</param>
+    /// <param name="newName">New table name.</param>
+    /// <param name="table">The live table.</param>
+    private void RenameSingleFileTable(string oldName, string newName, SingleFileTable table)
+    {
+        if (_tables.ContainsKey(newName))
+        {
+            throw new InvalidOperationException($"Table '{newName}' already exists.");
+        }
+
+        // Column and index blocks are name-keyed and unchanged by a rename; copy them byte-for-byte.
+        CopyBlock(oldName, newName, "columns");
+        CopyBlock(oldName, newName, "indexes");
+
+        // Rows (and the overflow arena) move through the table, which owns the row serialization.
+        var renamed = table.RenameTo(newName);
+
+        _tableDirectoryManager.RenameTable(oldName, newName);
+        _tableDirectoryManager.Flush();
+
+        // Only the renamed table should remain: drop the old name's blocks.
+        foreach (var suffix in new[] { "data", "overflow", "columns", "indexes" })
+        {
+            var oldBlock = $"table:{oldName}:{suffix}";
+            if (_storageProvider.BlockExists(oldBlock))
+            {
+                _storageProvider.DeleteBlockAsync(oldBlock).GetAwaiter().GetResult();
+            }
+        }
+
+        _tables.Remove(oldName);
+        _tables[newName] = renamed;
+    }
+
+    private void CopyBlock(string oldTableName, string newTableName, string suffix)
+    {
+        var oldBlock = $"table:{oldTableName}:{suffix}";
+        if (!_storageProvider.BlockExists(oldBlock))
+        {
+            return;
+        }
+
+        var bytes = _storageProvider.ReadBlockAsync(oldBlock).GetAwaiter().GetResult() ?? [];
+        _storageProvider.WriteBlockAsync($"table:{newTableName}:{suffix}", bytes).GetAwaiter().GetResult();
     }
 
     private List<Dictionary<string, object>> ExecuteSqliteMasterQuery(string sql)
@@ -1491,19 +1592,6 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         return [];
     }
-
-    private static string DataTypeToSqlName(DataType dt) => dt switch
-    {
-        DataType.Integer => "INTEGER",
-        DataType.Long => "BIGINT",
-        DataType.Real => "REAL",
-        DataType.Decimal => "DECIMAL",
-        DataType.DateTime => "DATETIME",
-        DataType.Blob => "BLOB",
-        DataType.Boolean => "BOOLEAN",
-        DataType.Guid => "TEXT",
-        _ => "TEXT"
-    };
 
     private void ExecuteDeleteInternal(string sql)
     {

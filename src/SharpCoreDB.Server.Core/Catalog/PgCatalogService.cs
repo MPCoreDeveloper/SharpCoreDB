@@ -150,10 +150,16 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
                 => HandleInformationSchemaSchemata(databaseName, out rows, out columns),
 
             var s when s.EndsWith("information_schema.table_constraints", StringComparison.OrdinalIgnoreCase)
-                    || s.EndsWith("information_schema.key_column_usage", StringComparison.OrdinalIgnoreCase)
-                    || s.EndsWith("information_schema.referential_constraints", StringComparison.OrdinalIgnoreCase)
-                    || s.EndsWith("information_schema.constraint_column_usage", StringComparison.OrdinalIgnoreCase)
-                => HandleEmptyCatalog(ConstraintColumns, out rows, out columns),
+                => HandleInformationSchemaConstraintView("table_constraints", normalized, database, out rows, out columns),
+
+            var s when s.EndsWith("information_schema.key_column_usage", StringComparison.OrdinalIgnoreCase)
+                => HandleInformationSchemaConstraintView("key_column_usage", normalized, database, out rows, out columns),
+
+            var s when s.EndsWith("information_schema.referential_constraints", StringComparison.OrdinalIgnoreCase)
+                => HandleInformationSchemaConstraintView("referential_constraints", normalized, database, out rows, out columns),
+
+            var s when s.EndsWith("information_schema.constraint_column_usage", StringComparison.OrdinalIgnoreCase)
+                => HandleInformationSchemaConstraintView("constraint_column_usage", normalized, database, out rows, out columns),
 
             var s when s.EndsWith("pg_tables", StringComparison.OrdinalIgnoreCase)
                 => HandlePgTables(normalized, tables, out rows, out columns),
@@ -291,6 +297,48 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
     }
 
     // --------------- information_schema handlers ---------------
+
+    /// <summary>
+    /// Answers one of the constraint views by executing it against the engine, which owns the single
+    /// implementation (<c>information_schema.table_constraints</c> and its siblings). The PostgreSQL-wire catalog
+    /// and a SQL client therefore cannot disagree — before this, the wire catalog answered these four views empty
+    /// (issue #546).
+    /// </summary>
+    private static bool HandleInformationSchemaConstraintView(
+        string viewName,
+        string sql,
+        IDatabase database,
+        out List<Dictionary<string, object?>> rows,
+        out List<string> columns)
+    {
+        var result = database.ExecuteQuery(sql);
+
+        columns = result.Count > 0
+            ? [.. result[0].Keys]
+            : [.. ConstraintViewFallbackColumns(viewName)];
+
+        rows = new List<Dictionary<string, object?>>(result.Count);
+        foreach (var row in result)
+        {
+            var copy = new Dictionary<string, object?>(row.Count, StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in row)
+            {
+                copy[pair.Key] = pair.Value;
+            }
+
+            rows.Add(copy);
+        }
+
+        return true;
+    }
+
+    private static string[] ConstraintViewFallbackColumns(string viewName) => viewName switch
+    {
+        "key_column_usage" => KeyColumnUsageColumns,
+        "referential_constraints" => ReferentialConstraintColumns,
+        "constraint_column_usage" => ConstraintColumnUsageColumns,
+        _ => ConstraintColumns,
+    };
 
     private static bool HandleInformationSchemaTables(
         string sql,
@@ -882,6 +930,26 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         "constraint_catalog", "constraint_schema", "constraint_name",
         "table_catalog", "table_schema", "table_name", "constraint_type",
         "is_deferrable", "initially_deferred", "enforced"
+    ];
+
+    private static readonly string[] KeyColumnUsageColumns =
+    [
+        "constraint_catalog", "constraint_schema", "constraint_name",
+        "table_catalog", "table_schema", "table_name", "column_name",
+        "ordinal_position", "position_in_unique_constraint"
+    ];
+
+    private static readonly string[] ReferentialConstraintColumns =
+    [
+        "constraint_catalog", "constraint_schema", "constraint_name",
+        "unique_constraint_catalog", "unique_constraint_schema", "unique_constraint_name",
+        "match_option", "update_rule", "delete_rule"
+    ];
+
+    private static readonly string[] ConstraintColumnUsageColumns =
+    [
+        "table_catalog", "table_schema", "table_name", "column_name",
+        "constraint_catalog", "constraint_schema", "constraint_name"
     ];
 
     private static readonly string[] PgIndexesColumns =

@@ -42,6 +42,16 @@ public partial class SqlParser
         TimeSpan.FromSeconds(1));
 
     /// <summary>
+    /// A trailing <c>OFFSET n</c> whose statement carries no LIMIT. SQLite rejects that statement
+    /// (<c>near "OFFSET": syntax error</c>); this engine used to ignore the OFFSET and return the first page,
+    /// which is worse than an error because a client could believe it received page 2 (issue #546).
+    /// </summary>
+    private static readonly Regex OffsetWithoutLimitRegex = new(
+        @"\bOFFSET\s+[+-]?\d+\s*;?\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromSeconds(1));
+
+    /// <summary>
     /// Detects actual SQL parameters (@p0, :param, ?) excluding @ symbols inside string literals.
     /// CRITICAL: Prevents false positives from email addresses like 'test@example.com'.
     /// Handles both single quotes and escaped quotes ('') inside string literals.
@@ -246,6 +256,13 @@ public partial class SqlParser
                 ExecuteDropTrigger(sql, parts, wal);
                 break;
 
+            // SQLite's schema-discovery pragmas. PRAGMA table_info is answered with rows by ExecuteQuery
+            // (SqlPragma); this branch keeps ExecuteSQL/ExecuteNonQuery from rejecting a pragma as an unknown
+            // statement, and names an unsupported one instead of echoing two upper-cased tokens.
+            case ("PRAGMA", _):
+                ExecutePragma(sql);
+                break;
+
             default:
                 throw new InvalidOperationException($"Unsupported SQL statement: {firstWord} {secondWord}");
         }
@@ -261,6 +278,15 @@ public partial class SqlParser
     private List<Dictionary<string, object>> ExecuteQueryInternal(string sql, string[] parts, bool noEncrypt = false)
     {
         if (parts.Length == 0) return [];
+
+        // ─── PRAGMA table_info(name) ──────────────────────────────────────
+        // SQLite's schema probe (and FluentMigrator's ColumnExists / DefaultValueExists). Issue #546: directory
+        // storage threw "Unsupported SQL statement: PRAGMA TABLE_INFO('PEOPLE')" while single-file storage
+        // answered it; both now answer through SqlPragma, the single implementation.
+        if (SqlPragma.TryExecuteTableInfo(sql, this.tables, out var pragmaRows))
+        {
+            return pragmaRows;
+        }
 
         // ─── WITH [RECURSIVE] CTE ─────────────────────────────────────────
         if (parts[0].Equals("WITH", StringComparison.OrdinalIgnoreCase))
@@ -840,10 +866,40 @@ public partial class SqlParser
         if (!this.tables.ContainsKey(tableName))
             throw new InvalidOperationException($"Table {tableName} does not exist");
 
-        var whereIdx = Array.IndexOf(selectParts, SqlConstants.WHERE);
+        var whereIdx = IndexOfKeyword(selectParts, SqlConstants.WHERE);
         var plan = GenerateQueryPlan(selectParts, tableName, whereIdx);
 
         Console.WriteLine($"EXPLAIN: {plan}");
+    }
+
+    /// <summary>
+    /// Handles a PRAGMA statement executed through <c>ExecuteSQL</c>/<c>ExecuteNonQuery</c>. <c>PRAGMA table_info</c>
+    /// is answered with rows through <see cref="SqlPragma"/> (the same implementation both storage layouts use);
+    /// a pragma this engine does not implement is named in the error instead of being reported as an unknown SQL
+    /// statement — the shape issue #546 saw for a pragma single-file storage already supported.
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    private void ExecutePragma(string sql)
+    {
+        if (SqlPragma.TryExecuteTableInfo(sql, this.tables, out var rows))
+        {
+            _pendingQueryResults = rows;
+            return;
+        }
+
+        var statement = sql.Trim().TrimEnd(';').Trim();
+        var remainder = statement.Length > "PRAGMA".Length ? statement["PRAGMA".Length..].Trim() : string.Empty;
+        int end = 0;
+        while (end < remainder.Length && !char.IsWhiteSpace(remainder[end]) && remainder[end] != '(' && remainder[end] != ';')
+        {
+            end++;
+        }
+
+        var name = end > 0 ? remainder[..end] : remainder;
+        throw new NotSupportedException(
+            $"PRAGMA {name.ToUpperInvariant()} is not supported. Supported: PRAGMA table_info(name). " +
+            "For schema discovery, IMetadataProvider.GetColumns() reports primary-key, unique, default, " +
+            "auto-increment and row-id information.");
     }
 
     /// <summary>
@@ -851,7 +907,7 @@ public partial class SqlParser
     /// </summary>
     private static string SelectFallbackTableName(string[] selectParts)
     {
-        var fromIdx = Array.IndexOf(selectParts, SqlConstants.FROM);
+        var fromIdx = IndexOfKeyword(selectParts, SqlConstants.FROM);
         if (fromIdx < 0 || fromIdx + 1 >= selectParts.Length)
             throw new InvalidOperationException("Invalid SELECT query for EXPLAIN");
 
@@ -927,6 +983,15 @@ public partial class SqlParser
     private List<Dictionary<string, object>> ExecuteSelectQuery(string sql, string[] parts, bool noEncrypt)
 #pragma warning restore S1172
     {
+        // SQLite has no OFFSET without LIMIT. Returning the first page instead of failing made a paged read
+        // silently repeat page 1 (issue #546): a client asked for rows after the first page and got the first one.
+        if (OffsetWithoutLimitRegex.IsMatch(sql) && !HasLimitKeyword(parts))
+        {
+            throw new ArgumentException(
+                "Invalid OFFSET clause: OFFSET requires a LIMIT (SQLite: 'near \"OFFSET\": syntax error'). " +
+                "Use 'LIMIT -1 OFFSET n' to skip rows without a row count.");
+        }
+
         // Check for sqlite_master query first
         if (sql.Contains("sqlite_master", StringComparison.OrdinalIgnoreCase))
         {
@@ -1009,7 +1074,7 @@ public partial class SqlParser
                  selectClause.Contains("MIN(", StringComparison.OrdinalIgnoreCase))
             return ExecuteAggregateQuery(selectClause, parts);
 
-        var fromIdx = Array.IndexOf(parts, SqlConstants.FROM);
+        var fromIdx = IndexOfKeyword(parts, SqlConstants.FROM);
         if (fromIdx < 0)
         {
             return ExecuteSelectLiteralQuery(selectClause);
@@ -1023,9 +1088,9 @@ public partial class SqlParser
             return HandleDerivedTable(sql, noEncrypt);
         }
 
-        var whereIdx = Array.IndexOf(parts, SqlConstants.WHERE);
-        var orderIdx = Array.IndexOf(parts, SqlConstants.ORDER);
-        var limitIdx = Array.IndexOf(parts, SqlConstants.LIMIT);
+        var whereIdx = IndexOfKeyword(parts, SqlConstants.WHERE);
+        var orderIdx = IndexOfKeyword(parts, SqlConstants.ORDER);
+        var limitIdx = IndexOfKeyword(parts, SqlConstants.LIMIT);
 
         string? whereStr = whereIdx > 0
             ? string.Join(" ", parts.Skip(whereIdx + 1).Take(CalculateWhereClauseEndIndex(orderIdx, limitIdx, parts.Length) - whereIdx - 1))
@@ -1762,7 +1827,7 @@ public partial class SqlParser
         if (!this.tables.ContainsKey(tableName))
             throw new InvalidOperationException($"Table {tableName} does not exist");
 
-        var whereIdx = Array.IndexOf(parts, SqlConstants.WHERE);
+        var whereIdx = IndexOfKeyword(parts, SqlConstants.WHERE);
         string? whereStr = whereIdx > 0 ? string.Join(" ", parts.Skip(whereIdx + 1)) : null;
 
         // ✅ FIX: Pass WHERE clause to table.Select() so EvaluateCondition() can handle IN operator correctly
@@ -1825,6 +1890,36 @@ public partial class SqlParser
         }
 
         throw new ArgumentException("Invalid LIMIT clause");
+    }
+
+    /// <summary>
+    /// Whether the tokenized statement carries a LIMIT keyword. Case-insensitive on purpose: the clause lookups
+    /// this guard runs beside used to be ordinal (<see cref="Array.IndexOf{T}(T[], T)"/>), so a lower-case
+    /// <c>limit</c> must not be mistaken for an absent one.
+    /// </summary>
+    private static bool HasLimitKeyword(string[] parts) => IndexOfKeyword(parts, SqlConstants.LIMIT) >= 0;
+
+    /// <summary>
+    /// Finds a SQL keyword in the tokenized statement, case-insensitively. SQL keywords are case-insensitive, but
+    /// <see cref="Array.IndexOf{T}(T[], T)"/> compares ordinally: every lower-case statement
+    /// (<c>select id from t limit 1</c>) missed its clauses and was answered as a literal SELECT — one row
+    /// containing the SELECT text (found while reproducing issue #546).
+    /// </summary>
+    /// <param name="parts">The tokenized statement.</param>
+    /// <param name="keyword">The keyword to find.</param>
+    /// <param name="start">The index to start at.</param>
+    /// <returns>The index of the keyword, or <c>-1</c>.</returns>
+    private static int IndexOfKeyword(string[] parts, string keyword, int start = 0)
+    {
+        for (int i = start; i < parts.Length; i++)
+        {
+            if (parts[i].Equals(keyword, StringComparison.OrdinalIgnoreCase))
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     private List<Dictionary<string, object>> HandleDerivedTable(string sql, bool noEncrypt, Dictionary<string, object?>? parameters = null)
@@ -2630,13 +2725,13 @@ public partial class SqlParser
             return ExecuteCountStar(parts);
         }
 
-        var fromIdx = Array.IndexOf(parts, SqlConstants.FROM);
+        var fromIdx = IndexOfKeyword(parts, SqlConstants.FROM);
         var tableName = fromIdx > 0 && fromIdx + 1 < parts.Length ? parts[fromIdx + 1] : null;
 
         if (tableName is null || !tables.ContainsKey(tableName))
             return results;
 
-        var groupIdx = Array.IndexOf(parts, "GROUP");
+        var groupIdx = IndexOfKeyword(parts, "GROUP");
         var groupByColumn = groupIdx > 0 && groupIdx + 2 < parts.Length && parts[groupIdx + 1].Equals(SqlConstants.BY, StringComparison.OrdinalIgnoreCase)
             ? parts[groupIdx + 2]
             : null;

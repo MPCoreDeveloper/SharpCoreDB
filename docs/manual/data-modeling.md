@@ -60,6 +60,21 @@ previous release did, so existing schemas are unaffected).
 Regression coverage: `DeclaredTypeAffinityTests` (the affinity and extraction tables, `CREATE TABLE`,
 `ALTER TABLE` on both storage modes, and the views that report `data_type`).
 
+### 4.1.2 Schema changes (`ALTER TABLE`)
+
+| Statement | Behaviour |
+|---|---|
+| `ALTER TABLE t ADD [COLUMN] c TYPE [constraints]` | appends the column. The constraints the DDL reads are `NOT NULL`, `UNIQUE`, `AUTO`, `PRIMARY KEY`, `COLLATE …` and `DEFAULT …`; existing rows take the declared default (NULL when there is none). Adding a `NOT NULL` column **without** a default to a table that already holds rows is rejected, as SQLite rejects it. |
+| `ALTER TABLE t DROP [COLUMN] c` | removes the column and its value from every row. A primary-key column cannot be dropped. |
+| `ALTER TABLE t RENAME COLUMN a TO b` | renames the column wherever it is referenced (rows, unique constraints, foreign keys). |
+| `ALTER TABLE t RENAME TO u` | renames the table. On single-file storage the name-keyed blocks move with it and the old name's blocks are removed. |
+
+Both storage layouts persist these. Directory storage rewrites the table's metadata; single-file storage flushes
+the rows in the new shape (the fixed-width record layout is positional, so an ADD/DROP re-serializes every record),
+rewrites the column block and re-keys the table directory entry. Before this the single-file engine changed the
+in-memory table only, so a reopen silently reverted the ALTER — pinned by `SingleFileAlterTableTests` (6 cases across
+both row layouts).
+
 ## 4.2 Primary keys & auto-generated IDs
 
 ```sql

@@ -24,22 +24,32 @@ Use it when you need:
 - Fast embedded storage with **AES-256-GCM encryption** and ACID guarantees
 - A secure network database via **gRPC (HTTP/2 + HTTP/3)**
 - Built-in **vector search**, **advanced analytics**, and **GraphRAG/graph algorithms**
-- A production-focused stack validated by **4,968 tests across all 17 test projects (0 failed,
-  1 skipped, measured 2026-11-30)**, including the write-path regression gate and the reopen
-  round-trip matrix
+- A production-focused stack validated by the core suite (**3 142 / 0 failed / 1 skipped**), the server
+  integration suite (**219 / 0 / 0**) and the regression canaries — all measured 2026-12-03 — including the
+  write-path regression gate and the reopen round-trip matrix
 
-> **Current release: v2.2.1 (2026-11-30) — the .NET 11 / C# 15 line, on `master`.** The quality patch on top
-> of 2.2.0: four new test suites over public surfaces that had none (`PageBasedAdapter`,
-> `CorruptionDetector`, `SimdHelper`, single-file key moves), and **six defects they found, all fixed
-> red→green** — storage-provider **read-your-writes** (`WriteBlockAsync` queues, `ReadBlockAsync` read the
-> file anyway, saw zeros and then "self-healed" the registry to match, losing the block),
-> `PageBasedAdapter` persistence on dispose, single-file **UPDATE statement atomicity** on all four paths,
-> **RTRIM** and collation-aware key uniqueness (`NOCASE` keys canonicalise), `HorizontalSum` on 4–7-element
-> spans, and `DeserializeBatchDouble`'s null flags. Also includes the closing owner-decision work (D1=A
-> composite keys, D2=A `COLLATE`), 24 SonarCloud S3358 refactors, and the two central package-version
-> entries that were missing (`Search`, `HybridSearch`). Validated by **4,968 tests / 0 failed / 1 skipped
-> across all 17 test projects**, line coverage **49.00 %** (engine assembly 56.92 %) and the write-path gate
-> **PASSED** (8/8 capability metrics `ok`). Full notes:
+> **Current release: v2.3.0 (2026-12-03) — the .NET 11 / C# 15 line, on `master`.** The **schema-discovery
+> release**: a client can now find out what a table *is* before it edits it. `IMetadataProvider` gained the
+> key identity (`ColumnInfo.IsPrimaryKey`/`IsUnique`/`IsAutoIncrement`/`DefaultValue`/`DefaultExpression`,
+> `TableInfo.PrimaryKeyColumns`/`UniqueConstraints`/`RowIdColumn`), `PRAGMA table_info(name)` answers on
+> **both** storage layouts, `information_schema`'s five constraint views are populated instead of empty, and
+> the gRPC **`GetSchema`** RPC (declared but never implemented) plus REST `/api/v1/schema` now return real
+> columns, keys, constraints and indexes — all three from one reader, so no protocol can describe a table
+> differently. `CREATE TABLE … DEFAULT` is parsed, enforced and persisted on both layouts (constants *and*
+> the expressions the engine evaluates), a column-level `REFERENCES` is honoured, a bare `OFFSET` is
+> rejected instead of silently ignored, lower-case SQL keeps its clauses, and **single-file `ALTER TABLE`
+> now persists** (ADD/DROP/RENAME COLUMN, `RENAME TO`). Every item was reproduced red→green; the reporter's
+> case is [issue #546](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/546). Validated by the core
+> suite **3 142 / 0 failed / 1 skipped** and the server integration suite **219 / 0 / 0** (2026-12-03), with
+> the reopen round-trip matrix, format-compat and single-file/directory parity canaries green. Full notes:
+> [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.0]`.
+
+> **Previous release — v2.2.1 (2026-11-30) — the .NET 11 / C# 15 line.** A quality patch: four new test
+> suites over public surfaces that had none (`PageBasedAdapter`, `CorruptionDetector`, `SimdHelper`,
+> single-file key moves) and **six defects they found, all fixed red→green** — storage-provider
+> **read-your-writes**, `PageBasedAdapter` persistence on dispose, single-file **UPDATE atomicity**, **RTRIM**
+> and collation-aware key uniqueness, `HorizontalSum` on 4–7-element spans, and `DeserializeBatchDouble`'s
+> null flags — plus the closing owner-decision work (composite keys, `COLLATE` persistence). Notes:
 > [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.2.1]`.
 
 > **Previous release — v2.2.0 (2026-11-28) — the .NET 11 / C# 15 line.** A minor release with
@@ -127,17 +137,17 @@ Use it when you need:
 
 ## Requirements and the two release lines
 
-| | **v2.2.1 — this line (`master`)** | **v2.0.0.3 — parked line (`release/v2.0`)** |
+| | **v2.3.0 — this line (`master`)** | **v2.0.0.3 — parked line (`release/v2.0`)** |
 |---|---|---|
 | Target framework | `net11.0` only (every project under `src`) | `net10.0` |
 | Language | C# 15 (`LangVersion=preview`, always on) | C# 14 |
 | SDK | .NET 11 GA, pinned in `global.json` (`11.0.100`, `rollForward: latestPatch`) | .NET 10 (`10.0.x`) |
 | Pipeline | `.github/workflows/ci.yml` | `.github/workflows/ci-net10.yml` |
-| Packages | `2.2.1` — the 28 packable projects under `src` | `2.0.0.3` |
+| Packages | `2.3.0` — the 28 packable projects under `src` | `2.0.0.3` |
 | Status | current release, receives new work | servicing only |
 
 - **Pick one line per solution.** The package references are line-specific: a `net10.0` project uses the
-  `2.0.0.x` packages, a `net11.0` project the `2.2.x` ones. Do not mix them in one solution.
+  `2.0.0.x` packages, a `net11.0` project the `2.3.x` ones. Do not mix them in one solution.
 - **The .NET 11 SDK is required to build** — the `global.json` pin is deliberate and `dotnet test` is not
   this repository's runner (Microsoft.Testing.Platform is; run the built test executable, or see
   [`docs/INDEX.md`](docs/INDEX.md)).
@@ -169,7 +179,36 @@ Use it when you need:
 
 ---
 
-## What's new in v2.2.1 (current release)
+## What's new in v2.3.0 (current release)
+
+**A client can finally describe the table it is editing — and the schema it changes survives the reopen.**
+[Issue #546](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/546) reported a client that could not stage
+an edit: key-based methods (`FindByPrimaryKey`, `UpdateByPrimaryKey`, `DeleteByPrimaryKey`) required knowledge
+of the primary key, while the metadata contract exposed no key at all, `PRAGMA table_info` threw on directory
+storage, `information_schema`'s constraint views answered empty, gRPC `GetSchema` returned `UNIMPLEMENTED` and
+REST `/schema` returned every table with `Columns = []`. All five now answer from **one** reader
+(`MetadataProjection` → `SchemaCatalog` → the constraint views), so no protocol can describe one table
+differently:
+
+- `IMetadataProvider` — `ColumnInfo.IsPrimaryKey` / `IsUnique` / `IsAutoIncrement` / `DefaultValue` /
+  `DefaultExpression`, `TableInfo.PrimaryKeyColumns` / `UniqueConstraints` / `RowIdColumn`.
+- `PRAGMA table_info(name)` — SQLite's row shape (`cid, name, type, notnull, dflt_value, pk`) on **both**
+  storage layouts, quoted/bracketed/backticked and schema-qualified, so FluentMigrator's `ColumnExists` works.
+- `information_schema.table_constraints` / `key_column_usage` / `referential_constraints` /
+  `constraint_column_usage` / `check_constraints` — populated, with deterministic names.
+- gRPC `GetSchema` and REST `/api/v1/schema` — columns with `ordinal`, `row_id_column`, constraints and
+  indexes (additive proto/JSON fields, so old clients keep working).
+
+Alongside it, SQL surface that used to be silently wrong now behaves as SQLite does: `CREATE TABLE … DEFAULT`
+is parsed, enforced **and persisted** on both layouts (constants and the expressions the engine evaluates),
+a column-level `REFERENCES` produces the foreign key it names, a bare `OFFSET` is rejected instead of
+returning page 1, lower-case `select … order by … limit` keeps its clauses, and single-file `ALTER TABLE`
+(ADD / DROP / RENAME COLUMN, `RENAME TO`) is written to the file instead of being lost on the next open.
+Docs: [`docs/manual/query.md`](docs/manual/query.md) §6.7–6.8,
+[`docs/manual/server.md`](docs/manual/server.md) §9.7,
+[`docs/manual/data-modeling.md`](docs/manual/data-modeling.md) §4.1.2.
+
+## What's new in v2.2.1
 
 **Tests first, then the defects they found.** The release adds four suites over surfaces that had no test at
 all — `PageBasedAdapter` (the page engine's window onto a `.scdb` file), `CorruptionDetector`, `SimdHelper`
@@ -407,7 +446,7 @@ Headline changes, grouped by area. Everything below is in the shipped `2.1.0` pa
 ### 1) Embedded mode
 
 ```bash
-dotnet add package SharpCoreDB --version 2.2.1
+dotnet add package SharpCoreDB --version 2.3.0
 ```
 
 ```csharp
@@ -444,8 +483,8 @@ gRPC endpoint: `https://localhost:5001`
 Install client/server packages:
 
 ```bash
-dotnet add package SharpCoreDB.Server.Core --version 2.2.1
-dotnet add package SharpCoreDB.Client --version 2.2.1
+dotnet add package SharpCoreDB.Server.Core --version 2.3.0
+dotnet add package SharpCoreDB.Client --version 2.3.0
 ```
 
 > The server host is a standalone executable (`src/SharpCoreDB.Server`), distributed as the
@@ -476,50 +515,50 @@ dotnet add package SharpCoreDB.Client --version 2.2.1
 
 ## Available NuGet packages
 
-### v2.2.1 — current release (`master`, net11.0 / C# 15 preview)
+### v2.3.0 — current release (`master`, net11.0 / C# 15 preview)
 
 ```bash
 # Core
-dotnet add package SharpCoreDB --version 2.2.1
+dotnet add package SharpCoreDB --version 2.3.0
 
 # Server/client
-dotnet add package SharpCoreDB.Server.Core --version 2.2.1
-dotnet add package SharpCoreDB.Server.Protocol --version 2.2.1
-dotnet add package SharpCoreDB.Client --version 2.2.1
-dotnet add package SharpCoreDB.Client.Protocol --version 2.2.1
-dotnet add package SharpCoreDB.Data.Provider --version 2.2.1
+dotnet add package SharpCoreDB.Server.Core --version 2.3.0
+dotnet add package SharpCoreDB.Server.Protocol --version 2.3.0
+dotnet add package SharpCoreDB.Client --version 2.3.0
+dotnet add package SharpCoreDB.Client.Protocol --version 2.3.0
+dotnet add package SharpCoreDB.Data.Provider --version 2.3.0
 
 # Engines and extensions
-dotnet add package SharpCoreDB.Analytics --version 2.2.1
-dotnet add package SharpCoreDB.VectorSearch --version 2.2.1
-dotnet add package SharpCoreDB.Search --version 2.2.1
-dotnet add package SharpCoreDB.HybridSearch --version 2.2.1
-dotnet add package SharpCoreDB.Graph --version 2.2.1
-dotnet add package SharpCoreDB.Graph.Advanced --version 2.2.1
-dotnet add package SharpCoreDB.Distributed --version 2.2.1
-dotnet add package SharpCoreDB.Provider.Sync --version 2.2.1
-dotnet add package SharpCoreDB.Provider.YesSql --version 2.2.1
-dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.2.1
-dotnet add package SharpCoreDB.Extensions --version 2.2.1
-dotnet add package SharpCoreDB.Identity --version 2.2.1
-dotnet add package SharpCoreDB.Serilog.Sinks --version 2.2.1
+dotnet add package SharpCoreDB.Analytics --version 2.3.0
+dotnet add package SharpCoreDB.VectorSearch --version 2.3.0
+dotnet add package SharpCoreDB.Search --version 2.3.0
+dotnet add package SharpCoreDB.HybridSearch --version 2.3.0
+dotnet add package SharpCoreDB.Graph --version 2.3.0
+dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.0
+dotnet add package SharpCoreDB.Distributed --version 2.3.0
+dotnet add package SharpCoreDB.Provider.Sync --version 2.3.0
+dotnet add package SharpCoreDB.Provider.YesSql --version 2.3.0
+dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.0
+dotnet add package SharpCoreDB.Extensions --version 2.3.0
+dotnet add package SharpCoreDB.Identity --version 2.3.0
+dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.0
 
 # Optional architecture packages
-dotnet add package SharpCoreDB.EventSourcing --version 2.2.1
-dotnet add package SharpCoreDB.Projections --version 2.2.1
-dotnet add package SharpCoreDB.CQRS --version 2.2.1
+dotnet add package SharpCoreDB.EventSourcing --version 2.3.0
+dotnet add package SharpCoreDB.Projections --version 2.3.0
+dotnet add package SharpCoreDB.CQRS --version 2.3.0
 
 # Optional functional adapters
-dotnet add package SharpCoreDB.Functional --version 2.2.1
-dotnet add package SharpCoreDB.Functional.Dapper --version 2.2.1
-dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.2.1
-dotnet add package SharpCoreDB.Functional.Linq2DB --version 2.2.1
+dotnet add package SharpCoreDB.Functional --version 2.3.0
+dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.0
+dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.0
+dotnet add package SharpCoreDB.Functional.Linq2DB --version 2.3.0
 
 # Hosting and tooling
-dotnet add package SharpCoreDB.Aspire.Hosting --version 2.2.1
+dotnet add package SharpCoreDB.Aspire.Hosting --version 2.3.0
 ```
 
-> The 28 commands above are the complete packable set of this line. **`2.2.1` is a stable release**, so
+> The 28 commands above are the complete packable set of this line. **`2.3.0` is a stable release**, so
 > NuGet selects it by default for a `net11.0` project; a `net10.0` project resolves to the `2.0.0.3` line
 > instead. Pin the version explicitly (as above) when you want to be certain, and tick *Include
 > prerelease* only if you are deliberately testing an RC build.

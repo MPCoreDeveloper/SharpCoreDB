@@ -132,10 +132,96 @@ engine's usual `cnt` column. `table_catalog` reports the database name.
 
 Nothing is guessed. A predicate on a column the view does not expose, a projection using an
 expression, and an unknown view (`information_schema.foo`) all throw instead of answering the wrong
-question. The constraint and routine views (`table_constraints`, `key_column_usage`,
-`referential_constraints`, `constraint_column_usage`, `check_constraints`, `routines`, `parameters`)
-are recognised and answer **empty** with their standard column list — the engine keeps no catalog for
-them yet.
+question. The **constraint views** — `table_constraints`, `key_column_usage`,
+`referential_constraints`, `constraint_column_usage` and `check_constraints` — are populated from the
+engine's own model (the same reader as `IMetadataProvider`, the gRPC `GetSchema` RPC and the REST
+`/schema` endpoint), with deterministic constraint names (`PRIMARY_KEY:<table>`,
+`UNIQUE:<table>:<c1,c2>`, …). A table without a declared key reports no `PRIMARY_KEY`; its stable
+locator is the hidden `_rowid`, which the column list omits (as SQLite omits `rowid`). The routine
+views (`routines`, `parameters`) are recognised and answer **empty** with their standard column list —
+the engine keeps no routine catalog.
 
 Covered by `tests/SharpCoreDB.Tests/InformationSchemaTests.cs` and by the REST metadata-discovery
 step of `tests/CompatibilitySmoke`.
+
+## 6.8 Paging, ordering and schema discovery
+
+### Paging — the exact supported syntax
+
+| Form | Meaning |
+|---|---|
+| `LIMIT n` | the first `n` rows |
+| `LIMIT n OFFSET m` | `n` rows, starting after the first `m` |
+| `LIMIT m, n` | SQLite's comma form — offset `m`, count `n` |
+| `LIMIT -1 OFFSET m` | every row after the first `m` (a negative count means "no limit"; linq2db writes this for `Skip()` without `Take()`) |
+| `LIMIT 0` | no rows |
+| `OFFSET m` without a `LIMIT` | **rejected** with `ArgumentException` — SQLite answers `near "OFFSET": syntax error`, and this engine used to ignore the offset and silently return page 1 |
+
+Paging applies after `ORDER BY`, so a paged read is deterministic only with a unique final sort key
+(e.g. `ORDER BY "created" DESC, "id" DESC`).
+
+### Ordering — quoting and direction
+
+`ORDER BY` reads the whole list: every key carries its own direction, a key may be a column, a qualified
+column (`[x].[name]`), an expression (`LENGTH("name")`), a result-column alias or a 1-based ordinal.
+Quoted identifiers honour `ASC`/`DESC` exactly like unquoted ones, so a reserved word or a name with
+punctuation can be sorted safely:
+
+```sql
+SELECT id FROM people ORDER BY "order" DESC, "full name" ASC;
+SELECT id FROM people ORDER BY [grp] ASC, `id` DESC NULLS LAST;
+```
+
+Text compares with the key's `COLLATE`, else the column's declared collation, else BINARY; NULLs sort
+first ascending and last descending unless `NULLS FIRST|LAST` says otherwise. The sort is stable.
+
+### Schema discovery — primary keys, unique constraints and row identity
+
+`IMetadataProvider` is the client-facing schema contract, implemented by both directory (`Database`) and
+single-file (`SingleFileDatabase`) storage:
+
+```csharp
+if (database is IMetadataProvider meta)
+{
+    foreach (var table in meta.GetTables())
+    {
+        // table.PrimaryKeyColumns  -> e.g. ["id"], or [] when there is no declared key
+        // table.UniqueConstraints  -> e.g. [["email"], ["tenant", "slug"]]
+        // table.RowIdColumn        -> "_rowid" for a keyless directory table, else null
+    }
+
+    foreach (var column in meta.GetColumns("people"))
+    {
+        // column.IsPrimaryKey, column.IsUnique, column.IsAutoIncrement,
+        // column.IsNullable, column.DefaultValue, column.DefaultExpression, column.IsHidden
+    }
+}
+```
+
+`PRAGMA table_info(name)` answers the same question in SQLite's row shape — `cid, name, type, notnull,
+dflt_value, pk` — on both storage layouts, with or without quotes and in the `PRAGMA table_info = name`
+form. A table that does not exist returns no rows, as in SQLite.
+
+Boundaries that are reported rather than guessed:
+
+- **No declared key.** Directory storage injects a hidden ULID `_rowid` column and reports it through
+  `TableInfo.RowIdColumn`; it is stable, `SELECT`-able and usable in `WHERE`. Single-file storage does not
+  inject one, so `RowIdColumn` is `null` there — a keyless single-file table has no stable locator, and a
+  client must not offer key-based editing for it.
+- **Composite `PRIMARY KEY (a, b)`.** Directory storage enforces it as a `UNIQUE` constraint over its
+  columns (SQLite's rule for a rowid table) and reports it in `UniqueConstraints`; single-file storage
+  records each key column and reports `PrimaryKeyColumns` for it.
+- **Column defaults.** `DEFAULT <constant>` and the expressions the engine evaluates (`CURRENT_TIMESTAMP`,
+  `GETDATE`, `GETUTCDATE`, `NEWID`, `NEWSEQUENTIALID`, with or without `()`) are read from `CREATE TABLE`,
+  reported through `DefaultValue` / `DefaultExpression`, and applied when an `INSERT` omits the column.
+  An explicit `NULL` is **not** replaced (SQLite's rule), and a `DEFAULT` containing a comma inside a
+  quoted literal stays one value. Both layouts persist the declaration across a reopen: directory storage in
+  its metadata JSON, single-file storage in the variable tail `ColumnDefinitionEntry` already reserves
+  (`DefaultValueLength`; a file written before this stores zero there and reports no default, which is the
+  behaviour those files had).
+- **gRPC.** `GetSchema` answers the same contract over the network — primary key, unique constraints,
+  `NOT_NULL`, checks, foreign keys, indexes and `row_id_column` — and the REST `/api/v1/schema` endpoint is
+  built from the same reader; see `docs/manual/server.md` §9.7. A column's ordinal is its position in
+  `TableSchema.columns` *and* is sent explicitly in `ColumnMetadata.ordinal`, and a session may only read
+  the schema of the database it connected to.
+

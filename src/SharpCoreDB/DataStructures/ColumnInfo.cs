@@ -43,4 +43,33 @@ public sealed record ColumnInfo
     /// ✅ AUTO-ROWID: Marks the internal ULID primary key as hidden.
     /// </summary>
     public bool IsHidden { get; init; }
+
+    /// <summary>
+    /// Whether this column is part of the table's primary key. Issue #546: the client-facing metadata contract
+    /// had no key information at all, so a client could not discover which column to pass to
+    /// <c>FindByPrimaryKey</c> / <c>UpdateByPrimaryKey</c> / <c>DeleteByPrimaryKey</c>.
+    /// </summary>
+    public bool IsPrimaryKey { get; init; }
+
+    /// <summary>
+    /// Whether this column has a single-column <c>UNIQUE</c> constraint. A composite constraint is reported on
+    /// <see cref="TableInfo.UniqueConstraints"/>, because it belongs to a set of columns rather than to one.
+    /// </summary>
+    public bool IsUnique { get; init; }
+
+    /// <summary>
+    /// Whether the column is auto-generated (<c>AUTO</c> / <c>AUTOINCREMENT</c>).
+    /// </summary>
+    public bool IsAutoIncrement { get; init; }
+
+    /// <summary>
+    /// The column's declared default value, or <c>null</c> when it has none. A default written as an expression
+    /// (<c>CURRENT_TIMESTAMP</c>) is reported through <see cref="DefaultExpression"/> instead.
+    /// </summary>
+    public object? DefaultValue { get; init; }
+
+    /// <summary>
+    /// The column's declared default expression (e.g. <c>CURRENT_TIMESTAMP</c>), or <c>null</c>.
+    /// </summary>
+    public string? DefaultExpression { get; init; }
 }

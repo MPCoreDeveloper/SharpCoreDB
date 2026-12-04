@@ -58,6 +58,12 @@ public sealed class TableMetadataDto
     /// <summary>Gets or sets default values per column.</summary>
     public List<object?>? DefaultValues { get; set; }
 
+    /// <summary>
+    /// Gets or sets DEFAULT expressions per column (e.g. <c>CURRENT_TIMESTAMP</c>). Persisted with the values so a
+    /// declared default survives a reopen (issue #546); metadata written before this has none.
+    /// </summary>
+    public List<string?>? DefaultExpressions { get; set; }
+
     /// <summary>Gets or sets unique constraints.</summary>
     public List<List<string>>? UniqueConstraints { get; set; }
 

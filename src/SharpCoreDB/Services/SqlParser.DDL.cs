@@ -216,9 +216,16 @@ public partial class SqlParser
 
             columnTypes.Add(colType);
             isAuto.Add(isAutoGen);
-            isNotNull.Add(isNotNullCol);
-            defaultValues.Add(null); // Default to null, would need more parsing for actual DEFAULT values
-            defaultExpressions.Add(null); // Phase 2: Default expressions
+            // An inline PRIMARY KEY is NOT NULL in this model, as single-file storage already records it. The
+            // metadata contract (issue #546) reports nullability from these flags, so the two storage modes must
+            // agree for the same DDL; directory storage does not enforce NOT NULL, so this is a metadata-only bit.
+            isNotNull.Add(isNotNullCol || isPrimary);
+
+            // A declared DEFAULT is read once, by the shared reader both storage layouts use (issue #546: this
+            // column loop stored null unconditionally, so a default was silently ignored on every insert).
+            SqlDefaultClause.TryRead(def, out var declaredDefault, out var declaredDefaultExpression);
+            defaultValues.Add(declaredDefault);
+            defaultExpressions.Add(declaredDefaultExpression);
             columnCheckExpressions.Add(colCheckExpr); // Phase 2: Column CHECK constraints
             columnCollations.Add(collation); // ✅ COLLATE Phase 2
             columnLocaleNames.Add(localeName); // ✅ Phase 9
@@ -231,6 +238,24 @@ public partial class SqlParser
             if (isUniqueCol)
             {
                 uniqueConstraints.Add([colName]);
+            }
+
+            // A column-level REFERENCES is a foreign key, exactly like the table-level FOREIGN KEY form. Up to this
+            // change only the table-level form was read, so `customer_id INTEGER REFERENCES customers(id)` silently
+            // dropped the constraint — no referential metadata, no ON DELETE/UPDATE rule (found while filling
+            // information_schema.referential_constraints for issue #546).
+            var definitionTokens = def.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+            int referencesIndex = Array.FindIndex(
+                definitionTokens,
+                token => token.Equals("REFERENCES", StringComparison.OrdinalIgnoreCase));
+            if (referencesIndex >= 0)
+            {
+                var synthetic = $"FOREIGN KEY ({colName}) " + string.Join(' ', definitionTokens[referencesIndex..]);
+                var inlineForeignKey = ParseForeignKeyFromString(synthetic);
+                if (inlineForeignKey is not null)
+                {
+                    foreignKeys.Add(inlineForeignKey);
+                }
             }
         }
 
@@ -1134,8 +1159,10 @@ public partial class SqlParser
     private static ForeignKeyConstraint ParseForeignKeyFromString(string fkDef)
     {
         // Expected format: FOREIGN KEY (column_name) REFERENCES table_name(column_name) [ON DELETE action] [ON UPDATE action]
+        // The minimum is five tokens — FOREIGN KEY (col) REFERENCES table(col) — so the previous `< 6` guard rejected
+        // every foreign key written without trailing ON clauses.
         var parts = fkDef.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length < 6 || !parts[0].ToUpper().Equals("FOREIGN") || !parts[1].ToUpper().Equals("KEY"))
+        if (parts.Length < 5 || !parts[0].ToUpper().Equals("FOREIGN") || !parts[1].ToUpper().Equals("KEY"))
         {
             throw new InvalidOperationException($"Invalid FOREIGN KEY definition: {fkDef}");
         }

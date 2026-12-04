@@ -1,29 +1,38 @@
 # SharpCoreDB Project Status
 
-**Version:** 2.2.1 (`master`, net11.0 / C# 15 preview) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
-**Status:** ✅ v2.2.1 released on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
-**Last Updated:** November 30, 2026
+**Version:** 2.3.0 (`master`, net11.0 / C# 15 preview) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
+**Status:** ✅ v2.3.0 packed on the main branch — NuGet publication is the release step · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
+**Last Updated:** December 3, 2026
 
 ## Current Status
 
-The **current release is `2.2.1` (2026-11-30)** — the quality patch on the net11.0 / C# 15 line, **published to
-NuGet.org on 2026-11-30** (28 packages; `SharpCoreDB` 2.2.1 verified through the NuGet v3 API). It carries
-the plan-009 owner decisions (D1=A composite keys enforced, D2=A `COLLATE` persisted, D3=B batch INT overflow
-throws, D4=C in-box Zstandard confirmed), prepared-batch DELETE parity, parallel AES-GCM for the batch crypto
-path (−19% at-rest UPDATE tax), `SingleFileDatabase : IMetadataProvider`, the AOT re-verification, the #532
-metadata-flush gate, and the 2026-11-30 test pass: four new suites over previously untested surfaces
-(`PageBasedAdapter`, `CorruptionDetector`, `SimdHelper`, single-file key moves) plus a **transaction-buffer
-commit defect and four ARM defects** (batch deserializer layouts, the NEON ASCII store overrun, `SequenceEqual`
-lane-0 reduction, the ARM vector width) — all fixed red→green. Known issues **§10 and §11 are closed** and
-**§4 is fixed at the provider layer**. Validated across all 17 test projects: **4,968 tests / 0 failed /
-1 skipped** before the #532 and dependency merges, core suite **3,071 / 0 / 1** on the final tree; line coverage
-of the shipped assemblies **49.00%** (engine assembly **56.92%**); the write-path gate **PASSED** (8/8 capability
-metrics `ok`, worst `raw UPDATE` 1.22×, tolerance 1.50×). Quality state, the tiered coverage floors and the
-SonarCloud triage: [`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md); mutation baselines:
-[`quality/MUTATION_TESTING.md`](quality/MUTATION_TESTING.md). Notes: [`CHANGELOG.md`](CHANGELOG.md) ›
-`[2.2.1]`.
+The **current release is `2.3.0` (2026-12-03)** — the **schema-discovery release** on the net11.0 / C# 15
+line, packed as 28 packages. It closes the client-visible half of
+[issue #546](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/546): the metadata contract gained the key
+identity (`ColumnInfo.IsPrimaryKey` / `IsUnique` / `IsAutoIncrement` / `DefaultValue` / `DefaultExpression`,
+`TableInfo.PrimaryKeyColumns` / `UniqueConstraints` / `RowIdColumn`), `PRAGMA table_info(name)` answers on
+**both** storage layouts, `information_schema`'s five constraint views are populated instead of empty, the
+gRPC **`GetSchema`** RPC (declared in the proto, never implemented) answers, and REST `/api/v1/schema` no
+longer returns every table with an empty column list — all of them from one reader, so no protocol can
+describe a table differently. With it: `CREATE TABLE … DEFAULT` parsed, enforced **and persisted** on both
+layouts, a column-level `REFERENCES` honoured, a bare `OFFSET` rejected instead of silently ignored,
+lower-case SQL keeping its clauses, and single-file `ALTER TABLE` (ADD/DROP/RENAME COLUMN, `RENAME TO`)
+written to the file instead of being lost on reopen. Every item was reproduced red→green — core suite
+**3,142 / 0 / 1**, server integration **219 / 0 / 0**, `SchemaRpcTests` 8/8 red before the override,
+`SingleFileAlterTableTests` 5/6 red with persistence disabled — and the reopening canaries
+(`ReopenRoundTripMatrixTests`, `FormatCompatPolicyTests`, `SingleFileDirectoryParityTests`) stayed green.
+Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.0]`.
 
-The **previous release was `2.2.0` (2026-11-28)** — a minor release: the .NET 11 dependency majors (EF Core /
+The **previous release was `2.2.1` (2026-11-30)** — the quality patch, **published to NuGet.org on
+2026-11-30**: four new test suites over public surfaces that had none (`PageBasedAdapter`,
+`CorruptionDetector`, `SimdHelper`, single-file key moves) and **six defects they found, all fixed red→green**
+(storage-provider read-your-writes, `PageBasedAdapter` persistence on dispose, single-file UPDATE atomicity on
+all four paths, `RTRIM` and collation-aware key uniqueness, `HorizontalSum` on 4–7-element spans,
+`DeserializeBatchDouble`'s null flags), plus the closing owner-decision work (composite keys, `COLLATE`
+persistence). Validated by **4,968 tests / 0 failed / 1 skipped across all 17 test projects**; line coverage
+**49.00 %** (engine assembly **56.92 %**). Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.2.1]`.
+
+Before that, **`2.2.0` (2026-11-28)** was a minor release: the .NET 11 dependency majors (EF Core /
 ASP.NET Core / Extensions **11.0.0**, Aspire.Hosting **17.0.0**, MailKit/MimeKit **5.0.0**, Serilog **11.0.0**),
 **EF Core 11 compatibility** for the provider, and **option 2 of issue
 [#525](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/525)** — an unquoted value in `UPDATE … SET` /
@@ -32,7 +41,7 @@ kept for a bare word that names no column and an unquoted date in a `DATETIME` c
 across all 17 test projects: **4,886 tests / 0 failed / 6 skipped**, including a 511-case differential matrix.
 Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.2.0]`.
 
-The **previous release was `2.1.3` (2026-11-12)** — the LINQ to DB patch: `SharpCoreDBDataConnection` used to
+Before that, **`2.1.3` (2026-11-12)** was the LINQ to DB patch: `SharpCoreDBDataConnection` used to
 hand its connection string to `ProviderName.SQLite`, so a password was refused and the rows went into an
 unencrypted `SQLite format 3` file; it now executes on SharpCoreDB's own connection, with SQLite kept as the
 SQL **dialect** only. Seven engine defects that blocked generated SQL were fixed with it: pretty-printed
@@ -48,7 +57,7 @@ suites — 0 failed, 0 errors, 16 skipped** (core 1,916), the write-path regress
 the full benchmark arm set (comparative, fair-PK, pure-default, PageBased, multi-row INSERT) measured
 in the product-default regime. Release notes: [`2.1.0-RC.3_WHAT_CHANGED.md`](2.1.0-RC.3_WHAT_CHANGED.md).
 `2.1.1` followed on **2026-10-25** with the SQL vector fixes; `2.1.2` (2026-10-26) with the statement-path
-literal scanner; `2.1.3` added the LINQ to DB adapter fix; `2.1.4` (2026-11-13) was the quoted-identifier patch; `2.2.0` (2026-11-28) was the dependency-majors release; `2.2.1` (2026-11-30) is the current release.
+literal scanner; `2.1.3` added the LINQ to DB adapter fix; `2.1.4` (2026-11-13) was the quoted-identifier patch; `2.2.0` (2026-11-28) was the dependency-majors release; `2.2.1` (2026-11-30) was the quality patch; `2.3.0` (2026-12-03) is the current release.
 
 ### .NET 11 GA upgrade (released as 2.1.3 on 2026-11-12)
 
@@ -92,7 +101,7 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
   `SharpCoreDB.HybridSearch` and `SharpCoreDB.Aspire.Hosting` ship on this line for the first time
 - ✅ **2.1.0 was published from `master`, and `2.1.1` followed as a patch (2026-10-25)** — the publish
   trigger is the `push: branches: [master]` job in `.github/workflows/ci.yml`, which packs and pushes the
-  28 packages; `2.2.1` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
+  28 packages; `2.3.0` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
 - ✅ **Linux/macOS data-integrity defect fixed** — the AES-GCM cipher caches were shared across threads,
   which is only safe on Windows (dotnet/runtime#53320); they are thread-affine now, so concurrent
   encryption cannot corrupt a cipher's native state or repeat a nonce off Windows

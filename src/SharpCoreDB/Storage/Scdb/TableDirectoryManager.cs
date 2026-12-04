@@ -15,6 +15,19 @@ using System.Text;
 using System.Text.Json;
 
 /// <summary>
+/// A persisted column definition plus the declared default stored in its variable tail. The tail is part of the table
+/// directory format (<c>FIXED_SIZE + DefaultValueLength + CheckLength</c> bytes per column); a file written before
+/// defaults were persisted has a zero length, which reads back as "no default" — the behaviour those files had.
+/// </summary>
+/// <param name="Entry">The fixed 48-byte column entry.</param>
+/// <param name="DefaultValue">The declared constant default, when one was persisted.</param>
+/// <param name="DefaultExpression">The declared default expression, when one was persisted.</param>
+internal readonly record struct PersistedColumn(
+    ColumnDefinitionEntry Entry,
+    object? DefaultValue,
+    string? DefaultExpression);
+
+/// <summary>
 /// Manages table metadata storage in single-file (.scdb) databases.
 /// Handles table directory block operations and schema persistence.
 /// C# 15: Uses modern patterns with spans and zero-allocation parsing.
@@ -104,8 +117,11 @@ internal sealed class TableDirectoryManager : IDisposable
     /// <param name="dataBlockOffset">Offset to table data block</param>
     /// <param name="columnDefinitions">Column definitions</param>
     /// <param name="indexDefinitions">Index definitions</param>
-    public void CreateTable(ITable table, ulong dataBlockOffset, 
-        List<ColumnDefinitionEntry> columnDefinitions, List<IndexDefinitionEntry> indexDefinitions)
+    /// <param name="defaultValues">Declared default values per column, when known (issue #546).</param>
+    /// <param name="defaultExpressions">Declared default expressions per column, when known (issue #546).</param>
+    public void CreateTable(ITable table, ulong dataBlockOffset,
+        List<ColumnDefinitionEntry> columnDefinitions, List<IndexDefinitionEntry> indexDefinitions,
+        IReadOnlyList<object?>? defaultValues = null, IReadOnlyList<string?>? defaultExpressions = null)
     {
         ArgumentNullException.ThrowIfNull(table);
         
@@ -132,7 +148,7 @@ internal sealed class TableDirectoryManager : IDisposable
         SetTableName(ref metadata, table.Name);
         
         // Store column definitions
-        metadata.ColumnDefsOffset = StoreColumnDefinitions(table.Name, columnDefinitions);
+        metadata.ColumnDefsOffset = StoreColumnDefinitions(table.Name, columnDefinitions, defaultValues, defaultExpressions);
         
         // Store index definitions
         metadata.IndexDefsOffset = StoreIndexDefinitions(table.Name, indexDefinitions);
@@ -166,6 +182,77 @@ internal sealed class TableDirectoryManager : IDisposable
     }
 
     /// <summary>
+    /// Rewrites a table's persisted column definitions — the directory half of <c>ALTER TABLE … ADD/DROP/RENAME
+    /// COLUMN</c>. The table's metadata entry is preserved (record count, data offset, …) and only its column count
+    /// and the column block move. The caller is expected to have reconciled the rows already, so a reopen sees a
+    /// schema that matches the data (issue #546 follow-up: single-file ALTER changed memory only).
+    /// </summary>
+    /// <param name="table">The live table, whose name identifies the entry.</param>
+    /// <param name="columnDefinitions">The rebuilt column entries.</param>
+    /// <param name="defaultValues">Declared default values per column, when known.</param>
+    /// <param name="defaultExpressions">Declared default expressions per column, when known.</param>
+    public void UpdateColumnDefinitions(
+        ITable table,
+        List<ColumnDefinitionEntry> columnDefinitions,
+        IReadOnlyList<object?>? defaultValues,
+        IReadOnlyList<string?>? defaultExpressions)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+        ArgumentNullException.ThrowIfNull(columnDefinitions);
+
+        lock (_lock)
+        {
+            if (!_tableCache.TryGetValue(table.Name, out var metadata))
+            {
+                throw new InvalidOperationException($"Table '{table.Name}' is not registered in the table directory.");
+            }
+
+            metadata.ColumnDefsOffset = StoreColumnDefinitions(
+                table.Name, columnDefinitions, defaultValues, defaultExpressions);
+            metadata.ColumnCount = (uint)columnDefinitions.Count;
+            metadata.ModifiedTime = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+            _tableCache[table.Name] = metadata;
+            _isDirty = true;
+        }
+    }
+
+    /// <summary>
+    /// Moves a table's directory entry to a new name — the directory half of <c>ALTER TABLE … RENAME TO</c>. The
+    /// caller copies the name-keyed storage blocks; this only re-keys the metadata entry.
+    /// </summary>
+    /// <param name="oldName">Current table name.</param>
+    /// <param name="newName">New table name.</param>
+    public void RenameTable(string oldName, string newName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(oldName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(newName);
+
+        lock (_lock)
+        {
+            if (!_tableCache.TryGetValue(oldName, out var metadata))
+            {
+                throw new InvalidOperationException($"Table '{oldName}' is not registered in the table directory.");
+            }
+
+            if (_tableCache.ContainsKey(newName))
+            {
+                throw new InvalidOperationException($"Table '{newName}' already exists.");
+            }
+
+            _tableCache.Remove(oldName);
+
+            var renamed = metadata;
+            SetTableName(ref renamed, newName);
+            renamed.TableId = GetTableId(newName);
+            renamed.ModifiedTime = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+            _tableCache[newName] = renamed;
+            _isDirty = true;
+        }
+    }
+
+    /// <summary>
     /// Deletes a table from the directory.
     /// </summary>
     /// <param name="tableName">Name of the table to delete</param>
@@ -192,13 +279,30 @@ internal sealed class TableDirectoryManager : IDisposable
     /// <returns>List of column definitions</returns>
     public List<ColumnDefinitionEntry> GetColumnDefinitions(string tableName)
     {
+        var persisted = GetColumnDefinitionsWithDefaults(tableName);
+        var entries = new List<ColumnDefinitionEntry>(persisted.Count);
+        foreach (var column in persisted)
+        {
+            entries.Add(column.Entry);
+        }
+
+        return entries;
+    }
+
+    /// <summary>
+    /// Gets column definitions together with the declared default persisted in each column's variable tail.
+    /// </summary>
+    /// <param name="tableName">Name of the table.</param>
+    /// <returns>One entry per column; a column without a persisted default reports <c>null</c> for both.</returns>
+    public List<PersistedColumn> GetColumnDefinitionsWithDefaults(string tableName)
+    {
         var metadata = GetTableMetadata(tableName);
         if (metadata == null || metadata.Value.ColumnDefsOffset == 0)
         {
-            return new List<ColumnDefinitionEntry>();
+            return [];
         }
-        
-        return LoadColumnDefinitions(tableName, (int)metadata.Value.ColumnCount);
+
+        return LoadPersistedColumns(tableName, (int)metadata.Value.ColumnCount);
     }
 
     /// <summary>
@@ -334,35 +438,51 @@ internal sealed class TableDirectoryManager : IDisposable
         }
     }
 
-    private ulong StoreColumnDefinitions(string tableName, List<ColumnDefinitionEntry> columns)
+    private ulong StoreColumnDefinitions(
+        string tableName,
+        List<ColumnDefinitionEntry> columns,
+        IReadOnlyList<object?>? defaultValues,
+        IReadOnlyList<string?>? defaultExpressions)
     {
         if (columns.Count == 0) return 0;
-        
-        // Calculate total size
+
+        // The declared default travels in the variable tail the format already reserves after each fixed entry.
+        // A column without a default keeps a zero length, which is exactly what a file written before this holds.
+        var payloads = new byte[columns.Count][];
         var totalSize = 0;
-        foreach (var col in columns)
+        for (int i = 0; i < columns.Count; i++)
         {
+            var value = defaultValues is not null && i < defaultValues.Count ? defaultValues[i] : null;
+            var expression = defaultExpressions is not null && i < defaultExpressions.Count ? defaultExpressions[i] : null;
+            payloads[i] = ColumnDefaultCodec.Encode(value, expression);
+
             totalSize += ColumnDefinitionEntry.FIXED_SIZE;
-            totalSize += (int)col.DefaultValueLength;
-            totalSize += (int)col.CheckLength;
+            totalSize += payloads[i].Length;
+            totalSize += (int)columns[i].CheckLength;
         }
-        
+
         var buffer = ArrayPool<byte>.Shared.Rent(totalSize);
         try
         {
             var span = buffer.AsSpan(0, totalSize);
+            span.Clear();
             var offset = 0;
-            
-            foreach (var col in columns)
+
+            for (int i = 0; i < columns.Count; i++)
             {
+                var col = columns[i];
+                col.DefaultValueLength = (uint)payloads[i].Length;
+
                 // Write fixed part
                 MemoryMarshal.Write(span.Slice(offset, ColumnDefinitionEntry.FIXED_SIZE), in col);
                 offset += ColumnDefinitionEntry.FIXED_SIZE;
-                
-                // Write variable parts (default value and check constraint would go here)
-                // For now, just skip as they're not implemented
+
+                // Write the default payload, then the CHECK tail this writer still leaves empty.
+                payloads[i].CopyTo(span[offset..]);
+                offset += payloads[i].Length;
+                offset += (int)col.CheckLength;
             }
-            
+
             // Store in block
             var blockName = $"table:{tableName}:columns";
             _provider.WriteBlockAsync(blockName, span.ToArray()).GetAwaiter().GetResult();
@@ -418,51 +538,55 @@ internal sealed class TableDirectoryManager : IDisposable
         }
     }
 
-    private List<ColumnDefinitionEntry> LoadColumnDefinitions(string tableName, int count)
+    private List<PersistedColumn> LoadPersistedColumns(string tableName, int count)
     {
         if (count <= 0)
         {
-            return new List<ColumnDefinitionEntry>();
+            return [];
         }
-        
+
         try
         {
             // Read column definitions from storage block
             var blockName = $"table:{tableName}:columns";
             var blockData = _provider.ReadBlockAsync(blockName).GetAwaiter().GetResult();
-            
+
             if (blockData == null || blockData.Length == 0)
             {
-                return new List<ColumnDefinitionEntry>();
+                return [];
             }
-            
-            var columns = new List<ColumnDefinitionEntry>(count);
+
+            var columns = new List<PersistedColumn>(count);
             var span = blockData.AsSpan();
             var offset = 0;
-            
-            // Read column definition entries
+
+            // Read column definition entries plus the declared default in each variable tail.
             for (int i = 0; i < count; i++)
             {
                 if (offset + ColumnDefinitionEntry.FIXED_SIZE > span.Length)
                 {
                     break; // Corrupted or incomplete data
                 }
-                
+
                 var column = MemoryMarshal.Read<ColumnDefinitionEntry>(span.Slice(offset, ColumnDefinitionEntry.FIXED_SIZE));
-                columns.Add(column);
                 offset += ColumnDefinitionEntry.FIXED_SIZE;
-                
-                // Skip variable parts (default value and check constraint lengths)
-                offset += (int)column.DefaultValueLength;
-                offset += (int)column.CheckLength;
+
+                int defaultLength = (int)Math.Min(column.DefaultValueLength, (uint)Math.Max(0, span.Length - offset));
+                ColumnDefaultCodec.Decode(span.Slice(offset, defaultLength), out var defaultValue, out var defaultExpression);
+                offset += defaultLength;
+
+                // The CHECK tail is still written empty; skip it defensively so a future writer stays readable.
+                offset += (int)Math.Min(column.CheckLength, (uint)Math.Max(0, span.Length - offset));
+
+                columns.Add(new PersistedColumn(column, defaultValue, defaultExpression));
             }
-            
+
             return columns;
         }
         catch
         {
             // If loading fails, return empty list
-            return new List<ColumnDefinitionEntry>();
+            return [];
         }
     }
 

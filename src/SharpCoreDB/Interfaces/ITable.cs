@@ -37,6 +37,18 @@ public interface ITable
     int PrimaryKeyIndex { get; }
 
     /// <summary>
+    /// Gets the ordinals of the columns that make up the table's declared primary key, in key order.
+    /// <para>
+    /// Directory storage keeps one key column, so this is <c>[PrimaryKeyIndex]</c>; a composite
+    /// <c>PRIMARY KEY (a, b)</c> is enforced there as a UNIQUE constraint over its columns (SQLite's rule for a
+    /// rowid table) and appears in <see cref="UniqueConstraints"/> instead. Single-file storage records every
+    /// key column and overrides this member to report them all. Empty when the table has no primary key —
+    /// such a table is identified by its <see cref="HasInternalRowId">internal row id</see>.
+    /// </para>
+    /// </summary>
+    IReadOnlyList<int> PrimaryKeyOrdinals => PrimaryKeyIndex >= 0 ? [PrimaryKeyIndex] : [];
+
+    /// <summary>
     /// Gets whether this table has an auto-generated internal <c>_rowid</c> column.
     /// When true, the table was created without an explicit PRIMARY KEY and SharpCoreDB
     /// automatically injected a ULID-based <c>_rowid</c> column as the primary key.

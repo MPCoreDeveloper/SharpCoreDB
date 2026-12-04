@@ -6,6 +6,10 @@
 > `SqlParser` engine for DML and SELECT. DDL in single-file mode uses an internal regex path that
 > now covers the same core operations as directory mode, including `ALTER TABLE` with
 > `ADD COLUMN`, `DROP COLUMN`, `RENAME COLUMN`, `RENAME TO`, `CREATE INDEX`, and `DROP INDEX`.
+> Since issue #546 every one of those `ALTER TABLE` forms is **written to the file** — the rows are
+> re-serialized in the new shape, the column block and the directory entry are rewritten, and
+> `RENAME TO` moves the name-keyed blocks — so a schema change survives a reopen instead of
+> reverting to the schema the file was created with.
 
 ---
 
@@ -37,10 +41,10 @@ are `CREATE VIEW`, `CREATE TRIGGER`, and `STORAGE = COLUMNAR` hints (directory-m
 | `CREATE INDEX` | ✅ | ✅ | Tracked for `IndexExists()` probes |
 | `CREATE UNIQUE INDEX` | ✅ | ✅ | |
 | `DROP INDEX` | ✅ | ✅ | |
-| `ALTER TABLE ... RENAME TO` | ✅ | ✅ | |
-| `ALTER TABLE ... ADD COLUMN` | ✅ | ✅ | |
-| `ALTER TABLE ... RENAME COLUMN ... TO` | ✅ | ✅ | Updates schema and row data |
-| `ALTER TABLE ... DROP COLUMN` | ✅ | ✅ | Updates schema and row data |
+| `ALTER TABLE ... RENAME TO` | ✅ | ✅ | Persisted — the name-keyed blocks move and the old name's are removed |
+| `ALTER TABLE ... ADD COLUMN` | ✅ | ✅ | Persisted; reads `NOT NULL`, `UNIQUE`, `AUTO`, `PRIMARY KEY`, `COLLATE …` and `DEFAULT …`, and rejects `NOT NULL` without a default on a non-empty table |
+| `ALTER TABLE ... RENAME COLUMN ... TO` | ✅ | ✅ | Persisted — updates schema, row data, unique constraints and foreign keys |
+| `ALTER TABLE ... DROP COLUMN` | ✅ | ✅ | Persisted — removes the column and its value from every row |
 | `CREATE TRIGGER` | ⚠️ silently ignored | ✅ | |
 | `DROP TRIGGER` | ⚠️ silently ignored | ✅ | |
 | `CREATE VIEW` | ❌ not supported | ✅ | |

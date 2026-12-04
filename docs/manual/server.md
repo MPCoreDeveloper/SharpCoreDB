@@ -53,3 +53,41 @@ See [`docs/server/INSTALLATION.md`](../server/INSTALLATION.md).
 - ODBC/JDBC strategy for BI tools:
   [`docs/server/ODBC_JDBC_STRATEGY.md`](../server/ODBC_JDBC_STRATEGY.md)
 - Admin tooling: [`docs/server/ADMIN_TOOLING_GUIDE.md`](../server/ADMIN_TOOLING_GUIDE.md)
+
+## 9.7 Schema discovery over gRPC (`GetSchema`)
+
+`rpc GetSchema(SchemaRequest) returns (SchemaResponse)` answers the same metadata contract the embedded
+`IMetadataProvider` exposes, so a network client can find the primary key, the unique constraints and a stable
+row locator before it stages an edit. The REST endpoint `/api/v1/schema` is built from the same reader
+(`SharpCoreDB.Server.Core.Catalog.SchemaCatalog`), so the two protocols cannot describe one database differently.
+
+| Request field | Meaning |
+|---|---|
+| `session_id` | required; the session created by `Connect` |
+| `database_name` | optional; must match the session's database (a session is bound to one database, and a mismatch is refused with `PERMISSION_DENIED` rather than served) |
+| `table_name` | optional; empty returns every table, an unknown name returns no tables |
+| `include_indexes` | fill `SchemaResponse.indexes` |
+| `include_constraints` | fill `TableSchema.constraints` |
+
+| Response field | Meaning |
+|---|---|
+| `TableSchema.name` | table name |
+| `TableSchema.row_id_column` | the documented stable row locator (`_rowid`) for a table without a declared key, else empty |
+| `TableSchema.columns[]` | `name`, `type`, `nullable`, and `ordinal` — the zero-based column position (also its position in the list) |
+| `TableSchema.constraints[]` | `PRIMARY_KEY`, `UNIQUE`, `FOREIGN_KEY`, `CHECK`, `NOT_NULL` with `columns` and, for a check or foreign key, `expression` |
+| `SchemaResponse.indexes[]` | `name`, `table_name`, `columns`, `is_unique`, `type` (`BTREE`, `HASH`, `VECTOR_HNSW`, `FLAT`, `DISKANN`, `FULLTEXT`) |
+
+Constraints are identified deterministically, because SQLite and this engine keep no name for an unnamed
+constraint: `PRIMARY_KEY:<table>`, `UNIQUE:<table>:<c1,c2>`, `NOT_NULL:<table>:<col>`, `CHECK:<table>:<n>` and
+`FOREIGN_KEY:<table>:<col>:<referenced table>`. A table without a declared key reports no `PRIMARY_KEY`
+constraint and carries its locator in `row_id_column` — the hidden `_rowid` column, which `columns` does not list
+(as SQLite omits `rowid`) but `SELECT _rowid` returns. A vector index reports its own engine (`FLAT`, `HNSW` or
+`DISKANN`) because the protocol has those values since the schema RPC was implemented.
+
+`NOT_NULL` is emitted for every non-nullable column as well as through `ColumnMetadata.nullable`, so a client that
+only reads the constraint list still sees it. The same five constraint views are answered by SQL —
+`information_schema.table_constraints`, `key_column_usage`, `referential_constraints`, `constraint_column_usage`
+and `check_constraints` — and the PostgreSQL-wire catalog answers them by executing those views, so no protocol can
+describe one table differently. Errors: an invalid session is `UNAUTHENTICATED`, a database mismatch is
+`PERMISSION_DENIED`, and a transport-level failure is `INTERNAL` with the engine's message.
+

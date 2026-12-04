@@ -1,0 +1,306 @@
+// <copyright file="SchemaCatalog.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper and GitHub Copilot. All rights reserved.
+// Licensed under the MIT License.
+// </copyright>
+
+namespace SharpCoreDB.Server.Core.Catalog;
+
+using System;
+using System.Collections.Generic;
+using SharpCoreDB.DataStructures;
+using SharpCoreDB.Interfaces;
+using Proto = SharpCoreDB.Server.Protocol;
+
+/// <summary>
+/// Reads the live schema once and describes it for every protocol that needs it — the gRPC
+/// <c>GetSchema</c> RPC and the REST <c>/schema</c> endpoint — so the two cannot answer differently.
+/// <para>
+/// It is built on the engine's client-facing contract (<see cref="IMetadataProvider"/> and
+/// <see cref="ITable"/>): <c>TableInfo.PrimaryKeyColumns</c> / <c>UniqueConstraints</c> / <c>RowIdColumn</c> and
+/// <c>ColumnInfo.IsPrimaryKey</c> / <c>IsUnique</c> / <c>IsNullable</c> decide the key and nullability, and the
+/// index rows come from the same source the <c>information_schema.indexes</c> view reads
+/// (<c>Table.GetIndexCatalogSnapshot()</c>, <c>ITable.HasHashIndex</c> and the <c>vector_index:*</c> metadata).
+/// Nothing is inferred: a table without a declared key reports no PRIMARY_KEY constraint, and no name is invented
+/// for the schema itself — constraint identifiers are the deterministic strings documented on
+/// <see cref="ConstraintDescriptor"/>.
+/// </para>
+/// <para>
+/// A column's ordinal is its zero-based position in <see cref="TableDescriptor.Columns"/>, which is the engine's
+/// storage ordinal (the protocol's <c>ColumnMetadata</c> has no ordinal field).
+/// </para>
+/// </summary>
+public static class SchemaCatalog
+{
+    /// <summary>A column of a table, with its identity flags.</summary>
+    /// <param name="Name">Column name.</param>
+    /// <param name="Type">Engine type.</param>
+    /// <param name="TypeName">The engine's type name (what <c>GetColumns</c> reports).</param>
+    /// <param name="IsNullable">Whether the column accepts NULL.</param>
+    /// <param name="IsPrimaryKey">Whether the column is part of the primary key.</param>
+    /// <param name="IsUnique">Whether the column has a single-column UNIQUE constraint.</param>
+    /// <param name="IsAutoIncrement">Whether the column is auto-generated.</param>
+    public sealed record ColumnDescriptor(
+        string Name,
+        SharpCoreDB.DataType Type,
+        string TypeName,
+        bool IsNullable,
+        bool IsPrimaryKey,
+        bool IsUnique,
+        bool IsAutoIncrement);
+
+    /// <summary>An index of a table.</summary>
+    /// <param name="Name">Index name.</param>
+    /// <param name="TableName">Table the index belongs to.</param>
+    /// <param name="ColumnName">Indexed column.</param>
+    /// <param name="IndexType">Engine index type (<c>HASH</c>, <c>BTREE</c>, <c>HNSW</c>, <c>DISKANN</c>, <c>FLAT</c>).</param>
+    /// <param name="IsUnique">Whether the index enforces uniqueness.</param>
+    public sealed record IndexDescriptor(
+        string Name,
+        string TableName,
+        string ColumnName,
+        string IndexType,
+        bool IsUnique);
+
+    /// <summary>A table with its columns, constraints and indexes.</summary>
+    /// <param name="Name">Table name.</param>
+    /// <param name="Columns">Columns in storage-ordinal order.</param>
+    /// <param name="Constraints">Constraints (empty when the caller did not ask for them).</param>
+    /// <param name="Indexes">Indexes (empty when the caller did not ask for them).</param>
+    /// <param name="RowIdColumn">Stable row locator for a table without a declared key, else <c>null</c>.</param>
+    public sealed record TableDescriptor(
+        string Name,
+        IReadOnlyList<ColumnDescriptor> Columns,
+        IReadOnlyList<ConstraintDescriptor> Constraints,
+        IReadOnlyList<IndexDescriptor> Indexes,
+        string? RowIdColumn = null);
+
+    /// <summary>
+    /// Builds the gRPC <c>SchemaResponse</c> for a table (or every table).
+    /// </summary>
+    /// <param name="database">The live database.</param>
+    /// <param name="tableName">Optional table filter; <c>null</c> or empty means every table.</param>
+    /// <param name="includeIndexes">Whether to fill <c>SchemaResponse.Indexes</c>.</param>
+    /// <param name="includeConstraints">Whether to fill <c>TableSchema.Constraints</c>.</param>
+    /// <returns>The response; an unknown table yields no tables.</returns>
+    public static Proto.SchemaResponse BuildSchemaResponse(
+        IDatabase database,
+        string? tableName,
+        bool includeIndexes,
+        bool includeConstraints)
+    {
+        ArgumentNullException.ThrowIfNull(database);
+
+        var response = new Proto.SchemaResponse();
+        foreach (var table in ReadTables(database, tableName, includeIndexes, includeConstraints))
+        {
+            var schema = new Proto.TableSchema
+            {
+                Name = table.Name,
+                RowIdColumn = table.RowIdColumn ?? string.Empty,
+            };
+
+            for (int i = 0; i < table.Columns.Count; i++)
+            {
+                var column = table.Columns[i];
+                schema.Columns.Add(new Proto.ColumnMetadata
+                {
+                    Name = column.Name,
+                    Type = ToProtocolType(column.Type),
+                    Nullable = column.IsNullable,
+                    Ordinal = i,
+                });
+            }
+
+            foreach (var constraint in table.Constraints)
+            {
+                var entry = new Proto.ConstraintSchema
+                {
+                    Name = constraint.Name,
+                    Type = ToProtocolConstraintType(constraint.Kind),
+                };
+
+                foreach (var column in constraint.Columns)
+                {
+                    entry.Columns.Add(column);
+                }
+
+                if (constraint.Expression is not null)
+                {
+                    entry.Expression = constraint.Expression;
+                }
+
+                schema.Constraints.Add(entry);
+            }
+
+            response.Tables.Add(schema);
+
+            foreach (var index in table.Indexes)
+            {
+                var entry = new Proto.IndexSchema
+                {
+                    Name = index.Name,
+                    TableName = index.TableName,
+                    IsUnique = index.IsUnique,
+                    Type = ToProtocolIndexType(index.IndexType),
+                };
+
+                entry.Columns.Add(index.ColumnName);
+                response.Indexes.Add(entry);
+            }
+        }
+
+        return response;
+    }
+
+    /// <summary>
+    /// Reads the schema of a table (or of every table).
+    /// </summary>
+    /// <param name="database">The live database.</param>
+    /// <param name="tableName">Optional table filter; <c>null</c> or empty means every table.</param>
+    /// <param name="includeIndexes">Whether to read indexes (otherwise the list is empty).</param>
+    /// <param name="includeConstraints">Whether to read constraints (otherwise the list is empty).</param>
+    /// <returns>One descriptor per matching table.</returns>
+    public static IReadOnlyList<TableDescriptor> ReadTables(
+        IDatabase database,
+        string? tableName = null,
+        bool includeIndexes = true,
+        bool includeConstraints = true)
+    {
+        ArgumentNullException.ThrowIfNull(database);
+
+        var tables = new List<TableDescriptor>();
+        var catalog = database.GetTables();
+        foreach (var info in catalog)
+        {
+            if (!string.IsNullOrWhiteSpace(tableName) &&
+                !info.Name.Equals(tableName.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            bool hasTable = database.TryGetTable(info.Name, out var table);
+            var rawColumns = database.GetColumns(info.Name);
+            var columns = ProjectColumns(rawColumns);
+
+            tables.Add(new TableDescriptor(
+                info.Name,
+                columns,
+                includeConstraints
+                    ? TableConstraints.Read(info, rawColumns, hasTable ? table : null, catalog)
+                    : [],
+                includeIndexes && hasTable ? ReadIndexes(info.Name, table) : [],
+                info.RowIdColumn));
+        }
+
+        return tables;
+    }
+
+    private static IReadOnlyList<ColumnDescriptor> ProjectColumns(IReadOnlyList<ColumnInfo> columns)
+    {
+        var descriptors = new List<ColumnDescriptor>(columns.Count);
+        foreach (var column in columns)
+        {
+            var type = Enum.TryParse<SharpCoreDB.DataType>(column.DataType, ignoreCase: true, out var parsed)
+                ? parsed
+                : SharpCoreDB.DataType.String;
+
+            descriptors.Add(new ColumnDescriptor(
+                column.Name,
+                type,
+                column.DataType,
+                column.IsNullable,
+                column.IsPrimaryKey,
+                column.IsUnique,
+                column.IsAutoIncrement));
+        }
+
+        return descriptors;
+    }
+
+    private static IReadOnlyList<IndexDescriptor> ReadIndexes(string tableName, ITable table)
+    {
+        var indexes = new List<IndexDescriptor>();
+
+        if (table is Table concrete)
+        {
+            // The same locked snapshot information_schema.indexes reads, so the two views cannot drift.
+            foreach (var (indexName, columnName, indexType, isUnique) in concrete.GetIndexCatalogSnapshot())
+            {
+                indexes.Add(new IndexDescriptor(indexName, tableName, columnName, indexType, isUnique));
+            }
+        }
+        else
+        {
+            // Other ITable implementations expose the per-column hash-index probe only.
+            foreach (var columnName in table.Columns)
+            {
+                if (table.HasHashIndex(columnName))
+                {
+                    indexes.Add(new IndexDescriptor(columnName, tableName, columnName, "HASH", false));
+                }
+            }
+        }
+
+        // CREATE VECTOR INDEX stores name/type on the table as metadata (see ExecuteCreateVectorIndex).
+        foreach (var columnName in table.Columns)
+        {
+            if (table.GetMetadata($"vector_index:{columnName}:name") is not string vectorIndexName)
+            {
+                continue;
+            }
+
+            var vectorIndexType = table.GetMetadata($"vector_index:{columnName}:type") as string ?? "FLAT";
+            indexes.Add(new IndexDescriptor(vectorIndexName, tableName, columnName, vectorIndexType, false));
+        }
+
+        return indexes;
+    }
+
+    /// <summary>Maps an engine column type to the protocol enum.</summary>
+    /// <param name="type">The engine type.</param>
+    /// <returns>The protocol type.</returns>
+    public static Proto.DataType ToProtocolType(SharpCoreDB.DataType type) => type switch
+    {
+        SharpCoreDB.DataType.Integer => Proto.DataType.Integer,
+        SharpCoreDB.DataType.Long => Proto.DataType.Long,
+        SharpCoreDB.DataType.Real => Proto.DataType.Real,
+        SharpCoreDB.DataType.Decimal => Proto.DataType.Decimal,
+        SharpCoreDB.DataType.Blob => Proto.DataType.Blob,
+        SharpCoreDB.DataType.Boolean => Proto.DataType.Boolean,
+        SharpCoreDB.DataType.DateTime => Proto.DataType.Datetime,
+        SharpCoreDB.DataType.Guid => Proto.DataType.Guid,
+        SharpCoreDB.DataType.Ulid => Proto.DataType.Ulid,
+        SharpCoreDB.DataType.RowRef => Proto.DataType.Rowref,
+        SharpCoreDB.DataType.Vector => Proto.DataType.Vector,
+        _ => Proto.DataType.String,
+    };
+
+    /// <summary>Maps an engine constraint kind to the protocol enum.</summary>
+    /// <param name="kind">The constraint kind.</param>
+    /// <returns>The protocol constraint type.</returns>
+    public static Proto.ConstraintType ToProtocolConstraintType(ConstraintKind kind) => kind switch
+    {
+        ConstraintKind.PrimaryKey => Proto.ConstraintType.PrimaryKey,
+        ConstraintKind.Unique => Proto.ConstraintType.Unique,
+        ConstraintKind.ForeignKey => Proto.ConstraintType.ForeignKey,
+        ConstraintKind.Check => Proto.ConstraintType.Check,
+        _ => Proto.ConstraintType.NotNull,
+    };
+
+    /// <summary>
+    /// Maps an engine index type to the protocol enum. <c>FLAT</c> and <c>DISKANN</c> have their own protocol values
+    /// since the schema RPC was implemented (issue #546); an unknown engine type reports <c>HASH</c>, which is what
+    /// this engine creates by default.
+    /// </summary>
+    /// <param name="indexType">The engine index type name.</param>
+    /// <returns>The protocol index type.</returns>
+    public static Proto.IndexType ToProtocolIndexType(string indexType) => indexType.ToUpperInvariant() switch
+    {
+        "BTREE" => Proto.IndexType.Btree,
+        "FULLTEXT" or "FTS" or "LEXICAL" => Proto.IndexType.Fulltext,
+        "HNSW" or "VECTOR" or "VECTOR_HNSW" => Proto.IndexType.VectorHnsw,
+        "FLAT" => Proto.IndexType.Flat,
+        "DISKANN" => Proto.IndexType.Diskann,
+        _ => Proto.IndexType.Hash,
+    };
+}
