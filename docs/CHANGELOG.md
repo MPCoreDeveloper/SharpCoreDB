@@ -14,7 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > [#550](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/550) then showed that the shipped image could
 > not be used end-to-end at all — duplicate `master` on startup and a gRPC `Connect` that was never public —
 > so its two defects, the RBAC name-resolution copy behind the second one and the discarded Connect JWT are
-> fixed here too.
+> fixed here too. **Verified against the published artifacts after release**: `SharpCoreDB.Client 2.3.2` from
+> nuget.org against `ghcr.io/mpcoredeveloper/sharpcoredb-server:2.3.2`, in the reporter's call shape —
+> `token=issued`, `ROW id=1 note=hello`, `PROBE OK`, with zero `already registered`, `Unauthenticated` and
+> `no valid credentials` lines in the container log. Issue #550 is closed on that run.
 
 ### Added
 
