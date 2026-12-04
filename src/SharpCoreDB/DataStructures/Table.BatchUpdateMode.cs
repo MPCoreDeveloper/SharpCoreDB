@@ -290,30 +290,57 @@ public partial class Table
         if (PrimaryKeyIndex < 0)
             return; // No primary key
 
-        // ✅ CRITICAL: Clear old index (important for correctness!)
-        // Old index may have stale or outdated references
-        Index.Clear();
+        // Issue #546 follow-up: this method used to clear the B-tree and then look each row's storage
+        // position up in that same, now empty, index — so `Search` never found anything, no row was
+        // re-inserted, and a table with a PRIMARY KEY became unreadable after any batch commit
+        // (`Database.EndBatchUpdate`, i.e. every ADO.NET provider `transaction.Commit()`): reads resolve
+        // rows through this index, so they returned nothing until the database was reopened (the reopen
+        // rebuilds from storage, which is why the defect hid behind a reopen-based test).
+        // The storage engine is the only source of a position that survives clearing the index, so the
+        // rebuild enumerates it — the same shape as RebuildPrimaryKeyIndexFromDisk / the PageBased rebuild.
+        var pkCollation = PrimaryKeyIndex < ColumnCollations.Count
+            ? ColumnCollations[PrimaryKeyIndex]
+            : CollationType.Binary;
 
-        // ✅ Get all current rows
-        var allRows = this.SelectInternal(null, null, true, false);
+        Index = new BTree<string, long>(pkCollation);
 
-        // ✅ Re-insert each row's primary key
-        foreach (var row in allRows)
+        var engine = GetOrCreateStorageEngine();
+        var pkColumn = Columns[PrimaryKeyIndex];
+
+        foreach (var (storageReference, recordData) in engine.GetAllRecords(Name))
         {
-            var pkCol = Columns[PrimaryKeyIndex];
-            if (row.TryGetValue(pkCol, out var pkValue) && pkValue != null)
+            try
             {
-                var pkStr = pkValue.ToString() ?? string.Empty;
-                
-                // Get storage position from primary key search
-                // For both columnar and page-based, positions are maintained in the B-tree
-                var searchResult = Index.Search(pkStr);
-                if (searchResult.Found)
+                string? pkStr;
+                if (StorageMode == Storage.Hybrid.StorageMode.Columnar)
                 {
-                    // Position exists from old index, reuse it
-                    // (row was included in SelectInternal which means it's current version)
-                    Index.Insert(pkStr, searchResult.Value);
+                    var record = DeserializeRow(recordData);
+                    pkStr = record is not null && record.TryGetValue(pkColumn, out var value) && value is not null
+                        ? value.ToString()
+                        : null;
                 }
+                else
+                {
+                    pkStr = ExtractPrimaryKeyStringFromRecord(recordData);
+                }
+
+                if (pkStr is null)
+                {
+                    continue;
+                }
+
+                // An UPDATE leaves the older version earlier in the file; the last reference wins, which is
+                // the same rule the reopen rebuild applies.
+                if (Index.Search(pkStr).Found)
+                {
+                    Index.Delete(pkStr);
+                }
+
+                Index.Insert(pkStr, storageReference);
+            }
+            catch
+            {
+                // Skip corrupted records — the reopen rebuild makes the same choice.
             }
         }
     }

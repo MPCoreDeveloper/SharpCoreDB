@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Json;
 
 namespace SharpCoreDB.Services;
 
@@ -121,6 +123,77 @@ public static class TypeConverter
             "CURRENT_TIMESTAMP" or "GETDATE" or "GETUTCDATE" => DateTime.UtcNow,
             "NEWID" or "NEWSEQUENTIALID" => Guid.NewGuid(),
             _ => throw new InvalidOperationException($"Unsupported DEFAULT expression: {expression}")
+        };
+    }
+
+    /// <summary>
+    /// Coerces a value to the exact CLR type a column of <paramref name="type"/> stores.
+    /// <para>
+    /// Issue #546 follow-up: a folded constant <c>DEFAULT</c> — <c>score INT DEFAULT (2 * 3)</c> — is
+    /// evaluated as a <see cref="long"/>, while the fixed-width writer and the typed reader both require
+    /// the column's own type, so the insert threw
+    /// <c>InvalidCastException: Unable to cast object of type 'System.Int64' to type 'System.Int32'</c>.
+    /// One coercion here serves the directory and the single-file default paths instead of each storage
+    /// path converting on its own.
+    /// </para>
+    /// </summary>
+    /// <param name="value">The declared value (a folded constant or an evaluated expression result).</param>
+    /// <param name="type">The column's declared type.</param>
+    /// <returns>The value in the column's own representation, or <see cref="DBNull.Value"/> for a null.</returns>
+    public static object CoerceToType(object? value, DataType type)
+    {
+        if (value is null or DBNull)
+        {
+            return DBNull.Value;
+        }
+
+        // A default read back from the metadata JSON arrives as a JsonElement (directory storage persists
+        // DefaultValues in TableMetadataDto); unwrap it to the CLR value before coercing, or Convert would
+        // reject a type it cannot see through.
+        if (value is JsonElement element)
+        {
+            switch (element.ValueKind)
+            {
+                case JsonValueKind.Null or JsonValueKind.Undefined:
+                    return DBNull.Value;
+                case JsonValueKind.String:
+                    value = element.GetString();
+                    break;
+                case JsonValueKind.True:
+                    value = true;
+                    break;
+                case JsonValueKind.False:
+                    value = false;
+                    break;
+                case JsonValueKind.Number:
+                    value = element.TryGetInt64(out var integer) ? integer : element.GetDouble();
+                    break;
+                default:
+                    value = element.ToString();
+                    break;
+            }
+
+            if (value is null)
+            {
+                return DBNull.Value;
+            }
+        }
+
+        return type switch
+        {
+            DataType.Integer when value is int => value,
+            DataType.Integer => System.Convert.ToInt32(value, CultureInfo.InvariantCulture),
+            DataType.Long when value is long => value,
+            DataType.Long => System.Convert.ToInt64(value, CultureInfo.InvariantCulture),
+            DataType.Real when value is double => value,
+            DataType.Real => System.Convert.ToDouble(value, CultureInfo.InvariantCulture),
+            DataType.Decimal when value is decimal => value,
+            DataType.Decimal => System.Convert.ToDecimal(value, CultureInfo.InvariantCulture),
+            DataType.Boolean when value is bool => value,
+            DataType.Boolean => System.Convert.ToBoolean(value, CultureInfo.InvariantCulture),
+            DataType.String when value is string => value,
+            DataType.String => System.Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty,
+            _ => value
         };
     }
 

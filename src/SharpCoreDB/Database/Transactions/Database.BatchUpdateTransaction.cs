@@ -152,31 +152,78 @@ public partial class Database
             if (!_batchUpdateActive)
                 return;
 
-            // Delete inserted rows using recorded storage positions before rollback
-            foreach (var table in tables.Values)
-            {
-                if (table is Table t &&
-                    _batchInsertedRows.TryGetValue(t.Name ?? string.Empty, out var insertedRows) &&
-                    insertedRows.Count > 0)
-                {
-                    foreach (var (pk, _) in insertedRows)
-                    {
-                        try
-                        {
-                            // Use robust helper (index + logical cleanup)
-                            t.RemovePrimaryKeyForRollback(pk);
-                        }
-                        catch
-                        {
-                            t.ClearLogicalRowsForRollback();
-                        }
-                    }
-                }
-            }
+            // Undo the inserts before the storage rollback discards the transaction buffer: the records
+            // are already on disk, so an index-only removal is resurrected by the next reopen.
+            RemoveInsertedRowsForRollback();
 
             storage.Rollback();
             _batchUpdateActive = false;
         }
+    }
+
+    /// <summary>
+    /// Removes the rows an aborted transaction inserted — from the file first, then from the indexes.
+    /// <para>
+    /// Issue #546 follow-up: on append-only storage a rolled-back INSERT stays on disk, and a reopen
+    /// rebuilds the primary-key index from the records, so the index-only rollback this used to do
+    /// resurrected the "rolled back" row on the next open (measured 2026-12-03 with
+    /// <c>transaction.Rollback()</c>: 0 rows in the session, 1 row after reopening). The recorded
+    /// storage positions are tombstoned with the engine's own delete marker before the storage
+    /// rollback discards the transaction buffer, so nothing is left for the reopen rebuild to find.
+    /// </para>
+    /// </summary>
+    private void RemoveInsertedRowsForRollback()
+    {
+        foreach (var table in tables.Values)
+        {
+            if (table is not Table t ||
+                !_batchInsertedRows.TryGetValue(t.Name ?? string.Empty, out var insertedRows) ||
+                insertedRows.Count == 0)
+            {
+                continue;
+            }
+
+            var dataFile = t.DataFile;
+            if (!string.IsNullOrEmpty(dataFile))
+            {
+                List<long> offsets = [];
+                foreach (var (_, storagePosition) in insertedRows)
+                {
+                    if (storagePosition >= 0)
+                    {
+                        offsets.Add(storagePosition);
+                    }
+                }
+
+                if (offsets.Count > 0)
+                {
+                    try
+                    {
+                        storage.TombstoneRecords(dataFile!, [.. offsets]);
+                    }
+                    catch
+                    {
+                        // The storage rollback below is the fallback; a tombstone failure must not
+                        // hide the rollback itself.
+                    }
+                }
+            }
+
+            foreach (var (pk, _) in insertedRows)
+            {
+                try
+                {
+                    // Use robust helper (index + logical cleanup)
+                    t.RemovePrimaryKeyForRollback(pk);
+                }
+                catch
+                {
+                    t.ClearLogicalRowsForRollback();
+                }
+            }
+        }
+
+        _batchInsertedRows.Clear();
     }
 
     /// <summary>
@@ -246,29 +293,9 @@ public partial class Database
 
             try
             {
-                // First, delete any rows we inserted during this batch using recorded storage positions.
-                // This is more reliable than relying on storage.Rollback() alone.
-                foreach (var table in tables.Values)
-                {
-                    if (table is Table t)
-                    {
-                        if (_batchInsertedRows.TryGetValue(t.Name ?? string.Empty, out var insertedRows) && insertedRows.Count > 0)
-                        {
-                            foreach (var (pk, _) in insertedRows)
-                            {
-                                try
-                                {
-                                    // Use the robust helper which handles index + logical cleanup
-                                    t.RemovePrimaryKeyForRollback(pk);
-                                }
-                                catch
-                                {
-                                    t.ClearLogicalRowsForRollback();
-                                }
-                            }
-                        }
-                    }
-                }
+                // Same rule as the EF path: the file is the source of truth after a reopen, so the
+                // inserted records are tombstoned before the buffer is discarded.
+                RemoveInsertedRowsForRollback();
 
                 // Now perform the storage-level rollback.
                 storage.Rollback();

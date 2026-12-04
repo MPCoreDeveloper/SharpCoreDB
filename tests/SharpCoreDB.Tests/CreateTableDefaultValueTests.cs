@@ -229,4 +229,40 @@ public sealed class CreateTableDefaultValueTests : IDisposable
         Assert.Equal(DBNull.Value, row["status"]);
         Assert.Null(((IMetadataProvider)reopened).GetColumns("plain").Single(c => c.Name == "status").DefaultValue);
     }
+
+    [Theory]
+    [InlineData("directory")]
+    [InlineData("single-file")]
+    public void Insert_FoldedArithmeticDefault_IsCoercedToTheColumnType(string mode)
+    {
+        // Issue #546 follow-up: a folded constant default is evaluated as a long, while an INTEGER column is
+        // Int32 — the fixed-width writer rejected the value with "Unable to cast object of type 'System.Int64'
+        // to type 'System.Int32'". Folded to 6, and reported/stored as the column's own type.
+        var db = Open(mode);
+        db.ExecuteSQL("CREATE TABLE calc (id INTEGER PRIMARY KEY, score INTEGER DEFAULT (2 * 3))");
+
+        db.ExecuteSQL("INSERT INTO calc (id) VALUES (1)");
+
+        var row = db.ExecuteQuery("SELECT score FROM calc").Single();
+        Assert.Equal(6, Convert.ToInt32(row["score"], CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public void Directory_Reopen_AppliesBothDefaultKindsFromPersistedMetadata()
+    {
+        // A default read back from the metadata JSON arrives as a JsonElement, not as the CLR value it was
+        // declared with, so the reopen path exercises a different conversion than the in-session one.
+        var path = Path.Combine(_root, "reopen_typed");
+        var first = _factory.Create(path, "pw");
+        first.ExecuteSQL("CREATE TABLE typed (id INTEGER PRIMARY KEY, status TEXT DEFAULT 'new', score INTEGER DEFAULT (2 * 3))");
+        ((IDisposable)first).Dispose();
+
+        var reopened = _factory.Create(path, "pw");
+        _opened.Add(reopened);
+        reopened.ExecuteSQL("INSERT INTO typed (id) VALUES (1), (2)");
+
+        var rows = reopened.ExecuteQuery("SELECT status, score FROM typed ORDER BY id");
+        Assert.Equal(new[] { "new", "new" }, rows.Select(r => (string)r["status"]));
+        Assert.Equal(new[] { 6, 6 }, rows.Select(r => Convert.ToInt32(r["score"], CultureInfo.InvariantCulture)));
+    }
 }

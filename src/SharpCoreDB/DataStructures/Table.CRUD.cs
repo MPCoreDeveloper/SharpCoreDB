@@ -309,12 +309,13 @@ public partial class Table
 
         if (columnIndex < this.DefaultExpressions.Count && this.DefaultExpressions[columnIndex] is { } expression)
         {
-            return TypeConverter.EvaluateDefaultExpression(expression, this.ColumnTypes[columnIndex]) ?? DBNull.Value;
+            var evaluated = TypeConverter.EvaluateDefaultExpression(expression, this.ColumnTypes[columnIndex]);
+            return TypeConverter.CoerceToType(evaluated, this.ColumnTypes[columnIndex]);
         }
 
         if (columnIndex < this.DefaultValues.Count && this.DefaultValues[columnIndex] is { } declared)
         {
-            return declared;
+            return TypeConverter.CoerceToType(declared, this.ColumnTypes[columnIndex]);
         }
 
         return GetDefaultValue(this.ColumnTypes[columnIndex]) ?? DBNull.Value;

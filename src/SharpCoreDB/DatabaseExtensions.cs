@@ -566,6 +566,17 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             }
 
             _storageProvider.RollbackTransaction();
+
+            // The rollback above restored each table's in-memory cache; make the file match it, because a
+            // row inserted inside the transaction may already have reached the data block (issue #546).
+            foreach (var table in _tables.Values)
+            {
+                if (table is SingleFileTable sft)
+                {
+                    sft.PersistRestoredStateAfterRollback();
+                }
+            }
+
             _isBatchUpdateActive = false;
         }
     }

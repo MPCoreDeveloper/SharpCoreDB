@@ -24,25 +24,34 @@ Use it when you need:
 - Fast embedded storage with **AES-256-GCM encryption** and ACID guarantees
 - A secure network database via **gRPC (HTTP/2 + HTTP/3)**
 - Built-in **vector search**, **advanced analytics**, and **GraphRAG/graph algorithms**
-- A production-focused stack validated by the core suite (**3 142 / 0 failed / 1 skipped**), the server
-  integration suite (**219 / 0 / 0**) and the regression canaries — all measured 2026-12-03 — including the
+- A production-focused stack validated by the core suite (**3 153 / 0 failed / 1 skipped**), the server
+  integration suite (**219 / 0 / 0**) and the regression canaries — all measured 2026-12-04 — including the
   write-path regression gate and the reopen round-trip matrix
 
-> **Current release: v2.3.0 (2026-12-03) — the .NET 11 / C# 15 line, on `master`.** The **schema-discovery
-> release**: a client can now find out what a table *is* before it edits it. `IMetadataProvider` gained the
-> key identity (`ColumnInfo.IsPrimaryKey`/`IsUnique`/`IsAutoIncrement`/`DefaultValue`/`DefaultExpression`,
-> `TableInfo.PrimaryKeyColumns`/`UniqueConstraints`/`RowIdColumn`), `PRAGMA table_info(name)` answers on
-> **both** storage layouts, `information_schema`'s five constraint views are populated instead of empty, and
-> the gRPC **`GetSchema`** RPC (declared but never implemented) plus REST `/api/v1/schema` now return real
-> columns, keys, constraints and indexes — all three from one reader, so no protocol can describe a table
-> differently. `CREATE TABLE … DEFAULT` is parsed, enforced and persisted on both layouts (constants *and*
-> the expressions the engine evaluates), a column-level `REFERENCES` is honoured, a bare `OFFSET` is
-> rejected instead of silently ignored, lower-case SQL keeps its clauses, and **single-file `ALTER TABLE`
-> now persists** (ADD/DROP/RENAME COLUMN, `RENAME TO`). Every item was reproduced red→green; the reporter's
-> case is [issue #546](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/546). Validated by the core
-> suite **3 142 / 0 failed / 1 skipped** and the server integration suite **219 / 0 / 0** (2026-12-03), with
-> the reopen round-trip matrix, format-compat and single-file/directory parity canaries green. Full notes:
-> [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.0]`.
+> **Current release: v2.3.1 (2026-12-04) — the .NET 11 / C# 15 line, on `master`.** A patch on top of 2.3.0,
+> and the reason the closing rule exists: re-running
+> [issue #546](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/546)'s own cases against the **published**
+> 2.3.0 packages found five defects that "fixed in master" had not caught. A committed ADO.NET transaction made
+> **every table with a primary key unreadable on the same connection** (the index rebuild cleared the B-tree and
+> then looked positions up in that same empty index — a reopen hid it, which is what the tests did); a folded
+> constant default (`DEFAULT (2 * 3)`) crashed the insert with `InvalidCastException`; a default read back from
+> the metadata JSON arrived as a `JsonElement` and failed to convert; `ALTER TABLE … ADD/DROP COLUMN` left every
+> existing row unreadable on directory storage (the cached positional layout was stale); and a **rolled-back
+> insert reappeared after a reopen**. All five are fixed red→green — 8 of the 11 new cases failed before them.
+> Validated by the core suite **3 153 / 0 failed / 1 skipped** and the server integration suite
+> **219 / 0 / 0** (2026-12-04), canaries green. Full notes:
+> [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.1]`.
+
+> **Previous release — v2.3.0 (2026-12-03) — the .NET 11 / C# 15 line.** The **schema-discovery release**: a
+> client can now find out what a table *is* before it edits it. `IMetadataProvider` gained the key identity
+> (`ColumnInfo.IsPrimaryKey`/`IsUnique`/`IsAutoIncrement`/`DefaultValue`/`DefaultExpression`,
+> `TableInfo.PrimaryKeyColumns`/`UniqueConstraints`/`RowIdColumn`), `PRAGMA table_info(name)` answers on **both**
+> storage layouts, `information_schema`'s five constraint views are populated instead of empty, and the gRPC
+> **`GetSchema`** RPC (declared but never implemented) plus REST `/api/v1/schema` return real columns, keys,
+> constraints and indexes — all three from one reader. `CREATE TABLE … DEFAULT` is parsed, enforced and
+> persisted on both layouts, a column-level `REFERENCES` is honoured, a bare `OFFSET` is rejected instead of
+> silently ignored, lower-case SQL keeps its clauses, and **single-file `ALTER TABLE` now persists**.
+> Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.0]`.
 
 > **Previous release — v2.2.1 (2026-11-30) — the .NET 11 / C# 15 line.** A quality patch: four new test
 > suites over public surfaces that had none (`PageBasedAdapter`, `CorruptionDetector`, `SimdHelper`,
@@ -137,13 +146,13 @@ Use it when you need:
 
 ## Requirements and the two release lines
 
-| | **v2.3.0 — this line (`master`)** | **v2.0.0.3 — parked line (`release/v2.0`)** |
+| | **v2.3.1 — this line (`master`)** | **v2.0.0.3 — parked line (`release/v2.0`)** |
 |---|---|---|
 | Target framework | `net11.0` only (every project under `src`) | `net10.0` |
 | Language | C# 15 (`LangVersion=preview`, always on) | C# 14 |
 | SDK | .NET 11 GA, pinned in `global.json` (`11.0.100`, `rollForward: latestPatch`) | .NET 10 (`10.0.x`) |
 | Pipeline | `.github/workflows/ci.yml` | `.github/workflows/ci-net10.yml` |
-| Packages | `2.3.0` — the 28 packable projects under `src` | `2.0.0.3` |
+| Packages | `2.3.1` — the 28 packable projects under `src` | `2.0.0.3` |
 | Status | current release, receives new work | servicing only |
 
 - **Pick one line per solution.** The package references are line-specific: a `net10.0` project uses the
@@ -179,7 +188,30 @@ Use it when you need:
 
 ---
 
-## What's new in v2.3.0 (current release)
+## What's new in v2.3.1 (current release)
+
+**The patch that re-ran the reporter's cases against the package they would actually install.** Publishing 2.3.0
+was not the end of issue #546: executing its own snippet against the NuGet artifact found five defects that the
+green suite and "fixed in master" had not caught — each one now fixed red→green and pinned by a test that failed
+first.
+
+1. **A committed transaction made every table with a primary key unreadable on the same connection.** The commit
+   path rebuilt the primary-key B-tree by clearing it and then looking each row's storage position up in *that
+   same, now empty, index* — nothing was re-indexed, and reads resolve rows through that index, so `SELECT`
+   returned zero rows until the database was reopened (which is what the old tests did, so they passed).
+2. **A folded constant default crashed the insert**: `INTEGER DEFAULT (2 * 3)` is folded to a `long` and the
+   fixed-width writer needs the column's own `Int32`.
+3. **A default read back from the metadata JSON was a `JsonElement`**, not the declared value, and failed to
+   convert.
+4. **`ALTER TABLE … ADD/DROP COLUMN` left every existing row unreadable on directory storage** — the cached
+   positional layout was stale, so the decoder read three columns from two-column records.
+5. **A rolled-back insert reappeared after a reopen** — the record was already in the file and the reopen's index
+   rebuild resurrected it.
+
+8 of the 11 new cases failed before the fixes. Docs updated with the exact behaviours
+([`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.1]`).
+
+## What's new in v2.3.0
 
 **A client can finally describe the table it is editing — and the schema it changes survives the reopen.**
 [Issue #546](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/546) reported a client that could not stage
@@ -446,7 +478,7 @@ Headline changes, grouped by area. Everything below is in the shipped `2.1.0` pa
 ### 1) Embedded mode
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.0
+dotnet add package SharpCoreDB --version 2.3.1
 ```
 
 ```csharp
@@ -483,8 +515,8 @@ gRPC endpoint: `https://localhost:5001`
 Install client/server packages:
 
 ```bash
-dotnet add package SharpCoreDB.Server.Core --version 2.3.0
-dotnet add package SharpCoreDB.Client --version 2.3.0
+dotnet add package SharpCoreDB.Server.Core --version 2.3.1
+dotnet add package SharpCoreDB.Client --version 2.3.1
 ```
 
 > The server host is a standalone executable (`src/SharpCoreDB.Server`), distributed as the
@@ -515,47 +547,47 @@ dotnet add package SharpCoreDB.Client --version 2.3.0
 
 ## Available NuGet packages
 
-### v2.3.0 — current release (`master`, net11.0 / C# 15 preview)
+### v2.3.1 — current release (`master`, net11.0 / C# 15 preview)
 
 ```bash
 # Core
-dotnet add package SharpCoreDB --version 2.3.0
+dotnet add package SharpCoreDB --version 2.3.1
 
 # Server/client
-dotnet add package SharpCoreDB.Server.Core --version 2.3.0
-dotnet add package SharpCoreDB.Server.Protocol --version 2.3.0
-dotnet add package SharpCoreDB.Client --version 2.3.0
-dotnet add package SharpCoreDB.Client.Protocol --version 2.3.0
-dotnet add package SharpCoreDB.Data.Provider --version 2.3.0
+dotnet add package SharpCoreDB.Server.Core --version 2.3.1
+dotnet add package SharpCoreDB.Server.Protocol --version 2.3.1
+dotnet add package SharpCoreDB.Client --version 2.3.1
+dotnet add package SharpCoreDB.Client.Protocol --version 2.3.1
+dotnet add package SharpCoreDB.Data.Provider --version 2.3.1
 
 # Engines and extensions
-dotnet add package SharpCoreDB.Analytics --version 2.3.0
-dotnet add package SharpCoreDB.VectorSearch --version 2.3.0
-dotnet add package SharpCoreDB.Search --version 2.3.0
-dotnet add package SharpCoreDB.HybridSearch --version 2.3.0
-dotnet add package SharpCoreDB.Graph --version 2.3.0
-dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.0
-dotnet add package SharpCoreDB.Distributed --version 2.3.0
-dotnet add package SharpCoreDB.Provider.Sync --version 2.3.0
-dotnet add package SharpCoreDB.Provider.YesSql --version 2.3.0
-dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.0
-dotnet add package SharpCoreDB.Extensions --version 2.3.0
-dotnet add package SharpCoreDB.Identity --version 2.3.0
-dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.0
+dotnet add package SharpCoreDB.Analytics --version 2.3.1
+dotnet add package SharpCoreDB.VectorSearch --version 2.3.1
+dotnet add package SharpCoreDB.Search --version 2.3.1
+dotnet add package SharpCoreDB.HybridSearch --version 2.3.1
+dotnet add package SharpCoreDB.Graph --version 2.3.1
+dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.1
+dotnet add package SharpCoreDB.Distributed --version 2.3.1
+dotnet add package SharpCoreDB.Provider.Sync --version 2.3.1
+dotnet add package SharpCoreDB.Provider.YesSql --version 2.3.1
+dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.1
+dotnet add package SharpCoreDB.Extensions --version 2.3.1
+dotnet add package SharpCoreDB.Identity --version 2.3.1
+dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.1
 
 # Optional architecture packages
-dotnet add package SharpCoreDB.EventSourcing --version 2.3.0
-dotnet add package SharpCoreDB.Projections --version 2.3.0
-dotnet add package SharpCoreDB.CQRS --version 2.3.0
+dotnet add package SharpCoreDB.EventSourcing --version 2.3.1
+dotnet add package SharpCoreDB.Projections --version 2.3.1
+dotnet add package SharpCoreDB.CQRS --version 2.3.1
 
 # Optional functional adapters
-dotnet add package SharpCoreDB.Functional --version 2.3.0
-dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.0
-dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.0
-dotnet add package SharpCoreDB.Functional.Linq2DB --version 2.3.0
+dotnet add package SharpCoreDB.Functional --version 2.3.1
+dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.1
+dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.1
+dotnet add package SharpCoreDB.Functional.Linq2DB --version 2.3.1
 
 # Hosting and tooling
-dotnet add package SharpCoreDB.Aspire.Hosting --version 2.3.0
+dotnet add package SharpCoreDB.Aspire.Hosting --version 2.3.1
 ```
 
 > The 28 commands above are the complete packable set of this line. **`2.3.0` is a stable release**, so
