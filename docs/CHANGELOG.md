@@ -5,6 +5,55 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.3] - 2026-12-04
+
+> **Server-mode correctness: the eight defects found while moving a real client (SCDMS) onto the 2.3.2
+> artifacts.** Each is fixed to the behaviour its issue asked for. The embedded engine and the local ADO.NET
+> provider were already correct; these fixes bring the gRPC/server path in line with them.
+> `Version`/`FileVersion` bumped to 2.3.3 across all packable projects.
+
+### Server / protocol fixes
+
+- **#560 — real server transactions.** `BeginTransaction` opens a storage-level transaction on the shared
+  engine (`Database.BeginStorageTransactionOnly`), `CommitTransaction` persists it and `RollbackTransaction`
+  discards it (the engine tombstones the rows a transaction inserted, so a reopen cannot resurrect them). A
+  transaction is rolled back on `Disconnect`/session removal. Previously every statement autocommitted and a
+  "rollback" kept its writes.
+- **#558 — `sqlite_master` over gRPC.** Catalog queries are answered from the engine metadata
+  (`SqliteMasterQuery`), honouring the SELECT projection and `ORDER BY`, returning index rows for
+  `type='index'`, and emitting a real `CREATE TABLE`/`CREATE INDEX` DDL instead of the fabricated
+  `CREATE TABLE x (...)`. Column names are no longer empty.
+- **#554 — zero-row result sets carry their projection.** The column list is taken from the SQL projection
+  (with `SELECT *` expanded from the schema) when the result is empty, instead of from row 0.
+- **#556 — real column types, bounded execution.** Column metadata reports the real `DataType` (a `REAL`
+  column is numeric, not `String`), and `timeout_ms` plus the call cancellation token now bound the RPC
+  (`ExecuteWithTimeoutAsync`), so a cancelled/timed-out query stops waiting on a worker.
+- **#557 — `rowsAffected`.** `ExecuteNonQuery` returns the engine's own affected-row count
+  (`IDatabase.GetLastChanges`, SQLite `changes()` parity) for single- and multi-row INSERT/UPDATE/DELETE and
+  DDL, instead of a pre-count guess plus an `INSERT => 1` shortcut.
+
+### Client / schema
+
+- **#559 — `GetSchema` on the client.** `SharpCoreDBConnection.GetSchemaAsync(...)` calls the existing
+  `GetSchema` RPC using the session and bearer token the connection already owns. `ColumnMetadata` gained
+  `default_value`, `default_expression`, `is_unique` and `is_auto_increment`, populated from `ColumnInfo`, so
+  the remote contract matches the embedded one.
+
+### Observability / protocol surface
+
+- **#555 — monitoring RPCs and honest `UNIMPLEMENTED` messages.** `GetServerInfo` and `GetMetrics` are
+  implemented (version, `supported_features`, databases, connection/session/request/byte metrics). Every RPC
+  the proto still declares but the server does not implement now answers `Unimplemented` **with an actionable
+  message** instead of an empty status detail.
+- **#553 — release gate.** Added `tools/SharpCoreDB.ServerProbe`, a consumer-shaped probe (client-only) that
+  exercises connect/token, version, `sqlite_master`, `PRAGMA table_info`, zero-row projection,
+  `rowsAffected`, transaction rollback, `GetSchema` and every RPC, wired into `docker-publish.yml` before the
+  image tag is moved.
+
+### Version
+
+- `Version` → `2.3.3` across all packable projects; `FileVersion` corrected from the stale `2.3.1.0` to `2.3.3.0`.
+
 ## [2.3.2] - 2026-12-04
 
 > **The container release path, and the version the server reports about itself.** Producing the 2.3.1 server

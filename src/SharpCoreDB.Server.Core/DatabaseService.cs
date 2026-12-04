@@ -232,6 +232,22 @@ public sealed class DatabaseService(
 
         try
         {
+            // Issue #560: an open transaction must not leak past the session. Roll it back before the session (and
+            // its ActiveTransactionId) disappears.
+            var session = await _sessionManager.GetSessionAsync(request.SessionId, context.CancellationToken).ConfigureAwait(false);
+            if (session?.HasActiveTransaction == true)
+            {
+                try
+                {
+                    await using var connection = await session.DatabaseInstance.GetConnectionAsync(context.CancellationToken).ConfigureAwait(false);
+                    connection.Database.RollbackStorageTransaction();
+                }
+                catch (Exception rollbackEx)
+                {
+                    _logger.LogWarning(rollbackEx, "Rollback on disconnect failed for session {SessionId}", request.SessionId);
+                }
+            }
+
             await _sessionManager.RemoveSessionAsync(request.SessionId, context.CancellationToken);
             _metricsCollector.DecrementActiveSessions();
             var elapsed = Stopwatch.GetElapsedTime(start);
@@ -296,27 +312,56 @@ public sealed class DatabaseService(
         {
             var executionStart = Stopwatch.GetTimestamp();
             var parameters = ToParameterDictionary(request.Parameters);
-            var result = connection.Database.ExecuteQuery(sql, parameters);
 
-            // Row-level policy: filter results by tenant discriminator
-            if (_rowLevelPolicyEngine is not null && result.Count > 0)
+            List<Dictionary<string, object>> result;
+            IReadOnlyList<string> columnNames;
+            string? projectionTable;
+
+            if (SqliteMasterQuery.IsSqliteMaster(sql))
             {
-                var queryTable = ExtractSelectTable(sql);
-                if (queryTable is not null)
+                // Issue #558: answer sqlite_master / sqlite_schema from the engine metadata — honouring the SELECT
+                // projection, the WHERE filter and ORDER BY — with index rows and a real CREATE DDL, instead of the
+                // engine parser's five fixed, projection-ignoring columns.
+                var catalog = SqliteMasterQuery.Execute(connection.Database, sql);
+                result = catalog.Rows;
+                columnNames = catalog.Columns;
+                projectionTable = null;
+            }
+            else
+            {
+                // Issue #556: bound the (synchronous) engine call with the request timeout and the call
+                // cancellation token, so a client that cancels / times out gets a prompt status instead of pinning
+                // a worker until the query finishes.
+                result = await ExecuteWithTimeoutAsync(
+                    () => connection.Database.ExecuteQuery(sql, parameters),
+                    request.TimeoutMs,
+                    context.CancellationToken).ConfigureAwait(false);
+
+                // Row-level policy: filter results by tenant discriminator
+                if (_rowLevelPolicyEngine is not null && result.Count > 0)
                 {
-                    result = _rowLevelPolicyEngine.FilterRows(
-                        session.DatabaseInstance.Configuration.Name,
-                        queryTable,
-                        session.TenantId,
-                        result);
+                    var queryTable = ExtractSelectTable(sql);
+                    if (queryTable is not null)
+                    {
+                        result = _rowLevelPolicyEngine.FilterRows(
+                            session.DatabaseInstance.Configuration.Name,
+                            queryTable,
+                            session.TenantId,
+                            result);
+                    }
                 }
+
+                // Issue #554 + #556: when the result is empty, read the projection from the SQL (expanding
+                // SELECT * from the schema) instead of emitting a column-less metadata frame; and report real
+                // column types instead of "every column is String".
+                var projection = SqlProjection.Parse(sql, connection.Database);
+                projectionTable = projection.Table;
+                columnNames = result.Count > 0
+                    ? result[0].Keys.ToArray()
+                    : projection.Names;
             }
 
             var fetchSize = request.Options?.FetchSize > 0 ? request.Options.FetchSize : 1000;
-
-            var columnNames = result.Count > 0
-                ? result[0].Keys.ToArray()
-                : [];
 
             // Send metadata frame first (streaming-friendly for large results)
             var metadataFrame = new QueryResponse
@@ -331,7 +376,8 @@ public sealed class DatabaseService(
                 metadataFrame.Columns.Add(new ColumnMetadata
                 {
                     Name = columnName,
-                    Type = SharpCoreDB.Server.Protocol.DataType.String,
+                    Type = SchemaCatalog.ToProtocolType(
+                        SqlProjection.InferDataType(connection.Database, projectionTable, columnName, result)),
                     Nullable = true,
                 });
             }
@@ -448,7 +494,6 @@ public sealed class DatabaseService(
 
             var sql = request.Sql;
             var parameters = ToParameterDictionary(request.Parameters);
-            var sqlUpper = sql.Trim().ToUpperInvariant();
 
             // Row-level policy: validate writes against tenant discriminator
             if (_rowLevelPolicyEngine is not null)
@@ -465,30 +510,13 @@ public sealed class DatabaseService(
                 }
             }
 
-            // For DML statements, estimate rows affected from a pre-query count
-            var rowsAffected = 0;
-            if (sqlUpper.StartsWith("DELETE") || sqlUpper.StartsWith("UPDATE"))
-            {
-                try
-                {
-                    // Estimate by counting matching rows before execution
-                    var countResult = connection.Database.ExecuteQuery(
-                        ConvertToCountQuery(sql), parameters);
-                    if (countResult.Count > 0 && countResult[0].Values.FirstOrDefault() is int count)
-                        rowsAffected = count;
-                    else if (countResult.Count > 0 && countResult[0].Values.FirstOrDefault() is long countL)
-                        rowsAffected = (int)countL;
-                }
-                catch
-                {
-                    // If count query fails, fall through with 0
-                }
-            }
-
             connection.Database.ExecuteSQL(sql, parameters);
 
-            if (sqlUpper.StartsWith("INSERT"))
-                rowsAffected = 1; // Single INSERT always affects 1 row
+            // Issue #557: return the engine's own affected-row count (SQLite changes() parity) instead of guessing
+            // from a pre-count query. The pre-count double-ran the predicate, raced concurrent writers, and reported
+            // 1 for any INSERT and 0 for a multi-row UPDATE. GetLastChanges() is what the local ADO.NET provider uses
+            // and the embedded API reports per statement.
+            var rowsAffected = connection.Database.GetLastChanges();
 
             var executionTime = Stopwatch.GetElapsedTime(executionStart);
             var elapsed = Stopwatch.GetElapsedTime(start);
@@ -597,8 +625,20 @@ public sealed class DatabaseService(
             throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid session"));
         }
 
+        if (session.HasActiveTransaction)
+        {
+            throw new RpcException(new Status(StatusCode.FailedPrecondition, "A transaction is already active on this session."));
+        }
+
+        await using var connection = await session.DatabaseInstance.GetConnectionAsync(context.CancellationToken).ConfigureAwait(false);
+
         try
         {
+            // Issue #560: actually begin a storage-level transaction on the shared engine rather than only minting an
+            // id. Statements issued on this session run inside it; CommitTransaction persists them and
+            // RollbackTransaction discards them.
+            connection.Database.BeginStorageTransactionOnly();
+
             var transactionId = Guid.NewGuid().ToString();
             session.ActiveTransactionId = transactionId;
 
@@ -607,6 +647,12 @@ public sealed class DatabaseService(
                 TransactionId = transactionId,
                 StartTime = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTimeOffset(DateTimeOffset.UtcNow)
             };
+        }
+        catch (InvalidOperationException ex)
+        {
+            // Only one storage transaction may be open per database; surface the conflict as a precondition failure.
+            _logger.LogWarning(ex, "Begin transaction rejected for session {SessionId}", request.SessionId);
+            throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
         }
         catch (Exception ex)
         {
@@ -626,9 +672,24 @@ public sealed class DatabaseService(
             throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid session"));
         }
 
+        if (!session.HasActiveTransaction)
+        {
+            throw new RpcException(new Status(StatusCode.FailedPrecondition, "No active transaction on this session."));
+        }
+
+        if (!string.IsNullOrEmpty(request.TransactionId) &&
+            !string.Equals(request.TransactionId, session.ActiveTransactionId, StringComparison.Ordinal))
+        {
+            throw new RpcException(new Status(StatusCode.FailedPrecondition, "Transaction id does not match the session's active transaction."));
+        }
+
+        await using var connection = await session.DatabaseInstance.GetConnectionAsync(context.CancellationToken).ConfigureAwait(false);
+
         try
         {
-            // Transaction commit logic would go here
+            // Issue #560: commit the storage transaction begun by BeginTransaction. The engine flushes the WAL and
+            // the rows become durable for every subsequent session.
+            connection.Database.CommitStorageTransaction();
             session.ActiveTransactionId = null;
 
             return new CommitTxResponse { Success = true };
@@ -651,9 +712,24 @@ public sealed class DatabaseService(
             throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid session"));
         }
 
+        if (!session.HasActiveTransaction)
+        {
+            throw new RpcException(new Status(StatusCode.FailedPrecondition, "No active transaction on this session."));
+        }
+
+        if (!string.IsNullOrEmpty(request.TransactionId) &&
+            !string.Equals(request.TransactionId, session.ActiveTransactionId, StringComparison.Ordinal))
+        {
+            throw new RpcException(new Status(StatusCode.FailedPrecondition, "Transaction id does not match the session's active transaction."));
+        }
+
+        await using var connection = await session.DatabaseInstance.GetConnectionAsync(context.CancellationToken).ConfigureAwait(false);
+
         try
         {
-            // Transaction rollback logic would go here
+            // Issue #560: discard everything written since BeginTransaction. The engine tombstones the rows the
+            // transaction inserted (so a reopen cannot resurrect them) and rolls the storage buffer back.
+            connection.Database.RollbackStorageTransaction();
             session.ActiveTransactionId = null;
 
             return new RollbackTxResponse { Success = true };
@@ -707,6 +783,193 @@ public sealed class DatabaseService(
             Status = SharpCoreDB.Server.Protocol.HealthStatus.Healthy,
             Message = $"SharpCoreDB server is healthy - {_sessionManager.ActiveSessionCount} active connections, {_databaseRegistry.DatabaseNames.Count} databases"
         });
+    }
+
+    /// <summary>
+    /// The feature set advertised by <c>Connect</c> and <c>GetServerInfo</c>. Kept in one place so the two surfaces
+    /// cannot drift (issue #555: <c>ServerInfoResponse.supported_features</c> was declared but unreachable).
+    /// </summary>
+    private static readonly string[] AdvertisedFeatures =
+        ["SQL", "Transactions", "VectorSearch", "Analytics", "Graph", "RBAC"];
+
+    /// <summary>
+    /// Returns server information and the supported feature surface (issue #555: the RPC was declared in the proto
+    /// but answered <c>UNIMPLEMENTED</c>, so a client could not read <c>supported_features</c> or server statistics).
+    /// </summary>
+    public override Task<ServerInfoResponse> GetServerInfo(ServerInfoRequest request, ServerCallContext context)
+    {
+        var snapshot = _metricsCollector.GetSnapshot();
+
+        DateTime startTime;
+        try
+        {
+            startTime = Process.GetCurrentProcess().StartTime.ToUniversalTime();
+        }
+        catch
+        {
+            startTime = DateTime.UtcNow;
+        }
+
+        var response = new ServerInfoResponse
+        {
+            ServerVersion = ProductVersion.Current,
+            ServerName = "SharpCoreDB Server",
+            StartupTime = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTime(
+                DateTime.SpecifyKind(startTime, DateTimeKind.Utc)),
+            ActiveConnections = _sessionManager.ActiveSessionCount,
+        };
+
+        response.SupportedFeatures.AddRange(AdvertisedFeatures);
+        foreach (var name in _databaseRegistry.DatabaseNames)
+        {
+            response.Databases.Add(new SharpCoreDB.Server.Protocol.DatabaseInfo { Name = name });
+        }
+
+        response.Stats = new ServerStats
+        {
+            TotalQueries = snapshot.QueryRequests,
+            TotalConnections = snapshot.ActiveConnections,
+            UptimeSeconds = Math.Max(0d, (DateTime.UtcNow - startTime).TotalSeconds),
+            AverageQueryTimeMs = snapshot.AverageLatencyMs,
+            TotalBytesSent = snapshot.TotalBytesSent,
+            TotalBytesReceived = snapshot.TotalBytesReceived,
+        };
+
+        return Task.FromResult(response);
+    }
+
+    /// <summary>
+    /// Returns a point-in-time metrics snapshot (issue #555). Each metric is a single <c>MetricPoint</c> carrying the
+    /// current value, which is what a monitoring client charts.
+    /// </summary>
+    public override Task<MetricsResponse> GetMetrics(MetricsRequest request, ServerCallContext context)
+    {
+        var snapshot = _metricsCollector.GetSnapshot();
+        var timestamp = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTimeOffset(snapshot.Timestamp);
+
+        var response = new MetricsResponse();
+        response.Metrics.Add(BuildMetric("sharpcoredb.requests.total", MetricType.Counter, snapshot.TotalRequests, timestamp));
+        response.Metrics.Add(BuildMetric("sharpcoredb.requests.failed", MetricType.Counter, snapshot.FailedRequests, timestamp));
+        response.Metrics.Add(BuildMetric("sharpcoredb.request.latency_ms", MetricType.Gauge, snapshot.AverageLatencyMs, timestamp));
+        response.Metrics.Add(BuildMetric("sharpcoredb.connections.active", MetricType.Gauge, snapshot.ActiveConnections, timestamp));
+        response.Metrics.Add(BuildMetric("sharpcoredb.sessions.active", MetricType.Gauge, snapshot.ActiveSessions, timestamp));
+        response.Metrics.Add(BuildMetric("sharpcoredb.network.bytes_sent", MetricType.Counter, snapshot.TotalBytesSent, timestamp));
+        response.Metrics.Add(BuildMetric("sharpcoredb.network.bytes_received", MetricType.Counter, snapshot.TotalBytesReceived, timestamp));
+        response.Metrics.Add(BuildMetric("sharpcoredb.query.rows_returned", MetricType.Counter, snapshot.TotalRowsReturned, timestamp));
+
+        return Task.FromResult(response);
+    }
+
+    private static MetricData BuildMetric(
+        string name,
+        MetricType type,
+        double value,
+        Google.Protobuf.WellKnownTypes.Timestamp timestamp)
+    {
+        var metric = new MetricData { Name = name, Type = type };
+        metric.Points.Add(new MetricPoint { Timestamp = timestamp, Value = value });
+        return metric;
+    }
+
+    /// <summary>
+    /// Builds the explicit <c>UNIMPLEMENTED</c> status used by the RPCs the proto still declares but the server does
+    /// not implement in 2.3.x (issue #555). The message distinguishes "not built yet" from a wrong call; before this,
+    /// every such RPC answered with an empty status detail.
+    /// </summary>
+    private static RpcException NotImplemented(string method) =>
+        new(new Status(
+            StatusCode.Unimplemented,
+            $"{method} is not implemented in SharpCoreDB 2.3.x. Use ExecuteQuery/ExecuteNonQuery for statements, " +
+            "GetSchema for metadata, and BeginTransaction/CommitTransaction/RollbackTransaction for transactions."));
+
+    /// <inheritdoc />
+    public override Task<BatchResponse> ExecuteBatch(BatchRequest request, ServerCallContext context) =>
+        throw NotImplemented("ExecuteBatch");
+
+    /// <inheritdoc />
+    public override Task<PrepareResponse> PrepareStatement(PrepareRequest request, ServerCallContext context) =>
+        throw NotImplemented("PrepareStatement");
+
+    /// <inheritdoc />
+    public override Task ExecutePrepared(ExecutePreparedRequest request, IServerStreamWriter<QueryResponse> responseStream, ServerCallContext context) =>
+        throw NotImplemented("ExecutePrepared");
+
+    /// <inheritdoc />
+    public override Task<ClosePreparedResponse> ClosePrepared(ClosePreparedRequest request, ServerCallContext context) =>
+        throw NotImplemented("ClosePrepared");
+
+    /// <inheritdoc />
+    public override Task VectorSearchBatch(VectorSearchBatchRequest request, IServerStreamWriter<VectorSearchResponse> responseStream, ServerCallContext context) =>
+        throw NotImplemented("VectorSearchBatch");
+
+    /// <inheritdoc />
+    public override Task<CreateTableResponse> CreateTable(CreateTableRequest request, ServerCallContext context) =>
+        throw NotImplemented("CreateTable");
+
+    /// <inheritdoc />
+    public override Task<AlterTableResponse> AlterTable(AlterTableRequest request, ServerCallContext context) =>
+        throw NotImplemented("AlterTable");
+
+    /// <inheritdoc />
+    public override Task<DropTableResponse> DropTable(DropTableRequest request, ServerCallContext context) =>
+        throw NotImplemented("DropTable");
+
+    /// <inheritdoc />
+    public override Task<CreateIndexResponse> CreateIndex(CreateIndexRequest request, ServerCallContext context) =>
+        throw NotImplemented("CreateIndex");
+
+    /// <inheritdoc />
+    public override Task<DropIndexResponse> DropIndex(DropIndexRequest request, ServerCallContext context) =>
+        throw NotImplemented("DropIndex");
+
+    /// <inheritdoc />
+    public override Task GraphTraverse(GraphTraverseRequest request, IServerStreamWriter<GraphTraverseResponse> responseStream, ServerCallContext context) =>
+        throw NotImplemented("GraphTraverse");
+
+    /// <inheritdoc />
+    public override Task<GraphShortestPathResponse> GraphShortestPath(GraphShortestPathRequest request, ServerCallContext context) =>
+        throw NotImplemented("GraphShortestPath");
+
+    /// <inheritdoc />
+    public override Task<AnalyticsResponse> ExecuteAnalytics(AnalyticsRequest request, ServerCallContext context) =>
+        throw NotImplemented("ExecuteAnalytics");
+
+    /// <summary>
+    /// Runs a synchronous engine call with the request timeout and the call's cancellation token applied, so the RPC
+    /// returns a <see cref="StatusCode.DeadlineExceeded"/> / <see cref="StatusCode.Cancelled"/> status promptly
+    /// instead of pinning a worker until a long-running statement completes (issue #556).
+    /// </summary>
+    private static async Task<T> ExecuteWithTimeoutAsync<T>(
+        Func<T> operation,
+        int timeoutMs,
+        CancellationToken cancellationToken)
+    {
+        var work = Task.Run(operation, CancellationToken.None);
+
+        if (timeoutMs > 0)
+        {
+            try
+            {
+                return await work.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs), cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                throw new RpcException(new Status(StatusCode.DeadlineExceeded, $"Query exceeded the {timeoutMs} ms timeout."));
+            }
+            catch (OperationCanceledException)
+            {
+                throw new RpcException(new Status(StatusCode.Cancelled, "Query was cancelled."));
+            }
+        }
+
+        try
+        {
+            return await work.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw new RpcException(new Status(StatusCode.Cancelled, "Query was cancelled."));
+        }
     }
 
     // Helper methods

@@ -205,6 +205,26 @@ jobs:
         if ($label -ne $env:VERSION) { throw "The published image labels itself '$label', not '$env:VERSION'." }
         if ($code -ne $env:VERSION) { throw "The code inside the published image is version '$code', not '$env:VERSION'." }
 
+    # Consumer-shaped release gate (issue #553). Runs tools/SharpCoreDB.ServerProbe against the just-pushed image
+    # using only the client stack ("a real client does a real session"). Off by default because the server needs
+    # a TLS certificate and admin credentials to start; enable it by setting the repository variable
+    # SHARPCOREDB_SERVER_PROBE=true and provisioning SERVER_PROBE_CERT_DIR (runner path), the SERVER_PROBE_PASSWORD
+    # secret, and optional SERVER_PROBE_USER / SERVER_PROBE_DATABASE variables. When enabled, any failed check
+    # fails this job, so a broken image cannot be released. See docs/server/SERVER_PROBE.md.
+    - name: Validate the published image from a client (ServerProbe)
+      if: steps.meta.outputs.release == 'true' && steps.meta.outputs.skip != 'true' && vars.SHARPCOREDB_SERVER_PROBE == 'true'
+      shell: pwsh
+      env:
+        IMAGE: ${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
+        VERSION: ${{ steps.meta.outputs.version }}
+        CERT_DIR: ${{ vars.SERVER_PROBE_CERT_DIR }}
+        PROBE_USER: ${{ vars.SERVER_PROBE_USER }}
+        PROBE_PASSWORD: ${{ secrets.SERVER_PROBE_PASSWORD }}
+        PROBE_DATABASE: ${{ vars.SERVER_PROBE_DATABASE }}
+      run: |
+        ./scripts/run-server-probe.ps1 -Image $env:IMAGE -Version $env:VERSION -CertDir $env:CERT_DIR `
+          -ProbeUser $env:PROBE_USER -ProbePassword $env:PROBE_PASSWORD -Database $env:PROBE_DATABASE
+
     - name: Create release summary
       if: always()
       env:

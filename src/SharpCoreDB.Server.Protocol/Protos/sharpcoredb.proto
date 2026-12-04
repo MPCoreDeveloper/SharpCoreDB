@@ -174,6 +174,11 @@ message ColumnMetadata {
   int32 precision = 5;   // For decimals
   int32 scale = 6;       // For decimals
   int32 ordinal = 7;     // Zero-based ordinal position in TableSchema.columns (issue #546)
+  // Identity/default metadata so the remote contract matches the embedded ColumnInfo (issue #559).
+  ParameterValue default_value = 8;   // Declared literal default, when it is not an expression
+  string default_expression = 9;      // Declared default expression (e.g. CURRENT_TIMESTAMP), when it is one
+  bool is_unique = 10;                // Single-column UNIQUE constraint
+  bool is_auto_increment = 11;        // AUTO / AUTOINCREMENT column
 }
 
 enum DataType {

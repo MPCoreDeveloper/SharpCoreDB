@@ -232,6 +232,49 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
     }
 
     /// <summary>
+    /// Reads the schema of the session's database over gRPC — the client-side counterpart of the server's
+    /// <c>GetSchema</c> RPC (issue #559). Before this, a consumer had to open a second, raw
+    /// <c>DatabaseService.DatabaseServiceClient</c> channel and re-attach the bearer token by hand.
+    /// </summary>
+    /// <param name="tableName">Optional table filter; <c>null</c> or empty means every table.</param>
+    /// <param name="includeIndexes">Whether the response should carry index definitions.</param>
+    /// <param name="includeConstraints">Whether the response should carry PK/UNIQUE/CHECK constraints.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>
+    /// The server's <see cref="SchemaResponse"/>: tables with real column types, nullability, ordinals, keys,
+    /// constraints and (optionally) indexes, plus the documented <c>row_id_column</c> for keyless tables.
+    /// </returns>
+    public async Task<SchemaResponse> GetSchemaAsync(
+        string? tableName = null,
+        bool includeIndexes = true,
+        bool includeConstraints = true,
+        CancellationToken cancellationToken = default)
+    {
+        if (_state != ConnectionState.Open)
+        {
+            throw new InvalidOperationException("Connection is not open");
+        }
+
+        if (_client is null)
+        {
+            throw new InvalidOperationException("Client not initialized");
+        }
+
+        var request = new SchemaRequest
+        {
+            SessionId = SessionId ?? throw new InvalidOperationException("Connection not open"),
+            TableName = tableName ?? string.Empty,
+            IncludeIndexes = includeIndexes,
+            IncludeConstraints = includeConstraints,
+        };
+
+        return await _client.GetSchemaAsync(
+            request,
+            headers: CreateAuthHeaders(),
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Builds the per-call metadata this connection sends: the bearer token from <see cref="OpenAsync"/>
     /// when the server issued one, nothing otherwise (which keeps the handshake itself working).
     /// </summary>
