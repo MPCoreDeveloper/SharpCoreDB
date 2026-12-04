@@ -131,7 +131,10 @@ public sealed class DatabaseService(
             return new ConnectResponse
             {
                 SessionId = session.SessionId,
-                ServerVersion = "1.5.0",
+                // The version the client is told it connected to. Derived (ProductVersion), not written out:
+                // this said "1.5.0" on the 2.3.1 build, so every client that displays it — SCDMS included —
+                // showed the wrong release.
+                ServerVersion = ProductVersion.Current,
                 SupportedFeatures = { "SQL", "Transactions", "VectorSearch", "Analytics", "Graph", "RBAC" },
                 Status = ConnectionStatus.Success
             };

@@ -103,7 +103,7 @@ Value: null-terminated string
 ```
 
 **Common Parameters:**
-- server_version: "1.7.0"
+- server_version: "2.3.1" (the running server version)
 - client_encoding: "UTF8"
 - server_encoding: "UTF8"
 - session_authorization: username

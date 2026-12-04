@@ -303,16 +303,23 @@ the effective configuration — the shipped `appsettings.json` sets them all.
 
 ## 6. Docker
 
-The published image is `ghcr.io/mpcoredeveloper/sharpcoredb-server` (built by
-`.github/workflows/docker-publish.yml` on `v*` tags, excluding the parked `v2.0*` line):
+The published image is `ghcr.io/mpcoredeveloper/sharpcoredb-server`, built by
+`.github/workflows/docker-publish.yml` in three ways: **automatically** when `CI/CD Pipeline` finishes green
+on `master` (the release path — it reads `<Version>` from `SharpCoreDB.Server.csproj` and skips the build
+when GHCR already carries that tag), on a `v*` tag push (excluding the parked `v2.0*` line), and by
+`workflow_dispatch` with the `version` input when a release has to be re-published. The release paths
+publish `<version>` and `latest` for `linux/amd64` and `linux/arm64`; the version must equal `<Version>` in
+`src/SharpCoreDB.Server/SharpCoreDB.Server.csproj` — the Dockerfile refuses the build otherwise, and the
+workflow reads the version label and the code version back out of the pushed image.
 
 ```yaml
 services:
   sharpcoredb:
-    image: ghcr.io/mpcoredeveloper/sharpcoredb-server:2.1.0
+    image: ghcr.io/mpcoredeveloper/sharpcoredb-server:2.3.1
     ports:
       - "5001:5001"   # gRPC over TLS
       - "8443:8443"   # HTTPS REST API
+      - "5433:5433"   # PostgreSQL-wire binary protocol (EnableBinaryProtocol, on by default)
     volumes:
       - ./data:/data
       - ./certs:/certs
@@ -330,6 +337,12 @@ configs:
   server_config:
     file: ./config/appsettings.json
 ```
+
+The image answers two version questions that are worth knowing before you debug a mismatch: the
+`org.opencontainers.image.version` label is the released version it was built for, and
+`cat /app/.project-version` inside the container is the version the code itself declares. It runs as uid
+1000 (mount `/app/data`, `/app/logs`, `/app/certs` writable-or-readable by that uid), and TLS is mandatory —
+there is no plain-HTTP mode, so a certificate has to be mounted.
 
 ---
 

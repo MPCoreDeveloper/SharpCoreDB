@@ -206,7 +206,7 @@ The optional web admin is served on the HTTPS API port (8443) at the `/admin` pa
 
 ```bash
 curl -fsk https://your-server:8443/api/v1/health
-# Response: {"status":"healthy","version":"1.7.0","uptime":"...","databases":[...]}
+# Response: {"status":"healthy","version": "2.3.1","uptime":"...","databases":[...]}
 ```
 
 Integrate into monitoring systems (Prometheus blackbox exporter, Grafana, Datadog HTTP check):

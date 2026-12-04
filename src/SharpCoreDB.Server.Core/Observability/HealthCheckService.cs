@@ -74,7 +74,9 @@ public sealed class HealthCheckService(
         {
             Status = overallStatus,
             Timestamp = DateTimeOffset.UtcNow,
-            Version = "1.7.0",
+            // Derived, never a literal: this field said "1.7.0" on the 2.3.1 build, and monitoring that
+            // trusts it cannot tell a patched server from an unpatched one.
+            Version = ProductVersion.Current,
             UptimeSeconds = (long)_uptime.Elapsed.TotalSeconds,
             ActiveSessions = _sessionManager.ActiveSessionCount,
             ActiveConnections = snapshot.ActiveConnections,

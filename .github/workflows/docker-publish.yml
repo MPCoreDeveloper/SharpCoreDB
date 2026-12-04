@@ -1,3 +1,26 @@
+# SharpCoreDB server container → ghcr.io/mpcoredeveloper/sharpcoredb-server.
+#
+# The image is part of the release, not something to remember afterwards. Three ways in:
+#   * automatically, when `CI/CD Pipeline` finishes green on master. The version is read from
+#     src/SharpCoreDB.Server/SharpCoreDB.Server.csproj and the build is skipped when GHCR already carries
+#     that tag, so a release (a version bump that goes green) publishes `<version>` and moves `latest`,
+#     while every other master push costs one registry call. This is the default path.
+#   * the push of a `v*` release tag (v2.0* excluded: that line is parked on release/v2.0 with its own
+#     net10.0 Dockerfile). Publishes `<version>` and `latest`.
+#   * `workflow_dispatch` with `version` filled in — for re-publishing, or for repairing a release that
+#     carries no tag. Publishes the same two tags; an empty `version` publishes the short SHA only, so a
+#     scratch build can never move `latest`.
+#
+# Why the automatic path exists (measured 2026-12-04): four releases — 2.2.0, 2.2.1, 2.3.0 and 2.3.1 — went
+# to NuGet.org without a `v*` tag ever being created, so this workflow never ran and GHCR still answered
+# `latest` = `2.1.4`. That stale tag is what SCDMS and `SCDMS.Aspire.Hosting` had to pin, and it is why
+# SCDMS's own docs recorded the 2.3.1 server image as "not published". A release is only finished when its
+# image exists, and the image must not depend on a tag somebody remembered to create.
+#
+# The published version must equal `<Version>` in src/SharpCoreDB.Server/SharpCoreDB.Server.csproj:
+# the Dockerfile fails the build when the two disagree, and the last step here reads the version back out
+# of the pushed image, so tag, code and version label cannot drift apart.
+
 name: Docker
 
 on:
@@ -6,7 +29,21 @@ on:
     # image again — the open item recorded in the 2.1.0-RC.3 release notes is closed. v2.0.x is excluded:
     # that line is parked on release/v2.0 with its own net10.0 Dockerfile.
     tags: [ 'v*', '!v2.0*' ]
+  # The release path: runs after the CI pipeline, on master only, and publishes only for a green run.
+  workflow_run:
+    workflows: ["CI/CD Pipeline"]
+    types: [ completed ]
+    branches: [ master ]
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version to publish, e.g. 2.3.1 (tags <version> and latest). Empty = the commit SHA, tagged with that SHA only.'
+        required: false
+        default: ''
+      reason:
+        description: 'Why this publish is needed (recorded in the run summary).'
+        required: false
+        default: 'Publish the release image'
 
 env:
   REGISTRY: ghcr.io
@@ -15,36 +52,114 @@ env:
 jobs:
   build-and-push:
     name: Build & push SharpCoreDB server image
+    # A workflow_run event also fires for a failed CI run; only a green master pipeline may publish.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
 
     steps:
+    # One plain checkout, deliberately without the triggering run's head_sha: for a workflow_run the default
+    # ref already is the default-branch head, so building "master as it is now" is both the correct semantics
+    # for a release and the reason this step raises no untrusted-code finding (githubactions:S7631 — a
+    # privileged workflow that checks out a SHA chosen by a triggering run is the pwn-request shape).
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+    # Only the automatic path reads the version from the project file, and that needs an SDK.
+    - name: Setup .NET 11 (GA)
+      if: github.event_name == 'workflow_run'
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: '11.0.x'
 
     - name: Compute image tags
       id: meta
       shell: pwsh
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        REF_TYPE: ${{ github.ref_type }}
+        REF_NAME: ${{ github.ref_name }}
+        SHA: ${{ github.sha }}
+        INPUT_VERSION: ${{ inputs.version }}
       run: |
-        $version = if ("${{ github.ref_type }}" -eq 'tag') { "${{ github.ref_name }}".TrimStart('v') } else { "${{ github.sha }}".Substring(0, 7) }
-        $tags = @("${{ env.IMAGE_NAME }}:$version")
-        if ("${{ github.ref_type }}" -eq 'tag') {
+        $release = $false
+        $skip = $false
+        $source = 'commit SHA'
+
+        if ($env:REF_TYPE -eq 'tag') {
+          $version = $env:REF_NAME.TrimStart('v')
+          $release = $true
+          $source = 'release tag'
+        }
+        elseif ($env:EVENT_NAME -eq 'workflow_run') {
+          # The release path: the version is whatever the project declares. The Dockerfile refuses a build
+          # whose VERSION disagrees with that same value, so this cannot publish a mislabelled image.
+          $declared = (dotnet msbuild src/SharpCoreDB.Server/SharpCoreDB.Server.csproj -getProperty:Version | Out-String).Trim()
+          if ([string]::IsNullOrWhiteSpace($declared)) {
+            throw 'src/SharpCoreDB.Server/SharpCoreDB.Server.csproj declares no <Version>.'
+          }
+          $version = $declared
+          $release = $true
+          $source = 'green CI on master'
+        }
+        elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_VERSION)) {
+          $version = $env:INPUT_VERSION.Trim()
+          $release = $true
+          $source = 'manual dispatch'
+        }
+        else {
+          $version = $env:SHA.Substring(0, 7)
+        }
+
+        if ($release -and $version -notmatch '^[0-9]+(\.[0-9]+){2,3}(-[0-9A-Za-z.-]+)?$') {
+          throw "Version '$version' is not a release version (expected e.g. 2.3.1 or 2.1.0-RC.3)."
+        }
+
+        # The automatic path has to be idempotent, or every master push would rebuild and republish the same
+        # image: ask GHCR first and skip when the release is already there. A registry hiccup must never
+        # silently skip a release, so a failed lookup falls through to the build.
+        if ($env:EVENT_NAME -eq 'workflow_run' -and $release) {
+          $repo = ('${{ env.IMAGE_NAME }}' -replace '^[^/]+/', '')
+          try {
+            $tokenUri = 'https://{0}/token?scope=repository:{1}:pull&service={0}' -f $env:REGISTRY, $repo
+            $token = (Invoke-RestMethod -Uri $tokenUri -TimeoutSec 20).token
+            $tagsUri = 'https://{0}/v2/{1}/tags/list?n=1000' -f $env:REGISTRY, $repo
+            $existing = (Invoke-RestMethod -Uri $tagsUri -Headers @{ Authorization = "Bearer $token" } -TimeoutSec 20).tags
+            if ($existing -contains $version) {
+              $skip = $true
+              Write-Host "GHCR already publishes ${version}; nothing to build."
+            }
+          }
+          catch {
+            Write-Warning "Could not read the GHCR tag list ($($_.Exception.Message)); publishing unconditionally."
+          }
+        }
+
+        $tags = @("${{ env.IMAGE_NAME }}:${version}")
+        if ($release) {
           $tags += "${{ env.IMAGE_NAME }}:latest"
         }
-        Write-Host "Version: $version"
+        Write-Host "Version: ${version} (release: ${release}, source: ${source}, skip: ${skip})"
         Write-Host "Tags: $($tags -join ', ')"
-        "version=$version" >> $env:GITHUB_OUTPUT
+        "version=${version}" >> $env:GITHUB_OUTPUT
+        "release=$($release.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+        "skip=$($skip.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+        "source=${source}" >> $env:GITHUB_OUTPUT
         "tags=$($tags -join ',')" >> $env:GITHUB_OUTPUT
 
     - name: Set up QEMU
+      if: steps.meta.outputs.skip != 'true'
       uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
     - name: Set up Docker Buildx
+      if: steps.meta.outputs.skip != 'true'
       uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
     - name: Log in to GHCR
+      if: steps.meta.outputs.skip != 'true'
       uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
       with:
         registry: ${{ env.REGISTRY }}
@@ -52,6 +167,7 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
 
     - name: Build and push
+      if: steps.meta.outputs.skip != 'true'
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
       with:
         context: .
@@ -67,3 +183,47 @@ jobs:
           org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           org.opencontainers.image.version=${{ steps.meta.outputs.version }}
           org.opencontainers.image.revision=${{ github.sha }}
+
+    # Reads the version back out of the artifact a consumer would pull. The Dockerfile already refuses a
+    # build whose VERSION disagrees with the project, so this step catches the other half: a build-arg that
+    # never reached the label, or a `.project-version` that did not travel with the code.
+    - name: Verify the published image carries the release version
+      if: steps.meta.outputs.release == 'true' && steps.meta.outputs.skip != 'true'
+      shell: pwsh
+      env:
+        IMAGE: ${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
+        VERSION: ${{ steps.meta.outputs.version }}
+      run: |
+        docker pull --platform linux/amd64 $env:IMAGE
+        if ($LASTEXITCODE -ne 0) { throw "docker pull failed for $env:IMAGE" }
+
+        $label = (docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' $env:IMAGE | Out-String).Trim()
+        $code  = (docker run --rm --platform linux/amd64 --entrypoint cat $env:IMAGE /app/.project-version | Out-String).Trim()
+        Write-Host "image label version:  $label"
+        Write-Host "code project version: $code"
+
+        if ($label -ne $env:VERSION) { throw "The published image labels itself '$label', not '$env:VERSION'." }
+        if ($code -ne $env:VERSION) { throw "The code inside the published image is version '$code', not '$env:VERSION'." }
+
+    - name: Create release summary
+      if: always()
+      env:
+        REASON: "${{ github.event_name == 'workflow_dispatch' && inputs.reason || (github.event_name == 'workflow_run' && 'Automatic release path: green CI on master' || 'Release tag') }}"
+      run: |
+        {
+          echo "## SharpCoreDB server container"
+          echo ""
+          echo "- Trigger: \`${{ github.event_name }}\` by @${{ github.actor }}"
+          echo "- Reason: ${REASON}"
+          echo "- Version: \`${{ steps.meta.outputs.version }}\` (release: \`${{ steps.meta.outputs.release }}\`, source: \`${{ steps.meta.outputs.source }}\`)"
+          echo "- Tags: \`${{ steps.meta.outputs.tags }}\`"
+          echo "- Platforms: \`linux/amd64\`, \`linux/arm64\`"
+          echo ""
+          if [ "${{ steps.meta.outputs.skip }}" = "true" ]; then
+            echo "**Nothing was built:** GHCR already publishes \`${{ steps.meta.outputs.version }}\`, so this"
+            echo "release's image is in place. Use \`workflow_dispatch\` with an explicit \`version\` to"
+            echo "rebuild one on purpose."
+          else
+            echo "Pull: \`docker pull ${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}\`"
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"

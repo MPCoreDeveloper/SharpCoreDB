@@ -12,6 +12,7 @@ services:
     ports:
       - "5001:5001"   # gRPC (primary)
       - "8443:8443"   # HTTPS REST API (secondary)
+      - "5433:5433"   # PostgreSQL-wire binary protocol (EnableBinaryProtocol, on by default)
     volumes:
       - sharpcoredb-data:/app/data
       - sharpcoredb-logs:/app/logs

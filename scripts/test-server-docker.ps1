@@ -67,11 +67,15 @@ try {
     & dotnet dev-certs https -ep $certPath -p $pfxPassword | Out-Null
 
     Write-Step 'Writing local compose override'
+    # The dev PFX is password-protected, and the server reads a PFX password from TlsCertificatePassword.
+    # This override used to set TlsPrivateKeyPath instead — a property the server only consults for PEM
+    # certificates — so the PFX was loaded with no password, Kestrel threw during startup and the
+    # container never reached `healthy`. Fixed 2026-12-04 while validating the 2.3.1 image.
     $overrideContent = @"
 services:
   sharpcoredb:
     environment:
-      - Server__Security__TlsPrivateKeyPath=$pfxPassword
+      - Server__Security__TlsCertificatePassword=$pfxPassword
       - Server__Security__JwtSecretKey=$jwtSecret
       - Server__SystemDatabases__Enabled=false
 "@

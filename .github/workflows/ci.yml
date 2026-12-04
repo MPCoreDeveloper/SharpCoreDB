@@ -105,6 +105,15 @@ jobs:
         ./tools/check-banned-simd-api.ps1
         exit $LASTEXITCODE
 
+    # A release is only finished when its container image exists, and 2.2.0 … 2.3.1 all shipped without one
+    # because nothing checked. This runs the Docker release workflow's real tag/version script block with
+    # simulated events, so a change that stops a release from producing `2.3.1` + `latest` fails here
+    # instead of leaving GHCR quietly behind (measured 2026-12-04: `latest` was 2.1.4 for three releases).
+    - name: Validate the Docker release workflow's tag logic
+      if: matrix.os == 'ubuntu-latest'
+      shell: pwsh
+      run: ./scripts/validate-docker-workflow.ps1
+
     - name: Build
       run: dotnet build SharpCoreDB.CI.slnf --configuration Release --no-restore /p:ContinuousIntegrationBuild=true /p:UseLocalProjectReferences=true
 

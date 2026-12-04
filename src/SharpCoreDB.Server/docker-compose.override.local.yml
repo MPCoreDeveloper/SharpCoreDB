@@ -1,6 +1,9 @@
 services:
   sharpcoredb:
     environment:
-      - Server__Security__TlsPrivateKeyPath=TestServerPfxPass123!
+      # The dev certificate is a password-protected PFX, so the password goes in TlsCertificatePassword.
+      # It used to be written into TlsPrivateKeyPath, which the server only reads for PEM certificates —
+      # so the PFX was opened without a password and the container never became healthy.
+      - Server__Security__TlsCertificatePassword=TestServerPfxPass123!
       - Server__Security__JwtSecretKey=LocalDockerJwtSecretKeyForSharpCoreDB_AtLeast32Chars!
       - Server__SystemDatabases__Enabled=false

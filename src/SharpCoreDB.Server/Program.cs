@@ -468,7 +468,9 @@ if (serverConfig.EnableWebAdmin)
 app.MapGet("/", () => new
 {
     name = "SharpCoreDB Server",
-    version = "1.7.0",
+    // Derived (ProductVersion), not a literal: the root document said "1.7.0" on the 2.3.1 build, and it is
+    // the first thing a client or an operator reads after `curl -k https://host:8443/`.
+    version = ProductVersion.Current,
     status = "running",
     transport = "HTTPS/TLS only",
 });

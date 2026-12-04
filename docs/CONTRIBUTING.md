@@ -169,11 +169,33 @@ Fixes #123
 
 ## Release Process
 
-Releases are managed by maintainers:
-1. Update CHANGELOG.md
-2. Update version in project files
-3. Create a Git tag
-4. Publish to NuGet
+Releases are managed by maintainers. A release is **not finished until its container image is published**,
+and since 2026-12-04 that happens automatically — the image is part of the release, not a follow-up step:
+
+1. Update `CHANGELOG.md` (`## [Unreleased]` becomes the released section).
+2. Update `<Version>` in every `src/**/*.csproj` and `SharpCoreDBVersion` in `Directory.Packages.props`.
+3. Merge to `master`. A green `CI/CD Pipeline` run on `master` then publishes, with no manual step:
+   - the NuGet packages (`.github/workflows/publish.yml`);
+   - the server container `ghcr.io/mpcoredeveloper/sharpcoredb-server:<version>` and `:latest` for
+     `linux/amd64` + `linux/arm64` (`.github/workflows/docker-publish.yml`) — it reads `<Version>` from
+     `src/SharpCoreDB.Server/SharpCoreDB.Server.csproj` and skips the build when GHCR already has the tag,
+     so a release publishes an image and every other master push costs one registry call.
+4. Optionally create a `v<version>` Git tag for the release page. A tag republishes the same image, but the
+   image no longer depends on it: `2.2.0`, `2.2.1`, `2.3.0` and `2.3.1` were published to NuGet.org without
+   a tag, and that is exactly why GHCR answered `latest` = `2.1.4` for three releases.
+
+Verify the artifact a consumer would pull:
+
+```bash
+docker pull ghcr.io/mpcoredeveloper/sharpcoredb-server:<version>
+docker run --rm --entrypoint cat ghcr.io/mpcoredeveloper/sharpcoredb-server:<version> /app/.project-version
+```
+
+That must print the released version. The Dockerfile refuses a build whose `VERSION` disagrees with the
+project file, and the workflow reads both the `org.opencontainers.image.version` label and the in-image
+version back after the push. `pwsh scripts/validate-docker-workflow.ps1` exercises the tag/version logic
+locally, and the ubuntu CI leg runs the same script — so a change that stops a release from producing its
+image fails CI rather than leaving GHCR quietly behind.
 
 ## Questions?
 

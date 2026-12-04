@@ -216,7 +216,7 @@ Basic health and triage summary. **No authentication required.**
 {
   "status": "healthy",
   "timestamp": "2026-04-06T12:45:00Z",
-  "version": "1.7.0",
+  "version": "2.3.1",
   "activeConnections": 12,
   "activeSessions": 9,
   "totalDatabases": 5,
@@ -245,7 +245,7 @@ Detailed server diagnostics. **No authentication required.**
 {
   "status": "healthy",
   "timestamp": "2026-04-06T12:45:00Z",
-  "version": "1.7.0",
+  "version": "2.3.1",
   "uptimeSeconds": 284712,
   "activeSessions": 9,
   "activeConnections": 12,
