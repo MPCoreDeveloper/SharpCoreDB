@@ -6107,3 +6107,12 @@ The 1M point first read as a defect — same engine, same parameters, 96 % → 6
 - Verification: core suite **3 153 / 0 / 1** (3 142 + 11) · server **219 / 0 / 0** · `SharpCoreDB.CI.slnf` **0 errors**.
 - Release: `2.3.0` → **`2.3.1`** in the 28 packable projects + `Directory.Packages.props`; CHANGELOG `[2.3.1]`, README, `PROJECT_STATUS` and the hub docs updated; the four-combination probe re-run against the published `2.3.1` before the issue is closed.
 - NEXT: owner-only — nothing technical is open on #546 once the 2.3.1 probe passes.
+
+### 2026-12-04 (session 93, addendum 7) — 2.3.0 and 2.3.1 published; #546 closed on the artifact
+
+- Session: 93 (addendum 7).
+- Command(s): `gh run view 47279418592` (2.3.0 CI) · `gh run view 47280549738` (2.3.0 publish) · `gh run view 47284054262` (2.3.1 CI) · `gh run view 47285117697` (2.3.1 publish) · the four-combination probe against the published `2.3.1`.
+- Verdict: **shipped and closed.** `2.3.0` (schema discovery, 27 packages, 06:24 UTC) and `2.3.1` (the five-defect patch, 27 packages, 07:0x UTC) are on nuget.org; both CI runs green on all three OSes plus coverage and pack, both publish runs green.
+- Closure evidence: the probe (the reporter's own case, built against the NuGet packages, not project references) ran **4/4 with 0 failures** against `2.3.1` — directory and `.scdb`, with and without a password — 11 checks each. Issue #546 closed with that comment (state_reason `completed`).
+- Lesson recorded: the two defects that mattered most (the primary-key index being cleared on every commit, and the rolled-back row returning after a reopen) were invisible to a test that reopens the database before asserting. A test for a transaction must read through the **same** connection, and a rollback must be verified **after a reopen** — both now pinned.
+- NEXT: nothing open. Owner-side follow-ups only: the parked `release/v2.0` line and the stale dependabot/`fix/*` heads (each already merged via its own PR; merging them now would revert 92 commits).
