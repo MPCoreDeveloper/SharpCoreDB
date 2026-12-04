@@ -217,7 +217,8 @@
   (`QueryOutcome`, `ExecuteOutcome`, `TableLookup`; `src/SharpCoreDB/Net11/Unions/UnionOutcomes.cs`).
   `BuildResult` is deliberately **not** retrofitted onto a union — that would be a breaking change to a
   shipped type, so it stays a `record` hierarchy. See `docs/net11/UNION_TYPES_DESIGN.md`.
-- ⬜ HNSW `IVectorDiagnosable` (the one engine that still does not explain its search)
+- ✅ **HNSW diagnostics** — `HnswIndex` implements `IVectorDiagnosable`, so every engine (flat, HNSW, DiskANN)
+  reports the beam, the nodes it visited and the distances it computed.
 - ⬜ A sealed-artifact **store** (the reader verifies; nothing persists the shards yet)
 
 ### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.1)

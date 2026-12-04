@@ -62,8 +62,9 @@ public sealed record HybridSearchResult(
     public CandidateDiagnostics? LexicalDiagnostics { get; init; }
 
     /// <summary>
-    /// Gets the vector leg's diagnostics, or null when the leg did not run or its engine cannot explain
-    /// itself (HNSW does not implement <see cref="IVectorDiagnosable"/> yet).
+    /// Gets the vector leg's diagnostics, or null when the leg did not run. Every in-process engine
+    /// (flat, HNSW, DiskANN) implements <see cref="IVectorDiagnosable"/>, so a null here means the leg was
+    /// skipped, not that the engine stayed silent.
     /// </summary>
     public CandidateDiagnostics? VectorDiagnostics { get; init; }
 }
