@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 > **The container release path, and the version the server reports about itself.** Producing the 2.3.1 server
-> image for SCDMS (which pins the published container) turned up four defects; each is fixed here with a
+> image for SCDMS (which pins the published container) turned up six defects; each is fixed here with a
 > red→green test or a live container check, and the image the workflow now publishes is
 > `ghcr.io/mpcoredeveloper/sharpcoredb-server:2.3.1` + `:latest` on `linux/amd64` and `linux/arm64`.
 
