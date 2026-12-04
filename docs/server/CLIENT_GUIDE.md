@@ -134,6 +134,58 @@ catch
 
 ---
 
+## Schema discovery
+
+`DbDataReader.GetSchemaTable()` on this client throws `NotSupportedException`, and the ADO.NET surface does not
+wrap the schema RPC — so discover the schema one of these two ways:
+
+**SQL, over the same connection** (works in both server modes, and matches what SQLite tools send):
+
+```csharp
+// SQLite's probe shape: cid, name, type, notnull, dflt_value, pk
+using var pragma = connection.CreateCommand();
+pragma.CommandText = "PRAGMA table_info('orders')";
+
+// Keys and constraints through information_schema
+using var keys = connection.CreateCommand();
+keys.CommandText =
+    "SELECT constraint_type, constraint_name FROM information_schema.table_constraints WHERE table_name = 'orders'";
+```
+
+**The gRPC `GetSchema` RPC**, through the generated stub in `SharpCoreDB.Client.Protocol`:
+
+```csharp
+using Grpc.Net.Client;
+using SharpCoreDB.Server.Protocol;
+
+using var channel = GrpcChannel.ForAddress("https://localhost:5001");
+var client = new DatabaseService.DatabaseServiceClient(channel);
+var schema = await client.GetSchemaAsync(new SchemaRequest
+{
+    SessionId = sessionId,
+    TableName = "orders",
+    IncludeConstraints = true,
+    IncludeIndexes = true,
+});
+
+foreach (var table in schema.Tables)
+{
+    foreach (var column in table.Columns)
+    {
+        // column.Name, column.Type, column.Nullable, column.Ordinal
+    }
+
+    // table.RowIdColumn — the stable locator for a table without a declared key
+}
+```
+
+Constraints are reported as `PRIMARY_KEY`, `UNIQUE`, `NOT_NULL`, `CHECK` or `FOREIGN_KEY` (the last two with
+`expression`); indexes carry their engine (`BTREE`, `HASH`, `VECTOR_HNSW`, `FLAT`, `DISKANN`, `FULLTEXT`). A
+session may only read the schema of the database it connected to. Full field reference:
+[`../manual/server.md`](../manual/server.md) §9.7.
+
+---
+
 ## Command Timeout
 
 ```csharp

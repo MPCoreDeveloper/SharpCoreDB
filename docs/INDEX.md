@@ -23,6 +23,9 @@ guide explaining when SharpCoreDB is fastest.
 
 ## 0b. Release notes
 
+- `CHANGELOG.md` — **authoritative release history**; `[2.3.1]` (the transaction/ALTER patch), `[2.3.0]`
+  (schema discovery, issue #546), `[2.2.1]`, `[2.2.0]`, and the v2.1 line below
+- `../ROADMAP.md` — **what shipped** (v1.x → 2.3.1) and what is planned (v2.4 / v2.5)
 - `2.1.0-RC.3_WHAT_CHANGED.md` — **what's new in 2.1.0-RC.3** (net11.0 / C# 15 preview RC: the
   inline-capacity default, the overflow-arena write path, the fair-PK UPDATE/DELETE position, plus
   the full validation table and the honest remaining gaps)
@@ -35,6 +38,7 @@ guide explaining when SharpCoreDB is fastest.
 ## 1. Project Entry Points
 
 - `../README.md`
+- `../ROADMAP.md` — shipped vs planned (current line 2.3.1)
 - `../Examples/README.md` — runnable end-to-end samples (CQRS, EventSourcing, EF Core, FluentMigrator, multi-tenant server, OrchardCore/CRUD web, GraphRAG AI assistant)
 - `README.md`
 - `FEATURE_MATRIX.md`

@@ -28,6 +28,31 @@ v2.0 provider fast paths:
 - span-based single-file mode detection and `sqlite_master`-compatibility detection
   (no per-call allocations)
 
+**Transactions.** `BeginTransaction()` opens the engine's batch-update transaction: `Commit()` makes the staged
+rows visible **on the same connection** immediately (the primary-key index is rebuilt before it returns), and
+`Rollback()` discards them — including on disk, so a reopen does not resurrect a rolled-back insert. See
+[`database.md`](database.md) §3.2.
+
+**Schema discovery (2.3).** Three routes, all backed by the same engine model:
+
+```csharp
+// 1. The engine's metadata contract — the only one that reports the key identity
+var metadata = ((SharpCoreDBConnection)conn).DbInstance as IMetadataProvider;
+var tables  = metadata.GetTables();          // PrimaryKeyColumns, UniqueConstraints, RowIdColumn
+var columns = metadata.GetColumns("users");  // IsPrimaryKey, IsUnique, IsAutoIncrement, DefaultValue, …
+
+// 2. SQLite's probe, in SQL — what FluentMigrator and most tools send
+conn.CreateCommand().CommandText = "PRAGMA table_info('users')"; // cid, name, type, notnull, dflt_value, pk
+
+// 3. ADO.NET's own collections
+var tablesTable  = conn.GetSchema("Tables");                  // TABLE_NAME, TABLE_TYPE
+var columnsTable = conn.GetSchema("Columns", ["users"]);     // TABLE_NAME, COLUMN_NAME, DATA_TYPE,
+                                                              // ORDINAL_POSITION, IS_NULLABLE
+```
+
+`GetSchema("Columns")` deliberately stays the **standard** ADO.NET shape — it does not carry key flags; read
+those from `IMetadataProvider` (route 1) or `PRAGMA table_info` (`pk` column, route 2).
+
 ## 10.2 EF Core provider (`SharpCoreDB.EntityFrameworkCore`)
 
 - Full `IQueryable` LINQ support, migrations, Guid/ULID keyed entities

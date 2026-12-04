@@ -142,7 +142,9 @@ Execute multiple SQL statements in a single request. Uses `ExecuteBatchSQL` for 
 
 ### GET `/api/v1/schema?database=appdb`
 
-Get database schema information (tables and columns).
+Get the database schema — tables, columns and the key identity a client needs to stage an edit. The payload is
+built from the same reader the gRPC `GetSchema` RPC uses (`SchemaCatalog`), so the two protocols cannot describe
+the same database differently.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
@@ -157,16 +159,32 @@ Get database schema information (tables and columns).
     {
       "name": "users",
       "columns": [
-        { "name": "id", "type": "INTEGER", "nullable": true },
-        { "name": "name", "type": "TEXT", "nullable": true },
-        { "name": "email", "type": "TEXT", "nullable": true }
+        { "name": "id", "type": "INTEGER", "nullable": false, "ordinal": 0, "isPrimaryKey": true, "isUnique": false, "isAutoIncrement": true },
+        { "name": "name", "type": "TEXT", "nullable": true, "ordinal": 1, "isPrimaryKey": false, "isUnique": false, "isAutoIncrement": false },
+        { "name": "email", "type": "TEXT", "nullable": true, "ordinal": 2, "isPrimaryKey": false, "isUnique": true, "isAutoIncrement": false }
       ],
-      "rowCount": 150
+      "rowIdColumn": null
+    },
+    {
+      "name": "audit_log",
+      "columns": [
+        { "name": "message", "type": "TEXT", "nullable": true, "ordinal": 0, "isPrimaryKey": false, "isUnique": false, "isAutoIncrement": false }
+      ],
+      "rowIdColumn": "_rowid"
     }
   ],
-  "lastUpdated": "2026-03-07T14:30:00Z"
+  "lastUpdated": "2026-12-04T14:30:00Z"
 }
 ```
+
+- `ordinal` is the zero-based position of the column, and also its index in `columns`.
+- `rowIdColumn` is the documented stable locator (`_rowid`) for a directory table **without** a declared key, and
+  `null` otherwise — a client must not offer key-based editing for a keyless single-file table, which has none.
+- `rowCount` is part of the payload contract but is **not populated** by this endpoint (it would cost a scan per
+  table); read a count with `SELECT COUNT(*)` instead.
+- Constraints and indexes are not repeated here — read them through SQL (`information_schema.table_constraints`,
+  `key_column_usage`, …) or the gRPC `SchemaRequest.include_constraints` / `include_indexes` flags
+  ([`../manual/server.md`](../manual/server.md) §9.7).
 
 ---
 

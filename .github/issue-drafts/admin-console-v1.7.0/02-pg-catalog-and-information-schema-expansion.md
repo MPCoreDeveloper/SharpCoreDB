@@ -26,7 +26,16 @@ GUI tools rely on catalog views to discover tables, indexes, constraints, trigge
 ## Implementation Notes
 - `PgCatalogService` in `src/SharpCoreDB.Server.Core/Catalog/` intercepts catalog queries before the engine.
 - Supported: `information_schema.tables`, `information_schema.columns`, `information_schema.schemata`, `pg_tables`, `pg_class`, `pg_attribute`, `pg_namespace`, `pg_type`, `pg_roles`, `pg_am`, scalar functions.
-- Empty results: `pg_index`, `pg_constraint`, `pg_trigger`, `pg_proc` (no engine-level catalog yet).
+- **Update (2.3.0, 2026-12-03):** the constraint half is no longer empty. The engine answers
+  `information_schema.table_constraints`, `key_column_usage`, `referential_constraints`,
+  `constraint_column_usage` and `check_constraints` (`DataStructures/TableConstraints`), and this service
+  executes those views for `pg_constraint`, while `pg_index`/`pg_indexes` are read from the engine's index
+  catalog — so primary keys, unique constraints, foreign keys and indexes are discoverable. Constraints carry
+  deterministic names (`PRIMARY_KEY:<table>`, `UNIQUE:<table>:<cols>`, `NOT_NULL:<table>:<col>`,
+  `CHECK:<table>:<n>`, `FOREIGN_KEY:<table>:<col>:<ref>`); a keyless table reports no `PRIMARY_KEY` and its
+  locator in `TableSchema.row_id_column`. Pinned by `InformationSchemaConstraintTests` (7 cases) and
+  `SchemaRpcTests` (8 cases). The routine views (`pg_proc`, `routines`, `parameters`) still answer empty —
+  the engine keeps no routine catalog.
 - Intercepted in both simple query (`Q`) and extended query (`P`/`B`/`E`) protocol paths.
 
 ## Dependencies

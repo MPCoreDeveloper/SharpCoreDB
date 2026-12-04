@@ -64,6 +64,17 @@ using (var tx = db.BeginTransaction())
 `db.Flush()` forces buffered writes to disk. `db.Commit(force: true)` / `db.Commit(force: false)`
 control durability batching on the hot path.
 
+**What a commit and a rollback guarantee** (pinned by `AdoNetProviderTransactionTests`, both storage layouts):
+
+- After `Commit()`, the rows are visible **on the same connection** without reopening — the commit path
+  rebuilds the primary-key index before it returns, so a subsequent `SELECT` (and `FindByPrimaryKey`) sees
+  them.
+- After `Rollback()`, the rows are gone **and stay gone**: a rolled-back `INSERT` is not merely removed from
+  the in-memory index, its record is tombstoned (directory storage) or the restored cache is re-persisted
+  (single-file), so reopening the database does not resurrect it.
+- A `NOT NULL` column without a `DEFAULT` added by `ALTER TABLE` to a non-empty table is refused, as SQLite
+  refuses it; otherwise the added column takes its declared `DEFAULT`, or NULL.
+
 ## 3.3 Encryption (AES-256-GCM)
 
 Encryption is on by default when a `masterPassword` is supplied:
@@ -88,6 +99,13 @@ The catalog (tables, columns, indexes, statistics) is versioned and cached in me
 - `GetTableMetadata(tablename)` returns column order, types, nullable flags, PK, indexes
 - `TableMetadataDto` is **source-generated** for Native AOT (no runtime reflection)
 - The v2.0 `VariableLengthSchema` cache avoids re-parsing column layouts on every read
+
+**Client-facing schema discovery (2.3).** `IMetadataProvider` reports the key identity as well as the
+shape — `TableInfo.PrimaryKeyColumns` / `UniqueConstraints` / `RowIdColumn` and `ColumnInfo.IsPrimaryKey` /
+`IsUnique` / `IsAutoIncrement` / `DefaultValue` / `DefaultExpression` — on both storage layouts. The same
+model answers `PRAGMA table_info(name)`, the five `information_schema` constraint views, the gRPC `GetSchema`
+RPC and REST `/api/v1/schema`, so no protocol describes a table differently. Full syntax and boundaries:
+[`query.md`](query.md) §6.8 and [`server.md`](server.md) §9.7.
 
 ## 3.5 Concurrency & threading model
 

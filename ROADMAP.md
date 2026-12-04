@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**Last updated: 2.0.0.0 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
+**Last updated: 2.3.1 · 2026-12-04 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
 
 </div>
 
@@ -18,7 +18,7 @@
 |--------|---------|
 | ✅ | Shipped and production-ready |
 | 🔶 | Partially implemented — foundation exists, full feature in progress |
-| 🗓️ | Planned near-term (target: v2.1 / v2.2) |
+| 🗓️ | Planned near-term (target: v2.4 / v2.5) |
 | 🔭 | Long-term research / high-complexity item |
 | 💬 | Needs community input before scoping |
 
@@ -111,6 +111,63 @@
 
 ---
 
+## ✅ Shipped in v2.1 – v2.3 (October – December 2026)
+
+> The net11.0 / C# 15 line on `master`, promoted 2026-10-10. Every item below is released on NuGet.org;
+> the notes for each version live in [`docs/CHANGELOG.md`](docs/CHANGELOG.md).
+
+### v2.1 — the net11.0 / C# 15 line and the fixed-width write path
+
+- ✅ **.NET 11 GA / C# 15 preview line** — `11.0.100` pinned in `global.json`, Runtime Async defined once for
+  every project (0 B/call on an awaited, synchronously-completing `Task<T>`), the opt-in `SharpCoreDB.Unions`
+  surface, and the parked net10.0 line moved to `release/v2.0` (`ci-net10.yml`).
+- ✅ **Fixed-width record layout** — default for tables with an explicit `PRIMARY KEY`; in-place fixed-size
+  patches (WP11), cross-page relocation (WP10), exact-size serialization (WP13) and the schema-aware delta
+  codec. Stays **opt-in** for PK-less tables, where it measured a −24 % regression.
+- ✅ **Quoted-identifier DDL**, the statement-path literal scanner, and the linq2DB adapter fix (issue #497).
+
+### v2.2 — dependencies, EF Core 11 and SQLite expression parity
+
+- ✅ **.NET 11 dependency majors** (EF Core / ASP.NET Core / Extensions 11.0.0, Aspire.Hosting 17.0.0,
+  MailKit/MimeKit 5.0.0, Serilog 11.0.0) and **EF Core 11 compatibility** (2.2.0).
+- ✅ **SQLite expression parity for `INSERT`/`UPDATE`** (option 2 of issue #525) with a 511-case
+  differential matrix.
+- ✅ **Quality patch 2.2.1** — four new suites over surfaces that had none and the six defects they found,
+  all fixed red→green.
+
+### v2.3 — schema discovery, column defaults, client metadata (issues #546)
+
+- ✅ **Key identity on the metadata contract** — `ColumnInfo.IsPrimaryKey`/`IsUnique`/`IsAutoIncrement`/
+  `DefaultValue`/`DefaultExpression`, `TableInfo.PrimaryKeyColumns`/`UniqueConstraints`/`RowIdColumn`,
+  `ITable.PrimaryKeyOrdinals`, one `MetadataProjection` for both storage layouts.
+- ✅ **`PRAGMA table_info(name)`** on directory *and* single-file storage (SQLite's row shape), so
+  FluentMigrator's `ColumnExists`/`DefaultValueExists` work.
+- ✅ **`information_schema` constraint views** — `table_constraints`, `key_column_usage`,
+  `referential_constraints`, `constraint_column_usage`, `check_constraints` — populated, with deterministic
+  names; the PostgreSQL-wire catalog executes them, and `pg_constraint`/`pg_index`/`pg_indexes` are no
+  longer empty.
+- ✅ **gRPC `GetSchema`** implemented (it was declared and answered `UNIMPLEMENTED`) and **REST
+  `/api/v1/schema`** rebuilt on the same reader — keys, constraints, indexes, `ordinal`, `row_id_column`.
+- ✅ **`CREATE TABLE … DEFAULT`** parsed, enforced and persisted on both layouts, with one coercion for the
+  column's type; **column-level `REFERENCES`**; **bare `OFFSET` rejected**; **case-insensitive clause
+  lookup**; **single-file `ALTER TABLE`** (ADD/DROP/RENAME COLUMN, `RENAME TO`) persisted.
+- ✅ **Patch 2.3.1** — five defects found by re-running #546's own cases against the *published* 2.3.0:
+  a committed transaction destroyed the primary-key index, a folded constant default crashed the insert, a
+  default read from metadata JSON failed to convert, directory `ALTER TABLE` left rows unreadable, and a
+  rolled-back insert reappeared after a reopen.
+
+### Vector and artifact round (2.2 – 2.3)
+
+- ✅ **Content-verified artifacts (manifest v2)** — logical `idx2-…` id from the `BuildSpec` hash, physical
+  `ArtifactId` from the plan, `IVerifiableIndex` fail-closed verification.
+- ✅ **Sealed artifacts** — `ShardWriter` → `SealedArtifact` → `OpenShard` with component hashes, a sealed
+  lexical leg, a sealed graph component (HNSW/DiskANN) and probes.
+- ✅ **Diagnostics and routing** — `CandidateDiagnostics` for every engine, `LexicalPlan`, hydration policy
+  (residency classes, leases, watermarks), `MultiPoolSearch` with mixed-domain detection.
+- ✅ **Incremental DiskANN** (insert links, prune, tombstone + compaction) and **`HybridSearchOptions.FusionAlpha`.
+
+---
+
 ## 🔶 In Progress
 
 
@@ -130,45 +187,51 @@
 
 ---
 
-## 🗓️ Near-Term Roadmap (v2.1 / v2.2)
+## 🗓️ Near-Term Roadmap (v2.4 / v2.5)
 
-### Performance: Close the UPDATE/DELETE gap vs SQLite (v2.1)
->> **Why:** v2.0 closed the read/insert gap; single-row UPDATE/DELETE is still ~5–7x behind SQLite
->> because row-store writes are append-on-update instead of in-place.
+### Performance: Close the UPDATE/DELETE gap vs SQLite (carried from v2.1)
+>> **Why:** v2.0 closed the read/insert gap; single-row UPDATE/DELETE is still behind SQLite because
+>> row-store writes on the default (append-only) layout are append-on-update instead of in-place.
 
 - ✅ **In-place record updates for columnar/append-only (#6)** — fixed-width/unchanged-length
   records overwrite their slot; no file growth
 - ✅ **Single-pass SQL DELETE/UPDATE (#7/#8)** — no more double materialization for RETURNING /
   `CHANGES()`; PK fast path in `Delete`/`DeleteMultiple`/`UpdateMultiple`
-- ⬜ Fixed-width record layout for hot tables (SQLite-style C record format)
-- ⬜ Storage-level DELETE reuse (free-slot reuse / compaction on PageBased)
+- ✅ **Fixed-width record layout for hot tables** — shipped as the default for tables with an explicit
+  `PRIMARY KEY` (the like-for-like arm against SQLite's `INTEGER PRIMARY KEY`). It stays **opt-in** for
+  PK-less tables: measured a −24 % regression there, so flipping that default is not planned.
+- ⬜ Storage-level DELETE reuse (free-slot reuse above the tombstone marker, PageBased compaction policy)
 - Track in [`docs/performance/V2_PERFORMANCE_PLAN.md`](docs/performance/V2_PERFORMANCE_PLAN.md)
 
 ---
 
-### Munarium-inspired Vector & Artifact features (v2.1.0-RC.3 — net11.0 / C# 15 preview)
+### Munarium-inspired Vector & Artifact features — shipped (2.1 – 2.3)
+
+> The round that started as "inspired by munarium" is released: manifest v2, sealed artifacts, the lexical
+> and graph legs, diagnostics and routing. What is left is refinement, not foundation.
 
 - ✅ **Content-verified immutable artifacts** (`ArtifactManifest`, canonical SHA-256 `artifact_id`, `IVerifiableIndex`, content-addressed `Verify()` with `BuildResult`).
-- ⚠️ **Hybrid fusion scoring — partial** (`HybridFusionAlpha` in `VectorSearchOptions`, recorded in the manifest; the weighted scorer is not yet wired into GraphRAG ranking).
-- ✅ **DiskANN-style index** (`DiskAnnIndex`, `DiskAnnConfig`, recall-focused graph, crossover testing helper — inspired by munarium-datastore `vector_diskann.rs`) + `CREATE VECTOR INDEX … USING DISKANN` DDL.
-- ⬜ **True C# 15 union types** — **shipped at GA as the opt-in `SharpCoreDB.Unions` namespace**
+- ✅ **Hybrid fusion scoring** (`HybridSearchOptions.FusionAlpha`, `HybridFusionAlpha` on `VectorSearchOptions`, per-leg diagnostics; a zero-weight leg is not executed).
+- ✅ **DiskANN-style index** (`DiskAnnIndex`, `DiskAnnConfig`, recall-focused graph, crossover testing helper — inspired by munarium-datastore `vector_diskann.rs`) + `CREATE VECTOR INDEX … USING DISKANN` DDL, now with incremental insert/tombstone/compaction.
+- ✅ **True C# 15 union types** — shipped as the opt-in `SharpCoreDB.Unions` namespace
   (`QueryOutcome`, `ExecuteOutcome`, `TableLookup`; `src/SharpCoreDB/Net11/Unions/UnionOutcomes.cs`).
   `BuildResult` is deliberately **not** retrofitted onto a union — that would be a breaking change to a
   shipped type, so it stays a `record` hierarchy. See `docs/net11/UNION_TYPES_DESIGN.md`.
+- ⬜ HNSW `IVectorDiagnosable` (the one engine that still does not explain its search)
+- ⬜ A sealed-artifact **store** (the reader verifies; nothing persists the shards yet)
 
-### .NET 11 / C# 15 line (v2.1)
->> **Branch model:** **`master` is the net11.0 / C# 15 line** (the 2.1 line, promoted 2026-10-10 —
->> see `docs/net11/PROMOTION_TO_MAIN.md`). The v2.0 stable packages stay on **net10.0 / C# 14**, parked
->> on `release/v2.0`.
+### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.1)
+>> **Branch model:** **`master` is the net11.0 / C# 15 line** (promoted 2026-10-10 —
+>> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.1**. The v2.0 stable packages stay on
+>> **net10.0 / C# 14**, parked on `release/v2.0` and built by `ci-net10.yml`.
 
-- Runtime Async enabled on **every** net11.0 project (one definition in `Directory.Build.targets`; the core
-  project previously carried the only hand-copied switch alongside two EventSourcing projects)
-- Native Zstandard compression (`ZstandardStream`) with quality presets + frame checksum
-- AVX-VNNI-512 / SVE2 intrinsics and the SIMD lane APIs remain open for a later pass
+- ✅ Runtime Async enabled on **every** net11.0 project (one definition in `Directory.Build.targets`)
+- ✅ Native Zstandard compression (`ZstandardStream`) with quality presets + frame checksum
+- ⬜ AVX-VNNI-512 / SVE2 intrinsics and the SIMD lane APIs remain open for a later pass
 
 ---
 
-### Clean remaining Native AOT warnings (v2.1)
+### Clean remaining Native AOT warnings (v2.4)
 >> **Why:** AOT smoke passes; remaining non-blocking warnings are B-tree reflection
 >> (`TryBTreeRangeScan`/`BTreeIndexManager` via `GetMethod`/`Activator.CreateInstance`),
 >> `.scdb` single-file JSON reflection, and `ParseVectorValue`.
@@ -178,7 +241,7 @@
 
 ---
 
-### Let's Encrypt / ACME Auto-Renewal
+### Let's Encrypt / ACME Auto-Renewal (v2.4)
 > **Why:** Today the server requires manual PFX/PEM cert paths. Self-hosted deployments must manage certificate rotation by hand.
 
 - Integrate ACME protocol (via [Certes](https://github.com/fszlin/certes) or `LettuceEncrypt`) into Kestrel startup
@@ -196,7 +259,7 @@
 
 ---
 
-### Enterprise Backup Orchestrator
+### Enterprise Backup Orchestrator (v2.4)
 > **Why:** The WAL and `RecoveryManager` are the foundation, but there is no scheduled/streaming backup engine yet.
 
 - Scheduled full, incremental, and differential backups
@@ -208,7 +271,7 @@
 
 ---
 
-### Visual Query Execution Plan Explorer (SCDMS)
+### Visual Query Execution Plan Explorer (SCDMS) (v2.4)
 > **Why:** `QueryPlanCache` and `ExecutionPlan` already expose all node data. Only the UI is missing.
 
 - Interactive tree/graph visualizer in SCDMS
@@ -218,7 +281,7 @@
 
 ---
 
-### Column-Level Security (CLS / Data Masking)
+### Column-Level Security (CLS / Data Masking) (v2.5)
 > **Why:** Completes the security story started with RLS in v1.9.3.
 
 - `MASKED WITH (FUNCTION = ...)` DDL syntax
@@ -317,9 +380,12 @@ These are ideas raised by the community that need more design work or votes befo
 | Version | Focus |
 |---------|-------|
 | **v2.0** ✅ | **Performance-first release** — closed the 16–52x benchmark gap (point reads beat SQLite, all ops beat LiteDB), zero-allocation reads, SIMD filters, Native AOT readiness |
-| **v2.1** | Close UPDATE/DELETE gap vs SQLite (in-place writes, fixed-width records), .NET 11 / C# 15 migration, AOT warning cleanup, Let's Encrypt/ACME |
-| **v2.2** | Enterprise Backup Orchestrator, backup retention + remote targets, Column-Level Security |
-| **v2.x** | PITR (requires backup foundation), Automated Data Tiering, full OTel distributed tracing, advanced plan profiling |
+| **v2.1** ✅ | .NET 11 / C# 15 line, fixed-width record layout for PK tables, in-place UPDATE, quoted-identifier DDL, AOT-verified packages |
+| **v2.2** ✅ | .NET 11 dependency majors + EF Core 11, SQLite expression parity (#525), quality patch 2.2.1 |
+| **v2.3** ✅ | **Schema discovery (issue #546)** — key identity, `PRAGMA table_info`, `information_schema` constraints, gRPC `GetSchema`, REST `/schema`, `CREATE TABLE … DEFAULT`, single-file `ALTER TABLE`; patch 2.3.1 |
+| **v2.4** | Native AOT warning cleanup, Let's Encrypt/ACME, Enterprise Backup Orchestrator, plan explorer in SCDMS, HNSW diagnostics, sealed-artifact store |
+| **v2.5** | Column-Level Security (masking + `GRANT UNMASK`), storage-level DELETE slot reuse |
+| **v2.x** | PITR (requires the backup foundation), Automated Data Tiering, full OTel distributed tracing, advanced plan profiling |
 
 > Targets are indicative. Issues and PRs from the community can accelerate any item.
 

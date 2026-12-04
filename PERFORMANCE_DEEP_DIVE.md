@@ -3,6 +3,15 @@
 **Author:** Grok (xAI) — deep codebase scan on branch `perf/keyonly-delete`
 **Goal of this document:** Honest, data-driven answer to the query: *How can we make SharpCoreDB faster? Is catching SQLite on UPDATE/DELETE a lost cause, or is it achievable?*
 
+> **Status (2026-12-04, at 2.3.1):** this document is the **2026-09-03 snapshot** — keep it for the analysis,
+> not for the numbers. The structural recommendations in §3 are the ones that shipped: the **fixed-width record
+> layout is now the default for tables with an explicit `PRIMARY KEY`** (the like-for-like arm against SQLite's
+> `INTEGER PRIMARY KEY`), with cross-page relocation (WP10), in-place fixed-size patches (WP11), the unified
+> DELETE core (WP12) and exact-size serialization (WP13). The PK-less shape keeps the append layout — flipping
+> that default measured a −24 % regression. The remaining item is storage-level DELETE slot reuse; it is tracked
+> in [`ROADMAP.md`](ROADMAP.md) under v2.5. Current measured guidance, always quote ratios rather than these
+> absolutes: [`docs/manual/performance.md`](docs/manual/performance.md).
+
 ## Executive Summary (Lead with the Answer)
 
 **We are not a lost cause.** 
