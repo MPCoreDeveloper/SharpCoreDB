@@ -5,7 +5,7 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.3.2] - 2026-12-04
 
 > **The container release path, and the version the server reports about itself.** Producing the 2.3.1 server
 > image for SCDMS (which pins the published container) turned up six defects; each is fixed here with a

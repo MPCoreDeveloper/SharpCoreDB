@@ -112,9 +112,18 @@ in `docs/` (start at `docs/INDEX.md`); the live performance mission is
   feature branch current with `master`. The blanket "Never push / never commit to `master`" line was
   removed from this file's policy section and from Brief §9; this section is where that decision
   persists.
-- **Merging into `master` or `release/*` stays an owner action.** That push runs `pack` and "Push to
+- **Merging into `master` or `release/*` stays an owner decission** That push runs `pack` and "Push to
   NuGet.org" (`.github/workflows/ci.yml`), and `pack/publish` is still a standing rail — so the agent
-  prepares the branch and the pull request and stops there.
+  prepares the branch and the pull request and stops there unless the owner tells so to do
+- **Owner delegation (2026-12-04): merging and pushing are authorized on an explicit owner instruction.** The
+  owner said "from now on you can merge and push again when I say so, and that is how it must be": when a
+  session carries that instruction, the agent merges the pull request into `master` (merge commit, the repo's
+  convention — branches are kept) and pushes the release commit that carries the version bump and its tag.
+  This is the "unless the owner tells so to do" clause above, made explicit. What does **not** change: no
+  force-push, no history rewrite, and no `pack`/`publish` from the workstation — packing stays the `pack` job
+  on a master push and NuGet publishing stays `publish.yml` (trusted publishing) after a green CI run, so a
+  merge *is* the publish trigger and a `dotnet nuget push` typed here is still off limits.
+ 
 
 ## Working rules that outrank convenience (owner directive, 2026-09-26)
 

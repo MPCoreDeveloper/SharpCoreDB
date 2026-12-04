@@ -1,38 +1,44 @@
 # SharpCoreDB Project Status
 
-**Version:** 2.3.1 (`master`, net11.0 / C# 15 preview) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
-**Status:** ✅ v2.3.1 released on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
+**Version:** 2.3.2 (`master`, net11.0 / C# 15 preview) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
+**Status:** ✅ v2.3.2 released on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
 **Last Updated:** December 4, 2026
 
 ## Current Status
 
-The **current release is `2.3.1` (2026-12-04)** — the patch that re-ran
+The **current release is `2.3.2` (2026-12-04)** — the server-mode patch for
+[issue #550](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/550): the published `2.3.1` image could not be
+used by `SharpCoreDB.Client` end-to-end. Reproduced against the image, fixed here, re-run against the published
+artifacts.
+
+1. **A default `docker run` of the server image could not start** — `DatabaseRegistry` registered `master`/`model`
+   on top of the `Server:Databases` entries the shipped `appsettings.json` already lists (with
+   `SystemDatabases:Enabled` defaulting to `true`), so startup died with `Database 'master' is already
+   registered`. The configured entry now wins; the derived path stays a fallback.
+2. **gRPC `Connect` was never public** — the interceptor's public-method list and the RBAC map keyed method names
+   without the proto's package version (`sharpcoredb…` vs the wire's `sharpcoredb.v1…`), so `Connect`/`HealthCheck`
+   were rejected as `Unauthenticated` while **every** other method fell through the RBAC lookup as "unknown"
+   (public). Both now resolve through one `GrpcMethodName`.
+3. **`Connect` discarded the JWT it minted** — it now travels in `ConnectResponse.access_token` (field 5, bound to
+   the session the caller receives) and `SharpCoreDB.Client` sends it as `authorization: Bearer …` on every call
+   (`SharpCoreDBConnection.AccessToken`), with a `CallInvoker` constructor for caller-owned channels.
+4. **The interceptor's grant check denied every grant-less principal**, contradicting `SessionManager`; it now
+   shares that rule (`HasAnyGrantsAsync`). A `Connect` without a password answers `InvalidCredentials` instead of
+   `SERVER_UNAVAILABLE`.
+
+Validated by the core suite **3,156 / 0 / 1** and the server integration **237 / 0 / 0** (2026-12-04), with 13 of
+the 46 focused facts failing on the pre-fix sources, plus a live run of the reporter's call shape against the
+server started from the shipped configuration. Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.2]`.
+
+The **previous release was `2.3.1` (2026-12-04)** — the patch that re-ran
 [issue #546](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/546)'s own cases against the **published**
-`2.3.0` packages and fixed the five defects that found. It is the closing rule doing its job: a green suite and
-"fixed in `master`" are not a test of the reporter's case, and 8 of the 11 new cases failed before these fixes.
-
-1. **A committed transaction made every table with a primary key unreadable on the same connection** —
-   `Database.EndBatchUpdate` cleared the primary-key B-tree and then looked each row's storage position up in
-   that same, now empty, index, so nothing was re-indexed; reads resolve rows through that index, so `SELECT`
-   returned zero rows until a reopen (which the old tests did, hiding it). Rebuilt from the storage engine's
-   records instead.
-2. **A folded constant `DEFAULT`** (`INTEGER DEFAULT (2 * 3)`, folded to `long`) crashed the insert with
-   `InvalidCastException`; one coercion (`TypeConverter.CoerceToType`) now serves both layouts.
-3. **A default read back from the metadata JSON was a `JsonElement`**, not the declared value; unwrapped before
-   conversion.
-4. **`ALTER TABLE … ADD/DROP COLUMN` left every existing row unreadable on directory storage** — the positional
-   fixed-width layout was cached and stale; the DDL now invalidates it and rewrites the existing records under
-   the new column set (an added column takes its declared default, else NULL).
-5. **A rolled-back insert reappeared after a reopen** — the record was already in the file and the reopen's index
-   rebuild resurrected it; directory storage now tombstones the recorded positions and the single-file rollback
-   re-persists the restored cache.
-
-Validated by the core suite **3,153 / 0 / 1** and the server integration **219 / 0 / 0** (2026-12-04), with the
-reopen round-trip matrix, format-compat and single-file/directory parity canaries green; the reporter's case was
-re-run against the shipped packages on both storage layouts, with and without a password. Notes:
+`2.3.0` packages and fixed the five defects that found: a committed transaction made every table with a primary
+key unreadable on the same connection, a folded constant `DEFAULT` crashed the insert, a default read back from
+the metadata JSON was a `JsonElement`, `ALTER TABLE … ADD/DROP COLUMN` left existing rows unreadable on directory
+storage, and a rolled-back insert reappeared after a reopen. Notes:
 [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.1]`.
 
-The **previous release was `2.3.0` (2026-12-03)** — the schema-discovery release: the metadata contract gained
+Before that, **`2.3.0` (2026-12-03)** — the schema-discovery release: the metadata contract gained
 the key identity, `PRAGMA table_info(name)` answers on both layouts, the five `information_schema` constraint
 views are populated, the gRPC `GetSchema` RPC answers and REST `/api/v1/schema` returns real columns, all from
 one reader; `CREATE TABLE … DEFAULT` is parsed, enforced and persisted, a column-level `REFERENCES` is honoured,
@@ -73,7 +79,7 @@ suites — 0 failed, 0 errors, 16 skipped** (core 1,916), the write-path regress
 the full benchmark arm set (comparative, fair-PK, pure-default, PageBased, multi-row INSERT) measured
 in the product-default regime. Release notes: [`2.1.0-RC.3_WHAT_CHANGED.md`](2.1.0-RC.3_WHAT_CHANGED.md).
 `2.1.1` followed on **2026-10-25** with the SQL vector fixes; `2.1.2` (2026-10-26) with the statement-path
-literal scanner; `2.1.3` added the LINQ to DB adapter fix; `2.1.4` (2026-11-13) was the quoted-identifier patch; `2.2.0` (2026-11-28) was the dependency-majors release; `2.2.1` (2026-11-30) was the quality patch; `2.3.0` (2026-12-03) was the schema-discovery release; `2.3.1` (2026-12-04) is the current release.
+literal scanner; `2.1.3` added the LINQ to DB adapter fix; `2.1.4` (2026-11-13) was the quoted-identifier patch; `2.2.0` (2026-11-28) was the dependency-majors release; `2.2.1` (2026-11-30) was the quality patch; `2.3.0` (2026-12-03) was the schema-discovery release; `2.3.1` (2026-12-04) was the transaction-and-ALTER patch; `2.3.2` (2026-12-04) is the current release.
 
 ### .NET 11 GA upgrade (released as 2.1.3 on 2026-11-12)
 
@@ -117,7 +123,7 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
   `SharpCoreDB.HybridSearch` and `SharpCoreDB.Aspire.Hosting` ship on this line for the first time
 - ✅ **2.1.0 was published from `master`, and `2.1.1` followed as a patch (2026-10-25)** — the publish
   trigger is the `push: branches: [master]` job in `.github/workflows/ci.yml`, which packs and pushes the
-  28 packages; `2.3.1` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
+  28 packages; `2.3.2` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
 - ✅ **Linux/macOS data-integrity defect fixed** — the AES-GCM cipher caches were shared across threads,
   which is only safe on Windows (dotnet/runtime#53320); they are thread-affine now, so concurrent
   encryption cannot corrupt a cipher's native state or repeat a nonce off Windows
