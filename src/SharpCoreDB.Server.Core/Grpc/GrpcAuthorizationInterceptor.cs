@@ -38,11 +38,22 @@ public sealed class GrpcAuthorizationInterceptor(
     private readonly DatabaseAuthorizationService? _databaseAuthorizationService = databaseAuthorizationService;
     private readonly ILogger<GrpcAuthorizationInterceptor> _logger = logger;
 
-    private static readonly HashSet<string> PublicMethods =
-    [
-        "sharpcoredb.DatabaseService/HealthCheck",
-        "sharpcoredb.DatabaseService/Connect",
-    ];
+    /// <summary>
+    /// Methods that a caller may invoke without credentials — resolved through <see cref="GrpcMethodName"/>
+    /// so the proto's package qualifier (<c>sharpcoredb.v1</c>) cannot make them miss: the wire form is
+    /// <c>/sharpcoredb.v1.DatabaseService/Connect</c>, and the version-less entry below is what matches it.
+    /// <para>
+    /// <c>Connect</c> is here because it <b>is</b> the login: it verifies the UserName/Password in
+    /// <c>ConnectRequest</c> and answers with a JWT in <c>ConnectResponse.AccessToken</c>, which the client
+    /// attaches to every later call. Requiring a token to reach the call that issues the token is what made
+    /// server mode unusable for SharpCoreDB.Client — issue #550.
+    /// </para>
+    /// </summary>
+    private static readonly HashSet<string> PublicMethods = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "DatabaseService/HealthCheck",
+        "DatabaseService/Connect",
+    };
 
     /// <inheritdoc />
     public override async Task<TResponse> UnaryServerHandler<TRequest, TResponse>(
@@ -194,13 +205,20 @@ public sealed class GrpcAuthorizationInterceptor(
                 $"Tenant authorization failed: {decision.Code}"));
         }
 
-        // Enforce database grants if the service is available
+        // Enforce database grants if the service is available. Grants restrict the principals that have
+        // them: SessionManager.CreateSessionAsync enforces grants only when the principal owns at least one
+        // active grant, so a role-governed user (the shipped config's admin/writer/reader have no grants at
+        // all) must not be denied here — otherwise every authenticated call would fail with
+        // "Database grant denied" the moment the interceptor started resolving methods correctly.
         if (_databaseAuthorizationService is not null)
         {
             var username = _tokenService.GetUsernameFromToken(principal);
             var tenantId = principal.GetTenantId() ?? "default";
 
-            if (!string.IsNullOrWhiteSpace(username))
+            if (!string.IsNullOrWhiteSpace(username)
+                && await _databaseAuthorizationService
+                    .HasAnyGrantsAsync(username, context.CancellationToken)
+                    .ConfigureAwait(false))
             {
                 var isGranted = await _databaseAuthorizationService.AuthorizeOperationAsync(
                     tenantId,
@@ -326,7 +344,7 @@ public sealed class GrpcAuthorizationInterceptor(
 
     private static bool IsPublicMethod(string method)
     {
-        return PublicMethods.Any(pm => method.EndsWith(pm, StringComparison.OrdinalIgnoreCase));
+        return PublicMethods.Contains(GrpcMethodName.Normalize(method));
     }
 
     private static string? ExtractBearerToken(string authHeaderValue)

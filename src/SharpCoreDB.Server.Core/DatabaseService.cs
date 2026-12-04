@@ -81,6 +81,31 @@ public sealed class DatabaseService(
 
             // Authenticate user credentials
             var sessionId = Guid.NewGuid().ToString();
+
+            if (string.IsNullOrWhiteSpace(request.UserName) || string.IsNullOrWhiteSpace(request.Password))
+            {
+                // A missing credential is a rejected login, not a server failure. Authenticate throws on empty
+                // input, and the catch-all below turned that into ServerUnavailable — an error the caller could
+                // not act on (a client whose connection string carries no password hit exactly this).
+                _logger.LogWarning(
+                    "Connect rejected: no username or password supplied for database '{Database}'",
+                    databaseName);
+
+                EmitConnectEvent(
+                    requestedUser,
+                    tenantId: "unknown",
+                    databaseName,
+                    isAllowed: false,
+                    code: "CONNECT_MISSING_CREDENTIALS",
+                    reason: "Username or password missing");
+
+                _metricsCollector.RecordFailedRequest(method, "MISSING_CREDENTIALS");
+                return new ConnectResponse
+                {
+                    Status = ConnectionStatus.InvalidCredentials
+                };
+            }
+
             var authResult = _authService.Authenticate(
                 request.UserName ?? string.Empty,
                 request.Password ?? string.Empty,
@@ -114,7 +139,8 @@ public sealed class DatabaseService(
                 authResult.Role,
                 tenantId,
                 principal: null,
-                cancellationToken: context.CancellationToken).ConfigureAwait(false);
+                cancellationToken: context.CancellationToken,
+                sessionId: sessionId).ConfigureAwait(false);
 
             EmitConnectEvent(
                 requestedUser,
@@ -135,6 +161,10 @@ public sealed class DatabaseService(
                 // this said "1.5.0" on the 2.3.1 build, so every client that displays it — SCDMS included —
                 // showed the wrong release.
                 ServerVersion = ProductVersion.Current,
+                // Connect is the login: the credential check above already minted the JWT (bound to this
+                // session id), and the client needs it for every following RPC. It used to be discarded, so a
+                // client that authenticated correctly was still rejected on its next call (issue #550).
+                AccessToken = authResult.Token ?? string.Empty,
                 SupportedFeatures = { "SQL", "Transactions", "VectorSearch", "Analytics", "Graph", "RBAC" },
                 Status = ConnectionStatus.Success
             };

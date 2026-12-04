@@ -340,7 +340,7 @@ public sealed class DatabaseRegistry(
             ConnectionPoolSize = 10
         };
 
-        await RegisterConfiguredDatabaseAsync(masterConfig, cancellationToken);
+        await RegisterSystemDatabaseIfMissingAsync(masterConfig, cancellationToken);
 
         // Model database - template for new databases
         var modelConfig = new DatabaseInstanceConfiguration
@@ -352,9 +352,37 @@ public sealed class DatabaseRegistry(
             ConnectionPoolSize = 5
         };
 
-        await RegisterConfiguredDatabaseAsync(modelConfig, cancellationToken);
+        await RegisterSystemDatabaseIfMissingAsync(modelConfig, cancellationToken);
 
         logger.LogInformation("System databases initialized");
+    }
+
+    /// <summary>
+    /// Registers a system database only when <c>Server:Databases</c> does not already provide it.
+    /// <para>
+    /// The shipped <c>appsettings.json</c> lists master and model (with their own paths, encryption key files
+    /// and pool sizes) <i>and</i> leaves <c>Server:SystemDatabases:Enabled</c> at its default <c>true</c>, so
+    /// this system pass re-registered "master" on top of the configured instance and startup failed with
+    /// <c>Database 'master' is already registered</c> — the published container could not start at all
+    /// (issue #550). The explicitly configured entry wins; the path derived here stays a fallback for a
+    /// configuration that lists the database nowhere.
+    /// </para>
+    /// </summary>
+    /// <param name="config">System database configuration to register when absent.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    private async Task RegisterSystemDatabaseIfMissingAsync(
+        DatabaseInstanceConfiguration config,
+        CancellationToken cancellationToken)
+    {
+        if (_databases.ContainsKey(config.Name))
+        {
+            logger.LogInformation(
+                "System database '{Name}' is already provided by Server:Databases; keeping the configured instance",
+                config.Name);
+            return;
+        }
+
+        await RegisterConfiguredDatabaseAsync(config, cancellationToken);
     }
 
     /// <summary>

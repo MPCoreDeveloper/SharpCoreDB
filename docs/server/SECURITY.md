@@ -124,8 +124,10 @@ Restart-Service SharpCoreDB
 
 ### How It Works
 
-1. Client calls `Connect` (gRPC) or authenticates via external flow
-2. Server returns a signed JWT token
+1. Client calls `Connect` (gRPC) with `UserName`/`Password` — this call is public, it *is* the login. A REST
+   or external flow can mint a token from the same `JwtTokenService` instead.
+2. Server returns a signed JWT token in `ConnectResponse.access_token` (the .NET client exposes it as
+   `SharpCoreDBConnection.AccessToken` and attaches it automatically)
 3. Client sends `Authorization: Bearer <token>` on all subsequent requests
 4. Server validates signature, expiration, and claims
 
@@ -157,7 +159,7 @@ Restart-Service SharpCoreDB
   },
   "payload": {
     "nameid": "admin",
-    "session": "abc123-...",
+    "session_id": "abc123-...",
     "role": "admin,reader",
     "nbf": 1720000000,
     "exp": 1720086400,
@@ -174,7 +176,11 @@ Restart-Service SharpCoreDB
 | `/api/v1/health` | HTTP | Server health |
 | `/api/v1/health/detailed` | HTTP | Detailed diagnostics |
 | `HealthCheck` | gRPC | Server health |
-| `Connect` | gRPC | Session creation |
+| `Connect` | gRPC | Session creation (credential check + JWT) |
+
+gRPC methods are matched by their normalized `Service/Method` name (`GrpcMethodName`), so the proto's package
+qualifier — `sharpcoredb.v1` today — is irrelevant to the public list and to the RBAC map. Every method that is
+not listed above requires a bearer token or an accepted client certificate.
 
 ### Security Recommendations
 

@@ -557,6 +557,40 @@ public sealed class DatabaseAuthorizationService(
     }
 
     /// <summary>
+    /// Determines whether a principal owns at least one active grant anywhere.
+    /// <para>
+    /// Grants are opt-in per principal: <c>SessionManager.CreateSessionAsync</c> enforces them only for a
+    /// principal that has at least one, so a role-governed user (the shipped configuration's admin, writer
+    /// and reader own no grants) keeps its role-based permissions. Protocol handlers that call
+    /// <see cref="AuthorizeOperationAsync"/> directly must ask this first, otherwise
+    /// <see cref="AuthorizeOperationAsync"/> answers false for every grant-less user — which is exactly what
+    /// the gRPC interceptor did once its method names started resolving (issue #550).
+    /// </para>
+    /// </summary>
+    /// <param name="principal">Principal name to look up.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>True when the principal has at least one active grant; true as well when the grant store cannot be read (fail closed).</returns>
+    public async Task<bool> HasAnyGrantsAsync(string principal, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(principal);
+
+        try
+        {
+            var grants = await grantsRepository
+                .GetPrincipalGrantsAsync(principal, cancellationToken)
+                .ConfigureAwait(false);
+
+            return grants.Count > 0;
+        }
+        catch (Exception ex)
+        {
+            // Fail closed: an unreadable grant store must not silently lift grant enforcement.
+            logger.LogError(ex, "Failed to read grants for principal '{Principal}'", principal);
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Gets permissions summary for a principal on a database.
     /// </summary>
     public async Task<(DatabasePermission Permissions, bool IsGrantable)> GetPermissionsAsync(

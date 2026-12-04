@@ -165,6 +165,13 @@ reduced to one database:
 | `MsdbDatabaseName` | string | `msdb` |
 | `TempDbDatabaseName` | string | `tempdb` |
 
+`Enabled: true` (the default) makes startup *fill in* `master` and `model` when `Server:Databases` does not
+list them, deriving their files from the first configured database (`<databases[0]>/../master.db`). A database
+that `Server:Databases` already lists is left untouched — the explicit entry wins, with its own
+`DatabasePath`, key file and pool size. The shipped sample does both (it lists `master` and `model` *and*
+leaves this section enabled), and that combination must not be read as a duplicate-registration error
+([#550](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/550)).
+
 ### 3.3 `Security`
 
 | Key | Type | Default | Notes |

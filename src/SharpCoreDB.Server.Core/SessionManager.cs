@@ -48,6 +48,11 @@ public sealed class SessionManager(
     /// <param name="tenantId">Tenant identifier for quota evaluation.</param>
     /// <param name="principal">Validated JWT claims principal for scope enforcement (optional).</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="sessionId">
+    /// Optional pre-allocated session identifier. The gRPC <c>Connect</c> handler mints its JWT before the
+    /// session exists (the token embeds the session id), so it passes that same id here — otherwise the
+    /// token would name a session nothing ever created.
+    /// </param>
     /// <returns>New client session.</returns>
     public async Task<ClientSession> CreateSessionAsync(
         string databaseName,
@@ -56,7 +61,8 @@ public sealed class SessionManager(
         DatabaseRole role = DatabaseRole.Reader,
         string tenantId = "default",
         System.Security.Claims.ClaimsPrincipal? principal = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? sessionId = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
 
@@ -140,17 +146,19 @@ public sealed class SessionManager(
             .EnsureSessionQuotaAsync(tenantId, tenantSessionCount, cancellationToken)
             .ConfigureAwait(false);
 
-        var sessionId = Guid.NewGuid().ToString();
-        var session = new ClientSession(sessionId, database, userName, clientAddress, DateTimeOffset.UtcNow, role, tenantId);
+        var newSessionId = string.IsNullOrWhiteSpace(sessionId)
+            ? Guid.NewGuid().ToString()
+            : sessionId;
+        var session = new ClientSession(newSessionId, database, userName, clientAddress, DateTimeOffset.UtcNow, role, tenantId);
 
-        if (!_sessions.TryAdd(sessionId, session))
+        if (!_sessions.TryAdd(newSessionId, session))
         {
-            throw new InvalidOperationException($"Session ID collision: {sessionId}");
+            throw new InvalidOperationException($"Session ID collision: {newSessionId}");
         }
 
         _logger.LogInformation(
             "Created session {SessionId} for user '{User}' tenant '{TenantId}' (role={Role}) from {ClientAddress} to database '{Database}'",
-            sessionId,
+            newSessionId,
             userName ?? "anonymous",
             tenantId,
             role,

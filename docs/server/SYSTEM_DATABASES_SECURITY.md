@@ -86,6 +86,12 @@ These are configurable by name through:
 - `MsdbDatabaseName`
 - `TempDbDatabaseName`
 
+`master` and `model` are registered by startup only when they are missing from `Databases`: a database the
+configuration already lists keeps its own path, key file and pool size, and enabling system databases on top
+of that is not an error (the shipped `appsettings.json` lists both and enables the section — see
+[#550](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/550)). `msdb` and `tempdb` come from
+`Databases` and are not derived by the system pass.
+
 ## Security Policy (HTTPS/TLS Only)
 
 SharpCoreDB Server is configured for secure transport only:

@@ -4,8 +4,10 @@
 // </copyright>
 
 using Grpc.Core;
+using SharpCoreDB.Server.Core.Security;
 using SharpCoreDB.Server.Protocol;
 using CoreDatabaseService = SharpCoreDB.Server.Core.DatabaseService;
+using DatabaseRole = SharpCoreDB.Server.Core.DatabaseRole;
 // Aliased rather than `using SharpCoreDB.Server.Core;`: that namespace also declares HealthStatus, which
 // would collide with SharpCoreDB.Server.Protocol.HealthStatus used below.
 using ProductVersion = SharpCoreDB.Server.Core.ProductVersion;
@@ -50,6 +52,47 @@ public sealed class ConnectionLifecycleTests : IAsyncLifetime
         Assert.False(string.IsNullOrWhiteSpace(response.SessionId));
         // Derived, not the "1.5.0" literal this used to pin (see Connect_ReportsTheAssemblyProductVersion).
         Assert.Equal(ProductVersion.Current, response.ServerVersion);
+    }
+
+    [Fact]
+    public async Task Connect_ReturnsAccessToken_BoundToTheCreatedSession()
+    {
+        // Issue #550: Connect authenticated the user, minted a JWT and then threw it away, so a client that
+        // had connected correctly was rejected on its very next call — it had nothing to present. The token
+        // has to reach the caller, and its session claim has to name the session the caller was given.
+        var response = await _service.Connect(new ConnectRequest
+        {
+            DatabaseName = "testdb",
+            UserName = "admin",
+            Password = "admin123",
+            ClientName = "IntegrationTest",
+            ClientVersion = "1.0.0",
+        }, TestServerCallContext.Create());
+
+        Assert.Equal(ConnectionStatus.Success, response.Status);
+        Assert.False(string.IsNullOrWhiteSpace(response.AccessToken));
+
+        var tokenService = _fixture.TokenService!;
+        var principal = tokenService.ValidateToken(response.AccessToken);
+
+        Assert.Equal(response.SessionId, tokenService.GetSessionIdFromToken(principal));
+        Assert.Equal("admin", tokenService.GetUsernameFromToken(principal));
+        Assert.Equal(DatabaseRole.Admin, RbacService.GetRoleFromPrincipal(principal));
+    }
+
+    [Fact]
+    public async Task Connect_WithEmptyPassword_ReturnsInvalidCredentials_NotServerUnavailable()
+    {
+        // A missing credential is a rejected login. Authenticate throws on empty input and the catch-all in
+        // Connect turned that into ServerUnavailable, which is not an error any client can act on.
+        var response = await _service.Connect(new ConnectRequest
+        {
+            DatabaseName = "testdb",
+            UserName = "admin",
+            Password = string.Empty,
+        }, TestServerCallContext.Create());
+
+        Assert.Equal(ConnectionStatus.InvalidCredentials, response.Status);
     }
 
     [Fact]

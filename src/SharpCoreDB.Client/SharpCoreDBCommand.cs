@@ -85,7 +85,7 @@ public sealed class SharpCoreDBCommand(
             request.Parameters[name] = ConvertParameter(value);
         }
 
-        var call = client.ExecuteQuery(request);
+        var call = client.ExecuteQuery(request, headers: connection.CreateAuthHeaders());
         return new SharpCoreDBDataReader(call.ResponseStream, cancellationToken);
     }
 
@@ -107,7 +107,10 @@ public sealed class SharpCoreDBCommand(
             request.Parameters[name] = ConvertParameter(value);
         }
 
-        var response = await client.ExecuteNonQueryAsync(request, cancellationToken: cancellationToken);
+        var response = await client.ExecuteNonQueryAsync(
+            request,
+            headers: connection.CreateAuthHeaders(),
+            cancellationToken: cancellationToken);
         return (int)response.RowsAffected;
     }
 
@@ -137,7 +140,10 @@ public sealed class SharpCoreDBCommand(
             TimeoutMs = CommandTimeout
         };
 
-        var response = await client.BeginTransactionAsync(request, cancellationToken: cancellationToken);
+        var response = await client.BeginTransactionAsync(
+            request,
+            headers: connection.CreateAuthHeaders(),
+            cancellationToken: cancellationToken);
         return response.TransactionId;
     }
 
@@ -152,7 +158,10 @@ public sealed class SharpCoreDBCommand(
             TransactionId = transactionId
         };
 
-        await client.CommitTransactionAsync(request, cancellationToken: cancellationToken);
+        await client.CommitTransactionAsync(
+            request,
+            headers: connection.CreateAuthHeaders(),
+            cancellationToken: cancellationToken);
     }
 
     /// <summary>
@@ -166,7 +175,10 @@ public sealed class SharpCoreDBCommand(
             TransactionId = transactionId
         };
 
-        await client.RollbackTransactionAsync(request, cancellationToken: cancellationToken);
+        await client.RollbackTransactionAsync(
+            request,
+            headers: connection.CreateAuthHeaders(),
+            cancellationToken: cancellationToken);
     }
 
     private static ParameterValue ConvertParameter(object? value)
@@ -234,14 +246,20 @@ public sealed class SharpCoreDBTransaction(
     public async Task CommitAsync(CancellationToken cancellationToken = default)
     {
         var request = new CommitTxRequest { SessionId = connection.SessionId ?? throw new InvalidOperationException("Connection not open"), TransactionId = TransactionId };
-        await client.CommitTransactionAsync(request, cancellationToken: cancellationToken);
+        await client.CommitTransactionAsync(
+            request,
+            headers: connection.CreateAuthHeaders(),
+            cancellationToken: cancellationToken);
     }
 
     /// <summary>Rolls back the transaction.</summary>
     public async Task RollbackAsync(CancellationToken cancellationToken = default)
     {
         var request = new RollbackTxRequest { SessionId = connection.SessionId ?? throw new InvalidOperationException("Connection not open"), TransactionId = TransactionId };
-        await client.RollbackTransactionAsync(request, cancellationToken: cancellationToken);
+        await client.RollbackTransactionAsync(
+            request,
+            headers: connection.CreateAuthHeaders(),
+            cancellationToken: cancellationToken);
     }
 
     /// <inheritdoc />

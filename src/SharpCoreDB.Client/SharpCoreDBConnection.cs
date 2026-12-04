@@ -5,6 +5,7 @@
 
 using System.Net;
 using System.Net.Http;
+using Grpc.Core;
 using Grpc.Net.Client;
 using SharpCoreDB.Server.Protocol;
 
@@ -17,6 +18,7 @@ namespace SharpCoreDB.Client;
 public sealed class SharpCoreDBConnection : IAsyncDisposable
 {
     private readonly string _connectionString;
+    private readonly CallInvoker? _callInvoker;
     private GrpcChannel? _channel;
     private DatabaseService.DatabaseServiceClient? _client;
     private ConnectionState _state = ConnectionState.Closed;
@@ -29,9 +31,28 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
     /// Connection string format: "Server=localhost;Port=5001;Database=mydb;SSL=true;Username=admin;Password=***"
     /// </param>
     public SharpCoreDBConnection(string connectionString)
+        : this(connectionString, callInvoker: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="SharpCoreDBConnection"/> class over a caller-supplied
+    /// gRPC invoker, instead of the channel this type would build from the connection string.
+    /// </summary>
+    /// <param name="connectionString">
+    /// Connection string. With an invoker the transport-related keys are ignored — the invoker already owns the
+    /// address, the credentials and the HTTP handler — while <c>Database</c>, <c>Username</c> and
+    /// <c>Password</c> still drive the <c>Connect</c> handshake.
+    /// </param>
+    /// <param name="callInvoker">
+    /// The invoker to send calls through (a <see cref="GrpcChannel"/>, or a channel you have already configured
+    /// with client certificates, retry policy or a custom <c>HttpHandler</c>). The connection does not dispose it.
+    /// </param>
+    public SharpCoreDBConnection(string connectionString, CallInvoker? callInvoker)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
         _connectionString = connectionString;
+        _callInvoker = callInvoker;
         ConnectionStringParser = new ConnectionStringParser(connectionString);
     }
 
@@ -56,6 +77,14 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
     public string? SessionId { get; private set; }
 
     /// <summary>
+    /// Gets the JWT bearer token the server issued for this session during <see cref="OpenAsync"/>
+    /// (available after connection). It is attached to every call as <c>authorization</c> metadata — the
+    /// server's gRPC interceptor accepts only a token or a client certificate for the methods that are not
+    /// public, so without it every call after <c>Connect</c> was rejected with <c>Unauthenticated</c>.
+    /// </summary>
+    public string? AccessToken { get; private set; }
+
+    /// <summary>
     /// Opens the connection to the SharpCoreDB server.
     /// </summary>
     public async Task OpenAsync(CancellationToken cancellationToken = default)
@@ -72,28 +101,36 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
 
         try
         {
-            var address = ConnectionStringParser.ServerAddress;
-
-            var handler = new SocketsHttpHandler
+            if (_callInvoker is not null)
             {
-                EnableMultipleHttp2Connections = true,
-                PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5),
-                KeepAlivePingDelay = TimeSpan.FromSeconds(30),
-                KeepAlivePingTimeout = TimeSpan.FromSeconds(15),
-                KeepAlivePingPolicy = HttpKeepAlivePingPolicy.Always,
-            };
-
-            var channelOptions = new GrpcChannelOptions
+                // A caller-supplied invoker already carries the address and the transport configuration.
+                _client = new DatabaseService.DatabaseServiceClient(_callInvoker);
+            }
+            else
             {
-                HttpHandler = handler,
-                MaxReceiveMessageSize = 100 * 1024 * 1024,
-                MaxSendMessageSize = 100 * 1024 * 1024,
-                HttpVersion = ConnectionStringParser.PreferHttp3 ? HttpVersion.Version30 : HttpVersion.Version20,
-                HttpVersionPolicy = HttpVersionPolicy.RequestVersionOrHigher,
-            };
+                var address = ConnectionStringParser.ServerAddress;
 
-            _channel = GrpcChannel.ForAddress(address, channelOptions);
-            _client = new DatabaseService.DatabaseServiceClient(_channel);
+                var handler = new SocketsHttpHandler
+                {
+                    EnableMultipleHttp2Connections = true,
+                    PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5),
+                    KeepAlivePingDelay = TimeSpan.FromSeconds(30),
+                    KeepAlivePingTimeout = TimeSpan.FromSeconds(15),
+                    KeepAlivePingPolicy = HttpKeepAlivePingPolicy.Always,
+                };
+
+                var channelOptions = new GrpcChannelOptions
+                {
+                    HttpHandler = handler,
+                    MaxReceiveMessageSize = 100 * 1024 * 1024,
+                    MaxSendMessageSize = 100 * 1024 * 1024,
+                    HttpVersion = ConnectionStringParser.PreferHttp3 ? HttpVersion.Version30 : HttpVersion.Version20,
+                    HttpVersionPolicy = HttpVersionPolicy.RequestVersionOrHigher,
+                };
+
+                _channel = GrpcChannel.ForAddress(address, channelOptions);
+                _client = new DatabaseService.DatabaseServiceClient(_channel);
+            }
 
             var connectResponse = await _client.ConnectAsync(new ConnectRequest
             {
@@ -111,6 +148,9 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
 
             SessionId = connectResponse.SessionId;
             ServerVersion = connectResponse.ServerVersion;
+            AccessToken = string.IsNullOrWhiteSpace(connectResponse.AccessToken)
+                ? null
+                : connectResponse.AccessToken;
 
             lock (_stateLock)
             {
@@ -184,8 +224,26 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
             TimeoutMs = 300000,
         };
 
-        var response = await _client.BeginTransactionAsync(txRequest, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var response = await _client.BeginTransactionAsync(
+            txRequest,
+            headers: CreateAuthHeaders(),
+            cancellationToken: cancellationToken).ConfigureAwait(false);
         return new SharpCoreDBTransaction(this, _client, response.TransactionId);
+    }
+
+    /// <summary>
+    /// Builds the per-call metadata this connection sends: the bearer token from <see cref="OpenAsync"/>
+    /// when the server issued one, nothing otherwise (which keeps the handshake itself working).
+    /// </summary>
+    internal Metadata CreateAuthHeaders()
+    {
+        var headers = new Metadata();
+        if (!string.IsNullOrWhiteSpace(AccessToken))
+        {
+            headers.Add("authorization", $"Bearer {AccessToken}");
+        }
+
+        return headers;
     }
 
     private async Task CleanupResourcesAsync()
@@ -198,6 +256,7 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
 
         _client = null;
         SessionId = null;
+        AccessToken = null;
     }
 
     /// <inheritdoc />
