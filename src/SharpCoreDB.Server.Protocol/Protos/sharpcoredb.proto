@@ -78,6 +78,12 @@ message ConnectResponse {
   string server_version = 2;
   repeated string supported_features = 3;
   ConnectionStatus status = 4;
+
+  // JWT bearer token issued by the credential check in this very call. Attach it as
+  // `authorization: Bearer <token>` metadata on every subsequent RPC: Connect is the login, and the
+  // interceptor accepts only the token (or a client certificate) for the methods that are not public.
+  // Empty on any non-SUCCESS status.
+  string access_token = 5;
 }
 
 enum ConnectionStatus {

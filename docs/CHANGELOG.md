@@ -11,6 +11,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > image for SCDMS (which pins the published container) turned up six defects; each is fixed here with a
 > red→green test or a live container check. The image is now produced by the release itself:
 > `ghcr.io/mpcoredeveloper/sharpcoredb-server:2.3.1` + `:latest` on `linux/amd64` and `linux/arm64`.
+> [#550](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/550) then showed that the shipped image could
+> not be used end-to-end at all — duplicate `master` on startup and a gRPC `Connect` that was never public —
+> so its two defects, the RBAC name-resolution copy behind the second one and the discarded Connect JWT are
+> fixed here too.
+
+### Added
+
+- **`ConnectResponse.AccessToken` (proto field 5) and `SharpCoreDBConnection.AccessToken`.** The gRPC
+  handshake now hands the caller the JWT it already minted, and the .NET client attaches it as
+  `authorization: Bearer …` on every subsequent call — see the `Connect` entry under *Fixed*
+  ([#550](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/550)). Additive on the wire: an older client
+  ignores the field, an older server leaves it empty (the client then sends no metadata).
+  `GrpcMethodName` (`src/SharpCoreDB.Server.Core/Security/GrpcMethodName.cs`) is the new public
+  `Service/Method` resolver both the interceptor and the RBAC map use, and
+  `DatabaseAuthorizationService.HasAnyGrantsAsync` exposes the "does this principal own a grant at all" rule
+  that the interceptor now shares with `SessionManager`.
 
 ### Changed
 
@@ -26,6 +42,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A default `docker run` of the server image could not start: `master` was registered twice**
+  ([#550](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/550)). The shipped `appsettings.json` lists
+  master and model in `Server:Databases` (with their own paths, key files and pool sizes) *and* leaves
+  `Server:SystemDatabases:Enabled` at its default `true`, so `DatabaseRegistry.InitializeAsync` registered the
+  configured master and then the system-database pass registered a second one — startup died with
+  `Database 'master' is already registered` and the container never became healthy. The configured entry now
+  wins and the derived `<databases[0]>/../master.db` path stays a fallback for a configuration that lists the
+  database nowhere (`RegisterSystemDatabaseIfMissingAsync`). Pinned by
+  `SystemDatabaseRegistrationTests.InitializeAsync_WhenConfiguredDatabasesAlreadyListTheSystemDatabases_RegistersEachOnce`
+  (red: `Database 'master' is already registered`), by the complementary
+  `…_WhenTheSystemDatabasesAreNotConfigured_RegistersThemAnyway`, and by a contract fact over the shipped
+  `appsettings.json` itself. Live check: the built server started from the shipped configuration and logged
+  `System database 'master' is already provided by Server:Databases` and
+  `Database registry initialized with 5 databases`.
+- **gRPC `Connect` was never reachable, so `SharpCoreDB.Client` could not open a server connection at all**
+  ([#550](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/550)). Two name lists were written without the
+  proto's package version while the wire form carries it: the interceptor's public-method list held
+  `sharpcoredb.DatabaseService/Connect` (wire: `/sharpcoredb.v1.DatabaseService/Connect`) and the RBAC map held
+  `sharpcoredb.DatabaseService/<Method>`, so `Connect` and `HealthCheck` were rejected with
+  `Unauthenticated` — `Authorization required (JWT bearer token or client certificate)` — and **every other
+  method fell through the RBAC lookup as "unknown" (= public)**: a reader could `ExecuteNonQuery`, and the
+  WebSocket handler, which already passed the correct fully-qualified path, was enforced by nothing. Both sides
+  now resolve names through one `GrpcMethodName.Normalize` (`Service/Method`, package and version dropped), so a
+  future `v1`→`v2` package bump cannot switch authorization off again; `DatabaseService/ExecuteBatch` is mapped
+  to `Permission.Batch` (it was the last write-shaped method with no entry, and the REST map already required
+  it). `Connect` also **minted a JWT and threw it away**: `ConnectResponse` carries it in a new `access_token`
+  field (5, wire-compatible), the token is bound to the session the caller is actually given
+  (`SessionManager.CreateSessionAsync` accepts a pre-allocated id), and `SharpCoreDBConnection` sends it as
+  `authorization: Bearer …` on every call, exposed as `AccessToken`. Two further defects on the same path are
+  fixed with it: the interceptor's grant check denied **every** principal that owns no grant
+  (`AuthorizeOperationAsync` answers false for a grant-less user), contradicting `SessionManager`'s rule that
+  grants restrict only principals that have them — the interceptor now asks
+  `DatabaseAuthorizationService.HasAnyGrantsAsync` first; and a `Connect` without a password surfaced as
+  `SERVER_UNAVAILABLE` because `Authenticate` throws on empty input and the catch-all swallowed it — it is now
+  `InvalidCredentials`. Pinned by `GrpcAuthorizationInterceptorTests` (6 facts, 5 red before),
+  `RbacServiceTests` (wire-form name matrix, 5 red before) and `ConnectionLifecycleTests`
+  (`Connect_ReturnsAccessToken_BoundToTheCreatedSession`,
+  `Connect_WithEmptyPassword_ReturnsInvalidCredentials_NotServerUnavailable`). Live check in the reporter's own
+  call shape against the built server over TLS: `OPENED session=… version=2.3.1 token=issued`, `ROW id=1
+  note=hello`, `PROBE OK` — with zero `Unauthenticated`, zero `no valid credentials` and zero `already
+  registered` lines in the server log.
 - **The server reported the wrong version of itself on three surfaces.** The REST root document and the detailed health payload both answered `"version": "1.7.0"`, and the gRPC `ConnectResponse.ServerVersion` answered `"1.5.0"`, on a `2.3.1` build — measured 2026-12-04 against the freshly built container (`{"name":"SharpCoreDB Server","version":"1.7.0",…}` from `curl -k https://localhost:8443/`), so a client that displays the negotiated server version shows a release nobody is running, and monitoring cannot tell a patched server from an unpatched one. The four surfaces now read one resolver, `ProductVersion.Current` (`src/SharpCoreDB.Server.Core/ProductVersion.cs`), which the PostgreSQL-wire `version()` string had already been fixed to do on its own — that copy is folded in too. Pinned by `ConnectionLifecycleTests.Connect_ReportsTheAssemblyProductVersion` and `ObservabilityContractTests.GetDetailedHealth_ReportsTheAssemblyProductVersion` (3 of the 6 focused cases failed with the literals restored).
 - **No container image could be published for a release that carries no `v*` tag**, which is how 2.2.0, 2.2.1, 2.3.0 and 2.3.1 all shipped: `.github/workflows/docker-publish.yml` only fired on a tag push, so GHCR still answered `latest` = `2.1.4` while `master` was three releases past it — and SCDMS had to pin the stale tag. The workflow now also accepts a `version` on `workflow_dispatch` (publishes `<version>` + `latest`; an empty `version` still publishes only the short SHA, so a scratch build cannot move `latest`), and a last step reads the version back out of the pushed image's `org.opencontainers.image.version` label and its `/app/.project-version`.
 - **The container compiled the server differently from every package and from CI.** `Directory.Build.targets` was not copied into the build context, so `Features=runtime-async=on` — the repository-wide .NET 11 Runtime Async switch — was absent from the image's `net11.0` build.

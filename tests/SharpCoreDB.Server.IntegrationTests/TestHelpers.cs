@@ -16,19 +16,41 @@ public sealed class TestServerCallContext : ServerCallContext
     private readonly Metadata _requestHeaders = [];
     private readonly Metadata _responseTrailers = [];
     private readonly CancellationToken _cancellationToken;
+    private readonly string _method;
 
-    private TestServerCallContext(CancellationToken cancellationToken)
+    private TestServerCallContext(
+        CancellationToken cancellationToken,
+        string method,
+        IEnumerable<KeyValuePair<string, string>>? requestHeaders)
     {
         _cancellationToken = cancellationToken;
+        _method = method;
+
+        if (requestHeaders is not null)
+        {
+            foreach (var (key, value) in requestHeaders)
+            {
+                _requestHeaders.Add(key, value);
+            }
+        }
     }
 
     /// <summary>
-    /// Creates a new test context with optional cancellation.
+    /// Creates a new test context with optional cancellation, a gRPC method name and request metadata.
     /// </summary>
-    public static TestServerCallContext Create(CancellationToken cancellationToken = default) =>
-        new(cancellationToken);
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="method">
+    /// The gRPC method the call targets, in wire form (<c>/sharpcoredb.v1.DatabaseService/Connect</c>).
+    /// Defaults to <c>/test/Method</c>, which matches no real method.
+    /// </param>
+    /// <param name="requestHeaders">Request metadata (for example <c>authorization: Bearer …</c>).</param>
+    public static TestServerCallContext Create(
+        CancellationToken cancellationToken = default,
+        string method = "/test/Method",
+        IEnumerable<KeyValuePair<string, string>>? requestHeaders = null) =>
+        new(cancellationToken, method, requestHeaders);
 
-    protected override string MethodCore => "/test/Method";
+    protected override string MethodCore => _method;
     protected override string HostCore => "localhost";
     protected override string PeerCore => "127.0.0.1:0";
     protected override DateTime DeadlineCore => DateTime.MaxValue;

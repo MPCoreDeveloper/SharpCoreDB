@@ -21,17 +21,24 @@ public sealed class RbacService(ILogger<RbacService> logger)
     /// <summary>
     /// Maps gRPC method names to the minimum permission required.
     /// Public methods (HealthCheck, Connect) are not listed — they bypass RBAC.
+    /// <para>
+    /// Keys are in the normalized <c>Service/Method</c> form produced by <see cref="GrpcMethodName.Normalize"/>,
+    /// not the wire form: the proto's package is <c>sharpcoredb.v1</c>, so callers see
+    /// <c>/sharpcoredb.v1.DatabaseService/ExecuteNonQuery</c>. Keying on the version-less <c>Service/Method</c>
+    /// shape is what keeps an entry matching after a package bump.
+    /// </para>
     /// </summary>
     private static readonly Dictionary<string, Permission> GrpcMethodPermissions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["sharpcoredb.DatabaseService/Ping"] = Permission.Read,
-        ["sharpcoredb.DatabaseService/ExecuteQuery"] = Permission.Read,
-        ["sharpcoredb.DatabaseService/ExecuteNonQuery"] = Permission.Write,
-        ["sharpcoredb.DatabaseService/BeginTransaction"] = Permission.Transaction,
-        ["sharpcoredb.DatabaseService/CommitTransaction"] = Permission.Transaction,
-        ["sharpcoredb.DatabaseService/RollbackTransaction"] = Permission.Transaction,
-        ["sharpcoredb.DatabaseService/VectorSearch"] = Permission.VectorSearch,
-        ["sharpcoredb.DatabaseService/Disconnect"] = Permission.Read,
+        ["DatabaseService/Ping"] = Permission.Read,
+        ["DatabaseService/ExecuteQuery"] = Permission.Read,
+        ["DatabaseService/ExecuteNonQuery"] = Permission.Write,
+        ["DatabaseService/ExecuteBatch"] = Permission.Batch,
+        ["DatabaseService/BeginTransaction"] = Permission.Transaction,
+        ["DatabaseService/CommitTransaction"] = Permission.Transaction,
+        ["DatabaseService/RollbackTransaction"] = Permission.Transaction,
+        ["DatabaseService/VectorSearch"] = Permission.VectorSearch,
+        ["DatabaseService/Disconnect"] = Permission.Read,
     };
 
     /// <summary>
@@ -107,12 +114,15 @@ public sealed class RbacService(ILogger<RbacService> logger)
     /// Resolves the required <see cref="Permission"/> for a gRPC method.
     /// Returns <c>null</c> when the method is public (no permission needed).
     /// </summary>
-    /// <param name="grpcMethod">Full gRPC method name (e.g. "sharpcoredb.DatabaseService/ExecuteQuery").</param>
+    /// <param name="grpcMethod">
+    /// gRPC method name in any form — the wire form (<c>/sharpcoredb.v1.DatabaseService/ExecuteQuery</c>)
+    /// and the shorter <c>sharpcoredb.DatabaseService/ExecuteQuery</c> both resolve.
+    /// </param>
     /// <returns>Required permission or null for public methods.</returns>
     public static Permission? GetRequiredPermissionForGrpcMethod(string grpcMethod)
     {
         ArgumentNullException.ThrowIfNull(grpcMethod);
-        return GrpcMethodPermissions.GetValueOrDefault(grpcMethod);
+        return GrpcMethodPermissions.GetValueOrDefault(GrpcMethodName.Normalize(grpcMethod));
     }
 
     /// <summary>

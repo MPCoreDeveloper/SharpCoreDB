@@ -108,7 +108,7 @@ using SharpCoreDB.Client;
 
 // Connect to the server
 await using var connection = new SharpCoreDBConnection(
-    "Server=localhost;Port=5001;Database=appdb;Username=admin;SslMode=Required");
+    "Server=localhost;Port=5001;Database=appdb;Username=admin;Password=secret;SSL=true;PreferHttp3=false");
 await connection.OpenAsync();
 
 // Create a table

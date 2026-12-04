@@ -21,7 +21,7 @@ using SharpCoreDB.Client;
 
 // Connection string format
 await using var connection = new SharpCoreDBConnection(
-    "Server=localhost;Port=5001;Database=appdb;Username=admin;Password=secret;SslMode=Required");
+    "Server=localhost;Port=5001;Database=appdb;Username=admin;Password=secret;SSL=true;PreferHttp3=false");
 
 await connection.OpenAsync();
 
@@ -29,6 +29,14 @@ await connection.OpenAsync();
 Console.WriteLine($"Session: {connection.SessionId}");
 Console.WriteLine($"Server version: {connection.ServerVersion}");
 ```
+
+`OpenAsync` performs the gRPC `Connect` handshake, which *is* the login: the server verifies
+`Username`/`Password`, creates the session and answers with a JWT. The client stores it in
+`connection.AccessToken` and sends it as `authorization: Bearer …` metadata on every later call
+(queries, non-queries, transactions), because the server's authorization interceptor accepts only that
+token or a client certificate for the methods that are not public (`Connect` and `HealthCheck`). You do
+not attach it yourself, and a connection string without a password is rejected as
+`InvalidCredentials` rather than failing later.
 
 ### Connection String Parameters
 
@@ -38,9 +46,9 @@ Console.WriteLine($"Server version: {connection.ServerVersion}");
 | `Port` | `5001` | gRPC port |
 | `Database` | `master` | Target database name |
 | `Username` | `anonymous` | Authentication username |
-| `Password` | — | Authentication password |
-| `SslMode` | `Required` | TLS mode: `Required` (always) |
-| `Timeout` | `30000` | Connection timeout (ms) |
+| `Password` | — | Authentication password (required by the shipped configuration) |
+| `SSL` | `true` | Use `https` for the gRPC endpoint; the server has no plain-HTTP listener |
+| `PreferHttp3` | `true` | Offer HTTP/3 (QUIC) instead of HTTP/2 |
 
 ---
 
@@ -241,7 +249,8 @@ catch (RpcException ex) when (ex.StatusCode == StatusCode.ResourceExhausted)
 | Code | Meaning | Action |
 |------|---------|--------|
 | `OK` | Success | — |
-| `Unauthenticated` | Invalid/expired session | Reconnect |
+| `Unauthenticated` | The call carried no usable credential (missing/invalid/expired bearer token, or no accepted client certificate) | Re-`OpenAsync`; the client attaches `AccessToken` automatically |
+| `PermissionDenied` | The token was valid but its role lacks the permission for the call (for example `reader` → `ExecuteNonQuery`), or a tenant/database policy denied it | Use a principal with the required role or grant |
 | `Internal` | SQL error or server error | Check SQL syntax |
 | `ResourceExhausted` | Rate limited | Retry with backoff |
 | `Unavailable` | Server unreachable | Retry with exponential backoff |
@@ -255,7 +264,7 @@ using SharpCoreDB.Client;
 
 // Connect
 await using var conn = new SharpCoreDBConnection(
-    "Server=localhost;Port=5001;Database=appdb;Username=admin;SslMode=Required");
+    "Server=localhost;Port=5001;Database=appdb;Username=admin;Password=secret;SSL=true;PreferHttp3=false");
 await conn.OpenAsync();
 
 // Create table

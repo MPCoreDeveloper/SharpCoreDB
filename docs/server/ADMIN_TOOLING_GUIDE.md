@@ -292,7 +292,7 @@ curl -fsk https://your-server:8443/api/v1/query -H "Authorization: Bearer $TOKEN
 ### SharpCoreDB.Client (native .NET)
 
 ```
-Server=localhost;Port=5001;Database=appdb;Username=admin;Password=secret;SslMode=Required
+Server=localhost;Port=5001;Database=appdb;Username=admin;Password=secret;SSL=true;PreferHttp3=false
 ```
 
 ### Npgsql / PostgreSQL wire protocol

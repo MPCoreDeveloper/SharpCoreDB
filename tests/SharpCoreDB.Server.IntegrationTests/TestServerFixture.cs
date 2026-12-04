@@ -52,6 +52,15 @@ public sealed class TestServerFixture : IAsyncLifetime
         => _serviceProvider!.GetRequiredService<MetricsCollector>();
 
     /// <summary>
+    /// Gets an arbitrary service from the fixture's container (used by tests that build a middleware
+    /// component such as <see cref="SharpCoreDB.Server.Core.Grpc.GrpcAuthorizationInterceptor"/> with the
+    /// same dependencies the server host injects).
+    /// </summary>
+    public T GetRequiredService<T>()
+        where T : notnull
+        => _serviceProvider!.GetRequiredService<T>();
+
+    /// <summary>
     /// Gets the HealthCheckService instance for observability assertions.
     /// </summary>
     public HealthCheckService GetHealthCheckService()
@@ -131,6 +140,7 @@ public sealed class TestServerFixture : IAsyncLifetime
         services.AddSingleton<SessionManager>();
         services.AddSingleton<RbacService>();
         services.AddSingleton<UserAuthenticationService>();
+        services.AddSingleton<CertificateAuthenticationService>();
         services.AddSingleton<TenantAccessAuditStore>();
         services.AddSingleton<TenantSecurityAuditStore>();
         services.AddSingleton<TenantSecurityAuditService>();

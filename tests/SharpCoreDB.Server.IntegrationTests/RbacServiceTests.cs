@@ -143,13 +143,18 @@ public sealed class RbacServiceTests
     }
 
     // ── AuthorizeGrpcCall ──
+    //
+    // The method names here are the ones a caller actually sees: the proto package is `sharpcoredb.v1`, so
+    // ServerCallContext.Method is "/sharpcoredb.v1.DatabaseService/<Method>". Keying the RBAC map on the
+    // version-less "sharpcoredb.DatabaseService/<Method>" form made every lookup miss, and a miss is treated
+    // as "public" — issue #550's second half.
 
     [Fact]
     public void AuthorizeGrpcCall_ReaderCanExecuteQuery()
     {
         var principal = CreatePrincipal("reader1", "reader");
 
-        Assert.True(_rbac.AuthorizeGrpcCall(principal, "sharpcoredb.DatabaseService/ExecuteQuery"));
+        Assert.True(_rbac.AuthorizeGrpcCall(principal, "/sharpcoredb.v1.DatabaseService/ExecuteQuery"));
     }
 
     [Fact]
@@ -157,7 +162,15 @@ public sealed class RbacServiceTests
     {
         var principal = CreatePrincipal("reader1", "reader");
 
-        Assert.False(_rbac.AuthorizeGrpcCall(principal, "sharpcoredb.DatabaseService/ExecuteNonQuery"));
+        Assert.False(_rbac.AuthorizeGrpcCall(principal, "/sharpcoredb.v1.DatabaseService/ExecuteNonQuery"));
+    }
+
+    [Fact]
+    public void AuthorizeGrpcCall_ReaderCannotExecuteBatch()
+    {
+        var principal = CreatePrincipal("reader1", "reader");
+
+        Assert.False(_rbac.AuthorizeGrpcCall(principal, "/sharpcoredb.v1.DatabaseService/ExecuteBatch"));
     }
 
     [Fact]
@@ -165,7 +178,7 @@ public sealed class RbacServiceTests
     {
         var principal = CreatePrincipal("writer1", "writer");
 
-        Assert.True(_rbac.AuthorizeGrpcCall(principal, "sharpcoredb.DatabaseService/ExecuteNonQuery"));
+        Assert.True(_rbac.AuthorizeGrpcCall(principal, "/sharpcoredb.v1.DatabaseService/ExecuteNonQuery"));
     }
 
     [Fact]
@@ -173,7 +186,7 @@ public sealed class RbacServiceTests
     {
         var principal = CreatePrincipal("writer1", "writer");
 
-        Assert.True(_rbac.AuthorizeGrpcCall(principal, "sharpcoredb.DatabaseService/BeginTransaction"));
+        Assert.True(_rbac.AuthorizeGrpcCall(principal, "/sharpcoredb.v1.DatabaseService/BeginTransaction"));
     }
 
     [Fact]
@@ -182,7 +195,17 @@ public sealed class RbacServiceTests
         // Unknown methods are not in the permission map — treated as public
         var principal = CreatePrincipal("anyone");
 
-        Assert.True(_rbac.AuthorizeGrpcCall(principal, "sharpcoredb.DatabaseService/SomeNewMethod"));
+        Assert.True(_rbac.AuthorizeGrpcCall(principal, "/sharpcoredb.v1.DatabaseService/SomeNewMethod"));
+    }
+
+    [Theory]
+    [InlineData("/sharpcoredb.v1.DatabaseService/ExecuteNonQuery")]
+    [InlineData("sharpcoredb.v1.DatabaseService/ExecuteNonQuery")]
+    [InlineData("sharpcoredb.DatabaseService/ExecuteNonQuery")]
+    [InlineData("DatabaseService/ExecuteNonQuery")]
+    public void GetRequiredPermissionForGrpcMethod_ResolvesEveryNameShapeToTheSamePermission(string method)
+    {
+        Assert.Equal(Permission.Write, RbacService.GetRequiredPermissionForGrpcMethod(method));
     }
 
     // ── AuthorizeRestRequest ──

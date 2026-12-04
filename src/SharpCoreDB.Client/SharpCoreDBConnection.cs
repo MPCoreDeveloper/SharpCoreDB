@@ -5,6 +5,7 @@
 
 using System.Net;
 using System.Net.Http;
+using Grpc.Core;
 using Grpc.Net.Client;
 using SharpCoreDB.Server.Protocol;
 
@@ -54,6 +55,14 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
     /// Gets the session ID (available after connection).
     /// </summary>
     public string? SessionId { get; private set; }
+
+    /// <summary>
+    /// Gets the JWT bearer token the server issued for this session during <see cref="OpenAsync"/>
+    /// (available after connection). It is attached to every call as <c>authorization</c> metadata — the
+    /// server's gRPC interceptor accepts only a token or a client certificate for the methods that are not
+    /// public, so without it every call after <c>Connect</c> was rejected with <c>Unauthenticated</c>.
+    /// </summary>
+    public string? AccessToken { get; private set; }
 
     /// <summary>
     /// Opens the connection to the SharpCoreDB server.
@@ -111,6 +120,9 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
 
             SessionId = connectResponse.SessionId;
             ServerVersion = connectResponse.ServerVersion;
+            AccessToken = string.IsNullOrWhiteSpace(connectResponse.AccessToken)
+                ? null
+                : connectResponse.AccessToken;
 
             lock (_stateLock)
             {
@@ -184,8 +196,26 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
             TimeoutMs = 300000,
         };
 
-        var response = await _client.BeginTransactionAsync(txRequest, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var response = await _client.BeginTransactionAsync(
+            txRequest,
+            headers: CreateAuthHeaders(),
+            cancellationToken: cancellationToken).ConfigureAwait(false);
         return new SharpCoreDBTransaction(this, _client, response.TransactionId);
+    }
+
+    /// <summary>
+    /// Builds the per-call metadata this connection sends: the bearer token from <see cref="OpenAsync"/>
+    /// when the server issued one, nothing otherwise (which keeps the handshake itself working).
+    /// </summary>
+    internal Metadata CreateAuthHeaders()
+    {
+        var headers = new Metadata();
+        if (!string.IsNullOrWhiteSpace(AccessToken))
+        {
+            headers.Add("authorization", $"Bearer {AccessToken}");
+        }
+
+        return headers;
     }
 
     private async Task CleanupResourcesAsync()
@@ -198,6 +228,7 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
 
         _client = null;
         SessionId = null;
+        AccessToken = null;
     }
 
     /// <inheritdoc />
