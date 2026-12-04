@@ -11,6 +11,7 @@ using IsolationLevel = SharpCoreDB.Server.Protocol.IsolationLevel;
 using Google.Protobuf;
 using System.Diagnostics;
 using SharpCoreDB.Server.Core;
+using SharpCoreDB.Server.Core.Catalog;
 using SharpCoreDB.Server.Core.Grpc;
 using SharpCoreDB.Server.Core.Observability;
 using SharpCoreDB.Server.Core.Security;
@@ -475,6 +476,79 @@ public sealed class DatabaseService(
         {
             _logger.LogError(ex, "Non-query execution failed for session {SessionId}", request.SessionId);
             _metricsCollector.RecordFailedRequest(method, "NONQUERY_FAILED");
+            throw new RpcException(new Status(StatusCode.Internal, ex.Message));
+        }
+    }
+
+    /// <summary>
+    /// Reads the schema of the session's database — tables, columns, and optionally constraints and indexes.
+    /// <para>
+    /// Issue #546: the RPC was declared in <c>sharpcoredb.proto</c> but never implemented, so a gRPC client could
+    /// not discover primary keys, unique constraints or row identity at all while the embedded contract had them.
+    /// The response is built by <see cref="SchemaCatalog"/>, the same reader the REST <c>/schema</c> endpoint uses.
+    /// </para>
+    /// <para>
+    /// A column's ordinal is its zero-based position in <c>TableSchema.Columns</c>. A <c>database_name</c> that
+    /// differs from the session's database is refused rather than silently served: a session is bound to one
+    /// database, and cross-database metadata would bypass the grant checked at connect time.
+    /// </para>
+    /// </summary>
+    public override async Task<SchemaResponse> GetSchema(SchemaRequest request, ServerCallContext context)
+    {
+        var start = Stopwatch.GetTimestamp();
+        var method = context.Method;
+
+        var session = await _sessionManager.GetSessionAsync(request.SessionId, context.CancellationToken).ConfigureAwait(false);
+        if (session == null)
+        {
+            _metricsCollector.RecordFailedRequest(method, "UNAUTHENTICATED");
+            throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid session"));
+        }
+
+        var sessionDatabase = session.DatabaseInstance.Configuration.Name;
+        if (!string.IsNullOrWhiteSpace(request.DatabaseName) &&
+            !string.Equals(request.DatabaseName.Trim(), sessionDatabase, StringComparison.OrdinalIgnoreCase))
+        {
+            _metricsCollector.RecordFailedRequest(method, "DATABASE_MISMATCH");
+            throw new RpcException(new Status(
+                StatusCode.PermissionDenied,
+                $"Session '{request.SessionId}' is bound to database '{sessionDatabase}'; a schema request for " +
+                $"'{request.DatabaseName}' is not allowed. Connect to that database instead."));
+        }
+
+        await _tenantQuotaEnforcementService
+            .EnsureRequestQuotaAsync(session.TenantId, method, cancellationToken: context.CancellationToken)
+            .ConfigureAwait(false);
+
+        await using var connection = await session.DatabaseInstance.GetConnectionAsync(context.CancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            var response = SchemaCatalog.BuildSchemaResponse(
+                connection.Database,
+                string.IsNullOrWhiteSpace(request.TableName) ? null : request.TableName.Trim(),
+                request.IncludeIndexes,
+                request.IncludeConstraints);
+
+            var elapsed = Stopwatch.GetElapsedTime(start);
+            _metricsCollector.RecordSuccessfulRequest(
+                method,
+                elapsed.TotalMilliseconds,
+                request.CalculateSize(),
+                response.CalculateSize(),
+                response.Tables.Count);
+
+            return response;
+        }
+        catch (TenantQuotaExceededException ex)
+        {
+            _metricsCollector.RecordFailedRequest(method, ex.Code);
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, ex.Message));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Schema retrieval failed for session {SessionId}", request.SessionId);
+            _metricsCollector.RecordFailedRequest(method, "SCHEMA_FAILED");
             throw new RpcException(new Status(StatusCode.Internal, ex.Message));
         }
     }

@@ -220,6 +220,16 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
     public int PrimaryKeyIndex { get; set; } = -1;
 
+    /// <summary>
+    /// Gets the ordinals of the table's key columns: every declared key column when the file models them, else
+    /// the single storage key. This is the metadata contract of issue #546, so a client can discover a composite
+    /// key in single-file mode instead of only seeing the last key column.
+    /// </summary>
+    public IReadOnlyList<int> PrimaryKeyOrdinals =>
+        PrimaryKeyColumnIndexes.Count > 0
+            ? PrimaryKeyColumnIndexes
+            : PrimaryKeyIndex >= 0 ? [PrimaryKeyIndex] : [];
+
     /// <inheritdoc />
     public bool HasInternalRowId { get; set; }
 
@@ -1256,26 +1266,41 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             return;
         }
 
-        var columnDefs = provider.TableDirectoryManager.GetColumnDefinitions(tableName);
+        var columnDefs = provider.TableDirectoryManager.GetColumnDefinitionsWithDefaults(tableName);
         var columns = new List<string>(columnDefs.Count);
         var types = new List<DataType>(columnDefs.Count);
         var isAuto = new List<bool>(columnDefs.Count);
         var isNotNull = new List<bool>(columnDefs.Count);
         var collations = new List<CollationType>(columnDefs.Count);
         var primaryKeyColumns = new List<int>(2);
+        var uniqueConstraints = new List<List<string>>();
+        var defaultValues = new List<object?>(columnDefs.Count);
+        var defaultExpressions = new List<string?>(columnDefs.Count);
 
-        foreach (var entry in columnDefs)
+        foreach (var persistedColumn in columnDefs)
         {
+            var entry = persistedColumn.Entry;
             columns.Add(GetColumnName(entry));
             types.Add((DataType)entry.DataType);
             isAuto.Add((entry.Flags & (uint)ColumnFlags.AutoIncrement) != 0);
             isNotNull.Add((entry.Flags & (uint)ColumnFlags.NotNull) != 0);
             collations.Add(ColumnDefinitionEntry.GetCollation(entry));
 
-            if ((entry.Flags & (uint)ColumnFlags.PrimaryKey) != 0)
+            // A declared DEFAULT survives the reopen through the column entry's variable tail (issue #546).
+            defaultValues.Add(persistedColumn.DefaultValue);
+            defaultExpressions.Add(persistedColumn.DefaultExpression);
+
+            bool isPrimaryKeyColumn = (entry.Flags & (uint)ColumnFlags.PrimaryKey) != 0;
+            if (isPrimaryKeyColumn)
             {
                 primaryKeyColumns.Add(columns.Count - 1);
                 PrimaryKeyIndex = columns.Count - 1;
+            }
+            else if ((entry.Flags & (uint)ColumnFlags.Unique) != 0)
+            {
+                // The parser writes Unique for a declared UNIQUE and for an inline PRIMARY KEY; the PrimaryKey flag
+                // separates them, so a reopened file keeps the constraint metadata discovery reports (#546).
+                uniqueConstraints.Add([columns[^1]]);
             }
 
             KeysModelled |= ColumnDefinitionEntry.IsKeyModelled(entry);
@@ -1287,6 +1312,9 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         IsNotNull = isNotNull;
         ColumnCollations = collations;
         PrimaryKeyColumnIndexes = primaryKeyColumns;
+        UniqueConstraints = uniqueConstraints;
+        DefaultValues = defaultValues;
+        DefaultExpressions = defaultExpressions;
     }
 
     private void InitializeColumnMetadata()
@@ -1723,9 +1751,14 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 {
                     row[col] = GenerateAutoValue(ColumnTypes[i]);
                 }
-                else if (DefaultValues.Count > i)
+                else if (i < DefaultExpressions.Count && DefaultExpressions[i] is { } expression)
                 {
-                    row[col] = DefaultValues[i] ?? DBNull.Value;
+                    // A DEFAULT expression is evaluated per row, as SQLite does (issue #546).
+                    row[col] = TypeConverter.EvaluateDefaultExpression(expression, ColumnTypes[i]) ?? DBNull.Value;
+                }
+                else if (DefaultValues.Count > i && DefaultValues[i] is { } declared)
+                {
+                    row[col] = declared;
                 }
                 else
                 {
@@ -1791,6 +1824,19 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     {
         ArgumentNullException.ThrowIfNull(columnDef);
 
+        EnsureCacheLoaded();
+
+        // SQLite refuses a NOT NULL column without a default on a table that already holds rows, because the
+        // existing rows would violate it immediately.
+        if (columnDef.IsNotNull &&
+            columnDef.DefaultValue is null &&
+            columnDef.DefaultExpression is null &&
+            _rowCache.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"Cannot add the NOT NULL column '{columnDef.Name}' to a non-empty table without a default value.");
+        }
+
         var dataType = ParseDataType(columnDef.DataType);
 
         Columns.Add(columnDef.Name);
@@ -1798,6 +1844,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         IsAuto.Add(columnDef.IsAutoIncrement);
         IsNotNull.Add(columnDef.IsNotNull);
         DefaultValues.Add(columnDef.DefaultValue);
+        DefaultExpressions.Add(columnDef.DefaultExpression);
         ColumnCollations.Add(columnDef.Collation);
         ColumnLocaleNames.Add(columnDef.LocaleName);
 
@@ -1811,6 +1858,20 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             UniqueConstraints.Add([columnDef.Name]);
         }
 
+        // SQLite's ALTER TABLE ADD COLUMN gives every existing row the declared default (NULL without one).
+        var existingValue = columnDef.DefaultExpression is { } expression
+            ? TypeConverter.EvaluateDefaultExpression(expression, dataType) ?? DBNull.Value
+            : columnDef.DefaultValue ?? DBNull.Value;
+        foreach (var row in _rowCache)
+        {
+            if (!row.ContainsKey(columnDef.Name))
+            {
+                row[columnDef.Name] = existingValue;
+            }
+        }
+
+        // The fixed-width layout is positional: a new column changes every record's shape.
+        _fixedWidthLayout = null;
         _isDirty = true;
 
         if (AutoFlush)
@@ -1865,6 +1926,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             // Remove from foreign keys
             ForeignKeys.RemoveAll(fk => fk.ColumnName.Equals(columnName, StringComparison.OrdinalIgnoreCase));
 
+            // The fixed-width layout is positional: removing a column changes every record's shape.
+            _fixedWidthLayout = null;
             _isDirty = true;
         }
 
@@ -1915,11 +1978,65 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             foreach (var fk in ForeignKeys.Where(fk => fk.ColumnName.Equals(oldName, StringComparison.OrdinalIgnoreCase)))
                 fk.ColumnName = newName;
 
+            // A renamed column keeps its ordinal, but the layout caches per-column metadata by name.
+            _fixedWidthLayout = null;
             _isDirty = true;
         }
 
         if (AutoFlush)
             FlushCache();
+    }
+
+    /// <summary>
+    /// Returns this table under a new name with its rows written to the new name's blocks — the data half of
+    /// <c>ALTER TABLE … RENAME TO</c>. The caller re-keys the directory entry and removes the old blocks, so a
+    /// reopen sees one table under the new name and none under the old (issue #546 follow-up: the rename used to
+    /// change the in-memory dictionary only).
+    /// </summary>
+    /// <param name="newName">The new table name.</param>
+    /// <returns>The renamed table. The source instance must not be used afterwards.</returns>
+    internal SingleFileTable RenameTo(string newName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(newName);
+
+        EnsureCacheLoaded();
+
+        lock (_tableLock)
+        {
+            var renamed = new SingleFileTable(newName, Columns, ColumnTypes, PrimaryKeyIndex, IsNotNull, IsAuto, _storageProvider)
+            {
+                HasInternalRowId = HasInternalRowId,
+                KeysModelled = KeysModelled,
+                PrimaryKeyColumnIndexes = PrimaryKeyColumnIndexes,
+                UniqueConstraints = UniqueConstraints,
+                ForeignKeys = ForeignKeys,
+                ColumnCollations = ColumnCollations,
+                ColumnLocaleNames = ColumnLocaleNames,
+                DefaultValues = DefaultValues,
+                DefaultExpressions = DefaultExpressions,
+                ColumnCheckExpressions = ColumnCheckExpressions,
+                TableCheckConstraints = TableCheckConstraints,
+            };
+
+            renamed.SetFixedWidthInlineValueBytes(_fixedWidthInlineValueBytes);
+            renamed.SetFixedWidthRecords(_fixedWidthRecords);
+
+            // The loaded rows move with the table; writing them under the new block names is what persists the rename.
+            renamed._rowCache = _rowCache;
+            renamed._cacheLoaded = true;
+            renamed._fixedWidthLayout = _fixedWidthLayout;
+            renamed._overflowArena = _overflowArena;
+            renamed._nextId = _nextId;
+            renamed._isDirty = true;
+
+            foreach (var pair in _metadata)
+            {
+                renamed._metadata[pair.Key] = pair.Value;
+            }
+
+            renamed.FlushCache();
+            return renamed;
+        }
     }
 
     /// <inheritdoc />

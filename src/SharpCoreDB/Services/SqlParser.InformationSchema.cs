@@ -132,37 +132,47 @@ public partial class SqlParser
 
 
 
+    /// <summary>Columns of <c>information_schema.table_constraints</c> (PostgreSQL-compatible).</summary>
+    private static readonly string[] InformationSchemaTableConstraintsColumns =
+    [
+        "constraint_catalog", "constraint_schema", "constraint_name",
+        "table_catalog", "table_schema", "table_name", "constraint_type",
+        "is_deferrable", "initially_deferred", "enforced"
+    ];
+
+    /// <summary>Columns of <c>information_schema.key_column_usage</c>.</summary>
+    private static readonly string[] InformationSchemaKeyColumnUsageColumns =
+    [
+        "constraint_catalog", "constraint_schema", "constraint_name",
+        "table_catalog", "table_schema", "table_name", "column_name",
+        "ordinal_position", "position_in_unique_constraint"
+    ];
+
+    /// <summary>Columns of <c>information_schema.referential_constraints</c>.</summary>
+    private static readonly string[] InformationSchemaReferentialConstraintsColumns =
+    [
+        "constraint_catalog", "constraint_schema", "constraint_name",
+        "unique_constraint_catalog", "unique_constraint_schema", "unique_constraint_name",
+        "match_option", "update_rule", "delete_rule"
+    ];
+
+    /// <summary>Columns of <c>information_schema.constraint_column_usage</c>.</summary>
+    private static readonly string[] InformationSchemaConstraintColumnUsageColumns =
+    [
+        "table_catalog", "table_schema", "table_name", "column_name",
+        "constraint_catalog", "constraint_schema", "constraint_name"
+    ];
+
+    /// <summary>Columns of <c>information_schema.check_constraints</c>.</summary>
+    private static readonly string[] InformationSchemaCheckConstraintsColumns =
+    [
+        "constraint_catalog", "constraint_schema", "constraint_name", "check_clause"
+    ];
+
     /// <summary>Recognised metadata views the engine keeps no catalog for; they answer empty.</summary>
     private static readonly Dictionary<string, string[]> InformationSchemaEmptyViews =
         new(StringComparer.OrdinalIgnoreCase)
         {
-            ["table_constraints"] =
-            [
-                "constraint_catalog", "constraint_schema", "constraint_name",
-                "table_catalog", "table_schema", "table_name", "constraint_type",
-                "is_deferrable", "initially_deferred", "enforced"
-            ],
-            ["key_column_usage"] =
-            [
-                "constraint_catalog", "constraint_schema", "constraint_name",
-                "table_catalog", "table_schema", "table_name", "column_name",
-                "ordinal_position", "position_in_unique_constraint"
-            ],
-            ["referential_constraints"] =
-            [
-                "constraint_catalog", "constraint_schema", "constraint_name",
-                "unique_constraint_catalog", "unique_constraint_schema", "unique_constraint_name",
-                "match_option", "update_rule", "delete_rule"
-            ],
-            ["constraint_column_usage"] =
-            [
-                "table_catalog", "table_schema", "table_name", "column_name",
-                "constraint_catalog", "constraint_schema", "constraint_name"
-            ],
-            ["check_constraints"] =
-            [
-                "constraint_catalog", "constraint_schema", "constraint_name", "check_clause"
-            ],
             ["routines"] =
             [
                 "specific_catalog", "specific_schema", "specific_name",
@@ -264,6 +274,11 @@ public partial class SqlParser
             "schemata" => (BuildInformationSchemaSchemataRows(catalog), InformationSchemaSchemataColumns),
             "indexes" => (BuildInformationSchemaIndexesRows(catalog), InformationSchemaIndexesColumns),
             "triggers" => (BuildInformationSchemaTriggersRows(catalog), InformationSchemaTriggersColumns),
+            "table_constraints" => (BuildInformationSchemaTableConstraintsRows(catalog), InformationSchemaTableConstraintsColumns),
+            "key_column_usage" => (BuildInformationSchemaKeyColumnUsageRows(catalog), InformationSchemaKeyColumnUsageColumns),
+            "referential_constraints" => (BuildInformationSchemaReferentialConstraintsRows(catalog), InformationSchemaReferentialConstraintsColumns),
+            "constraint_column_usage" => (BuildInformationSchemaConstraintColumnUsageRows(catalog), InformationSchemaConstraintColumnUsageColumns),
+            "check_constraints" => (BuildInformationSchemaCheckConstraintsRows(catalog), InformationSchemaCheckConstraintsColumns),
             _ when InformationSchemaEmptyViews.TryGetValue(viewName, out var emptyColumns) => ([], emptyColumns),
             _ => throw new InvalidOperationException($"{InformationSchemaSchemaName}.{viewName} does not exist"),
         };

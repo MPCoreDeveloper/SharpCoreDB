@@ -39,11 +39,7 @@ public partial class Database : IMetadataProvider
         List<TableInfo> list = new(tables.Count);  // ✅ C# 15: target-typed new
         foreach (var kvp in tables)
         {
-            list.Add(new TableInfo
-            {
-                Name = kvp.Key,
-                Type = "TABLE"
-            });
+            list.Add(MetadataProjection.DescribeTable(kvp.Key, kvp.Value));
         }
         return list;
     }
@@ -58,38 +54,7 @@ public partial class Database : IMetadataProvider
             return [];  // ✅ C# 15: collection expression
         }
 
-        var columns = table.Columns;
-        var types = table.ColumnTypes;
-        var collations = table.ColumnCollations;
-        List<ColumnInfo> list = new(columns.Count);  // ✅ C# 15: target-typed new
-
-        for (int i = 0; i < columns.Count; i++)
-        {
-            // ✅ COLLATE Phase 1: Resolve collation, default to Binary if list is short
-            var collation = i < collations.Count ? collations[i] : CollationType.Binary;
-
-            // ✅ AUTO-ROWID: Skip internal _rowid in default schema discovery.
-            // This follows the SQLite pattern where rowid is invisible in PRAGMA table_info.
-            // Use GetColumnsIncludingHidden() to include _rowid when needed.
-            var isHidden = table.HasInternalRowId
-                && columns[i] == Constants.PersistenceConstants.InternalRowIdColumnName;
-
-            if (isHidden)
-                continue;
-
-            list.Add(new ColumnInfo
-            {
-                Table = tableName,
-                Name = columns[i],
-                DataType = types[i].ToString(),
-                Ordinal = i,
-                IsNullable = true,
-                Collation = collation == CollationType.Binary ? null : collation.ToString().ToUpperInvariant(),
-                IsHidden = false
-            });
-        }
-
-        return list;
+        return MetadataProjection.DescribeColumns(tableName, table, includeHidden: false);
     }
 
     /// <summary>
@@ -108,30 +73,7 @@ public partial class Database : IMetadataProvider
             return [];
         }
 
-        var columns = table.Columns;
-        var types = table.ColumnTypes;
-        var collations = table.ColumnCollations;
-        List<ColumnInfo> list = new(columns.Count);
-
-        for (int i = 0; i < columns.Count; i++)
-        {
-            var collation = i < collations.Count ? collations[i] : CollationType.Binary;
-            var isHidden = table.HasInternalRowId
-                && columns[i] == Constants.PersistenceConstants.InternalRowIdColumnName;
-
-            list.Add(new ColumnInfo
-            {
-                Table = tableName,
-                Name = columns[i],
-                DataType = types[i].ToString(),
-                Ordinal = i,
-                IsNullable = !isHidden,
-                Collation = collation == CollationType.Binary ? null : collation.ToString().ToUpperInvariant(),
-                IsHidden = isHidden
-            });
-        }
-
-        return list;
+        return MetadataProjection.DescribeColumns(tableName, table, includeHidden: true);
     }
 
     /// <summary>

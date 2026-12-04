@@ -53,19 +53,7 @@ public partial class Table
             if (!row.TryGetValue(col, out var val) || (this.IsAuto[i] && (val is null or DBNull)))
             {
                 // ✅ AUTO-ROWID: Also auto-generate when the key exists but value is null/DBNull.
-                if (this.IsAuto[i])
-                {
-                    row[col] = GenerateAutoValue(this.ColumnTypes[i], i);
-                }
-                else if (this.DefaultExpressions[i] is not null)
-                {
-                    var defaultValue = TypeConverter.EvaluateDefaultExpression(this.DefaultExpressions[i], this.ColumnTypes[i]);
-                    row[col] = defaultValue ?? DBNull.Value;
-                }
-                else
-                {
-                    row[col] = GetDefaultValue(this.ColumnTypes[i]) ?? DBNull.Value;
-                }
+                row[col] = ResolveAbsentColumnValue(i);
             }
             else if (val != DBNull.Value && val is not null && !IsValidType(val, this.ColumnTypes[i]))
             {
@@ -298,6 +286,38 @@ public partial class Table
 
             return _database?.IsBatchUpdateActive != true;
         }
+    }
+
+    /// <summary>
+    /// The value for a column a statement did not provide: auto-generated, else the declared DEFAULT expression,
+    /// else the declared DEFAULT value, else the type's zero value.
+    /// <para>
+    /// Issue #546: this chain existed in four places inside this file and none of them read
+    /// <see cref="DefaultValues"/>, so a <c>DEFAULT</c> written in <c>CREATE TABLE</c> was silently ignored on every
+    /// insert. One resolver now serves the single-row path, both batch validation paths and the normalized
+    /// (object array) batch path, so they cannot drift.
+    /// </para>
+    /// </summary>
+    /// <param name="columnIndex">The column's ordinal.</param>
+    /// <returns>The value to store.</returns>
+    private object ResolveAbsentColumnValue(int columnIndex)
+    {
+        if (this.IsAuto[columnIndex])
+        {
+            return GenerateAutoValue(this.ColumnTypes[columnIndex], columnIndex);
+        }
+
+        if (columnIndex < this.DefaultExpressions.Count && this.DefaultExpressions[columnIndex] is { } expression)
+        {
+            return TypeConverter.EvaluateDefaultExpression(expression, this.ColumnTypes[columnIndex]) ?? DBNull.Value;
+        }
+
+        if (columnIndex < this.DefaultValues.Count && this.DefaultValues[columnIndex] is { } declared)
+        {
+            return declared;
+        }
+
+        return GetDefaultValue(this.ColumnTypes[columnIndex]) ?? DBNull.Value;
     }
 
     /// <summary>
@@ -544,19 +564,7 @@ public partial class Table
                     // ✅ AUTO-ROWID: Also auto-generate when the key exists but value is null/DBNull.
                     // This handles the BulkInsertOptimized path where StreamingRowEncoder → BinaryRowDecoder
                     // produces a dict entry with _rowid = null for rows that lacked the column.
-                    if (this.IsAuto[i])
-                    {
-                        row[col] = GenerateAutoValue(this.ColumnTypes[i], i);
-                    }
-                    else if (this.DefaultExpressions[i] is not null)
-                    {
-                        var defaultValue = TypeConverter.EvaluateDefaultExpression(this.DefaultExpressions[i], this.ColumnTypes[i]);
-                        row[col] = defaultValue ?? DBNull.Value;
-                    }
-                    else
-                    {
-                        row[col] = GetDefaultValue(this.ColumnTypes[i]) ?? DBNull.Value;
-                    }
+                    row[col] = ResolveAbsentColumnValue(i);
                 }
                 else if (val != DBNull.Value && val is not null && !IsValidType(val, this.ColumnTypes[i]))
                 {
@@ -651,10 +659,8 @@ public partial class Table
 
             if (!isPresent)
             {
-                // Column absent from the statement → default value.
-                return this.DefaultExpressions[columnIdx] is not null
-                    ? TypeConverter.EvaluateDefaultExpression(this.DefaultExpressions[columnIdx], this.ColumnTypes[columnIdx]) ?? DBNull.Value
-                    : GetDefaultValue(this.ColumnTypes[columnIdx]) ?? DBNull.Value;
+                // Column absent from the statement → the declared default, else the type's zero value.
+                return ResolveAbsentColumnValue(columnIdx);
             }
 
             // Explicit NULL for a non-auto column stays NULL (dict-path parity).
@@ -1079,19 +1085,7 @@ public partial class Table
                     var col = this.Columns[i];
                     if (!row.TryGetValue(col, out var val))
                     {
-                        if (this.IsAuto[i])
-                        {
-                            row[col] = GenerateAutoValue(this.ColumnTypes[i], i);
-                        }
-                        else if (this.DefaultExpressions[i] is not null)
-                        {
-                            var defaultValue = TypeConverter.EvaluateDefaultExpression(this.DefaultExpressions[i], this.ColumnTypes[i]);
-                            row[col] = defaultValue ?? DBNull.Value;
-                        }
-                        else
-                        {
-                            row[col] = GetDefaultValue(this.ColumnTypes[i]) ?? DBNull.Value;
-                        }
+                        row[col] = ResolveAbsentColumnValue(i);
                     }
                     else if (val != DBNull.Value && val is not null && !IsValidType(val, this.ColumnTypes[i]))
                     {

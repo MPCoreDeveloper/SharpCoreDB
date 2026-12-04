@@ -1,0 +1,294 @@
+// <copyright file="SqlDefaultClause.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper. All rights reserved.
+// Licensed under the MIT License.
+// </copyright>
+
+namespace SharpCoreDB.Services;
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+
+/// <summary>
+/// Reads the <c>DEFAULT</c> clause of a <c>CREATE TABLE</c> column definition — one reader for both storage
+/// layouts, so the same DDL yields the same default (issue #546: neither parser read it at all, so a declared
+/// default was silently ignored and every insert stored the type's zero value).
+/// <para>
+/// A constant becomes the column's default value (<see cref="DataStructures.ColumnInfo.DefaultValue"/>); an
+/// expression the engine evaluates per row (<c>CURRENT_TIMESTAMP</c>, <c>GETDATE</c>, <c>GETUTCDATE</c>,
+/// <c>NEWID</c>, <c>NEWSEQUENTIALID</c>, with or without a trailing <c>()</c>) becomes its default expression.
+/// Anything else — including a parenthesised constant such as <c>DEFAULT (2 * 3)</c> — is constant-folded through
+/// <see cref="SqlScalarExpression"/> when that yields a value, and otherwise kept as text rather than guessed.
+/// </para>
+/// <para>
+/// <c>DEFAULT NULL</c> is reported as "no default", which is what inserting NULL means anyway.
+/// </para>
+/// </summary>
+internal static class SqlDefaultClause
+{
+    /// <summary>Words that end the default value inside a column definition.</summary>
+    private static readonly HashSet<string> StopWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "NOT", "NULL", "PRIMARY", "KEY", "UNIQUE", "CHECK", "COLLATE",
+        "REFERENCES", "AUTO", "AUTOINCREMENT", "GENERATED", "CONSTRAINT", "DEFAULT",
+    };
+
+    /// <summary>Expressions the engine evaluates per row (<see cref="TypeConverter.EvaluateDefaultExpression"/>).</summary>
+    private static readonly HashSet<string> EvaluatedExpressions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CURRENT_TIMESTAMP", "GETDATE", "GETUTCDATE", "NEWID", "NEWSEQUENTIALID",
+    };
+
+    /// <summary>
+    /// Reads a column definition's <c>DEFAULT</c> clause.
+    /// </summary>
+    /// <param name="columnDefinition">The column definition text (name, type, constraints).</param>
+    /// <param name="value">The constant default, when the clause is a constant.</param>
+    /// <param name="expression">The expression name, when the clause is an evaluable expression.</param>
+    /// <returns><c>true</c> when a default was found.</returns>
+    internal static bool TryRead(string columnDefinition, out object? value, out string? expression)
+    {
+        value = null;
+        expression = null;
+
+        if (string.IsNullOrWhiteSpace(columnDefinition))
+        {
+            return false;
+        }
+
+        int keyword = FindDefaultKeyword(columnDefinition);
+        if (keyword < 0)
+        {
+            return false;
+        }
+
+        var text = ReadValueText(columnDefinition, keyword + "DEFAULT".Length);
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        var normalized = StripCallParentheses(text);
+        if (EvaluatedExpressions.Contains(normalized))
+        {
+            expression = normalized.ToUpperInvariant();
+            return true;
+        }
+
+        value = ParseConstant(text);
+        return true;
+    }
+
+    /// <summary>Finds the top-level <c>DEFAULT</c> keyword, skipping the column name and any quoted text.</summary>
+    private static int FindDefaultKeyword(string definition)
+    {
+        bool firstTokenSeen = false;
+        for (int i = 0; i < definition.Length; i++)
+        {
+            char c = definition[i];
+
+            if (!firstTokenSeen && !char.IsWhiteSpace(c))
+            {
+                // Skip the column name as one token (a quoted name may contain spaces).
+                if (c is '\'' or '"' or '`' or '[')
+                {
+                    i = SkipQuoted(definition, i);
+                }
+                else
+                {
+                    while (i + 1 < definition.Length && !char.IsWhiteSpace(definition[i + 1]))
+                    {
+                        i++;
+                    }
+                }
+
+                firstTokenSeen = true;
+                continue;
+            }
+
+            if (c is '\'' or '"' or '`' or '[')
+            {
+                i = SkipQuoted(definition, i);
+                continue;
+            }
+
+            if (char.IsLetter(c) && (i == 0 || !IsWordChar(definition[i - 1])))
+            {
+                int start = i;
+                while (i + 1 < definition.Length && IsWordChar(definition[i + 1]))
+                {
+                    i++;
+                }
+
+                if (definition.AsSpan(start, i - start + 1).Equals("DEFAULT", StringComparison.OrdinalIgnoreCase))
+                {
+                    return start;
+                }
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>Reads the value text after <c>DEFAULT</c>: quote- and parenthesis-aware, ending at the next constraint.</summary>
+    private static string ReadValueText(string definition, int start)
+    {
+        var text = definition.AsSpan(start).TrimStart();
+        int end = text.Length;
+        int depth = 0;
+
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+
+            if (c is '\'' or '"' or '`')
+            {
+                i = SkipQuoted(text, i);
+                continue;
+            }
+
+            if (c == '(')
+            {
+                depth++;
+                continue;
+            }
+
+            if (c == ')')
+            {
+                if (depth == 0)
+                {
+                    end = i;
+                    break;
+                }
+
+                depth--;
+                continue;
+            }
+
+            if (depth == 0 && char.IsWhiteSpace(c))
+            {
+                int wordStart = i;
+                while (wordStart < text.Length && char.IsWhiteSpace(text[wordStart]))
+                {
+                    wordStart++;
+                }
+
+                int wordEnd = wordStart;
+                while (wordEnd < text.Length && IsWordChar(text[wordEnd]))
+                {
+                    wordEnd++;
+                }
+
+                if (wordEnd > wordStart && StopWords.Contains(text[wordStart..wordEnd].ToString()))
+                {
+                    end = i;
+                    break;
+                }
+            }
+        }
+
+        return text[..end].Trim().ToString();
+    }
+
+    /// <summary>Skips a quoted section (single, double, backtick or bracket) and returns its closing index.</summary>
+    private static int SkipQuoted(string text, int start) => SkipQuoted(text.AsSpan(), start);
+
+    private static int SkipQuoted(ReadOnlySpan<char> text, int start)
+    {
+        char open = text[start];
+        char close = open switch
+        {
+            '[' => ']',
+            _ => open,
+        };
+
+        for (int i = start + 1; i < text.Length; i++)
+        {
+            if (text[i] != close)
+            {
+                continue;
+            }
+
+            // A doubled quote is an escaped quote, not the end of the literal.
+            if (i + 1 < text.Length && text[i + 1] == close)
+            {
+                i++;
+                continue;
+            }
+
+            return i;
+        }
+
+        return text.Length - 1;
+    }
+
+    /// <summary>Removes a trailing empty argument list: <c>CURRENT_TIMESTAMP()</c> → <c>CURRENT_TIMESTAMP</c>.</summary>
+    private static string StripCallParentheses(string text)
+    {
+        var trimmed = text.Trim();
+        if (trimmed.EndsWith("()", StringComparison.Ordinal))
+        {
+            trimmed = trimmed[..^2].TrimEnd();
+        }
+
+        return trimmed;
+    }
+
+    private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
+
+    /// <summary>Parses a constant default: NULL, a number, TRUE/FALSE, a quoted string, or a folded expression.</summary>
+    private static object? ParseConstant(string text)
+    {
+        if (text.Equals("NULL", StringComparison.OrdinalIgnoreCase))
+        {
+            // DEFAULT NULL behaves exactly like having no default.
+            return null;
+        }
+
+        if (bool.TryParse(text, out var boolean))
+        {
+            return boolean;
+        }
+
+        if (text.Length >= 2 && text[0] == '\'' && text[^1] == '\'')
+        {
+            return text[1..^1].Replace("''", "'", StringComparison.Ordinal);
+        }
+
+        if (long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var integer))
+        {
+            // Not a ternary: `cond ? (int)integer : integer` unifies to long, so the int branch would box a long
+            // and an INTEGER column's serializer would throw InvalidCastException.
+            if (integer is >= int.MinValue and <= int.MaxValue)
+            {
+                return (int)integer;
+            }
+
+            return integer;
+        }
+
+        if (decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
+        {
+            return number;
+        }
+
+        // A parenthesised or computed constant: DEFAULT (2 * 3), DEFAULT upper('a').
+        if (SqlScalarExpression.TryParse(text, out var node))
+        {
+            try
+            {
+                var folded = SqlScalarExpression.Evaluate(node, []);
+                if (folded is not null && folded is not DBNull)
+                {
+                    return folded;
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                // Not a constant expression — keep it as written rather than guessing.
+            }
+        }
+
+        return text;
+    }
+}

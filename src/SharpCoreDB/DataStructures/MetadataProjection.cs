@@ -1,0 +1,122 @@
+// <copyright file="MetadataProjection.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+// </copyright>
+
+namespace SharpCoreDB.DataStructures;
+
+using System;
+using System.Collections.Generic;
+using SharpCoreDB.Interfaces;
+
+/// <summary>
+/// The one place an <see cref="ITable"/> becomes client-facing metadata (<see cref="TableInfo"/> /
+/// <see cref="ColumnInfo"/>), so directory and single-file storage cannot describe the same DDL differently.
+/// Issue #546: both <c>Database.Metadata.cs</c> and the single-file database built these records by hand and
+/// neither reported primary-key, unique, auto-increment or default information.
+/// </summary>
+internal static class MetadataProjection
+{
+    /// <summary>Describes a table, including its key identity.</summary>
+    /// <param name="name">The name the table is registered under.</param>
+    /// <param name="table">The table.</param>
+    /// <returns>The table metadata.</returns>
+    internal static TableInfo DescribeTable(string name, ITable table)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+
+        var columns = table.Columns;
+        List<string> primaryKey = [];
+        foreach (var ordinal in table.PrimaryKeyOrdinals)
+        {
+            if (ordinal >= 0 && ordinal < columns.Count)
+            {
+                primaryKey.Add(columns[ordinal]);
+            }
+        }
+
+        List<IReadOnlyList<string>> uniqueConstraints = new(table.UniqueConstraints.Count);
+        foreach (var constraint in table.UniqueConstraints)
+        {
+            uniqueConstraints.Add([.. constraint]);
+        }
+
+        return new TableInfo
+        {
+            Name = name,
+            Type = "TABLE",
+            PrimaryKeyColumns = primaryKey,
+            UniqueConstraints = uniqueConstraints,
+            RowIdColumn = table.HasInternalRowId
+                ? SharpCoreDB.Constants.PersistenceConstants.InternalRowIdColumnName
+                : null,
+        };
+    }
+
+    /// <summary>Describes a table's columns.</summary>
+    /// <param name="tableName">The name the table is registered under.</param>
+    /// <param name="table">The table.</param>
+    /// <param name="includeHidden">Whether to include the internal <c>_rowid</c> column.</param>
+    /// <returns>One record per column, in storage order.</returns>
+    internal static List<ColumnInfo> DescribeColumns(string tableName, ITable table, bool includeHidden)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+
+        var columns = table.Columns;
+        var types = table.ColumnTypes;
+        var collations = table.ColumnCollations;
+        var isNotNull = table.IsNotNull;
+        var isAuto = table.IsAuto;
+        var defaults = table.DefaultValues;
+        var defaultExpressions = table.DefaultExpressions;
+        var uniqueConstraints = table.UniqueConstraints;
+        var primaryKeyOrdinals = table.PrimaryKeyOrdinals;
+
+        List<ColumnInfo> list = new(columns.Count);
+        for (int i = 0; i < columns.Count; i++)
+        {
+            // ✅ AUTO-ROWID: the internal ULID key is invisible in schema discovery by default, as SQLite's
+            // rowid is in PRAGMA table_info. GetColumnsIncludingHidden() returns it.
+            bool isHidden = table.HasInternalRowId &&
+                string.Equals(columns[i], SharpCoreDB.Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.Ordinal);
+
+            if (isHidden && !includeHidden)
+            {
+                continue;
+            }
+
+            var collation = i < collations.Count ? collations[i] : CollationType.Binary;
+
+            list.Add(new ColumnInfo
+            {
+                Table = tableName,
+                Name = columns[i],
+                DataType = (i < types.Count ? types[i] : DataType.String).ToString(),
+                Ordinal = i,
+                IsNullable = !isHidden && !(i < isNotNull.Count && isNotNull[i]),
+                Collation = collation == CollationType.Binary ? null : collation.ToString().ToUpperInvariant(),
+                IsHidden = isHidden,
+                IsPrimaryKey = primaryKeyOrdinals.Contains(i),
+                IsUnique = HasSingleColumnUnique(uniqueConstraints, columns[i]),
+                IsAutoIncrement = i < isAuto.Count && isAuto[i],
+                DefaultValue = i < defaults.Count ? defaults[i] : null,
+                DefaultExpression = i < defaultExpressions.Count ? defaultExpressions[i] : null,
+            });
+        }
+
+        return list;
+    }
+
+    private static bool HasSingleColumnUnique(List<List<string>> constraints, string column)
+    {
+        foreach (var constraint in constraints)
+        {
+            if (constraint.Count == 1 && string.Equals(constraint[0], column, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+}
