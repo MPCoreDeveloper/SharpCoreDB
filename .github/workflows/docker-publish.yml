@@ -61,15 +61,11 @@ jobs:
       packages: write
 
     steps:
-    # A workflow_run checks out the commit the pipeline ran on; a tag push or a dispatch checks out its ref.
-    - name: Checkout (the commit CI just ran)
-      if: github.event_name == 'workflow_run'
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      with:
-        ref: ${{ github.event.workflow_run.head_sha }}
-
+    # One plain checkout, deliberately without the triggering run's head_sha: for a workflow_run the default
+    # ref already is the default-branch head, so building "master as it is now" is both the correct semantics
+    # for a release and the reason this step raises no untrusted-code finding (githubactions:S7631 — a
+    # privileged workflow that checks out a SHA chosen by a triggering run is the pwn-request shape).
     - name: Checkout
-      if: github.event_name != 'workflow_run'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
     # Only the automatic path reads the version from the project file, and that needs an SDK.

@@ -41,14 +41,15 @@ COPY src/SharpCoreDB.Data.Provider/SharpCoreDB.Data.Provider.csproj src/SharpCor
 # before the restore on purpose: a version that does not match the code must fail in seconds, not after a
 # full build. The value the build actually produces is written into the image (.project-version) further
 # down, so an image can never be tagged with a version its code does not carry.
-RUN declared="$(dotnet msbuild src/SharpCoreDB.Server/SharpCoreDB.Server.csproj -getProperty:Version | tr -d '\r' | tail -n 1 | tr -d '[:space:]')" \
+RUN declared="$(dotnet msbuild src/SharpCoreDB.Server/SharpCoreDB.Server.csproj \
+          -getProperty:Version | tr -d '\r' | tail -n 1 | tr -d '[:space:]')" \
     && if [ -z "$declared" ]; then \
          echo "ERROR: src/SharpCoreDB.Server/SharpCoreDB.Server.csproj declares no <Version>." >&2; \
          exit 1; \
        fi \
     && if [ "$VERSION" != "dev" ] && [ "$VERSION" != "$declared" ]; then \
          echo "ERROR: image version '$VERSION' does not match the project version '$declared'." >&2; \
-         echo "       Publish the version SharpCoreDB.Server.csproj declares, or bump the project first." >&2; \
+         echo "       Publish the version SharpCoreDB.Server.csproj declares, or bump it first." >&2; \
          exit 1; \
        fi \
     && echo "SharpCoreDB.Server project version: $declared (image version label: $VERSION)" \

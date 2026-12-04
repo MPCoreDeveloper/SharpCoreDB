@@ -75,15 +75,15 @@ try {
 
     $cases = @(
         @{ Name = 'workflow_run: version comes from the project'; Vars = @{ EVENT_NAME = 'workflow_run' };
-           Expect = { param($r) $r.Failed -eq $null -and $r.Outputs['version'] -eq $declared -and $r.Outputs['release'] -eq 'true' -and $r.Outputs['source'] -eq 'green CI on master' } }
+           Expect = { param($r) $null -eq $r.Failed -and $r.Outputs['version'] -eq $declared -and $r.Outputs['release'] -eq 'true' -and $r.Outputs['source'] -eq 'green CI on master' } }
         @{ Name = 'tag v2.3.1: version comes from the tag'; Vars = @{ EVENT_NAME = 'push'; REF_TYPE = 'tag'; REF_NAME = 'v2.3.1' };
-           Expect = { param($r) $r.Failed -eq $null -and $r.Outputs['version'] -eq '2.3.1' -and $r.Outputs['release'] -eq 'true' -and $r.Outputs['skip'] -eq 'false' } }
+           Expect = { param($r) $null -eq $r.Failed -and $r.Outputs['version'] -eq '2.3.1' -and $r.Outputs['release'] -eq 'true' -and $r.Outputs['skip'] -eq 'false' } }
         @{ Name = 'dispatch version=2.3.1: release'; Vars = @{ EVENT_NAME = 'workflow_dispatch'; REF_TYPE = 'branch'; INPUT_VERSION = '2.3.1' };
-           Expect = { param($r) $r.Failed -eq $null -and $r.Outputs['version'] -eq '2.3.1' -and $r.Outputs['release'] -eq 'true' } }
+           Expect = { param($r) $null -eq $r.Failed -and $r.Outputs['version'] -eq '2.3.1' -and $r.Outputs['release'] -eq 'true' } }
         @{ Name = 'dispatch without version: SHA tag, no latest'; Vars = @{ EVENT_NAME = 'workflow_dispatch'; REF_TYPE = 'branch' };
-           Expect = { param($r) $r.Failed -eq $null -and $r.Outputs['version'] -eq 'abcdef1' -and $r.Outputs['release'] -eq 'false' -and $r.Outputs['tags'] -notmatch 'latest' } }
+           Expect = { param($r) $null -eq $r.Failed -and $r.Outputs['version'] -eq 'abcdef1' -and $r.Outputs['release'] -eq 'false' -and $r.Outputs['tags'] -notmatch 'latest' } }
         @{ Name = 'dispatch version=banana: refused'; Vars = @{ EVENT_NAME = 'workflow_dispatch'; REF_TYPE = 'branch'; INPUT_VERSION = 'banana' };
-           Expect = { param($r) $r.Failed -ne $null } }
+           Expect = { param($r) $null -ne $r.Failed } }
     )
 
     $failures = 0
