@@ -1,6 +1,6 @@
 # SharpCoreDB Feature Matrix (2.3.1)
 
-> Consolidated feature coverage by package, current for **2.3.1** (`master`, net11.0 / C# 15 preview);
+> Consolidated feature coverage by package, current for **2.3.1** (`master`, net11.0 / C# 15);
 > the v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
 > Status at 2.3.1 (2026-12-04): core suite **3 153 / 0 failed / 1 skipped**, server integration
 > **219 / 0 / 0**, `SharpCoreDB.CI.slnf` **0 errors** · Native AOT smoke verified (exit 0).

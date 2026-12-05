@@ -1,6 +1,6 @@
 # SharpCoreDB Project Status
 
-**Version:** 2.3.2 (`master`, net11.0 / C# 15 preview) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
+**Version:** 2.3.2 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
 **Status:** ✅ v2.3.2 released on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
 **Last Updated:** December 4, 2026
 

@@ -11,7 +11,7 @@ using SharpCoreDB.Net11;
 using Xunit;
 
 /// <summary>
-/// Tests for the additive net11.0-only C# 15 preview API surface
+/// Tests for the additive net11.0-only C# 15 API surface
 /// (<see cref="SharpCoreDB.Net11.Net11Additions"/>). These tests run only on the net11.0 target.
 /// </summary>
 public sealed class Net11AdditionsTests : IDisposable

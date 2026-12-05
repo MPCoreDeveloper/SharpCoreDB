@@ -1,16 +1,16 @@
-# SharpCoreDB Coding Standards (.NET 11 / C# 15 preview)
+# SharpCoreDB Coding Standards (.NET 11 / C# 15)
 
 **Version:** 1.1
 **Target Framework:** .NET 11 (`net11.0` on `master` since 2.1.0; the .NET 10 / C# 14 stable packages are parked on `release/v2.0`)
-**Language Version:** C# 15 preview
+**Language Version:** C# 15
 
-> **Mandatory:** All new code and refactorings MUST use modern C# 15 preview features and patterns where applicable.
+> **Mandatory:** All new code and refactorings MUST use modern C# 15 features and patterns where applicable.
 
 ---
 
 ## 🎯 Core Principles
 
-1. **Modern First**: Always prefer current-language (C# 15 preview) features over legacy patterns
+1. **Modern First**: Always prefer current-language (C# 15) features over legacy patterns
 2. **Performance**: Zero-allocation where possible, use `Span<T>`, `Memory<T>`, and pooling
 3. **Safety**: Leverage null-safety, exhaustive pattern matching, and compile-time checks
 4. **Readability**: Use expressive syntax but avoid over-engineering
@@ -18,7 +18,7 @@
 
 ---
 
-## 🆕 Required Features (C# 15 preview)
+## 🆕 Required Features (C# 15)
 
 ### 1. Primary Constructors (Classes & Structs)
 
@@ -844,7 +844,7 @@ public async Task LongRunningOperationAsync(CancellationToken ct)
 
 Before submitting a PR, verify:
 
-- [ ] All code uses current-language (C# 15 preview) features where applicable
+- [ ] All code uses current-language (C# 15) features where applicable
 - [ ] No `object` locks (use `Lock` class)
 - [ ] No collection initializers (use collection expressions `[]`)
 - [ ] Async methods have `Async` suffix
@@ -882,6 +882,6 @@ Before submitting a PR, verify:
 ---
 
 **Version History:**
-- v1.2 (2026-10-10): The five `// C# 14:` example labels in this document moved to `C# 15` with the 2.1.0 promotion - the current line is `net11.0` / C# 15 preview. The parked-line note at the top, the dated v1.0 entry below and the external course title are deliberately unchanged.
-- v1.1 (2026-09-24): Retargeted to .NET 11 / C# 15 preview for the v2.1 line; title, language-version and reference claims corrected (the feature catalogue itself is unchanged).
+- v1.2 (2026-10-10): The five `// C# 14:` example labels in this document moved to `C# 15` with the 2.1.0 promotion - the current line is `net11.0` / C# 15. The parked-line note at the top, the dated v1.0 entry below and the external course title are deliberately unchanged.
+- v1.1 (2026-09-24): Retargeted to .NET 11 / C# 15 for the v2.1 line; title, language-version and reference claims corrected (the feature catalogue itself is unchanged).
 - v1.0 (2025-01-28): Initial release for C# 14 / .NET 10

@@ -23,7 +23,7 @@ Method: every line citation is read off the file named. No behaviour is inferred
   (e.g. `Storage.PageCache.cs:93` inside a short-read loop). — repo · **high** · class = repo state.
   → *Round 3 is not "adopt `RandomAccess`"; it is "use the form of it we do not use".*
 - **Runtime async is already the default posture** — `global.json` pins `11.0.100-rc.1.26425.128` and the
-  project targets `net11.0` / C# 15 preview, so §3.1's runtime-async material is a *measurement*
+  project targets `net11.0` / C# 15, so §3.1's runtime-async material is a *measurement*
   question (shallow surfaces), never an adoption question. — repo · **high** · class = repo state.
 
 ## Findings — open (the actual levers)

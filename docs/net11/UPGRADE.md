@@ -15,7 +15,7 @@
 
 ## What this is
 
-The 2.1.0 line is **net11.0-only**, built with **C# 15 preview**:
+The 2.1.0 line is **net11.0-only**, built with **C# 15**:
 
 ```xml
 <TargetFramework>net11.0</TargetFramework>
@@ -60,7 +60,7 @@ environment variables are gone.
 
 Reference: <https://learn.microsoft.com/en-us/dotnet/core/whats-new/dotnet-11/runtime>
 
-### 3. C# 15 preview API surface (`SharpCoreDB.Net11`, opt-in)
+### 3. C# 15 API surface (`SharpCoreDB.Net11`, opt-in)
 Import `using SharpCoreDB.Net11;` to unlock additive members:
 
 ```csharp

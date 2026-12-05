@@ -1,13 +1,13 @@
 # Munarium-Datastore Inspiration — Implementation Record (SharpCoreDB 2.1.0)
 
-**Status:** ✅ Shipped in **2.1.0-RC.3** — net11.0 / C# 15 preview only  
+**Status:** ✅ Shipped in **2.1.0-RC.3** — net11.0 / C# 15 only  
 **Branch:** `release/v2.1.0.0-RC.3`  
 **Date:** 2026-09-13  
 **Inspiration source:** local munarium-datastore (`lib.rs`, `model.rs`, `vector_diskann.rs`, `fusion.rs`, `verify.rs`, `shard.rs`, `canonical.rs`)
 
 Everything is pure managed C# / .NET 11 — no Rust, no FFI, no Tantivy.
 
-> **Branch model:** `master` is the **net11.0 / C# 15 preview** line at 2.1.0. The **net10.0 / C# 14** line is parked on `release/v2.0` as the v2.0 stable packages (e.g. `SharpCoreDB` 2.0.0.3). The v2.1 line never carries a net10.0 target.
+> **Branch model:** `master` is the **net11.0 / C# 15** line at 2.1.0. The **net10.0 / C# 14** line is parked on `release/v2.0` as the v2.0 stable packages (e.g. `SharpCoreDB` 2.0.0.3). The v2.1 line never carries a net10.0 target.
 
 ## 1. What we took (inspiration, not a port)
 

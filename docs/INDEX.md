@@ -1,6 +1,6 @@
 # SharpCoreDB Documentation Index
 
-**Status:** Active documentation set (`2.3.1` — net11.0 / C# 15 preview on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
+**Status:** Active documentation set (`2.3.1` — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
 
 ## 0. Manual (start here)
 
@@ -26,7 +26,7 @@ guide explaining when SharpCoreDB is fastest.
 - `CHANGELOG.md` — **authoritative release history**; `[2.3.1]` (the transaction/ALTER patch), `[2.3.0]`
   (schema discovery, issue #546), `[2.2.1]`, `[2.2.0]`, and the v2.1 line below
 - `../ROADMAP.md` — **what shipped** (v1.x → 2.3.1) and what is planned (v2.4 / v2.5)
-- `2.1.0-RC.3_WHAT_CHANGED.md` — **what's new in 2.1.0-RC.3** (net11.0 / C# 15 preview RC: the
+- `2.1.0-RC.3_WHAT_CHANGED.md` — **what's new in 2.1.0-RC.3** (net11.0 / C# 15 RC: the
   inline-capacity default, the overflow-arena write path, the fair-PK UPDATE/DELETE position, plus
   the full validation table and the honest remaining gaps)
 - `2.0.0.3_WHAT_CHANGED.md` — **what's new in 2.0.0.3** (maintenance: cognitive-complexity

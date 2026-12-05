@@ -5,7 +5,7 @@
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <LangVersion>preview</LangVersion>
+    <LangVersion>15.0</LangVersion>
     <IsPackable>false</IsPackable>
     <Version>2.1.0</Version>
     <PackageId>SharpCoreDB.DebugBenchmark</PackageId>

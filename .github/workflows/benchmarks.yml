@@ -53,7 +53,7 @@ jobs:
       with:
         fetch-depth: 0
 
-    # The branch's global.json pins the .NET 11 GA SDK (net11.0 + C# 15 preview only).
+    # The branch's global.json pins the .NET 11 GA SDK (net11.0 + C# 15 only).
     - name: Setup .NET 11 (GA)
       uses: actions/setup-dotnet@v6
       with:

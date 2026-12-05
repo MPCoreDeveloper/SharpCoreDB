@@ -126,7 +126,7 @@ Key reading:
 - **After proper warm-up, the only consistent .NET 11 JIT win is on string processing (`NormalizeSql`, ~5–6%)**; the SIMD kernels are within machine noise run-to-run (some runs favour net10, some net11). The headline "12–17%" from a cold run earlier was largely JIT warm-up noise — cold-run numbers overstate the difference.
 - **Per-operation allocations are ~4–5% lower on net11** for the directory-mode CRUD paths (SQL-verb dispatch + `BuildKey` + Runtime Async), and the **single-file point lookup is ~99% lower** thanks to the v2.1 allocation work (§6.2).
 - **DB CRUD throughput does not move** because the work is **I/O + allocation bound**; the JIT win is hidden behind WAL/FSM writes and row materialization.
-- **C# 15 language features are not yet used** in the v2.1 code: the branch compiles with the C# 15 preview compiler (`LangVersion latest`) but the source is still C# 14 style. The planned C# 15 work (union types/closed hierarchies for the SQL AST, extension indexers) is Phase 4 and deliberately deferred until the preview compiler stabilizes — so "no C# 15 difference yet" is by design, not by failure.
+- **C# 15 language features are not yet used** in the v2.1 code: the branch compiles with the C# 15 compiler (`LangVersion latest`) but the source is still C# 14 style. The planned C# 15 work (union types/closed hierarchies for the SQL AST, extension indexers) is Phase 4 and deliberately deferred until the preview compiler stabilizes — so "no C# 15 difference yet" is by design, not by failure.
 
 ### 6.4 v2.1 #5 allocation cuts (row materialization + query-path fixed costs)
 

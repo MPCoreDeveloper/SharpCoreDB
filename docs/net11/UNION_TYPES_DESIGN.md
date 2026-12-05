@@ -138,7 +138,7 @@ string text = outcome switch
 
 ## Risk & decision
 
-- Union types are still **C# 15 preview**; the implementation (visibility, `Value` boxing, member
+- Union types are still **C# 15**; the implementation (visibility, `Value` boxing, member
   requirements) can shift between RC and GA.
 - Because existing APIs are untouched and the new surface is opt-in, shipping early is low-risk, but
   frozen syntax is higher-value.

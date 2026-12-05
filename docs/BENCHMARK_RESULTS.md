@@ -4,7 +4,7 @@
 - OS: Windows 11
 - CPU: Intel i7-10850H @ 2.70GHz (6 cores/12 threads)
 - RAM: 16GB
-- Runtime: .NET 10.0.4 (the v1.x BenchmarkDotNet suite further down) · **.NET 11 (C# 15 preview), RyuJIT x86-64-v3** for the v2.1.0 comparative numbers
+- Runtime: .NET 10.0.4 (the v1.x BenchmarkDotNet suite further down) · **.NET 11 (C# 15), RyuJIT x86-64-v3** for the v2.1.0 comparative numbers
 - Benchmark Tool: BenchmarkDotNet v0.15.8 (v1.x suite) · `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative` (v2.1.0)
 - **Last Updated: March 14, 2026** · **v2.0.0 update: August 28, 2026** · **v2.1.0 update: October 11, 2026**
 

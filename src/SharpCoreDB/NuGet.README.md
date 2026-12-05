@@ -1,9 +1,9 @@
 # SharpCoreDB 2.2.0 — Performance-First Database Engine
 
-**High-Performance Embedded AND Networked Database for .NET 11 (C# 15 preview)**
+**High-Performance Embedded AND Networked Database for .NET 11 (C# 15)**
 
 > **This is the 2.1.x release line (current: 2.2.0)** — it targets **net11.0 only** with
-> **C# 15 preview** (`LangVersion=preview`). The net10.0 / C# 14 packages are the v2.0 stable
+> **C# 15** (`LangVersion=preview`). The net10.0 / C# 14 packages are the v2.0 stable
 > line, parked on `release/v2.0`. See `docs/net11/UPGRADE.md` for what the .NET 11 line adds.
 
 SharpCoreDB is a modern, encrypted, file-based database engine with SQL support, built for production applications. Now available as both embedded database and network server.

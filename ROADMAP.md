@@ -118,7 +118,7 @@
 
 ### v2.1 — the net11.0 / C# 15 line and the fixed-width write path
 
-- ✅ **.NET 11 GA / C# 15 preview line** — `11.0.100` pinned in `global.json`, Runtime Async defined once for
+- ✅ **.NET 11 GA / C# 15 line** — `11.0.100` pinned in `global.json`, Runtime Async defined once for
   every project (0 B/call on an awaited, synchronously-completing `Task<T>`), the opt-in `SharpCoreDB.Unions`
   surface, and the parked net10.0 line moved to `release/v2.0` (`ci-net10.yml`).
 - ✅ **Fixed-width record layout** — default for tables with an explicit `PRIMARY KEY`; in-place fixed-size

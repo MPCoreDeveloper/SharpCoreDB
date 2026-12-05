@@ -17,7 +17,7 @@ UI belongs to `MPCoreDeveloper/SCDMS`).
 
 ## Technical Context
 
-**Language/Version**: C# 15 preview / `net11.0` (SDK `11.0.100` pinned in `global.json`)
+**Language/Version**: C# 15 / `net11.0` (SDK `11.0.100` pinned in `global.json`)
 
 **Primary Dependencies**: `System.Text.Json` (source-generated resolver), Microsoft.Testing.Platform (xunit.v3)
 

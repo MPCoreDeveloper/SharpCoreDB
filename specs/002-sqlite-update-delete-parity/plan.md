@@ -17,7 +17,7 @@ default-off behind a `DatabaseConfig` flag and ships only on a measured win.
 
 ## Technical Context
 
-**Language/Version**: C# 15 preview / `net11.0` (SDK `11.0.100` pinned in `global.json`)
+**Language/Version**: C# 15 / `net11.0` (SDK `11.0.100` pinned in `global.json`)
 
 **Primary Dependencies**: `System.Runtime.Intrinsics` (SIMD keyword scan), `System.Buffers`/`SearchValues<char>`
 

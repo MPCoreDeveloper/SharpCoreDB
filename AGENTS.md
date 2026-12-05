@@ -4,7 +4,7 @@ Embedded + networked database engine for .NET with AES-256-GCM encryption, a gRP
 package family spanning ADO.NET, EF Core, Dapper, linq2DB, YesSql, Sync, Analytics, VectorSearch,
 Graph, EventSourcing, CQRS and Projections. C#/.NET, `LangVersion=preview`. Deep documentation lives
 in `docs/` (start at `docs/INDEX.md`); the live performance mission is
-`docs/performance/AUTONOMOUS_AGENT_BRIEF.md`. `master` is the `net11.0` / C# 15 preview line (2.2.1 — the
+`docs/performance/AUTONOMOUS_AGENT_BRIEF.md`. `master` is the `net11.0` / C# 15 line (2.2.1 — the
 .NET 11 GA line; see `docs/net11/PROMOTION_TO_MAIN.md`). The net10.0 / C# 14 stable line is parked on
 `release/v2.0` for 2.0.x servicing and is built by `ci-net10.yml`.
 
@@ -49,7 +49,7 @@ in `docs/` (start at `docs/INDEX.md`); the live performance mission is
 ## Running and verifying
 
 - The .NET 11 GA SDK is pinned in `global.json` (`11.0.100`, `rollForward: latestPatch`; GA since
-  2026-11-10 — an RC SDK no longer satisfies the pin). Target `net11.0` / C# 15 preview here; do not
+  2026-11-10 — an RC SDK no longer satisfies the pin). Target `net11.0` / C# 15 here; do not
   change the pin and do not assume a pre-.NET 11 context.
 - **`dotnet test` does not work in this repository** — Microsoft.Testing.Platform rejects the VSTest
   target on .NET 10 SDK+. Run the MTP executable directly instead:

@@ -1,4 +1,4 @@
-# Primary pipeline: `master` is the net11.0 / C# 15 preview line, built with the .NET 11 SDK pinned in
+# Primary pipeline: `master` is the net11.0 / C# 15 line, built with the .NET 11 SDK pinned in
 # global.json. The net10.0 / C# 14 line is parked on `release/v2.0` and is built by ci-net10.yml.
 name: CI/CD Pipeline
 

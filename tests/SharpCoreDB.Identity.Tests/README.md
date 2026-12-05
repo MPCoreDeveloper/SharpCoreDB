@@ -119,7 +119,7 @@ tests/SharpCoreDB.Identity.Tests/bin/Release/net11.0/SharpCoreDB.Identity.Tests.
 - **Framework:** xUnit v3 (4.0.0) - latest stable for .NET 11
 - **Test Runner:** Microsoft.NET.Test.Sdk 18.9.0 (plus `Microsoft.Testing.Extensions.CodeCoverage` 18.11.0)
 - **Code Coverage:** coverlet.collector 10.0.1
-- **Target:** .NET 11 (`net11.0`) / C# 15 preview
+- **Target:** .NET 11 (`net11.0`) / C# 15
 
 ## Test Patterns
 

@@ -1,6 +1,6 @@
 # Promoting the .NET 11 / C# 15 line to `master`
 
-> **Decision (owner, 2026-10-10):** `master` becomes the **net11.0 / C# 15 preview** line at **2.1.0**, and
+> **Decision (owner, 2026-10-10):** `master` becomes the **net11.0 / C# 15** line at **2.1.0**, and
 > the net10.0 / C# 14 line is **parked on `release/v2.0`** for 2.0.x servicing. This supersedes the
 > 2026-09-25 decision recorded in `docs/performance/BEAT_SQLITE_ALL_AXES_PLAN.md` §9 row 9, which kept
 > `master` as the net10.0 maintenance line. That row is updated in the same session.
@@ -30,7 +30,7 @@
 
 | | `origin/master` (net10 line) | `perf/autonomous-20260921` (net11 line) |
 |---|---|---|
-| TFM / language | `net10.0` / C# 14 | `net11.0` / C# 15 preview + `runtime-async=on` |
+| TFM / language | `net10.0` / C# 14 | `net11.0` / C# 15 + `runtime-async=on` |
 | Version | `2.0.0.3` | `2.1.0-RC.3` |
 | `global.json` | **absent** | pins SDK `11.0.100-rc.1.26425.128` |
 | CI | `ci.yml` = net10 pipeline (`master`), no coverage job | `ci-net11.yml` = net11 pipeline, coverage + SIMD gate |

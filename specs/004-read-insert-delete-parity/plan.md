@@ -16,7 +16,7 @@ existing `Table.DeleteBatchStructured` resolver. That is delivered in this sessi
 
 ## Technical Context
 
-**Language/Version**: C# 15 preview / .NET 11 (`LangVersion=preview`, `net11.0`)
+**Language/Version**: C# 15 / .NET 11 (`LangVersion=preview`, `net11.0`)
 
 **Primary Dependencies**: none new — `System.*` only; SIMD stays on `System.Runtime.Intrinsics`
 

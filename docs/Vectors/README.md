@@ -1,10 +1,10 @@
 # 🔍 SharpCoreDB Vector Search & Storage
 
-> **Status:** ✅ **PRODUCTION READY** — v2.1.0 (`master`, net11.0 / C# 15 preview)  
+> **Status:** ✅ **PRODUCTION READY** — v2.1.0 (`master`, net11.0 / C# 15)  
 > **Module:** `SharpCoreDB.VectorSearch` (optional, separate NuGet)  
 > **Features:** HNSW + DiskANN indexes, quantization, distance metrics, hybrid fusion, content-verified artifacts, GraphRAG integration paths  
 > **Performance:** 50-100x faster than SQLite vector search  
-> **Requirements:** .NET 11 (RC), C# 15 preview  
+> **Requirements:** .NET 11 (RC), C# 15  
 > **Breaking Changes:** None — all v2.1 features are opt-in; net11.0-only line (the net10.0 / C# 14 line is parked on `release/v2.0`)
 
 ## 2.1.0 changes (munarium-inspired)

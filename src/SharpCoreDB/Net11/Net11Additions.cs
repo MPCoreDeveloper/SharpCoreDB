@@ -11,7 +11,7 @@ using System.Collections.Generic;
 using SharpCoreDB.DataStructures;
 
 /// <summary>
-/// Additive, net11.0-only API surface demonstrating the backward-compatible C# 15 preview
+/// Additive, net11.0-only API surface demonstrating the backward-compatible C# 15
 /// features: extension indexers, closed hierarchies and collection-expression capacity arguments.
 /// This file is source-gated via <c>#if NET11_0_OR_GREATER</c>, so it is compiled ONLY for the
 /// net11.0 target — it can never affect .NET 10 consumers, and every member is purely additive.
@@ -51,7 +51,7 @@ public static class Net11Additions
     public static List<T> NewList<T>(int capacity) => [with(capacity: capacity)];
 
     /// <summary>
-    /// Closed-hierarchy demonstration (C# 15 preview <c>closed</c> modifier): the base cannot be
+    /// Closed-hierarchy demonstration (C# 15 <c>closed</c> modifier): the base cannot be
     /// instantiated directly and cannot be subclassed outside this assembly, enabling exhaustive
     /// dispatch over the known shapes.
     /// </summary>

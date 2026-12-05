@@ -21,7 +21,7 @@
 
 ## Code Style
 - Formatting follows `.editorconfig` (4-space C# indent, UTF-8, final newline). Change whitespace with `dotnet format`, never by hand.
-- Use only modern C# 15 preview code patterns in this repository (`LangVersion=preview`, `net11.0` on the v2.1 line).
+- Use only modern C# 15 code patterns in this repository (`LangVersion=preview`, `net11.0` on the v2.1 line).
 - Use native .NET 11 code and C# 15 across SharpCoreDB; do not suggest downgrading framework or assuming pre-.NET 11 context.
 
 ## Package Policy
