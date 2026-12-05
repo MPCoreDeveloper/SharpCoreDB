@@ -195,6 +195,21 @@
       "timeout-minutes": 25
     },
     {
+      "name": "server-core",
+      "tier": "pr",
+      "project": "SharpCoreDB.Server.Core.csproj",
+      "run-from": "tests/SharpCoreDB.Server.IntegrationTests",
+      "test-projects": ["SharpCoreDB.Server.IntegrationTests.csproj"],
+      "test-case-filter": "FullyQualifiedName~SqlProjectionTests|FullyQualifiedName~SqliteMasterQueryTests|FullyQualifiedName~SchemaCatalogTests",
+      "mutate": [
+        "**/src/SharpCoreDB.Server.Core/SqlProjection.cs",
+        "**/src/SharpCoreDB.Server.Core/SqliteMasterQuery.cs",
+        "**/src/SharpCoreDB.Server.Core/Catalog/SchemaCatalog.cs"
+      ],
+      "thresholds": { "high": 80, "low": 60, "break": 60 },
+      "timeout-minutes": 30
+    },
+    {
       "name": "engine-sqlfunctions",
       "tier": "nightly",
       "project": "SharpCoreDB.csproj",

@@ -939,7 +939,7 @@ public sealed class DatabaseService(
     /// returns a <see cref="StatusCode.DeadlineExceeded"/> / <see cref="StatusCode.Cancelled"/> status promptly
     /// instead of pinning a worker until a long-running statement completes (issue #556).
     /// </summary>
-    private static async Task<T> ExecuteWithTimeoutAsync<T>(
+    internal static async Task<T> ExecuteWithTimeoutAsync<T>(
         Func<T> operation,
         int timeoutMs,
         CancellationToken cancellationToken)
