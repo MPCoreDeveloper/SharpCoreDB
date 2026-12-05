@@ -5,6 +5,33 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+> **Issue #566 — the .NET client now ends its server session when it closes.** `CloseAsync()`/`DisposeAsync()`
+> dropped the gRPC channel without sending `Disconnect`, so a gracefully closed session — and the shared storage
+> transaction it held — lingered until the 30-minute reaper, and every later `BeginTransaction` from **any**
+> session failed with `FailedPrecondition: "Batch update already active."` for that window. 2.3.5 bounded the
+> window (the removal path rolls the transaction back); this removes the reliance on the timeout for the common,
+> graceful case.
+
+### Fixed
+- **`SharpCoreDBConnection.CloseAsync`/`DisposeAsync` send a best-effort `Disconnect` before dropping the
+  channel.** Idempotent, short internal timeout, failures swallowed — a vanished channel or an already-reaped
+  session must not make `DisposeAsync` throw. The 2.3.5 reaper still reclaims a client that disappears without
+  closing (#563). New public `DisconnectAsync()` for callers that control session lifetime. Refs #566.
+- **`SharpCoreDB.ServerProbe` runs against a TCP-only image again.** Its connection string now splits a
+  `host:port` value into `Server`/`Port` (the doubled form produced `https://localhost:5001:5001`) and sets
+  `PreferHttp3=false`, because the published image publishes TCP only and a QUIC attempt failed with "a socket
+  operation was attempted to an unreachable host" before any check ran.
+
+### Tests
+- `SharpCoreDBConnectionDisconnectTests` (6 facts) — `DisposeAsync`/`CloseAsync` send `Disconnect` with the
+  session and bearer token, `DisconnectAsync` is idempotent, and a failed goodbye does not throw. The two
+  close-path facts failed on the pre-fix `CloseAsync` (only `Connect` was recorded) and pass after.
+- `ServerProbe`'s session check is now the graceful-close path (`graceful close releases an open transaction
+  (#566)`) — no raw `Disconnect` detour — verified end-to-end against the published 2.3.5 image
+  (`PROBE OK`, 11/11 checks).
+
 ## [2.3.5] - 2026-12-05
 
 > **Issue #563 — an abandoned session no longer keeps the storage transaction open.** `BeginTransaction`

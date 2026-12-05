@@ -14,6 +14,14 @@ transaction open. `SessionManager.RemoveSessionAsync` rolls an active transactio
 the pre-fix sources with the exact `"Batch update already active."` status) and a new `ServerProbe` check. Notes:
 [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.5]`.
 
+On `master` (unreleased) the **.NET client ends its server session on close
+([#566](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/566))**: `CloseAsync`/`DisposeAsync` send a
+best-effort `Disconnect` before dropping the channel, so a graceful close releases the storage transaction
+immediately instead of waiting for the 30-minute reaper (a client that truly vanishes is still reclaimed by that
+reaper, the #563 guarantee). Pinned by `SharpCoreDBConnectionDisconnectTests` (6 facts; the two close-path facts
+were red on the pre-fix source) and the end-to-end `ServerProbe` graceful-close check (`PROBE OK` against the
+published 2.3.5 image). Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[Unreleased]`.
+
 The **previous release was `2.3.4` (2026-12-05)** — the modern-toolchain and release-discipline release: C# 15
 pinned as GA, a full unit-test suite for the 2.3.3 server-core code, Stryker mutation coverage for it, the
 **server integration tests wired into CI** (294 / 0 / 0), and a deterministic fix for a Windows-only test flake.

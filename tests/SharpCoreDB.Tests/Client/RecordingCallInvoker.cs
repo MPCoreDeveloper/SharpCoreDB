@@ -14,7 +14,7 @@ namespace SharpCoreDB.Tests.Client;
 /// asserted without a server. <c>Method.FullName</c> keeps the wire form, e.g.
 /// <c>/sharpcoredb.v1.DatabaseService/Connect</c>.
 /// </summary>
-internal sealed class RecordingCallInvoker(string accessToken) : CallInvoker
+internal sealed class RecordingCallInvoker(string accessToken, bool failDisconnect = false) : CallInvoker
 {
     private const string OneRowAndOneValue = "SELECT id FROM t";
 
@@ -28,7 +28,7 @@ internal sealed class RecordingCallInvoker(string accessToken) : CallInvoker
         CallOptions options,
         TRequest request)
     {
-        Record(method.FullName, options);
+        Record(method.FullName, options, request);
 
         object response = method.Name switch
         {
@@ -39,6 +39,9 @@ internal sealed class RecordingCallInvoker(string accessToken) : CallInvoker
                 ServerVersion = "2.3.1",
                 AccessToken = accessToken,
             },
+            "Disconnect" => failDisconnect
+                ? throw new RpcException(new Status(StatusCode.Unavailable, "channel already gone"))
+                : new DisconnectResponse { Success = true },
             "ExecuteNonQuery" => new NonQueryResponse { RowsAffected = 3 },
             "BeginTransaction" => new BeginTxResponse { TransactionId = "tx-1" },
             "CommitTransaction" => new CommitTxResponse { Success = true },
@@ -62,7 +65,7 @@ internal sealed class RecordingCallInvoker(string accessToken) : CallInvoker
         CallOptions options,
         TRequest request)
     {
-        Record(method.FullName, options);
+        Record(method.FullName, options, request);
 
         if (method.Name != "ExecuteQuery")
         {
@@ -99,14 +102,15 @@ internal sealed class RecordingCallInvoker(string accessToken) : CallInvoker
         string? host,
         CallOptions options) => throw new NotSupportedException("The client never sends duplex calls.");
 
-    private void Record(string method, CallOptions options) =>
-        Calls.Add(new RecordedCall(method, options.Headers ?? new Metadata()));
+    private void Record(string method, CallOptions options, object? request) =>
+        Calls.Add(new RecordedCall(method, options.Headers ?? new Metadata(), request));
 }
 
-/// <summary>One recorded client call: the gRPC method it targeted and the metadata it produced.</summary>
+/// <summary>One recorded client call: the gRPC method it targeted, its request and the metadata it produced.</summary>
 /// <param name="Method">gRPC method name in wire form.</param>
 /// <param name="Headers">Request metadata the call carried.</param>
-internal sealed record RecordedCall(string Method, Metadata Headers);
+/// <param name="Request">The protobuf request object the call sent.</param>
+internal sealed record RecordedCall(string Method, Metadata Headers, object? Request);
 
 /// <summary>
 /// Canned server-streaming result: one metadata frame with a single column, then one frame holding one row

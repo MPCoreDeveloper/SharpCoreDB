@@ -18,7 +18,13 @@ the test suites.
 | Schema | `GetSchema` returns the table with its columns/constraints/indexes | #559 |
 | Transaction | `Begin → INSERT → Rollback` leaves no row | #560 |
 | Surface | `GetServerInfo`/`GetMetrics` answer; an unimplemented RPC answers `Unimplemented` **with a message** | #555 |
-| Session removal | an abandoned session releases its storage transaction; a fresh client can begin | #563 |
+| Graceful close | `DisposeAsync()` ends the session, so a fresh client can begin a transaction immediately — no raw `Disconnect` detour | #566 |
+
+> The vanished-client path (#563 — a client that never closes and is reclaimed by the 30-minute reaper) is pinned
+> in-process by `SessionAbandonmentTests`; waiting out a session timeout does not belong in a release gate.
+
+> `SHARPCOREDB_SERVER` accepts `host` or `host:port`; the probe always connects over HTTP/2
+> (`PreferHttp3=false`) because the published image serves TCP only.
 
 ## Running it
 

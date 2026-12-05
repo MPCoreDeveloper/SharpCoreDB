@@ -31,8 +31,14 @@ internal static class Program
         var useTls = Env("SHARPCOREDB_TLS", "true");
         var expectedVersion = Environment.GetEnvironmentVariable("SHARPCOREDB_EXPECTED_VERSION");
 
+        // The docs and the wrapper both hand the probe a host:port, but the ADO.NET connection string wants
+        // them apart: "Server=localhost:5001" plus the default Port produced "https://localhost:5001:5001"
+        // and "Invalid port specified". PreferHttp3=false keeps the probe on HTTP/2 over TCP, which is what
+        // the published image serves — the samples publish TCP only, so a QUIC/HTTP3 attempt fails with
+        // "a socket operation was attempted to an unreachable host".
+        var (host, port) = SplitHostPort(server);
         var connectionString =
-            $"Server={server};Database={database};Username={user};Password={password};SSL={useTls}";
+            $"Server={host};Port={port};Database={database};Username={user};Password={password};SSL={useTls};PreferHttp3=false";
 
         Console.WriteLine($"SharpCoreDB.ServerProbe → {server} db={database}");
 
@@ -136,9 +142,9 @@ internal static class Program
             Expect(after == before, $"rollback kept a row: before={before}, after={after}");
         });
 
-        await Check("session removal releases an open transaction (#563)", async () =>
+        await Check("graceful close releases an open transaction (#566)", async () =>
         {
-            await CheckSessionRemovalReleasesTransaction(connectionString, server, useTls);
+            await CheckGracefulCloseReleasesTransaction(connectionString);
         });
 
         await Check("monitoring + unimplemented surface (#555)", async () =>
@@ -210,55 +216,40 @@ internal static class Program
         Environment.GetEnvironmentVariable(key) is { Length: > 0 } value ? value : fallback;
 
     /// <summary>
-    /// Exercises the monitoring RPCs and asserts that a still-unimplemented RPC answers <c>Unimplemented</c> with a
-    /// non-empty detail (issue #555). Uses a raw protocol client because the ADO.NET client does not wrap these.
+    /// Splits the probe's <c>SHARPCOREDB_SERVER</c> value into the host and port the connection string needs.
+    /// Accepts a bare host, <c>host:port</c> (the documented form and the wrapper's form) and a full URI.
     /// </summary>
-    /// <summary>
-    /// Issue #563: a session that ends must release the storage transaction it opened, so a later client can
-    /// still begin one. The .NET client never sends <c>Disconnect</c> on close, so this abandons a holder
-    /// connection with a transaction open and then ends its session through the server's <c>Disconnect</c> RPC
-    /// — the same removal path expiry, quota cleanup and REST use. On the pre-fix sources the storage
-    /// transaction lived on the shared database and outlived the session, so the next
-    /// <c>BeginTransaction</c> failed with <c>"Batch update already active."</c>
-    /// <para>
-    /// The expiry/reaper path itself is pinned in-process by
-    /// <c>SessionAbandonmentTests.CleanupExpiredSessions_WithAbandonedTransaction_ReleasesIt</c>; waiting
-    /// out the 30-minute session timeout would not belong in a release gate.
-    /// </para>
-    /// </summary>
-    private static async Task CheckSessionRemovalReleasesTransaction(string connectionString, string server, string useTls)
+    /// <param name="server">The server value, for example <c>localhost:5001</c>.</param>
+    /// <returns>The host and the port, defaulting the port to <c>5001</c> when the value carries none.</returns>
+    private static (string Host, string Port) SplitHostPort(string server)
     {
-        var holder = new SharpCoreDBConnection(connectionString);
-        string sessionId;
-        string? token;
-        try
+        if (server.Contains("://", StringComparison.Ordinal))
+        {
+            var uri = new Uri(server);
+            return (uri.Host, uri.Port > 0 ? uri.Port.ToString(CultureInfo.InvariantCulture) : "5001");
+        }
+
+        var separator = server.LastIndexOf(':');
+        return separator > 0
+            ? (server[..separator], server[(separator + 1)..])
+            : (server, "5001");
+    }
+
+    /// <summary>
+    /// Issue #566: a connection that closes gracefully must end its server session, releasing the shared
+    /// storage transaction it holds so a later client can begin one without waiting for the 30-minute reaper.
+    /// Before the fix the .NET client never sent <c>Disconnect</c> on <c>DisposeAsync</c>, so the next
+    /// <c>BeginTransaction</c> failed with <c>"Batch update already active."</c> until expiry. The
+    /// vanished-client path (#563, no close at all) is pinned in-process by <c>SessionAbandonmentTests</c>;
+    /// waiting out the reaper does not belong in a release gate.
+    /// </summary>
+    private static async Task CheckGracefulCloseReleasesTransaction(string connectionString)
+    {
+        await using (var holder = new SharpCoreDBConnection(connectionString))
         {
             await holder.OpenAsync();
-            sessionId = holder.SessionId ?? throw new InvalidOperationException("holder session id missing");
-            token = holder.AccessToken;
-            _ = await holder.BeginTransactionAsync(); // deliberately left open
+            _ = await holder.BeginTransactionAsync(); // deliberately left open; DisposeAsync must end the session
         }
-        finally
-        {
-            await holder.DisposeAsync(); // channel dropped; the session is now abandoned server-side
-        }
-
-        var scheme = useTls.Equals("true", StringComparison.OrdinalIgnoreCase) ? "https" : "http";
-        var address = server.Contains("://", StringComparison.Ordinal) ? server : $"{scheme}://{server}";
-
-        using var handler = new SocketsHttpHandler();
-        handler.SslOptions.RemoteCertificateValidationCallback = (_, _, _, _) => true;
-        using var channel = GrpcChannel.ForAddress(address, new GrpcChannelOptions { HttpHandler = handler });
-        var raw = new DatabaseService.DatabaseServiceClient(channel);
-
-        var headers = new Metadata();
-        if (!string.IsNullOrEmpty(token))
-        {
-            headers.Add("authorization", $"Bearer {token}");
-        }
-
-        var disconnect = await raw.DisconnectAsync(new DisconnectRequest { SessionId = sessionId }, headers);
-        Expect(disconnect.Success, "disconnect did not release the session");
 
         await using var contender = new SharpCoreDBConnection(connectionString);
         await contender.OpenAsync();
@@ -266,6 +257,10 @@ internal static class Program
         await transaction.RollbackAsync();
     }
 
+    /// <summary>
+    /// Exercises the monitoring RPCs and asserts that a still-unimplemented RPC answers <c>Unimplemented</c> with a
+    /// non-empty detail (issue #555). Uses a raw protocol client because the ADO.NET client does not wrap these.
+    /// </summary>
     private static async Task CheckRpcSurface(string server, string useTls, SharpCoreDBConnection connection)
     {
         var scheme = useTls.Equals("true", StringComparison.OrdinalIgnoreCase) ? "https" : "http";

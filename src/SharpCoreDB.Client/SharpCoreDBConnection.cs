@@ -170,7 +170,13 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
     }
 
     /// <summary>
-    /// Closes the connection.
+    /// Closes the connection, ending its server session first (issue #566).
+    /// <para>
+    /// A graceful close sends a best-effort <c>Disconnect</c> before dropping the channel, so the session
+    /// — and the shared storage transaction it may hold — is released immediately instead of lingering
+    /// until the server's 30-minute reaper. A client that truly vanishes (no close, killed process,
+    /// dropped network) is still reclaimed by that reaper, which is the #563 guarantee.
+    /// </para>
     /// </summary>
     public async Task CloseAsync()
     {
@@ -184,6 +190,30 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
             _state = ConnectionState.Closed;
         }
 
+        await DisconnectSessionBestEffortAsync(CancellationToken.None).ConfigureAwait(false);
+        await CleanupResourcesAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Ends this connection's server session explicitly (issue #566), releasing the storage transaction it
+    /// may hold so a later <c>BeginTransaction</c> from any session can proceed without waiting for the
+    /// 30-minute reaper. The attempt is best effort: a channel that is already gone, or a session the
+    /// server already reaped, never makes this method throw. The connection is closed afterwards.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token for the disconnect attempt.</param>
+    public async Task DisconnectAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_stateLock)
+        {
+            if (_state == ConnectionState.Closed)
+            {
+                return;
+            }
+
+            _state = ConnectionState.Closed;
+        }
+
+        await DisconnectSessionBestEffortAsync(cancellationToken).ConfigureAwait(false);
         await CleanupResourcesAsync().ConfigureAwait(false);
     }
 
@@ -287,6 +317,40 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
         }
 
         return headers;
+    }
+
+    /// <summary>
+    /// Sends a best-effort <c>Disconnect</c> for the current session while the client, channel, session id
+    /// and token are still available (issue #566). Failures are swallowed on purpose — the connection is
+    /// closing, so a dead channel must not turn <see cref="DisposeAsync"/> into a throwing path — and a
+    /// short internal timeout keeps a half-open channel from stalling the close. The server's reaper stays
+    /// the fallback for a client that disappears without ever calling this (issue #563).
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token supplied by an explicit <see cref="DisconnectAsync"/>.</param>
+    private async Task DisconnectSessionBestEffortAsync(CancellationToken cancellationToken)
+    {
+        var client = _client;
+        var sessionId = SessionId;
+        if (client is null || string.IsNullOrWhiteSpace(sessionId) || cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(2));
+
+            _ = await client.DisconnectAsync(
+                new DisconnectRequest { SessionId = sessionId },
+                headers: CreateAuthHeaders(),
+                cancellationToken: timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Best effort: a vanished channel or an already-reaped session must not make Close/Dispose throw.
+            // The server's 30-minute expiry sweep (#563) still reclaims a client that truly disappeared.
+        }
     }
 
     private async Task CleanupResourcesAsync()
