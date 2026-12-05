@@ -172,6 +172,19 @@ jobs:
         CI: "true"
         GITHUB_ACTIONS: "true"
 
+    - name: Test SharpCoreDB.Server.IntegrationTests
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p ./TestResults/SharpCoreDB.Server.IntegrationTests
+        tests/SharpCoreDB.Server.IntegrationTests/bin/Release/net11.0/SharpCoreDB.Server.IntegrationTests \
+          -filterVSTest "${{ env.CI_TEST_FILTER }}" \
+          -result-trx "./TestResults/SharpCoreDB.Server.IntegrationTests/SharpCoreDB.Server.IntegrationTests.trx"
+      timeout-minutes: 20
+      env:
+        CI: "true"
+        GITHUB_ACTIONS: "true"
+
     # When a suite fails, surface the failing test names as annotations. A run's raw log needs an
     # authenticated download, so a red macOS/Linux run otherwise reports only "exit code 1" to anyone
     # reading it through the API; these `::error::` lines become check-run annotations that are public,
