@@ -990,7 +990,14 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         foreach (Match match in ReferentialActionRegex.Matches(definition))
         {
-            var action = Regex.Replace(match.Groups[2].Value, @"\s+", " ").ToUpperInvariant() switch
+            // Collapse the whitespace the pattern allows (`SET   NULL`) without a second, untimed Regex call: the
+            // static Regex.Replace overload has no timeout, which is what rule S6444 flags (and what a bounded
+            // budget on attacker-shaped input is about). Split on any whitespace instead.
+            var actionText = string.Join(
+                ' ',
+                match.Groups[2].Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+            var action = actionText.ToUpperInvariant() switch
             {
                 "CASCADE" => FkAction.Cascade,
                 "SET NULL" => FkAction.SetNull,
