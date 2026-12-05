@@ -66,4 +66,6 @@ guarantee that an abandoned session can never poison the database. B2 stays a re
 
 - `SessionManager.RemoveSessionAsync` rolls back an active storage transaction on every removal path.
 - `SessionReaperService` schedules the 30-minute expiry sweep.
-- `SessionAbandonmentTests` pins both, and `ServerProbe` guards the published image.
+- The .NET client sends a best-effort `Disconnect` on `CloseAsync`/`DisposeAsync` (#566), so the common graceful
+  case releases the transaction immediately rather than waiting for the reaper.
+- `SessionAbandonmentTests` pins both removal paths, and `ServerProbe` guards the published image.
