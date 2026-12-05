@@ -182,6 +182,30 @@ public sealed class TableDdlGeneratorTests : IDisposable
     public void ToSqlAction_MapsTheMetadataSpellingToTheSqlClause(string action, string? expected)
         => Assert.Equal(expected, TableDdlGenerator.ToSqlAction(action));
 
+    [Theory]
+    [InlineData(DataType.Integer, "INTEGER")]
+    [InlineData(DataType.Long, "BIGINT")]
+    [InlineData(DataType.Real, "REAL")]
+    [InlineData(DataType.Blob, "BLOB")]
+    [InlineData(DataType.Boolean, "BOOLEAN")]
+    [InlineData(DataType.DateTime, "DATETIME")]
+    [InlineData(DataType.Decimal, "DECIMAL")]
+    [InlineData(DataType.Guid, "GUID")]
+    [InlineData(DataType.Ulid, "ULID")]
+    [InlineData(DataType.RowRef, "ROWREF")]
+    [InlineData(DataType.Vector, "VECTOR")]
+    [InlineData(DataType.String, "TEXT")]
+    public void ToSqlTypeName_ForEveryEngineType_MapsToItsCanonicalName(DataType type, string expected)
+        => Assert.Equal(expected, TableDdlGenerator.ToSqlTypeName(type));
+
+    [Theory]
+    [InlineData("Integer", "INTEGER")]
+    [InlineData("string", "TEXT")]
+    [InlineData("VARCHAR(10)", "VARCHAR(10)")]
+    [InlineData(null, "TEXT")]
+    public void ToSqlTypeName_ForAReportedTypeName_MapsItOrKeepsIt(string? typeName, string expected)
+        => Assert.Equal(expected, TableDdlGenerator.ToSqlTypeName(typeName));
+
     private IDatabase Open(string mode, string name)
     {
         var safeName = name.Replace(' ', '_');
