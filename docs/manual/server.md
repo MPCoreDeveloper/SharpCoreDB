@@ -91,3 +91,22 @@ and `check_constraints` — and the PostgreSQL-wire catalog answers them by exec
 describe one table differently. Errors: an invalid session is `UNAUTHENTICATED`, a database mismatch is
 `PERMISSION_DENIED`, and a transport-level failure is `INTERNAL` with the engine's message.
 
+
+## 9.8 Transactions
+
+`rpc BeginTransaction` opens a **real** storage transaction on the shared engine — `CommitTransaction` persists
+it and `RollbackTransaction` discards it — so a client's statements run inside it instead of autocommitting
+(#560). Only one storage transaction can be open per database at a time; a second `BeginTransaction` answers
+`FAILED_PRECONDITION`.
+
+A transaction never outlives its session. `SessionManager.RemoveSessionAsync` rolls an active transaction back
+before dropping the session, so **every** removal path behaves the same: the explicit `Disconnect` RPC, the
+30-minute expiry sweep (`SessionReaperService`), tenant quota cleanup and the REST session endpoints. A client
+that disappears without `Disconnect` (crash, killed process, dropped network) therefore cannot leave the
+database in batch mode and block the next client's `BeginTransaction` with *"Batch update already active."*
+(#563). The recovery bound for a vanished client is the 30-minute session timeout.
+
+> Per-session concurrency — two sessions holding independent transactions at the same time — needs a
+> storage-engine change (the buffer and WAL are single-transaction today). The options and trade-offs are in
+> [`PER_SESSION_TRANSACTION_ISOLATION.md`](../server/PER_SESSION_TRANSACTION_ISOLATION.md).
+

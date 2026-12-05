@@ -1,6 +1,6 @@
 # SharpCoreDB Documentation Index
 
-**Status:** Active documentation set (`2.3.1` — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
+**Status:** Active documentation set (`2.3.5` — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
 
 ## 0. Manual (start here)
 
@@ -23,9 +23,11 @@ guide explaining when SharpCoreDB is fastest.
 
 ## 0b. Release notes
 
-- `CHANGELOG.md` — **authoritative release history**; `[2.3.1]` (the transaction/ALTER patch), `[2.3.0]`
-  (schema discovery, issue #546), `[2.2.1]`, `[2.2.0]`, and the v2.1 line below
-- `../ROADMAP.md` — **what shipped** (v1.x → 2.3.1) and what is planned (v2.4 / v2.5)
+- `CHANGELOG.md` — **authoritative release history**; `[2.3.5]` (the #563 session-removal fix), `[2.3.4]`
+  (toolchain/tests/CI), `[2.3.3]` (server-mode correctness, #553–#560), `[2.3.2]` (container release path, #550),
+  `[2.3.1]` (the transaction/ALTER patch), `[2.3.0]` (schema discovery, issue #546), `[2.2.1]`, `[2.2.0]`, and
+  the v2.1 line below
+- `../ROADMAP.md` — **what shipped** (v1.x → 2.3.5) and what is planned (v2.4 / v2.5)
 - `2.1.0-RC.3_WHAT_CHANGED.md` — **what's new in 2.1.0-RC.3** (net11.0 / C# 15 RC: the
   inline-capacity default, the overflow-arena write path, the fair-PK UPDATE/DELETE position, plus
   the full validation table and the honest remaining gaps)
@@ -38,7 +40,7 @@ guide explaining when SharpCoreDB is fastest.
 ## 1. Project Entry Points
 
 - `../README.md`
-- `../ROADMAP.md` — shipped vs planned (current line 2.3.1)
+- `../ROADMAP.md` — shipped vs planned (current line 2.3.5)
 - `../Examples/README.md` — runnable end-to-end samples (CQRS, EventSourcing, EF Core, FluentMigrator, multi-tenant server, OrchardCore/CRUD web, GraphRAG AI assistant)
 - `README.md`
 - `FEATURE_MATRIX.md`
@@ -110,6 +112,8 @@ guide explaining when SharpCoreDB is fastest.
 - `server/CONFIGURATION_SCHEMA.md`
 - `server/SECURITY.md`
 - `server/SYSTEM_DATABASES_SECURITY.md`
+- `server/PER_SESSION_TRANSACTION_ISOLATION.md` — why true concurrent per-session transactions need a
+  storage-engine change, and the B1/B2 options (tracked from #563)
 
 ## 5. Storage and Engine Internals
 

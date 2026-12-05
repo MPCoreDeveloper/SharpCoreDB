@@ -5,6 +5,30 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.5] - 2026-12-05
+
+> **Issue #563 — an abandoned session no longer keeps the storage transaction open.** `BeginTransaction`
+> opens a storage transaction on the shared `Database` (2.3.3, #560), but only `Commit`, `Rollback` and the
+> explicit `Disconnect` used to release it. A client that disappeared without `Disconnect` (crash, killed
+> process, dropped network, 30-minute expiry, quota cleanup) left the database in batch mode for the life of
+> the process, so every later `BeginTransaction` from **any** session failed with
+> `FailedPrecondition: "Batch update already active."`.
+
+### Fixed
+- **`SessionManager.RemoveSessionAsync` rolls back the session's active storage transaction before dropping
+  it.** Every removal path (gRPC `Disconnect`, expiry, quota cleanup, REST) funnels through it, so they now
+  behave identically and `DatabaseService.Disconnect` is a thin caller. Refs #563.
+- **`SessionReaperService` schedules `CleanupExpiredSessionsAsync`.** The 30-minute sweep existed but nothing
+  called it, so an abandoned session was never reaped. It now runs every minute (matching the 30-minute
+  session timeout) and releases the transaction of every session it removes. Refs #563.
+
+### Tests
+- `SessionAbandonmentTests` (3 facts) — session removal, the expiry sweep, and the cleared batch flag. All 3
+  failed on the pre-fix sources with the exact `"Batch update already active."` status and pass after.
+- `SharpCoreDB.ServerProbe` gains an "abandoned session releases transaction" check for the release gate.
+- `docs/server/PER_SESSION_TRANSACTION_ISOLATION.md` records why true concurrent per-session transactions
+  need a storage-engine change and is tracked separately (not part of this fix).
+
 ## [2.3.4] - 2026-12-05
 
 > **The 2.3.3 server fixes, plus the modern toolchain, tests and release gates.** 2.3.3 shipped the eight

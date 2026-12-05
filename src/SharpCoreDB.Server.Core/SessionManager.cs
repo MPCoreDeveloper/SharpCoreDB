@@ -191,24 +191,53 @@ public sealed class SessionManager(
     }
 
     /// <summary>
-    /// Removes a session.
+    /// Removes a session, releasing any storage transaction it still holds.
+    /// <para>
+    /// Issue #563: the storage transaction lives on the shared <c>Database</c>, not on the session, so
+    /// dropping a session without rolling that transaction back left the whole server process in batch mode
+    /// and made every later <c>BeginTransaction</c> fail with <c>"Batch update already active."</c>. Only the
+    /// explicit <c>Disconnect</c> RPC used to roll back. Every removal path (disconnect, 30-minute expiry,
+    /// quota cleanup, REST) funnels through this method, so the rollback belongs here — <c>Disconnect</c> is
+    /// a thin caller.
+    /// </para>
     /// </summary>
     /// <param name="sessionId">Session identifier.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    public Task RemoveSessionAsync(string sessionId, CancellationToken cancellationToken = default)
+    public async Task RemoveSessionAsync(string sessionId, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(sessionId);
 
-        if (_sessions.TryRemove(sessionId, out var session))
+        if (!_sessions.TryRemove(sessionId, out var session))
         {
-            _logger.LogInformation("Removed session {SessionId} for user '{User}'",
-                sessionId, session.UserName ?? "anonymous");
-
-            // Cleanup session resources
-            session.ActiveTransactionId = null;
+            return;
         }
 
-        return Task.CompletedTask;
+        _logger.LogInformation("Removed session {SessionId} for user '{User}'",
+            sessionId, session.UserName ?? "anonymous");
+
+        if (session.HasActiveTransaction)
+        {
+            try
+            {
+                // RollbackStorageTransaction is idempotent: it returns early when no transaction is open, so
+                // calling it here can never turn a clean removal into a failure.
+                await using var connection = await session.DatabaseInstance
+                    .GetConnectionAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                connection.Database.RollbackStorageTransaction();
+            }
+            catch (Exception ex)
+            {
+                // The session is already gone; a rollback failure must not resurrect it or hide the removal.
+                // Log it and continue — a later removal of another session still rolls the engine back.
+                _logger.LogWarning(
+                    ex,
+                    "Rollback of the active transaction failed while removing session {SessionId}",
+                    sessionId);
+            }
+        }
+
+        session.ActiveTransactionId = null;
     }
 
     /// <summary>

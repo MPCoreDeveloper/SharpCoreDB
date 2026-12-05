@@ -232,22 +232,9 @@ public sealed class DatabaseService(
 
         try
         {
-            // Issue #560: an open transaction must not leak past the session. Roll it back before the session (and
-            // its ActiveTransactionId) disappears.
-            var session = await _sessionManager.GetSessionAsync(request.SessionId, context.CancellationToken).ConfigureAwait(false);
-            if (session?.HasActiveTransaction == true)
-            {
-                try
-                {
-                    await using var connection = await session.DatabaseInstance.GetConnectionAsync(context.CancellationToken).ConfigureAwait(false);
-                    connection.Database.RollbackStorageTransaction();
-                }
-                catch (Exception rollbackEx)
-                {
-                    _logger.LogWarning(rollbackEx, "Rollback on disconnect failed for session {SessionId}", request.SessionId);
-                }
-            }
-
+            // Issue #563: the transaction rollback now lives in SessionManager.RemoveSessionAsync, so every
+            // removal path (disconnect, expiry, quota cleanup, REST) behaves identically and this handler is a
+            // thin caller. Issue #560's guarantee — an open transaction never leaks past its session — holds.
             await _sessionManager.RemoveSessionAsync(request.SessionId, context.CancellationToken);
             _metricsCollector.DecrementActiveSessions();
             var elapsed = Stopwatch.GetElapsedTime(start);

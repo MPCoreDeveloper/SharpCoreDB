@@ -369,6 +369,9 @@ builder.Services.AddSingleton<TenantBackupRestoreService>();
 builder.Services.AddSingleton<TenantMigrationPlanningService>();
 builder.Services.AddSingleton<PgCatalogService>();
 builder.Services.AddSingleton<SessionManager>();
+// Issue #563: CleanupExpiredSessionsAsync existed but nothing scheduled it, so a vanished client's storage
+// transaction was never released. The reaper runs the sweep; the rollback itself is in RemoveSessionAsync.
+builder.Services.AddHostedService<SharpCoreDB.Server.SessionReaperService>();
 builder.Services.AddSingleton<RbacService>();
 builder.Services.AddSingleton<UserAuthenticationService>();
 builder.Services.AddSingleton<TenantAccessAuditStore>();

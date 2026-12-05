@@ -1,15 +1,17 @@
-# SharpCoreDB Feature Matrix (2.3.1)
+# SharpCoreDB Feature Matrix (2.3.5)
 
-> Consolidated feature coverage by package, current for **2.3.1** (`master`, net11.0 / C# 15);
+> Consolidated feature coverage by package, current for **2.3.5** (`master`, net11.0 / C# 15);
 > the v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
-> Status at 2.3.1 (2026-12-04): core suite **3 153 / 0 failed / 1 skipped**, server integration
-> **219 / 0 / 0**, `SharpCoreDB.CI.slnf` **0 errors** · Native AOT smoke verified (exit 0).
+> Status at 2.3.5 (2026-12-05): core suite **3 156 / 0 failed / 1 skipped**, server integration
+> **294 / 0 / 0**, `SharpCoreDB.CI.slnf` **0 errors** · Native AOT smoke verified (exit 0).
+> 2.3.5 carries the **#563** fix (session removal releases an open transaction; the expiry sweep is now
+> scheduled) — see [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.5]`.
 >
 > **What is new since 2.1.0:** schema discovery for clients (issue #546 — key identity, `PRAGMA table_info`,
 > `information_schema` constraint views, gRPC `GetSchema`, REST `/schema`), `CREATE TABLE … DEFAULT` persisted
 > on both layouts, single-file `ALTER TABLE` persistence, the manifest-v2 / sealed-artifact round, and the
 > 2.2.x dependency + SQLite-expression-parity releases. See
-> [`CHANGELOG.md`](CHANGELOG.md) › `[2.2.0]`, `[2.2.1]`, `[2.3.0]`, `[2.3.1]`.
+> [`CHANGELOG.md`](CHANGELOG.md) › `[2.2.0]`, `[2.2.1]`, `[2.3.0]`, `[2.3.1]`, `[2.3.2]`, `[2.3.3]`, `[2.3.4]`.
 >
 > ⚠️ **Single-file mode SQL limitations**: `.scdb` single-file mode does **not** support JOIN,
 > GROUP BY, subqueries, aggregates, DELETE without WHERE, and other advanced SQL. Full matrix:
@@ -109,13 +111,26 @@
 | DDL | `CREATE TABLE … DEFAULT` (constants, folded constants, `CURRENT_TIMESTAMP`/`GETDATE`/`GETUTCDATE`/`NEWID`/`NEWSEQUENTIALID`) parsed, enforced and persisted on both layouts; column-level `REFERENCES`; `ALTER TABLE` ADD/DROP/RENAME COLUMN and `RENAME TO` persisted on both layouts, with existing rows rewritten under the new column set. |
 | Paging and ordering | `LIMIT n`, `LIMIT n OFFSET m`, `LIMIT m, n`, `LIMIT -1 OFFSET m`, `LIMIT 0`; a bare `OFFSET` is rejected (SQLite's syntax error) rather than ignored; `ORDER BY` reads the whole list — direction, expressions, aliases, ordinals, `COLLATE`, `NULLS FIRST|LAST`, quoted identifiers; clause keywords are matched case-insensitively. |
 
+## Server mode (2.3.2 – 2.3.5)
+
+| Surface | Contract |
+|---------|----------|
+| gRPC transactions | `BeginTransaction` opens a real storage transaction on the engine, `CommitTransaction` persists it, `RollbackTransaction` discards it — no more autocommit statements behind a transaction API (#560). One storage transaction per database at a time; a second `BeginTransaction` answers `FailedPrecondition`. |
+| Session removal | a session that ends — `Disconnect`, 30-minute expiry, quota cleanup or REST — rolls back its active storage transaction before it is dropped (`SessionManager.RemoveSessionAsync`). An abandoned client no longer leaves the database in batch mode for the life of the process (#563, 2.3.5). |
+| Session reaping | `SessionReaperService` runs `CleanupExpiredSessionsAsync` every minute against the 30-minute session timeout, so the expiry path is actually scheduled (#563, 2.3.5). |
+| Catalog over gRPC | `sqlite_master`/`sqlite_schema` answered from the engine metadata, honouring the SELECT projection and `ORDER BY`, with real `CREATE` DDL (#558). |
+| Result shape | zero-row results still carry their projection (#554); column metadata reports real types (#556); `rowsAffected` is the engine's own count (#557). |
+| Client schema | `SharpCoreDBConnection.GetSchemaAsync` calls the `GetSchema` RPC with the session's own token (#559). |
+| Observability | `GetServerInfo` and `GetMetrics` implemented; unimplemented RPCs answer `UNIMPLEMENTED` with an actionable message (#555). |
+| Release gate | `tools/SharpCoreDB.ServerProbe` exercises a published image with only the client stack, wired into `docker-publish.yml` (#553). |
+
 ## Quality and compatibility summary
 
-- **3,153 core tests / 0 failures / 1 skipped** at 2.3.1 (server integration 219 / 0 / 0; 17 test projects in total)
+- **3,156 core tests / 0 failures / 1 skipped** at 2.3.5 (server integration 294 / 0 / 0; 17 test projects in total)
 - **Native AOT smoke test** publishes and runs successfully (CREATE/INSERT/query/StructRow/reopen, exit 0)
-- 2.x is **drop-in backward compatible** with 1.9.x — no public API breaking changes; 2.3.0/2.3.1 add
+- 2.x is **drop-in backward compatible** with 1.9.x — no public API breaking changes; 2.3.x add
   members and proto fields, they remove none
-- **.NET 11 / C# 15 is the `master` line (2.3.1)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
+- **.NET 11 / C# 15 is the `master` line (2.3.5)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
 
 ## Related docs
 

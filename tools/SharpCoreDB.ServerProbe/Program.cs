@@ -136,6 +136,11 @@ internal static class Program
             Expect(after == before, $"rollback kept a row: before={before}, after={after}");
         });
 
+        await Check("session removal releases an open transaction (#563)", async () =>
+        {
+            await CheckSessionRemovalReleasesTransaction(connectionString, server, useTls);
+        });
+
         await Check("monitoring + unimplemented surface (#555)", async () =>
         {
             await CheckRpcSurface(server, useTls, connection);
@@ -208,6 +213,59 @@ internal static class Program
     /// Exercises the monitoring RPCs and asserts that a still-unimplemented RPC answers <c>Unimplemented</c> with a
     /// non-empty detail (issue #555). Uses a raw protocol client because the ADO.NET client does not wrap these.
     /// </summary>
+    /// <summary>
+    /// Issue #563: a session that ends must release the storage transaction it opened, so a later client can
+    /// still begin one. The .NET client never sends <c>Disconnect</c> on close, so this abandons a holder
+    /// connection with a transaction open and then ends its session through the server's <c>Disconnect</c> RPC
+    /// — the same removal path expiry, quota cleanup and REST use. On the pre-fix sources the storage
+    /// transaction lived on the shared database and outlived the session, so the next
+    /// <c>BeginTransaction</c> failed with <c>"Batch update already active."</c>
+    /// <para>
+    /// The expiry/reaper path itself is pinned in-process by
+    /// <c>SessionAbandonmentTests.CleanupExpiredSessions_WithAbandonedTransaction_ReleasesIt</c>; waiting
+    /// out the 30-minute session timeout would not belong in a release gate.
+    /// </para>
+    /// </summary>
+    private static async Task CheckSessionRemovalReleasesTransaction(string connectionString, string server, string useTls)
+    {
+        var holder = new SharpCoreDBConnection(connectionString);
+        string sessionId;
+        string? token;
+        try
+        {
+            await holder.OpenAsync();
+            sessionId = holder.SessionId ?? throw new InvalidOperationException("holder session id missing");
+            token = holder.AccessToken;
+            _ = await holder.BeginTransactionAsync(); // deliberately left open
+        }
+        finally
+        {
+            await holder.DisposeAsync(); // channel dropped; the session is now abandoned server-side
+        }
+
+        var scheme = useTls.Equals("true", StringComparison.OrdinalIgnoreCase) ? "https" : "http";
+        var address = server.Contains("://", StringComparison.Ordinal) ? server : $"{scheme}://{server}";
+
+        using var handler = new SocketsHttpHandler();
+        handler.SslOptions.RemoteCertificateValidationCallback = (_, _, _, _) => true;
+        using var channel = GrpcChannel.ForAddress(address, new GrpcChannelOptions { HttpHandler = handler });
+        var raw = new DatabaseService.DatabaseServiceClient(channel);
+
+        var headers = new Metadata();
+        if (!string.IsNullOrEmpty(token))
+        {
+            headers.Add("authorization", $"Bearer {token}");
+        }
+
+        var disconnect = await raw.DisconnectAsync(new DisconnectRequest { SessionId = sessionId }, headers);
+        Expect(disconnect.Success, "disconnect did not release the session");
+
+        await using var contender = new SharpCoreDBConnection(connectionString);
+        await contender.OpenAsync();
+        await using var transaction = await contender.BeginTransactionAsync();
+        await transaction.RollbackAsync();
+    }
+
     private static async Task CheckRpcSurface(string server, string useTls, SharpCoreDBConnection connection)
     {
         var scheme = useTls.Equals("true", StringComparison.OrdinalIgnoreCase) ? "https" : "http";
