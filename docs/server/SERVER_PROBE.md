@@ -18,6 +18,7 @@ the test suites.
 | Schema | `GetSchema` returns the table with its columns/constraints/indexes | #559 |
 | Transaction | `Begin → INSERT → Rollback` leaves no row | #560 |
 | Surface | `GetServerInfo`/`GetMetrics` answer; an unimplemented RPC answers `Unimplemented` **with a message** | #555 |
+| Session removal | an abandoned session releases its storage transaction; a fresh client can begin | #563 |
 
 ## Running it
 
@@ -25,7 +26,7 @@ The server refuses to start without a TLS certificate, so use the wrapper script
 for `/health`, runs the probe, then tears the container down):
 
 ```pwsh
-./scripts/run-server-probe.ps1 -Image ghcr.io/mpcoredeveloper/sharpcoredb-server:2.3.3 -Version 2.3.3 `
+./scripts/run-server-probe.ps1 -Image ghcr.io/mpcoredeveloper/sharpcoredb-server:2.3.5 -Version 2.3.5 `
     -CertDir ./certs -ProbePassword $env:SERVER_PROBE_PASSWORD
 ```
 
@@ -37,7 +38,7 @@ $env:SHARPCOREDB_DATABASE  = 'master'
 $env:SHARPCOREDB_USER      = 'admin'
 $env:SHARPCOREDB_PASSWORD  = '<password>'
 $env:SHARPCOREDB_TLS       = 'true'
-$env:SHARPCOREDB_EXPECTED_VERSION = '2.3.3'   # optional
+$env:SHARPCOREDB_EXPECTED_VERSION = '2.3.5'   # optional
 dotnet run --project tools/SharpCoreDB.ServerProbe/SharpCoreDB.ServerProbe.csproj -c Release
 ```
 

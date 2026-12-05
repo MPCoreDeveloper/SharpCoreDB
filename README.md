@@ -24,11 +24,37 @@ Use it when you need:
 - Fast embedded storage with **AES-256-GCM encryption** and ACID guarantees
 - A secure network database via **gRPC (HTTP/2 + HTTP/3)**
 - Built-in **vector search**, **advanced analytics**, and **GraphRAG/graph algorithms**
-- A production-focused stack validated by the core suite (**3 153 / 0 failed / 1 skipped**), the server
-  integration suite (**219 / 0 / 0**) and the regression canaries — all measured 2026-12-04 — including the
+- A production-focused stack validated by the core suite (**3 156 / 0 failed / 1 skipped**), the server
+  integration suite (**294 / 0 / 0**) and the regression canaries — all measured 2026-12-05 — including the
   write-path regression gate and the reopen round-trip matrix
 
-> **Current release: v2.3.1 (2026-12-04) — the .NET 11 / C# 15 line, on `master`.** A patch on top of 2.3.0,
+> **Current release: v2.3.5 (2026-12-05) — the .NET 11 / C# 15 line, on `master`.** The **#563 fix**: an
+> abandoned session (crash, killed client, dropped network, 30-minute expiry) no longer leaves the storage
+> transaction open. Every session-removal path — `Disconnect`, expiry, quota cleanup, REST — rolls it back
+> through `SessionManager.RemoveSessionAsync`, and `SessionReaperService` finally schedules the expiry sweep
+> that nothing called before. Pinned by `SessionAbandonmentTests` (3 facts; all 3 failed on the pre-fix
+> sources with the exact `"Batch update already active."` status) and a new `ServerProbe` gate check.
+> Validated by the core suite **3 156 / 0 failed / 1 skipped** and the server integration suite **294 / 0 / 0**.
+> Full notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.5]`.
+>
+> **What changed between the 2.3.x versions** (per-version detail in
+> [`docs/CHANGELOG.md`](docs/CHANGELOG.md) and the release history in [`ROADMAP.md`](ROADMAP.md)):
+>
+> - **2.3.5 (2026-12-05) — the #563 fix.** Abandoned sessions release their storage transaction; the
+>   expiry sweep is scheduled (details below).
+> - **2.3.4 (2026-12-05) — toolchain, tests, CI.** C# 15 pinned as GA; server-core unit tests + Stryker
+>   coverage; the server integration suite (294 tests) wired into CI; one Windows-only test made deterministic.
+> - **2.3.3 (2026-12-04) — server-mode correctness (#553–#560).** Real gRPC transactions (#560),
+>   `sqlite_master` over gRPC (#558), zero-row projections (#554), real column types + bounded execution
+>   (#556), real `rowsAffected` (#557), client `GetSchema` (#559), the monitoring RPCs (#555) and the
+>   `ServerProbe` release gate (#553).
+> - **2.3.2 (2026-12-04) — the container release path (#550).** Default `docker run` startup fixed (duplicate
+>   `master`), gRPC `Connect` made public, the minted JWT returned in `ConnectResponse`, and the grant check
+>   aligned; the image is produced by the release itself.
+> - **2.3.1 (2026-12-04) — the transaction/ALTER patch (#546).** Five defects found by re-running #546's own
+>   cases against the **published** 2.3.0 (details in the section below).
+>
+> **Previous release — v2.3.1 (2026-12-04) — the .NET 11 / C# 15 line, on `master`.** A patch on top of 2.3.0,
 > and the reason the closing rule exists: re-running
 > [issue #546](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/546)'s own cases against the **published**
 > 2.3.0 packages found five defects that "fixed in master" had not caught. A committed ADO.NET transaction made
@@ -146,13 +172,13 @@ Use it when you need:
 
 ## Requirements and the two release lines
 
-| | **v2.3.1 — this line (`master`)** | **v2.0.0.3 — parked line (`release/v2.0`)** |
+| | **v2.3.5 — this line (`master`)** | **v2.0.0.3 — parked line (`release/v2.0`)** |
 |---|---|---|
 | Target framework | `net11.0` only (every project under `src`) | `net10.0` |
-| Language | C# 15 (`LangVersion=preview`, always on) | C# 14 |
+| Language | C# 15 (`LangVersion=15.0`, GA) | C# 14 |
 | SDK | .NET 11 GA, pinned in `global.json` (`11.0.100`, `rollForward: latestPatch`) | .NET 10 (`10.0.x`) |
 | Pipeline | `.github/workflows/ci.yml` | `.github/workflows/ci-net10.yml` |
-| Packages | `2.3.1` — the 28 packable projects under `src` | `2.0.0.3` |
+| Packages | `2.3.5` — the 28 packable projects under `src` | `2.0.0.3` |
 | Status | current release, receives new work | servicing only |
 
 - **Pick one line per solution.** The package references are line-specific: a `net10.0` project uses the
@@ -188,7 +214,38 @@ Use it when you need:
 
 ---
 
-## What's new in v2.3.1 (current release)
+## What's new in v2.3.5 (current release)
+
+**The #563 fix — an abandoned session can no longer poison the database.** `BeginTransaction` opens a storage
+transaction on the shared `Database`, but only `Commit`, `Rollback` and the explicit `Disconnect` used to release
+it, so a client that vanished (crash, killed process, dropped network) left the database in batch mode for the
+life of the process and every later `BeginTransaction` failed with `"Batch update already active."`. Every
+session-removal path now rolls the transaction back through `SessionManager.RemoveSessionAsync`, and
+`SessionReaperService` finally schedules the 30-minute expiry sweep that nothing called before. Pinned by
+`SessionAbandonmentTests` (3 facts; all 3 failed red before the fix) and a new `ServerProbe` release-gate check.
+Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.5]`.
+
+### v2.3.4 — toolchain, tests and CI
+
+**The modern toolchain and the release discipline.** C# 15 pinned as GA (no longer "preview"), a full unit-test
+suite for the 2.3.3 server-core code (`SqlProjection` 92.3%, `SqliteMasterQuery` 91.5%, `SchemaCatalog` 95.3%),
+`SharpCoreDB.Server.IntegrationTests` (**294 tests**) wired into `SharpCoreDB.CI.slnf` so it runs on
+Windows/macOS/Linux, a `server-core` Stryker slice, and one Windows-only test made deterministic.
+
+### v2.3.3 — server-mode correctness
+
+**The eight defects found while moving a real client (SCDMS) onto 2.3.2.** Real gRPC transactions (#560),
+`sqlite_master` over gRPC (#558), zero-row projections (#554), real column types and bounded execution (#556),
+real `rowsAffected` (#557), client `GetSchema` (#559), the monitoring RPCs with an honest `UNIMPLEMENTED` (#555)
+and the consumer-shaped `ServerProbe` release gate (#553).
+
+### v2.3.2 — the container release path
+
+**The published image could not be used end-to-end (#550).** A default `docker run` died on a duplicate `master`
+registration, gRPC `Connect` was never public, the minted JWT was discarded, and the grant check denied every
+grant-less principal — all fixed, and the image is now produced by the release itself.
+
+### v2.3.1 — the transaction/ALTER patch
 
 **The patch that re-ran the reporter's cases against the package they would actually install.** Publishing 2.3.0
 was not the end of issue #546: executing its own snippet against the NuGet artifact found five defects that the
@@ -478,7 +535,7 @@ Headline changes, grouped by area. Everything below is in the shipped `2.1.0` pa
 ### 1) Embedded mode
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.1
+dotnet add package SharpCoreDB --version 2.3.5
 ```
 
 ```csharp
@@ -515,8 +572,8 @@ gRPC endpoint: `https://localhost:5001`
 Install client/server packages:
 
 ```bash
-dotnet add package SharpCoreDB.Server.Core --version 2.3.1
-dotnet add package SharpCoreDB.Client --version 2.3.1
+dotnet add package SharpCoreDB.Server.Core --version 2.3.5
+dotnet add package SharpCoreDB.Client --version 2.3.5
 ```
 
 > The server host is a standalone executable (`src/SharpCoreDB.Server`), distributed as the
@@ -547,47 +604,47 @@ dotnet add package SharpCoreDB.Client --version 2.3.1
 
 ## Available NuGet packages
 
-### v2.3.1 — current release (`master`, net11.0 / C# 15)
+### v2.3.5 — current release (`master`, net11.0 / C# 15)
 
 ```bash
 # Core
-dotnet add package SharpCoreDB --version 2.3.1
+dotnet add package SharpCoreDB --version 2.3.5
 
 # Server/client
-dotnet add package SharpCoreDB.Server.Core --version 2.3.1
-dotnet add package SharpCoreDB.Server.Protocol --version 2.3.1
-dotnet add package SharpCoreDB.Client --version 2.3.1
-dotnet add package SharpCoreDB.Client.Protocol --version 2.3.1
-dotnet add package SharpCoreDB.Data.Provider --version 2.3.1
+dotnet add package SharpCoreDB.Server.Core --version 2.3.5
+dotnet add package SharpCoreDB.Server.Protocol --version 2.3.5
+dotnet add package SharpCoreDB.Client --version 2.3.5
+dotnet add package SharpCoreDB.Client.Protocol --version 2.3.5
+dotnet add package SharpCoreDB.Data.Provider --version 2.3.5
 
 # Engines and extensions
-dotnet add package SharpCoreDB.Analytics --version 2.3.1
-dotnet add package SharpCoreDB.VectorSearch --version 2.3.1
-dotnet add package SharpCoreDB.Search --version 2.3.1
-dotnet add package SharpCoreDB.HybridSearch --version 2.3.1
-dotnet add package SharpCoreDB.Graph --version 2.3.1
-dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.1
-dotnet add package SharpCoreDB.Distributed --version 2.3.1
-dotnet add package SharpCoreDB.Provider.Sync --version 2.3.1
-dotnet add package SharpCoreDB.Provider.YesSql --version 2.3.1
-dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.1
-dotnet add package SharpCoreDB.Extensions --version 2.3.1
-dotnet add package SharpCoreDB.Identity --version 2.3.1
-dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.1
+dotnet add package SharpCoreDB.Analytics --version 2.3.5
+dotnet add package SharpCoreDB.VectorSearch --version 2.3.5
+dotnet add package SharpCoreDB.Search --version 2.3.5
+dotnet add package SharpCoreDB.HybridSearch --version 2.3.5
+dotnet add package SharpCoreDB.Graph --version 2.3.5
+dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.5
+dotnet add package SharpCoreDB.Distributed --version 2.3.5
+dotnet add package SharpCoreDB.Provider.Sync --version 2.3.5
+dotnet add package SharpCoreDB.Provider.YesSql --version 2.3.5
+dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.5
+dotnet add package SharpCoreDB.Extensions --version 2.3.5
+dotnet add package SharpCoreDB.Identity --version 2.3.5
+dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.5
 
 # Optional architecture packages
-dotnet add package SharpCoreDB.EventSourcing --version 2.3.1
-dotnet add package SharpCoreDB.Projections --version 2.3.1
-dotnet add package SharpCoreDB.CQRS --version 2.3.1
+dotnet add package SharpCoreDB.EventSourcing --version 2.3.5
+dotnet add package SharpCoreDB.Projections --version 2.3.5
+dotnet add package SharpCoreDB.CQRS --version 2.3.5
 
 # Optional functional adapters
-dotnet add package SharpCoreDB.Functional --version 2.3.1
-dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.1
-dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.1
-dotnet add package SharpCoreDB.Functional.Linq2DB --version 2.3.1
+dotnet add package SharpCoreDB.Functional --version 2.3.5
+dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.5
+dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.5
+dotnet add package SharpCoreDB.Functional.Linq2DB --version 2.3.5
 
 # Hosting and tooling
-dotnet add package SharpCoreDB.Aspire.Hosting --version 2.3.1
+dotnet add package SharpCoreDB.Aspire.Hosting --version 2.3.5
 ```
 
 > The 28 commands above are the complete packable set of this line. **`2.3.0` is a stable release**, so
