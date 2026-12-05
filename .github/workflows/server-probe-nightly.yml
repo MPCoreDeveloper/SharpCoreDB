@@ -1,0 +1,117 @@
+name: Server Probe (nightly)
+
+# Consumer-shaped compatibility gate (issue #553). Runs the release probe against the newest published
+# server image on a schedule, so a regression in a fresh image surfaces here — before a consumer (SCDMS)
+# upgrades into it — instead of after the fact. The probe also exercises the client lifecycle
+# (connect → BeginTransaction → DisposeAsync → a fresh client can begin), which is the exact shape that
+# let #563/#566 hide until an upgrade.
+#
+# This is the "spot it earlier" companion to the release gate: docker-publish.yml runs the probe against the
+# image it just pushed (opt-in via SHARPCOREDB_SERVER_PROBE), while this runs it daily against :latest.
+
+on:
+  schedule:
+    - cron: '17 3 * * *' # daily, 03:17 UTC
+  workflow_dispatch:
+    inputs:
+      image:
+        description: 'Server image to probe'
+        required: false
+        default: 'ghcr.io/mpcoredeveloper/sharpcoredb-server:latest'
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  SERVER_IMAGE: ${{ github.event.inputs.image || 'ghcr.io/mpcoredeveloper/sharpcoredb-server:latest' }}
+  SERVER_PORT: '5001'
+  PROBE_USER: admin
+  PROBE_PASSWORD: admin123
+  CERT_PASSWORD: devonly
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
+
+      - name: Setup .NET 11 (GA)
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create a self-signed TLS certificate the client can trust
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p certs
+          openssl req -x509 -newkey rsa:2048 -keyout certs/server.key -out certs/server.crt \
+            -days 2 -nodes -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1'
+          openssl pkcs12 -export -out certs/server.pfx -inkey certs/server.key -in certs/server.crt \
+            -password pass:"$CERT_PASSWORD"
+          chmod 644 certs/server.pfx certs/server.crt
+          # The probe's ADO.NET client validates TLS; on Linux .NET reads the OpenSSL CA store, so add the cert.
+          sudo cp certs/server.crt /usr/local/share/ca-certificates/sharpcoredb-probe.crt
+          sudo update-ca-certificates
+
+      - name: Start the server image
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Server bindings live under "Server:Security", so the env prefix is Server__Security__*.
+          docker run -d --name scdb-probe \
+            -p "${SERVER_PORT}:5001" \
+            -v "$PWD/certs:/app/certs:ro" \
+            -e Server__Security__TlsCertificatePath=/app/certs/server.pfx \
+            -e Server__Security__TlsCertificatePassword="$CERT_PASSWORD" \
+            "$SERVER_IMAGE"
+
+      - name: Wait for health
+        shell: bash
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 30); do
+            if docker exec scdb-probe curl -fsk https://localhost:8443/health >/dev/null 2>&1; then
+              echo "server is healthy"
+              exit 0
+            fi
+            if [ "$(docker inspect -f '{{.State.Status}}' scdb-probe)" = "exited" ]; then
+              break
+            fi
+            sleep 2
+          done
+          docker logs scdb-probe || true
+          echo "server did not become healthy" >&2
+          exit 1
+
+      - name: Run the consumer-shaped probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SHARPCOREDB_SERVER="127.0.0.1:${SERVER_PORT}"
+          export SHARPCOREDB_DATABASE=master
+          export SHARPCOREDB_USER="$PROBE_USER"
+          export SHARPCOREDB_PASSWORD="$PROBE_PASSWORD"
+          export SHARPCOREDB_TLS=true
+          dotnet run --project tools/SharpCoreDB.ServerProbe/SharpCoreDB.ServerProbe.csproj -c Release
+
+      - name: Server logs on failure
+        if: failure()
+        shell: bash
+        run: docker logs scdb-probe || true
+
+      - name: Stop the server
+        if: always()
+        shell: bash
+        run: docker rm -f scdb-probe || true

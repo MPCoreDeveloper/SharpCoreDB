@@ -58,3 +58,8 @@ gated behind the repository variable `SHARPCOREDB_SERVER_PROBE=true` because the
 credentials to boot. Once enabled, a failed check fails the publish job, so a broken image cannot be released.
 Required provisioning: `SERVER_PROBE_CERT_DIR` (runner path to the certificate directory), the
 `SERVER_PROBE_PASSWORD` secret, and optional `SERVER_PROBE_USER` / `SERVER_PROBE_DATABASE` variables.
+
+`.github/workflows/server-probe-nightly.yml` is the "spot it earlier" companion: it runs the same probe daily
+(and on demand) against `ghcr.io/mpcoredeveloper/sharpcoredb-server:latest`. It provisions its own self-signed
+certificate and the image's development `admin` account, so a regression in a fresh image is caught before a
+consumer upgrades into it — the exact class of defect (#563/#566) that used to surface only during an upgrade.

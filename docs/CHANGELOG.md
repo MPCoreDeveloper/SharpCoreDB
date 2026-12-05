@@ -31,6 +31,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ServerProbe`'s session check is now the graceful-close path (`graceful close releases an open transaction
   (#566)`) — no raw `Disconnect` detour — verified end-to-end against the published 2.3.5 image
   (`PROBE OK`, 11/11 checks).
+- `EngineAssemblyVersionTests` (3 facts) — the engine assembly carries a real `AssemblyVersion`,
+  `FileVersion` and `InformationalVersion`. All 3 fail on the pre-fix build (`0.0.0.0`, attributes absent)
+  and pass after.
+
+### Fixed (engine metadata)
+- **The engine assembly now carries its declared version.** `src/SharpCoreDB/SharpCoreDB.csproj` had
+  `GenerateAssemblyInfo=false` while `Properties/AssemblyInfo.cs` held only `InternalsVisibleTo`, so the
+  `Version`/`FileVersion`/`AssemblyVersion` properties were never emitted: the DLL shipped with
+  `FileVersion 0.0.0.0` and no `InformationalVersion`, which is why a consumer (SCDMS) displayed a
+  placeholder engine version. Assembly-info generation is now on, so the assembly reports `2.3.5` /
+  `2.3.5.0` (assembly version stays `2.2.0.0` by design).
+
+### CI
+- Added `.github/workflows/server-probe-nightly.yml`: runs `SharpCoreDB.ServerProbe` daily against
+  `ghcr.io/mpcoredeveloper/sharpcoredb-server:latest`, so an upstream image regression surfaces before a
+  consumer (SCDMS) upgrades into it instead of after the fact.
 
 ## [2.3.5] - 2026-12-05
 
