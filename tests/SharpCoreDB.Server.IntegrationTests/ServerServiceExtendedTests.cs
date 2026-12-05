@@ -82,11 +82,19 @@ public sealed class ServerServiceExtendedTests : IAsyncLifetime
     [Fact]
     public async Task ExecuteWithTimeout_SlowOperation_ThrowsDeadlineExceeded()
     {
-        var ex = await Assert.ThrowsAsync<RpcException>(() =>
-            Core.DatabaseService.ExecuteWithTimeoutAsync(
-                () => { Thread.Sleep(300); return 1; }, 30, CancellationToken.None));
-
-        Assert.Equal(StatusCode.DeadlineExceeded, ex.StatusCode);
+        // Deterministic (no wall-clock race on a loaded CI runner): the operation blocks until the test releases
+        // it, so it is guaranteed to still be running when the timeout elapses.
+        using var gate = new ManualResetEventSlim(initialState: false);
+        try
+        {
+            var ex = await Assert.ThrowsAsync<RpcException>(() =>
+                Core.DatabaseService.ExecuteWithTimeoutAsync(() => { gate.Wait(); return 1; }, 30, CancellationToken.None));
+            Assert.Equal(StatusCode.DeadlineExceeded, ex.StatusCode);
+        }
+        finally
+        {
+            gate.Set();
+        }
     }
 
     [Fact]
