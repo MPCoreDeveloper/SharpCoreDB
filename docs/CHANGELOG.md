@@ -5,7 +5,12 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.3.6] - 2026-12-05
+
+> **The client-disconnect patch, the engine-version metadata fix and a nightly probe.** `SharpCoreDB.Client`
+> now ends its server session on close (#566); the engine assembly carries its declared version (it shipped
+> `FileVersion 0.0.0.0` because assembly-info generation was off); and a scheduled workflow probes the
+> published server image against `:latest` so a regression surfaces before a consumer upgrades.
 
 > **Issue #566 — the .NET client now ends its server session when it closes.** `CloseAsync()`/`DisposeAsync()`
 > dropped the gRPC channel without sending `Disconnect`, so a gracefully closed session — and the shared storage
@@ -40,8 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GenerateAssemblyInfo=false` while `Properties/AssemblyInfo.cs` held only `InternalsVisibleTo`, so the
   `Version`/`FileVersion`/`AssemblyVersion` properties were never emitted: the DLL shipped with
   `FileVersion 0.0.0.0` and no `InformationalVersion`, which is why a consumer (SCDMS) displayed a
-  placeholder engine version. Assembly-info generation is now on, so the assembly reports `2.3.5` /
-  `2.3.5.0` (assembly version stays `2.2.0.0` by design).
+  placeholder engine version. Assembly-info generation is now on, so the assembly reports the version the
+  project declares (`2.3.6` / `2.3.6.0`; assembly version stays `2.2.0.0` by design).
 
 ### CI
 - Added `.github/workflows/server-probe-nightly.yml`: runs `SharpCoreDB.ServerProbe` daily against

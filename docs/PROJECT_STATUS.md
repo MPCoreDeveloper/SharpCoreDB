@@ -1,28 +1,39 @@
 # SharpCoreDB Project Status
 
-**Version:** 2.3.5 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
-**Status:** ✅ v2.3.5 released on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
+**Version:** 2.3.6 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
+**Status:** ✅ v2.3.6 released on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
 **Last Updated:** December 5, 2026
 
 ## Current Status
 
-The **current release is `2.3.5` (2026-12-05)** — the **[#563](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/563) fix**:
-an abandoned session (crash, killed client, dropped network, 30-minute expiry) no longer leaves the storage
-transaction open. `SessionManager.RemoveSessionAsync` rolls an active transaction back, so every removal path
-(disconnect, expiry, quota cleanup, REST) behaves identically, and `SessionReaperService` finally schedules the
-30-minute expiry sweep that nothing called before. Pinned by `SessionAbandonmentTests` (3 facts; all 3 failed on
-the pre-fix sources with the exact `"Batch update already active."` status) and a new `ServerProbe` check. Notes:
+The **current release is `2.3.6` (2026-12-05)** — the
+**[#566](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/566) fix**, the engine-version metadata fix and a
+nightly probe:
+
+- **The .NET client ends its server session on close (#566).** `CloseAsync`/`DisposeAsync` send a best-effort
+  `Disconnect` before dropping the channel, so a graceful close releases the storage transaction immediately
+  instead of waiting for the 30-minute reaper (a client that truly vanishes is still reclaimed by that reaper,
+  the #563 guarantee). Pinned by `SharpCoreDBConnectionDisconnectTests` (6 facts; the two close-path facts were
+  red on the pre-fix source) and the end-to-end `ServerProbe` graceful-close check (`PROBE OK` against the
+  published 2.3.5 image).
+- **The engine assembly reports its real version.** `GenerateAssemblyInfo=false` had suppressed the
+  `Version`/`FileVersion` attributes, so the DLL shipped `FileVersion 0.0.0.0` and no `InformationalVersion`
+  (consumers such as SCDMS saw a placeholder). Pinned by `EngineAssemblyVersionTests` (3 facts, red before /
+  green after).
+- **Nightly server probe.** `.github/workflows/server-probe-nightly.yml` probes
+  `ghcr.io/mpcoredeveloper/sharpcoredb-server:latest` daily, so an upstream regression surfaces before a
+  consumer upgrades into it.
+
+Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.6]`.
+
+The **previous release was `2.3.5` (2026-12-05)** — the
+**[#563](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/563) fix**: an abandoned session no longer leaves
+the storage transaction open. `SessionManager.RemoveSessionAsync` rolls an active transaction back on every
+removal path (disconnect, expiry, quota cleanup, REST) and `SessionReaperService` schedules the 30-minute expiry
+sweep. Pinned by `SessionAbandonmentTests` (3 facts; all 3 failed on the pre-fix sources). Notes:
 [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.5]`.
 
-On `master` (unreleased) the **.NET client ends its server session on close
-([#566](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/566))**: `CloseAsync`/`DisposeAsync` send a
-best-effort `Disconnect` before dropping the channel, so a graceful close releases the storage transaction
-immediately instead of waiting for the 30-minute reaper (a client that truly vanishes is still reclaimed by that
-reaper, the #563 guarantee). Pinned by `SharpCoreDBConnectionDisconnectTests` (6 facts; the two close-path facts
-were red on the pre-fix source) and the end-to-end `ServerProbe` graceful-close check (`PROBE OK` against the
-published 2.3.5 image). Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[Unreleased]`.
-
-The **previous release was `2.3.4` (2026-12-05)** — the modern-toolchain and release-discipline release: C# 15
+The **release before that was `2.3.4` (2026-12-05)** — the modern-toolchain and release-discipline release: C# 15
 pinned as GA, a full unit-test suite for the 2.3.3 server-core code, Stryker mutation coverage for it, the
 **server integration tests wired into CI** (294 / 0 / 0), and a deterministic fix for a Windows-only test flake.
 It carries the **2.3.3 server-mode correctness** work (#553–#560) and the 2.3.2 container-path fixes (#550).
@@ -100,7 +111,7 @@ suites — 0 failed, 0 errors, 16 skipped** (core 1,916), the write-path regress
 the full benchmark arm set (comparative, fair-PK, pure-default, PageBased, multi-row INSERT) measured
 in the product-default regime. Release notes: [`2.1.0-RC.3_WHAT_CHANGED.md`](2.1.0-RC.3_WHAT_CHANGED.md).
 `2.1.1` followed on **2026-10-25** with the SQL vector fixes; `2.1.2` (2026-10-26) with the statement-path
-literal scanner; `2.1.3` added the LINQ to DB adapter fix; `2.1.4` (2026-11-13) was the quoted-identifier patch; `2.2.0` (2026-11-28) was the dependency-majors release; `2.2.1` (2026-11-30) was the quality patch; `2.3.0` (2026-12-03) was the schema-discovery release; `2.3.1` (2026-12-04) was the transaction-and-ALTER patch; `2.3.2` (2026-12-04) was the container-path patch; `2.3.3` (2026-12-04) was the server-mode correctness patch; `2.3.4` (2026-12-05) was the toolchain/tests release; `2.3.5` (2026-12-05) is the current release.
+literal scanner; `2.1.3` added the LINQ to DB adapter fix; `2.1.4` (2026-11-13) was the quoted-identifier patch; `2.2.0` (2026-11-28) was the dependency-majors release; `2.2.1` (2026-11-30) was the quality patch; `2.3.0` (2026-12-03) was the schema-discovery release; `2.3.1` (2026-12-04) was the transaction-and-ALTER patch; `2.3.2` (2026-12-04) was the container-path patch; `2.3.3` (2026-12-04) was the server-mode correctness patch; `2.3.4` (2026-12-05) was the toolchain/tests release; `2.3.5` (2026-12-05) was the abandoned-session fix; `2.3.6` (2026-12-05) is the current release.
 
 ### .NET 11 GA upgrade (released as 2.1.3 on 2026-11-12)
 
@@ -144,7 +155,7 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
   `SharpCoreDB.HybridSearch` and `SharpCoreDB.Aspire.Hosting` ship on this line for the first time
 - ✅ **2.1.0 was published from `master`, and `2.1.1` followed as a patch (2026-10-25)** — the publish
   trigger is the `push: branches: [master]` job in `.github/workflows/ci.yml`, which packs and pushes the
-  28 packages; `2.3.5` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
+  28 packages; `2.3.6` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
 - ✅ **Linux/macOS data-integrity defect fixed** — the AES-GCM cipher caches were shared across threads,
   which is only safe on Windows (dotnet/runtime#53320); they are thread-affine now, so concurrent
   encryption cannot corrupt a cipher's native state or repeat a nonce off Windows

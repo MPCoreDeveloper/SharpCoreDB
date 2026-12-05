@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**Last updated: 2.3.5 · 2026-12-05 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
+**Last updated: 2.3.6 · 2026-12-05 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
 
 </div>
 
@@ -163,6 +163,11 @@
   monitoring RPCs and the `ServerProbe` release gate.
 - ✅ **2.3.4 (2026-12-05)** — toolchain, tests, CI: C# 15 GA, server-core unit tests + Stryker coverage, the
   server integration suite wired into CI, and a Windows-only test flake fixed.
+- ✅ **2.3.6 (2026-12-05)** — the **#566** fix: the .NET client ends its server session on close (best-effort
+  `Disconnect`), so a graceful close releases the storage transaction immediately; the engine assembly now
+  reports its declared version (`GenerateAssemblyInfo` was off); and a nightly probe watches
+  `sharpcoredb-server:latest`.
+
 - ✅ **2.3.5 (2026-12-05)** — the **#563** fix: an abandoned session no longer leaves the storage transaction
   open — every session-removal path rolls it back, and a reaper now runs the expiry sweep that nothing
   scheduled before.
@@ -234,7 +239,7 @@
 
 ### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.5)
 >> **Branch model:** **`master` is the net11.0 / C# 15 line** (promoted 2026-10-10 —
->> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.5**. The v2.0 stable packages stay on
+>> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.6**. The v2.0 stable packages stay on
 >> **net10.0 / C# 14**, parked on `release/v2.0` and built by `ci-net10.yml`.
 
 - ✅ Runtime Async enabled on **every** net11.0 project (one definition in `Directory.Build.targets`)
@@ -394,7 +399,7 @@ These are ideas raised by the community that need more design work or votes befo
 | **v2.0** ✅ | **Performance-first release** — closed the 16–52x benchmark gap (point reads beat SQLite, all ops beat LiteDB), zero-allocation reads, SIMD filters, Native AOT readiness |
 | **v2.1** ✅ | .NET 11 / C# 15 line, fixed-width record layout for PK tables, in-place UPDATE, quoted-identifier DDL, AOT-verified packages |
 | **v2.2** ✅ | .NET 11 dependency majors + EF Core 11, SQLite expression parity (#525), quality patch 2.2.1 |
-| **v2.3** ✅ | **Schema discovery (issue #546)** — key identity, `PRAGMA table_info`, `information_schema` constraints, gRPC `GetSchema`, REST `/schema`, `CREATE TABLE … DEFAULT`, single-file `ALTER TABLE`; patches through 2.3.5 |
+| **v2.3** ✅ | **Schema discovery (issue #546)** — key identity, `PRAGMA table_info`, `information_schema` constraints, gRPC `GetSchema`, REST `/schema`, `CREATE TABLE … DEFAULT`, single-file `ALTER TABLE`; patches through 2.3.6 |
 | **v2.4** | Native AOT warning cleanup, Let's Encrypt/ACME, Enterprise Backup Orchestrator, plan explorer in SCDMS, HNSW diagnostics, sealed-artifact store |
 | **v2.5** | Column-Level Security (masking + `GRANT UNMASK`), storage-level DELETE slot reuse |
 | **v2.x** | PITR (requires the backup foundation), Automated Data Tiering, full OTel distributed tracing, advanced plan profiling |
