@@ -11,7 +11,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <!-- Emit the version attributes (AssemblyVersion/FileVersion/InformationalVersion) from the properties
+         above. This was false while Properties/AssemblyInfo.cs carried those attributes; that file now holds
+         only InternalsVisibleTo, so with generation disabled the engine shipped with FileVersion 0.0.0.0 and
+         no InformationalVersion — which is why a consumer (SCDMS) saw a placeholder engine version. -->
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
     <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
     
     <!-- Runtime Identifiers for NuGet packaging -->
