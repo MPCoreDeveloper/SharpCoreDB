@@ -5,6 +5,46 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+> **Issue #574 — foreign keys and CHECK constraints reach every metadata route, and a table can be scripted
+> again.** SCDMS could not offer a table designer, an ER diagram or a schema compare: the client metadata route
+> exposed a constraint's *kind* but not what a foreign key referenced, the ADO.NET provider exposed no constraint
+> collection at all, and no round-trip existed — a generated `CREATE TABLE` was "approximate" and could silently
+> drop a constraint.
+
+### Added
+- **`IMetadataProvider.GetConstraints(table)`** — one reader (`DataStructures/TableConstraints`, already behind
+  `information_schema` and the gRPC RPC) now answers per table through the client contract: primary key, unique,
+  NOT NULL, CHECK (with its column when it belongs to one) and FOREIGN KEY, each with its referenced
+  table/column, the referenced key's constraint name and `ON UPDATE`/`ON DELETE` in SQL spelling.
+- **`IMetadataProvider.GetCreateTableScript(table)`** — a new `DataStructures/TableDdlGenerator` emits a
+  `CREATE TABLE` that recreates the table from metadata: single-column key inline (`AUTOINCREMENT` included),
+  composite key as a table constraint, single-column CHECK inline and table CHECK as a constraint, uniques,
+  `DEFAULT` (literal or expression), `NOT NULL`, and `FOREIGN KEY … REFERENCES t(c) ON DELETE/ON UPDATE`.
+  Identifiers are quoted only when the reader would otherwise misread them, and the injected `_rowid` is never
+  scripted. Pinned by `TableDdlGeneratorTests` (17 cases, both storage layouts): every script is executed against
+  a fresh database and the two tables' metadata is compared field by field.
+- **ADO.NET provider collections** — `GetSchema` gains `Constraints`, `ForeignKeys`, `CheckConstraints` and
+  `TableScripts` (all listed in `MetaDataCollections`, all accepting a table-name restriction), and the `Columns`
+  collection now carries `IS_PRIMARY_KEY`, `IS_UNIQUE`, `IS_AUTO_INCREMENT`, `DEFAULT_VALUE`,
+  `DEFAULT_EXPRESSION` and `COLLATION`. Pinned by `ProviderSchemaCollectionsTests` (8 cases).
+- **Protocol and REST fields (additive)** — `ConstraintSchema.referenced_table` / `referenced_columns` /
+  `referenced_constraint` / `on_update` / `on_delete`, `TableSchema.create_table_script` and
+  `SchemaRequest.include_create_table_script` on gRPC; `RestConstraintInfo`, `RestTableInfo.constraints`
+  and `RestTableInfo.createTableScript` (`GET /api/v1/schema?includeScripts=true`) on REST. The .NET client's
+  `GetSchemaAsync` takes `includeCreateTableScript` and hands the caller the server's answer unchanged.
+
+### Fixed
+- **Single-file storage dropped a table-level `CHECK` constraint entirely.** The `CREATE TABLE` reader skipped
+  every definition that starts with `CHECK`, so `CREATE TABLE t (a INTEGER, CHECK (a > 0))` kept the constraint on
+  directory storage and lost it on `.scdb` — the same DDL described two different tables.
+- **Single-file storage ignored `ON DELETE` / `ON UPDATE`.** Both clauses were unread, so a foreign key lost its
+  referential rule (and defaulted to `NO ACTION` instead of the `RESTRICT` the directory reader records).
+- **A quoted identifier inside a foreign-key definition was stored with its quotes.** `FOREIGN KEY ("customer_id")
+  REFERENCES "customers"("id")` recorded `"customer_id"` / `"customers"` / `"id"`, naming a table and columns that
+  do not exist; the reader now unquotes `"…"`, `[ … ]` and `` `…` `` forms.
+
 ## [2.3.6] - 2026-12-05
 
 > **The client-disconnect patch, the engine-version metadata fix and a nightly probe.** `SharpCoreDB.Client`

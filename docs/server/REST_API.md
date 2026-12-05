@@ -140,15 +140,16 @@ Execute multiple SQL statements in a single request. Uses `ExecuteBatchSQL` for 
 
 ---
 
-### GET `/api/v1/schema?database=appdb`
+### GET `/api/v1/schema?database=appdb&includeScripts=false`
 
-Get the database schema — tables, columns and the key identity a client needs to stage an edit. The payload is
-built from the same reader the gRPC `GetSchema` RPC uses (`SchemaCatalog`), so the two protocols cannot describe
-the same database differently.
+Get the database schema — tables, columns, the key identity a client needs to stage an edit, and each table's
+constraints. The payload is built from the same reader the gRPC `GetSchema` RPC uses (`SchemaCatalog`), so the two
+protocols cannot describe the same database differently.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `database` | query string | — | `master` | Database name |
+| `includeScripts` | query bool | — | `false` | Include a round-trip `createTableScript` per table (issue #574) |
 
 **Response (200):**
 
@@ -158,19 +159,29 @@ the same database differently.
   "tables": [
     {
       "name": "users",
+      "type": "TABLE",
       "columns": [
-        { "name": "id", "type": "INTEGER", "nullable": false, "ordinal": 0, "isPrimaryKey": true, "isUnique": false, "isAutoIncrement": true },
-        { "name": "name", "type": "TEXT", "nullable": true, "ordinal": 1, "isPrimaryKey": false, "isUnique": false, "isAutoIncrement": false },
-        { "name": "email", "type": "TEXT", "nullable": true, "ordinal": 2, "isPrimaryKey": false, "isUnique": true, "isAutoIncrement": false }
+        { "name": "id", "type": "INTEGER", "nullable": false, "ordinal": 0, "isPrimaryKey": true, "isUnique": false, "isAutoIncrement": true, "defaultValue": null, "defaultExpression": null },
+        { "name": "name", "type": "TEXT", "nullable": true, "ordinal": 1, "isPrimaryKey": false, "isUnique": false, "isAutoIncrement": false, "defaultValue": null, "defaultExpression": null },
+        { "name": "email", "type": "TEXT", "nullable": true, "ordinal": 2, "isPrimaryKey": false, "isUnique": true, "isAutoIncrement": false, "defaultValue": null, "defaultExpression": null }
       ],
-      "rowIdColumn": null
+      "constraints": [
+        { "name": "PRIMARY_KEY:users", "type": "PRIMARY KEY", "columns": ["id"], "expression": null, "referencedTable": null, "referencedColumns": [], "referencedConstraint": null, "onUpdate": "NO ACTION", "onDelete": "NO ACTION" },
+        { "name": "UNIQUE:users:email", "type": "UNIQUE", "columns": ["email"], "expression": null, "referencedTable": null, "referencedColumns": [], "referencedConstraint": null, "onUpdate": "NO ACTION", "onDelete": "NO ACTION" },
+        { "name": "FOREIGN_KEY:users:team_id:teams", "type": "FOREIGN KEY", "columns": ["team_id"], "expression": "REFERENCES \"teams\"(\"id\")", "referencedTable": "teams", "referencedColumns": ["id"], "referencedConstraint": "PRIMARY_KEY:teams", "onUpdate": "RESTRICT", "onDelete": "CASCADE" }
+      ],
+      "rowIdColumn": null,
+      "createTableScript": null
     },
     {
       "name": "audit_log",
+      "type": "TABLE",
       "columns": [
-        { "name": "message", "type": "TEXT", "nullable": true, "ordinal": 0, "isPrimaryKey": false, "isUnique": false, "isAutoIncrement": false }
+        { "name": "message", "type": "TEXT", "nullable": true, "ordinal": 0, "isPrimaryKey": false, "isUnique": false, "isAutoIncrement": false, "defaultValue": null, "defaultExpression": null }
       ],
-      "rowIdColumn": "_rowid"
+      "constraints": [],
+      "rowIdColumn": "_rowid",
+      "createTableScript": null
     }
   ],
   "lastUpdated": "2026-12-04T14:30:00Z"
@@ -178,13 +189,18 @@ the same database differently.
 ```
 
 - `ordinal` is the zero-based position of the column, and also its index in `columns`.
+- `type` is `TABLE`, or `VIEW` for a view (issue #570).
 - `rowIdColumn` is the documented stable locator (`_rowid`) for a directory table **without** a declared key, and
   `null` otherwise — a client must not offer key-based editing for a keyless single-file table, which has none.
+- `constraints` is the same list `information_schema.table_constraints` and gRPC
+  `SchemaRequest.include_constraints` answer, including a foreign key's target, referenced key and
+  `ON UPDATE`/`ON DELETE` rules (issue #574). `type` uses the SQL spelling.
+- `createTableScript` is a `CREATE TABLE` that recreates the table from metadata, and is only filled when
+  `includeScripts=true`; executing it against a fresh database produces the same table (issue #574).
 - `rowCount` is part of the payload contract but is **not populated** by this endpoint (it would cost a scan per
   table); read a count with `SELECT COUNT(*)` instead.
-- Constraints and indexes are not repeated here — read them through SQL (`information_schema.table_constraints`,
-  `key_column_usage`, …) or the gRPC `SchemaRequest.include_constraints` / `include_indexes` flags
-  ([`../manual/server.md`](../manual/server.md) §9.7).
+- Indexes are not repeated here — read them through SQL (`information_schema.indexes`) or the gRPC
+  `SchemaRequest.include_indexes` flag ([`../manual/server.md`](../manual/server.md) §9.7).
 
 ---
 

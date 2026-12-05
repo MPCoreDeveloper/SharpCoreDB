@@ -380,6 +380,7 @@ message SchemaRequest {
   string table_name = 3;  // Optional: specific table
   bool include_indexes = 4;
   bool include_constraints = 5;
+  bool include_create_table_script = 6;  // Fill TableSchema.create_table_script (issue #574)
 }
 
 message SchemaResponse {
@@ -392,6 +393,8 @@ message TableSchema {
   repeated ColumnMetadata columns = 2;
   repeated ConstraintSchema constraints = 3;
   string row_id_column = 4;  // Documented stable row locator for a keyless table (issue #546)
+  string create_table_script = 5;  // Round-trip DDL, when SchemaRequest.include_create_table_script is set (issue #574)
+  string type = 6;  // TABLE or VIEW (issue #570)
 }
 
 message ConstraintSchema {
@@ -399,6 +402,13 @@ message ConstraintSchema {
   ConstraintType type = 2;
   repeated string columns = 3;
   string expression = 4;  // For CHECK constraints
+  // Foreign-key detail (issue #574): without these the client could see that a FOREIGN_KEY constraint exists
+  // but not what it references, so its generated DDL was only approximate. Additive fields only.
+  string referenced_table = 5;
+  repeated string referenced_columns = 6;
+  string referenced_constraint = 7;  // The referenced key's constraint name, when that table declares one
+  string on_update = 8;              // SQL spelling: NO ACTION / RESTRICT / SET NULL / CASCADE
+  string on_delete = 9;
 }
 
 enum ConstraintType {

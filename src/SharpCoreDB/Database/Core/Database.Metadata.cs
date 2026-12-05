@@ -77,6 +77,48 @@ public partial class Database : IMetadataProvider
     }
 
     /// <summary>
+    /// Gets a table's constraints from the engine's own model — the primary key, the unique constraints, per-column
+    /// NOT NULL, the table- and column-level CHECK expressions, and the foreign keys with their referenced
+    /// table/column and referential actions (issue #574).
+    /// </summary>
+    /// <param name="tableName">The table name.</param>
+    /// <returns>One record per constraint, or an empty list when the table does not exist.</returns>
+    public IReadOnlyList<ConstraintDescriptor> GetConstraints(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        if (!tables.TryGetValue(tableName, out var table))
+        {
+            return [];
+        }
+
+        var info = MetadataProjection.DescribeTable(tableName, table);
+        var columns = MetadataProjection.DescribeColumns(tableName, table, includeHidden: false);
+        return TableConstraints.Read(info, columns, table, GetTables());
+    }
+
+    /// <summary>
+    /// Gets a <c>CREATE TABLE</c> statement that recreates the table from metadata (issue #574), so a schema tool can
+    /// script or compare a table without silently dropping its primary key, uniques, foreign keys, checks or defaults.
+    /// </summary>
+    /// <param name="tableName">The table name.</param>
+    /// <returns>The statement, or <c>null</c> when the table does not exist.</returns>
+    public string? GetCreateTableScript(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        if (!tables.TryGetValue(tableName, out var table))
+        {
+            return null;
+        }
+
+        var info = MetadataProjection.DescribeTable(tableName, table);
+        var columns = MetadataProjection.DescribeColumns(tableName, table, includeHidden: false);
+        var constraints = TableConstraints.Read(info, columns, table, GetTables());
+        return TableDdlGenerator.CreateTable(info, columns, constraints);
+    }
+
+    /// <summary>
     /// Gets the collation type for a specific column in a table.
     /// ✅ COLLATE Phase 3: Helper method for query execution collation resolution.
     /// </summary>

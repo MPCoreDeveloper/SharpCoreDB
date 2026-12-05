@@ -192,4 +192,65 @@ public sealed class SchemaRpcTests : IAsyncLifetime
         Assert.Equal(ProtoIndexType.Fulltext, SharpCoreDB.Server.Core.Catalog.SchemaCatalog.ToProtocolIndexType("FULLTEXT"));
         Assert.Equal(ProtoIndexType.Hash, SharpCoreDB.Server.Core.Catalog.SchemaCatalog.ToProtocolIndexType("SOMETHING"));
     }
+
+    [Fact]
+    public async Task GetSchema_WithConstraints_ReportsTheForeignKeyTargetAndItsActions()
+    {
+        // Issue #574: the RPC reported that a FOREIGN_KEY constraint existed but not what it referenced, so a
+        // network client's generated DDL was only approximate.
+        await _fixture.ExecuteSetupSqlAsync("CREATE TABLE IF NOT EXISTS customers (id INTEGER PRIMARY KEY)");
+        await _fixture.ExecuteSetupSqlAsync(
+            "CREATE TABLE IF NOT EXISTS orders (" +
+            "id INTEGER PRIMARY KEY, " +
+            "customer_id INTEGER, " +
+            "quantity INTEGER CHECK (quantity > 0), " +
+            "FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE)");
+
+        var response = await _service.GetSchema(
+            new SchemaRequest { SessionId = _sessionId, TableName = "orders", IncludeConstraints = true },
+            TestServerCallContext.Create());
+
+        var constraints = Assert.Single(response.Tables).Constraints;
+
+        var foreignKey = Assert.Single(constraints, c => c.Type == ConstraintType.ForeignKey);
+        Assert.Equal(new[] { "customer_id" }, foreignKey.Columns);
+        Assert.Equal("customers", foreignKey.ReferencedTable);
+        Assert.Equal(new[] { "id" }, foreignKey.ReferencedColumns);
+        Assert.Equal("PRIMARY_KEY:customers", foreignKey.ReferencedConstraint);
+        Assert.Equal("CASCADE", foreignKey.OnDelete);
+        Assert.Equal("RESTRICT", foreignKey.OnUpdate);
+
+        var check = Assert.Single(constraints, c => c.Type == ConstraintType.Check);
+        Assert.Equal(new[] { "quantity" }, check.Columns);
+        Assert.Equal("quantity > 0", check.Expression);
+    }
+
+    [Fact]
+    public async Task GetSchema_WithCreateTableScript_ReturnsTheRoundTripDdl()
+    {
+        var withScript = await _service.GetSchema(
+            new SchemaRequest { SessionId = _sessionId, TableName = "people", IncludeCreateTableScript = true },
+            TestServerCallContext.Create());
+
+        var script = Assert.Single(withScript.Tables).CreateTableScript;
+        Assert.Contains("CREATE TABLE people", script, StringComparison.Ordinal);
+        Assert.Contains("PRIMARY KEY", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("_rowid", script, StringComparison.OrdinalIgnoreCase);
+
+        var withoutScript = await _service.GetSchema(
+            new SchemaRequest { SessionId = _sessionId, TableName = "people" },
+            TestServerCallContext.Create());
+
+        Assert.Empty(Assert.Single(withoutScript.Tables).CreateTableScript);
+    }
+
+    [Fact]
+    public async Task GetSchema_ReportsTheObjectType()
+    {
+        var response = await _service.GetSchema(
+            new SchemaRequest { SessionId = _sessionId, TableName = "people" },
+            TestServerCallContext.Create());
+
+        Assert.Equal("TABLE", Assert.Single(response.Tables).Type);
+    }
 }

@@ -1196,7 +1196,7 @@ public partial class SqlParser
         {
             throw new InvalidOperationException($"Invalid FOREIGN KEY column reference: {columnPart}");
         }
-        var columnName = columnPart.Trim('(', ')');
+        var columnName = UnquoteIdentifier(columnPart.Trim('(', ')'));
 
         // Extract referenced table and column
         var referencesIdx = Array.FindIndex(parts, p => p.ToUpper().Equals("REFERENCES"));
@@ -1211,8 +1211,8 @@ public partial class SqlParser
         {
             throw new InvalidOperationException($"Invalid REFERENCES format: {refTableAndCol}");
         }
-        var referencedTable = refTableAndCol.Substring(0, parenIdx);
-        var referencedColumn = refTableAndCol.Substring(parenIdx + 1, refTableAndCol.Length - parenIdx - 2);
+        var referencedTable = UnquoteIdentifier(refTableAndCol.Substring(0, parenIdx));
+        var referencedColumn = UnquoteIdentifier(refTableAndCol.Substring(parenIdx + 1, refTableAndCol.Length - parenIdx - 2));
 
         // Parse ON DELETE and ON UPDATE actions
         var onDelete = FkAction.Restrict; // Default
@@ -1252,6 +1252,36 @@ public partial class SqlParser
             OnDelete = onDelete,
             OnUpdate = onUpdate
         };
+    }
+
+    /// <summary>
+    /// Strips identifier quoting from a table/column name read out of a foreign-key definition.
+    /// <para>
+    /// The definition is tokenised on whitespace, so a quoted name arrives with its delimiters attached
+    /// (<c>"customers"("id")</c> → <c>"customers"</c> and <c>"id"</c>) and used to be stored that way — the
+    /// constraint then named a table that does not exist. Issue #574: the generated round-trip DDL quotes
+    /// identifiers, so the reader has to unquote them for the metadata to be identical before and after.
+    /// </para>
+    /// </summary>
+    /// <param name="identifier">The token as written, optionally quoted.</param>
+    /// <returns>The bare identifier.</returns>
+    private static string UnquoteIdentifier(string identifier)
+    {
+        var trimmed = identifier.Trim();
+        if (trimmed.Length < 2)
+        {
+            return trimmed;
+        }
+
+        char first = trimmed[0];
+        char last = trimmed[^1];
+        if (!((first == '"' && last == '"') || (first == '`' && last == '`') || (first == '[' && last == ']')))
+        {
+            return trimmed;
+        }
+
+        var inner = trimmed[1..^1];
+        return first == '"' ? inner.Replace("\"\"", "\"", StringComparison.Ordinal) : inner;
     }
 
     /// <summary>

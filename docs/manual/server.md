@@ -68,13 +68,16 @@ row locator before it stages an edit. The REST endpoint `/api/v1/schema` is buil
 | `table_name` | optional; empty returns every table, an unknown name returns no tables |
 | `include_indexes` | fill `SchemaResponse.indexes` |
 | `include_constraints` | fill `TableSchema.constraints` |
+| `include_create_table_script` | fill `TableSchema.create_table_script` with a round-trip `CREATE TABLE` (issue #574) |
 
 | Response field | Meaning |
 |---|---|
 | `TableSchema.name` | table name |
+| `TableSchema.type` | `TABLE`, or `VIEW` for a view (issue #570) |
 | `TableSchema.row_id_column` | the documented stable row locator (`_rowid`) for a table without a declared key, else empty |
 | `TableSchema.columns[]` | `name`, `type`, `nullable`, and `ordinal` — the zero-based column position (also its position in the list) |
-| `TableSchema.constraints[]` | `PRIMARY_KEY`, `UNIQUE`, `FOREIGN_KEY`, `CHECK`, `NOT_NULL` with `columns` and, for a check or foreign key, `expression` |
+| `TableSchema.constraints[]` | `PRIMARY_KEY`, `UNIQUE`, `FOREIGN_KEY`, `CHECK`, `NOT_NULL` with `columns`, `expression` (check or foreign key), and — for a foreign key — `referenced_table`, `referenced_columns`, `referenced_constraint`, `on_update` and `on_delete` |
+| `TableSchema.create_table_script` | a `CREATE TABLE` that recreates the table from metadata; empty unless `include_create_table_script` is set |
 | `SchemaResponse.indexes[]` | `name`, `table_name`, `columns`, `is_unique`, `type` (`BTREE`, `HASH`, `VECTOR_HNSW`, `FLAT`, `DISKANN`, `FULLTEXT`) |
 
 Constraints are identified deterministically, because SQLite and this engine keep no name for an unnamed
@@ -90,6 +93,18 @@ only reads the constraint list still sees it. The same five constraint views are
 and `check_constraints` — and the PostgreSQL-wire catalog answers them by executing those views, so no protocol can
 describe one table differently. Errors: an invalid session is `UNAUTHENTICATED`, a database mismatch is
 `PERMISSION_DENIED`, and a transport-level failure is `INTERNAL` with the engine's message.
+
+### The round-trip script (issue #574)
+
+`include_create_table_script` fills `TableSchema.create_table_script` with a `CREATE TABLE` produced by
+`DataStructures/TableDdlGenerator` from the *same* metadata this RPC reports: single-column key inline
+(`AUTOINCREMENT` included), composite key as a table constraint, a single-column CHECK inline and a table CHECK as
+a constraint, uniques, `DEFAULT` as a literal or an expression, `NOT NULL`, and
+`FOREIGN KEY (col) REFERENCES t(c) ON DELETE … ON UPDATE …`. Identifiers are quoted only when the reader would
+otherwise misread them and the injected `_rowid` is never scripted, so the statement can be executed against a
+fresh database and the result describes the same table — which is what a schema compare needs. The flag is opt-in
+because the script is built per table. `TableDdlGeneratorTests` executes every generated script on both storage
+layouts and compares the metadata field by field.
 
 
 ## 9.8 Transactions

@@ -249,6 +249,12 @@ public sealed class SharpCoreDBConnection : DbConnection
             "METADATACOLLECTIONS" => GetMetaDataCollectionsSchema(),
             "TABLES" => GetTablesSchema(),
             "COLUMNS" => GetColumnsSchema(),
+            // Issue #574: the provider exposed tables and columns only, so a schema tool could not see a foreign key
+            // or a CHECK constraint and had to mark its generated DDL "approximate".
+            "CONSTRAINTS" => GetConstraintsSchema(null),
+            "FOREIGNKEYS" => GetForeignKeysSchema(null),
+            "CHECKCONSTRAINTS" => GetCheckConstraintsSchema(null),
+            "TABLESCRIPTS" => GetTableScriptsSchema(null),
             _ => throw new ArgumentException($"The requested collection '{collectionName}' is not defined.", nameof(collectionName))
         };
     }
@@ -267,6 +273,20 @@ public sealed class SharpCoreDBConnection : DbConnection
             return GetColumnsSchema(restrictionValues[0]);
         }
 
+        if ((upper is "CONSTRAINTS" or "FOREIGNKEYS" or "CHECKCONSTRAINTS" or "TABLESCRIPTS") &&
+            restrictionValues.Length > 0 &&
+            !string.IsNullOrWhiteSpace(restrictionValues[0]))
+        {
+            var tableName = restrictionValues[0];
+            return upper switch
+            {
+                "CONSTRAINTS" => GetConstraintsSchema(tableName),
+                "FOREIGNKEYS" => GetForeignKeysSchema(tableName),
+                "CHECKCONSTRAINTS" => GetCheckConstraintsSchema(tableName),
+                _ => GetTableScriptsSchema(tableName),
+            };
+        }
+
         return GetSchema(collectionName);
     }
 
@@ -280,6 +300,11 @@ public sealed class SharpCoreDBConnection : DbConnection
         table.Rows.Add("MetaDataCollections", 0, 0);
         table.Rows.Add("Tables", 1, 1);
         table.Rows.Add("Columns", 2, 2);
+        // Issue #574: constraints and the round-trip script are part of the schema surface a tool walks.
+        table.Rows.Add("Constraints", 1, 1);
+        table.Rows.Add("ForeignKeys", 1, 1);
+        table.Rows.Add("CheckConstraints", 1, 1);
+        table.Rows.Add("TableScripts", 1, 1);
 
         return table;
     }
@@ -316,6 +341,14 @@ public sealed class SharpCoreDBConnection : DbConnection
         table.Columns.Add("DATA_TYPE", typeof(string));
         table.Columns.Add("ORDINAL_POSITION", typeof(int));
         table.Columns.Add("IS_NULLABLE", typeof(bool));
+        // Issue #574: the same identity flags the embedded ColumnInfo already carries, so a schema tool does not have
+        // to guess a key. ORDINAL_POSITION stays zero-based, as it has been since this collection existed.
+        table.Columns.Add("IS_PRIMARY_KEY", typeof(bool));
+        table.Columns.Add("IS_UNIQUE", typeof(bool));
+        table.Columns.Add("IS_AUTO_INCREMENT", typeof(bool));
+        table.Columns.Add("DEFAULT_VALUE", typeof(object));
+        table.Columns.Add("DEFAULT_EXPRESSION", typeof(string));
+        table.Columns.Add("COLLATION", typeof(string));
 
         return table;
     }
@@ -330,7 +363,18 @@ public sealed class SharpCoreDBConnection : DbConnection
             {
                 foreach (var column in metadata.GetColumns(tableName))
                 {
-                    table.Rows.Add(column.Table, column.Name, column.DataType, column.Ordinal, column.IsNullable);
+                    table.Rows.Add(
+                        column.Table,
+                        column.Name,
+                        column.DataType,
+                        column.Ordinal,
+                        column.IsNullable,
+                        column.IsPrimaryKey,
+                        column.IsUnique,
+                        column.IsAutoIncrement,
+                        column.DefaultValue,
+                        column.DefaultExpression,
+                        column.Collation);
                 }
             }
             catch
@@ -340,6 +384,178 @@ public sealed class SharpCoreDBConnection : DbConnection
         }
 
         return table;
+    }
+
+    private static DataTable CreateConstraintsTable()
+    {
+        var table = new DataTable("Constraints");
+        table.Columns.Add("TABLE_NAME", typeof(string));
+        table.Columns.Add("CONSTRAINT_NAME", typeof(string));
+        table.Columns.Add("CONSTRAINT_TYPE", typeof(string));
+        table.Columns.Add("COLUMNS", typeof(string));
+        table.Columns.Add("EXPRESSION", typeof(string));
+        table.Columns.Add("REFERENCED_TABLE_NAME", typeof(string));
+        table.Columns.Add("REFERENCED_COLUMN_NAME", typeof(string));
+        table.Columns.Add("REFERENCED_CONSTRAINT_NAME", typeof(string));
+        table.Columns.Add("ON_UPDATE", typeof(string));
+        table.Columns.Add("ON_DELETE", typeof(string));
+        return table;
+    }
+
+    private DataTable GetConstraintsSchema(string? tableName = null)
+    {
+        var table = CreateConstraintsTable();
+        if (_database is not IMetadataProvider metadata)
+        {
+            return table;
+        }
+
+        foreach (var info in EnumerateTables(metadata, tableName))
+        {
+            foreach (var constraint in metadata.GetConstraints(info.Name))
+            {
+                table.Rows.Add(
+                    info.Name,
+                    constraint.Name,
+                    constraint.SqlName,
+                    string.Join(", ", constraint.Columns),
+                    constraint.Expression,
+                    constraint.ReferencedTable,
+                    constraint.ReferencedColumn,
+                    constraint.ReferencedConstraint,
+                    constraint.OnUpdate,
+                    constraint.OnDelete);
+            }
+        }
+
+        return table;
+    }
+
+    private static DataTable CreateForeignKeysTable()
+    {
+        var table = new DataTable("ForeignKeys");
+        table.Columns.Add("CONSTRAINT_NAME", typeof(string));
+        table.Columns.Add("TABLE_NAME", typeof(string));
+        table.Columns.Add("COLUMN_NAME", typeof(string));
+        table.Columns.Add("REFERENCED_TABLE_NAME", typeof(string));
+        table.Columns.Add("REFERENCED_COLUMN_NAME", typeof(string));
+        table.Columns.Add("REFERENCED_CONSTRAINT_NAME", typeof(string));
+        table.Columns.Add("ON_UPDATE", typeof(string));
+        table.Columns.Add("ON_DELETE", typeof(string));
+        return table;
+    }
+
+    private DataTable GetForeignKeysSchema(string? tableName = null)
+    {
+        var table = CreateForeignKeysTable();
+        if (_database is not IMetadataProvider metadata)
+        {
+            return table;
+        }
+
+        foreach (var info in EnumerateTables(metadata, tableName))
+        {
+            foreach (var constraint in metadata.GetConstraints(info.Name))
+            {
+                if (constraint.Kind != ConstraintKind.ForeignKey)
+                {
+                    continue;
+                }
+
+                foreach (var column in constraint.Columns)
+                {
+                    table.Rows.Add(
+                        constraint.Name,
+                        info.Name,
+                        column,
+                        constraint.ReferencedTable,
+                        constraint.ReferencedColumn,
+                        constraint.ReferencedConstraint,
+                        constraint.OnUpdate,
+                        constraint.OnDelete);
+                }
+            }
+        }
+
+        return table;
+    }
+
+    private static DataTable CreateCheckConstraintsTable()
+    {
+        var table = new DataTable("CheckConstraints");
+        table.Columns.Add("CONSTRAINT_NAME", typeof(string));
+        table.Columns.Add("TABLE_NAME", typeof(string));
+        table.Columns.Add("COLUMN_NAME", typeof(string));
+        table.Columns.Add("CHECK_EXPRESSION", typeof(string));
+        return table;
+    }
+
+    private DataTable GetCheckConstraintsSchema(string? tableName = null)
+    {
+        var table = CreateCheckConstraintsTable();
+        if (_database is not IMetadataProvider metadata)
+        {
+            return table;
+        }
+
+        foreach (var info in EnumerateTables(metadata, tableName))
+        {
+            foreach (var constraint in metadata.GetConstraints(info.Name))
+            {
+                if (constraint.Kind != ConstraintKind.Check)
+                {
+                    continue;
+                }
+
+                // A table-level check names no column; a column-level one names exactly the column it belongs to.
+                table.Rows.Add(
+                    constraint.Name,
+                    info.Name,
+                    constraint.Columns.Count == 1 ? constraint.Columns[0] : null,
+                    constraint.Expression);
+            }
+        }
+
+        return table;
+    }
+
+    private static DataTable CreateTableScriptsTable()
+    {
+        var table = new DataTable("TableScripts");
+        table.Columns.Add("TABLE_NAME", typeof(string));
+        table.Columns.Add("CREATE_TABLE_SCRIPT", typeof(string));
+        return table;
+    }
+
+    private DataTable GetTableScriptsSchema(string? tableName = null)
+    {
+        var table = CreateTableScriptsTable();
+        if (_database is not IMetadataProvider metadata)
+        {
+            return table;
+        }
+
+        foreach (var info in EnumerateTables(metadata, tableName))
+        {
+            if (metadata.GetCreateTableScript(info.Name) is { } script)
+            {
+                table.Rows.Add(info.Name, script);
+            }
+        }
+
+        return table;
+    }
+
+    private static IEnumerable<TableInfo> EnumerateTables(IMetadataProvider metadata, string? tableName)
+    {
+        foreach (var info in metadata.GetTables())
+        {
+            if (string.IsNullOrWhiteSpace(tableName) ||
+                info.Name.Equals(tableName.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                yield return info;
+            }
+        }
     }
 
     private void ParseConnectionString(string connectionString)
