@@ -5,6 +5,37 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.4] - 2026-12-05
+
+> **The 2.3.3 server fixes, plus the modern toolchain, tests and release gates.** 2.3.3 shipped the eight
+> server-mode fixes; this release makes the *current published version* carry everything that followed on
+> `master`: C# 15 pinned as GA, a full unit-test suite for the new server-core code, Stryker mutation coverage
+> for it, the server integration tests wired into CI, and a deterministic fix for a flaky Windows test.
+
+### Toolchain
+- `LangVersion` pinned to `15.0` (C# 15 is GA since November 2026, not preview) across all projects; the
+  "C# 15 preview" wording in comments/docs is now "C# 15".
+
+### Tests & coverage
+- New unit tests for every method added in 2.3.3: `SqlProjection`, `SqliteMasterQuery`, `SchemaCatalog`
+  (default/identity metadata + type/constraint/index mappings) and the new `DatabaseService` surface
+  (`GetServerInfo`, `GetMetrics`, honest `Unimplemented`, transactions incl. rollback, multi-row `rowsAffected`,
+  zero-row projection, real column types, `sqlite_master`, `ExecuteWithTimeoutAsync`).
+- Measured coverage on the new code: `SqlProjection` 92.3%, `SqliteMasterQuery` 91.5%, `SchemaCatalog` 95.3%.
+- `SharpCoreDB.Server.IntegrationTests` (291 tests) is now part of `SharpCoreDB.CI.slnf` and runs in the pipeline
+  on Windows/macOS/Linux.
+
+### Mutation testing
+- Added a `server-core` Stryker slice (`scripts/mutation-matrix.json` + a committed `stryker-config.json`) scoped
+  to `SqlProjection`, `SqliteMasterQuery` and `SchemaCatalog`, break threshold 60.
+
+### CI fix
+- Made `ExecuteWithTimeout_SlowOperation_ThrowsDeadlineExceeded` deterministic (gated on a `ManualResetEventSlim`
+  instead of a wall-clock race), fixing a Windows-only CI flake.
+
+### Version
+- `Version` → `2.3.4`; `FileVersion` → `2.3.4.0`.
+
 ## [2.3.3] - 2026-12-04
 
 > **Server-mode correctness: the eight defects found while moving a real client (SCDMS) onto the 2.3.2
