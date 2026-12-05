@@ -253,9 +253,14 @@ pwsh scripts/run-mutation-matrix.ps1 -AggregateOnly       # re-render the summar
 
 - `pr` tier: one slice per adapter/module project, each with its own test host.
 - `nightly` tier: the engine, sliced per folder. `engine-sqlfunctions` (49 mutants, 11 m) and
-  `engine-timeseries-query` (1 007 mutants, 15 m 35 s) are validated end to end; `engine-services` and
-  `engine-datastructures` carry a candidate `test-case-filter`; the remaining five are declared with
-  `"enabled": false` and a `reason`, because an unfiltered engine run hits the coverage-relay timeout storm.
+  `engine-timeseries-query` (1 007 mutants, 15 m 35 s) are validated end to end; `engine-services`,
+  `engine-datastructures` and `engine-metadata` carry a candidate `test-case-filter`; the remaining five are declared
+  with `"enabled": false` and a `reason`, because an unfiltered engine run hits the coverage-relay timeout storm.
+- `engine-metadata` (2026-12-05) covers the client metadata contract that issues #570/#574 grew:
+  `DataStructures/TableDdlGenerator.cs`, `TableConstraints.cs`, `MetadataProjection.cs`, `ViewInfo.cs` and
+  `Services/SqlViewColumns.cs`, with `FullyQualifiedName~Tests.Schema` as the test filter (the round-trip, provider,
+  view-metadata and column-derivation suites). It exists because the round-trip generator and the view projection
+  reader are pure decision logic — exactly the code a green suite can execute without pinning.
 - The script exits non-zero only when a slice *could not run* (error, timeout, missing report). A low score
   is reported, not enforced, until `-BreakAt` is passed. Disabled slices are listed under "Declared but
   disabled", never scored.
