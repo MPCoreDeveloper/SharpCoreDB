@@ -31,16 +31,24 @@ public partial class Database : IMetadataProvider
     /// <inheritdoc />
     public IReadOnlyList<TableInfo> GetTables()
     {
-        if (tables is null || tables.Count == 0)
+        List<TableInfo> list = new(tables.Count);
+
+        if (tables is not null)
         {
-            return [];  // ✅ C# 15: collection expression
+            // ✅ C# 15: collection expression
+            foreach (var kvp in tables)
+            {
+                list.Add(MetadataProjection.DescribeTable(kvp.Key, kvp.Value));  // ✅ C# 15: target-typed new
+            }
         }
 
-        List<TableInfo> list = new(tables.Count);  // ✅ C# 15: target-typed new
-        foreach (var kvp in tables)
+        // Issue #570: a view is a catalog object too, so it is listed here with its type and its columns are
+        // answered by GetColumns — that is how the gRPC GetSchema RPC and REST /schema start seeing views.
+        foreach (var view in GetViews())
         {
-            list.Add(MetadataProjection.DescribeTable(kvp.Key, kvp.Value));
+            list.Add(new TableInfo { Name = view.Name, Type = "VIEW" });
         }
+
         return list;
     }
 
@@ -51,11 +59,50 @@ public partial class Database : IMetadataProvider
 
         if (!tables.TryGetValue(tableName, out var table))
         {
-            return [];  // ✅ C# 15: collection expression
+            return ColumnsOfView(tableName);
         }
 
         return MetadataProjection.DescribeColumns(tableName, table, includeHidden: false);
     }
+
+    /// <inheritdoc />
+    public IReadOnlyList<ViewInfo> GetViews()
+    {
+        List<ViewInfo> views = [];
+        foreach (var definition in GetSharedSqlParser().GetRegisteredViews())
+        {
+            views.Add(new ViewInfo
+            {
+                Name = definition.Name,
+                Definition = definition.SelectQuery,
+                IsMaterialized = definition.IsMaterialized,
+                Columns = SharpCoreDB.Services.SqlViewColumns.Describe(
+                    definition.Name,
+                    definition.SelectQuery,
+                    ResolveBaseColumns),
+            });
+        }
+
+        return views;
+    }
+
+    private IReadOnlyList<ColumnInfo> ColumnsOfView(string tableName)
+    {
+        foreach (var view in GetViews())
+        {
+            if (view.Name.Equals(tableName, StringComparison.OrdinalIgnoreCase))
+            {
+                return view.Columns;
+            }
+        }
+
+        return [];
+    }
+
+    private IReadOnlyList<ColumnInfo> ResolveBaseColumns(string tableName) =>
+        tables.TryGetValue(tableName, out var baseTable)
+            ? MetadataProjection.DescribeColumns(tableName, baseTable, includeHidden: false)
+            : [];
 
     /// <summary>
     /// Gets column metadata including hidden columns (e.g., internal <c>_rowid</c>).

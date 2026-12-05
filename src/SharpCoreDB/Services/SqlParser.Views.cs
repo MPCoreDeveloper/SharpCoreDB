@@ -21,10 +21,20 @@ public partial class SqlParser
 {
     /// <summary>
     /// In-memory registry of view definitions, keyed by name.
-    /// Static so views survive across SqlParser instances within the same process.
+    /// <para>
+    /// Per parser, and therefore per database: a database owns exactly one <see cref="SqlParser"/> (both storage
+    /// layouts cache their shared instance), so a view created in one database is not listed by another — it used to
+    /// be a <c>static</c> dictionary, which leaked one tenant's views into every other database's catalog in server
+    /// mode (issue #570).
+    /// </para>
+    /// <para>
+    /// The registry is in memory only: a view does not survive a reopen yet, which
+    /// <see cref="Interfaces.IMetadataProvider.GetViews"/> documents.
+    /// </para>
     /// </summary>
-    private static readonly Dictionary<string, ViewDefinition> _views = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly Lock _viewLock = new();
+    private readonly Dictionary<string, ViewDefinition> _views = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly Lock _viewLock = new();
 
     /// <summary>
     /// Executes CREATE VIEW or CREATE MATERIALIZED VIEW statement.
@@ -109,11 +119,24 @@ public partial class SqlParser
     /// Attempts to resolve a table name to a view definition.
     /// Called from SELECT handling to transparently expand views.
     /// </summary>
-    internal static ViewDefinition? TryGetView(string name)
+    internal ViewDefinition? TryGetView(string name)
     {
         lock (_viewLock)
         {
             return _views.TryGetValue(name, out var v) ? v : null;
+        }
+    }
+
+    /// <summary>
+    /// Gets a snapshot of the registered view definitions, ordered by name, so a metadata reader can describe them
+    /// without holding the registry lock while it builds records (issue #570).
+    /// </summary>
+    /// <returns>The view definitions, ordered by name.</returns>
+    internal IReadOnlyList<ViewDefinition> GetRegisteredViews()
+    {
+        lock (_viewLock)
+        {
+            return [.. _views.Values.OrderBy(static view => view.Name, StringComparer.OrdinalIgnoreCase)];
         }
     }
 

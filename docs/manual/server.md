@@ -80,7 +80,18 @@ row locator before it stages an edit. The REST endpoint `/api/v1/schema` is buil
 | `TableSchema.create_table_script` | a `CREATE TABLE` that recreates the table from metadata; empty unless `include_create_table_script` is set |
 | `SchemaResponse.indexes[]` | `name`, `table_name`, `columns`, `is_unique`, `type` (`BTREE`, `HASH`, `VECTOR_HNSW`, `FLAT`, `DISKANN`, `FULLTEXT`) |
 
-Constraints are identified deterministically, because SQLite and this engine keep no name for an unnamed
+### Views (issue #570)
+
+A view is a catalog object like a table: it is listed with `TableSchema.type` = `VIEW`, its `columns` are derived
+from the view's defining projection (`*` and `alias.*` expand to the base table, a plain column keeps its base type,
+an aliased or computed column is named by its alias, an unaliased expression by its own text) and `constraints` is
+empty. The query is **never executed** to describe the view. `create_table_script` stays empty for a view — it has no
+`CREATE TABLE`; read `information_schema.views.view_definition` for its `SELECT`. The same answer is available from
+REST `/api/v1/schema`, the ADO.NET `Tables`/`Columns` collections and `information_schema.columns`, because all of
+them read the same contract. A view is **not persisted yet**: it lives in the database's parser, so it disappears on
+a reopen (changelog › *Known limitations*).
+
+
 constraint: `PRIMARY_KEY:<table>`, `UNIQUE:<table>:<c1,c2>`, `NOT_NULL:<table>:<col>`, `CHECK:<table>:<n>` and
 `FOREIGN_KEY:<table>:<col>:<referenced table>`. A table without a declared key reports no `PRIMARY_KEY`
 constraint and carries its locator in `row_id_column` — the hidden `_rowid` column, which `columns` does not list
