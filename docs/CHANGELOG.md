@@ -35,6 +35,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   including another tenant's database in server mode. It now lives on the database's own parser, which is exactly
   one instance per database.
 
+### Added (capabilities, #575)
+- **`SharpCoreDB.Server.Core.GrpcCapabilityContract`** — one source of truth for what `DatabaseService` answers:
+  every proto RPC with its state (`implemented` / `UNIMPLEMENTED` plus how to reach the capability instead), the
+  optional packages with `overGrpc`/`overSql`, and the advertised feature list. `supported_features` on `Connect` and
+  `GetServerInfo` now come from it, so the server no longer claims `Analytics` and `Graph` while `ExecuteAnalytics`,
+  `GraphTraverse` and `GraphShortestPath` answer `UNIMPLEMENTED`.
+- **`docs/server/GRPC_CAPABILITY_MATRIX.md`** — the matrix SCDMS needs to label a studio "remote" or "local only"
+  honestly (its ADR-0004 capability contract), including the three unimplemented-but-reachable-otherwise families
+  (batch/prepared/direct DDL), and the other protocols' status.
+- `GrpcCapabilityContractTests` (3 cases) reflects over `DatabaseServiceBase` so a proto RPC that is not in the
+  contract fails the build, and invokes all 26 RPCs to assert each one behaves as documented.
+
 ### Known limitations (recorded, not hidden)
 - **A view is not persisted.** `CREATE VIEW` registers it in the database's parser and it is gone after a reopen —
   it is not part of the directory or `.scdb` format yet, so a catalog shows it for the lifetime of the process

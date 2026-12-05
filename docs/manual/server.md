@@ -53,6 +53,7 @@ See [`docs/server/INSTALLATION.md`](../server/INSTALLATION.md).
 - ODBC/JDBC strategy for BI tools:
   [`docs/server/ODBC_JDBC_STRATEGY.md`](../server/ODBC_JDBC_STRATEGY.md)
 - Admin tooling: [`docs/server/ADMIN_TOOLING_GUIDE.md`](../server/ADMIN_TOOLING_GUIDE.md)
+- Which RPC actually answers (and where an optional package is callable): [`docs/server/GRPC_CAPABILITY_MATRIX.md`](../server/GRPC_CAPABILITY_MATRIX.md)
 
 ## 9.7 Schema discovery over gRPC (`GetSchema`)
 
