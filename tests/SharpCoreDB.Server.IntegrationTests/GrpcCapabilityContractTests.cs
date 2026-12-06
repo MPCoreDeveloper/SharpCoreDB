@@ -9,6 +9,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Grpc.Core;
 using SharpCoreDB.Server.Core;
+using SharpCoreDB.Server.Core.Observability;
 using CoreDatabaseService = SharpCoreDB.Server.Core.DatabaseService;
 using SharpCoreDB.Server.Protocol;
 using Xunit;
@@ -85,6 +86,20 @@ public sealed class GrpcCapabilityContractTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task GetActivity_ReturnsTheLiveSnapshot()
+    {
+        using (ManagementActivityRegistry.Begin("session-activity", "testdb", "admin", "SELECT 1"))
+        {
+            var response = await _service.GetActivity(new GetActivityRequest(), TestServerCallContext.Create());
+
+            Assert.True(response.ActiveSessionCount >= 0);
+            Assert.Contains(
+                response.ActiveQueries,
+                query => query.SessionId == "session-activity" && query.Database == "testdb");
+        }
+    }
+
     private Dictionary<string, Func<Task>> Invocations() => new(StringComparer.Ordinal)
     {
         ["Connect"] = () => _service.Connect(new ConnectRequest(), TestServerCallContext.Create()),
@@ -113,5 +128,6 @@ public sealed class GrpcCapabilityContractTests : IAsyncLifetime
         ["HealthCheck"] = () => _service.HealthCheck(new HealthCheckRequest(), TestServerCallContext.Create()),
         ["GetServerInfo"] = () => _service.GetServerInfo(new ServerInfoRequest(), TestServerCallContext.Create()),
         ["GetMetrics"] = () => _service.GetMetrics(new MetricsRequest(), TestServerCallContext.Create()),
+        ["GetActivity"] = () => _service.GetActivity(new GetActivityRequest(), TestServerCallContext.Create()),
     };
 }

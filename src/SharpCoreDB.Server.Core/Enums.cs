@@ -75,6 +75,9 @@ public enum Permission
     /// <summary>View server metrics and health.</summary>
     ViewMetrics = 1 << 9,
 
+    /// <summary>View live diagnostics such as active queries and session activity (administrator only, issue #573).</summary>
+    ViewDiagnostics = 1 << 10,
+
     /// <summary>All reader permissions.</summary>
     AllReader = Read | SchemaRead | VectorSearch | ViewMetrics,
 
@@ -82,5 +85,5 @@ public enum Permission
     AllWriter = AllReader | Write | Transaction | Batch,
 
     /// <summary>All admin permissions (includes writer).</summary>
-    AllAdmin = AllWriter | SchemaModify | CreateDatabase | ManageUsers,
+    AllAdmin = AllWriter | SchemaModify | CreateDatabase | ManageUsers | ViewDiagnostics,
 }

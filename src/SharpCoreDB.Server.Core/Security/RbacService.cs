@@ -39,6 +39,9 @@ public sealed class RbacService(ILogger<RbacService> logger)
         ["DatabaseService/RollbackTransaction"] = Permission.Transaction,
         ["DatabaseService/VectorSearch"] = Permission.VectorSearch,
         ["DatabaseService/Disconnect"] = Permission.Read,
+        // Issue #573: the live activity snapshot names sessions, users and a SQL preview, so gRPC mirrors the
+        // administrator-only REST endpoint rather than the reader-level metrics permission.
+        ["DatabaseService/GetActivity"] = Permission.ViewDiagnostics,
     };
 
     /// <summary>
