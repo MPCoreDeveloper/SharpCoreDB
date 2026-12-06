@@ -504,6 +504,7 @@ public sealed class DatabaseController(
     /// <returns>The created backup.</returns>
     [HttpPost("backup/start")]
     [Authorize(Roles = "admin")]
+    [ValidateAntiForgeryToken]
     [ProducesResponseType(typeof(DatabaseBackupInfo), 200)]
     [ProducesResponseType(typeof(ErrorResponse), 400)]
     public async Task<IActionResult> StartBackupAsync(
