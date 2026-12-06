@@ -1,0 +1,117 @@
+// <copyright file="GrpcCapabilityContractTests.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper and GitHub Copilot. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+// </copyright>
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using Grpc.Core;
+using SharpCoreDB.Server.Core;
+using CoreDatabaseService = SharpCoreDB.Server.Core.DatabaseService;
+using SharpCoreDB.Server.Protocol;
+using Xunit;
+
+namespace SharpCoreDB.Server.IntegrationTests;
+
+/// <summary>
+/// Issue #575: it was not confirmed or documented which RPCs a network client can actually call, and the server
+/// advertised <c>Analytics</c> and <c>Graph</c> in <c>supported_features</c> while <c>ExecuteAnalytics</c>,
+/// <c>GraphTraverse</c> and <c>GraphShortestPath</c> answered <c>UNIMPLEMENTED</c>.
+/// <para>
+/// These cases pin the capability contract two ways: the contract must list every RPC the proto declares (so a new
+/// RPC cannot be added without a decision), and every RPC must behave the way the contract says it does — the
+/// documented-<c>UNIMPLEMENTED</c> ones answer <c>UNIMPLEMENTED</c>, the rest do not.
+/// </para>
+/// </summary>
+public sealed class GrpcCapabilityContractTests : IAsyncLifetime
+{
+    private readonly TestServerFixture _fixture = new();
+    private CoreDatabaseService _service = null!;
+
+    public async ValueTask InitializeAsync()
+    {
+        await _fixture.InitializeAsync();
+        _service = _fixture.CreateDatabaseService();
+    }
+
+    public async ValueTask DisposeAsync() => await _fixture.DisposeAsync();
+
+    [Fact]
+    public void Contract_ListsEveryRpcTheProtoDeclares()
+    {
+        var declared = typeof(SharpCoreDB.Server.Protocol.DatabaseService.DatabaseServiceBase)
+            .GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly)
+            .Select(method => method.Name)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToArray();
+
+        var listed = GrpcCapabilityContract.Rpcs
+            .Select(rpc => rpc.Name)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToArray();
+
+        Assert.Equal(declared, listed);
+        Assert.Equal(listed.Length, GrpcCapabilityContract.Rpcs.Select(rpc => rpc.Name).Distinct(StringComparer.Ordinal).Count());
+    }
+
+    [Fact]
+    public void Contract_AdvertisesOnlyFeaturesWhoseRpcsAnswer()
+    {
+        // Analytics and Graph used to be advertised although their RPCs answer UNIMPLEMENTED.
+        Assert.DoesNotContain("Analytics", GrpcCapabilityContract.SupportedFeatures);
+        Assert.DoesNotContain("Graph", GrpcCapabilityContract.SupportedFeatures);
+        Assert.Contains("VectorSearch", GrpcCapabilityContract.SupportedFeatures);
+        Assert.Contains("SQL", GrpcCapabilityContract.SupportedFeatures);
+    }
+
+    [Fact]
+    public async Task EveryRpc_BehavesAsTheContractSays()
+    {
+        var invocations = Invocations();
+        var listed = GrpcCapabilityContract.Rpcs.Select(rpc => rpc.Name).ToArray();
+
+        Assert.Equal(
+            listed.OrderBy(name => name, StringComparer.Ordinal),
+            invocations.Keys.OrderBy(name => name, StringComparer.Ordinal));
+
+        foreach (var rpc in GrpcCapabilityContract.Rpcs)
+        {
+            var exception = await Record.ExceptionAsync(invocations[rpc.Name]);
+            var unimplemented = exception is RpcException { StatusCode: StatusCode.Unimplemented };
+
+            Assert.Equal(!rpc.Implemented, unimplemented);
+        }
+    }
+
+    private Dictionary<string, Func<Task>> Invocations() => new(StringComparer.Ordinal)
+    {
+        ["Connect"] = () => _service.Connect(new ConnectRequest(), TestServerCallContext.Create()),
+        ["Disconnect"] = () => _service.Disconnect(new DisconnectRequest(), TestServerCallContext.Create()),
+        ["Ping"] = () => _service.Ping(new PingRequest(), TestServerCallContext.Create()),
+        ["ExecuteQuery"] = () => _service.ExecuteQuery(new QueryRequest(), new TestServerStreamWriter<QueryResponse>(), TestServerCallContext.Create()),
+        ["ExecuteNonQuery"] = () => _service.ExecuteNonQuery(new NonQueryRequest(), TestServerCallContext.Create()),
+        ["ExecuteBatch"] = () => _service.ExecuteBatch(new BatchRequest(), TestServerCallContext.Create()),
+        ["PrepareStatement"] = () => _service.PrepareStatement(new PrepareRequest(), TestServerCallContext.Create()),
+        ["ExecutePrepared"] = () => _service.ExecutePrepared(new ExecutePreparedRequest(), new TestServerStreamWriter<QueryResponse>(), TestServerCallContext.Create()),
+        ["ClosePrepared"] = () => _service.ClosePrepared(new ClosePreparedRequest(), TestServerCallContext.Create()),
+        ["BeginTransaction"] = () => _service.BeginTransaction(new BeginTxRequest(), TestServerCallContext.Create()),
+        ["CommitTransaction"] = () => _service.CommitTransaction(new CommitTxRequest(), TestServerCallContext.Create()),
+        ["RollbackTransaction"] = () => _service.RollbackTransaction(new RollbackTxRequest(), TestServerCallContext.Create()),
+        ["VectorSearch"] = () => _service.VectorSearch(new VectorSearchRequest(), new TestServerStreamWriter<VectorSearchResponse>(), TestServerCallContext.Create()),
+        ["VectorSearchBatch"] = () => _service.VectorSearchBatch(new VectorSearchBatchRequest(), new TestServerStreamWriter<VectorSearchResponse>(), TestServerCallContext.Create()),
+        ["GetSchema"] = () => _service.GetSchema(new SchemaRequest(), TestServerCallContext.Create()),
+        ["CreateTable"] = () => _service.CreateTable(new CreateTableRequest(), TestServerCallContext.Create()),
+        ["AlterTable"] = () => _service.AlterTable(new AlterTableRequest(), TestServerCallContext.Create()),
+        ["DropTable"] = () => _service.DropTable(new DropTableRequest(), TestServerCallContext.Create()),
+        ["CreateIndex"] = () => _service.CreateIndex(new CreateIndexRequest(), TestServerCallContext.Create()),
+        ["DropIndex"] = () => _service.DropIndex(new DropIndexRequest(), TestServerCallContext.Create()),
+        ["GraphTraverse"] = () => _service.GraphTraverse(new GraphTraverseRequest(), new TestServerStreamWriter<GraphTraverseResponse>(), TestServerCallContext.Create()),
+        ["GraphShortestPath"] = () => _service.GraphShortestPath(new GraphShortestPathRequest(), TestServerCallContext.Create()),
+        ["ExecuteAnalytics"] = () => _service.ExecuteAnalytics(new AnalyticsRequest(), TestServerCallContext.Create()),
+        ["HealthCheck"] = () => _service.HealthCheck(new HealthCheckRequest(), TestServerCallContext.Create()),
+        ["GetServerInfo"] = () => _service.GetServerInfo(new ServerInfoRequest(), TestServerCallContext.Create()),
+        ["GetMetrics"] = () => _service.GetMetrics(new MetricsRequest(), TestServerCallContext.Create()),
+    };
+}

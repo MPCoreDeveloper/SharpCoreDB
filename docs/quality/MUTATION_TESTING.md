@@ -253,9 +253,43 @@ pwsh scripts/run-mutation-matrix.ps1 -AggregateOnly       # re-render the summar
 
 - `pr` tier: one slice per adapter/module project, each with its own test host.
 - `nightly` tier: the engine, sliced per folder. `engine-sqlfunctions` (49 mutants, 11 m) and
-  `engine-timeseries-query` (1 007 mutants, 15 m 35 s) are validated end to end; `engine-services` and
-  `engine-datastructures` carry a candidate `test-case-filter`; the remaining five are declared with
-  `"enabled": false` and a `reason`, because an unfiltered engine run hits the coverage-relay timeout storm.
+  `engine-timeseries-query` (1 007 mutants, 15 m 35 s) are validated end to end; `engine-services`,
+  `engine-datastructures` and `engine-metadata` carry a candidate `test-case-filter`; the remaining five are declared
+  with `"enabled": false` and a `reason`, because an unfiltered engine run hits the coverage-relay timeout storm.
+- `engine-metadata` (2026-12-05) covers the client metadata contract that issues #570/#574 grew:
+  `DataStructures/TableDdlGenerator.cs`, `TableConstraints.cs`, `MetadataProjection.cs`, `ViewInfo.cs` and
+  `Services/SqlViewColumns.cs`, with `FullyQualifiedName~Tests.Schema` as the test filter (the round-trip, provider,
+  view-metadata and column-derivation suites). It exists because the round-trip generator and the view projection
+  reader are pure decision logic — exactly the code a green suite can execute without pinning.
+
+### `engine-metadata`, first run (2026-12-05) — and what it found
+
+`pwsh scripts/run-mutation-matrix.ps1 -Slice engine-metadata` over the five files (654 mutants in scope, 1 033 s):
+
+| File | Mutants | Survived | NoCoverage |
+|---|---|---|---|
+| `TableDdlGenerator.cs` | 346 | 61 | 32 |
+| `SqlViewColumns.cs` | 359 | 63 | **109** |
+| `TableConstraints.cs` | 77 | 29 | 4 |
+| `MetadataProjection.cs` | 66 | 35 | 1 |
+
+**Slice score 48.93 %** (312 killed). The report is the point: the round-trip DDL and the view projection are
+*executed* by the suites without being *pinned*, and `SqlViewColumns` had 109 mutants no test reached at all.
+
+The first fix was the cheap half: `SqlViewColumnsTests` pins the projection reader's branches directly (DISTINCT/ALL,
+`*` and `alias.*`, explicit and implicit aliases, unaliased expressions, qualified and quoted columns, commas inside
+quotes and parentheses, subqueries, unknown sources, non-SELECT definitions), and `TableDdlGeneratorTests` gained a
+case per `DataType` for `ToSqlTypeName`. Re-running the slice with `SqlViewColumns.cs` as the only mutate scope:
+
+| Scope | Mutants in scope | Killed | Survived | NoCoverage | Score |
+|---|---|---|---|---|---|
+| `SqlViewColumns.cs` before | 359 total | — | 63 | **109** | — |
+| `SqlViewColumns.cs` after | 287 | 176 | 80 | 23 | **64.11 %** |
+
+Read that pair as "the 109 uncovered mutants are down to 23 and the file now scores 64.11 %", not as a before/after
+slice score: the first row is one file of a five-file slice. **80 survivors are still the queue** — mostly the
+`SplitAlias`/`ReadSourceTable` corner behaviour and the `TableDdlGenerator` constraint-shaping branches, which need
+cases that assert the *emitted statement*, not just the round-trip result.
 - The script exits non-zero only when a slice *could not run* (error, timeout, missing report). A low score
   is reported, not enforced, until `-BreakAt` is passed. Disabled slices are listed under "Declared but
   disabled", never scored.

@@ -265,6 +265,22 @@
       "timeout-minutes": 120
     },
     {
+      "name": "engine-metadata",
+      "tier": "nightly",
+      "project": "SharpCoreDB.csproj",
+      "run-from": "tests/SharpCoreDB.Tests",
+      "test-projects": ["SharpCoreDB.Tests.csproj"],
+      "test-case-filter": "FullyQualifiedName~Tests.Schema",
+      "mutate": [
+        "**/src/SharpCoreDB/DataStructures/TableDdlGenerator.cs",
+        "**/src/SharpCoreDB/DataStructures/TableConstraints.cs",
+        "**/src/SharpCoreDB/DataStructures/MetadataProjection.cs",
+        "**/src/SharpCoreDB/DataStructures/ViewInfo.cs",
+        "**/src/SharpCoreDB/Services/SqlViewColumns.cs"
+      ],
+      "timeout-minutes": 60
+    },
+    {
       "name": "engine-database",
       "tier": "nightly",
       "enabled": false,

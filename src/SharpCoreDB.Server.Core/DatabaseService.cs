@@ -165,7 +165,7 @@ public sealed class DatabaseService(
                 // session id), and the client needs it for every following RPC. It used to be discarded, so a
                 // client that authenticated correctly was still rejected on its next call (issue #550).
                 AccessToken = authResult.Token ?? string.Empty,
-                SupportedFeatures = { "SQL", "Transactions", "VectorSearch", "Analytics", "Graph", "RBAC" },
+                SupportedFeatures = { GrpcCapabilityContract.SupportedFeatures },
                 Status = ConnectionStatus.Success
             };
         }
@@ -777,8 +777,12 @@ public sealed class DatabaseService(
     /// The feature set advertised by <c>Connect</c> and <c>GetServerInfo</c>. Kept in one place so the two surfaces
     /// cannot drift (issue #555: <c>ServerInfoResponse.supported_features</c> was declared but unreachable).
     /// </summary>
-    private static readonly string[] AdvertisedFeatures =
-        ["SQL", "Transactions", "VectorSearch", "Analytics", "Graph", "RBAC"];
+    /// <summary>
+    /// The features this build delivers over gRPC, read from the capability contract (issue #575). It used to be a
+    /// hardcoded list that advertised <c>Analytics</c> and <c>Graph</c> while <c>ExecuteAnalytics</c>,
+    /// <c>GraphTraverse</c> and <c>GraphShortestPath</c> answered <c>UNIMPLEMENTED</c>.
+    /// </summary>
+    private static IReadOnlyList<string> AdvertisedFeatures => GrpcCapabilityContract.SupportedFeatures;
 
     /// <summary>
     /// Returns server information and the supported feature surface (issue #555: the RPC was declared in the proto
