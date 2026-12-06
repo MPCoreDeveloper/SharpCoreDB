@@ -445,20 +445,20 @@ which is why it is `admin` only.
 ### POST `/api/v1/backup/start?database=appdb` — administrator only (issue #572)
 
 Takes a **full** backup of a hosted database: the engine flushes its WAL and metadata, the database path is copied to
-`<database root>/backups/<database>/<utc>-full/`, and a `manifest.json` is written next to it.
+`<database root>/backups/<utc>-full-<random>/`, and a `manifest.json` is written next to it.
 
 ```json
 {
-  "id": "20261206T081500123Z-full",
+  "id": "20261206T081500123Z-full-3f9a1c7d",
   "database": "appdb",
   "kind": "full",
   "createdUtc": "2026-12-06T08:15:00.123Z",
   "sizeBytes": 14733312,
-  "path": "C:/data/appdb/backups/appdb/20261206T081500123Z-full/appdb"
+  "path": "C:/data/appdb/backups/20261206T081500123Z-full-3f9a1c7d/appdb"
 }
 ```
 
-- `path` is the copied database — a directory for directory storage, a single `.scdb` file for single-file storage.
+- `path` is the copied database — a directory for directory storage, a single `.scdb` file for single-file storage. The id is generated (the database name is not part of the path: it comes from a request) and each backup records its database in the manifest.
 - An unknown database is `400 DATABASE_NOT_FOUND`; a copy failure is `500 BACKUP_ERROR` with the message.
 - **Only `full` exists.** Restore, scheduling, retention and incremental/differential backups are not implemented
   (issue #572 stays open), and nothing here writes into the storage format.

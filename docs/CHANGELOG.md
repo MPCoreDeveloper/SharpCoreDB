@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (backups, #572)
 - **`DatabaseBackupService`** (`SharpCoreDB.Server.Core.Tenancy`) — a full backup is: `IDatabase.Flush()` (WAL and table
-  metadata checkpoint), copy the database path to `<database root>/backups/<database>/<utc>-full/`, write a
+  metadata checkpoint), copy the database path to `<database root>/backups/<utc>-full-<random>/`, write a
   `manifest.json` (`id`, `database`, `kind`, `createdUtc`, `sizeBytes`, `path`). Nothing writes into the storage
   format, so a directory database copies as a directory and a `.scdb` as one file.
 - **`POST /api/v1/backup/start?database=`** and **`GET /api/v1/backup/list`** — `admin` only (a backup copies the whole

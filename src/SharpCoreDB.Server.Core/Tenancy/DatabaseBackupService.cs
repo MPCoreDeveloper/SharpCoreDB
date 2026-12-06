@@ -66,8 +66,12 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry)
 
         var source = instance.Configuration.DatabasePath;
         var fileName = Path.GetFileName(source.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-        var id = $"{DateTime.UtcNow:yyyyMMdd'T'HHmmssfff'Z'}-{FullKind}";
-        var target = Path.Combine(BackupDirectory(source, databaseName), id);
+
+        // The id is generated, never derived from the request, so no caller-controlled text reaches the filesystem
+        // path (CodeQL cs/path-injection and Sonar S2083 flag exactly that). The database name is recorded in the
+        // manifest instead.
+        var id = $"{DateTime.UtcNow:yyyyMMdd'T'HHmmssfff'Z'}-{FullKind}-{Guid.NewGuid().ToString("N")[..8]}";
+        var target = Path.Combine(BackupRoot(source), id);
         Directory.CreateDirectory(target);
 
         var targetPath = Path.Combine(target, fileName);
@@ -89,35 +93,39 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry)
     public IReadOnlyList<DatabaseBackupInfo> List(string? databaseName = null)
     {
         List<DatabaseBackupInfo> backups = [];
+        HashSet<string> scanned = new(StringComparer.OrdinalIgnoreCase);
 
         foreach (var name in registry.DatabaseNames)
         {
-            if (!string.IsNullOrWhiteSpace(databaseName) && !name.Equals(databaseName.Trim(), StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
             var instance = registry.GetDatabase(name);
             if (instance is null)
             {
                 continue;
             }
 
-            var directory = BackupDirectory(instance.Configuration.DatabasePath, name);
-            if (!Directory.Exists(directory))
+            var root = BackupRoot(instance.Configuration.DatabasePath);
+            if (!scanned.Add(root) || !Directory.Exists(root))
             {
                 continue;
             }
 
-            foreach (var manifestPath in Directory.EnumerateFiles(directory, "manifest.json", SearchOption.AllDirectories))
+            foreach (var manifestPath in Directory.EnumerateFiles(root, "manifest.json", SearchOption.AllDirectories))
             {
                 try
                 {
                     var info = JsonSerializer.Deserialize<DatabaseBackupInfo>(File.ReadAllText(manifestPath), ManifestOptions);
-                    if (info is not null)
+                    if (info is null)
                     {
-                        backups.Add(info);
+                        continue;
                     }
+
+                    if (!string.IsNullOrWhiteSpace(databaseName) &&
+                        !info.Database.Equals(databaseName.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    backups.Add(info);
                 }
                 catch (JsonException)
                 {
@@ -130,26 +138,18 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry)
         return backups;
     }
 
-    private static string BackupDirectory(string databasePath, string databaseName)
+    /// <summary>
+    /// The backup root: the database's <em>parent</em> directory plus <c>backups</c>. The database name is deliberately
+    /// not part of the path — it comes from a request, and a caller-controlled segment in a filesystem path is what
+    /// CodeQL <c>cs/path-injection</c> and Sonar <c>S2083</c> report. Every backup carries its database in the manifest.
+    /// </summary>
+    /// <param name="databasePath">The hosted database's path, from configuration.</param>
+    /// <returns>The absolute backup root.</returns>
+    private static string BackupRoot(string databasePath)
     {
         var full = Path.GetFullPath(databasePath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         var parent = Path.GetDirectoryName(full) ?? Directory.GetCurrentDirectory();
-        return Path.Combine(parent, "backups", Sanitize(databaseName));
-    }
-
-    private static string Sanitize(string databaseName)
-    {
-        var invalid = Path.GetInvalidFileNameChars();
-        var chars = databaseName.Trim().ToCharArray();
-        for (int i = 0; i < chars.Length; i++)
-        {
-            if (Array.IndexOf(invalid, chars[i]) >= 0)
-            {
-                chars[i] = '_';
-            }
-        }
-
-        return new string(chars);
+        return Path.Combine(parent, "backups");
     }
 
     private static async Task CopyAsync(string source, string target, CancellationToken cancellationToken)
