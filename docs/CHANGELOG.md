@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+> **Issue #573 — Operate can see what the server is doing.** The server exposed health and Prometheus counters, not the
+> queries in flight or which session is blocked on a transaction. This is the **first slice**: a bounded in-memory
+> activity registry, the gRPC query path feeding it, the transaction-conflict path recording it, and the admin REST
+> endpoint. The gRPC RPC for the same data is not in this slice.
+
+### Added (Operate, #573)
+- **`ManagementActivityRegistry`** (`SharpCoreDB.Server.Core.Observability`) — a bounded, lossy, in-memory record of
+  active queries (session, database, user, 160-character single-line SQL preview, start + elapsed) and of transaction
+  conflicts (a session refused `BeginTransaction` because another holds the database's storage transaction, with the
+  holder named when it can be identified). An entry exists only while the call is genuinely executing; the conflict
+  queue keeps the last 50.
+- **`GET /api/v1/management/activity`** — administrator only (the payload names sessions, users and SQL text).
+  Documented in `docs/server/REST_API.md` › *Management: live activity*.
+- **Recorded on the real paths** — `DatabaseService.ExecuteQuery` and `ExecuteNonQuery` mark a statement while the
+  engine executes it (the scope is disposed with the call, so an idle server reports nothing), the REST `/query` and
+  `/execute` endpoints do the same, and the `BeginTransaction` `FailedPrecondition` branch records the conflict.
+- `ManagementActivityTests` — 6 cases (live entry for the whole scope, truncation, single-line flattening, conflict with
+  holder, bounded queue, empty-but-well-formed snapshot). Server suite 307/0.
+
+### Not in this slice (#573 stays open)
+- **No gRPC RPC** for the activity snapshot: adding one is a proto change plus a capability-contract entry, and the
+  `GrpcCapabilityContract` would then have to advertise it.
+- No durable history and no per-query plan/lock introspection — the engine has exactly one storage transaction per
+  database, so a "lock wait" *is* a transaction conflict; nothing here invents queue positions.
+
+
 > **Issue #574 — foreign keys and CHECK constraints reach every metadata route, and a table can be scripted
 > again.** SCDMS could not offer a table designer, an ER diagram or a schema compare: the client metadata route
 > exposed a constraint's *kind* but not what a foreign key referenced, the ADO.NET provider exposed no constraint

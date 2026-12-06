@@ -402,6 +402,47 @@ curl -fsk -X POST https://localhost:8443/api/v1/query \
 curl -fsk "https://localhost:8443/api/v1/schema?database=appdb" \
   -H "Authorization: Bearer $TOKEN"
 ```
+---
+
+## Management: live activity (issue #573)
+
+### GET `/api/v1/management/activity` — administrator only
+
+What the server is executing **right now**: the queries in flight and the sessions that were refused a transaction
+because another session holds the database's storage transaction. The payload names sessions, users and a SQL preview,
+which is why it is `admin` only.
+
+```json
+{
+  "timestamp": "2026-12-06T08:15:00Z",
+  "activeSessionCount": 3,
+  "activeQueries": [
+    {
+      "sessionId": "s-1",
+      "database": "appdb",
+      "user": "alice",
+      "sqlPreview": "SELECT * FROM orders WHERE total > 100",
+      "startedUtc": "2026-12-06T08:14:59Z",
+      "elapsedMs": 812.4
+    }
+  ],
+  "transactionConflicts": [
+    { "sessionId": "s-2", "database": "appdb", "user": "bob", "blockedBySession": "s-1", "atUtc": "2026-12-06T08:14:58Z" }
+  ]
+}
+```
+
+- `activeQueries` is **live**: an entry exists only while the call is executing (recorded around the engine call, removed
+  when it returns), so an idle server returns an empty list.
+- `sqlPreview` is truncated to 160 characters and flattened to one line — never the whole statement.
+- `transactionConflicts` is this engine's only "lock wait": one storage transaction per database (#560), so a second
+  `BeginTransaction` is **refused** rather than queued. The list keeps the last 50 refusals, in memory only — a durable
+  trail is the audit stream (#576).
+- `blockedBySession` is filled only when the holder can be identified; it is empty rather than guessed.
+- Covered by `ManagementActivityTests`. There is **no gRPC counterpart yet**; every RPC that exists is listed in
+  [`GRPC_CAPABILITY_MATRIX.md`](GRPC_CAPABILITY_MATRIX.md).
+
+
 
 ---
 

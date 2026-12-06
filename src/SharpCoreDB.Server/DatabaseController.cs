@@ -67,6 +67,14 @@ public sealed class DatabaseController(
                 .ConfigureAwait(false);
 
             await using var connection = await db.GetConnectionAsync(cancellationToken);
+
+            // Issue #573: a REST query is work the server is executing too, so it belongs in the activity snapshot.
+            using var activity = ManagementActivityRegistry.Begin(
+                session.SessionId,
+                db.Configuration.Name,
+                session.UserName,
+                request.Sql);
+
             var result = connection.Database.ExecuteQuery(request.Sql, request.Parameters ?? []);
 
             var columns = Array.Empty<ColumnInfo>();
@@ -147,6 +155,14 @@ public sealed class DatabaseController(
                 .ConfigureAwait(false);
 
             await using var connection = await db.GetConnectionAsync(cancellationToken);
+
+            // Issue #573: a REST write is work the server is executing too, so it belongs in the activity snapshot.
+            using var activity = ManagementActivityRegistry.Begin(
+                session.SessionId,
+                db.Configuration.Name,
+                session.UserName,
+                request.Sql);
+
             connection.Database.ExecuteSQL(request.Sql);
             var elapsed = Stopwatch.GetElapsedTime(start);
 
@@ -477,6 +493,17 @@ public sealed class DatabaseController(
                 name => new DatabaseMetrics { Name = name, SizeMb = 0, ConnectionCount = 0 }),
         });
     }
+
+    /// <summary>
+    /// Gets what the server is executing right now — the queries in flight and the transaction conflicts — for the
+    /// Operate view (issue #573). Administrator only: the payload names sessions, users and a SQL preview.
+    /// </summary>
+    /// <returns>The current activity snapshot.</returns>
+    [HttpGet("management/activity")]
+    [Authorize(Roles = "admin")]
+    [ProducesResponseType(typeof(ManagementActivity), 200)]
+    public IActionResult GetManagementActivity() =>
+        Ok(ManagementActivityRegistry.Snapshot(sessionManager.ActiveSessionCount));
 
     /// <summary>
     /// Gets recent tenant access authorization audit events.

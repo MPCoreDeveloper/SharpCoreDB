@@ -319,6 +319,13 @@ public sealed class DatabaseService(
                 // Issue #556: bound the (synchronous) engine call with the request timeout and the call
                 // cancellation token, so a client that cancels / times out gets a prompt status instead of pinning
                 // a worker until the query finishes.
+                // Issue #573: advertise the statement while it runs, so Operate can show active queries.
+                using var activity = ManagementActivityRegistry.Begin(
+                    session.SessionId,
+                    session.DatabaseInstance.Configuration.Name,
+                    session.UserName,
+                    sql);
+
                 result = await ExecuteWithTimeoutAsync(
                     () => connection.Database.ExecuteQuery(sql, parameters),
                     request.TimeoutMs,
@@ -482,6 +489,13 @@ public sealed class DatabaseService(
             var sql = request.Sql;
             var parameters = ToParameterDictionary(request.Parameters);
 
+            // Issue #573: a write is work the server is executing too, so it belongs in the activity snapshot.
+            using var activity = ManagementActivityRegistry.Begin(
+                session.SessionId,
+                session.DatabaseInstance.Configuration.Name,
+                session.UserName,
+                sql);
+
             // Row-level policy: validate writes against tenant discriminator
             if (_rowLevelPolicyEngine is not null)
             {
@@ -639,6 +653,13 @@ public sealed class DatabaseService(
         catch (InvalidOperationException ex)
         {
             // Only one storage transaction may be open per database; surface the conflict as a precondition failure.
+            // Issue #573: record it, so Operate can show which session is blocked and who holds the transaction.
+            ManagementActivityRegistry.RecordTransactionConflict(
+                session.SessionId,
+                session.DatabaseInstance.Configuration.Name,
+                session.UserName,
+                FindTransactionHolder(session));
+
             _logger.LogWarning(ex, "Begin transaction rejected for session {SessionId}", request.SessionId);
             throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
         }
@@ -868,6 +889,28 @@ public sealed class DatabaseService(
     /// not implement in 2.3.x (issue #555). The message distinguishes "not built yet" from a wrong call; before this,
     /// every such RPC answered with an empty status detail.
     /// </summary>
+    /// <summary>
+    /// Finds the session that holds the database's storage transaction, so a recorded conflict can name it
+    /// (issue #573). Returns <c>null</c> when no other session on the same database holds one — the engine refused
+    /// for another reason, and guessing a holder would be worse than saying nothing.
+    /// </summary>
+    /// <param name="blocked">The session that was refused.</param>
+    /// <returns>The holding session's id, or <c>null</c>.</returns>
+    private string? FindTransactionHolder(ClientSession blocked)
+    {
+        foreach (var candidate in _sessionManager.GetActiveSessions())
+        {
+            if (!candidate.SessionId.Equals(blocked.SessionId, StringComparison.Ordinal) &&
+                candidate.HasActiveTransaction &&
+                ReferenceEquals(candidate.DatabaseInstance, blocked.DatabaseInstance))
+            {
+                return candidate.SessionId;
+            }
+        }
+
+        return null;
+    }
+
     private static RpcException NotImplemented(string method) =>
         new(new Status(
             StatusCode.Unimplemented,
