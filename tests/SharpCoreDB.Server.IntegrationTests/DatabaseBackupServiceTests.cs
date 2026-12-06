@@ -1,0 +1,79 @@
+// <copyright file="DatabaseBackupServiceTests.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper and GitHub Copilot. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+// </copyright>
+
+using SharpCoreDB.Server.Core;
+using SharpCoreDB.Server.Core.Backup;
+using Xunit;
+
+namespace SharpCoreDB.Server.IntegrationTests;
+
+/// <summary>
+/// Issue #572, the first slice: the server had no backup surface at all. <see cref="DatabaseBackupService"/> flushes the
+/// live engine, copies the database path and writes a manifest; these cases run that against the fixture's hosted
+/// database and pin what it does — and what it deliberately does not do (restore, scheduling, incremental kinds).
+/// </summary>
+public sealed class DatabaseBackupServiceTests : IAsyncLifetime
+{
+    private readonly TestServerFixture _fixture = new();
+
+    public async ValueTask InitializeAsync()
+    {
+        await _fixture.InitializeAsync();
+        await _fixture.ExecuteSetupSqlAsync("CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, label TEXT)");
+        await _fixture.ExecuteSetupSqlAsync("INSERT INTO items VALUES (1, 'first')");
+    }
+
+    public async ValueTask DisposeAsync() => await _fixture.DisposeAsync();
+
+    [Fact]
+    public async Task CreateAsync_CopiesTheDatabaseAndWritesAManifest()
+    {
+        var service = new DatabaseBackupService(_fixture.DatabaseRegistry!);
+
+        var backup = await service.CreateAsync("testdb");
+
+        Assert.Equal("testdb", backup.Database);
+        Assert.Equal(DatabaseBackupService.FullKind, backup.Kind);
+        Assert.True(backup.SizeBytes > 0, "the copied database must not be empty");
+
+        // The layout decides the shape: a directory database copies as a directory, a .scdb as one file.
+        Assert.True(
+            Directory.Exists(backup.Path) || File.Exists(backup.Path),
+            $"expected the copied database at {backup.Path}");
+        Assert.True(File.Exists(Path.Combine(Path.GetDirectoryName(backup.Path)!, "manifest.json")));
+    }
+
+    [Fact]
+    public async Task List_ReturnsTheNewestBackupFirst()
+    {
+        var service = new DatabaseBackupService(_fixture.DatabaseRegistry!);
+
+        var first = await service.CreateAsync("testdb");
+        await Task.Delay(5);
+        var second = await service.CreateAsync("testdb");
+
+        var backups = service.List("testdb");
+
+        Assert.Contains(backups, candidate => candidate.Id == first.Id);
+        Assert.Contains(backups, candidate => candidate.Id == second.Id);
+        Assert.Equal(second.Id, backups[0].Id);
+    }
+
+    [Fact]
+    public void List_ForAHostedDatabaseWithoutBackups_IsEmpty()
+    {
+        var service = new DatabaseBackupService(_fixture.DatabaseRegistry!);
+
+        Assert.Empty(service.List("testdb"));
+    }
+
+    [Fact]
+    public async Task CreateAsync_ForAnUnknownDatabase_Throws()
+    {
+        var service = new DatabaseBackupService(_fixture.DatabaseRegistry!);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateAsync("does_not_exist"));
+    }
+}

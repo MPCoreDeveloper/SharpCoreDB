@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+> **Issue #572 — the server can take a full backup.** There was no backup or restore management surface at all, so a
+> studio could not offer Operate › Backup. This is the **first slice**: create + list, REST-only. Restore, scheduling
+> and the incremental/differential kinds are not in it, which is why #572 stays open.
+
+### Added (backups, #572)
+- **`DatabaseBackupService`** (`SharpCoreDB.Server.Core.Backup`) — a full backup is: `IDatabase.Flush()` (WAL and table
+  metadata checkpoint), copy the database path to `<database root>/backups/<database>/<utc>-full/`, write a
+  `manifest.json` (`id`, `database`, `kind`, `createdUtc`, `sizeBytes`, `path`). Nothing writes into the storage
+  format, so a directory database copies as a directory and a `.scdb` as one file.
+- **`POST /api/v1/backup/start?database=`** and **`GET /api/v1/backup/list`** — `admin` only (a backup copies the whole
+  database to disk). Documented in `docs/server/REST_API.md`; recorded in `docs/FEATURE_MATRIX.md`.
+- `DatabaseBackupServiceTests` — 4 cases (the copy + manifest exist and are non-empty, `List` is newest-first, a hosted
+  database without backups lists nothing, an unknown database throws), against the fixture's hosted database. Server
+  suite 311/0.
+
+### Not in this slice (#572 stays open)
+- **No restore endpoint** and no restore semantics (into a new vs an existing database) — deliberately left out rather
+  than half-defined.
+- **No scheduling, retention or incremental/differential backups**, and no gRPC RPC (the proto has none, and
+  `GrpcCapabilityContract` must be updated when one is added).
+- The copy is a live-path copy after a flush, not a snapshot: taking a backup while another session writes is not
+  coordinated with that write.
+
+
 > **Issue #573 — Operate can see what the server is doing.** The server exposed health and Prometheus counters, not the
 > queries in flight or which session is blocked on a transaction. This is the **first slice**: a bounded in-memory
 > activity registry, the gRPC query path feeding it, the transaction-conflict path recording it, and the admin REST

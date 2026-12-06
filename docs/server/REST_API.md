@@ -442,6 +442,32 @@ which is why it is `admin` only.
 - Covered by `ManagementActivityTests`. There is **no gRPC counterpart yet**; every RPC that exists is listed in
   [`GRPC_CAPABILITY_MATRIX.md`](GRPC_CAPABILITY_MATRIX.md).
 
+### POST `/api/v1/backup/start?database=appdb` — administrator only (issue #572)
+
+Takes a **full** backup of a hosted database: the engine flushes its WAL and metadata, the database path is copied to
+`<database root>/backups/<database>/<utc>-full/`, and a `manifest.json` is written next to it.
+
+```json
+{
+  "id": "20261206T081500123Z-full",
+  "database": "appdb",
+  "kind": "full",
+  "createdUtc": "2026-12-06T08:15:00.123Z",
+  "sizeBytes": 14733312,
+  "path": "C:/data/appdb/backups/appdb/20261206T081500123Z-full/appdb"
+}
+```
+
+- `path` is the copied database — a directory for directory storage, a single `.scdb` file for single-file storage.
+- An unknown database is `400 DATABASE_NOT_FOUND`; a copy failure is `500 BACKUP_ERROR` with the message.
+- **Only `full` exists.** Restore, scheduling, retention and incremental/differential backups are not implemented
+  (issue #572 stays open), and nothing here writes into the storage format.
+
+### GET `/api/v1/backup/list?database=appdb` — administrator only (issue #572)
+
+Lists the backups that have a readable manifest, newest first; without `?database=` it walks every hosted database.
+A half-written or hand-edited manifest is skipped rather than guessed at. Covered by `DatabaseBackupServiceTests`.
+
 
 
 ---
