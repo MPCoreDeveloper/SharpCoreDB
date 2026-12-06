@@ -7,9 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-> **Issue #572 — the server can take a full backup.** There was no backup or restore management surface at all, so a
-> studio could not offer Operate › Backup. This is the **first slice**: create + list, REST-only. Restore, scheduling
-> and the incremental/differential kinds are not in it, which is why #572 stays open.
+> **Issue #572 — the server can take and restore a full backup.** There was no backup or restore management surface at
+> all, so a studio could not offer Operate › Backup. Slice 1 added create + list (REST); slice 2 adds **restore** (REST).
+> Scheduling, retention and the incremental/differential kinds are still not in it, which is why #572 stays open.
 
 ### Added (backups, #572)
 - **`DatabaseBackupService`** (`SharpCoreDB.Server.Core.Tenancy`) — a full backup is: `IDatabase.Flush()` (WAL and table
@@ -21,6 +21,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `DatabaseBackupServiceTests` — 4 cases (the copy + manifest exist and are non-empty, `List` is newest-first, a hosted
   database without backups lists nothing, an unknown database throws), against the fixture's hosted database. Server
   suite 311/0.
+
+### Added (backup restore, #572, second slice)
+- **`DatabaseBackupService.RestoreAsync(database, backupId)`** — flush the live engine, copy the current database aside
+  as a rollback, unregister it (drain + release files), copy the backup over it, and reopen it with the original settings
+  to validate. If anything fails the pre-restore copy is put back. Uses the same oracle-free `CopyDatabaseAsync` as the
+  tenant restore, so a directory database and a `.scdb` each round-trip in their own layout.
+- **`POST /api/v1/backup/restore?database=&backupId=`** — `admin` only (it replaces the live database files). Returns
+  `DatabaseRestoreInfo` (`database`, `backupId`, `restoredPath`, `bytesRestored`, `validated`, `rolledBack`). Documented
+  in `docs/server/REST_API.md`; recorded in `docs/FEATURE_MATRIX.md`.
+- `DatabaseBackupServiceTests` — 2 new cases (a restore puts the backed-up rows back and drops a post-backup insert; an
+  unknown backup id throws). Server suite 313/0.
 
 ### Changed (backups, #572) — one oracle-free copy
 - **The database copy no longer probes the filesystem.** `TenantBackupRestoreService.CopyDatabaseAsync` now takes the

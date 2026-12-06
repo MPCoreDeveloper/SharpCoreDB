@@ -8,9 +8,11 @@ namespace SharpCoreDB.Server.Core.Tenancy;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 
 /// <summary>One full backup of a hosted database (issue #572).</summary>
 /// <param name="Id">The backup id (also its directory name, e.g. <c>20261206T081500123Z-full</c>).</param>
@@ -27,6 +29,21 @@ public sealed record DatabaseBackupInfo(
     long SizeBytes,
     string Path);
 
+/// <summary>Result of restoring a full backup into a hosted database (issue #572, restore slice).</summary>
+/// <param name="Database">The database that was restored.</param>
+/// <param name="BackupId">The backup it was restored from.</param>
+/// <param name="RestoredPath">The live database path the backup was copied over.</param>
+/// <param name="BytesRestored">Bytes copied from the backup.</param>
+/// <param name="Validated">Whether the restored database reopened for validation.</param>
+/// <param name="RolledBack">Whether the pre-restore database was put back after a failure.</param>
+public sealed record DatabaseRestoreInfo(
+    string Database,
+    string BackupId,
+    string RestoredPath,
+    long BytesRestored,
+    bool Validated,
+    bool RolledBack);
+
 /// <summary>
 /// Full backups of a hosted database, REST-first (issue #572: the server had no backup or restore management surface at
 /// all, so a studio could not offer Operate › Backup).
@@ -36,11 +53,11 @@ public sealed record DatabaseBackupInfo(
 /// here reaches into the storage format.
 /// </para>
 /// <para>
-/// <b>Scope of this slice:</b> <see cref="CreateAsync"/> and <see cref="List"/>. Restore, scheduling, incremental and
-/// differential backups are <b>not</b> implemented, which is why #572 stays open.
+/// <b>Scope:</b> <see cref="CreateAsync"/>, <see cref="List"/> and <see cref="RestoreAsync"/> (full backups only).
+/// Scheduling, retention and incremental/differential backups are <b>not</b> implemented, which is why #572 stays open.
 /// </para>
 /// </summary>
-public sealed class DatabaseBackupService(DatabaseRegistry registry)
+public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<DatabaseBackupService>? logger = null)
 {
     /// <summary>The only backup kind this slice produces.</summary>
     public const string FullKind = "full";
@@ -119,6 +136,143 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry)
 
         backups.Sort(static (left, right) => right.CreatedUtc.CompareTo(left.CreatedUtc));
         return backups;
+    }
+
+    /// <summary>
+    /// Restores a full backup over a hosted database: flush the live engine, copy the current database aside as a
+    /// rollback, unregister it (draining connections and releasing the files), copy the backup over it, and reopen it to
+    /// validate with the original settings. If any step fails the pre-restore copy is put back.
+    /// </summary>
+    /// <param name="databaseName">The hosted database to restore into.</param>
+    /// <param name="backupId">The backup id (from <see cref="List"/>).</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>What was restored.</returns>
+    /// <exception cref="InvalidOperationException">The database is not hosted, or the backup is not found for it.</exception>
+    public async Task<DatabaseRestoreInfo> RestoreAsync(
+        string databaseName,
+        string backupId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(databaseName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(backupId);
+
+        var instance = registry.GetDatabase(databaseName)
+            ?? throw new InvalidOperationException($"Database '{databaseName}' is not hosted.");
+
+        var backup = List(databaseName)
+            .FirstOrDefault(candidate => string.Equals(candidate.Id, backupId, StringComparison.OrdinalIgnoreCase))
+            ?? throw new InvalidOperationException($"Backup '{backupId}' was not found for database '{databaseName}'.");
+
+        var configuration = instance.Configuration;
+        var target = configuration.DatabasePath;
+        var isSingleFile = TenantBackupRestoreService.IsSingleFile(target);
+
+        // Flush so the current file is a consistent rollback source before we touch anything.
+        instance.Database.Flush();
+
+        var rollbackPath = $"{target}.rollback-{Guid.NewGuid():N}";
+        var rollbackCopied = false;
+        var unregistered = false;
+
+        try
+        {
+            await TenantBackupRestoreService.CopyDatabaseAsync(target, rollbackPath, isSingleFile, cancellationToken)
+                .ConfigureAwait(false);
+            rollbackCopied = true;
+
+            await registry.UnregisterDatabaseRuntimeAsync(databaseName, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            unregistered = true;
+
+            DeletePath(target, isSingleFile);
+            var bytesRestored = await TenantBackupRestoreService
+                .CopyDatabaseAsync(backup.Path, target, isSingleFile, cancellationToken)
+                .ConfigureAwait(false);
+
+            // Reopen with the original settings — this validates the restored file and re-attaches it to the registry.
+            await RegisterFromConfigurationAsync(configuration, databaseName, cancellationToken).ConfigureAwait(false);
+            unregistered = false;
+
+            logger?.LogInformation(
+                "Restored database '{Database}' from backup '{BackupId}' ({Bytes} bytes)",
+                databaseName,
+                backupId,
+                bytesRestored);
+
+            return new DatabaseRestoreInfo(databaseName, backup.Id, target, bytesRestored, Validated: true, RolledBack: false);
+        }
+        catch (Exception ex)
+        {
+            logger?.LogError(
+                ex,
+                "Restore of database '{Database}' from backup '{BackupId}' failed; rolling back",
+                databaseName,
+                backupId);
+
+            if (rollbackCopied)
+            {
+                if (!unregistered && registry.DatabaseExists(databaseName))
+                {
+                    await registry.UnregisterDatabaseRuntimeAsync(databaseName, cancellationToken: CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+
+                try
+                {
+                    DeletePath(target, isSingleFile);
+                    await TenantBackupRestoreService
+                        .CopyDatabaseAsync(rollbackPath, target, isSingleFile, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    await RegisterFromConfigurationAsync(configuration, databaseName, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception rollbackEx)
+                {
+                    logger?.LogError(rollbackEx, "Rollback of database '{Database}' also failed", databaseName);
+                }
+            }
+
+            throw;
+        }
+        finally
+        {
+            if (rollbackCopied)
+            {
+                DeletePath(rollbackPath, isSingleFile);
+            }
+        }
+    }
+
+    private Task RegisterFromConfigurationAsync(
+        DatabaseInstanceConfiguration configuration,
+        string databaseName,
+        CancellationToken cancellationToken) =>
+        registry.RegisterDatabaseRuntimeAsync(
+            databaseName,
+            configuration.DatabasePath,
+            configuration.StorageMode,
+            configuration.ConnectionPoolSize,
+            configuration.EncryptionEnabled,
+            configuration.EncryptionMasterPassword,
+            configuration.EncryptionKeyFile,
+            cancellationToken);
+
+    private static void DeletePath(string path, bool isSingleFile)
+    {
+        if (isSingleFile)
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+
+            return;
+        }
+
+        if (Directory.Exists(path))
+        {
+            Directory.Delete(path, recursive: true);
+        }
     }
 
     /// <summary>

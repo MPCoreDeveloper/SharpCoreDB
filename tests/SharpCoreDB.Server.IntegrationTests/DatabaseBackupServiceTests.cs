@@ -3,6 +3,8 @@
 // Licensed under the MIT License. See LICENSE file in the project root for full license information.
 // </copyright>
 
+using System;
+using System.Linq;
 using SharpCoreDB.Server.Core;
 using SharpCoreDB.Server.Core.Tenancy;
 using Xunit;
@@ -75,5 +77,37 @@ public sealed class DatabaseBackupServiceTests : IAsyncLifetime
         var service = new DatabaseBackupService(_fixture.DatabaseRegistry!);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateAsync("does_not_exist"));
+    }
+
+    [Fact]
+    public async Task RestoreAsync_PutsTheBackedUpRowsBack()
+    {
+        var service = new DatabaseBackupService(_fixture.DatabaseRegistry!);
+        var backup = await service.CreateAsync("testdb");
+
+        // Change the live database after the backup, so a successful restore is observable.
+        _fixture.DatabaseRegistry!.GetDatabase("testdb")!.Database
+            .ExecuteSQL("INSERT INTO items VALUES (99, 'after-backup')");
+
+        var result = await service.RestoreAsync("testdb", backup.Id);
+
+        Assert.True(result.Validated);
+        Assert.False(result.RolledBack);
+        Assert.Equal("testdb", result.Database);
+        Assert.Equal(backup.Id, result.BackupId);
+
+        var restored = _fixture.DatabaseRegistry!.GetDatabase("testdb")!;
+        var rows = restored.Database.ExecuteQuery("SELECT id, label FROM items ORDER BY id");
+
+        Assert.Contains(rows, row => Convert.ToString(row["label"]) == "first");
+        Assert.DoesNotContain(rows, row => Convert.ToInt64(row["id"]) == 99L);
+    }
+
+    [Fact]
+    public async Task RestoreAsync_ForAnUnknownBackup_Throws()
+    {
+        var service = new DatabaseBackupService(_fixture.DatabaseRegistry!);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.RestoreAsync("testdb", "does-not-exist"));
     }
 }
