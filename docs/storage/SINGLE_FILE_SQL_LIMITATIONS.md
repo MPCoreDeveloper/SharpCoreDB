@@ -21,9 +21,9 @@ functions, `UNION`, `CASE`, `DISTINCT`, `LIKE`, `IN`, `BETWEEN`, `IS [NOT] NULL`
 `ALTER TABLE` form and `DELETE`/`UPDATE` without `WHERE` all return the same rows in both modes.
 
 What is **not** at parity is narrower than the previous version of this file claimed: a view cannot be queried in
-either mode, and `sqlite_master`/`sqlite_schema` still disagree — details in **Verified gaps**. (Two of the four defects
-first measured here were fixed on 2026-12-06: the aggregate-over-`NULL` throw, gap 3, and the `NULL`-predicate
-divergence, gap 2.)
+either mode — details in **Verified gaps**. (Three of the four defects first measured here were fixed on 2026-12-06: the
+aggregate-over-`NULL` throw, gap 3; the `NULL`-predicate divergence, gap 2; and the `sqlite_master`/`sqlite_schema`
+parity, gap 4. Gap 1, querying a view, remains.)
 
 ---
 
@@ -113,8 +113,8 @@ Identical in both modes (measured row-for-row):
 | `PRAGMA table_info(tableName)` | ✅ | ✅ | SQLite's row shape; a primary key reports `notnull=1` |
 | `SELECT … FROM information_schema.tables` | ✅ | ✅ | Includes views with `table_type = VIEW` |
 | `SELECT … FROM information_schema.columns` | ✅ | ✅ | Includes a view's derived columns (issue #570) |
-| `SELECT … FROM sqlite_master …` | ⛔ returns **0 rows** | ✅ | **Not** ✅ as the previous version said — gap 4 |
-| `sqlite_schema` alias | ⛔ returns 0 rows | ⛔ throws `Table sqlite_schema does not exist` | Neither mode answers the alias — gap 4 |
+| `SELECT … FROM sqlite_master …` | ✅ | ✅ | Lists tables and views with `type`, `name`, `tbl_name`, `rootpage`, `sql` (gap 4, fixed) |
+| `sqlite_schema` alias | ✅ | ✅ | Alias of `sqlite_master` (gap 4, fixed) |
 
 ### Verified gaps (measured 2026-12-06)
 
@@ -150,9 +150,13 @@ filtered on `v is not null` while `count` never looked at the column at all. Bot
 non-NULL values while `COUNT(*)` still counts every row. Pinned by `NullAggregateTests` (directory + single-file; red on
 the previous code).
 
-**Gap 4 — `sqlite_master` / `sqlite_schema`.** Directory mode answers `sqlite_master`; single-file mode returns **0
-rows**. The `sqlite_schema` alias throws on directory mode and returns 0 rows on single-file. Use
-`information_schema.tables` / `information_schema.columns`, which are correct on both.
+**Gap 4 — fixed 2026-12-06, both modes.** `sqlite_master` and its `sqlite_schema` alias now answer the same rows on both
+layouts: one row per table and view (`type`, `name`, `tbl_name`, `rootpage`, `sql`), honouring `WHERE type = '…'`,
+`name = '…'` and `name LIKE '…'`. Before the fix, single-file answered `sqlite_master` with 0 rows (its handler
+understood only `type = 'index'`) and the alias threw on directory mode. Both handlers now share the shape — the parser's
+`ExecuteSqliteMasterQuery` and the single-file `DatabaseExtensions.ExecuteSqliteMasterQuery`. Pinned by
+`SingleFileDirectoryParityTests.SqliteMaster_Matches_Directory` (directory + single-file; red on the previous code).
+`information_schema.tables` / `.columns` remain the richer contract.
 
 ---
 

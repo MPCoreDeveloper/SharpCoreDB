@@ -1714,19 +1714,104 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     private List<Dictionary<string, object>> ExecuteSqliteMasterQuery(string sql)
     {
-        // Only handle: SELECT ... FROM sqlite_master WHERE type = 'index' AND name = '...'
-        var nameMatch = Regex.Match(sql, @"name\s*=\s*'([^']+)'", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-        if (!nameMatch.Success)
-            return [];
+        // Mirrors SqlParser.ExecuteSqliteMasterQuery so both storage layouts answer sqlite_master / sqlite_schema
+        // with the same rows (issue #580 gap 4). Previously this single-file handler understood only
+        // "type = 'index' AND name = '…'", so any table/type-less query came back as zero rows while the directory
+        // mode listed its tables.
+        var whereIndex = sql.IndexOf("WHERE", StringComparison.OrdinalIgnoreCase);
+        string? typeFilter = null;
+        string? nameFilter = null;
+        bool nameLike = false;
 
-        var indexName = nameMatch.Groups[1].Value;
-        if (_indexRegistry.TryGetValue(indexName, out var entry))
+        if (whereIndex >= 0)
         {
-            return [new Dictionary<string, object> { ["name"] = entry.Name, ["tbl_name"] = entry.TableName, ["type"] = "index" }];
+            var whereClause = sql[whereIndex..];
+
+            var typeMatch = Regex.Match(whereClause, @"type\s*=\s*'(\w+)'", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+            if (typeMatch.Success)
+            {
+                typeFilter = typeMatch.Groups[1].Value.ToLowerInvariant();
+            }
+
+            var nameMatch = Regex.Match(whereClause, @"name\s*=\s*'([^']+)'", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+            if (nameMatch.Success)
+            {
+                nameFilter = nameMatch.Groups[1].Value;
+            }
+
+            var likeMatch = Regex.Match(whereClause, @"name\s+LIKE\s+'([^']+)'", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+            if (likeMatch.Success)
+            {
+                nameFilter = likeMatch.Groups[1].Value.Replace("%", ".*").Replace("_", ".");
+                nameLike = true;
+            }
         }
 
-        return [];
+        var results = new List<Dictionary<string, object>>();
+
+        if (typeFilter is null or "table")
+        {
+            foreach (var tableName in _tables.Keys)
+            {
+                if (!SqliteMasterNameMatches(tableName, nameFilter, nameLike))
+                {
+                    continue;
+                }
+
+                results.Add(new Dictionary<string, object>
+                {
+                    ["type"] = "table",
+                    ["name"] = tableName,
+                    ["tbl_name"] = tableName,
+                    ["rootpage"] = 0,
+                    ["sql"] = $"CREATE TABLE {tableName} (...)"
+                });
+            }
+        }
+
+        if (typeFilter is null or "view")
+        {
+            foreach (var view in GetSqlParser().GetRegisteredViews())
+            {
+                if (!SqliteMasterNameMatches(view.Name, nameFilter, nameLike))
+                {
+                    continue;
+                }
+
+                results.Add(new Dictionary<string, object>
+                {
+                    ["type"] = "view",
+                    ["name"] = view.Name,
+                    ["tbl_name"] = view.Name,
+                    ["rootpage"] = 0,
+                    ["sql"] = view.SelectQuery
+                });
+            }
+        }
+
+        if (typeFilter is "index" && nameFilter is not null && !nameLike
+            && _indexRegistry.TryGetValue(nameFilter, out var entry))
+        {
+            results.Add(new Dictionary<string, object>
+            {
+                ["name"] = entry.Name,
+                ["tbl_name"] = entry.TableName,
+                ["type"] = "index"
+            });
+        }
+
+        return results;
     }
+
+    /// <summary>
+    /// Matches a sqlite_master name against the parsed <c>name = '…'</c> / <c>name LIKE '…'</c> filter, where a
+    /// LIKE pattern was already translated to a regex (<c>%</c> → <c>.*</c>, <c>_</c> → <c>.</c>).
+    /// </summary>
+    private static bool SqliteMasterNameMatches(string candidate, string? filter, bool like) =>
+        filter is null
+        || (like
+            ? Regex.IsMatch(candidate, filter, RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1))
+            : candidate.Equals(filter, StringComparison.OrdinalIgnoreCase));
 
     private void ExecuteDeleteInternal(string sql)
     {

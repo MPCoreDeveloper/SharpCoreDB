@@ -992,8 +992,9 @@ public partial class SqlParser
                 "Use 'LIMIT -1 OFFSET n' to skip rows without a row count.");
         }
 
-        // Check for sqlite_master query first
-        if (sql.Contains("sqlite_master", StringComparison.OrdinalIgnoreCase))
+        // Check for sqlite_master / sqlite_schema (the alias SQLite accepts) query first
+        if (sql.Contains("sqlite_master", StringComparison.OrdinalIgnoreCase)
+            || sql.Contains("sqlite_schema", StringComparison.OrdinalIgnoreCase))
         {
             return ExecuteSqliteMasterQuery(sql);
         }
@@ -2473,6 +2474,32 @@ public partial class SqlParser
                     ["tbl_name"] = tableName,
                     ["rootpage"] = 0,
                     ["sql"] = $"CREATE TABLE {tableName} (...)"
+                });
+            }
+        }
+
+        // Add view entries (issue #570 made views catalog objects; #580 gap 4 lists them like SQLite)
+        if (typeFilter is null or "view")
+        {
+            foreach (var view in this.GetRegisteredViews())
+            {
+                if (nameFilter != null)
+                {
+                    var isMatch = nameFilter.Contains(".*")
+                        ? System.Text.RegularExpressions.Regex.IsMatch(view.Name, nameFilter, System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1))
+                        : view.Name.Equals(nameFilter, StringComparison.OrdinalIgnoreCase);
+
+                    if (!isMatch)
+                        continue;
+                }
+
+                results.Add(new Dictionary<string, object>
+                {
+                    ["type"] = "view",
+                    ["name"] = view.Name,
+                    ["tbl_name"] = view.Name,
+                    ["rootpage"] = 0,
+                    ["sql"] = view.SelectQuery
                 });
             }
         }
