@@ -200,6 +200,13 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
                 .ConfigureAwait(false);
             await RegisterFromConfigurationAsync(configuration, databaseName, cancellationToken).ConfigureAwait(false);
 
+            var safeDatabaseNameForLog = databaseName
+                .Replace("\r", string.Empty)
+                .Replace("\n", string.Empty);
+            var safeBackupIdForLog = backupId
+                .Replace("\r", string.Empty)
+                .Replace("\n", string.Empty);
+
             logger?.LogInformation(
                 "Restored database '{Database}' from backup '{BackupId}' ({Bytes} bytes)",
                 safeDatabaseNameForLog,
