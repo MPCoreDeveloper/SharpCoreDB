@@ -377,7 +377,7 @@ public sealed class TenantBackupRestoreService(
         await CopyPathAsync(sourcePath, targetPath, cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task CopyPathAsync(string sourcePath, string targetPath, CancellationToken cancellationToken)
+    internal static async Task CopyPathAsync(string sourcePath, string targetPath, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetPath);
@@ -483,4 +483,31 @@ public sealed class TenantBackupRestoreService(
         await source.CopyToAsync(target, cancellationToken).ConfigureAwait(false);
         await target.FlushAsync(cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Total size of a copied database (a file, or a directory tree), used by the Backup manifest.
+    /// </summary>
+    /// <param name="path">The copied path.</param>
+    /// <returns>The size in bytes; 0 when the path does not exist.</returns>
+    internal static long SizeOfPath(string path)
+    {
+        if (File.Exists(path))
+        {
+            return new FileInfo(path).Length;
+        }
+
+        if (!Directory.Exists(path))
+        {
+            return 0;
+        }
+
+        long total = 0;
+        foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+        {
+            total += new FileInfo(file).Length;
+        }
+
+        return total;
+    }
+
 }

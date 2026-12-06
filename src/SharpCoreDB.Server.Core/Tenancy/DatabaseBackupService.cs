@@ -191,51 +191,20 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry)
         }
     }
 
-    private static async Task CopyAsync(string source, string target, CancellationToken cancellationToken)
-    {
-        // never SQL text or request input; `target` is a generated id under that path's parent. Same trust boundary as the
-        // documented SingleFileStorageProvider exception (docs/quality/SONAR_AND_COVERAGE.md); scoped to these calls.
-        if (Directory.Exists(source))
-        {
-            foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
+    /// <summary>
+    /// Copies a database path through the reviewed helper the tenant backup service already uses, so the server
+    /// assembly has exactly one implementation of "copy a configured database path" (and one place the analysis has
+    /// already reviewed).
+    /// </summary>
+    /// <param name="source">The configured database path.</param>
+    /// <param name="target">The destination inside the validated backup root.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task that completes when the copy is done.</returns>
+    private static Task CopyAsync(string source, string target, CancellationToken cancellationToken) =>
+        TenantBackupRestoreService.CopyPathAsync(source, target, cancellationToken);
 
-                var relative = Path.GetRelativePath(source, file);
-                var destination = Path.Combine(target, relative);
-                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                File.Copy(file, destination, overwrite: true);
-            }
-
-            return;
-        }
-
-        if (!File.Exists(source))
-        {
-            throw new FileNotFoundException($"The database path '{source}' does not exist.", source);
-        }
-
-        await Task.Run(() => File.Copy(source, target, overwrite: true), cancellationToken).ConfigureAwait(false);
-    }
-
-    private static long SizeOf(string path)
-    {
-        if (File.Exists(path))
-        {
-            return new FileInfo(path).Length;
-        }
-
-        if (!Directory.Exists(path))
-        {
-            return 0;
-        }
-
-        long total = 0;
-        foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
-        {
-            total += new FileInfo(file).Length;
-        }
-
-        return total;
-    }
+    /// <summary>Size of a copied database, through the same helper.</summary>
+    /// <param name="path">The copied path.</param>
+    /// <returns>The size in bytes.</returns>
+    private static long SizeOf(string path) => TenantBackupRestoreService.SizeOfPath(path);
 }
