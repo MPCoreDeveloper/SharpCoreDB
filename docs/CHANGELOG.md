@@ -20,17 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   queue keeps the last 50.
 - **`GET /api/v1/management/activity`** — administrator only (the payload names sessions, users and SQL text).
   Documented in `docs/server/REST_API.md` › *Management: live activity*.
-- **Recorded on the real paths** — `DatabaseService.ExecuteQuery` marks a statement while the engine executes it
-  (disposed in the same scope, so an idle server reports nothing), and the `BeginTransaction` `FailedPrecondition`
-  branch records the conflict.
+- **Recorded on the real paths** — `DatabaseService.ExecuteQuery` and `ExecuteNonQuery` mark a statement while the
+  engine executes it (the scope is disposed with the call, so an idle server reports nothing), the REST `/query` and
+  `/execute` endpoints do the same, and the `BeginTransaction` `FailedPrecondition` branch records the conflict.
 - `ManagementActivityTests` — 6 cases (live entry for the whole scope, truncation, single-line flattening, conflict with
   holder, bounded queue, empty-but-well-formed snapshot). Server suite 307/0.
 
 ### Not in this slice (#573 stays open)
 - **No gRPC RPC** for the activity snapshot: adding one is a proto change plus a capability-contract entry, and the
   `GrpcCapabilityContract` would then have to advertise it.
-- `ExecuteNonQuery` and the REST query paths are not instrumented yet, so a write or a REST query does not appear in
-  `activeQueries`.
 - No durable history and no per-query plan/lock introspection — the engine has exactly one storage transaction per
   database, so a "lock wait" *is* a transaction conflict; nothing here invents queue positions.
 

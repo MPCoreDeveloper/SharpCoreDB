@@ -67,6 +67,14 @@ public sealed class DatabaseController(
                 .ConfigureAwait(false);
 
             await using var connection = await db.GetConnectionAsync(cancellationToken);
+
+            // Issue #573: a REST query is work the server is executing too, so it belongs in the activity snapshot.
+            using var activity = ManagementActivityRegistry.Begin(
+                session.SessionId,
+                db.Configuration.Name,
+                session.UserName,
+                request.Sql);
+
             var result = connection.Database.ExecuteQuery(request.Sql, request.Parameters ?? []);
 
             var columns = Array.Empty<ColumnInfo>();
@@ -147,6 +155,14 @@ public sealed class DatabaseController(
                 .ConfigureAwait(false);
 
             await using var connection = await db.GetConnectionAsync(cancellationToken);
+
+            // Issue #573: a REST write is work the server is executing too, so it belongs in the activity snapshot.
+            using var activity = ManagementActivityRegistry.Begin(
+                session.SessionId,
+                db.Configuration.Name,
+                session.UserName,
+                request.Sql);
+
             connection.Database.ExecuteSQL(request.Sql);
             var elapsed = Stopwatch.GetElapsedTime(start);
 

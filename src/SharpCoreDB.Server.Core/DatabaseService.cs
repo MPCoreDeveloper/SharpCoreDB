@@ -489,6 +489,13 @@ public sealed class DatabaseService(
             var sql = request.Sql;
             var parameters = ToParameterDictionary(request.Parameters);
 
+            // Issue #573: a write is work the server is executing too, so it belongs in the activity snapshot.
+            using var activity = ManagementActivityRegistry.Begin(
+                session.SessionId,
+                session.DatabaseInstance.Configuration.Name,
+                session.UserName,
+                sql);
+
             // Row-level policy: validate writes against tenant discriminator
             if (_rowLevelPolicyEngine is not null)
             {
