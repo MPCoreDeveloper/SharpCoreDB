@@ -278,6 +278,14 @@ public partial class Table
         // split-based evaluator treats a leading "(" as part of the column name).
         where = SqlInPredicate.StripOuterParentheses(where);
 
+        // SQL three-valued NOT: NOT (comparison) is UNKNOWN when the comparison meets a NULL, so the row is not
+        // returned — not the boolean complement of a NULL-as-false comparison. `NOT IN` / `NOT LIKE` and a bare
+        // `NOT col` truth test keep their own paths (TryParseNot only matches the parenthesised whole form).
+        if (SqlInPredicate.TryParseNot(where, out var negatedInner))
+        {
+            return IsComparisonOnNull(row, negatedInner) ? false : !EvaluateWhere(row, negatedInner);
+        }
+
         // Tokenised on top-level whitespace (SqlLiteralScanner): a quoted value keeps its spaces and its doubled
         // quotes, so 'it''s fine, really' is one token and compares as it''s→it's after Unquote. Splitting on ' '
         // truncated such a value at its first space and the row could never match (known issue 7's shape).
@@ -333,8 +341,7 @@ public partial class Table
         // parenthesized list.
         if (SqlInPredicate.TryParsePredicate(where, out var inPredicate))
         {
-            var matched = SqlInPredicate.IsMatch(row, inPredicate);
-            return inPredicate.Negated ? !matched : matched;
+            return SqlInPredicate.MatchesWhere(row, inPredicate);
         }
 
         // ✅ Parity: delegate LIKE / NOT LIKE / BETWEEN (single-condition form) to the shared
@@ -391,7 +398,9 @@ public partial class Table
             value = SqlLiteralScanner.Unquote(parts[3]);
         }
 
-        if (!row.TryGetValue(columnName, out var rowValue) || rowValue == null)
+        // A NULL (DBNull) never satisfies a comparison: =, <>, != and the orderings are all UNKNOWN, so the row is
+        // excluded. IS NULL / IS NOT NULL are handled above and keep working.
+        if (!row.TryGetValue(columnName, out var rowValue) || rowValue is null or DBNull)
             return false;
 
         if (rowValue is string)
@@ -438,6 +447,19 @@ public partial class Table
                 return true; // Unsupported operator - don't filter
         }
     }
+
+    /// <summary>
+    /// True when <paramref name="condition"/> is a simple comparison whose column is NULL for this row, i.e. the
+    /// comparison is UNKNOWN under SQL's three-valued logic. Used to keep <c>NOT (col op literal)</c> from turning
+    /// that UNKNOWN into a match.
+    /// </summary>
+    /// <param name="row">The row.</param>
+    /// <param name="condition">The comparison text.</param>
+    /// <returns><c>true</c> when the comparison meets a NULL column value.</returns>
+    private static bool IsComparisonOnNull(Dictionary<string, object> row, string condition) =>
+        SqlInPredicate.TryGetComparisonColumn(condition, out var column)
+        && row.TryGetValue(column, out var value)
+        && value is null or DBNull;
     
     /// <summary>
     /// Equality for a non-string row value. Numbers are compared NUMERICALLY against an

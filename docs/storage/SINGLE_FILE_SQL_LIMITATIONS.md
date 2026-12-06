@@ -21,8 +21,9 @@ functions, `UNION`, `CASE`, `DISTINCT`, `LIKE`, `IN`, `BETWEEN`, `IS [NOT] NULL`
 `ALTER TABLE` form and `DELETE`/`UPDATE` without `WHERE` all return the same rows in both modes.
 
 What is **not** at parity is narrower than the previous version of this file claimed: a view cannot be queried in
-either mode, `sqlite_master` answers on directory mode only, an aggregate over a column that holds a `NULL` throws on
-both, and `WHERE` comparisons that meet a `NULL` disagree between the two modes — details in **Verified gaps**.
+either mode, and `sqlite_master`/`sqlite_schema` still disagree — details in **Verified gaps**. (Two of the four defects
+first measured here were fixed on 2026-12-06: the aggregate-over-`NULL` throw, gap 3, and the `NULL`-predicate
+divergence, gap 2.)
 
 ---
 
@@ -88,9 +89,9 @@ Identical in both modes (measured row-for-row):
 | Feature | Notes |
 |---|---|
 | `SELECT *`, `SELECT col1, col2` | ✅ |
-| `WHERE` with `=`, `<>`, `!=`, `<`, `>`, `<=`, `>=` | ✅ — but see gap 2 when a `NULL` is involved |
+| `WHERE` with `=`, `<>`, `!=`, `<`, `>`, `<=`, `>=` | ✅ — a `NULL` never satisfies a comparison (gap 2, fixed) |
 | `WHERE` with `AND` / `OR` | ✅ |
-| `ORDER BY col ASC/DESC` | ✅ (a `NULL` participates as a value — gap 2) |
+| `ORDER BY col ASC/DESC` | ✅ (a `NULL` sorts as a value) |
 | `LIMIT` / `OFFSET`, `LIMIT -1 OFFSET n` | ✅ |
 | `INNER JOIN`, `LEFT JOIN`, `RIGHT JOIN`, `FULL OUTER JOIN` | ✅ |
 | `GROUP BY`, `HAVING` | ✅ |
@@ -101,7 +102,7 @@ Identical in both modes (measured row-for-row):
 | `DISTINCT`, column aliases (`AS`) | ✅ |
 | `IS NULL` / `IS NOT NULL` | ✅ |
 | `LIKE` / `NOT LIKE` | ✅ — case-insensitive, `%`/`_`, `NULL` never matches (covered by `SingleFileDirectoryParityTests`) |
-| `IN (…)`, `BETWEEN x AND y` | ✅ — `BETWEEN` inclusive; `NOT IN` with a `NULL` differs, gap 2 |
+| `IN (…)`, `BETWEEN x AND y` | ✅ — `BETWEEN` inclusive; `IN`/`NOT IN` treat a `NULL` subject as UNKNOWN (gap 2, fixed) |
 | Subqueries in `FROM` and in `WHERE` | ✅ |
 | `EXPLAIN` | ⚠️ accepted, returns **0 rows** in both modes — there is no serializable plan contract yet (issue #569) |
 
@@ -122,22 +123,24 @@ reported by `information_schema.tables` (`table_type = VIEW`) with its derived c
 answers `Table <view> does not exist`. A studio may list a view; it must not offer "preview" until `FROM`-expansion
 lands.
 
-**Gap 2 — `WHERE` predicates that meet a `NULL` disagree between the modes, and both depart from SQL's three-valued
-logic.** Rows: `(1, 'Ann', 30)`, `(2, 'Bob', 40)`, `(3, 'Cid', NULL)`.
+**Gap 2 — fixed 2026-12-06, both modes.** A `WHERE` predicate that met a `NULL` disagreed between the modes and both
+departed from SQL's three-valued logic. Rows: `(1, 'Ann', 30)`, `(2, 'Bob', 40)`, `(3, 'Cid', NULL)`:
 
-| Predicate | Directory rows | Single-file rows | SQL standard |
-|---|---|---|---|
-| `age <> 30` | 2 (Bob **and Cid**) | 1 (Bob) | 1 |
-| `age != 30` | 2 | 1 | 1 |
-| `age < 40` | 2 (Ann **and Cid**) | 1 (Ann) | 1 |
-| `NOT (age = 30)` | 3 (**all**) | 0 | 1 (Bob) |
-| `NOT age = 30` | 0 | 0 | parenthesise the predicate |
-| `age NOT IN (30)` | 2 (**incl. Cid**) | 2 (**incl. Cid**) | 1 |
-| `age <> 30 AND age IS NOT NULL` | 1 | 1 | 1 |
+| Predicate | Before (directory / single-file) | Now = SQL |
+|---|---|---|
+| `age <> 30`, `age != 30` | 2 incl. Cid / 1 | 1 (Bob) |
+| `age < 40` | 2 incl. Cid / 1 | 1 (Ann) |
+| `NOT (age = 30)` | 3 (all) / 0 | 1 (Bob) |
+| `age NOT IN (30)` | 2 incl. Cid / 2 incl. Cid | 1 (Bob) |
+| `age <> 30 AND age IS NOT NULL` | 1 / 1 | 1 |
 
-Practical rule today: **add `AND col IS NOT NULL`** when a predicate can meet a `NULL` — that form is identical in both
-modes — and do not rely on `NOT (…)` or `NOT IN` around a nullable column until this is fixed. `IS NULL` / `IS NOT
-NULL` themselves are correct in both modes.
+Cause: the engine projects a stored `NULL` as `DBNull.Value`. The directory scan guarded only `rowValue == null`, so the
+sentinel reached the comparison (hence `<>`/`<` matched a NULL); `NOT (…)` was answered as the boolean complement of a
+NULL-as-false comparison; and `NOT IN` negated "no match". Both evaluators (`Table.EvaluateWhere`,
+`SingleFileTable.EvaluateCondition`) now treat a comparison with `NULL` as UNKNOWN (the row is not returned), implement
+`NOT (col op literal)` UNKNOWN-preservingly, and route `IN`/`NOT IN` through `SqlInPredicate.MatchesWhere`, which drops a
+`NULL` subject for both `IN` and `NOT IN`. Pinned by `NullPredicateTests` (directory + single-file; red on the previous
+code). The `AND col IS NOT NULL` workaround is no longer required.
 
 **Gap 3 — fixed 2026-12-06, both modes.** `SUM` / `AVG` / `MIN` / `MAX` over a column containing a `NULL` threw
 `InvalidCastException: Object cannot be cast from DBNull to other types`, and `COUNT(column)` counted the `NULL` row

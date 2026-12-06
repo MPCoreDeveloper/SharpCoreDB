@@ -23,6 +23,13 @@ internal static class SqlInPredicate
         RegexOptions.IgnoreCase | RegexOptions.Singleline,
         TimeSpan.FromSeconds(1));
 
+    private static readonly string[] ComparisonOperators = [">=", "<=", "!=", "<>", "=", ">", "<"];
+
+    private static readonly Regex SimpleColumnPattern = new(
+        @"^(?:[A-Za-z_]\w*|\[[^\]]+\]|""[^""]+""|`[^`]+`)(?:\.(?:[A-Za-z_]\w*|\[[^\]]+\]|""[^""]+""|`[^`]+`))?$",
+        RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
     /// <summary>SQLite <c>IN (VALUES (...))</c> keyword stripped before list parsing.</summary>
     private const string ValuesKeyword = "VALUES";
 
@@ -137,6 +144,101 @@ internal static class SqlInPredicate
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Evaluates IN / NOT IN for a WHERE clause with SQL's three-valued logic: a NULL subject makes both
+    /// <c>col IN (…)</c> and <c>col NOT IN (…)</c> UNKNOWN, so the row is not returned either way. This is where
+    /// <c>age NOT IN (30)</c> used to keep the NULL row (<see cref="IsMatch(Dictionary{string, object}, ParsedInPredicate)"/>
+    /// reports "no match" for a NULL, and the negation turned that into a match). Only the scalar case is
+    /// special-cased; a tuple predicate keeps the previous behaviour so a NULL slot there cannot change a result.
+    /// </summary>
+    /// <param name="row">The row to test.</param>
+    /// <param name="parsed">The parsed predicate.</param>
+    /// <returns>True when the WHERE clause keeps the row.</returns>
+    public static bool MatchesWhere(Dictionary<string, object> row, ParsedInPredicate parsed)
+    {
+        if (parsed.IsScalar)
+        {
+            var column = parsed.Columns[0];
+            if (!row.TryGetValue(column, out var value) || value is null or DBNull)
+            {
+                return false;
+            }
+        }
+
+        var matched = IsMatch(row, parsed);
+        return parsed.Negated ? !matched : matched;
+    }
+
+    /// <summary>
+    /// Reads the left-hand column of a simple <c>col op literal</c> comparison, so a caller can tell whether the
+    /// comparison meets a NULL (UNKNOWN under SQL's three-valued logic). Returns <c>false</c> for anything that is
+    /// not a single bare/quoted column compared with one of <c>= != &lt;&gt; &lt; &gt; &lt;= &gt;=</c>.
+    /// </summary>
+    /// <param name="condition">The condition text.</param>
+    /// <param name="column">The normalized column name when the condition is a simple comparison.</param>
+    /// <returns>True when the condition is a simple column comparison.</returns>
+    public static bool TryGetComparisonColumn(string condition, out string column)
+    {
+        column = string.Empty;
+        var text = StripOuterParentheses(condition.Trim());
+
+        foreach (var op in ComparisonOperators)
+        {
+            var index = text.IndexOf(op, StringComparison.Ordinal);
+            if (index < 0)
+            {
+                continue;
+            }
+
+            var left = text[..index].Trim();
+            if (!SimpleColumnPattern.IsMatch(left))
+            {
+                return false;
+            }
+
+            column = NormalizeColumn(left);
+            return column.Length > 0;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Recognises a whole condition of the form <c>NOT ( &lt;inner&gt; )</c> and returns the inner condition, so an
+    /// evaluator can apply SQL's three-valued <c>NOT</c> (UNKNOWN stays UNKNOWN) instead of a plain boolean
+    /// complement. A bare <c>NOT col</c> truth test and the <c>NOT LIKE</c> / <c>NOT IN</c> operators are left to
+    /// their own paths, so this only fires on the parenthesised whole-condition form.
+    /// </summary>
+    /// <param name="condition">The whole condition.</param>
+    /// <param name="inner">The inner condition when the form matches.</param>
+    /// <returns>True when the condition is <c>NOT ( inner )</c>.</returns>
+    public static bool TryParseNot(string condition, out string inner)
+    {
+        inner = string.Empty;
+        var text = condition.Trim();
+        if (!text.StartsWith("NOT", StringComparison.OrdinalIgnoreCase) ||
+            text.Length <= 3 || !char.IsWhiteSpace(text[3]))
+        {
+            return false;
+        }
+
+        var rest = text[3..].Trim();
+        if (rest.Length < 2 || rest[0] != '(' || rest[^1] != ')')
+        {
+            return false;
+        }
+
+        var stripped = StripOuterParentheses(rest);
+        if (string.Equals(stripped, rest, StringComparison.Ordinal) || stripped.Length == 0)
+        {
+            // The parentheses do not wrap the whole remainder ((a) OR (b), a function call, …).
+            return false;
+        }
+
+        inner = stripped;
+        return true;
     }
 
     /// <summary>

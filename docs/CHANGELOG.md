@@ -52,6 +52,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pinned by `NullAggregateTests` (4 cases, directory **and** single-file, red on the previous code: the aggregate case
   failed with the `InvalidCastException`, the count case with `Expected: 1, Actual: 2`). Core suite 3234/0.
 
+### Fixed (SQL NULL predicates, #580 gap 2)
+- **A `WHERE` predicate that meets a `NULL` now agrees between both storage modes and with SQL's three-valued logic.**
+  With rows `(1,'Ann',30)`, `(2,'Bob',40)`, `(3,'Cid',NULL)`: directory mode let the `NULL` satisfy `<>`, `!=`, `<` and
+  `NOT (=)` (its scan guarded `rowValue == null`, but a stored `NULL` is `DBNull.Value`); single-file mode answered
+  **zero rows** for `NOT (…)`; and `NOT IN` kept the `NULL` in both. All of those now return the one SQL-correct row.
+  `Table.EvaluateWhere` and `SingleFileTable.EvaluateCondition` treat a comparison with `NULL` as UNKNOWN (the row is
+  dropped), `NOT (col op literal)` is evaluated UNKNOWN-preservingly, and `IN`/`NOT IN` go through
+  `SqlInPredicate.MatchesWhere`, which drops a `NULL` subject for both. `IS NULL` / `IS NOT NULL` and the
+  `AND col IS NOT NULL` form are unchanged.
+- Pinned by `NullPredicateTests` (3 cases × directory + single-file; the harness was `Skip`ped and is now green on the
+  fixed code). Core suite 3345/0.
+
 
 > **Issue #573 — Operate can see what the server is doing.** The server exposed health and Prometheus counters, not the
 > queries in flight or which session is blocked on a transaction. This is the **first slice**: a bounded in-memory
