@@ -592,6 +592,44 @@ public partial class SqlParser
             }
         }
 
+        // Issue #570: information_schema.tables already lists a view, and a metadata consumer expects the same
+        // answer from information_schema.columns — the columns are derived from the view's projection, statically.
+        foreach (var viewName in GetViewNames().OrderBy(static name => name, StringComparer.OrdinalIgnoreCase))
+        {
+            var definition = TryGetView(viewName);
+            var viewColumns = Services.SqlViewColumns.Describe(
+                viewName,
+                definition?.SelectQuery,
+                tableName => this.tables.TryGetValue(tableName, out var source)
+                    ? MetadataProjection.DescribeColumns(tableName, source, includeHidden: false)
+                    : []);
+
+            for (var index = 0; index < viewColumns.Count; index++)
+            {
+                var column = viewColumns[index];
+                var dataType = Enum.TryParse<DataType>(column.DataType, ignoreCase: true, out var parsed) ? parsed : DataType.String;
+                var row = NewInformationSchemaRow(InformationSchemaColumnsColumns);
+                row["table_catalog"] = catalog;
+                row["table_schema"] = InformationSchemaDefaultSchema;
+                row["table_name"] = viewName;
+                row["column_name"] = column.Name;
+                row["ordinal_position"] = index + 1;
+                row["column_default"] = null!;
+                row["is_nullable"] = "YES";
+                row["data_type"] = MapInformationSchemaDataType(dataType);
+                row["udt_catalog"] = catalog;
+                row["udt_schema"] = "pg_catalog";
+                row["udt_name"] = MapInformationSchemaUdtName(dataType);
+                row["dtd_identifier"] = (index + 1).ToString();
+                row["is_self_referencing"] = "NO";
+                row["is_identity"] = "NO";
+                row["identity_cycle"] = "NO";
+                row["is_generated"] = "NEVER";
+                row["is_updatable"] = "NO";
+                rows.Add(row);
+            }
+        }
+
         return rows;
     }
 

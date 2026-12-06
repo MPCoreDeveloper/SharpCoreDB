@@ -253,4 +253,19 @@ public sealed class SchemaRpcTests : IAsyncLifetime
 
         Assert.Equal("TABLE", Assert.Single(response.Tables).Type);
     }
+
+    [Fact]
+    public async Task GetSchema_ListsAViewWithItsTypeAndColumns()
+    {
+        // Issue #570: the catalog listed tables only, so a studio could not show a view at all.
+        await _fixture.ExecuteSetupSqlAsync("CREATE VIEW people_names AS SELECT name, email AS mail FROM people");
+
+        var response = await _service.GetSchema(
+            new SchemaRequest { SessionId = _sessionId, TableName = "people_names" },
+            TestServerCallContext.Create());
+
+        var view = Assert.Single(response.Tables);
+        Assert.Equal("VIEW", view.Type);
+        Assert.Equal(new[] { "name", "mail" }, view.Columns.Select(column => column.Name));
+    }
 }

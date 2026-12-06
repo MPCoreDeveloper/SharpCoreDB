@@ -13,6 +13,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > collection at all, and no round-trip existed — a generated `CREATE TABLE` was "approximate" and could silently
 > drop a constraint.
 
+> **Issue #570 — views became catalog objects, and one database's views stopped leaking into another's.** The
+> object explorer could only list tables: the metadata contract had no record for anything else, `GetColumns` knew
+> nothing about a view, and the view registry was a process-wide `static` dictionary — so as soon as the schema route
+> started reporting views, every database (and every tenant behind the server) would have listed every other one's.
+
+### Added (views, #570)
+- **`IMetadataProvider.GetViews()`** — name, defining `SELECT`, the `MATERIALIZED` flag and the view's columns.
+  A view is also reported by `GetTables()` with `Type = VIEW`, and `GetColumns()` answers its columns, so the gRPC
+  `GetSchema` RPC, REST `/api/v1/schema`, the ADO.NET `Tables`/`Columns` collections and
+  `information_schema.columns` all describe it without any protocol-specific code.
+- **`DataStructures/ViewInfo`** and the static projection reader `Services/SqlViewColumns`: `*` and `alias.*`
+  expand to the base table's columns, a plain (possibly qualified) column keeps its base type, an aliased expression
+  keeps its alias (and `String` when its type cannot be derived), and an unaliased expression keeps its own text —
+  SQLite's naming. The query is never executed to describe a view.
+- **`information_schema.columns` lists a view's columns** (it already listed the view in `information_schema.tables`),
+  so the SQL route and the metadata contract agree.
+
+### Fixed (views, #570)
+- **The view registry was `static`, i.e. process-wide.** A view created in database A was listed by database B —
+  including another tenant's database in server mode. It now lives on the database's own parser, which is exactly
+  one instance per database.
+
+### Known limitations (recorded, not hidden)
+- **A view is not persisted.** `CREATE VIEW` registers it in the database's parser and it is gone after a reopen —
+  it is not part of the directory or `.scdb` format yet, so a catalog shows it for the lifetime of the process
+  only. Persisting it is a storage-format change, not a metadata one.
+- **A table or column name that contains a space** cannot be created by either `CREATE TABLE` reader (the
+  single-file reader matches the table name with `\w+`, the directory reader splits the statement on whitespace).
+  The generator quotes such a name correctly for when that changes.
+
 ### Added
 - **`IMetadataProvider.GetConstraints(table)`** — one reader (`DataStructures/TableConstraints`, already behind
   `information_schema` and the gRPC RPC) now answers per table through the client contract: primary key, unique,

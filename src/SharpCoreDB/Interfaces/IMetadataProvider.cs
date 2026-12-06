@@ -37,4 +37,17 @@ public interface IMetadataProvider
     /// <param name="tableName">The table name.</param>
     /// <returns>The statement, or <c>null</c> when the provider cannot script tables or the table does not exist.</returns>
     string? GetCreateTableScript(string tableName) => null;
+
+    /// <summary>
+    /// Gets the views of the database — name, defining <c>SELECT</c> and the columns derived from it — so a catalog
+    /// can list more than tables (issue #570). A view is also reported by <see cref="GetTables"/> with
+    /// <see cref="TableInfo.Type"/> = <c>VIEW</c>, and its columns are answered by <see cref="GetColumns"/>.
+    /// <para>
+    /// A view is <b>not persisted</b> today: it lives in the database's parser for the lifetime of the process, so it
+    /// does not survive a reopen (an engine limitation, recorded in the changelog).
+    /// </para>
+    /// Default interface implementation returns an empty list.
+    /// </summary>
+    /// <returns>One record per view, ordered by name.</returns>
+    IReadOnlyList<ViewInfo> GetViews() => [];
 }

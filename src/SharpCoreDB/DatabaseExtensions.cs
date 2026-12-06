@@ -267,13 +267,16 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// <inheritdoc />
     public IReadOnlyList<TableInfo> GetTables()
     {
-        if (_tables.Count == 0)
-            return [];
-
         List<TableInfo> list = new(_tables.Count);
         foreach (var kvp in _tables)
         {
             list.Add(MetadataProjection.DescribeTable(kvp.Key, kvp.Value));
+        }
+
+        // Issue #570: views are catalog objects too, listed here with their type; GetColumns answers their columns.
+        foreach (var view in GetViews())
+        {
+            list.Add(new TableInfo { Name = view.Name, Type = "VIEW" });
         }
 
         return list;
@@ -285,10 +288,46 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
 
         if (!_tables.TryGetValue(tableName, out var table))
-            return [];
+            return ColumnsOfView(tableName);
 
         return MetadataProjection.DescribeColumns(tableName, table, includeHidden: false);
     }
+
+    /// <inheritdoc />
+    public IReadOnlyList<ViewInfo> GetViews()
+    {
+        List<ViewInfo> views = [];
+        foreach (var definition in GetSqlParser().GetRegisteredViews())
+        {
+            views.Add(new ViewInfo
+            {
+                Name = definition.Name,
+                Definition = definition.SelectQuery,
+                IsMaterialized = definition.IsMaterialized,
+                Columns = Services.SqlViewColumns.Describe(definition.Name, definition.SelectQuery, ResolveBaseColumns),
+            });
+        }
+
+        return views;
+    }
+
+    private IReadOnlyList<ColumnInfo> ColumnsOfView(string tableName)
+    {
+        foreach (var view in GetViews())
+        {
+            if (view.Name.Equals(tableName, StringComparison.OrdinalIgnoreCase))
+            {
+                return view.Columns;
+            }
+        }
+
+        return [];
+    }
+
+    private IReadOnlyList<ColumnInfo> ResolveBaseColumns(string tableName) =>
+        _tables.TryGetValue(tableName, out var baseTable)
+            ? MetadataProjection.DescribeColumns(tableName, baseTable, includeHidden: false)
+            : [];
 
     /// <inheritdoc />
     public IReadOnlyList<ConstraintDescriptor> GetConstraints(string tableName)
