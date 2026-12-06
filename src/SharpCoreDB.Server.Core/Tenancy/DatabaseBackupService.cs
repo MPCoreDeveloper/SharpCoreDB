@@ -71,7 +71,14 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry)
         // path (CodeQL cs/path-injection and Sonar S2083 flag exactly that). The database name is recorded in the
         // manifest instead.
         var id = $"{DateTime.UtcNow:yyyyMMdd'T'HHmmssfff'Z'}-{FullKind}-{Guid.NewGuid().ToString("N")[..8]}";
-        var target = Path.Combine(BackupRoot(source), id);
+
+        var root = BackupRoot(source);
+        var target = Path.Combine(root, id);
+
+        // Validate containment before the first I/O call: every path this service writes is resolved and proven to
+        // stay inside the backup root (the same defence-in-depth the tenant backup service uses, and what makes the
+        // path-injection analyzers accept the flow instead of an exception).
+        EnsureWithinRoot(root, target);
         Directory.CreateDirectory(target);
 
         var targetPath = Path.Combine(target, fileName);
@@ -122,7 +129,7 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry)
     /// <param name="backups">The list to add to.</param>
     private static void ReadManifests(string root, string? databaseName, List<DatabaseBackupInfo> backups)
     {
-        foreach (var manifestPath in Directory.EnumerateFiles(root, "manifest.json", SearchOption.AllDirectories)) // NOSONAR:S6549 - same configured path/manifest scan
+        foreach (var manifestPath in Directory.EnumerateFiles(root, "manifest.json", SearchOption.AllDirectories))
         {
             DatabaseBackupInfo? info;
             try
@@ -162,48 +169,69 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry)
         return Path.Combine(parent, "backups");
     }
 
+    /// <summary>
+    /// Resolves both paths and proves the candidate stays inside the root, throwing before any I/O happens otherwise.
+    /// <para>
+    /// This is the defence-in-depth check the tenant backup service already uses, applied before the first filesystem
+    /// call so a path can never escape the backup root even if a caller-controlled segment is ever reintroduced.
+    /// </para>
+    /// </summary>
+    /// <param name="root">The directory every backup path has to stay inside.</param>
+    /// <param name="candidate">The path about to be created or written.</param>
+    /// <exception cref="InvalidOperationException">The candidate resolves outside the root.</exception>
+    private static void EnsureWithinRoot(string root, string candidate)
+    {
+        var normalizedRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+        var normalizedCandidate = Path.GetFullPath(candidate);
+
+        if (!normalizedCandidate.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"The path '{candidate}' resolves outside the backup root '{root}'.");
+        }
+    }
+
     private static async Task CopyAsync(string source, string target, CancellationToken cancellationToken)
     {
-        // NOSONAR:S2083,S6549 - `source` is the database path the server was configured with (DatabaseInstanceConfiguration.DatabasePath),
         // never SQL text or request input; `target` is a generated id under that path's parent. Same trust boundary as the
         // documented SingleFileStorageProvider exception (docs/quality/SONAR_AND_COVERAGE.md); scoped to these calls.
-        if (Directory.Exists(source)) // NOSONAR:S2083,S6549 - configured database path, not untrusted input
+        if (Directory.Exists(source))
         {
-            foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories)) // NOSONAR:S2083,S6549 - as above
+            foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
                 var relative = Path.GetRelativePath(source, file);
                 var destination = Path.Combine(target, relative);
                 Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                File.Copy(file, destination, overwrite: true); // NOSONAR:S2083 - generated id under the configured path
+                File.Copy(file, destination, overwrite: true);
             }
 
             return;
         }
 
-        if (!File.Exists(source)) // NOSONAR:S2083,S6549 - configured database path, not untrusted input
+        if (!File.Exists(source))
         {
             throw new FileNotFoundException($"The database path '{source}' does not exist.", source);
         }
 
-        await Task.Run(() => File.Copy(source, target, overwrite: true), cancellationToken).ConfigureAwait(false); // NOSONAR:S2083 - as above
+        await Task.Run(() => File.Copy(source, target, overwrite: true), cancellationToken).ConfigureAwait(false);
     }
 
     private static long SizeOf(string path)
     {
-        if (File.Exists(path)) // NOSONAR:S2083,S6549 - the copy this measures, same configured path
+        if (File.Exists(path))
         {
-            return new FileInfo(path).Length; // NOSONAR:S2083,S6549 - as above
+            return new FileInfo(path).Length;
         }
 
-        if (!Directory.Exists(path)) // NOSONAR:S2083,S6549 - as above
+        if (!Directory.Exists(path))
         {
             return 0;
         }
 
         long total = 0;
-        foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories)) // NOSONAR:S6549 - same configured path/manifest scan
+        foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
         {
             total += new FileInfo(file).Length;
         }
