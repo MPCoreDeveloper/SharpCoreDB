@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+> **Issue #572 — the server can take a full backup.** There was no backup or restore management surface at all, so a
+> studio could not offer Operate › Backup. This is the **first slice**: create + list, REST-only. Restore, scheduling
+> and the incremental/differential kinds are not in it, which is why #572 stays open.
+
+### Added (backups, #572)
+- **`DatabaseBackupService`** (`SharpCoreDB.Server.Core.Tenancy`) — a full backup is: `IDatabase.Flush()` (WAL and table
+  metadata checkpoint), copy the database path to `<database root>/backups/<utc>-full-<random>/`, write a
+  `manifest.json` (`id`, `database`, `kind`, `createdUtc`, `sizeBytes`, `path`). Nothing writes into the storage
+  format, so a directory database copies as a directory and a `.scdb` as one file.
+- **`POST /api/v1/backup/start?database=`** and **`GET /api/v1/backup/list`** — `admin` only (a backup copies the whole
+  database to disk). Documented in `docs/server/REST_API.md`; recorded in `docs/FEATURE_MATRIX.md`.
+- `DatabaseBackupServiceTests` — 4 cases (the copy + manifest exist and are non-empty, `List` is newest-first, a hosted
+  database without backups lists nothing, an unknown database throws), against the fixture's hosted database. Server
+  suite 311/0.
+
+### Changed (backups, #572) — one oracle-free copy
+- **The database copy no longer probes the filesystem.** `TenantBackupRestoreService.CopyDatabaseAsync` now takes the
+  layout as a parameter (`IsSingleFile`: a path ending in `.scdb` is one file, anything else a directory — the rule the
+  engine itself applies in `DatabaseExtensions`) and returns the number of bytes it copied. The old `CopyPathAsync`
+  (which chose file-vs-directory with `File.Exists`/`Directory.Exists`) and `GetPathSizeBytes`/`SizeOfPath` are removed.
+- **One copy implementation.** The tenant backup, the tenant restore/rollback and `DatabaseBackupService` all funnel
+  through that helper, and the backup manifest's `sizeBytes` is now that helper's return value rather than a second
+  filesystem sweep. That removes the "filesystem oracle" the analyser reported (Sonar `S6549`) instead of suppressing
+  it — no `NOSONAR`, no exclusion, no false-positive transition.
+- Server suite 311/0; the backup/tenant cases (6) pass unchanged.
+
+### Not in this slice (#572 stays open)
+- **No restore endpoint** and no restore semantics (into a new vs an existing database) — deliberately left out rather
+  than half-defined.
+- **No scheduling, retention or incremental/differential backups**, and no gRPC RPC (the proto has none, and
+  `GrpcCapabilityContract` must be updated when one is added).
+- The copy is a live-path copy after a flush, not a snapshot: taking a backup while another session writes is not
+  coordinated with that write.
 ### Fixed (SQL aggregates, #580 gap 3)
 - **`SUM` / `AVG` / `MIN` / `MAX` no longer throw on a column that contains a `NULL`.** Both storage modes answered
   `InvalidCastException: Object cannot be cast from DBNull to other types`: the engine projects a stored `NULL` as

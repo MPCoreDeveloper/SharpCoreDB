@@ -6,6 +6,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SharpCoreDB.Server.Core;
+
 using SharpCoreDB.Server.Core.Catalog;
 using SharpCoreDB.Server.Core.Observability;
 using SharpCoreDB.Server.Core.Security;
@@ -493,6 +494,63 @@ public sealed class DatabaseController(
                 name => new DatabaseMetrics { Name = name, SizeMb = 0, ConnectionCount = 0 }),
         });
     }
+
+    /// <summary>
+    /// Takes a full backup of a hosted database (issue #572). Administrator only — a backup copies the whole database
+    /// to disk, which is an operator action.
+    /// </summary>
+    /// <param name="database">The hosted database name.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The created backup.</returns>
+    [HttpPost("backup/start")]
+    [Authorize(Roles = "admin")]
+    [ValidateAntiForgeryToken]
+    [ProducesResponseType(typeof(DatabaseBackupInfo), 200)]
+    [ProducesResponseType(typeof(ErrorResponse), 400)]
+    public async Task<IActionResult> StartBackupAsync(
+        [FromQuery] string database,
+        CancellationToken cancellationToken = default)
+    {
+        var safeDatabaseForLog = (database ?? string.Empty)
+            .Replace("\r", string.Empty)
+            .Replace("\n", string.Empty);
+
+        if (string.IsNullOrWhiteSpace(database))
+        {
+            return BadRequest(new ErrorResponse { Error = "Database is required", Code = "INVALID_DATABASE", Details = "Pass ?database=<name>" });
+        }
+
+        if (databaseRegistry.GetDatabase(database) is null)
+        {
+            return BadRequest(new ErrorResponse { Error = "Database not found", Code = "DATABASE_NOT_FOUND", Details = $"Database '{database}' does not exist" });
+        }
+
+        try
+        {
+            // The service is stateless: its only dependency is the registry the controller already owns.
+            var backup = await new DatabaseBackupService(databaseRegistry)
+                .CreateAsync(database, cancellationToken)
+                .ConfigureAwait(false);
+
+            return Ok(backup);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Backup failed for '{Database}'", safeDatabaseForLog);
+            return StatusCode(500, new ErrorResponse { Error = "Backup failed", Code = "BACKUP_ERROR", Details = ex.Message });
+        }
+    }
+
+    /// <summary>
+    /// Lists the backups on disk, newest first (issue #572). Administrator only.
+    /// </summary>
+    /// <param name="database">An optional database filter.</param>
+    /// <returns>The backups that have a readable manifest.</returns>
+    [HttpGet("backup/list")]
+    [Authorize(Roles = "admin")]
+    [ProducesResponseType(typeof(IReadOnlyList<DatabaseBackupInfo>), 200)]
+    public IActionResult ListBackups([FromQuery] string? database = null) =>
+        Ok(new DatabaseBackupService(databaseRegistry).List(database));
 
     /// <summary>
     /// Gets what the server is executing right now — the queries in flight and the transaction conflicts — for the
