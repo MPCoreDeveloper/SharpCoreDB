@@ -2754,14 +2754,14 @@ public partial class SqlParser
                 var countMatch2 = System.Text.RegularExpressions.Regex.Match(selectClause, @"COUNT\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
                 if (countMatch2.Success)
                 {
-                    result["count"] = groupRows.Count;
+                    result["count"] = groupRows.Count(r => r.TryGetValue(countMatch2.Groups[1].Value, out var cv) && cv is not null && cv is not DBNull);
                 }
 
                 var sumMatch = System.Text.RegularExpressions.Regex.Match(selectClause, @"SUM\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
                 if (sumMatch.Success)
                 {
                     var columnName = sumMatch.Groups[1].Value;
-                    result["sum"] = groupRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null)
+                    result["sum"] = groupRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null && v is not DBNull)
                         .Sum(r => Convert.ToDecimal(r[columnName]));
                 }
 
@@ -2769,7 +2769,7 @@ public partial class SqlParser
                 if (avgMatch.Success)
                 {
                     var columnName = avgMatch.Groups[1].Value;
-                    var vals = groupRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null)
+                    var vals = groupRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null && v is not DBNull)
                         .Select(r => Convert.ToDecimal(r[columnName])).ToList();
                     result["avg"] = vals.Count > 0 ? vals.Sum() / vals.Count : 0;
                 }
@@ -2778,7 +2778,7 @@ public partial class SqlParser
                 if (maxMatch.Success)
                 {
                     var columnName = maxMatch.Groups[1].Value;
-                    var vals = groupRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null).ToList();
+                    var vals = groupRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null && v is not DBNull).ToList();
                     result["max"] = vals.Count > 0 ? vals.Max(r => Convert.ToDecimal(r[columnName])) : 0;
                 }
 
@@ -2786,7 +2786,7 @@ public partial class SqlParser
                 if (minMatch.Success)
                 {
                     var columnName = minMatch.Groups[1].Value;
-                    var vals = groupRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null).ToList();
+                    var vals = groupRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null && v is not DBNull).ToList();
                     result["min"] = vals.Count > 0 ? vals.Min(r => Convert.ToDecimal(r[columnName])) : 0;
                 }
 
@@ -2800,14 +2800,14 @@ public partial class SqlParser
             var countMatch2 = System.Text.RegularExpressions.Regex.Match(selectClause, @"COUNT\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
             if (countMatch2.Success)
             {
-                result["count"] = allRows.Count;
+                result["count"] = allRows.Count(r => r.TryGetValue(countMatch2.Groups[1].Value, out var cv) && cv is not null && cv is not DBNull);
             }
 
             var sumMatch = System.Text.RegularExpressions.Regex.Match(selectClause, @"SUM\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
             if (sumMatch.Success)
             {
                 var columnName = sumMatch.Groups[1].Value;
-                result["sum"] = allRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null)
+                result["sum"] = allRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null && v is not DBNull)
                     .Sum(r => Convert.ToDecimal(r[columnName]));
             }
 
@@ -2815,7 +2815,7 @@ public partial class SqlParser
             if (avgMatch.Success)
             {
                 var columnName = avgMatch.Groups[1].Value;
-                var vals = allRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null)
+                var vals = allRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null && v is not DBNull)
                     .Select(r => Convert.ToDecimal(r[columnName])).ToList();
                 result["avg"] = vals.Count > 0 ? vals.Sum() / vals.Count : 0;
             }
@@ -2824,7 +2824,7 @@ public partial class SqlParser
             if (maxMatch.Success)
             {
                 var columnName = maxMatch.Groups[1].Value;
-                var vals = allRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null).ToList();
+                var vals = allRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null && v is not DBNull).ToList();
                 result["max"] = vals.Count > 0 ? vals.Max(r => Convert.ToDecimal(r[columnName])) : 0;
             }
 
@@ -2832,7 +2832,7 @@ public partial class SqlParser
             if (minMatch.Success)
             {
                 var columnName = minMatch.Groups[1].Value;
-                var vals = allRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null).ToList();
+                var vals = allRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null && v is not DBNull).ToList();
                 result["min"] = vals.Count > 0 ? vals.Min(r => Convert.ToDecimal(r[columnName])) : 0;
             }
 
@@ -3737,4 +3737,5 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         // One definition of LIKE, shared with the WHERE evaluators and the collation comparator.
         return SqlLikePattern.IsMatch(value, pattern);
     }
+
 }
