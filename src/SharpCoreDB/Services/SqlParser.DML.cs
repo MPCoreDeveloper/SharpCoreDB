@@ -860,16 +860,26 @@ public partial class SqlParser
 
         var selectParts = parts.Skip(1).ToArray();
         var sql = string.Join(" ", selectParts);
+
+        // The explained table must exist so a typo still surfaces as an error, exactly as a plain SELECT would.
         var tableName = ExtractMainTableNameFromSql(sql, 0)
             ?? SelectFallbackTableName(selectParts);
 
         if (!this.tables.ContainsKey(tableName))
             throw new InvalidOperationException($"Table {tableName} does not exist");
 
-        var whereIdx = IndexOfKeyword(selectParts, SqlConstants.WHERE);
-        var plan = GenerateQueryPlan(selectParts, tableName, whereIdx);
-
-        Console.WriteLine($"EXPLAIN: {plan}");
+        // Issue #569: one versioned, serializable plan row instead of a Console line — the same model the gRPC Explain
+        // RPC returns, so a plan explorer can render/compare it without scraping engine internals.
+        var plan = QueryPlanExplainer.Explain(sql);
+        _pendingQueryResults =
+        [
+            new Dictionary<string, object>
+            {
+                ["version"] = plan.Version,
+                ["format"] = "json",
+                ["plan"] = plan.ToJson()
+            }
+        ];
     }
 
     /// <summary>
@@ -912,51 +922,6 @@ public partial class SqlParser
             throw new InvalidOperationException("Invalid SELECT query for EXPLAIN");
 
         return selectParts[fromIdx + 1].TrimEnd(')', ',', ';').Trim('"', '[', ']', '`');
-    }
-
-    /// <summary>
-    /// ✅ NEW: Generates query execution plan using modern switch expression.
-    /// Phase 5.4: Includes vector index scan detection.
-    /// </summary>
-    private string GenerateQueryPlan(string[] selectParts, string tableName, int whereIdx)
-    {
-        // Phase 5.4: Check for vector index scan opportunity
-        if (VectorQueryOptimizer is not null)
-        {
-            var selectStr = string.Join(" ", selectParts).ToUpperInvariant();
-            foreach (var vecCol in this.tables[tableName].Columns)
-            {
-                if (this.tables[tableName].ColumnTypes[this.tables[tableName].Columns.IndexOf(vecCol)] == DataType.Vector)
-                {
-                    var plan = VectorQueryOptimizer.GetExplainPlan(tableName, vecCol);
-                    if (!plan.Contains("no index", StringComparison.OrdinalIgnoreCase)
-                        && selectStr.Contains("VEC_DISTANCE_", StringComparison.Ordinal))
-                    {
-                        return plan;
-                    }
-                }
-            }
-        }
-
-        if (whereIdx <= 0)
-            return "Full table scan";
-
-        var whereStr = string.Join(" ", selectParts.Skip(whereIdx + 1));
-        var whereTokens = whereStr.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-
-        if (whereTokens.Length < 3 || whereTokens[1] != "=")
-            return "Full table scan with complex WHERE";
-
-        var col = whereTokens[0];
-        var table = this.tables[tableName];
-
-        // ✅ C# 15: Switch expression for plan selection
-        return (table.HasHashIndex(col), table.PrimaryKeyIndex >= 0 && table.Columns[table.PrimaryKeyIndex] == col) switch
-        {
-            (true, _) => $"Hash index lookup on {col}",
-            (_, true) => $"Primary key lookup on {col}",
-            _ => $"Full table scan with WHERE on {col}"
-        };
     }
 
     /// <summary>

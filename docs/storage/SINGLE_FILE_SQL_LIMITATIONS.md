@@ -103,7 +103,7 @@ Identical in both modes (measured row-for-row):
 | `LIKE` / `NOT LIKE` | ✅ — case-insensitive, `%`/`_`, `NULL` never matches (covered by `SingleFileDirectoryParityTests`) |
 | `IN (…)`, `BETWEEN x AND y` | ✅ — `BETWEEN` inclusive; `IN`/`NOT IN` treat a `NULL` subject as UNKNOWN (gap 2, fixed) |
 | Subqueries in `FROM` and in `WHERE` | ✅ |
-| `EXPLAIN` | ⚠️ accepted, returns **0 rows** in both modes — there is no serializable plan contract yet (issue #569) |
+| `EXPLAIN` | ✅ returns a versioned JSON plan (`version`/`format`/`plan`) in both modes — the same model the gRPC `Explain` RPC returns (issue #569) |
 
 ### Schema introspection
 
