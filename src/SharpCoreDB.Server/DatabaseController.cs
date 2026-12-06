@@ -6,7 +6,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SharpCoreDB.Server.Core;
-using SharpCoreDB.Server.Core.Backup;
+
 using SharpCoreDB.Server.Core.Catalog;
 using SharpCoreDB.Server.Core.Observability;
 using SharpCoreDB.Server.Core.Security;
@@ -523,7 +523,7 @@ public sealed class DatabaseController(
         try
         {
             // The service is stateless: its only dependency is the registry the controller already owns.
-            var backup = await new SharpCoreDB.Server.Core.Backup.DatabaseBackupService(databaseRegistry)
+            var backup = await new DatabaseBackupService(databaseRegistry)
                 .CreateAsync(database, cancellationToken)
                 .ConfigureAwait(false);
 
@@ -545,7 +545,7 @@ public sealed class DatabaseController(
     [Authorize(Roles = "admin")]
     [ProducesResponseType(typeof(IReadOnlyList<DatabaseBackupInfo>), 200)]
     public IActionResult ListBackups([FromQuery] string? database = null) =>
-        Ok(new SharpCoreDB.Server.Core.Backup.DatabaseBackupService(databaseRegistry).List(database));
+        Ok(new DatabaseBackupService(databaseRegistry).List(database));
 
     /// <summary>
     /// Gets what the server is executing right now — the queries in flight and the transaction conflicts — for the

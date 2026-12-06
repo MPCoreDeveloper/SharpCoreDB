@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > and the incremental/differential kinds are not in it, which is why #572 stays open.
 
 ### Added (backups, #572)
-- **`DatabaseBackupService`** (`SharpCoreDB.Server.Core.Backup`) — a full backup is: `IDatabase.Flush()` (WAL and table
+- **`DatabaseBackupService`** (`SharpCoreDB.Server.Core.Tenancy`) — a full backup is: `IDatabase.Flush()` (WAL and table
   metadata checkpoint), copy the database path to `<database root>/backups/<database>/<utc>-full/`, write a
   `manifest.json` (`id`, `database`, `kind`, `createdUtc`, `sizeBytes`, `path`). Nothing writes into the storage
   format, so a directory database copies as a directory and a `.scdb` as one file.

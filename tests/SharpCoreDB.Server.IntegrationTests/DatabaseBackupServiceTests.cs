@@ -4,7 +4,7 @@
 // </copyright>
 
 using SharpCoreDB.Server.Core;
-using SharpCoreDB.Server.Core.Backup;
+using SharpCoreDB.Server.Core.Tenancy;
 using Xunit;
 
 namespace SharpCoreDB.Server.IntegrationTests;
