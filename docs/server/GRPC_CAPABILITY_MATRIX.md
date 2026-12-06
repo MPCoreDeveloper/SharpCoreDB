@@ -37,6 +37,7 @@ feature "remote" or "local only" honestly (SCDMS ADR-0004, the capability contra
 | `GetMetrics` | ✅ implemented | — |
 | `GetActivity` | ✅ implemented | live activity snapshot (active queries + transaction conflicts); administrator only, mirrors `GET /api/v1/management/activity` (#573) |
 | `Explain` | ✅ implemented | versioned JSON query plan (v1); the same model as SQL `EXPLAIN` (#569) |
+| `GetSecurityAudit` | ✅ implemented | recent security audit events (RLS hits, failed auth, grant changes); administrator only (#576) |
 
 An unimplemented RPC answers gRPC `UNIMPLEMENTED` with the method name — it never silently returns an empty result, so
 a client can branch on it.

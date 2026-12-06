@@ -112,6 +112,31 @@ public sealed class GrpcCapabilityContractTests : IAsyncLifetime
         Assert.Equal(QueryPlanExplainer.Explain(sql).ToJson(), response.PlanJson);
     }
 
+    [Fact]
+    public async Task GetSecurityAudit_ReturnsRecentEvents()
+    {
+        var store = _fixture.TenantSecurityAuditStore!;
+        var marker = "audit-" + Guid.NewGuid().ToString("N");
+        store.Record(new TenantSecurityAuditEvent(
+            DateTime.UtcNow,
+            TenantSecurityEventType.LoginFailed,
+            "tenant-x",
+            "testdb",
+            marker,
+            "gRPC",
+            IsAllowed: false,
+            DecisionCode: "LOGIN_FAILED",
+            Reason: "synthetic"));
+
+        var response = await _service.GetSecurityAudit(new GetSecurityAuditRequest { MaxCount = 50 }, TestServerCallContext.Create());
+
+        Assert.Contains(
+            response.Events,
+            auditEvent => auditEvent.Principal == marker
+                && auditEvent.EventType == nameof(TenantSecurityEventType.LoginFailed));
+        Assert.True(response.TotalRetained >= 1);
+    }
+
     private Dictionary<string, Func<Task>> Invocations() => new(StringComparer.Ordinal)
     {
         ["Connect"] = () => _service.Connect(new ConnectRequest(), TestServerCallContext.Create()),
@@ -142,5 +167,6 @@ public sealed class GrpcCapabilityContractTests : IAsyncLifetime
         ["GetMetrics"] = () => _service.GetMetrics(new MetricsRequest(), TestServerCallContext.Create()),
         ["GetActivity"] = () => _service.GetActivity(new GetActivityRequest(), TestServerCallContext.Create()),
         ["Explain"] = () => _service.Explain(new ExplainRequest { Sql = "SELECT * FROM t" }, TestServerCallContext.Create()),
+        ["GetSecurityAudit"] = () => _service.GetSecurityAudit(new GetSecurityAuditRequest(), TestServerCallContext.Create()),
     };
 }

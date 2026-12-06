@@ -131,6 +131,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GrpcCapabilityContractTests.Explain_ReturnsTheVersionedPlanModel` (gRPC JSON equals the engine's). Core suite 3352/0,
   server suite 314/0.
 
+> **Issue #576 — a security audit event stream.** A Security view needs RLS policy hits and failed auth as events, not
+> only a REST snapshot. This adds the gRPC read surface and records row-level policy evaluations.
+
+### Added (security audit stream, #576)
+- **`rpc GetSecurityAudit(GetSecurityAuditRequest) returns (GetSecurityAuditResponse)`** — recent security events
+  (`SecurityAuditEvent`: timestamp, event_type, tenant, database, principal, protocol, is_allowed, decision_code,
+  reason) plus `total_retained`. Administrator only (`Permission.ViewDiagnostics`); mirrors the REST
+  `tenant-security/audit` endpoint. Backed by the existing bounded `TenantSecurityAuditStore` (retention = last N,
+  default 10 000; backpressure = drop-oldest), now readable via `TenantSecurityAuditService.GetRecent` / `RetainedCount`.
+- **Row-level policy evaluations are recorded.** `DatabaseService` emits a `RowLevelPolicy` event when a policy hides
+  rows on a read (`ROW_POLICY_FILTERED`) or denies a write (`ROW_POLICY_WRITE_DENIED`). Failed connections were already
+  recorded (`ConnectDenied`), so the stream covers RLS hits, failed auth and grant/provisioning changes.
+- Pinned by `GrpcCapabilityContractTests.GetSecurityAudit_ReturnsRecentEvents` (an event in the store is returned) and
+  `RbacServiceTests.GetSecurityAudit_IsAdministratorOnly`. Server suite 316/0.
+
 
 > **Issue #574 — foreign keys and CHECK constraints reach every metadata route, and a table can be scripted
 > again.** SCDMS could not offer a table designer, an ER diagram or a schema compare: the client metadata route

@@ -46,6 +46,18 @@ public sealed class RbacServiceTests
     }
 
     [Fact]
+    public void GetSecurityAudit_IsAdministratorOnly()
+    {
+        Assert.Equal(
+            Permission.ViewDiagnostics,
+            RbacService.GetRequiredPermissionForGrpcMethod("/sharpcoredb.v1.DatabaseService/GetSecurityAudit"));
+
+        Assert.False(RbacService.HasPermission(DatabaseRole.Reader, Permission.ViewDiagnostics));
+        Assert.False(RbacService.HasPermission(DatabaseRole.Writer, Permission.ViewDiagnostics));
+        Assert.True(RbacService.HasPermission(DatabaseRole.Admin, Permission.ViewDiagnostics));
+    }
+
+    [Fact]
     public void GetPermissionsForRole_Writer_IncludesReadAndWrite()
     {
         var perms = RbacService.GetPermissionsForRole(DatabaseRole.Writer);

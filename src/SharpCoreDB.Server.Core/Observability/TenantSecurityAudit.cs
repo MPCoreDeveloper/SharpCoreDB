@@ -32,6 +32,9 @@ public enum TenantSecurityEventType
 
     /// <summary>Access denied by authorization policy.</summary>
     AccessDenied,
+
+    /// <summary>A row-level security policy was evaluated (filtered rows, or denied a write) — issue #576.</summary>
+    RowLevelPolicy,
 }
 
 /// <summary>
@@ -165,4 +168,15 @@ public sealed class TenantSecurityAuditService(
             auditEvent.IsAllowed,
             auditEvent.DecisionCode);
     }
+
+    /// <summary>
+    /// Gets the most recent audit events, newest first (issue #576: the read surface behind the gRPC audit RPC and the
+    /// REST <c>tenant-security/audit</c> endpoint).
+    /// </summary>
+    /// <param name="maxCount">The maximum number of events to return.</param>
+    /// <returns>The retained events, newest first.</returns>
+    public IReadOnlyList<TenantSecurityAuditEvent> GetRecent(int maxCount = 100) => _store.GetRecent(maxCount);
+
+    /// <summary>Gets how many events the bounded store currently retains.</summary>
+    public int RetainedCount => _store.Count;
 }
