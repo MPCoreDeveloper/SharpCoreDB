@@ -85,6 +85,11 @@ in `docs/` (start at `docs/INDEX.md`); the live performance mission is
 
 ## Known pitfalls
 
+- **`.gitignore` line 262 is `Backup*/`** — a new folder named `Backup/` under `src/` is silently ignored, so its files
+  never reach the commit and CI fails with `CS0234` while the local build passes (2026-12-06: `DatabaseBackupService`
+  had to move to `src/SharpCoreDB.Server.Core/Tenancy/`). Run `git ls-files <path>` after `git add` for any new
+  directory, and prefer an existing folder.
+
 - Quote **ratios, never absolutes**, when comparing against SQLite — SQLite's own reference drifts
   between sessions and even runs. Report encrypted (default) and `NoEncryptMode=true` numbers side by
   side, never one alone.

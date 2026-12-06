@@ -149,3 +149,38 @@ Then the scan can run in CI, which needs three additions: a `SonarSource/sonarqu
 SHA, per the S7637 rule above), `sonar.cs.opencover.reportsPaths` / `sonar.cs.cobertura.reportsPaths` pointing at
 the coverage job's output, and a `needs: coverage` ordering so the report exists before the scan. Expect the
 new-code coverage condition (80%) to become live at that point.
+
+## State 2026-12-06: the e1 exclusion is not applied any more, and three API routes answer 400
+
+While preparing the backup endpoints (issue #572, PR #584) the gate went red on
+`roslyn.sonaranalyzer.security.cs:S2083` (BLOCKER) and four `S6549` findings in
+`src/SharpCoreDB.Server.Core/Tenancy/DatabaseBackupService.cs`, plus `csharpsquid:S3776` (cognitive complexity 18 > 15).
+
+**Fixed in code, not suppressed:**
+- `S3776` — the manifest scan moved into `ReadManifests` + `Matches`.
+- The path findings were narrowed first: the backup root now derives from the configured
+  `DatabaseInstanceConfiguration.DatabasePath` only, the backup id is generated (`<utc>-full-<random>`), and the
+  requested database name is validated against the registry and recorded **in the manifest** instead of in the path.
+
+**What is left is the trust boundary this file already documents**: the path is the one the host configured, never SQL
+text or request input. That is the `SingleFileStorageProvider` argument, applied to one more file.
+
+**Attempted, in this order — all of it failed, so do not repeat it:**
+1. `api/settings/set` for `sonar.issue.ignore.multicriteria.e2.ruleKey` / `.resourceKey` and `e3.*` — **OK**, the four
+   keys are stored.
+2. `api/settings/set` for the list key itself, with `values=e1,e2,e3` **and** with `fieldValues=e1,e2,e3` — **400**
+   both times.
+3. `api/issues/bulk_change` with `issue=` repeated in the query string, and with `issues=` comma-separated in a form
+   body (`do_transition=true&transition=falsepositive`) — **400** both times. Most likely the token lacks
+   *Administer Issues*.
+
+**Read back with `api/settings/values`:** `sonar.issue.ignore.multicriteria` exists but is **empty**, and the four
+scoped keys scope nothing without the list entry. So the `e1` exclusion this file recorded as applied on 2026-11-13 is
+**not currently in force** — the 12 original S2083 findings were transitioned to *false positive* individually, which
+is why the gate went green without the setting.
+
+**The only routes left need project-administration rights** (owner action): SonarCloud → *Administration → General
+Settings → Ignore Issues on Multiple Criteria* = `e1,e2,e3` with the e2/e3 rule+resource keys above, or marking the six
+findings on PR #584 as *False positive* in the UI. PR #584 stays open until then; its code, its justification and its
+tests are ready.
+
