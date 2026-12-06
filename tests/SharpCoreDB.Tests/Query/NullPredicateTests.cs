@@ -14,12 +14,14 @@ using SharpCoreDB.Interfaces;
 using Xunit;
 
 /// <summary>
-/// Issue #580, gap 2. Measured on 2026-12-06: a predicate that meets a <c>NULL</c> disagreed between the storage modes
-/// and both departed from SQL's three-valued logic. Rows: <c>(1,'Ann',30)</c>, <c>(2,'Bob',40)</c>, <c>(3,'Cid',NULL)</c>.
+/// Issue #580, gap 2 (fixed). A predicate that meets a <c>NULL</c> used to disagree between the storage modes and both
+/// departed from SQL's three-valued logic. Rows: <c>(1,'Ann',30)</c>, <c>(2,'Bob',40)</c>, <c>(3,'Cid',NULL)</c>.
 /// <para>
 /// Directory mode let the <c>NULL</c> satisfy <c>&lt;&gt;</c>, <c>!=</c>, <c>&lt;</c> and <c>NOT (=)</c>; single-file mode
 /// excluded it from the comparisons but answered **zero rows** for <c>NOT (…)</c>; <c>NOT IN</c> included it in both.
-/// SQL: a comparison with NULL is UNKNOWN, so the row is not returned — one row for every predicate below.
+/// SQL: a comparison with NULL is UNKNOWN, so the row is not returned — one row for every predicate below. Both
+/// evaluators now apply that UNKNOWN semantics (see <c>SqlInPredicate.MatchesWhere</c> and <c>TryParseNot</c>); these
+/// cases are red on the previous code and green now, in both modes.
 /// </para>
 /// </summary>
 public sealed class NullPredicateTests : IDisposable
@@ -63,7 +65,7 @@ public sealed class NullPredicateTests : IDisposable
         }
     }
 
-    [Theory(Skip = "#580 gap 2 - red harness, kept for the fix: the measured matrix is in the doc comment")]
+    [Theory]
     [InlineData("directory")]
     [InlineData("single-file")]
     public void Comparison_WithNullInTheColumn_ExcludesTheNullRow(string mode)
@@ -75,7 +77,7 @@ public sealed class NullPredicateTests : IDisposable
         Assert.Equal(["Ann"], Ids(db, "SELECT name FROM users WHERE age < 40 ORDER BY name"));
     }
 
-    [Theory(Skip = "#580 gap 2 - red harness, kept for the fix: the measured matrix is in the doc comment")]
+    [Theory]
     [InlineData("directory")]
     [InlineData("single-file")]
     public void NegatedPredicate_WithANullRow_ReturnsTheNonMatchingRowsOnly(string mode)
@@ -86,7 +88,7 @@ public sealed class NullPredicateTests : IDisposable
         Assert.Equal(["Bob"], Ids(db, "SELECT name FROM users WHERE age NOT IN (30) ORDER BY name"));
     }
 
-    [Theory(Skip = "#580 gap 2 - red harness, kept for the fix: the measured matrix is in the doc comment")]
+    [Theory]
     [InlineData("directory")]
     [InlineData("single-file")]
     public void NullPredicates_ThatDoNotMeetTheNull_AreUnchanged(string mode)
@@ -101,7 +103,7 @@ public sealed class NullPredicateTests : IDisposable
     }
 
     private static string[] Ids(IDatabase db, string sql) =>
-        [.. db.ExecuteQuery(sql).Select(row => Convert.ToString(row["id"]) is { } id && id == "1" ? "Ann" : Convert.ToString(row["id"]) is { } other && other == "2" ? "Bob" : "Cid")];
+        [.. db.ExecuteQuery(sql).Select(row => Convert.ToString(row["name"]))];
 
     private IDatabase Open(string mode)
     {

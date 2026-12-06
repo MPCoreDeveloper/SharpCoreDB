@@ -2329,6 +2329,13 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         // malformed column name ("(a").
         trimmedCondition = SqlInPredicate.StripOuterParentheses(trimmedCondition);
 
+        // SQL three-valued NOT: NOT (comparison) is UNKNOWN when the comparison meets a NULL, so the row is not
+        // returned — not the boolean complement of a NULL-as-false comparison.
+        if (SqlInPredicate.TryParseNot(trimmedCondition, out var negatedInner))
+        {
+            return IsComparisonOnNull(row, negatedInner) ? false : !EvaluateCondition(row, negatedInner);
+        }
+
         // A single column reference is SQLite's truth test (`WHERE is_active`), optionally negated
         // (`WHERE NOT is_active`) — both are the shapes linq2db's SQLite dialect emits for a boolean property used
         // as a predicate. It has to be recognised on the whole condition, before the AND/OR split:
@@ -2371,6 +2378,19 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
         return EvaluateSingleCondition(row, trimmedCondition);
     }
+
+    /// <summary>
+    /// True when <paramref name="condition"/> is a simple comparison whose column is NULL for this row, i.e. the
+    /// comparison is UNKNOWN under SQL's three-valued logic. Used to keep <c>NOT (col op literal)</c> from turning
+    /// that UNKNOWN into a match.
+    /// </summary>
+    /// <param name="row">The row.</param>
+    /// <param name="condition">The comparison text.</param>
+    /// <returns><c>true</c> when the comparison meets a NULL column value.</returns>
+    private static bool IsComparisonOnNull(Dictionary<string, object> row, string condition) =>
+        SqlInPredicate.TryGetComparisonColumn(condition, out var column)
+        && row.TryGetValue(column, out var value)
+        && value is null or DBNull;
 
     /// <summary>
     /// Matches a column reference as SQLite allows it to be written: bare, qualified (<c>t.col</c>), or quoted
@@ -2482,8 +2502,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         // to "accept all rows"; the VALUES/tuple shapes returned 0 rows).
         if (SqlInPredicate.TryParsePredicate(trimmed, out var inPredicate))
         {
-            var matched = SqlInPredicate.IsMatch(row, inPredicate);
-            return inPredicate.Negated ? !matched : matched;
+            return SqlInPredicate.MatchesWhere(row, inPredicate);
         }
 
         var operators = new[] { ">=", "<=", "!=", "<>", "=", ">", "<" };
