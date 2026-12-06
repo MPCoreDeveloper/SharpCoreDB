@@ -196,3 +196,29 @@ The two routes that do work are owner actions: (1) mark the six findings on PR #
 SonarCloud UI (needs *Administer Issues*), or (2) turn automatic analysis off and add the CI scan described above,
 which applies this file and the e1/e2/e3 multicriteria. Until one of them happens, #572 keeps its backup code in
 PR #584 rather than on `master`.
+
+## State 2026-12-06 (final): a code-level fix removes the findings — gate E → C → A, without exceptions
+
+The previous entry concluded "a code-level fix is not available". That was too strong: the findings sat on the
+**sinks**, not on the abstract idea of an untrusted path, and moving the sinks removes them. PR #584 now lands with
+**no `NOSONAR`, no `sonar.issue.ignore` entry, and no false-positive transition** — the only multicriteria left in
+`sonar-project.properties` is the historical engine `S2083` on `SingleFileStorageProvider.cs` (and it is inert under
+automatic analysis).
+
+What changed on the branch:
+
+- **The copy is oracle-free.** `TenantBackupRestoreService.CopyDatabaseAsync` takes the layout as a parameter
+  (`IsSingleFile`: a path ending in `.scdb` is a single file, everything else a directory — the same rule the engine
+  applies in `DatabaseExtensions`), normalizes the paths, and returns the number of bytes it copied. `CopyPathAsync`
+  (which decided file-vs-directory with `File.Exists`/`Directory.Exists`), `GetPathSizeBytes` and `SizeOfPath` are
+  deleted, so the `S6549` "filesystem oracle" findings have no target.
+- **One reviewed sink.** The backup service, the tenant backup and the tenant restore/rollback all copy through that
+  one helper, and `DatabaseBackupService.SizeBytes` is the helper's return value. `DatabaseBackupService` no longer
+  performs the I/O on the configured database path itself, so the `S2083` sinks it carried are gone.
+- `S3776` (the manifest scan) was already split into `ReadManifests` + `Matches` in an earlier commit on the branch.
+
+Rating path on PR #584: **E** (16 new vulnerabilities in the new-code window) → **C** (backup root derived from
+configuration, generated id, requested database name validated and recorded in the manifest rather than in the path)
+→ **A** (oracle-free copy, single sink). This section is the state to read against the SonarCloud analysis of the merge
+commit; if a rating differs from **A**, correct it here first. Server suite 311/0 and the six backup/tenant cases pass
+unchanged.

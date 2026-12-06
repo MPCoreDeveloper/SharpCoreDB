@@ -22,6 +22,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   database without backups lists nothing, an unknown database throws), against the fixture's hosted database. Server
   suite 311/0.
 
+### Changed (backups, #572) — one oracle-free copy
+- **The database copy no longer probes the filesystem.** `TenantBackupRestoreService.CopyDatabaseAsync` now takes the
+  layout as a parameter (`IsSingleFile`: a path ending in `.scdb` is one file, anything else a directory — the rule the
+  engine itself applies in `DatabaseExtensions`) and returns the number of bytes it copied. The old `CopyPathAsync`
+  (which chose file-vs-directory with `File.Exists`/`Directory.Exists`) and `GetPathSizeBytes`/`SizeOfPath` are removed.
+- **One copy implementation.** The tenant backup, the tenant restore/rollback and `DatabaseBackupService` all funnel
+  through that helper, and the backup manifest's `sizeBytes` is now that helper's return value rather than a second
+  filesystem sweep. That removes the "filesystem oracle" the analyser reported (Sonar `S6549`) instead of suppressing
+  it — no `NOSONAR`, no exclusion, no false-positive transition.
+- Server suite 311/0; the backup/tenant cases (6) pass unchanged.
+
 ### Not in this slice (#572 stays open)
 - **No restore endpoint** and no restore semantics (into a new vs an existing database) — deliberately left out rather
   than half-defined.

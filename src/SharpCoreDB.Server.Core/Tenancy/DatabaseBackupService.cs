@@ -82,9 +82,9 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry)
         Directory.CreateDirectory(target);
 
         var targetPath = Path.Combine(target, fileName);
-        await CopyAsync(source, targetPath, cancellationToken).ConfigureAwait(false);
+        var sizeBytes = await CopyAsync(source, targetPath, cancellationToken).ConfigureAwait(false);
 
-        var info = new DatabaseBackupInfo(id, databaseName, FullKind, DateTimeOffset.UtcNow, SizeOf(targetPath), targetPath);
+        var info = new DatabaseBackupInfo(id, databaseName, FullKind, DateTimeOffset.UtcNow, sizeBytes, targetPath);
         await File
             .WriteAllTextAsync(Path.Combine(target, "manifest.json"), JsonSerializer.Serialize(info, ManifestOptions), cancellationToken)
             .ConfigureAwait(false);
@@ -194,27 +194,17 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry)
     /// <summary>
     /// Copies a database path through the reviewed helper the tenant backup service already uses, so the server
     /// assembly has exactly one implementation of "copy a configured database path" (and one place the analysis has
-    /// already reviewed). The layout is derived from the path, never probed.
+    /// already reviewed). The layout is derived from the path, never probed, and the copied byte count is returned so
+    /// the manifest size is the copy's own total rather than a second filesystem sweep.
     /// </summary>
     /// <param name="source">The configured database path.</param>
     /// <param name="target">The destination inside the validated backup root.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>A task that completes when the copy is done.</returns>
-    private static Task CopyAsync(string source, string target, CancellationToken cancellationToken) =>
-        TenantBackupRestoreService.CopyDatabaseAsync(source, target, IsSingleFile(source), cancellationToken);
-
-    /// <summary>Size of a copied database, through the same helper and the same layout rule.</summary>
-    /// <param name="path">The copied path.</param>
-    /// <returns>The size in bytes.</returns>
-    private static long SizeOf(string path) => TenantBackupRestoreService.SizeOfPath(path, IsSingleFile(path));
-
-    /// <summary>
-    /// Whether a database path is single-file storage. Single-file databases are created with the <c>.scdb</c>
-    /// extension (see <c>DatabaseOptions.CreateSingleFileDefault</c>), so the layout is a property of the path rather
-    /// than something to probe on disk.
-    /// </summary>
-    /// <param name="databasePath">The database path, from configuration.</param>
-    /// <returns><c>true</c> for a single-file database.</returns>
-    private static bool IsSingleFile(string databasePath) =>
-        databasePath.EndsWith(".scdb", StringComparison.OrdinalIgnoreCase);
+    /// <returns>The total number of bytes copied.</returns>
+    private static Task<long> CopyAsync(string source, string target, CancellationToken cancellationToken) =>
+        TenantBackupRestoreService.CopyDatabaseAsync(
+            source,
+            target,
+            TenantBackupRestoreService.IsSingleFile(source),
+            cancellationToken);
 }

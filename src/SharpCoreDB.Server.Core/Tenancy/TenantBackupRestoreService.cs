@@ -63,9 +63,16 @@ public sealed class TenantBackupRestoreService(
         try
         {
             Directory.CreateDirectory(backupDirectory);
-            await CopyPathAsync(mapping.DatabasePath, operation.BackupPath, cancellationToken).ConfigureAwait(false);
 
-            operation.BackupSizeBytes = GetPathSizeBytes(operation.BackupPath);
+            // Copy with the layout taken from the source path (the engine decides single-file storage by the
+            // .scdb extension, see DatabaseExtensions), and take the manifested size from the copy itself
+            // instead of re-probing the filesystem afterwards.
+            operation.BackupSizeBytes = await CopyDatabaseAsync(
+                mapping.DatabasePath,
+                operation.BackupPath,
+                IsSingleFile(mapping.DatabasePath),
+                cancellationToken).ConfigureAwait(false);
+
             operation.Status = TenantDataOperationStatus.Completed;
             operation.CompletedAt = DateTime.UtcNow;
 
@@ -167,7 +174,8 @@ public sealed class TenantBackupRestoreService(
         {
             if (rollbackCopyPath is not null)
             {
-                await CopyPathAsync(restorePath, rollbackCopyPath, cancellationToken).ConfigureAwait(false);
+                await CopyDatabaseAsync(restorePath, rollbackCopyPath, IsSingleFile(restorePath), cancellationToken)
+                    .ConfigureAwait(false);
             }
 
             if (wasRegistered)
@@ -176,7 +184,8 @@ public sealed class TenantBackupRestoreService(
                     .ConfigureAwait(false);
             }
 
-            await ReplacePathAsync(backupPath, restorePath, cancellationToken).ConfigureAwait(false);
+            await ReplacePathAsync(backupPath, restorePath, IsSingleFile(restorePath), cancellationToken)
+                .ConfigureAwait(false);
 
             await ValidateDatabaseFileAsync(mapping, restorePath, cancellationToken).ConfigureAwait(false);
             operation.ValidationPassed = true;
@@ -221,7 +230,8 @@ public sealed class TenantBackupRestoreService(
 
             if (rollbackCopyPath is not null && PathExists(rollbackCopyPath))
             {
-                await ReplacePathAsync(rollbackCopyPath, restorePath, cancellationToken).ConfigureAwait(false);
+                await ReplacePathAsync(rollbackCopyPath, restorePath, IsSingleFile(restorePath), cancellationToken)
+                    .ConfigureAwait(false);
                 operation.RollbackApplied = true;
             }
 
@@ -367,74 +377,23 @@ public sealed class TenantBackupRestoreService(
         return candidatePath.StartsWith(root, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static async Task ReplacePathAsync(string sourcePath, string targetPath, CancellationToken cancellationToken)
+    /// <summary>
+    /// Replaces a database path with a copy of <paramref name="sourcePath"/>, taking the layout (single file vs
+    /// directory) from the caller instead of probing the target. See <see cref="CopyDatabaseAsync"/> for why.
+    /// </summary>
+    private static async Task ReplacePathAsync(
+        string sourcePath,
+        string targetPath,
+        bool isSingleFile,
+        CancellationToken cancellationToken)
     {
         if (PathExists(targetPath))
         {
             DeletePath(targetPath);
         }
 
-        await CopyPathAsync(sourcePath, targetPath, cancellationToken).ConfigureAwait(false);
-    }
-
-    internal static async Task CopyPathAsync(string sourcePath, string targetPath, CancellationToken cancellationToken)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
-        ArgumentException.ThrowIfNullOrWhiteSpace(targetPath);
-
-        // Normalize to absolute, well-formed paths before any filesystem operation.
-        sourcePath = Path.GetFullPath(sourcePath);
-        targetPath = Path.GetFullPath(targetPath);
-
-        if (Directory.Exists(sourcePath))
-        {
-            Directory.CreateDirectory(targetPath);
-
-            foreach (var directory in Directory.EnumerateDirectories(sourcePath, "*", SearchOption.AllDirectories))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var relative = Path.GetRelativePath(sourcePath, directory);
-                Directory.CreateDirectory(Path.Combine(targetPath, relative));
-            }
-
-            foreach (var file in Directory.EnumerateFiles(sourcePath, "*", SearchOption.AllDirectories))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var relative = Path.GetRelativePath(sourcePath, file);
-                var destinationFile = Path.Combine(targetPath, relative);
-                Directory.CreateDirectory(Path.GetDirectoryName(destinationFile) ?? targetPath);
-                await CopyFileAsync(file, destinationFile, cancellationToken).ConfigureAwait(false);
-            }
-
-            return;
-        }
-
-        if (File.Exists(sourcePath))
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(targetPath) ?? Directory.GetCurrentDirectory());
-            await CopyFileAsync(sourcePath, targetPath, cancellationToken).ConfigureAwait(false);
-            return;
-        }
-
-        throw new FileNotFoundException("Source path not found.", sourcePath);
-    }
-
-    private static long GetPathSizeBytes(string path)
-    {
-        path = Path.GetFullPath(path);
-
-        if (File.Exists(path))
-        {
-            return new FileInfo(path).Length;
-        }
-
-        if (Directory.Exists(path))
-        {
-            return Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories)
-                .Sum(static file => new FileInfo(file).Length);
-        }
-
-        return 0;
+        // Only the copy matters here (rollback/activation); the copied byte count is discarded.
+        await CopyDatabaseAsync(sourcePath, targetPath, isSingleFile, cancellationToken).ConfigureAwait(false);
     }
 
     private static bool PathExists(string path) => File.Exists(path) || Directory.Exists(path);
@@ -455,7 +414,7 @@ public sealed class TenantBackupRestoreService(
         }
     }
 
-    private static async Task CopyFileAsync(string sourcePath, string targetPath, CancellationToken cancellationToken)
+    private static async Task<long> CopyFileAsync(string sourcePath, string targetPath, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetPath);
@@ -482,7 +441,21 @@ public sealed class TenantBackupRestoreService(
 
         await source.CopyToAsync(target, cancellationToken).ConfigureAwait(false);
         await target.FlushAsync(cancellationToken).ConfigureAwait(false);
+
+        // The target is created empty and only written by this copy, so its position is exactly the bytes copied.
+        return target.Position;
     }
+
+    /// <summary>
+    /// Whether a database path is single-file storage. The engine decides this from the path's extension: a path
+    /// ending in <c>.scdb</c> (case-insensitive) is a single file, anything else is a directory tree (see
+    /// <c>DatabaseExtensions.CreateDatabase</c> and <c>DatabaseOptions.CreateSingleFileDefault</c>). Deriving the
+    /// layout from the path keeps the copy free of a filesystem probe.
+    /// </summary>
+    /// <param name="databasePath">A database path, from configuration or a tenant mapping.</param>
+    /// <returns><c>true</c> when the database is a single <c>.scdb</c> file.</returns>
+    internal static bool IsSingleFile(string databasePath) =>
+        databasePath.EndsWith(".scdb", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Copies a database without probing the filesystem: the caller knows the layout. Probing with
@@ -493,8 +466,8 @@ public sealed class TenantBackupRestoreService(
     /// <param name="targetPath">The destination.</param>
     /// <param name="isSingleFile">Whether the database is a single file (<c>.scdb</c>) rather than a directory.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>A task that completes when the copy is done.</returns>
-    internal static async Task CopyDatabaseAsync(
+    /// <returns>The total number of bytes copied (one file, or the sum of the directory's files).</returns>
+    internal static async Task<long> CopyDatabaseAsync(
         string sourcePath,
         string targetPath,
         bool isSingleFile,
@@ -510,8 +483,7 @@ public sealed class TenantBackupRestoreService(
         if (isSingleFile)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(targetPath) ?? Directory.GetCurrentDirectory());
-            await CopyFileAsync(sourcePath, targetPath, cancellationToken).ConfigureAwait(false);
-            return;
+            return await CopyFileAsync(sourcePath, targetPath, cancellationToken).ConfigureAwait(false);
         }
 
         Directory.CreateDirectory(targetPath);
@@ -522,36 +494,17 @@ public sealed class TenantBackupRestoreService(
             Directory.CreateDirectory(Path.Combine(targetPath, Path.GetRelativePath(sourcePath, directory)));
         }
 
+        long bytesCopied = 0;
         foreach (var file in Directory.EnumerateFiles(sourcePath, "*", SearchOption.AllDirectories))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var destinationFile = Path.Combine(targetPath, Path.GetRelativePath(sourcePath, file));
             Directory.CreateDirectory(Path.GetDirectoryName(destinationFile) ?? targetPath);
-            await CopyFileAsync(file, destinationFile, cancellationToken).ConfigureAwait(false);
-        }
-    }
-
-    /// <summary>
-    /// Total size of a copied database, chosen by layout rather than by probing (same reason as
-    /// <see cref="CopyDatabaseAsync"/>), used by the backup manifest.
-    /// </summary>
-    /// <param name="path">The copied path.</param>
-    /// <param name="isSingleFile">Whether the copy is one file rather than a directory tree.</param>
-    /// <returns>The size in bytes.</returns>
-    internal static long SizeOfPath(string path, bool isSingleFile)
-    {
-        if (isSingleFile)
-        {
-            return new FileInfo(path).Length;
+            bytesCopied += await CopyFileAsync(file, destinationFile, cancellationToken).ConfigureAwait(false);
         }
 
-        long total = 0;
-        foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
-        {
-            total += new FileInfo(file).Length;
-        }
-
-        return total;
+        // The manifested size is the sum the copy actually wrote, not a second filesystem sweep of the result.
+        return bytesCopied;
     }
 
 }
