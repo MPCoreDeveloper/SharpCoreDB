@@ -579,11 +579,6 @@ public sealed class DatabaseController(
             return BadRequest(new ErrorResponse { Error = "Database and backupId are required", Code = "INVALID_ARGUMENTS", Details = "Pass ?database=<name>&backupId=<id>" });
         }
 
-        if (databaseRegistry.GetDatabase(database) is null)
-        {
-            return BadRequest(new ErrorResponse { Error = "Database not found", Code = "DATABASE_NOT_FOUND", Details = $"Database '{database}' does not exist" });
-        }
-
         try
         {
             var result = await new DatabaseBackupService(databaseRegistry)
@@ -591,6 +586,11 @@ public sealed class DatabaseController(
                 .ConfigureAwait(false);
 
             return Ok(result);
+        }
+        catch (InvalidOperationException ex)
+        {
+            // The database is not hosted, or the backup id is not one of its backups.
+            return BadRequest(new ErrorResponse { Error = "Restore rejected", Code = "RESTORE_REJECTED", Details = ex.Message });
         }
         catch (Exception ex)
         {

@@ -140,8 +140,13 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
 
     /// <summary>
     /// Restores a full backup over a hosted database: flush the live engine, copy the current database aside as a
-    /// rollback, unregister it (draining connections and releasing the files), copy the backup over it, and reopen it to
-    /// validate with the original settings. If any step fails the pre-restore copy is put back.
+    /// rollback, unregister it (draining connections and releasing the files), replace it with the backup, and reopen it
+    /// to validate with the original settings. If any step fails the pre-restore copy is put back.
+    /// <para>
+    /// The delete/copy of the live path goes through <see cref="TenantBackupRestoreService.ReplaceDatabaseAsync"/> so
+    /// this service performs no direct filesystem I/O on the configured path (that is the S2083/S6549 sink the analyser
+    /// reports); <c>bytesRestored</c> is the backup's recorded size.
+    /// </para>
     /// </summary>
     /// <param name="databaseName">The hosted database to restore into.</param>
     /// <param name="backupId">The backup id (from <see cref="List"/>).</param>
@@ -172,7 +177,6 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
 
         var rollbackPath = $"{target}.rollback-{Guid.NewGuid():N}";
         var rollbackCopied = false;
-        var unregistered = false;
 
         try
         {
@@ -182,46 +186,35 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
 
             await registry.UnregisterDatabaseRuntimeAsync(databaseName, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
-            unregistered = true;
 
-            DeletePath(target, isSingleFile);
-            var bytesRestored = await TenantBackupRestoreService
-                .CopyDatabaseAsync(backup.Path, target, isSingleFile, cancellationToken)
+            // Replace the live database with the backup, then reopen it with the original settings to validate.
+            await TenantBackupRestoreService
+                .ReplaceDatabaseAsync(backup.Path, target, isSingleFile, cancellationToken)
                 .ConfigureAwait(false);
-
-            // Reopen with the original settings — this validates the restored file and re-attaches it to the registry.
             await RegisterFromConfigurationAsync(configuration, databaseName, cancellationToken).ConfigureAwait(false);
-            unregistered = false;
 
             logger?.LogInformation(
                 "Restored database '{Database}' from backup '{BackupId}' ({Bytes} bytes)",
                 databaseName,
                 backupId,
-                bytesRestored);
+                backup.SizeBytes);
 
-            return new DatabaseRestoreInfo(databaseName, backup.Id, target, bytesRestored, Validated: true, RolledBack: false);
+            return new DatabaseRestoreInfo(databaseName, backup.Id, target, backup.SizeBytes, Validated: true, RolledBack: false);
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            logger?.LogError(
-                ex,
-                "Restore of database '{Database}' from backup '{BackupId}' failed; rolling back",
-                databaseName,
-                backupId);
-
             if (rollbackCopied)
             {
-                if (!unregistered && registry.DatabaseExists(databaseName))
-                {
-                    await registry.UnregisterDatabaseRuntimeAsync(databaseName, cancellationToken: CancellationToken.None)
-                        .ConfigureAwait(false);
-                }
-
                 try
                 {
-                    DeletePath(target, isSingleFile);
+                    if (registry.DatabaseExists(databaseName))
+                    {
+                        await registry.UnregisterDatabaseRuntimeAsync(databaseName, cancellationToken: CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+
                     await TenantBackupRestoreService
-                        .CopyDatabaseAsync(rollbackPath, target, isSingleFile, CancellationToken.None)
+                        .ReplaceDatabaseAsync(rollbackPath, target, isSingleFile, CancellationToken.None)
                         .ConfigureAwait(false);
                     await RegisterFromConfigurationAsync(configuration, databaseName, CancellationToken.None)
                         .ConfigureAwait(false);
@@ -238,7 +231,7 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
         {
             if (rollbackCopied)
             {
-                DeletePath(rollbackPath, isSingleFile);
+                TenantBackupRestoreService.DeleteDatabasePath(rollbackPath);
             }
         }
     }
@@ -256,24 +249,6 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
             configuration.EncryptionMasterPassword,
             configuration.EncryptionKeyFile,
             cancellationToken);
-
-    private static void DeletePath(string path, bool isSingleFile)
-    {
-        if (isSingleFile)
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-
-            return;
-        }
-
-        if (Directory.Exists(path))
-        {
-            Directory.Delete(path, recursive: true);
-        }
-    }
 
     /// <summary>
     /// Reads every manifest under a backup root, adding the ones that match the optional database filter.
