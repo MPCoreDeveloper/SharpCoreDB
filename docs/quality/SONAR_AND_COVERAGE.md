@@ -184,3 +184,15 @@ Settings → Ignore Issues on Multiple Criteria* = `e1,e2,e3` with the e2/e3 rul
 findings on PR #584 as *False positive* in the UI. PR #584 stays open until then; its code, its justification and its
 tests are ready.
 
+
+**Update 2026-12-06 (measured):** `// NOSONAR:<rule>` at the call sites is **also not honored** under automatic analysis.
+Eleven annotated lines were pushed (`72b3fe8`); the next analysis re-reported the same six findings, at the *new* line
+numbers (170/172/185/195/197/200), so the comment did not suppress them. The complete list of routes tried:
+properties file (inert), `api/settings/set` (400 for the list key), `api/issues/bulk_change` (400, token), and
+`// NOSONAR` (ignored). **A code-level fix is not available**: the analyzer treats the configured
+`DatabaseInstanceConfiguration.DatabasePath` as untrusted input, so every I/O call on it is a finding.
+
+The two routes that do work are owner actions: (1) mark the six findings on PR #584 as *False positive* in the
+SonarCloud UI (needs *Administer Issues*), or (2) turn automatic analysis off and add the CI scan described above,
+which applies this file and the e1/e2/e3 multicriteria. Until one of them happens, #572 keeps its backup code in
+PR #584 rather than on `master`.
