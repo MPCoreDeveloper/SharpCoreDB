@@ -80,9 +80,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 > **Issue #573 — Operate can see what the server is doing.** The server exposed health and Prometheus counters, not the
-> queries in flight or which session is blocked on a transaction. This is the **first slice**: a bounded in-memory
-> activity registry, the gRPC query path feeding it, the transaction-conflict path recording it, and the admin REST
-> endpoint. The gRPC RPC for the same data is not in this slice.
+> queries in flight or which session is blocked on a transaction. Slice 1 added a bounded in-memory activity registry,
+> the gRPC query path feeding it, the transaction-conflict path recording it, and the admin REST endpoint; slice 2 adds
+> the **gRPC RPC** for the same data.
 
 ### Added (Operate, #573)
 - **`ManagementActivityRegistry`** (`SharpCoreDB.Server.Core.Observability`) — a bounded, lossy, in-memory record of
@@ -98,11 +98,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ManagementActivityTests` — 6 cases (live entry for the whole scope, truncation, single-line flattening, conflict with
   holder, bounded queue, empty-but-well-formed snapshot). Server suite 307/0.
 
-### Not in this slice (#573 stays open)
-- **No gRPC RPC** for the activity snapshot: adding one is a proto change plus a capability-contract entry, and the
-  `GrpcCapabilityContract` would then have to advertise it.
+### Added (Operate gRPC RPC, #573, second slice)
+- **`GetActivity(GetActivityRequest) returns (GetActivityResponse)`** — the gRPC surface for the live activity snapshot
+  (active queries and recent transaction conflicts), mirroring `GET /api/v1/management/activity`. **Administrator only**:
+  it maps to the new admin-only `Permission.ViewDiagnostics` (a payload that names sessions, users and a SQL preview must
+  not be reader-level), and `GrpcCapabilityContract` lists it — the contract test reflects over the proto, so the RPC
+  cannot ship unlisted. The proto gains `GetActivityRequest`, `GetActivityResponse`, `ActivityQuery` and
+  `ActivityConflict`.
+- Pinned by `GrpcCapabilityContractTests.GetActivity_ReturnsTheLiveSnapshot` (a live registry entry appears in the
+  response) and `RbacServiceTests.GetActivity_IsAdministratorOnly` (reader/writer denied, admin allowed). Server suite
+  313/0.
+
+### Not in this slice
 - No durable history and no per-query plan/lock introspection — the engine has exactly one storage transaction per
-  database, so a "lock wait" *is* a transaction conflict; nothing here invents queue positions.
+  database, so a "lock wait" *is* a transaction conflict; nothing here invents queue positions. A durable record is the
+  audit stream's job (#576), not this live view.
 
 
 > **Issue #574 — foreign keys and CHECK constraints reach every metadata route, and a table can be scripted

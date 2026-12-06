@@ -873,6 +873,48 @@ public sealed class DatabaseService(
         return Task.FromResult(response);
     }
 
+    /// <summary>
+    /// Returns the live activity snapshot — the queries running right now and the recent transaction conflicts — for the
+    /// Operate view (issue #573). Administrator only: the payload names sessions, users and a SQL preview, so it mirrors
+    /// the administrator-only <c>GET /api/v1/management/activity</c> endpoint.
+    /// </summary>
+    public override Task<GetActivityResponse> GetActivity(GetActivityRequest request, ServerCallContext context)
+    {
+        var snapshot = ManagementActivityRegistry.Snapshot(_sessionManager.ActiveSessionCount);
+        var response = new GetActivityResponse
+        {
+            Timestamp = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTimeOffset(snapshot.Timestamp),
+            ActiveSessionCount = snapshot.ActiveSessionCount,
+        };
+
+        foreach (var query in snapshot.ActiveQueries)
+        {
+            response.ActiveQueries.Add(new ActivityQuery
+            {
+                SessionId = query.SessionId,
+                Database = query.Database,
+                User = query.User,
+                SqlPreview = query.SqlPreview,
+                Started = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTimeOffset(query.StartedUtc),
+                ElapsedMs = query.ElapsedMs,
+            });
+        }
+
+        foreach (var conflict in snapshot.TransactionConflicts)
+        {
+            response.TransactionConflicts.Add(new ActivityConflict
+            {
+                SessionId = conflict.SessionId,
+                Database = conflict.Database,
+                User = conflict.User,
+                BlockedBySession = conflict.BlockedBySession,
+                At = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTimeOffset(conflict.AtUtc),
+            });
+        }
+
+        return Task.FromResult(response);
+    }
+
     private static MetricData BuildMetric(
         string name,
         MetricType type,

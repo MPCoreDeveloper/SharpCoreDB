@@ -58,6 +58,7 @@ service DatabaseService {
   rpc HealthCheck(HealthCheckRequest) returns (HealthCheckResponse);
   rpc GetServerInfo(ServerInfoRequest) returns (ServerInfoResponse);
   rpc GetMetrics(MetricsRequest) returns (MetricsResponse);
+  rpc GetActivity(GetActivityRequest) returns (GetActivityResponse);  // issue #573: live activity snapshot
 }
 
 // ============================================================================
@@ -754,6 +755,40 @@ message MetricPoint {
   google.protobuf.Timestamp timestamp = 1;
   double value = 2;
   map<string, string> labels = 3;  // For histogram percentiles
+}
+
+// ============================================================================
+// Live activity (issue #573): the queries running now and the recent
+// transaction conflicts, the gRPC surface for GET /api/v1/management/activity.
+// Administrator only.
+// ============================================================================
+
+message GetActivityRequest {
+  // Empty request
+}
+
+message GetActivityResponse {
+  google.protobuf.Timestamp timestamp = 1;
+  int32 active_session_count = 2;
+  repeated ActivityQuery active_queries = 3;
+  repeated ActivityConflict transaction_conflicts = 4;
+}
+
+message ActivityQuery {
+  string session_id = 1;
+  string database = 2;
+  string user = 3;
+  string sql_preview = 4;
+  google.protobuf.Timestamp started = 5;
+  double elapsed_ms = 6;
+}
+
+message ActivityConflict {
+  string session_id = 1;
+  string database = 2;
+  string user = 3;
+  string blocked_by_session = 4;
+  google.protobuf.Timestamp at = 5;
 }
 
 // ============================================================================

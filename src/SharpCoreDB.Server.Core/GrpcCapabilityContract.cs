@@ -70,6 +70,7 @@ public static class GrpcCapabilityContract
         new("HealthCheck", true),
         new("GetServerInfo", true),
         new("GetMetrics", true),
+        new("GetActivity", true),
     ];
 
     /// <summary>The RPC names this build answers <c>UNIMPLEMENTED</c>.</summary>
