@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (SQL aggregates, #580 gap 3)
+- **`SUM` / `AVG` / `MIN` / `MAX` no longer throw on a column that contains a `NULL`.** Both storage modes answered
+  `InvalidCastException: Object cannot be cast from DBNull to other types`: the engine projects a stored `NULL` as
+  `DBNull.Value`, and the aggregate filter used `v is not null`, so the sentinel reached `Convert.ToDecimal`. The eight
+  call sites in `SqlParser.ExecuteAggregateQuery` (grouped and ungrouped) now skip both `null` and `DBNull`, which is
+  what SQL and SQLite do.
+- **`COUNT(column)` no longer counts a `NULL` row.** The same block set `count` to the row count without looking at the
+  column at all, so `COUNT(amount)` over `(100, NULL)` answered 2 instead of 1. It now counts the non-NULL values, while
+  `COUNT(*)` still counts every row — the distinction SQL defines.
+- Pinned by `NullAggregateTests` (4 cases, directory **and** single-file, red on the previous code: the aggregate case
+  failed with the `InvalidCastException`, the count case with `Expected: 1, Actual: 2`). Core suite 3234/0.
+
+
 > **Issue #573 — Operate can see what the server is doing.** The server exposed health and Prometheus counters, not the
 > queries in flight or which session is blocked on a transaction. This is the **first slice**: a bounded in-memory
 > activity registry, the gRPC query path feeding it, the transaction-conflict path recording it, and the admin REST

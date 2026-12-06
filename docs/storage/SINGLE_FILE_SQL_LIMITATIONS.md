@@ -139,10 +139,13 @@ Practical rule today: **add `AND col IS NOT NULL`** when a predicate can meet a 
 modes — and do not rely on `NOT (…)` or `NOT IN` around a nullable column until this is fixed. `IS NULL` / `IS NOT
 NULL` themselves are correct in both modes.
 
-**Gap 3 — `SUM` / `AVG` / `MIN` / `MAX` over a column that contains a `NULL` throws.** Both modes answer
-`InvalidCastException: Object cannot be cast from DBNull to other types`; `COUNT(*)` and `COUNT(col)` are fine.
-Workaround: filter with `WHERE col IS NOT NULL`, or aggregate a `CAST` (`SUM(CAST(col AS INTEGER))` did not throw in
-the probe — a mitigation, not a contract).
+**Gap 3 — fixed 2026-12-06, both modes.** `SUM` / `AVG` / `MIN` / `MAX` over a column containing a `NULL` threw
+`InvalidCastException: Object cannot be cast from DBNull to other types`, and `COUNT(column)` counted the `NULL` row
+(`(100, NULL)` → 2 instead of 1). Cause: the engine projects a stored `NULL` as `DBNull.Value`, and the aggregate block
+filtered on `v is not null` while `count` never looked at the column at all. Both are fixed in
+`SqlParser.ExecuteAggregateQuery` — the aggregates now skip `null` **and** `DBNull`, and `COUNT(column)` counts the
+non-NULL values while `COUNT(*)` still counts every row. Pinned by `NullAggregateTests` (directory + single-file; red on
+the previous code).
 
 **Gap 4 — `sqlite_master` / `sqlite_schema`.** Directory mode answers `sqlite_master`; single-file mode returns **0
 rows**. The `sqlite_schema` alias throws on directory mode and returns 0 rows on single-file. Use
