@@ -93,7 +93,7 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry)
     public IReadOnlyList<DatabaseBackupInfo> List(string? databaseName = null)
     {
         List<DatabaseBackupInfo> backups = [];
-        HashSet<string> scanned = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> scannedRoots = new(StringComparer.OrdinalIgnoreCase);
 
         foreach (var name in registry.DatabaseNames)
         {
@@ -104,39 +104,49 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry)
             }
 
             var root = BackupRoot(instance.Configuration.DatabasePath);
-            if (!scanned.Add(root) || !Directory.Exists(root))
+            if (scannedRoots.Add(root) && Directory.Exists(root))
             {
-                continue;
-            }
-
-            foreach (var manifestPath in Directory.EnumerateFiles(root, "manifest.json", SearchOption.AllDirectories))
-            {
-                try
-                {
-                    var info = JsonSerializer.Deserialize<DatabaseBackupInfo>(File.ReadAllText(manifestPath), ManifestOptions);
-                    if (info is null)
-                    {
-                        continue;
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(databaseName) &&
-                        !info.Database.Equals(databaseName.Trim(), StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    backups.Add(info);
-                }
-                catch (JsonException)
-                {
-                    // A half-written or hand-edited manifest is skipped, never guessed at.
-                }
+                ReadManifests(root, databaseName, backups);
             }
         }
 
         backups.Sort(static (left, right) => right.CreatedUtc.CompareTo(left.CreatedUtc));
         return backups;
     }
+
+    /// <summary>
+    /// Reads every manifest under a backup root, adding the ones that match the optional database filter.
+    /// </summary>
+    /// <param name="root">The backup root of one data directory.</param>
+    /// <param name="databaseName">An optional database filter.</param>
+    /// <param name="backups">The list to add to.</param>
+    private static void ReadManifests(string root, string? databaseName, List<DatabaseBackupInfo> backups)
+    {
+        foreach (var manifestPath in Directory.EnumerateFiles(root, "manifest.json", SearchOption.AllDirectories))
+        {
+            DatabaseBackupInfo? info;
+            try
+            {
+                info = JsonSerializer.Deserialize<DatabaseBackupInfo>(File.ReadAllText(manifestPath), ManifestOptions);
+            }
+            catch (JsonException)
+            {
+                // A half-written or hand-edited manifest is skipped, never guessed at.
+                continue;
+            }
+
+            if (info is null || !Matches(info, databaseName))
+            {
+                continue;
+            }
+
+            backups.Add(info);
+        }
+    }
+
+    private static bool Matches(DatabaseBackupInfo info, string? databaseName) =>
+        string.IsNullOrWhiteSpace(databaseName) ||
+        info.Database.Equals(databaseName.Trim(), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// The backup root: the database's <em>parent</em> directory plus <c>backups</c>. The database name is deliberately
