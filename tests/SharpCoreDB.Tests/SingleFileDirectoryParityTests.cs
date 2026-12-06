@@ -123,6 +123,21 @@ public sealed class SingleFileDirectoryParityTests : IDisposable
     }
 
     [Theory]
+    [InlineData("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")]
+    [InlineData("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")]
+    [InlineData("SELECT type, name FROM sqlite_master ORDER BY type, name")]
+    public void SqliteMaster_Matches_Directory(string sql)
+    {
+        var dirRows = SeedRunDir(sql);
+        var scdbRows = SeedRunScdb(sql);
+
+        Assert.Equal(
+            System.Text.Json.JsonSerializer.Serialize(dirRows),
+            System.Text.Json.JsonSerializer.Serialize(scdbRows));
+        Assert.NotEmpty(dirRows);
+    }
+
+    [Theory]
     [InlineData("SELECT * FROM items")]
     [InlineData("SELECT COUNT(*) FROM items")]
     [InlineData("SELECT COUNT(name) FROM items")]
