@@ -278,7 +278,8 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
         string? tableName = null,
         bool includeIndexes = true,
         bool includeConstraints = true,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool includeCreateTableScript = false)
     {
         if (_state != ConnectionState.Open)
         {
@@ -296,6 +297,8 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
             TableName = tableName ?? string.Empty,
             IncludeIndexes = includeIndexes,
             IncludeConstraints = includeConstraints,
+            // Issue #574: ask for the round-trip DDL when the caller wants to script the table.
+            IncludeCreateTableScript = includeCreateTableScript,
         };
 
         return await _client.GetSchemaAsync(

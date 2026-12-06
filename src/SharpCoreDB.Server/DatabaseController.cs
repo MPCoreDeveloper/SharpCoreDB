@@ -246,13 +246,17 @@ public sealed class DatabaseController(
     }
 
     /// <summary>
-    /// Gets database schema information (tables and columns).
+    /// Gets database schema information (tables, columns, constraints and — on request — the round-trip DDL).
     /// </summary>
+    /// <param name="database">Database to describe; defaults to <c>master</c>.</param>
+    /// <param name="includeScripts">Whether to include a <c>CREATE TABLE</c> script per table (issue #574).</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
     [HttpGet("schema")]
     [ProducesResponseType(typeof(SchemaResponse), 200)]
     [ProducesResponseType(typeof(ErrorResponse), 400)]
     public async Task<IActionResult> GetSchemaAsync(
         [FromQuery] string? database = null,
+        [FromQuery] bool includeScripts = false,
         CancellationToken cancellationToken = default)
     {
         var databaseName = database ?? "master";
@@ -265,6 +269,7 @@ public sealed class DatabaseController(
         try
         {
             await using var connection = await db.GetConnectionAsync(cancellationToken);
+            var metadata = includeScripts ? connection.Database as SharpCoreDB.Interfaces.IMetadataProvider : null;
 
             // Query actual table list and columns from the same reader the gRPC GetSchema RPC uses, so the two
             // protocols cannot describe the same database differently. Up to now the REST endpoint returned every
@@ -273,6 +278,7 @@ public sealed class DatabaseController(
                 .Select(table => new RestTableInfo
                 {
                     Name = table.Name,
+                    Type = table.Type,
                     RowIdColumn = table.RowIdColumn,
                     Columns = [.. table.Columns.Select((column, ordinal) => new ColumnInfo
                     {
@@ -283,7 +289,13 @@ public sealed class DatabaseController(
                         IsPrimaryKey = column.IsPrimaryKey,
                         IsUnique = column.IsUnique,
                         IsAutoIncrement = column.IsAutoIncrement,
+                        DefaultValue = column.DefaultValue,
+                        DefaultExpression = column.DefaultExpression,
                     })],
+                    // Issue #574: a REST client could learn that a table exists and nothing about its keys, foreign
+                    // keys or checks, which is why SCDMS had to mark its DDL approximate.
+                    Constraints = [.. table.Constraints.Select(ToRestConstraint)],
+                    CreateTableScript = metadata?.GetCreateTableScript(table.Name),
                 })
                 .ToArray();
 
@@ -300,6 +312,19 @@ public sealed class DatabaseController(
             return StatusCode(500, new ErrorResponse { Error = "Schema retrieval failed", Code = "SCHEMA_ERROR", Details = ex.Message });
         }
     }
+
+    private static RestConstraintInfo ToRestConstraint(SharpCoreDB.DataStructures.ConstraintDescriptor constraint) => new()
+    {
+        Name = constraint.Name,
+        Type = constraint.SqlName,
+        Columns = [.. constraint.Columns],
+        Expression = constraint.Expression,
+        ReferencedTable = constraint.ReferencedTable,
+        ReferencedColumns = string.IsNullOrWhiteSpace(constraint.ReferencedColumn) ? [] : [constraint.ReferencedColumn],
+        ReferencedConstraint = constraint.ReferencedConstraint,
+        OnUpdate = constraint.OnUpdate,
+        OnDelete = constraint.OnDelete,
+    };
 
     /// <summary>
     /// Lists all hosted databases.
@@ -675,6 +700,12 @@ public sealed record ColumnInfo
 
     /// <summary>Whether the column is auto-generated.</summary>
     public bool IsAutoIncrement { get; init; }
+
+    /// <summary>Declared literal default value, when the column has one that is not an expression (issue #574).</summary>
+    public object? DefaultValue { get; init; }
+
+    /// <summary>Declared default expression, e.g. <c>CURRENT_TIMESTAMP</c> (issue #574).</summary>
+    public string? DefaultExpression { get; init; }
 }
 
 /// <summary>Execute request parameters.</summary>
@@ -756,6 +787,49 @@ public sealed record RestTableInfo
 
     /// <summary>Stable row locator for a table without a declared key, else null.</summary>
     public string? RowIdColumn { get; init; }
+
+    /// <summary>Object type: <c>TABLE</c> or <c>VIEW</c> (issue #570).</summary>
+    public string Type { get; init; } = "TABLE";
+
+    /// <summary>Constraints with their foreign-key detail (issue #574).</summary>
+    public RestConstraintInfo[] Constraints { get; init; } = [];
+
+    /// <summary>
+    /// A <c>CREATE TABLE</c> statement that recreates the table from metadata, when the request asked for it
+    /// (<c>?includeScripts=true</c>); otherwise <c>null</c> (issue #574).
+    /// </summary>
+    public string? CreateTableScript { get; init; }
+}
+
+/// <summary>One constraint of a table, as REST exposes it (issue #574).</summary>
+public sealed record RestConstraintInfo
+{
+    /// <summary>Deterministic constraint name, e.g. <c>PRIMARY_KEY:orders</c>.</summary>
+    public required string Name { get; init; }
+
+    /// <summary>SQL constraint type: <c>PRIMARY KEY</c>, <c>UNIQUE</c>, <c>FOREIGN KEY</c>, <c>CHECK</c> or <c>NOT NULL</c>.</summary>
+    public required string Type { get; init; }
+
+    /// <summary>Columns the constraint covers.</summary>
+    public required string[] Columns { get; init; }
+
+    /// <summary>CHECK expression, when the constraint is a CHECK.</summary>
+    public string? Expression { get; init; }
+
+    /// <summary>Referenced table, when the constraint is a foreign key.</summary>
+    public string? ReferencedTable { get; init; }
+
+    /// <summary>Referenced columns, when the constraint is a foreign key.</summary>
+    public string[] ReferencedColumns { get; init; } = [];
+
+    /// <summary>Name of the referenced key's constraint, when the referenced table declares one.</summary>
+    public string? ReferencedConstraint { get; init; }
+
+    /// <summary>ON UPDATE action in SQL spelling.</summary>
+    public string OnUpdate { get; init; } = "NO ACTION";
+
+    /// <summary>ON DELETE action in SQL spelling.</summary>
+    public string OnDelete { get; init; } = "NO ACTION";
 }
 
 /// <summary>Database list response.</summary>

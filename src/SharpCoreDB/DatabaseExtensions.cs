@@ -290,6 +290,33 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         return MetadataProjection.DescribeColumns(tableName, table, includeHidden: false);
     }
 
+    /// <inheritdoc />
+    public IReadOnlyList<ConstraintDescriptor> GetConstraints(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        if (!_tables.TryGetValue(tableName, out var table))
+            return [];
+
+        var info = MetadataProjection.DescribeTable(tableName, table);
+        var columns = MetadataProjection.DescribeColumns(tableName, table, includeHidden: false);
+        return TableConstraints.Read(info, columns, table, GetTables());
+    }
+
+    /// <inheritdoc />
+    public string? GetCreateTableScript(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        if (!_tables.TryGetValue(tableName, out var table))
+            return null;
+
+        var info = MetadataProjection.DescribeTable(tableName, table);
+        var columns = MetadataProjection.DescribeColumns(tableName, table, includeHidden: false);
+        var constraints = TableConstraints.Read(info, columns, table, GetTables());
+        return TableDdlGenerator.CreateTable(info, columns, constraints);
+    }
+
     public IDatabase Initialize(string dbPath, string masterPassword) => this;
 
     public void ExecuteBatchSQL(IEnumerable<string> sqlStatements)
@@ -940,6 +967,55 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         return Task.CompletedTask;
     }
 
+    private static readonly Regex ReferentialActionRegex = new(
+        @"ON\s+(DELETE|UPDATE)\s+(CASCADE|RESTRICT|SET\s+NULL|NO\s+ACTION)",
+        RegexOptions.IgnoreCase,
+        TimeSpan.FromSeconds(1));
+
+    /// <summary>
+    /// Reads the <c>ON DELETE</c> / <c>ON UPDATE</c> actions of a foreign-key definition.
+    /// <para>
+    /// Single-file storage ignored both clauses, so the same DDL produced a foreign key with a different referential
+    /// rule per layout and a script generated from metadata could not reproduce the constraint (issue #574). The
+    /// default is <see cref="FkAction.Restrict"/>, which is what the directory parser records for a definition
+    /// without an <c>ON</c> clause.
+    /// </para>
+    /// </summary>
+    /// <param name="definition">The column or table definition that carries the clause.</param>
+    /// <param name="foreignKey">The foreign key to fill in.</param>
+    private static void ApplyReferentialActions(string definition, ForeignKeyConstraint foreignKey)
+    {
+        foreignKey.OnDelete = FkAction.Restrict;
+        foreignKey.OnUpdate = FkAction.Restrict;
+
+        foreach (Match match in ReferentialActionRegex.Matches(definition))
+        {
+            // Collapse the whitespace the pattern allows (`SET   NULL`) without a second, untimed Regex call: the
+            // static Regex.Replace overload has no timeout, which is what rule S6444 flags (and what a bounded
+            // budget on attacker-shaped input is about). Split on any whitespace instead.
+            var actionText = string.Join(
+                ' ',
+                match.Groups[2].Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+            var action = actionText.ToUpperInvariant() switch
+            {
+                "CASCADE" => FkAction.Cascade,
+                "SET NULL" => FkAction.SetNull,
+                "NO ACTION" => FkAction.NoAction,
+                _ => FkAction.Restrict,
+            };
+
+            if (match.Groups[1].Value.Equals("DELETE", StringComparison.OrdinalIgnoreCase))
+            {
+                foreignKey.OnDelete = action;
+            }
+            else
+            {
+                foreignKey.OnUpdate = action;
+            }
+        }
+    }
+
     private void ExecuteCreateTableInternal(string sql)
     {
         // ✅ Support IF NOT EXISTS and quoted table names (e.g. "__SharpMigrations")
@@ -989,6 +1065,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             // Skip table-level constraints (FOREIGN KEY, CHECK, PRIMARY KEY as table constraint)
             if (upper.StartsWith("CHECK"))
             {
+                // A table-level CHECK used to be dropped outright, so the constraint vanished on single-file storage
+                // while directory storage kept it — the same DDL described two different tables (issue #574).
+                tableCheckConstraints.Add(trimmed);
                 continue;
             }
 
@@ -998,12 +1077,15 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 var fkMatch = Regex.Match(trimmed, @"FOREIGN\s+KEY\s*\(\s*[""'`\[]?(\w+)[""'`\]]?\s*\)\s+REFERENCES\s+[""'`\[]?(\w+)[""'`\]]?\s*\(\s*[""'`\[]?(\w+)[""'`\]]?\s*\)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
                 if (fkMatch.Success)
                 {
-                    foreignKeys.Add(new ForeignKeyConstraint
+                    var tableForeignKey = new ForeignKeyConstraint
                     {
                         ColumnName = fkMatch.Groups[1].Value,
                         ReferencedTable = fkMatch.Groups[2].Value,
                         ReferencedColumn = fkMatch.Groups[3].Value
-                    });
+                    };
+
+                    ApplyReferentialActions(trimmed, tableForeignKey);
+                    foreignKeys.Add(tableForeignKey);
                 }
                 continue;
             }
@@ -1083,12 +1165,15 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 var fkMatch = Regex.Match(fkPart, @"REFERENCES\s+[""'`\[]?(\w+)[""'`\]]?\s*\(\s*[""'`\[]?(\w+)[""'`\]]?\s*\)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
                 if (fkMatch.Success)
                 {
-                    foreignKeys.Add(new ForeignKeyConstraint
+                    var columnForeignKey = new ForeignKeyConstraint
                     {
                         ColumnName = colName,
                         ReferencedTable = fkMatch.Groups[1].Value,
                         ReferencedColumn = fkMatch.Groups[2].Value
-                    });
+                    };
+
+                    ApplyReferentialActions(trimmed, columnForeignKey);
+                    foreignKeys.Add(columnForeignKey);
                 }
             }
 

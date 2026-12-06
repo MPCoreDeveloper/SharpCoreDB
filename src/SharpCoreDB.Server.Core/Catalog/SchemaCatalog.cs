@@ -71,12 +71,14 @@ public static class SchemaCatalog
     /// <param name="Constraints">Constraints (empty when the caller did not ask for them).</param>
     /// <param name="Indexes">Indexes (empty when the caller did not ask for them).</param>
     /// <param name="RowIdColumn">Stable row locator for a table without a declared key, else <c>null</c>.</param>
+    /// <param name="Type">Object type — <c>TABLE</c> or <c>VIEW</c> (issue #570).</param>
     public sealed record TableDescriptor(
         string Name,
         IReadOnlyList<ColumnDescriptor> Columns,
         IReadOnlyList<ConstraintDescriptor> Constraints,
         IReadOnlyList<IndexDescriptor> Indexes,
-        string? RowIdColumn = null);
+        string? RowIdColumn = null,
+        string Type = "TABLE");
 
     /// <summary>
     /// Builds the gRPC <c>SchemaResponse</c> for a table (or every table).
@@ -85,14 +87,21 @@ public static class SchemaCatalog
     /// <param name="tableName">Optional table filter; <c>null</c> or empty means every table.</param>
     /// <param name="includeIndexes">Whether to fill <c>SchemaResponse.Indexes</c>.</param>
     /// <param name="includeConstraints">Whether to fill <c>TableSchema.Constraints</c>.</param>
+    /// <param name="includeCreateTableScript">
+    /// Whether to fill <c>TableSchema.create_table_script</c> with the round-trip DDL (issue #574). It is opt-in
+    /// because the script is built per table and most clients only want the metadata.
+    /// </param>
     /// <returns>The response; an unknown table yields no tables.</returns>
     public static Proto.SchemaResponse BuildSchemaResponse(
         IDatabase database,
         string? tableName,
         bool includeIndexes,
-        bool includeConstraints)
+        bool includeConstraints,
+        bool includeCreateTableScript = false)
     {
         ArgumentNullException.ThrowIfNull(database);
+
+        var metadata = includeCreateTableScript ? database as IMetadataProvider : null;
 
         var response = new Proto.SchemaResponse();
         foreach (var table in ReadTables(database, tableName, includeIndexes, includeConstraints))
@@ -101,7 +110,13 @@ public static class SchemaCatalog
             {
                 Name = table.Name,
                 RowIdColumn = table.RowIdColumn ?? string.Empty,
+                Type = table.Type,
             };
+
+            if (metadata?.GetCreateTableScript(table.Name) is { } script)
+            {
+                schema.CreateTableScript = script;
+            }
 
             for (int i = 0; i < table.Columns.Count; i++)
             {
@@ -133,11 +148,22 @@ public static class SchemaCatalog
                 {
                     Name = constraint.Name,
                     Type = ToProtocolConstraintType(constraint.Kind),
+                    // Issue #574: the foreign-key target and its referential actions, so a client can script or
+                    // compare the constraint instead of marking its DDL approximate.
+                    ReferencedTable = constraint.ReferencedTable ?? string.Empty,
+                    ReferencedConstraint = constraint.ReferencedConstraint ?? string.Empty,
+                    OnUpdate = constraint.OnUpdate,
+                    OnDelete = constraint.OnDelete,
                 };
 
                 foreach (var column in constraint.Columns)
                 {
                     entry.Columns.Add(column);
+                }
+
+                if (!string.IsNullOrWhiteSpace(constraint.ReferencedColumn))
+                {
+                    entry.ReferencedColumns.Add(constraint.ReferencedColumn);
                 }
 
                 if (constraint.Expression is not null)
@@ -205,7 +231,8 @@ public static class SchemaCatalog
                     ? TableConstraints.Read(info, rawColumns, hasTable ? table : null, catalog)
                     : [],
                 includeIndexes && hasTable ? ReadIndexes(info.Name, table) : [],
-                info.RowIdColumn));
+                info.RowIdColumn,
+                info.Type));
         }
 
         return tables;
