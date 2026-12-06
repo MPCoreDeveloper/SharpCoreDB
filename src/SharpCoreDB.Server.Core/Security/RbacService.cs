@@ -43,6 +43,8 @@ public sealed class RbacService(ILogger<RbacService> logger)
         // administrator-only REST endpoint rather than the reader-level metrics permission.
         ["DatabaseService/GetActivity"] = Permission.ViewDiagnostics,
         ["DatabaseService/Explain"] = Permission.SchemaRead,
+        // Issue #576: the audit payload names principals and databases, so it mirrors the admin-only REST endpoint.
+        ["DatabaseService/GetSecurityAudit"] = Permission.ViewDiagnostics,
     };
 
     /// <summary>

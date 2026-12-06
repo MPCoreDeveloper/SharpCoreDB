@@ -60,6 +60,7 @@ service DatabaseService {
   rpc GetMetrics(MetricsRequest) returns (MetricsResponse);
   rpc GetActivity(GetActivityRequest) returns (GetActivityResponse);  // issue #573: live activity snapshot
   rpc Explain(ExplainRequest) returns (ExplainResponse);  // issue #569: versioned query plan
+  rpc GetSecurityAudit(GetSecurityAuditRequest) returns (GetSecurityAuditResponse);  // issue #576: security audit stream
 }
 
 // ============================================================================
@@ -805,6 +806,33 @@ message ExplainResponse {
   int32 version = 1;
   string format = 2;
   string plan_json = 3;
+}
+
+// ============================================================================
+// Security audit (issue #576): RLS policy evaluations, failed auth and
+// privilege changes. Administrator only; the store is bounded (retention =
+// last N events, backpressure = drop-oldest).
+// ============================================================================
+
+message GetSecurityAuditRequest {
+  int32 max_count = 1;  // 0 = default (100)
+}
+
+message GetSecurityAuditResponse {
+  int32 total_retained = 1;
+  repeated SecurityAuditEvent events = 2;
+}
+
+message SecurityAuditEvent {
+  google.protobuf.Timestamp timestamp = 1;
+  string event_type = 2;
+  string tenant_id = 3;
+  string database = 4;
+  string principal = 5;
+  string protocol = 6;
+  bool is_allowed = 7;
+  string decision_code = 8;
+  string reason = 9;
 }
 
 // ============================================================================

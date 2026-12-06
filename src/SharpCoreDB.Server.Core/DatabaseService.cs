@@ -337,11 +337,22 @@ public sealed class DatabaseService(
                     var queryTable = ExtractSelectTable(sql);
                     if (queryTable is not null)
                     {
+                        var rowsBeforePolicy = result.Count;
                         result = _rowLevelPolicyEngine.FilterRows(
                             session.DatabaseInstance.Configuration.Name,
                             queryTable,
                             session.TenantId,
                             result);
+
+                        // Issue #576: a policy that hid rows is a security event (the "RLS policy hits" stream).
+                        if (result.Count < rowsBeforePolicy)
+                        {
+                            EmitRowPolicyEvent(
+                                session,
+                                isAllowed: true,
+                                code: "ROW_POLICY_FILTERED",
+                                reason: $"{rowsBeforePolicy - result.Count} of {rowsBeforePolicy} rows hidden by the row-level policy on '{queryTable}'.");
+                        }
                     }
                 }
 
@@ -507,6 +518,14 @@ public sealed class DatabaseService(
                 if (!writeDecision.IsAllowed)
                 {
                     _metricsCollector.RecordFailedRequest(method, "ROW_POLICY_DENIED");
+
+                    // Issue #576: a denied write is a security event for the audit stream.
+                    EmitRowPolicyEvent(
+                        session,
+                        isAllowed: false,
+                        code: "ROW_POLICY_WRITE_DENIED",
+                        reason: writeDecision.DenialReason ?? "Row-level policy denied the write.");
+
                     throw new RpcException(new Status(StatusCode.PermissionDenied, writeDecision.DenialReason ?? "Row-level policy denied the write."));
                 }
             }
@@ -930,6 +949,36 @@ public sealed class DatabaseService(
         });
     }
 
+    /// <summary>
+    /// Returns the recent security audit events — row-level policy evaluations, failed connections, grant/provisioning
+    /// events — for the Security view (issue #576). Administrator only: the payload names principals and databases.
+    /// </summary>
+    public override Task<GetSecurityAuditResponse> GetSecurityAudit(GetSecurityAuditRequest request, ServerCallContext context)
+    {
+        var maxCount = request is { MaxCount: > 0 } ? request.MaxCount : 100;
+        var events = _securityAuditService.GetRecent(maxCount);
+
+        var response = new GetSecurityAuditResponse { TotalRetained = _securityAuditService.RetainedCount };
+        foreach (var auditEvent in events)
+        {
+            response.Events.Add(new SecurityAuditEvent
+            {
+                Timestamp = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTime(
+                    DateTime.SpecifyKind(auditEvent.TimestampUtc, DateTimeKind.Utc)),
+                EventType = auditEvent.EventType.ToString(),
+                TenantId = auditEvent.TenantId,
+                Database = auditEvent.DatabaseName,
+                Principal = auditEvent.Principal,
+                Protocol = auditEvent.Protocol,
+                IsAllowed = auditEvent.IsAllowed,
+                DecisionCode = auditEvent.DecisionCode,
+                Reason = auditEvent.Reason,
+            });
+        }
+
+        return Task.FromResult(response);
+    }
+
     private static MetricData BuildMetric(
         string name,
         MetricType type,
@@ -1204,6 +1253,27 @@ public sealed class DatabaseService(
             TenantId: string.IsNullOrWhiteSpace(tenantId) ? "default" : tenantId,
             DatabaseName: databaseName,
             Principal: principal,
+            Protocol: "gRPC",
+            IsAllowed: isAllowed,
+            DecisionCode: code,
+            Reason: reason));
+    }
+
+    /// <summary>
+    /// Records a row-level security policy evaluation as a security audit event (issue #576).
+    /// </summary>
+    /// <param name="session">The session whose query/write the policy evaluated.</param>
+    /// <param name="isAllowed">Whether the operation proceeded (a filtered read is allowed; a denied write is not).</param>
+    /// <param name="code">The decision code.</param>
+    /// <param name="reason">A human-readable explanation.</param>
+    private void EmitRowPolicyEvent(ClientSession session, bool isAllowed, string code, string reason)
+    {
+        _securityAuditService.Emit(new TenantSecurityAuditEvent(
+            TimestampUtc: DateTime.UtcNow,
+            EventType: TenantSecurityEventType.RowLevelPolicy,
+            TenantId: string.IsNullOrWhiteSpace(session.TenantId) ? "default" : session.TenantId,
+            DatabaseName: session.DatabaseInstance.Configuration.Name,
+            Principal: string.IsNullOrWhiteSpace(session.UserName) ? "unknown" : session.UserName,
             Protocol: "gRPC",
             IsAllowed: isAllowed,
             DecisionCode: code,
