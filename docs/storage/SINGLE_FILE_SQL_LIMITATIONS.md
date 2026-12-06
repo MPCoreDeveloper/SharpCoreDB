@@ -6,9 +6,9 @@ directory mode (`DatabaseFactory.Create`), because the two are described togethe
 > **How this file is kept honest:** every row in the matrices was **executed** on 2026-12-06 against both storage
 > modes (same DDL, same rows, same statements; a `.scdb` file and a directory database side by side), not read off the
 > parser source. Re-run the matrix before turning a ✅ into a ⛔ or the reverse. The probe found five claims in the
-> previous version of this file that were **wrong**, and four engine defects that are recorded as **Verified gaps**
-> below and tracked in [#580](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/580) — that is why the rows carry
-> the observed behaviour and not an intention.
+> previous version of this file that were **wrong**, and four engine defects, all fixed on 2026-12-06 and recorded under
+> **Verified gaps** below (tracked in [#580](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/580)) — that is why the
+> rows carry the observed behaviour and not an intention.
 
 ---
 
@@ -20,10 +20,9 @@ measured: `JOIN` (INNER/LEFT/RIGHT/FULL), `GROUP BY`, `HAVING`, subqueries in `F
 functions, `UNION`, `CASE`, `DISTINCT`, `LIKE`, `IN`, `BETWEEN`, `IS [NOT] NULL`, `ORDER BY`, `LIMIT`/`OFFSET`, every
 `ALTER TABLE` form and `DELETE`/`UPDATE` without `WHERE` all return the same rows in both modes.
 
-What is **not** at parity is narrower than the previous version of this file claimed: a view cannot be queried in
-either mode — details in **Verified gaps**. (Three of the four defects first measured here were fixed on 2026-12-06: the
-aggregate-over-`NULL` throw, gap 3; the `NULL`-predicate divergence, gap 2; and the `sqlite_master`/`sqlite_schema`
-parity, gap 4. Gap 1, querying a view, remains.)
+All four defects first measured here are fixed on 2026-12-06: the aggregate-over-`NULL` throw (gap 3), the
+`NULL`-predicate divergence (gap 2), the `sqlite_master`/`sqlite_schema` parity (gap 4) and querying a view (gap 1).
+Details in **Verified gaps**.
 
 ---
 
@@ -56,7 +55,7 @@ name-keyed blocks, so the change survives a reopen.
 | `ALTER TABLE … ADD COLUMN` | ✅ | ✅ | Persisted; reads `NOT NULL`, `UNIQUE`, `AUTO`, `PRIMARY KEY`, `COLLATE`, `DEFAULT`; rejects `NOT NULL` without a default on a non-empty table |
 | `ALTER TABLE … RENAME COLUMN … TO` | ✅ | ✅ | Persisted — schema, rows, unique constraints and foreign keys updated |
 | `ALTER TABLE … DROP COLUMN` | ✅ | ✅ | Persisted — removes the column and its value from every row |
-| `CREATE VIEW` / `DROP VIEW` | ✅ accepted | ✅ accepted | The view is registered (`information_schema.tables` reports `table_type = VIEW`) but **cannot be queried**: `SELECT … FROM <view>` answers `Table <view> does not exist` in both modes — gap 1 |
+| `CREATE VIEW` / `DROP VIEW` | ✅ accepted, queryable | ✅ accepted, queryable | The view is registered (`information_schema.tables` reports `table_type = VIEW`) and `SELECT … FROM <view>` expands it as a derived table (gap 1, fixed) |
 | `CREATE TRIGGER` / `DROP TRIGGER` | ⚠️ accepted, ignored | ⚠️ accepted, ignored | Neither mode runs a trigger; the statement does not throw |
 | `STORAGE = COLUMNAR` | ⚠️ accepted, hint ignored | ✅ accepted | Single-file has one storage layout, so the hint cannot apply; the table is created normally (**verified**: it exists in both modes) |
 | Column types | ✅ | ✅ | INTEGER, TEXT, REAL, DECIMAL, DATETIME, BLOB, BOOLEAN, LONG, GUID/UUID, ULID |
@@ -118,10 +117,13 @@ Identical in both modes (measured row-for-row):
 
 ### Verified gaps (measured 2026-12-06)
 
-**Gap 1 — a view cannot be queried, in either mode.** `CREATE VIEW` / `DROP VIEW` are accepted and the object is
-reported by `information_schema.tables` (`table_type = VIEW`) with its derived columns, but `SELECT … FROM <view>`
-answers `Table <view> does not exist`. A studio may list a view; it must not offer "preview" until `FROM`-expansion
-lands.
+**Gap 1 — fixed 2026-12-06, both modes.** A view is now queryable: `SELECT … FROM <view>` expands the view's defining
+SELECT as a derived table (`FROM (<view select>) AS <view>`) and runs through the existing derived-table path, so the
+outer projection / `WHERE` / `ORDER BY` apply on top. Before, `CREATE VIEW` / `DROP VIEW` were accepted and the view was
+described by `information_schema.tables` (`table_type = VIEW`) with its derived columns, but `SELECT … FROM <view>`
+answered `Table <view> does not exist`. Pinned by `ViewQueryTests` (directory + single-file, same session — the in-memory
+view registry does not survive a reopen yet). A `JOIN` against a view and correlated-subquery readers are not expanded
+in this slice.
 
 **Gap 2 — fixed 2026-12-06, both modes.** A `WHERE` predicate that met a `NULL` disagreed between the modes and both
 departed from SQL's three-valued logic. Rows: `(1, 'Ann', 30)`, `(2, 'Bob', 40)`, `(3, 'Cid', NULL)`:
@@ -213,7 +215,7 @@ it is read per open and is not part of the on-disk format. Pinned by `SingleFile
 | Error | Cause |
 |---|---|
 | `Unsupported SQL statement: BEGIN` (or `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `INSERT OR`, `REPLACE INTO`) | Not part of the SQL surface — use the transaction API, or a plain `INSERT` |
-| `Table '<view>' does not exist` after a successful `CREATE VIEW` | Gap 1 — a view is registered but not queryable |
+| `Table '<view>' does not exist` after a successful `CREATE VIEW` | Was gap 1; fixed 2026-12-06 — a view is now queryable |
 | `InvalidCastException: Object cannot be cast from DBNull to other types` from `SUM`/`AVG`/`MIN`/`MAX` | Gap 3 — the aggregated column contains a `NULL` |
 | `InvalidOperationException: Invalid CREATE TABLE syntax` | Malformed DDL (quoted identifiers before v1.7.2 — fixed) |
 | `InvalidOperationException: Table 'X' not found` | Table does not exist in this `.scdb` file |

@@ -1145,7 +1145,17 @@ public partial class SqlParser
             : null;
 
         if (!this.tables.ContainsKey(tableName))
+        {
+            // Issue #580 gap 1: a registered view is not in the table dictionary. Expand it as a derived table —
+            // SQLite's FROM (subquery) form, which this parser already executes — so SELECT … FROM <view> works.
+            if (TryGetView(tableName) is { } viewDefinition)
+            {
+                return HandleDerivedTable(
+                    RewriteViewFromAsDerived(sql, tableName, viewDefinition.SelectQuery), noEncrypt);
+            }
+
             throw new InvalidOperationException($"Table {tableName} does not exist");
+        }
 
         TrackColumnUsage(tableName, whereStr);
 
@@ -1921,6 +1931,29 @@ public partial class SqlParser
         }
 
         return -1;
+    }
+
+    /// <summary>
+    /// Rewrites the first <c>FROM &lt;view&gt;</c> into SQLite's <c>FROM (&lt;view select&gt;) AS &lt;view&gt;</c> so the
+    /// enhanced parser's derived-table path (<see cref="HandleDerivedTable"/>) expands a view (issue #580 gap 1).
+    /// </summary>
+    /// <param name="sql">The original statement.</param>
+    /// <param name="viewName">The view name that appeared after <c>FROM</c>.</param>
+    /// <param name="viewSelect">The view's defining SELECT.</param>
+    /// <returns>The rewritten statement, or the original when no <c>FROM &lt;view&gt;</c> is found.</returns>
+    private static string RewriteViewFromAsDerived(string sql, string viewName, string viewSelect)
+    {
+        var regex = new System.Text.RegularExpressions.Regex(
+            @"\bFROM\s+" + System.Text.RegularExpressions.Regex.Escape(viewName) + @"\b",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase,
+            TimeSpan.FromSeconds(1));
+
+        if (!regex.IsMatch(sql))
+        {
+            return sql;
+        }
+
+        return regex.Replace(sql, _ => $"FROM ({viewSelect}) AS {viewName}", 1);
     }
 
     private List<Dictionary<string, object>> HandleDerivedTable(string sql, bool noEncrypt, Dictionary<string, object?>? parameters = null)

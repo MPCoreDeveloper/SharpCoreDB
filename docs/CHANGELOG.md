@@ -71,6 +71,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `type = '…'`, `name = '…'` and `name LIKE '…'`. Pinned by `SingleFileDirectoryParityTests` (3 parity cases
   directory + single-file; red on the previous code). Core suite 3348/0.
 
+### Fixed (queryable views, #580 gap 1)
+- **`SELECT … FROM <view>` now returns the view's rows in both storage modes.** A view was created and described (since
+  #570) but never expanded in a `FROM`: the query answered `Table <view> does not exist`. A view now expands as a derived
+  table — `FROM (<view select>) AS <view>` — through the derived-table path the parser already had, so the outer
+  projection / `WHERE` / `ORDER BY` apply on top. Pinned by `ViewQueryTests` (directory + single-file, same session —
+  the in-memory view registry does not survive a reopen yet). Core suite 3350/0.
+
 
 > **Issue #573 — Operate can see what the server is doing.** The server exposed health and Prometheus counters, not the
 > queries in flight or which session is blocked on a transaction. This is the **first slice**: a bounded in-memory
