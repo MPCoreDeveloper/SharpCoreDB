@@ -114,6 +114,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   database, so a "lock wait" *is* a transaction conflict; nothing here invents queue positions. A durable record is the
   audit stream's job (#576), not this live view.
 
+> **Issue #569 — a versioned, serializable query plan (EXPLAIN) contract.** SCDMS wanted a plan explorer, but `EXPLAIN`
+> printed a free-text line to stdout and returned no rows, and there was no serializable model shared by the engine and
+> gRPC. This adds one versioned JSON plan model used by both.
+
+### Added (query plan, #569)
+- **`QueryPlanExplainer`** (`SharpCoreDB.Services`) — a versioned (`v1`), JSON-serializable logical plan for a SELECT:
+  an operator tree (`Project` → `Limit` → `Sort` → `Aggregate` → `Filter` → `Join`/`Scan`) derived from the statement
+  text alone, so the embedded engine and gRPC produce byte-identical JSON. `estimatedRows`/`actualRows`/`estimatedCost`
+  are `null` in v1 (no statistics yet); the shape is additive.
+- **`EXPLAIN SELECT …`** now returns one row — `version`, `format` (`"json"`), `plan` (the JSON) — in **both** storage
+  modes, instead of printing to stdout and returning nothing. The old string plan (`GenerateQueryPlan`) is retired.
+- **`rpc Explain(ExplainRequest) returns (ExplainResponse)`** (`version`, `format`, `plan_json`) returns the same JSON
+  over gRPC; listed in `GrpcCapabilityContract` / `GRPC_CAPABILITY_MATRIX`, mapped to `Permission.SchemaRead`.
+- Pinned by `QueryPlanExplainTests` (directory + single-file: version/format, the operator tree, deterministic) and
+  `GrpcCapabilityContractTests.Explain_ReturnsTheVersionedPlanModel` (gRPC JSON equals the engine's). Core suite 3352/0,
+  server suite 314/0.
+
 
 > **Issue #574 — foreign keys and CHECK constraints reach every metadata route, and a table can be scripted
 > again.** SCDMS could not offer a table designer, an ER diagram or a schema compare: the client metadata route

@@ -12,6 +12,7 @@ using SharpCoreDB.Server.Core;
 using SharpCoreDB.Server.Core.Observability;
 using CoreDatabaseService = SharpCoreDB.Server.Core.DatabaseService;
 using SharpCoreDB.Server.Protocol;
+using SharpCoreDB.Services;
 using Xunit;
 
 namespace SharpCoreDB.Server.IntegrationTests;
@@ -100,6 +101,17 @@ public sealed class GrpcCapabilityContractTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task Explain_ReturnsTheVersionedPlanModel()
+    {
+        const string sql = "SELECT * FROM items WHERE id = 1 ORDER BY id LIMIT 5";
+        var response = await _service.Explain(new ExplainRequest { Sql = sql }, TestServerCallContext.Create());
+
+        Assert.Equal(QueryPlanExplainer.CurrentVersion, response.Version);
+        Assert.Equal("json", response.Format);
+        Assert.Equal(QueryPlanExplainer.Explain(sql).ToJson(), response.PlanJson);
+    }
+
     private Dictionary<string, Func<Task>> Invocations() => new(StringComparer.Ordinal)
     {
         ["Connect"] = () => _service.Connect(new ConnectRequest(), TestServerCallContext.Create()),
@@ -129,5 +141,6 @@ public sealed class GrpcCapabilityContractTests : IAsyncLifetime
         ["GetServerInfo"] = () => _service.GetServerInfo(new ServerInfoRequest(), TestServerCallContext.Create()),
         ["GetMetrics"] = () => _service.GetMetrics(new MetricsRequest(), TestServerCallContext.Create()),
         ["GetActivity"] = () => _service.GetActivity(new GetActivityRequest(), TestServerCallContext.Create()),
+        ["Explain"] = () => _service.Explain(new ExplainRequest { Sql = "SELECT * FROM t" }, TestServerCallContext.Create()),
     };
 }

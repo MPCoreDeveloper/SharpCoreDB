@@ -915,6 +915,21 @@ public sealed class DatabaseService(
         return Task.FromResult(response);
     }
 
+    /// <summary>
+    /// Returns the versioned, JSON-serializable query plan for a SELECT (issue #569) — the same model the embedded
+    /// <c>EXPLAIN</c> returns, so a plan explorer gets byte-identical JSON over the engine and gRPC.
+    /// </summary>
+    public override Task<ExplainResponse> Explain(ExplainRequest request, ServerCallContext context)
+    {
+        var plan = SharpCoreDB.Services.QueryPlanExplainer.Explain(request?.Sql ?? string.Empty);
+        return Task.FromResult(new ExplainResponse
+        {
+            Version = plan.Version,
+            Format = "json",
+            PlanJson = plan.ToJson(),
+        });
+    }
+
     private static MetricData BuildMetric(
         string name,
         MetricType type,

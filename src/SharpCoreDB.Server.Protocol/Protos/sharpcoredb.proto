@@ -59,6 +59,7 @@ service DatabaseService {
   rpc GetServerInfo(ServerInfoRequest) returns (ServerInfoResponse);
   rpc GetMetrics(MetricsRequest) returns (MetricsResponse);
   rpc GetActivity(GetActivityRequest) returns (GetActivityResponse);  // issue #573: live activity snapshot
+  rpc Explain(ExplainRequest) returns (ExplainResponse);  // issue #569: versioned query plan
 }
 
 // ============================================================================
@@ -789,6 +790,21 @@ message ActivityConflict {
   string user = 3;
   string blocked_by_session = 4;
   google.protobuf.Timestamp at = 5;
+}
+
+// ============================================================================
+// Query plan (issue #569): the versioned, JSON-serializable operator tree for a
+// SELECT, identical over the embedded engine (SQL `EXPLAIN`) and this RPC.
+// ============================================================================
+
+message ExplainRequest {
+  string sql = 1;
+}
+
+message ExplainResponse {
+  int32 version = 1;
+  string format = 2;
+  string plan_json = 3;
 }
 
 // ============================================================================
