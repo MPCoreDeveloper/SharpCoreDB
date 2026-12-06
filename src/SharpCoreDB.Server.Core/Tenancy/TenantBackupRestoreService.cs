@@ -485,20 +485,64 @@ public sealed class TenantBackupRestoreService(
     }
 
     /// <summary>
-    /// Total size of a copied database (a file, or a directory tree), used by the Backup manifest.
+    /// Copies a database without probing the filesystem: the caller knows the layout. Probing with
+    /// <c>File.Exists</c> / <c>Directory.Exists</c> is the "filesystem oracle" pattern (Sonar S6549) and a TOCTOU
+    /// window besides, so the layout is a parameter instead of a probe.
     /// </summary>
-    /// <param name="path">The copied path.</param>
-    /// <returns>The size in bytes; 0 when the path does not exist.</returns>
-    internal static long SizeOfPath(string path)
+    /// <param name="sourcePath">The database path to copy.</param>
+    /// <param name="targetPath">The destination.</param>
+    /// <param name="isSingleFile">Whether the database is a single file (<c>.scdb</c>) rather than a directory.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task that completes when the copy is done.</returns>
+    internal static async Task CopyDatabaseAsync(
+        string sourcePath,
+        string targetPath,
+        bool isSingleFile,
+        CancellationToken cancellationToken)
     {
-        if (File.Exists(path))
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetPath);
+
+        // Normalize to absolute, well-formed paths before any filesystem operation.
+        sourcePath = Path.GetFullPath(sourcePath);
+        targetPath = Path.GetFullPath(targetPath);
+
+        if (isSingleFile)
         {
-            return new FileInfo(path).Length;
+            Directory.CreateDirectory(Path.GetDirectoryName(targetPath) ?? Directory.GetCurrentDirectory());
+            await CopyFileAsync(sourcePath, targetPath, cancellationToken).ConfigureAwait(false);
+            return;
         }
 
-        if (!Directory.Exists(path))
+        Directory.CreateDirectory(targetPath);
+
+        foreach (var directory in Directory.EnumerateDirectories(sourcePath, "*", SearchOption.AllDirectories))
         {
-            return 0;
+            cancellationToken.ThrowIfCancellationRequested();
+            Directory.CreateDirectory(Path.Combine(targetPath, Path.GetRelativePath(sourcePath, directory)));
+        }
+
+        foreach (var file in Directory.EnumerateFiles(sourcePath, "*", SearchOption.AllDirectories))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var destinationFile = Path.Combine(targetPath, Path.GetRelativePath(sourcePath, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(destinationFile) ?? targetPath);
+            await CopyFileAsync(file, destinationFile, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Total size of a copied database, chosen by layout rather than by probing (same reason as
+    /// <see cref="CopyDatabaseAsync"/>), used by the backup manifest.
+    /// </summary>
+    /// <param name="path">The copied path.</param>
+    /// <param name="isSingleFile">Whether the copy is one file rather than a directory tree.</param>
+    /// <returns>The size in bytes.</returns>
+    internal static long SizeOfPath(string path, bool isSingleFile)
+    {
+        if (isSingleFile)
+        {
+            return new FileInfo(path).Length;
         }
 
         long total = 0;
