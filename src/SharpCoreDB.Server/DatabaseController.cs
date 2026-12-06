@@ -479,6 +479,17 @@ public sealed class DatabaseController(
     }
 
     /// <summary>
+    /// Gets what the server is executing right now — the queries in flight and the transaction conflicts — for the
+    /// Operate view (issue #573). Administrator only: the payload names sessions, users and a SQL preview.
+    /// </summary>
+    /// <returns>The current activity snapshot.</returns>
+    [HttpGet("management/activity")]
+    [Authorize(Roles = "admin")]
+    [ProducesResponseType(typeof(ManagementActivity), 200)]
+    public IActionResult GetManagementActivity() =>
+        Ok(ManagementActivityRegistry.Snapshot(sessionManager.ActiveSessionCount));
+
+    /// <summary>
     /// Gets recent tenant access authorization audit events.
     /// </summary>
     [HttpGet("tenant-access/audit")]
