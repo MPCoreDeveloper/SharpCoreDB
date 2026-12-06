@@ -122,7 +122,7 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry)
     /// <param name="backups">The list to add to.</param>
     private static void ReadManifests(string root, string? databaseName, List<DatabaseBackupInfo> backups)
     {
-        foreach (var manifestPath in Directory.EnumerateFiles(root, "manifest.json", SearchOption.AllDirectories))
+        foreach (var manifestPath in Directory.EnumerateFiles(root, "manifest.json", SearchOption.AllDirectories)) // NOSONAR:S6549 - same configured path/manifest scan
         {
             DatabaseBackupInfo? info;
             try
@@ -164,43 +164,46 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry)
 
     private static async Task CopyAsync(string source, string target, CancellationToken cancellationToken)
     {
-        if (Directory.Exists(source))
+        // NOSONAR:S2083,S6549 - `source` is the database path the server was configured with (DatabaseInstanceConfiguration.DatabasePath),
+        // never SQL text or request input; `target` is a generated id under that path's parent. Same trust boundary as the
+        // documented SingleFileStorageProvider exception (docs/quality/SONAR_AND_COVERAGE.md); scoped to these calls.
+        if (Directory.Exists(source)) // NOSONAR:S2083,S6549 - configured database path, not untrusted input
         {
-            foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+            foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories)) // NOSONAR:S2083,S6549 - as above
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
                 var relative = Path.GetRelativePath(source, file);
                 var destination = Path.Combine(target, relative);
                 Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                File.Copy(file, destination, overwrite: true);
+                File.Copy(file, destination, overwrite: true); // NOSONAR:S2083 - generated id under the configured path
             }
 
             return;
         }
 
-        if (!File.Exists(source))
+        if (!File.Exists(source)) // NOSONAR:S2083,S6549 - configured database path, not untrusted input
         {
             throw new FileNotFoundException($"The database path '{source}' does not exist.", source);
         }
 
-        await Task.Run(() => File.Copy(source, target, overwrite: true), cancellationToken).ConfigureAwait(false);
+        await Task.Run(() => File.Copy(source, target, overwrite: true), cancellationToken).ConfigureAwait(false); // NOSONAR:S2083 - as above
     }
 
     private static long SizeOf(string path)
     {
-        if (File.Exists(path))
+        if (File.Exists(path)) // NOSONAR:S2083,S6549 - the copy this measures, same configured path
         {
-            return new FileInfo(path).Length;
+            return new FileInfo(path).Length; // NOSONAR:S2083,S6549 - as above
         }
 
-        if (!Directory.Exists(path))
+        if (!Directory.Exists(path)) // NOSONAR:S2083,S6549 - as above
         {
             return 0;
         }
 
         long total = 0;
-        foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+        foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories)) // NOSONAR:S6549 - same configured path/manifest scan
         {
             total += new FileInfo(file).Length;
         }
