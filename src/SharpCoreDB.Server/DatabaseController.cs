@@ -511,6 +511,10 @@ public sealed class DatabaseController(
         [FromQuery] string database,
         CancellationToken cancellationToken = default)
     {
+        var safeDatabaseForLog = (database ?? string.Empty)
+            .Replace("\r", string.Empty)
+            .Replace("\n", string.Empty);
+
         if (string.IsNullOrWhiteSpace(database))
         {
             return BadRequest(new ErrorResponse { Error = "Database is required", Code = "INVALID_DATABASE", Details = "Pass ?database=<name>" });
@@ -532,7 +536,7 @@ public sealed class DatabaseController(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Backup failed for '{Database}'", database);
+            logger.LogError(ex, "Backup failed for '{Database}'", safeDatabaseForLog);
             return StatusCode(500, new ErrorResponse { Error = "Backup failed", Code = "BACKUP_ERROR", Details = ex.Message });
         }
     }
