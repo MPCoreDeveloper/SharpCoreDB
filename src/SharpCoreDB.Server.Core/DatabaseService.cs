@@ -181,7 +181,7 @@ public sealed class DatabaseService(
     /// </summary>
     /// <param name="session">The session ending its transaction.</param>
     /// <param name="context">The call context.</param>
-    private async Task MaterializeBeforeCommitAsync(ClientSession session, ServerCallContext context)
+    private static async Task MaterializeBeforeCommitAsync(ClientSession session, ServerCallContext context)
     {
         if (session.StorageTransactionOpen || session.PendingInserts is not { Count: > 0 })
         {
