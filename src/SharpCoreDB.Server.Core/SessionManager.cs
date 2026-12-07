@@ -242,6 +242,10 @@ public sealed class SessionManager(
         // Issue #564: a session that owned the database's storage transaction must release the gate so the next
         // writer is not blocked until the gate times out.
         session.DatabaseInstance.TransactionGate.ReleaseOwnership(sessionId);
+
+        // Issue #613: discard any buffered INSERTs and reset the materialised flag.
+        session.PendingInserts = null;
+        session.StorageTransactionOpen = false;
     }
 
     /// <summary>
@@ -381,6 +385,18 @@ public sealed class ClientSession(
     /// Gets whether the session has an active transaction.
     /// </summary>
     public bool HasActiveTransaction => !string.IsNullOrEmpty(ActiveTransactionId);
+
+    /// <summary>
+    /// Gets or sets the INSERT statements buffered for the active logical transaction (issue #613). <c>null</c> when no
+    /// transaction is open or nothing is buffered.
+    /// </summary>
+    internal List<SharpCoreDB.Server.Core.Transactions.BufferedInsert>? PendingInserts { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether the buffered writes were flushed into the database's storage transaction (this session
+    /// owns the gate). Issue #613.
+    /// </summary>
+    internal bool StorageTransactionOpen { get; set; }
 
     /// <summary>
     /// Gets the session duration.

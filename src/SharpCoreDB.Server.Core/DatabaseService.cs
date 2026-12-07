@@ -76,29 +76,24 @@ public sealed class DatabaseService(
 
         if (session.HasActiveTransaction)
         {
-            if (!gate.IsOwner(session.SessionId))
+            // Issue #613: buffer a single-row INSERT; it is applied at commit, or earlier only when a read cannot be
+            // overlaid. Buffering is what lets two transactions hold writes without serializing.
+            if (!session.StorageTransactionOpen &&
+                Transactions.TransactionCoordinator.TryBufferInsert(session, connection.Database, sql, parameters))
             {
-                if (!await gate.AcquireOwnershipAsync(session.SessionId, TransactionGateTimeout, context.CancellationToken).ConfigureAwait(false))
-                {
-                    // Issue #573: record the conflict so Operate can show which session is blocked and who holds it.
-                    ManagementActivityRegistry.RecordTransactionConflict(
-                        session.SessionId,
-                        session.DatabaseInstance.Configuration.Name,
-                        session.UserName,
-                        FindTransactionHolder(session));
+                return 1;
+            }
 
-                    throw TransactionBusy();
-                }
+            if (!await Transactions.TransactionCoordinator.MaterializeAsync(session, connection, context.CancellationToken).ConfigureAwait(false))
+            {
+                // Issue #573: record the conflict so Operate can show which session is blocked and who holds it.
+                ManagementActivityRegistry.RecordTransactionConflict(
+                    session.SessionId,
+                    session.DatabaseInstance.Configuration.Name,
+                    session.UserName,
+                    FindTransactionHolder(session));
 
-                try
-                {
-                    connection.Database.BeginStorageTransactionOnly();
-                }
-                catch
-                {
-                    gate.ReleaseOwnership(session.SessionId);
-                    throw;
-                }
+                throw TransactionBusy();
             }
 
             connection.Database.ExecuteSQL(sql, parameters);
@@ -133,7 +128,18 @@ public sealed class DatabaseService(
     {
         var gate = session.DatabaseInstance.TransactionGate;
 
-        if (gate.IsOwner(session.SessionId))
+        // Issue #613: a buffered-but-not-yet-materialised transaction is flushed before commit; on rollback the buffer is
+        // simply discarded because nothing was applied to the engine.
+        if (commit && !session.StorageTransactionOpen && session.PendingInserts is { Count: > 0 })
+        {
+            await using var materializeConnection = await session.DatabaseInstance.GetConnectionAsync(context.CancellationToken).ConfigureAwait(false);
+            if (!await Transactions.TransactionCoordinator.MaterializeAsync(session, materializeConnection, context.CancellationToken).ConfigureAwait(false))
+            {
+                throw TransactionBusy();
+            }
+        }
+
+        if (session.StorageTransactionOpen || gate.IsOwner(session.SessionId))
         {
             await using var connection = await session.DatabaseInstance.GetConnectionAsync(context.CancellationToken).ConfigureAwait(false);
 
@@ -169,6 +175,8 @@ public sealed class DatabaseService(
             gate.ReleaseOwnership(session.SessionId);
         }
 
+        session.PendingInserts = null;
+        session.StorageTransactionOpen = false;
         session.ActiveTransactionId = null;
     }
 
@@ -427,6 +435,32 @@ public sealed class DatabaseService(
         // Issue #564: while another session owns the database's storage transaction, any read — a plain
         // (non-transactional) reader included — would see that session's uncommitted rows. Wait (bounded) for the
         // owner to commit or roll back. The owner reads its own writes directly.
+        // Issue #613: for a transaction with buffered INSERTs, decide overlay vs materialise BEFORE taking the gate.
+        // Overlay reads committed state (entering the gate as a non-owner) and appends the buffered rows; anything the
+        // overlay cannot reproduce is materialised first, so the engine sees every write. Doing this before the gate
+        // avoids a self-deadlock (materialising takes ownership of the very gate a non-owner read would hold).
+        var overlayEligible = false;
+        string? overlayTable = null;
+        string? overlayWhere = null;
+        IReadOnlyList<string>? overlayColumns = null;
+        if (session.HasActiveTransaction && !session.StorageTransactionOpen &&
+            session.PendingInserts is { Count: > 0 } &&
+            !SqliteMasterQuery.IsSqliteMaster(sql))
+        {
+            if (Transactions.StatementInspector.TryParseSimpleSelect(sql, out var ovTable, out var ovWhere, out var ovColumns)
+                && Transactions.TransactionCoordinator.HasPendingInsertsFor(session, ovTable))
+            {
+                overlayEligible = true;
+                overlayTable = ovTable;
+                overlayWhere = ovWhere;
+                overlayColumns = ovColumns;
+            }
+            else if (!await Transactions.TransactionCoordinator.MaterializeAsync(session, connection, context.CancellationToken).ConfigureAwait(false))
+            {
+                throw TransactionBusy();
+            }
+        }
+
         var transactionGate = session.DatabaseInstance.TransactionGate;
         var gateEntered = false;
         if (!transactionGate.IsOwner(session.SessionId))
@@ -474,6 +508,17 @@ public sealed class DatabaseService(
                     () => connection.Database.ExecuteQuery(sql, parameters),
                     request.TimeoutMs,
                     context.CancellationToken).ConfigureAwait(false);
+
+                // Issue #613: read-your-writes — append the buffered INSERTs that this simple SELECT must see.
+                if (overlayEligible && overlayTable is not null)
+                {
+                    result.AddRange(Transactions.TransactionCoordinator.BuildOverlay(
+                        connection.Database,
+                        session,
+                        overlayTable,
+                        overlayWhere,
+                        overlayColumns));
+                }
 
                 // Row-level policy: filter results by tenant discriminator
                 if (_rowLevelPolicyEngine is not null && result.Count > 0)
@@ -805,6 +850,8 @@ public sealed class DatabaseService(
         // transaction (see ExecuteNonQuery); commit and rollback release it, and session removal releases it too.
         var transactionId = Guid.NewGuid().ToString();
         session.ActiveTransactionId = transactionId;
+        session.PendingInserts = null;
+        session.StorageTransactionOpen = false;
 
         _logger.LogDebug("Transaction {TransactionId} begun for session {SessionId}", transactionId, session.SessionId);
 
@@ -845,6 +892,10 @@ public sealed class DatabaseService(
 
             return new CommitTxResponse { Success = true };
         }
+        catch (RpcException)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Commit transaction failed for session {SessionId}", request.SessionId);
@@ -881,6 +932,10 @@ public sealed class DatabaseService(
             await EndTransactionAsync(session, context, commit: false).ConfigureAwait(false);
 
             return new RollbackTxResponse { Success = true };
+        }
+        catch (RpcException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
