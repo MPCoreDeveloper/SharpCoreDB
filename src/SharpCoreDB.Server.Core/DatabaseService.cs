@@ -424,13 +424,12 @@ public sealed class DatabaseService(
 
         var sql = request.Sql;
 
-        // Issue #564: a session with an active transaction that does not own the database's storage transaction
-        // must not read while another session's transaction is open — that read would see uncommitted rows. Wait
-        // (bounded) for the owner to commit or roll back. The owner reads its own writes directly, and a
-        // non-transactional read is unchanged.
+        // Issue #564: while another session owns the database's storage transaction, any read — a plain
+        // (non-transactional) reader included — would see that session's uncommitted rows. Wait (bounded) for the
+        // owner to commit or roll back. The owner reads its own writes directly.
         var transactionGate = session.DatabaseInstance.TransactionGate;
         var gateEntered = false;
-        if (session.HasActiveTransaction && !transactionGate.IsOwner(session.SessionId))
+        if (!transactionGate.IsOwner(session.SessionId))
         {
             if (!await transactionGate.EnterAsync(TransactionGateTimeout, context.CancellationToken).ConfigureAwait(false))
             {
