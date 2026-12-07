@@ -104,6 +104,35 @@ public sealed class DatabaseBackupServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Prune_RetainsOnlyTheNewestBackups()
+    {
+        var service = new DatabaseBackupService(_fixture.DatabaseRegistry!);
+
+        var oldest = await service.CreateAsync("testdb");
+        await Task.Delay(5);
+        var middle = await service.CreateAsync("testdb");
+        await Task.Delay(5);
+        var newest = await service.CreateAsync("testdb");
+
+        var deleted = service.Prune("testdb", keep: 2);
+
+        var remaining = service.List("testdb");
+        Assert.Equal(2, remaining.Count);
+        Assert.Contains(remaining, backup => backup.Id == newest.Id);
+        Assert.Contains(remaining, backup => backup.Id == middle.Id);
+        Assert.DoesNotContain(remaining, backup => backup.Id == oldest.Id);
+        Assert.Contains(oldest.Id, deleted);
+    }
+
+    [Fact]
+    public void Prune_WithKeepZero_DeletesNothing()
+    {
+        var service = new DatabaseBackupService(_fixture.DatabaseRegistry!);
+
+        Assert.Empty(service.Prune("testdb", keep: 0));
+    }
+
+    [Fact]
     public async Task RestoreAsync_ForAnUnknownBackup_Throws()
     {
         var service = new DatabaseBackupService(_fixture.DatabaseRegistry!);
