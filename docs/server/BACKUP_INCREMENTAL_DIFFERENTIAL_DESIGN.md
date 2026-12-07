@@ -21,6 +21,14 @@ any kind) and restore them, without changing the durability contract.
 - **Directory** mode has per-table `*.dat` files with no page LSN, so it **always takes `full`** (documented). A
   per-file hash diff is a later option.
 
+### Implementation note (2026-12-07)
+
+The shipped mechanism is `BinaryDelta` (`Server.Core/Tenancy/BinaryDelta.cs`): a **fixed-block (64 KiB) byte diff**
+between a base full backup and the current database file. It reconstructs the exact file from base + changed blocks, so
+a differential/incremental stores only the delta **without any engine change** and without coupling to the page layout
+(robust across compacts). This supersedes the `GetChangeVersion`/`GetChangedPages` engine-API sketch below; the manifest
+fields (`kind`/`baseId`) still apply. Directory mode stays on `full`.
+
 ## Engine API (minimal, no format change)
 
 1. `long GetChangeVersion()` on `IDatabase` — a monotonic counter bumped on every commit (reuse / promote the existing
