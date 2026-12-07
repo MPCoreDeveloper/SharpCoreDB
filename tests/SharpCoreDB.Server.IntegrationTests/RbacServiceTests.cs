@@ -58,6 +58,23 @@ public sealed class RbacServiceTests
     }
 
     [Fact]
+    public void BackupRpcs_AreAdministratorOnly()
+    {
+        Assert.Equal(
+            Permission.CreateDatabase,
+            RbacService.GetRequiredPermissionForGrpcMethod("/sharpcoredb.v1.DatabaseService/StartBackup"));
+        Assert.Equal(
+            Permission.CreateDatabase,
+            RbacService.GetRequiredPermissionForGrpcMethod("/sharpcoredb.v1.DatabaseService/RestoreBackup"));
+        Assert.Equal(
+            Permission.ViewDiagnostics,
+            RbacService.GetRequiredPermissionForGrpcMethod("/sharpcoredb.v1.DatabaseService/ListBackups"));
+
+        Assert.False(RbacService.HasPermission(DatabaseRole.Writer, Permission.CreateDatabase));
+        Assert.True(RbacService.HasPermission(DatabaseRole.Admin, Permission.CreateDatabase));
+    }
+
+    [Fact]
     public void GetPermissionsForRole_Writer_IncludesReadAndWrite()
     {
         var perms = RbacService.GetPermissionsForRole(DatabaseRole.Writer);
