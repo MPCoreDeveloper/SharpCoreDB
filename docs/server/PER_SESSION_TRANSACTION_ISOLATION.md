@@ -1,6 +1,6 @@
 # Per-session transaction isolation — design note (tracked from #563)
 
-**Status:** Proposed · **Direction agreed (Track B)** · **Tracked as [#564](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/564)** · **Not implemented**
+**Status:** B1-b chosen — detailed design below · **Tracked as [#564](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/564)** · **Not implemented**
 
 ## Why this note exists
 
@@ -61,6 +61,85 @@ lock + conflict detection) or a multi-version WAL.
 
 Land B1 only after a design review; keep the #563 correctness fix (shipped in 2.3.5) as the
 guarantee that an abandoned session can never poison the database. B2 stays a research item.
+
+## B1-b — chosen design (detailed)
+
+Direction chosen: **B1-b** (per-session write buffer + read-through overlay). The three open questions are resolved
+for slice 1 with the defaults below and can be revisited later.
+
+### Semantics
+
+- **Begin is logical.** `BeginTransaction` no longer calls `BeginStorageTransactionOnly()`; nothing is locked, so two
+  sessions can hold transactions at the same time (acceptance 1).
+- **Writes inside a transaction are buffered, not applied.** `ExecuteNonQuery` validates the row-level policy as
+  today, then records the statement on the session instead of running it. Nothing touches the engine before commit.
+- **Reads inside a transaction** run against committed engine state and then apply the session's overlay
+  (read-your-writes). No dirty reads: another session's buffer is never visible.
+- **Commit** takes the global storage transaction (serialized by one commit gate per database), replays the buffer in
+  order with `ExecuteSQL`, then commits. A replay failure rolls the storage transaction back and leaves the session
+  transaction open with an error.
+- **Rollback** discards the buffer — free, because nothing was applied.
+- **A vanishing session** discards its buffer (strictly stronger than the #563 guarantee).
+
+### Supported statement subset (slice 1)
+
+- `INSERT` of a single row.
+- `UPDATE` / `DELETE` with conjunctive equality/literal predicates.
+- `SELECT` from the **same table** with `WHERE`/`ORDER BY`/`LIMIT`; no `JOIN`, aggregate UDF, vector or graph search.
+- Anything else inside a transaction is rejected with `FailedPrecondition` rather than answered wrongly.
+- Tables **without a primary key** allow `INSERT` and read-overlay only; `UPDATE`/`DELETE` are rejected in a
+  transaction.
+
+### Overlay
+
+- The buffer is an ordered list of `BufferedStatement { Verb, Sql, Params, Table, Delta? }`.
+- `INSERT` → row values keyed by the primary key (`TableInfo.PrimaryKeyColumns`).
+- `UPDATE`/`DELETE` → the affected committed rows are found by reusing the engine's own row evaluator
+  (`SqlScalarExpression` / `SqlInPredicate` / `Table.Scanning`) over `Dictionary<string, object>` rows, so the read and
+  the overlay share one predicate semantics.
+
+### Concurrency and conflicts
+
+- `SessionTransaction { Id, State, Buffer, CommitGate }` per session; the storage transaction exists only during
+  commit.
+- Commits are serialized per database; reads never take the global transaction.
+- Last-writer-wins for slice 1; an optimistic write-write check (same primary key changed since the session's
+  snapshot) is a later addition.
+
+### Decisions recorded (slice 1)
+
+1. **Auto-increment ids** become visible at commit time, not at statement time. An in-transaction `SELECT` therefore
+   does not show a new id until commit. (Reserving ids at buffer time is deferred.)
+2. **Write-write conflicts:** last-writer-wins for now.
+3. **Unsupported SQL inside a transaction** is rejected (never silently applied with degraded isolation).
+
+### Components
+
+- New `src/SharpCoreDB.Server.Core/Transactions/`: `SessionTransactionCoordinator.cs`, `BufferedStatement.cs`,
+  `StatementClassifier.cs`, `RowDelta.cs`, `OverlayEvaluator.cs`.
+- Hooks in `DatabaseService`: `ExecuteNonQuery` (buffer), `ExecuteQuery` (committed + overlay), `BeginTransaction`
+  (logical only), `CommitTransaction` (replay + commit), `RollbackTransaction` (discard), and
+  `SessionManager.RemoveSessionAsync` (discard).
+- The engine's `BeginStorageTransactionOnly` / `CommitStorageTransaction` / `RollbackStorageTransaction` stay the commit
+  mechanism; no storage-layer change.
+
+### Slices
+
+- **Slice 0** — this design note.
+- **Slice 1** — coordinator skeleton, INSERT buffering, read-your-writes for a same-table `SELECT`, commit/rollback,
+  and the red-first harness `PerSessionTransactionIsolationTests`.
+- **Slice 2** — `UPDATE`/`DELETE` deltas and overlay.
+- **Slice 3** — statement ordering, buffer cap, docs and the capability matrix.
+
+### Acceptance tests (red first, land with slice 1)
+
+1. Two sessions `BeginTransaction` concurrently.
+2. A's buffered insert is invisible to B and visible to A.
+3. A's rollback leaves no row; B is unaffected.
+4. A's commit is visible to a later B read.
+5. Concurrent commits serialize; a vanished session discards its buffer and the database stays usable.
+6. An unsupported statement inside a transaction fails with `FailedPrecondition`.
+7. The non-transactional path is unchanged (existing suites, reopen matrix, format canaries, write-path gate).
 
 ## What already ships (so this note cannot be read as "nothing was done")
 
