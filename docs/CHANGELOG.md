@@ -33,9 +33,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it — no `NOSONAR`, no exclusion, no false-positive transition.
 - Server suite 311/0; the backup/tenant cases (6) pass unchanged.
 
+### Added (backup restore, #572, second slice)
+- **`DatabaseBackupService.RestoreAsync(database, backupId)`** — flush, copy the current database aside as a rollback,
+  unregister it, replace it with the backup and reopen it with the original settings to validate; the pre-restore copy is
+  put back if any step fails. Uses the oracle-free `CopyDatabaseAsync`, so a directory database and a `.scdb` each
+  round-trip in their own layout.
+- **`POST /api/v1/backup/restore?database=&backupId=`** — administrator only; returns `DatabaseRestoreInfo`
+  (`database`, `backupId`, `restoredPath`, `bytesRestored`, `validated`, `rolledBack`). Documented in
+  `docs/server/REST_API.md`; recorded in `docs/FEATURE_MATRIX.md`.
+- `DatabaseBackupServiceTests` — 2 new cases (a restore puts the backed-up rows back and drops a post-backup change; an
+  unknown backup id throws). Server suite 318/0.
+
 ### Not in this slice (#572 stays open)
-- **No restore endpoint** and no restore semantics (into a new vs an existing database) — deliberately left out rather
-  than half-defined.
 - **No scheduling, retention or incremental/differential backups**, and no gRPC RPC (the proto has none, and
   `GrpcCapabilityContract` must be updated when one is added).
 - The copy is a live-path copy after a flush, not a snapshot: taking a backup while another session writes is not

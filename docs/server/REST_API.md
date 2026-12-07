@@ -460,13 +460,21 @@ Takes a **full** backup of a hosted database: the engine flushes its WAL and met
 
 - `path` is the copied database — a directory for directory storage, a single `.scdb` file for single-file storage. The id is generated (the database name is not part of the path: it comes from a request) and each backup records its database in the manifest.
 - An unknown database is `400 DATABASE_NOT_FOUND`; a copy failure is `500 BACKUP_ERROR` with the message.
-- **Only `full` exists.** Restore, scheduling, retention and incremental/differential backups are not implemented
-  (issue #572 stays open), and nothing here writes into the storage format.
+- **Only `full` exists.** Scheduling, retention and incremental/differential backups are not implemented (issue #572
+  stays open), and nothing here writes into the storage format. Restore is `POST /api/v1/backup/restore` (below).
 
 ### GET `/api/v1/backup/list?database=appdb` — administrator only (issue #572)
 
 Lists the backups that have a readable manifest, newest first; without `?database=` it walks every hosted database.
 A half-written or hand-edited manifest is skipped rather than guessed at. Covered by `DatabaseBackupServiceTests`.
+
+### POST `/api/v1/backup/restore?database=appdb&backupId=<id>` — administrator only (issue #572)
+
+Restores a full backup **over** the hosted database: flush, copy the current database aside, unregister it, replace it
+with the backup and reopen it with the original settings to validate; the pre-restore copy is put back if any step fails.
+`backupId` is one of the ids from `backup/list`. Returns `DatabaseRestoreInfo` (`database`, `backupId`, `restoredPath`,
+`bytesRestored`, `validated`, `rolledBack`). A missing argument is `400 INVALID_ARGUMENTS`; an unknown database or backup
+id is `400 RESTORE_REJECTED`; a failed restore is `500 RESTORE_ERROR`.
 
 
 

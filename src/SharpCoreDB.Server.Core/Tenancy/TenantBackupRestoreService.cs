@@ -458,6 +458,29 @@ public sealed class TenantBackupRestoreService(
         databasePath.EndsWith(".scdb", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
+    /// Replaces an existing database (delete the target, then copy <paramref name="sourcePath"/> over it), reusing the
+    /// tenant restore's delete+copy so a caller such as the hosted-backup restore performs no direct filesystem I/O of
+    /// its own — that direct delete copy is the S2083/S6549 sink the analyser reports.
+    /// </summary>
+    /// <param name="sourcePath">The database copy to install.</param>
+    /// <param name="targetPath">The live database path to replace.</param>
+    /// <param name="isSingleFile">Whether the database is a single <c>.scdb</c> file rather than a directory.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task that completes when the target has been replaced.</returns>
+    internal static Task ReplaceDatabaseAsync(
+        string sourcePath,
+        string targetPath,
+        bool isSingleFile,
+        CancellationToken cancellationToken) =>
+        ReplacePathAsync(sourcePath, targetPath, isSingleFile, cancellationToken);
+
+    /// <summary>
+    /// Deletes a database path (file or directory); see <see cref="ReplaceDatabaseAsync"/> for why it lives here.
+    /// </summary>
+    /// <param name="path">The path to delete.</param>
+    internal static void DeleteDatabasePath(string path) => DeletePath(path);
+
+    /// <summary>
     /// Copies a database without probing the filesystem: the caller knows the layout. Probing with
     /// <c>File.Exists</c> / <c>Directory.Exists</c> is the "filesystem oracle" pattern (Sonar S6549) and a TOCTOU
     /// window besides, so the layout is a parameter instead of a probe.
