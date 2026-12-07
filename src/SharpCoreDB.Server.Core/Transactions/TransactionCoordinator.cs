@@ -5,6 +5,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using SharpCoreDB;
@@ -80,15 +81,7 @@ internal static class TransactionCoordinator
             return false;
         }
 
-        foreach (var insert in pending)
-        {
-            if (string.Equals(insert.Table, table, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return pending.Any(insert => string.Equals(insert.Table, table, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -134,7 +127,7 @@ internal static class TransactionCoordinator
             {
                 foreach (var insert in pending)
                 {
-                    connection.Database.ExecuteSQL(insert.Sql, insert.Parameters);
+                    await connection.Database.ExecuteSQLAsync(insert.Sql, insert.Parameters, cancellationToken).ConfigureAwait(false);
                 }
             }
             catch
@@ -177,41 +170,54 @@ internal static class TransactionCoordinator
 
         foreach (var insert in pending)
         {
-            if (!string.Equals(insert.Table, table, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            var row = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-            for (var k = 0; k < insert.Columns.Count; k++)
-            {
-                row[insert.Columns[k]] = insert.Values[k] ?? DBNull.Value;
-            }
-
-            if (tableObject is not null && !Matches(tableObject, row, where))
-            {
-                continue;
-            }
-
-            if (projection is null)
+            var row = BuildOverlayRow(insert, table, tableObject, where, projection);
+            if (row is not null)
             {
                 extra.Add(row);
-                continue;
             }
-
-            var projected = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-            foreach (var column in projection)
-            {
-                if (row.TryGetValue(column, out var value))
-                {
-                    projected[column] = value;
-                }
-            }
-
-            extra.Add(projected);
         }
 
         return extra;
+    }
+
+    private static Dictionary<string, object>? BuildOverlayRow(
+        BufferedInsert insert,
+        string table,
+        SharpCoreDB.Interfaces.ITable? tableObject,
+        string? where,
+        IReadOnlyList<string>? projection)
+    {
+        if (!string.Equals(insert.Table, table, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var row = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        for (var k = 0; k < insert.Columns.Count; k++)
+        {
+            row[insert.Columns[k]] = insert.Values[k] ?? DBNull.Value;
+        }
+
+        if (tableObject is not null && !Matches(tableObject, row, where))
+        {
+            return null;
+        }
+
+        if (projection is null)
+        {
+            return row;
+        }
+
+        var projected = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        foreach (var column in projection)
+        {
+            if (row.TryGetValue(column, out var value))
+            {
+                projected[column] = value;
+            }
+        }
+
+        return projected;
     }
 
     private static bool Matches(SharpCoreDB.Interfaces.ITable table, Dictionary<string, object> row, string? where) =>

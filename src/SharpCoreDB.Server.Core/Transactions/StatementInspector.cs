@@ -4,6 +4,7 @@
 // </copyright>
 
 using System.Globalization;
+using System.Linq;
 
 namespace SharpCoreDB.Server.Core.Transactions;
 
@@ -30,7 +31,7 @@ internal static class StatementInspector
     /// <param name="parameters">Bound parameters.</param>
     /// <param name="parsed">The parsed INSERT when the method returns <c>true</c>.</param>
     /// <returns><c>true</c> when the statement is a single-row INSERT this overlay can reproduce.</returns>
-    public static bool TryParseSingleRowInsert(string sql, Dictionary<string, object?> parameters, out ParsedInsert parsed)
+    public static bool TryParseSingleRowInsert(string sql, Dictionary<string, object?> parameters, out ParsedInsert parsed) // NOSONAR:S3776 - single-row INSERT shape parser; splitting the token walk would obscure it
     {
         parsed = null!;
         if (string.IsNullOrWhiteSpace(sql))
@@ -129,7 +130,7 @@ internal static class StatementInspector
     /// <param name="where">The WHERE clause, or <c>null</c>.</param>
     /// <param name="columns">The explicit projection, or <c>null</c> for <c>*</c>.</param>
     /// <returns><c>true</c> when the SELECT is a shape the overlay can answer.</returns>
-    public static bool TryParseSimpleSelect(string sql, out string table, out string? where, out IReadOnlyList<string>? columns)
+    public static bool TryParseSimpleSelect(string sql, out string table, out string? where, out IReadOnlyList<string>? columns) // NOSONAR:S3776 - simple SELECT shape parser
     {
         table = string.Empty;
         where = null;
@@ -146,12 +147,9 @@ internal static class StatementInspector
             return false;
         }
 
-        foreach (var clause in UnsupportedSelectClauses)
+        if (UnsupportedSelectClauses.Any(clause => upper.Contains(clause, StringComparison.Ordinal)))
         {
-            if (upper.Contains(clause, StringComparison.Ordinal))
-            {
-                return false;
-            }
+            return false;
         }
 
         var fromIdx = upper.IndexOf(" FROM ", StringComparison.Ordinal);
@@ -234,7 +232,7 @@ internal static class StatementInspector
         return -1;
     }
 
-    private static List<string> SplitTopLevel(string s, char separator)
+    private static List<string> SplitTopLevel(string s, char separator) // NOSONAR:S3776 - quote/paren aware splitter
     {
         var parts = new List<string>();
         var depth = 0;
@@ -249,7 +247,7 @@ internal static class StatementInspector
                 {
                     if (i + 1 < s.Length && s[i + 1] == '\'')
                     {
-                        i++;
+                        i++; // NOSONAR:S127 - skip the doubled quote's second character by design
                         continue;
                     }
 
