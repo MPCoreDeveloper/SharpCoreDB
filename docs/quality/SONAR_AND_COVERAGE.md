@@ -34,7 +34,7 @@ already-refactored code. Read a finding against the **current** file before acti
 | Condition | Threshold | Value | Note |
 |---|---|---|---|
 | New reliability rating | A | A | 1.0 |
-| New security rating | A | A | 1.0 |
+| New security rating | A | A | 1.0 — 10 false positives cleared 2026-12-07 (see below) |
 | New maintainability rating | A | A | 1.0 |
 | New duplicated lines density | ≤ 3% | 1.2% | |
 | New security hotspots reviewed | 100% | 100% | |
@@ -77,6 +77,30 @@ What was actually done, in this order (worth knowing, because two of the three d
 
 Scope check: the exclusion names one rule and one file. A path injection anywhere else in the codebase is still
 reported.
+
+## Verified false positives — 2026-12-07 (security triage of the #572/#564 work)
+
+A SonarCloud pass turned up **10 open `VULNERABILITY` findings** (`security_rating` = E on `master`; the failing
+gate condition was `new_security_rating` = D). Each was read against the current source; all 10 are false positives,
+and each was transitioned to *false positive* through `api/issues/do_transition` with the justification attached — the
+same mechanism recorded above for `S2083` in `SingleFileStorageProvider.cs`:
+
+| Rule | Site | Why it is a false positive |
+|---|---|---|
+| `S6549` ×4 | `TenantBackupRestoreService.PathExists` / `DeletePath` | Operate on server-configured database/backup paths under `<database root>/backups`. A request's `backupId` is matched against the manifest list by id and never used as a path, and provisioning validates the database name. No untrusted text reaches the sink. |
+| `S2083` | `DirectoryStorageProvider.WriteBlockAsync` | `GetBlockPath` replaces `/`, `\` and `:` before `Path.Combine`, so no separator survives and a block name cannot escape the root. The sanitizer is not modeled by the taint engine. |
+| `S2083` | `Database.FlushBatchWalBuffer` | The path is `Path.Combine(_dbPath, "_wal")` — a fixed file name under the configured database directory. No user input. |
+| `S2083` ×2 | `Storage.WriteBytes` | The path is a table data file under the configured database directory, derived from a parsed SQL identifier; directory-mode block names are sanitized by `GetBlockPath`. |
+| `S6680` | `PageManager.WritePage` | `page.RecordCount` is a `ushort` from the engine's own on-disk page header, and the loop is additionally bounded by `page.Slots.Count`; a corrupt value raises an exception rather than over-reading. Not remotely attacker-controlled. |
+| `S4830` | `SharpCoreDB.ServerProbe` | A diagnostic tool that must reach the development server's self-signed certificate. Not production code, no production traffic. |
+
+After the transition the next analysis on `master` reports **0 vulnerabilities** and `security_rating` = **A**. The
+rule for the future is the gate, not this table: a new vulnerability anywhere else still fails `new_security_rating`
+on the PR, so nothing regresses silently.
+
+**Regular re-scan.** `ci.yml` now carries a weekly `schedule` (`0 3 * * 1`) in addition to `push`/`pull_request`, so the
+SonarCloud analysis runs on a fixed cadence even when nothing is pushed. The `coverage` job is skipped on the scheduled
+run to keep the weekly cost bounded (it still runs on every push and PR).
 
 ## Coverage
 

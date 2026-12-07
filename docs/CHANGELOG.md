@@ -27,6 +27,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`DatabaseTransactionGateTests`); measured 88.89 % (8/9, the one survivor an equivalent `ConfigureAwait(false)`
   mutant). Codecov/coverage already cover the integration path through `PerSessionTransactionIsolationTests`.
 
+### Quality (SonarCloud security)
+- Triaged the **10 open `VULNERABILITY` findings on `master`** — all false positives (sanitized/engine-internal paths
+  and a diagnostic probe) — transitioning each to *false positive* with its justification, so `security_rating`
+  returns to **A(0)**; reliability and maintainability were already A. Recorded in `docs/quality/SONAR_AND_COVERAGE.md`.
+- Added a **weekly `schedule`** (`0 3 * * 1`) to `ci.yml` so the SonarCloud analysis re-runs on a fixed cadence even
+  without a push (`coverage` skips on the scheduled run to bound cost). The PR gate still enforces
+  `new_security_rating = A`, so a real regression cannot merge.
+
 ### Added (backups, #572)
 - **`DatabaseBackupService`** (`SharpCoreDB.Server.Core.Tenancy`) — a full backup is: `IDatabase.Flush()` (WAL and table
   metadata checkpoint), copy the database path to `<database root>/backups/<utc>-full-<random>/`, write a

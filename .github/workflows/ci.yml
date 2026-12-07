@@ -13,6 +13,11 @@ on:
   # Manual runs build and test on demand. Packing stays push-to-master only; publishing moved to
   # publish.yml (nuget.org trusted publishing), which runs after a green CI run on master.
   workflow_dispatch:
+  # Weekly sweep so the pipeline — and therefore the SonarCloud analysis — runs on a regular cadence even when
+  # nothing is pushed. The coverage job skips on `schedule` to keep the weekly cost bounded; it still runs on
+  # every push and pull request.
+  schedule:
+    - cron: '0 3 * * 1'
 
 # Least privilege at the workflow level: nothing here publishes any more, so no job carries a
 # package-writing token (Sonar S8233). publish.yml requests `id-token: write` for itself instead.
@@ -224,6 +229,7 @@ jobs:
   # second time under instrumentation, and line coverage does not change per operating system.
   coverage:
     name: Coverage (net11.0)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 90
 
