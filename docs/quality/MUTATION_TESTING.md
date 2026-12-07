@@ -262,6 +262,16 @@ pwsh scripts/run-mutation-matrix.ps1 -AggregateOnly       # re-render the summar
   view-metadata and column-derivation suites). It exists because the round-trip generator and the view projection
   reader are pure decision logic — exactly the code a green suite can execute without pinning.
 
+- `server-transactions` (2026-12-06) covers the per-session transaction gate from #564:
+  `src/SharpCoreDB.Server.Core/DatabaseTransactionGate.cs`, with `FullyQualifiedName~DatabaseTransactionGateTests`
+  as the test filter (fast, engine-free unit tests for the owner/acquire/release/enter semantics). The probe/read
+  isolation itself is pinned by `PerSessionTransactionIsolationTests` (coverage job); this slice keeps the gate's
+  own decision logic — owner matching, timeout, release-only-by-owner, enter/exit — from regressing. Measured
+  2026-12-06: **88.89 % — 8 killed / 1 survived / 0 no-coverage over 9 mutants in 44 s**. The single survivor is the
+  `ConfigureAwait(false)` boolean argument (line 55): an equivalent mutant on a host with no synchronization context
+  (`ConfigureAwait(true)` behaves identically here), reproduced by hand as the rule above requires. Ungated
+  (informational) until the scope has been stable for a few runs.
+
 ### `engine-metadata`, first run (2026-12-05) — and what it found
 
 `pwsh scripts/run-mutation-matrix.ps1 -Slice engine-metadata` over the five files (654 mutants in scope, 1 033 s):

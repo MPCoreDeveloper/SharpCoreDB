@@ -210,6 +210,16 @@
       "timeout-minutes": 30
     },
     {
+      "name": "server-transactions",
+      "tier": "pr",
+      "project": "SharpCoreDB.Server.Core.csproj",
+      "run-from": "tests/SharpCoreDB.Server.IntegrationTests",
+      "test-projects": ["SharpCoreDB.Server.IntegrationTests.csproj"],
+      "test-case-filter": "FullyQualifiedName~DatabaseTransactionGateTests",
+      "mutate": ["**/src/SharpCoreDB.Server.Core/DatabaseTransactionGate.cs"],
+      "timeout-minutes": 20
+    },
+    {
       "name": "engine-sqlfunctions",
       "tier": "nightly",
       "project": "SharpCoreDB.csproj",
