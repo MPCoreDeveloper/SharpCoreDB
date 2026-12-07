@@ -43,7 +43,7 @@
 
   <ItemGroup>
     <PackageReference Include="Grpc.Tools" VersionOverride="2.86.0" />
-    <PackageReference Include="MessagePack" VersionOverride="3.1.12" />
+    <PackageReference Include="MessagePack" VersionOverride="4.0.0" />
     <PackageReference Include="Microsoft.SourceLink.GitHub" Version="11.0.100">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
