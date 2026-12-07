@@ -24,7 +24,7 @@
 
   <ItemGroup>
     <!-- Aspire implicit packages must have inline versions when CPM is repo-wide -->
-    <PackageReference Include="Aspire.Hosting.AppHost" Version="17.0.0" />
+    <PackageReference Include="Aspire.Hosting.AppHost" Version="17.0.1" />
     <!-- Orchestration and Dashboard SDK are automatically provided by Aspire SDK, removed explicit references to fix NU1504 -->
     <PackageReference Include="KubernetesClient" Version="21.0.41" />
     <!-- Explicit override for vulnerable transitive MessagePack brought by KubernetesClient + Aspire/StreamJsonRpc (>=2.5.302 required) -->
