@@ -38,10 +38,11 @@
 
   <ItemGroup>
     <!-- Aspire hosting (matches SharpCoreDB.AppHost / Aspire.Hosting.AppHost 13.6.5). -->
-    <PackageReference Include="Aspire.Hosting" Version="17.0.0" />
+    <PackageReference Include="Aspire.Hosting" Version="17.0.1" />
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="Grpc.Tools" VersionOverride="2.86.0" />
     <PackageReference Include="MessagePack" VersionOverride="3.1.12" />
     <PackageReference Include="Microsoft.SourceLink.GitHub" Version="11.0.100">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
