@@ -23,11 +23,20 @@ any kind) and restore them, without changing the durability contract.
 
 ### Implementation note (2026-12-07)
 
-The shipped mechanism is `BinaryDelta` (`Server.Core/Tenancy/BinaryDelta.cs`): a **fixed-block (64 KiB) byte diff**
-between a base full backup and the current database file. It reconstructs the exact file from base + changed blocks, so
-a differential/incremental stores only the delta **without any engine change** and without coupling to the page layout
-(robust across compacts). This supersedes the `GetChangeVersion`/`GetChangedPages` engine-API sketch below; the manifest
-fields (`kind`/`baseId`) still apply. Directory mode stays on `full`.
+`BinaryDelta` (`Server.Core/Tenancy/BinaryDelta.cs`) is a fixed-block (64 KiB) byte diff with `Compute`/`Apply` that
+reconstructs an exact file from base + changed blocks; it is unit-tested (`BinaryDeltaTests`) and valid for **offline or
+already-copied** files.
+
+**Blocker for the live case (2026-12-07):** a differential against a *running* single-file database cannot use it — the
+engine holds the live `.scdb` open and a direct read from the server layer fails with `UnauthorizedAccessException`
+(found while wiring `CreateDifferentialAsync`; the test registered a `.scdb` database and the read of the live file was
+denied). Computing a delta from the live file is therefore not possible at the server layer.
+
+Consequence: a correct live differential requires the **engine** to expose the changed pages — the original
+`GetChangeVersion()` / `GetChangedPages(sinceVersion)` sketch below — or a consistent-snapshot / copy API that reads
+through the engine while it owns the file. `BinaryDelta` then applies only to snapshots the engine hands out (and to
+restore, which reads already-copied backup files). Directory mode stays on `full`. Slice 1b is therefore blocked on that
+engine addition, not a server change.
 
 ## Engine API (minimal, no format change)
 
