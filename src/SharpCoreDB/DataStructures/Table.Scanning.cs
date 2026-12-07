@@ -269,6 +269,15 @@ public partial class Table
     /// </summary>
     internal bool MatchesWhere(Dictionary<string, object> row, string? where) => EvaluateWhere(row, where);
 
+    /// <summary>
+    /// Public predicate evaluator for the server-side read-through overlay (issue #613): evaluates
+    /// <paramref name="where"/> against <paramref name="row"/> with the same semantics as <c>ExecuteQuery</c>.
+    /// </summary>
+    /// <param name="row">The candidate row (column name → value).</param>
+    /// <param name="where">The SQL WHERE clause, or <c>null</c>/empty to match every row.</param>
+    /// <returns><c>true</c> when the row satisfies the predicate.</returns>
+    public bool MatchesPredicate(Dictionary<string, object> row, string? where) => EvaluateWhere(row, where);
+
     private bool EvaluateWhere(Dictionary<string, object> row, string? where)
     {
         if (string.IsNullOrEmpty(where)) return true;

@@ -12,16 +12,19 @@ each other, with per-session write buffering plus a read-your-writes overlay and
 ## The enabling finding
 
 `Table.EvaluateWhere(Dictionary<string, object> row, string where)` and `MatchesWhere`
-(`DataStructures/Table.Scanning.cs`) already evaluate a WHERE over a row dictionary. The overlay therefore does **not**
-need its own SQL evaluator.
+(`DataStructures/Table.Scanning.cs`) already evaluate a WHERE over a row dictionary, and the single-file path has its
+own `SingleFileTable.EvaluateCondition`. The overlay therefore does **not** need its own SQL evaluator — it needs a
+mode-agnostic predicate surface (see decision 2).
 
 ## Decisions (owner, 2026-12-07)
 
 1. **Auto-increment ids are visible at commit**, not at statement time: an in-transaction `SELECT` does not show a new
    id until commit. (Reserving ids at buffer time is deferred.)
-2. **Expose the evaluator through a `public` wrapper on `Table`** (`public bool MatchesWhere(Dictionary<string, object>
-   row, string? where)`) — an explicit contract rather than `InternalsVisibleTo`. Visibility only, no storage-semantics
-   change.
+2. **Expose the evaluator through `public MatchesPredicate(Dictionary<string, object> row, string? where)` wrappers on
+   both concrete table types** — `Table` (delegates to `EvaluateWhere`) and `SingleFileTable` (delegates to
+   `EvaluateCondition`). An explicit contract, and **no `ITable` change** (adding a member to the interface would break
+   every other implementer/mock). The overlay resolves whichever concrete type the hosted table is. Visibility only, no
+   storage-semantics change.
 
 ## Model (per-session `SessionTransaction`)
 
@@ -62,6 +65,6 @@ during commit.
 
 - New `src/SharpCoreDB.Server.Core/Transactions/`: `SessionTransactionCoordinator.cs`, `BufferedStatement.cs`,
   `StatementClassifier.cs`, `RowDelta.cs`, `OverlayEvaluator.cs`.
-- `Table.MatchesWhere` `public` wrapper (engine visibility only).
+- `public MatchesPredicate` wrappers on `Table` and `SingleFileTable` (engine visibility only; no `ITable` change).
 - Hooks in `DatabaseService` (`ExecuteNonQuery`, `ExecuteQuery`, `Begin`/`Commit`/`Rollback`) and
   `SessionManager.RemoveSessionAsync`.
