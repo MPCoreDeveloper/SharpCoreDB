@@ -54,6 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `DatabaseBackupService.Prune` deletes stale backup directories only after proving each resolved path stays inside the
   database's own backup root (`EnsureWithinRoot`). Pinned by `DatabaseBackupServiceTests.Prune_RetainsOnlyTheNewestBackups`
   and `Prune_WithKeepZero_DeletesNothing`. Incremental/differential backups remain (issue #612).
+- **Differential groundwork (#612): `BinaryDelta`.** A fixed-block (64 KiB) binary diff computes the changed blocks
+  between a base full backup and the current database file and reconstructs the exact file (`Compute`/`Apply`), so a
+  differential/incremental can store only the delta with **no engine change**. Pinned by `BinaryDeltaTests` (3).
+  Backup-service wiring (`CreateDifferential` + restore chaining) is the next slice.
 
 ### Changed (dependencies)
 - **MessagePack 3.1.12 → 4.0.0** in every pin (central `Directory.Packages.props`, `SharpCoreDB.AppHost`,
