@@ -979,6 +979,71 @@ public sealed class DatabaseService(
         return Task.FromResult(response);
     }
 
+    /// <summary>
+    /// Takes a full backup of a hosted database over gRPC (issue #572), mirroring
+    /// <c>POST /api/v1/backup/start</c>. Administrator only.
+    /// </summary>
+    public override async Task<StartBackupResponse> StartBackup(StartBackupRequest request, ServerCallContext context)
+    {
+        var backup = await new SharpCoreDB.Server.Core.Tenancy.DatabaseBackupService(_databaseRegistry)
+            .CreateAsync(request.Database, context.CancellationToken)
+            .ConfigureAwait(false);
+
+        return new StartBackupResponse { Backup = ToProto(backup) };
+    }
+
+    /// <summary>
+    /// Lists the backups on disk, newest first (issue #572), mirroring <c>GET /api/v1/backup/list</c>.
+    /// </summary>
+    public override Task<ListBackupsResponse> ListBackups(ListBackupsRequest request, ServerCallContext context)
+    {
+        var filter = string.IsNullOrWhiteSpace(request.Database) ? null : request.Database;
+        var backups = new SharpCoreDB.Server.Core.Tenancy.DatabaseBackupService(_databaseRegistry).List(filter);
+
+        var response = new ListBackupsResponse();
+        foreach (var backup in backups)
+        {
+            response.Backups.Add(ToProto(backup));
+        }
+
+        return Task.FromResult(response);
+    }
+
+    /// <summary>
+    /// Restores a full backup over a hosted database over gRPC (issue #572), mirroring
+    /// <c>POST /api/v1/backup/restore</c>. Administrator only — it replaces the live database files.
+    /// </summary>
+    public override async Task<RestoreBackupResponse> RestoreBackup(RestoreBackupRequest request, ServerCallContext context)
+    {
+        var result = await new SharpCoreDB.Server.Core.Tenancy.DatabaseBackupService(_databaseRegistry)
+            .RestoreAsync(request.Database, request.BackupId, context.CancellationToken)
+            .ConfigureAwait(false);
+
+        return new RestoreBackupResponse
+        {
+            Result = new RestoreInfo
+            {
+                Database = result.Database,
+                BackupId = result.BackupId,
+                RestoredPath = result.RestoredPath,
+                BytesRestored = result.BytesRestored,
+                Validated = result.Validated,
+                RolledBack = result.RolledBack,
+            },
+        };
+    }
+
+    private static BackupInfo ToProto(SharpCoreDB.Server.Core.Tenancy.DatabaseBackupInfo backup) =>
+        new()
+        {
+            Id = backup.Id,
+            Database = backup.Database,
+            Kind = backup.Kind,
+            CreatedUtc = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTimeOffset(backup.CreatedUtc),
+            SizeBytes = backup.SizeBytes,
+            Path = backup.Path,
+        };
+
     private static MetricData BuildMetric(
         string name,
         MetricType type,

@@ -44,6 +44,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `DatabaseBackupServiceTests` — 2 new cases (a restore puts the backed-up rows back and drops a post-backup change; an
   unknown backup id throws). Server suite 318/0.
 
+### Added (backups over gRPC, #572)
+- **`rpc StartBackup` / `ListBackups` / `RestoreBackup`** — the gRPC surface for the REST backup endpoints (issue #572's
+  title is "gRPC + REST"). `StartBackup` takes a full backup and returns `BackupInfo`; `ListBackups` returns the manifests
+  newest first; `RestoreBackup` restores over the live database and returns `RestoreInfo`. Administrator only —
+  `StartBackup`/`RestoreBackup` map to `Permission.CreateDatabase`, `ListBackups` to `Permission.ViewDiagnostics`; listed
+  in `GrpcCapabilityContract` / `GRPC_CAPABILITY_MATRIX`.
+- Pinned by `GrpcCapabilityContractTests.StartBackup_ThenListBackups_ContainsIt` and
+  `RbacServiceTests.BackupRpcs_AreAdministratorOnly`. Server suite 320/0.
+
 ### Not in this slice (#572 stays open)
 - **No scheduling, retention or incremental/differential backups**, and no gRPC RPC (the proto has none, and
   `GrpcCapabilityContract` must be updated when one is added).

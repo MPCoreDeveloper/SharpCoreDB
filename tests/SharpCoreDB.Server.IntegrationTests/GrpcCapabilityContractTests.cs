@@ -137,6 +137,16 @@ public sealed class GrpcCapabilityContractTests : IAsyncLifetime
         Assert.True(response.TotalRetained >= 1);
     }
 
+    [Fact]
+    public async Task StartBackup_ThenListBackups_ContainsIt()
+    {
+        var started = await _service.StartBackup(new StartBackupRequest { Database = "testdb" }, TestServerCallContext.Create());
+        Assert.False(string.IsNullOrEmpty(started.Backup.Id));
+
+        var list = await _service.ListBackups(new ListBackupsRequest { Database = "testdb" }, TestServerCallContext.Create());
+        Assert.Contains(list.Backups, backup => backup.Id == started.Backup.Id);
+    }
+
     private Dictionary<string, Func<Task>> Invocations() => new(StringComparer.Ordinal)
     {
         ["Connect"] = () => _service.Connect(new ConnectRequest(), TestServerCallContext.Create()),
@@ -168,5 +178,8 @@ public sealed class GrpcCapabilityContractTests : IAsyncLifetime
         ["GetActivity"] = () => _service.GetActivity(new GetActivityRequest(), TestServerCallContext.Create()),
         ["Explain"] = () => _service.Explain(new ExplainRequest { Sql = "SELECT * FROM t" }, TestServerCallContext.Create()),
         ["GetSecurityAudit"] = () => _service.GetSecurityAudit(new GetSecurityAuditRequest(), TestServerCallContext.Create()),
+        ["StartBackup"] = () => _service.StartBackup(new StartBackupRequest { Database = "testdb" }, TestServerCallContext.Create()),
+        ["ListBackups"] = () => _service.ListBackups(new ListBackupsRequest { Database = "testdb" }, TestServerCallContext.Create()),
+        ["RestoreBackup"] = () => _service.RestoreBackup(new RestoreBackupRequest { Database = "testdb", BackupId = "does-not-exist" }, TestServerCallContext.Create()),
     };
 }

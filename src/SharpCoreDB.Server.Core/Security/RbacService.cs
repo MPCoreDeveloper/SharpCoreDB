@@ -45,6 +45,10 @@ public sealed class RbacService(ILogger<RbacService> logger)
         ["DatabaseService/Explain"] = Permission.SchemaRead,
         // Issue #576: the audit payload names principals and databases, so it mirrors the admin-only REST endpoint.
         ["DatabaseService/GetSecurityAudit"] = Permission.ViewDiagnostics,
+        // Issue #572: backups copy the whole database and restore replaces its files — administrator only, like REST.
+        ["DatabaseService/StartBackup"] = Permission.CreateDatabase,
+        ["DatabaseService/ListBackups"] = Permission.ViewDiagnostics,
+        ["DatabaseService/RestoreBackup"] = Permission.CreateDatabase,
     };
 
     /// <summary>

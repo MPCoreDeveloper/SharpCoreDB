@@ -61,6 +61,9 @@ service DatabaseService {
   rpc GetActivity(GetActivityRequest) returns (GetActivityResponse);  // issue #573: live activity snapshot
   rpc Explain(ExplainRequest) returns (ExplainResponse);  // issue #569: versioned query plan
   rpc GetSecurityAudit(GetSecurityAuditRequest) returns (GetSecurityAuditResponse);  // issue #576: security audit stream
+  rpc StartBackup(StartBackupRequest) returns (StartBackupResponse);        // issue #572: full backup over gRPC
+  rpc ListBackups(ListBackupsRequest) returns (ListBackupsResponse);        // issue #572
+  rpc RestoreBackup(RestoreBackupRequest) returns (RestoreBackupResponse);  // issue #572
 }
 
 // ============================================================================
@@ -833,6 +836,55 @@ message SecurityAuditEvent {
   bool is_allowed = 7;
   string decision_code = 8;
   string reason = 9;
+}
+
+// ============================================================================
+// Backups (issue #572): the gRPC surface for create/list/restore, mirroring
+// the REST endpoints. Administrator only (a backup copies the whole database
+// and restore replaces its files).
+// ============================================================================
+
+message StartBackupRequest {
+  string database = 1;
+}
+
+message StartBackupResponse {
+  BackupInfo backup = 1;
+}
+
+message ListBackupsRequest {
+  string database = 1;  // empty = every hosted database
+}
+
+message ListBackupsResponse {
+  repeated BackupInfo backups = 1;
+}
+
+message RestoreBackupRequest {
+  string database = 1;
+  string backup_id = 2;
+}
+
+message RestoreBackupResponse {
+  RestoreInfo result = 1;
+}
+
+message BackupInfo {
+  string id = 1;
+  string database = 2;
+  string kind = 3;
+  google.protobuf.Timestamp created_utc = 4;
+  int64 size_bytes = 5;
+  string path = 6;
+}
+
+message RestoreInfo {
+  string database = 1;
+  string backup_id = 2;
+  string restored_path = 3;
+  int64 bytes_restored = 4;
+  bool validated = 5;
+  bool rolled_back = 6;
 }
 
 // ============================================================================
