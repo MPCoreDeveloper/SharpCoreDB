@@ -220,6 +220,16 @@
       "timeout-minutes": 20
     },
     {
+      "name": "server-binarydelta",
+      "tier": "pr",
+      "project": "SharpCoreDB.Server.Core.csproj",
+      "run-from": "tests/SharpCoreDB.Server.IntegrationTests",
+      "test-projects": ["SharpCoreDB.Server.IntegrationTests.csproj"],
+      "test-case-filter": "FullyQualifiedName~BinaryDeltaTests",
+      "mutate": ["**/src/SharpCoreDB.Server.Core/Tenancy/BinaryDelta.cs"],
+      "timeout-minutes": 20
+    },
+    {
       "name": "engine-sqlfunctions",
       "tier": "nightly",
       "project": "SharpCoreDB.csproj",
