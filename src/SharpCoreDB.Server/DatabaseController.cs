@@ -553,6 +553,53 @@ public sealed class DatabaseController(
         Ok(new DatabaseBackupService(databaseRegistry).List(database));
 
     /// <summary>
+    /// Restores a full backup over a hosted database (issue #572, restore slice). Administrator only — it replaces the
+    /// live database files.
+    /// </summary>
+    /// <param name="database">The hosted database name.</param>
+    /// <param name="backupId">The backup id (from backup/list).</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>What was restored.</returns>
+    [HttpPost("backup/restore")]
+    [Authorize(Roles = "admin")]
+    [ValidateAntiForgeryToken]
+    [ProducesResponseType(typeof(DatabaseRestoreInfo), 200)]
+    [ProducesResponseType(typeof(ErrorResponse), 400)]
+    public async Task<IActionResult> RestoreBackupAsync(
+        [FromQuery] string database,
+        [FromQuery] string backupId,
+        CancellationToken cancellationToken = default)
+    {
+        var safeDatabaseForLog = (database ?? string.Empty)
+            .Replace("\r", string.Empty)
+            .Replace("\n", string.Empty);
+
+        if (string.IsNullOrWhiteSpace(database) || string.IsNullOrWhiteSpace(backupId))
+        {
+            return BadRequest(new ErrorResponse { Error = "Database and backupId are required", Code = "INVALID_ARGUMENTS", Details = "Pass ?database=<name>&backupId=<id>" });
+        }
+
+        try
+        {
+            var result = await new DatabaseBackupService(databaseRegistry)
+                .RestoreAsync(database, backupId, cancellationToken)
+                .ConfigureAwait(false);
+
+            return Ok(result);
+        }
+        catch (InvalidOperationException ex)
+        {
+            // The database is not hosted, or the backup id is not one of its backups.
+            return BadRequest(new ErrorResponse { Error = "Restore rejected", Code = "RESTORE_REJECTED", Details = ex.Message });
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Restore failed for '{Database}'", safeDatabaseForLog);
+            return StatusCode(500, new ErrorResponse { Error = "Restore failed", Code = "RESTORE_ERROR", Details = ex.Message });
+        }
+    }
+
+    /// <summary>
     /// Gets what the server is executing right now — the queries in flight and the transaction conflicts — for the
     /// Operate view (issue #573). Administrator only: the payload names sessions, users and a SQL preview.
     /// </summary>
