@@ -238,6 +238,10 @@ public sealed class SessionManager(
         }
 
         session.ActiveTransactionId = null;
+
+        // Issue #564: a session that owned the database's storage transaction must release the gate so the next
+        // writer is not blocked until the gate times out.
+        session.DatabaseInstance.TransactionGate.ReleaseOwnership(sessionId);
     }
 
     /// <summary>

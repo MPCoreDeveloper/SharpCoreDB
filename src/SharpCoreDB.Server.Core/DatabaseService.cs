@@ -44,6 +44,135 @@ public sealed class DatabaseService(
     private readonly RowLevelPolicyEngine? _rowLevelPolicyEngine = rowLevelPolicyEngine;
 
     /// <summary>
+    /// How long a session waits for another transaction on the same database to release before failing (issue #564).
+    /// </summary>
+    private static readonly TimeSpan TransactionGateTimeout = TimeSpan.FromSeconds(10);
+
+    private const string TransactionBusyMessage =
+        "Another transaction is active on this database. Retry after it commits or rolls back.";
+
+    private static RpcException TransactionBusy() =>
+        new(new Status(StatusCode.FailedPrecondition, TransactionBusyMessage));
+
+    /// <summary>
+    /// Executes a write under the database's transaction gate (issue #564). A session with an active transaction takes
+    /// ownership of the single storage transaction on its first write and keeps it until commit/rollback; a
+    /// non-transactional write runs alone, so it never executes inside another session's open transaction.
+    /// </summary>
+    /// <param name="session">The writing session.</param>
+    /// <param name="connection">A pooled connection to the session's database.</param>
+    /// <param name="sql">The SQL statement.</param>
+    /// <param name="parameters">Bound parameters.</param>
+    /// <param name="context">The call context.</param>
+    /// <returns>The engine's affected-row count.</returns>
+    private async Task<int> ExecuteWriteAsync(
+        ClientSession session,
+        PooledConnection connection,
+        string sql,
+        Dictionary<string, object?> parameters,
+        ServerCallContext context)
+    {
+        var gate = session.DatabaseInstance.TransactionGate;
+
+        if (session.HasActiveTransaction)
+        {
+            if (!gate.IsOwner(session.SessionId))
+            {
+                if (!await gate.AcquireOwnershipAsync(session.SessionId, TransactionGateTimeout, context.CancellationToken).ConfigureAwait(false))
+                {
+                    // Issue #573: record the conflict so Operate can show which session is blocked and who holds it.
+                    ManagementActivityRegistry.RecordTransactionConflict(
+                        session.SessionId,
+                        session.DatabaseInstance.Configuration.Name,
+                        session.UserName,
+                        FindTransactionHolder(session));
+
+                    throw TransactionBusy();
+                }
+
+                try
+                {
+                    connection.Database.BeginStorageTransactionOnly();
+                }
+                catch
+                {
+                    gate.ReleaseOwnership(session.SessionId);
+                    throw;
+                }
+            }
+
+            connection.Database.ExecuteSQL(sql, parameters);
+            return connection.Database.GetLastChanges();
+        }
+
+        if (!await gate.EnterAsync(TransactionGateTimeout, context.CancellationToken).ConfigureAwait(false))
+        {
+            throw TransactionBusy();
+        }
+
+        try
+        {
+            connection.Database.ExecuteSQL(sql, parameters);
+            return connection.Database.GetLastChanges();
+        }
+        finally
+        {
+            gate.Exit();
+        }
+    }
+
+    /// <summary>
+    /// Ends a session's transaction (issue #564): commits or rolls back the storage transaction it owns, releases the
+    /// database gate, and clears the session's transaction id. A transaction that never wrote owns no storage
+    /// transaction, so it only clears the id.
+    /// </summary>
+    /// <param name="session">The session ending its transaction.</param>
+    /// <param name="context">The call context.</param>
+    /// <param name="commit">Whether to commit (<c>true</c>) or roll back (<c>false</c>).</param>
+    private async Task EndTransactionAsync(ClientSession session, ServerCallContext context, bool commit)
+    {
+        var gate = session.DatabaseInstance.TransactionGate;
+
+        if (gate.IsOwner(session.SessionId))
+        {
+            await using var connection = await session.DatabaseInstance.GetConnectionAsync(context.CancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                if (commit)
+                {
+                    connection.Database.CommitStorageTransaction();
+                }
+                else
+                {
+                    connection.Database.RollbackStorageTransaction();
+                }
+            }
+            catch
+            {
+                if (commit)
+                {
+                    try
+                    {
+                        connection.Database.RollbackStorageTransaction();
+                    }
+                    catch (Exception rollbackEx)
+                    {
+                        _logger.LogWarning(rollbackEx, "Rollback after a failed commit failed for session {SessionId}", session.SessionId);
+                    }
+                }
+
+                gate.ReleaseOwnership(session.SessionId);
+                throw;
+            }
+
+            gate.ReleaseOwnership(session.SessionId);
+        }
+
+        session.ActiveTransactionId = null;
+    }
+
+    /// <summary>
     /// Establishes a database connection and creates a session.
     /// Authenticates user credentials and returns a JWT token with RBAC role claims.
     /// </summary>
@@ -295,6 +424,22 @@ public sealed class DatabaseService(
 
         var sql = request.Sql;
 
+        // Issue #564: a session with an active transaction that does not own the database's storage transaction
+        // must not read while another session's transaction is open — that read would see uncommitted rows. Wait
+        // (bounded) for the owner to commit or roll back. The owner reads its own writes directly, and a
+        // non-transactional read is unchanged.
+        var transactionGate = session.DatabaseInstance.TransactionGate;
+        var gateEntered = false;
+        if (session.HasActiveTransaction && !transactionGate.IsOwner(session.SessionId))
+        {
+            if (!await transactionGate.EnterAsync(TransactionGateTimeout, context.CancellationToken).ConfigureAwait(false))
+            {
+                throw TransactionBusy();
+            }
+
+            gateEntered = true;
+        }
+
         try
         {
             var executionStart = Stopwatch.GetTimestamp();
@@ -453,6 +598,13 @@ public sealed class DatabaseService(
             _metricsCollector.RecordFailedRequest(method, "INVALID_OPERATION");
             throw new RpcException(new Status(StatusCode.Internal, ex.Message));
         }
+        finally
+        {
+            if (gateEntered)
+            {
+                transactionGate.Exit();
+            }
+        }
     }
 
     private MetricsCollector GetMetricsCollector()
@@ -530,13 +682,7 @@ public sealed class DatabaseService(
                 }
             }
 
-            connection.Database.ExecuteSQL(sql, parameters);
-
-            // Issue #557: return the engine's own affected-row count (SQLite changes() parity) instead of guessing
-            // from a pre-count query. The pre-count double-ran the predicate, raced concurrent writers, and reported
-            // 1 for any INSERT and 0 for a multi-row UPDATE. GetLastChanges() is what the local ADO.NET provider uses
-            // and the embedded API reports per statement.
-            var rowsAffected = connection.Database.GetLastChanges();
+            var rowsAffected = await ExecuteWriteAsync(session, connection, sql, parameters, context).ConfigureAwait(false);
 
             var executionTime = Stopwatch.GetElapsedTime(executionStart);
             var elapsed = Stopwatch.GetElapsedTime(start);
@@ -547,6 +693,10 @@ public sealed class DatabaseService(
                 RowsAffected = rowsAffected,
                 ExecutionTimeMs = executionTime.TotalMilliseconds
             };
+        }
+        catch (RpcException)
+        {
+            throw;
         }
         catch (TenantQuotaExceededException ex)
         {
@@ -651,42 +801,19 @@ public sealed class DatabaseService(
             throw new RpcException(new Status(StatusCode.FailedPrecondition, "A transaction is already active on this session."));
         }
 
-        await using var connection = await session.DatabaseInstance.GetConnectionAsync(context.CancellationToken).ConfigureAwait(false);
+        // Issue #564: a transaction is logical when it begins — no storage transaction is opened here, so two
+        // sessions can begin at the same time. The first write takes ownership of the database's single storage
+        // transaction (see ExecuteNonQuery); commit and rollback release it, and session removal releases it too.
+        var transactionId = Guid.NewGuid().ToString();
+        session.ActiveTransactionId = transactionId;
 
-        try
+        _logger.LogDebug("Transaction {TransactionId} begun for session {SessionId}", transactionId, session.SessionId);
+
+        return new BeginTxResponse
         {
-            // Issue #560: actually begin a storage-level transaction on the shared engine rather than only minting an
-            // id. Statements issued on this session run inside it; CommitTransaction persists them and
-            // RollbackTransaction discards them.
-            connection.Database.BeginStorageTransactionOnly();
-
-            var transactionId = Guid.NewGuid().ToString();
-            session.ActiveTransactionId = transactionId;
-
-            return new BeginTxResponse
-            {
-                TransactionId = transactionId,
-                StartTime = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTimeOffset(DateTimeOffset.UtcNow)
-            };
-        }
-        catch (InvalidOperationException ex)
-        {
-            // Only one storage transaction may be open per database; surface the conflict as a precondition failure.
-            // Issue #573: record it, so Operate can show which session is blocked and who holds the transaction.
-            ManagementActivityRegistry.RecordTransactionConflict(
-                session.SessionId,
-                session.DatabaseInstance.Configuration.Name,
-                session.UserName,
-                FindTransactionHolder(session));
-
-            _logger.LogWarning(ex, "Begin transaction rejected for session {SessionId}", request.SessionId);
-            throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Begin transaction failed for session {SessionId}", request.SessionId);
-            throw new RpcException(new Status(StatusCode.Internal, ex.Message));
-        }
+            TransactionId = transactionId,
+            StartTime = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTimeOffset(DateTimeOffset.UtcNow)
+        };
     }
 
     /// <summary>
@@ -711,14 +838,11 @@ public sealed class DatabaseService(
             throw new RpcException(new Status(StatusCode.FailedPrecondition, "Transaction id does not match the session's active transaction."));
         }
 
-        await using var connection = await session.DatabaseInstance.GetConnectionAsync(context.CancellationToken).ConfigureAwait(false);
-
         try
         {
-            // Issue #560: commit the storage transaction begun by BeginTransaction. The engine flushes the WAL and
-            // the rows become durable for every subsequent session.
-            connection.Database.CommitStorageTransaction();
-            session.ActiveTransactionId = null;
+            // Issue #564: only a transaction that took ownership of the storage transaction (by writing) has
+            // anything to commit. A read-only transaction simply releases its id.
+            await EndTransactionAsync(session, context, commit: true).ConfigureAwait(false);
 
             return new CommitTxResponse { Success = true };
         }
@@ -751,14 +875,11 @@ public sealed class DatabaseService(
             throw new RpcException(new Status(StatusCode.FailedPrecondition, "Transaction id does not match the session's active transaction."));
         }
 
-        await using var connection = await session.DatabaseInstance.GetConnectionAsync(context.CancellationToken).ConfigureAwait(false);
-
         try
         {
-            // Issue #560: discard everything written since BeginTransaction. The engine tombstones the rows the
-            // transaction inserted (so a reopen cannot resurrect them) and rolls the storage buffer back.
-            connection.Database.RollbackStorageTransaction();
-            session.ActiveTransactionId = null;
+            // Issue #564: a transaction that never wrote has no storage transaction to roll back — discard its id.
+            // A transaction that did write rolls the engine's storage transaction back and releases the gate.
+            await EndTransactionAsync(session, context, commit: false).ConfigureAwait(false);
 
             return new RollbackTxResponse { Success = true };
         }
