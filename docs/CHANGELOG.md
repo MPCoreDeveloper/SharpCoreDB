@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Quality: a `server-transactions` Stryker slice now targets `DatabaseTransactionGate` with fast unit tests
   (`DatabaseTransactionGateTests`); measured 88.89 % (8/9, the one survivor an equivalent `ConfigureAwait(false)`
   mutant). Codecov/coverage already cover the integration path through `PerSessionTransactionIsolationTests`.
+- Groundwork for slice 2 (#613): a public, mode-agnostic `MatchesPredicate` on `Table` and `SingleFileTable` exposes the
+  engine's WHERE evaluator for the server-side read-through overlay (no `ITable` change). Design in
+  `docs/server/SLICE2_OVERLAY_DESIGN.md`.
 
 ### Quality (SonarCloud security)
 - Triaged the **10 open `VULNERABILITY` findings on `master`** — all false positives (sanitized/engine-internal paths

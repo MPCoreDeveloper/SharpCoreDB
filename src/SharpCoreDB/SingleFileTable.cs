@@ -2320,6 +2320,16 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         return false;
     }
 
+    /// <summary>
+    /// Public predicate evaluator for the server-side read-through overlay (issue #613); same semantics as the
+    /// single-file query path's <c>EvaluateCondition</c>.
+    /// </summary>
+    /// <param name="row">The candidate row (column name → value).</param>
+    /// <param name="where">The SQL WHERE clause, or <c>null</c>/empty to match every row.</param>
+    /// <returns><c>true</c> when the row satisfies the predicate.</returns>
+    public bool MatchesPredicate(Dictionary<string, object> row, string? where) =>
+        string.IsNullOrWhiteSpace(where) || EvaluateCondition(row, where);
+
     private bool EvaluateCondition(Dictionary<string, object> row, string condition)
     {
         var trimmedCondition = condition.Trim();
