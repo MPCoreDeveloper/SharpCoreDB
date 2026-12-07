@@ -272,6 +272,12 @@ pwsh scripts/run-mutation-matrix.ps1 -AggregateOnly       # re-render the summar
   (`ConfigureAwait(true)` behaves identically here), reproduced by hand as the rule above requires. Ungated
   (informational) until the scope has been stable for a few runs.
 
+- `server-binarydelta` (2026-12-07) covers `Server.Core/Tenancy/BinaryDelta.cs` (the fixed-block diff for differential
+  backups, #612) with `FullyQualifiedName~BinaryDeltaTests`. Measured **73.91 % — 50 killed / 16 survived / 2
+  no-coverage over 69 mutants in 58 s**. The remaining survivors are equivalent or structural (the "a block changed"
+  conditional and the `File.Exists(base)` branch whose both sides reconstruct the same bytes); the tests pin the exact
+  bytes, guards, missing-base, grow/shrink/truncate and missing-directory paths. Ungated (informational).
+
 ### `engine-metadata`, first run (2026-12-05) — and what it found
 
 `pwsh scripts/run-mutation-matrix.ps1 -Slice engine-metadata` over the five files (654 mutants in scope, 1 033 s):
