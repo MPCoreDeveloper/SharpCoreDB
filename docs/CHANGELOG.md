@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   predicate evaluator, which the engine does not expose yet. See `docs/server/PER_SESSION_TRANSACTION_ISOLATION.md`.
 - Pinned by `PerSessionTransactionIsolationTests` (4 cases: concurrent begin, read-your-writes + rollback, commit
   visibility, serialized sequential transactions). Server suite 324/0.
+- Quality: a `server-transactions` Stryker slice now targets `DatabaseTransactionGate` with fast unit tests
+  (`DatabaseTransactionGateTests`); measured 88.89 % (8/9, the one survivor an equivalent `ConfigureAwait(false)`
+  mutant). Codecov/coverage already cover the integration path through `PerSessionTransactionIsolationTests`.
 
 ### Added (backups, #572)
 - **`DatabaseBackupService`** (`SharpCoreDB.Server.Core.Tenancy`) — a full backup is: `IDatabase.Flush()` (WAL and table
