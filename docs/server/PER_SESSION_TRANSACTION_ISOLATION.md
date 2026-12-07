@@ -1,6 +1,6 @@
 # Per-session transaction isolation — design note (tracked from #563)
 
-**Status:** B1-b chosen — detailed design below · **Tracked as [#564](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/564)** · **Not implemented**
+**Status:** Slice 1 implemented (logical begin + serialized write-transaction ownership) · **Tracked as [#564](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/564)** · Buffered read-through overlay deferred
 
 ## Why this note exists
 
@@ -64,8 +64,28 @@ guarantee that an abandoned session can never poison the database. B2 stays a re
 
 ## B1-b — chosen design (detailed)
 
-Direction chosen: **B1-b** (per-session write buffer + read-through overlay). The three open questions are resolved
-for slice 1 with the defaults below and can be revisited later.
+Direction chosen: **B1-b** (per-session write buffer + read-through overlay). The sections below describe that
+target. Slice 1 implements the safe half of it — logical begin plus serialized write-transaction ownership — because
+the buffered overlay needs a per-session evaluator the engine does not have yet (see "Slice 1 implemented model").
+
+### Slice 1 implemented model (what actually ships)
+
+The first slice keeps the engine's proven single storage transaction and makes *beginning* concurrent:
+
+- **Begin is logical** — `BeginTransaction` opens no storage transaction, so two sessions can begin at the same time.
+- **First write takes ownership** — that write takes the per-database `DatabaseTransactionGate` and calls
+  `BeginStorageTransactionOnly()`; the owner reads its own uncommitted writes through the engine.
+- **Everyone else is serialized** — any other statement (transaction or not) enters the gate for its duration and
+  waits (bounded, 10s) for the owner to commit or roll back, so it never observes uncommitted rows and never executes
+  inside another session's transaction. This also closes the old window where a non-transactional write could join an
+  open transaction.
+- **Commit / rollback / session removal release the gate**; a read-only transaction commits or rolls back trivially.
+
+The buffered read-through overlay (writes gathered per session and applied only at commit) is **deferred**: serving
+`read-your-writes` for arbitrary `SELECT` without the engine requires either an in-memory shadow database or a
+reusable predicate evaluator, and the engine currently exposes neither. Building it half-way would trade correctness
+for a claim the code cannot back, so slice 1 lands the correct, serialized model and slice 2 can revisit buffering if
+an evaluator/shadow is added.
 
 ### Semantics
 
@@ -126,10 +146,10 @@ for slice 1 with the defaults below and can be revisited later.
 ### Slices
 
 - **Slice 0** — this design note.
-- **Slice 1** — coordinator skeleton, INSERT buffering, read-your-writes for a same-table `SELECT`, commit/rollback,
-  and the red-first harness `PerSessionTransactionIsolationTests`.
-- **Slice 2** — `UPDATE`/`DELETE` deltas and overlay.
-- **Slice 3** — statement ordering, buffer cap, docs and the capability matrix.
+- **Slice 1** — *implemented*: logical begin, per-database `DatabaseTransactionGate`, lazy write-transaction ownership,
+  serialized execution, commit/rollback/removal release, and `PerSessionTransactionIsolationTests` (4 cases).
+- **Slice 2** — optional buffered read-through overlay (needs an in-memory shadow engine or a reusable predicate
+  evaluator first); only if the serialization window proves to be a real bottleneck.
 
 ### Acceptance tests (red first, land with slice 1)
 
@@ -142,6 +162,10 @@ for slice 1 with the defaults below and can be revisited later.
 7. The non-transactional path is unchanged (existing suites, reopen matrix, format canaries, write-path gate).
 
 ## What already ships (so this note cannot be read as "nothing was done")
+
+- **Slice 1 of the design** (#564): `BeginTransaction` is logical (concurrent begin), the first write takes the
+  per-database `DatabaseTransactionGate`, other statements serialize behind it, and commit/rollback/removal release
+  it. Pinned by `PerSessionTransactionIsolationTests`.
 
 - `SessionManager.RemoveSessionAsync` rolls back an active storage transaction on every removal path.
 - `SessionReaperService` schedules the 30-minute expiry sweep.

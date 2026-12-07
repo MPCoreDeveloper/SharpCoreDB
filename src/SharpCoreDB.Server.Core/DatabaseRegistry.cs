@@ -432,6 +432,11 @@ public sealed class DatabaseInstance(
     private ConnectionPool? _connectionPool;
 
     /// <summary>
+    /// Gets the gate that serializes access to this database's single storage transaction (issue #564).
+    /// </summary>
+    public DatabaseTransactionGate TransactionGate { get; } = new();
+
+    /// <summary>
     /// Gets the database configuration.
     /// </summary>
     public DatabaseInstanceConfiguration Configuration => _config;

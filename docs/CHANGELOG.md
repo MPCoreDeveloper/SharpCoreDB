@@ -11,6 +11,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > studio could not offer Operate › Backup. This is the **first slice**: create + list, REST-only. Restore, scheduling
 > and the incremental/differential kinds are not in it, which is why #572 stays open.
 
+### Added (per-session transactions, #564 slice 1)
+- **`BeginTransaction` is logical.** It no longer opens the engine's single storage transaction, so two sessions can
+  begin at the same time (the #564 headline). The first write in a transaction takes a per-database
+  `DatabaseTransactionGate` and begins the storage transaction; the owner reads its own uncommitted writes, and
+  commit, rollback and session removal release the gate.
+- **Everything else serializes behind the owner.** Any other statement — transaction or not — waits (bounded, 10s) for
+  the owner to commit or roll back instead of executing inside another session's transaction or reading its uncommitted
+  rows. This also closes the old window where a non-transactional write could join an open transaction.
+- The buffered read-through overlay (the fuller B1-b) is deferred: it needs an in-memory shadow engine or a reusable
+  predicate evaluator, which the engine does not expose yet. See `docs/server/PER_SESSION_TRANSACTION_ISOLATION.md`.
+- Pinned by `PerSessionTransactionIsolationTests` (4 cases: concurrent begin, read-your-writes + rollback, commit
+  visibility, serialized sequential transactions). Server suite 324/0.
+
 ### Added (backups, #572)
 - **`DatabaseBackupService`** (`SharpCoreDB.Server.Core.Tenancy`) — a full backup is: `IDatabase.Flush()` (WAL and table
   metadata checkpoint), copy the database path to `<database root>/backups/<utc>-full-<random>/`, write a
