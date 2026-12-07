@@ -45,6 +45,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   database's own backup root (`EnsureWithinRoot`). Pinned by `DatabaseBackupServiceTests.Prune_RetainsOnlyTheNewestBackups`
   and `Prune_WithKeepZero_DeletesNothing`. Incremental/differential backups remain (issue #612).
 
+### Changed (dependencies)
+- **MessagePack 3.1.12 → 4.0.0** in every pin (central `Directory.Packages.props`, `SharpCoreDB.AppHost`,
+  `SharpCoreDB.Aspire.Hosting`; #611). The Aspire/StreamJsonRpc stack is not run by the unit suites, so
+  `MessagePackRuntimeSmokeTests` now pins that the resolved assembly is really 4.x and that it loads and round-trips
+  at runtime (#615) — a future bump can no longer break it silently.
+
 ### Added (backups, #572)
 - **`DatabaseBackupService`** (`SharpCoreDB.Server.Core.Tenancy`) — a full backup is: `IDatabase.Flush()` (WAL and table
   metadata checkpoint), copy the database path to `<database root>/backups/<utc>-full-<random>/`, write a

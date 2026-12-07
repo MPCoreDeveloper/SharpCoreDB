@@ -24,6 +24,9 @@
 
     <!-- ASP.NET Core test host for in-process gRPC server -->
     <PackageReference Include="Grpc.AspNetCore" />
+
+    <!-- Issue #615: runtime smoke for the MessagePack 4.0.0 override used by the Aspire/StreamJsonRpc stack -->
+    <PackageReference Include="MessagePack" />
   </ItemGroup>
 
   <ItemGroup>
