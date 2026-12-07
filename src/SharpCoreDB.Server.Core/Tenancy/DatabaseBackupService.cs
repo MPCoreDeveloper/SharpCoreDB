@@ -161,6 +161,13 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
         ArgumentException.ThrowIfNullOrWhiteSpace(databaseName);
         ArgumentException.ThrowIfNullOrWhiteSpace(backupId);
 
+        var safeDatabaseName = databaseName
+            .Replace("\r", string.Empty)
+            .Replace("\n", string.Empty);
+        var safeBackupId = backupId
+            .Replace("\r", string.Empty)
+            .Replace("\n", string.Empty);
+
         var instance = registry.GetDatabase(databaseName)
             ?? throw new InvalidOperationException($"Database '{databaseName}' is not hosted.");
 
@@ -195,8 +202,8 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
 
             logger?.LogInformation(
                 "Restored database '{Database}' from backup '{BackupId}' ({Bytes} bytes)",
-                databaseName,
-                backupId,
+                safeDatabaseName,
+                safeBackupId,
                 backup.SizeBytes);
 
             return new DatabaseRestoreInfo(databaseName, backup.Id, target, backup.SizeBytes, Validated: true, RolledBack: false);
@@ -221,7 +228,7 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
                 }
                 catch (Exception rollbackEx)
                 {
-                    logger?.LogError(rollbackEx, "Rollback of database '{Database}' also failed", databaseName);
+                    logger?.LogError(rollbackEx, "Rollback of database '{Database}' also failed", safeDatabaseName);
                 }
             }
 
