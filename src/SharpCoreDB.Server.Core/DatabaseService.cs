@@ -96,7 +96,7 @@ public sealed class DatabaseService(
                 throw TransactionBusy();
             }
 
-            connection.Database.ExecuteSQL(sql, parameters);
+            await connection.Database.ExecuteSQLAsync(sql, parameters, context.CancellationToken).ConfigureAwait(false);
             return connection.Database.GetLastChanges();
         }
 
@@ -107,7 +107,7 @@ public sealed class DatabaseService(
 
         try
         {
-            connection.Database.ExecuteSQL(sql, parameters);
+            await connection.Database.ExecuteSQLAsync(sql, parameters, context.CancellationToken).ConfigureAwait(false);
             return connection.Database.GetLastChanges();
         }
         finally
@@ -128,15 +128,10 @@ public sealed class DatabaseService(
     {
         var gate = session.DatabaseInstance.TransactionGate;
 
-        // Issue #613: a buffered-but-not-yet-materialised transaction is flushed before commit; on rollback the buffer is
-        // simply discarded because nothing was applied to the engine.
-        if (commit && !session.StorageTransactionOpen && session.PendingInserts is { Count: > 0 })
+        // Issue #613: a buffered-but-not-yet-materialised transaction is flushed before commit.
+        if (commit)
         {
-            await using var materializeConnection = await session.DatabaseInstance.GetConnectionAsync(context.CancellationToken).ConfigureAwait(false);
-            if (!await Transactions.TransactionCoordinator.MaterializeAsync(session, materializeConnection, context.CancellationToken).ConfigureAwait(false))
-            {
-                throw TransactionBusy();
-            }
+            await MaterializeBeforeCommitAsync(session, context).ConfigureAwait(false);
         }
 
         if (session.StorageTransactionOpen || gate.IsOwner(session.SessionId))
@@ -178,6 +173,26 @@ public sealed class DatabaseService(
         session.PendingInserts = null;
         session.StorageTransactionOpen = false;
         session.ActiveTransactionId = null;
+    }
+
+    /// <summary>
+    /// Flushes a buffered-but-not-yet-materialised transaction before commit (issue #613). Split out of
+    /// <see cref="EndTransactionAsync"/> to keep that method's cognitive complexity low.
+    /// </summary>
+    /// <param name="session">The session ending its transaction.</param>
+    /// <param name="context">The call context.</param>
+    private async Task MaterializeBeforeCommitAsync(ClientSession session, ServerCallContext context)
+    {
+        if (session.StorageTransactionOpen || session.PendingInserts is not { Count: > 0 })
+        {
+            return;
+        }
+
+        await using var connection = await session.DatabaseInstance.GetConnectionAsync(context.CancellationToken).ConfigureAwait(false);
+        if (!await Transactions.TransactionCoordinator.MaterializeAsync(session, connection, context.CancellationToken).ConfigureAwait(false))
+        {
+            throw TransactionBusy();
+        }
     }
 
     /// <summary>
