@@ -101,6 +101,20 @@ public sealed class PerSessionTransactionIsolationTests : IAsyncLifetime
         Assert.Equal(2, bothRows);
     }
 
+    [Fact]
+    public async Task RolledBackWrite_IsNeverVisibleToAnotherSession()
+    {
+        var sessionTwo = await _fixture.CreateSessionAsync();
+        var begin = await BeginAsync(_sessionOne);
+
+        await InsertAsync(_sessionOne, "INSERT INTO tx_iso VALUES (7105, 'e')");
+        await RollbackAsync(_sessionOne, begin.TransactionId);
+
+        // Another session (non-transactional) must never observe the rolled-back write.
+        var otherSessionView = await QueryRowCountAsync(sessionTwo, "SELECT * FROM tx_iso WHERE id = 7105");
+        Assert.Equal(0, otherSessionView);
+    }
+
     private Task<BeginTxResponse> BeginAsync(string sessionId) =>
         _service.BeginTransaction(
             new BeginTxRequest { SessionId = sessionId, IsolationLevel = IsolationLevel.ReadCommitted },
