@@ -53,8 +53,8 @@ public sealed record DatabaseRestoreInfo(
 /// here reaches into the storage format.
 /// </para>
 /// <para>
-/// <b>Scope:</b> <see cref="CreateAsync"/>, <see cref="List"/> and <see cref="RestoreAsync"/> (full backups only).
-/// Scheduling, retention and incremental/differential backups are <b>not</b> implemented, which is why #572 stays open.
+/// <b>Scope:</b> <see cref="CreateAsync"/>, <see cref="List"/>, <see cref="RestoreAsync"/> and <see cref="Prune"/>
+/// (full backups only). Incremental/differential backups are not implemented (issue #612).
 /// </para>
 /// </summary>
 public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<DatabaseBackupService>? logger = null)
@@ -136,6 +136,51 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
 
         backups.Sort(static (left, right) => right.CreatedUtc.CompareTo(left.CreatedUtc));
         return backups;
+    }
+
+    /// <summary>
+    /// Applies retention: keeps the newest <paramref name="keep"/> backups for a database and deletes the rest
+    /// (issue #612). A <paramref name="keep"/> of <c>0</c> disables retention and deletes nothing.
+    /// </summary>
+    /// <param name="databaseName">The hosted database.</param>
+    /// <param name="keep">How many backups to keep, newest first.</param>
+    /// <returns>The ids of the backups that were deleted.</returns>
+    /// <exception cref="InvalidOperationException">The database is not hosted.</exception>
+    public IReadOnlyList<string> Prune(string databaseName, int keep)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(databaseName);
+        ArgumentOutOfRangeException.ThrowIfNegative(keep);
+
+        if (keep == 0)
+        {
+            return [];
+        }
+
+        var instance = registry.GetDatabase(databaseName)
+            ?? throw new InvalidOperationException($"Database '{databaseName}' is not hosted.");
+        var root = BackupRoot(instance.Configuration.DatabasePath);
+
+        List<string> deleted = [];
+        foreach (var stale in List(databaseName).Skip(keep))
+        {
+            var directory = Path.GetDirectoryName(stale.Path);
+            if (directory is null)
+            {
+                continue;
+            }
+
+            // Containment first: a backup directory is always under the database's own backup root; refuse anything
+            // else, so retention can never delete outside the tree it created.
+            EnsureWithinRoot(root, directory);
+
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+                deleted.Add(stale.Id);
+            }
+        }
+
+        return deleted;
     }
 
     /// <summary>

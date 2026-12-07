@@ -86,6 +86,9 @@ public sealed class ServerConfiguration
     /// <summary>Tenant quota policy configuration.</summary>
     public TenantQuotaConfiguration TenantQuotas { get; init; } = new();
 
+    /// <summary>Scheduled-backup and retention configuration (issue #612).</summary>
+    public BackupConfiguration Backups { get; init; } = new();
+
     /// <summary>Optional projection runtime configuration for server-hosted projection execution.</summary>
     public ProjectionRuntimeConfiguration Projections { get; init; } = new();
 }

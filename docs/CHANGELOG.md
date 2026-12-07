@@ -8,8 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 > **Issue #572 — the server can take a full backup.** There was no backup or restore management surface at all, so a
-> studio could not offer Operate › Backup. This is the **first slice**: create + list, REST-only. Restore, scheduling
-> and the incremental/differential kinds are not in it, which is why #572 stays open.
+> studio could not offer Operate › Backup. Create + list + restore now ship over both REST and gRPC. Scheduling,
+> retention and the incremental/differential kinds remain and are tracked in #612.
 
 ### Added (per-session transactions, #564 slice 1)
 - **`BeginTransaction` is logical.** It no longer opens the engine's single storage transaction, so two sessions can
@@ -34,6 +34,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added a **weekly `schedule`** (`0 3 * * 1`) to `ci.yml` so the SonarCloud analysis re-runs on a fixed cadence even
   without a push (`coverage` skips on the scheduled run to bound cost). The PR gate still enforces
   `new_security_rating = A`, so a real regression cannot merge.
+
+### Added (backup scheduling + retention, #612)
+- **Scheduled full backups + retention.** `Server:Backups` (`Enabled`, `IntervalMinutes`, `RetentionCount`,
+  `Databases`) drives `DatabaseBackupSchedulerService` (a `BackgroundService`): every interval it takes a full backup of
+  each selected database (all hosted databases when none are named) and then calls `DatabaseBackupService.Prune` to keep
+  only the newest `RetentionCount` per database (`0` = keep all). Disabled by default, so a server that has not opted in
+  never writes a backup.
+- `DatabaseBackupService.Prune` deletes stale backup directories only after proving each resolved path stays inside the
+  database's own backup root (`EnsureWithinRoot`). Pinned by `DatabaseBackupServiceTests.Prune_RetainsOnlyTheNewestBackups`
+  and `Prune_WithKeepZero_DeletesNothing`. Incremental/differential backups remain (issue #612).
 
 ### Added (backups, #572)
 - **`DatabaseBackupService`** (`SharpCoreDB.Server.Core.Tenancy`) — a full backup is: `IDatabase.Flush()` (WAL and table
@@ -77,9 +87,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pinned by `GrpcCapabilityContractTests.StartBackup_ThenListBackups_ContainsIt` and
   `RbacServiceTests.BackupRpcs_AreAdministratorOnly`. Server suite 320/0.
 
-### Not in this slice (#572 stays open)
-- **No scheduling, retention or incremental/differential backups**, and no gRPC RPC (the proto has none, and
-  `GrpcCapabilityContract` must be updated when one is added).
+### Not in this slice (scheduling/retention/incremental tracked in #612)
+- **No incremental/differential backups** — tracked in #612. Scheduling, retention, gRPC parity
+  (`StartBackup`/`ListBackups`/`RestoreBackup`, #605) and REST are all shipped.
 - The copy is a live-path copy after a flush, not a snapshot: taking a backup while another session writes is not
   coordinated with that write.
 ### Fixed (SQL aggregates, #580 gap 3)
