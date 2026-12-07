@@ -115,6 +115,44 @@ public sealed class PerSessionTransactionIsolationTests : IAsyncLifetime
         Assert.Equal(0, otherSessionView);
     }
 
+    [Fact]
+    public async Task TransactionReadsItsOwnWrites_WithExplicitProjection()
+    {
+        var begin = await BeginAsync(_sessionOne);
+        await InsertAsync(_sessionOne, "INSERT INTO tx_iso VALUES (7120, 'p')");
+
+        var writer = new TestServerStreamWriter<QueryResponse>();
+        await _service.ExecuteQuery(
+            new QueryRequest { SessionId = _sessionOne, Sql = "SELECT id FROM tx_iso WHERE id = 7120" },
+            writer,
+            TestServerCallContext.Create());
+
+        Assert.Equal(1, writer.Responses.Sum(response => response.Rows.Count));
+
+        await RollbackAsync(_sessionOne, begin.TransactionId);
+    }
+
+    [Fact]
+    public async Task UpdateInTransaction_AfterBufferedInsert_MaterializesAndCommits()
+    {
+        var begin = await BeginAsync(_sessionOne);
+
+        // Buffered INSERT, then an UPDATE forces materialisation (the engine cannot overlay an UPDATE), and the whole
+        // thing commits atomically.
+        await InsertAsync(_sessionOne, "INSERT INTO tx_iso VALUES (7121, 'old')");
+        await InsertAsync(_sessionOne, "UPDATE tx_iso SET v = 'new' WHERE id = 7121");
+        await CommitAsync(_sessionOne, begin.TransactionId);
+
+        var sessionTwo = await _fixture.CreateSessionAsync();
+        var writer = new TestServerStreamWriter<QueryResponse>();
+        await _service.ExecuteQuery(
+            new QueryRequest { SessionId = sessionTwo, Sql = "SELECT v FROM tx_iso WHERE id = 7121" },
+            writer,
+            TestServerCallContext.Create());
+
+        Assert.Equal(1, writer.Responses.Sum(response => response.Rows.Count));
+    }
+
     private Task<BeginTxResponse> BeginAsync(string sessionId) =>
         _service.BeginTransaction(
             new BeginTxRequest { SessionId = sessionId, IsolationLevel = IsolationLevel.ReadCommitted },

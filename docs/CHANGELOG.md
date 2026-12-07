@@ -29,6 +29,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Groundwork for slice 2 (#613): a public, mode-agnostic `MatchesPredicate` on `Table` and `SingleFileTable` exposes the
   engine's WHERE evaluator for the server-side read-through overlay (no `ITable` change). Design in
   `docs/server/SLICE2_OVERLAY_DESIGN.md`.
+- **Slice 2 implemented (#613): buffered read-through overlay.** In a transaction a single-row `INSERT` is now buffered
+  and applied at commit (or when a read cannot be overlaid), so two transactions can hold writes without serializing at
+  `Begin`. Reads inside the transaction see committed state plus the buffer (read-your-writes) via the engine's
+  `MatchesPredicate`; UPDATE/DELETE (and any non-overlayable read) materialise the buffer under the gate and continue as
+  before. `TransactionCoordinator` (`Server.Core/Transactions/`) owns the buffer; `SessionManager` discards it on
+  removal. Tests: `PerSessionTransactionIsolationTests` (7, incl. explicit projection + UPDATE-in-transaction
+  materialise).
 
 ### Quality (SonarCloud security)
 - Triaged the **10 open `VULNERABILITY` findings on `master`** — all false positives (sanitized/engine-internal paths

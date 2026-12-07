@@ -1,8 +1,8 @@
 # Design — #564 slice 2: non-blocking buffered read-through overlay (issue #613)
 
-**Status:** design agreed · **Tracked as [#613](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/613)** ·
-**Not implemented** (slice 1 shipped: logical begin + serialized write-transaction ownership, #607/#608). Context lives
-in [`PER_SESSION_TRANSACTION_ISOLATION.md`](PER_SESSION_TRANSACTION_ISOLATION.md).
+**Status:** implemented (buffered read-through overlay; groundwork #619, overlay in the #613 slice-2 PR). Slice 1
+(logical begin + serialized write-transaction ownership, #607/#608) remains the fallback for reads that cannot be
+overlaid. Context lives in [`PER_SESSION_TRANSACTION_ISOLATION.md`](PER_SESSION_TRANSACTION_ISOLATION.md).
 
 ## Goal
 
