@@ -148,8 +148,10 @@ an evaluator/shadow is added.
 - **Slice 0** — this design note.
 - **Slice 1** — *implemented*: logical begin, per-database `DatabaseTransactionGate`, lazy write-transaction ownership,
   serialized execution, commit/rollback/removal release, and `PerSessionTransactionIsolationTests` (4 cases).
-- **Slice 2** — optional buffered read-through overlay (needs an in-memory shadow engine or a reusable predicate
-  evaluator first); only if the serialization window proves to be a real bottleneck.
+- **Slice 2** — non-blocking buffered read-through overlay. Design agreed in
+  [`SLICE2_OVERLAY_DESIGN.md`](SLICE2_OVERLAY_DESIGN.md): the reusable evaluator is `Table.EvaluateWhere` /
+  `MatchesWhere`, exposed through a **`public` `Table.MatchesWhere` wrapper**; in-transaction **auto-increment ids are
+  visible at commit**. Tracked as [#613](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/613).
 
 ### Acceptance tests (red first, land with slice 1)
 
