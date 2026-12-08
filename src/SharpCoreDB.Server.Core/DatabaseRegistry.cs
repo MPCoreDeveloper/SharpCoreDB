@@ -447,10 +447,7 @@ public sealed class DatabaseInstance(
     /// fact — not the configured mode or the path extension — so backup and restore route by it. Before the
     /// database is initialized it reports <see cref="StorageLayout.Directory"/>.
     /// </summary>
-    public StorageLayout Layout =>
-        _database?.StorageMode == SharpCoreDB.StorageMode.SingleFile
-            ? StorageLayout.SingleFile
-            : StorageLayout.Directory;
+    public StorageLayout Layout => StorageLayoutRules.For(_database);
 
     /// <summary>
     /// Gets the connection pool.

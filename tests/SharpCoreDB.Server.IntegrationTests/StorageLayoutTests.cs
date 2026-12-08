@@ -44,6 +44,8 @@ public sealed class StorageLayoutTests : IDisposable
 
         // Reality wins over the configured mode and the extension: the server engine built a directory.
         Assert.Equal(StorageLayout.Directory, instance.Layout);
+        Assert.Equal(StorageLayout.Directory, StorageLayoutRules.For(instance.Database));
+        Assert.Equal(StorageLayout.Directory, StorageLayoutRules.For(null));
         Assert.True(Directory.Exists(dbPath));
         Assert.False(File.Exists(dbPath));
     }
@@ -66,8 +68,16 @@ public sealed class StorageLayoutTests : IDisposable
         try
         {
             Assert.Equal(SharpCoreDB.StorageMode.SingleFile, database.StorageMode);
+            Assert.Equal(StorageLayout.SingleFile, StorageLayoutRules.For(database));
             Assert.True(File.Exists(path));
             Assert.False(Directory.Exists(path));
+
+            // Single-file storage uses its own WAL, so the storage-transaction seam is a no-op there (IDatabase
+            // default implementations). Calling them exercises the defaults and proves a single-file host tolerates
+            // the server's per-session transaction calls.
+            database.BeginStorageTransactionOnly();
+            database.CommitStorageTransaction();
+            database.RollbackStorageTransaction();
         }
         finally
         {
