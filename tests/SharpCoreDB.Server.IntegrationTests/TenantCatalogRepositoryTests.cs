@@ -85,7 +85,7 @@ public sealed class TenantCatalogRepositoryTests : IAsyncLifetime
             "tenant_reload_primary",
             Path.Combine(_tempRoot, "tenant-reload.db"),
             isPrimary: true,
-            storageMode: "SingleFile",
+            storageMode: "Directory",
             cancellationToken: CancellationToken.None);
 
         await _catalogRepository.UpdateTenantAsync(
@@ -121,7 +121,7 @@ public sealed class TenantCatalogRepositoryTests : IAsyncLifetime
                 {
                     Name = "master",
                     DatabasePath = masterDatabasePath,
-                    StorageMode = "SingleFile",
+                    StorageMode = "Directory",
                     IsSystemDatabase = true,
                     ConnectionPoolSize = 5,
                 },

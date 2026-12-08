@@ -279,19 +279,19 @@ public sealed class CrossProtocolGrantsEnforcementTests : IAsyncLifetime
                 {
                     Name = "db-a",
                     DatabasePath = Path.Combine(root, "db-a.db"),
-                    StorageMode = "SingleFile",
+                    StorageMode = "Directory",
                 },
                 new DatabaseInstanceConfiguration
                 {
                     Name = "db-b",
                     DatabasePath = Path.Combine(root, "db-b.db"),
-                    StorageMode = "SingleFile",
+                    StorageMode = "Directory",
                 },
                 new DatabaseInstanceConfiguration
                 {
                     Name = "master",
                     DatabasePath = Path.Combine(root, "master.db"),
-                    StorageMode = "SingleFile",
+                    StorageMode = "Directory",
                     IsSystemDatabase = true,
                 },
             ],

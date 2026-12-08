@@ -115,7 +115,7 @@ public sealed class DatabaseRegistry(
     public Task<DatabaseInstance> RegisterDatabaseAsync(
         string databaseName,
         string databasePath,
-        string storageMode = "SingleFile",
+        string storageMode = "Directory",
         int connectionPoolSize = 10,
         bool encryptionEnabled = false,
         string? encryptionMasterPassword = null,
@@ -165,7 +165,7 @@ public sealed class DatabaseRegistry(
     public async Task<DatabaseInstance> RegisterDatabaseRuntimeAsync(
         string databaseName,
         string databasePath,
-        string storageMode = "SingleFile",
+        string storageMode = "Directory",
         int connectionPoolSize = 10,
         bool encryptionEnabled = false,
         string? encryptionMasterPassword = null,
@@ -335,7 +335,7 @@ public sealed class DatabaseRegistry(
         {
             Name = _config.SystemDatabases.MasterDatabaseName,
             DatabasePath = Path.Combine(_config.Databases[0].DatabasePath, "..", "master.db"),
-            StorageMode = "SingleFile",
+            StorageMode = "Directory",
             IsSystemDatabase = true,
             ConnectionPoolSize = 10
         };
@@ -347,7 +347,7 @@ public sealed class DatabaseRegistry(
         {
             Name = _config.SystemDatabases.ModelDatabaseName,
             DatabasePath = Path.Combine(_config.Databases[0].DatabasePath, "..", "model.db"),
-            StorageMode = "SingleFile",
+            StorageMode = "Directory",
             IsSystemDatabase = true,
             ConnectionPoolSize = 5
         };
@@ -484,16 +484,19 @@ public sealed class DatabaseInstance(
         // backup/restore route by what was actually built, not the path extension.
         _database = BuildDatabase(serviceProvider, config, masterPassword);
 
-        // Issue #612 (slice 2): the server hosts every database through the directory engine, even when the
-        // configured path ends in `.scdb`. Make that explicit so an operator who set StorageMode=SingleFile is
-        // not silently surprised that a directory was created; and confirm the on-disk shape so backup/restore
-        // (which keys off TenantBackupRestoreService.IsSingleFile) agrees with what we actually built.
-        if (_config.DatabasePath.EndsWith(".scdb", StringComparison.OrdinalIgnoreCase))
+        // Issue #612: warn only on a genuine misconfiguration — a `.scdb` path configured with the Directory mode,
+        // which hosts it as a directory anyway. With SingleFile mode the path is a real single file, so no warning.
+        if (Layout == StorageLayout.Directory &&
+            _config.DatabasePath.EndsWith(".scdb", StringComparison.OrdinalIgnoreCase))
         {
+            // Strip CR/LF before logging configured values (log-injection safe, as elsewhere in the server).
+            var safeName = _config.Name.Replace("\r", string.Empty).Replace("\n", string.Empty);
+            var safeMode = _config.StorageMode.Replace("\r", string.Empty).Replace("\n", string.Empty);
             _logger.LogWarning(
-                "Database '{Name}' is configured with a '.scdb' path but is hosted as a directory database " +
-                "(the server engine is directory-only); single-file hosting is tracked separately in #612.",
-                _config.Name);
+                "Database '{Name}' has a '.scdb' path but StorageMode='{Mode}', so it is hosted as a directory " +
+                "database. Set StorageMode to 'SingleFile' to host a real single file.",
+                safeName,
+                safeMode);
         }
 
         // Initialize connection pool
@@ -504,17 +507,27 @@ public sealed class DatabaseInstance(
     }
 
     /// <summary>
-    /// Builds the hosted database, deciding the storage layout in one place (issue #612). Directory — the engine
-    /// reality the server has always produced — is what we build today. The single-file flip (a configured
-    /// <c>SingleFile</c> mode creating a real <c>.scdb</c> via <see cref="SharpCoreDB.DatabaseFactory"/>) is the
-    /// next step: it is gated on correcting the configs/tenant defaults that currently label directory databases
-    /// <c>"SingleFile"</c>, so honouring the mode does not change their on-disk layout.
+    /// Builds the hosted database, deciding the storage layout in one place (issue #612). A configured
+    /// <c>SingleFile</c> mode creates a real <c>.scdb</c> through the public <see cref="SharpCoreDB.DatabaseFactory"/>;
+    /// every other mode (and the default, <c>Directory</c>) builds the directory engine. <see cref="Layout"/> then
+    /// reflects what was actually built.
     /// </summary>
     private SharpCoreDB.Interfaces.IDatabase BuildDatabase(
         IServiceProvider serviceProvider,
         DatabaseConfig config,
-        string masterPassword) =>
-        new Database(serviceProvider, _config.DatabasePath, masterPassword, _config.IsReadOnly, config);
+        string masterPassword)
+    {
+        if (string.Equals(_config.StorageMode, "SingleFile", StringComparison.OrdinalIgnoreCase))
+        {
+            var factory = serviceProvider.GetRequiredService<SharpCoreDB.DatabaseFactory>();
+            var options = SharpCoreDB.DatabaseOptions.CreateSingleFileDefault();
+            options.IsReadOnly = _config.IsReadOnly;
+            options.DatabaseConfig = config;
+            return factory.CreateWithOptions(_config.DatabasePath, masterPassword, options);
+        }
+
+        return new Database(serviceProvider, _config.DatabasePath, masterPassword, _config.IsReadOnly, config);
+    }
 
     /// <summary>
     /// Gets a connection from the pool.

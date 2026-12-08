@@ -186,14 +186,14 @@ public sealed class NetworkServerBootstrapTests : IAsyncLifetime
                 {
                     Name = ServedDatabaseName,
                     DatabasePath = Path.Combine(dataDirectory, "testdb.db"),
-                    StorageMode = "SingleFile",
+                    StorageMode = "Directory",
                     ConnectionPoolSize = 5,
                 },
                 new DatabaseInstanceConfiguration
                 {
                     Name = LocatorDatabaseName,
                     DatabasePath = Path.Combine(dataDirectory, "master.db"),
-                    StorageMode = "SingleFile",
+                    StorageMode = "Directory",
                     ConnectionPoolSize = 5,
                     IsSystemDatabase = true,
                 },

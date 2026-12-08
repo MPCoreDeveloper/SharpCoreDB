@@ -14,11 +14,11 @@ using SharpCoreDB.Server.Core;
 using Xunit;
 
 /// <summary>
-/// Pins the authoritative storage layout exposed by <see cref="DatabaseInstance.Layout"/> (issue #612). The
-/// server builds the directory engine, so a database whose configured path ends in <c>.scdb</c> — and whose
-/// <c>StorageMode</c> even says <c>SingleFile</c> — is still a <see cref="StorageLayout.Directory"/>. Backup and
-/// restore route by this fact, not the extension, so a directory named <c>*.scdb</c> is copied/replaced as a
-/// directory (the bug this refactor closes).
+/// Pins the authoritative storage layout exposed by <see cref="DatabaseInstance.Layout"/> (issue #612), read from the
+/// live engine's <c>StorageMode</c>. A database built from the directory engine (the default, <c>Directory</c>) is
+/// <see cref="StorageLayout.Directory"/> even when its path ends in <c>.scdb</c>; a database with
+/// <c>StorageMode = "SingleFile"</c> is a real single <c>.scdb</c> file and reports
+/// <see cref="StorageLayout.SingleFile"/>. Backup and restore route by this fact, not the extension.
 /// </summary>
 public sealed class StorageLayoutTests : IDisposable
 {
@@ -28,12 +28,35 @@ public sealed class StorageLayoutTests : IDisposable
     public StorageLayoutTests() => Directory.CreateDirectory(_root);
 
     [Fact]
-    public async Task Instance_HostingScdbNamedDirectory_ReportsDirectoryLayout()
+    public async Task Instance_DirectoryMode_HostingScdbNamedPath_IsDirectory()
     {
         var dbPath = Path.Combine(_root, "tenant.scdb");
         var config = new DatabaseInstanceConfiguration
         {
             Name = "tenant",
+            DatabasePath = dbPath,
+            StorageMode = "Directory",
+            ConnectionPoolSize = 1,
+        };
+
+        await using var instance = new DatabaseInstance(config, NullLogger<DatabaseInstance>.Instance);
+        await instance.InitializeAsync();
+
+        // Directory mode builds the directory engine even for a `.scdb`-suffixed path.
+        Assert.Equal(StorageLayout.Directory, instance.Layout);
+        Assert.Equal(StorageLayout.Directory, StorageLayoutRules.For(instance.Database));
+        Assert.Equal(StorageLayout.Directory, StorageLayoutRules.For(null));
+        Assert.True(Directory.Exists(dbPath));
+        Assert.False(File.Exists(dbPath));
+    }
+
+    [Fact]
+    public async Task Instance_SingleFileMode_HostsRealScdbFile()
+    {
+        var dbPath = Path.Combine(_root, "single.scdb");
+        var config = new DatabaseInstanceConfiguration
+        {
+            Name = "single",
             DatabasePath = dbPath,
             StorageMode = "SingleFile",
             ConnectionPoolSize = 1,
@@ -42,12 +65,12 @@ public sealed class StorageLayoutTests : IDisposable
         await using var instance = new DatabaseInstance(config, NullLogger<DatabaseInstance>.Instance);
         await instance.InitializeAsync();
 
-        // Reality wins over the configured mode and the extension: the server engine built a directory.
-        Assert.Equal(StorageLayout.Directory, instance.Layout);
-        Assert.Equal(StorageLayout.Directory, StorageLayoutRules.For(instance.Database));
-        Assert.Equal(StorageLayout.Directory, StorageLayoutRules.For(null));
-        Assert.True(Directory.Exists(dbPath));
-        Assert.False(File.Exists(dbPath));
+        // Honouring StorageMode: the server now hosts a real single `.scdb` file for the single-file mode.
+        Assert.Equal(StorageLayout.SingleFile, instance.Layout);
+        Assert.Equal(StorageLayout.SingleFile, StorageLayoutRules.For(instance.Database));
+        Assert.Equal(SharpCoreDB.StorageMode.SingleFile, instance.Database.StorageMode);
+        Assert.True(File.Exists(dbPath));
+        Assert.False(Directory.Exists(dbPath));
     }
 
     [Fact]

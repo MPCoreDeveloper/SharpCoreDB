@@ -246,14 +246,14 @@ public sealed class JwtClaimsScopeEnforcementTests : IAsyncLifetime
                 {
                     Name = "master",
                     DatabasePath = Path.Combine(tempRoot, "master.db"),
-                    StorageMode = "SingleFile",
+                    StorageMode = "Directory",
                     IsSystemDatabase = true,
                 },
                 new DatabaseInstanceConfiguration
                 {
                     Name = "test-db",
                     DatabasePath = Path.Combine(tempRoot, "test-db.db"),
-                    StorageMode = "SingleFile",
+                    StorageMode = "Directory",
                 },
             ],
             SystemDatabases = new SystemDatabasesConfiguration
