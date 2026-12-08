@@ -58,6 +58,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   between a base full backup and the current database file and reconstructs the exact file (`Compute`/`Apply`), so a
   differential/incremental can store only the delta with **no engine change**. Pinned by `BinaryDeltaTests` (3).
   Backup-service wiring (`CreateDifferential` + restore chaining) is the next slice.
+- **Mode-aware differential (#612).** `DatabaseBackupService.CreateDifferentialAsync` / `ReconstructAsync` now handle
+  **both** storage layouts by inspecting the real path: a **directory** database is diffed per file
+  (`DirectoryBackupDelta`), a **single-file** database as one file (`BinaryDelta`). No engine change and no forced
+  mode. Pinned by `DatabaseBackupDifferentialTests` (directory end-to-end) and `DirectoryBackupDeltaTests`.
 
 ### Changed (dependencies)
 - **MessagePack 3.1.12 → 4.0.0** in every pin (central `Directory.Packages.props`, `SharpCoreDB.AppHost`,

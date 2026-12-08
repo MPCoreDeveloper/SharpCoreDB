@@ -273,10 +273,16 @@ pwsh scripts/run-mutation-matrix.ps1 -AggregateOnly       # re-render the summar
   (informational) until the scope has been stable for a few runs.
 
 - `server-binarydelta` (2026-12-07) covers `Server.Core/Tenancy/BinaryDelta.cs` (the fixed-block diff for differential
-  backups, #612) with `FullyQualifiedName~BinaryDeltaTests`. Measured **73.91 % — 50 killed / 16 survived / 2
+  backups, #612) with `FullyQualifiedName~BinaryDeltaTests`. Measured **74.29 % — 51 killed / 16 survived / 2
   no-coverage over 69 mutants in 58 s**. The remaining survivors are equivalent or structural (the "a block changed"
   conditional and the `File.Exists(base)` branch whose both sides reconstruct the same bytes); the tests pin the exact
   bytes, guards, missing-base, grow/shrink/truncate and missing-directory paths. Ungated (informational).
+
+- `server-directorydelta` (2026-12-07) covers `Server.Core/Tenancy/DirectoryBackupDelta.cs` (the mode-aware per-file
+  directory differential, #612) with `FullyQualifiedName~DirectoryBackupDeltaTests`. Measured **51.28 % — 20 killed / 17
+  survived / 2 no-coverage over 39 mutants in 52 s**. The survivors are the I/O-orchestration branches (path joins,
+  directory creation, the enumeration loops); the tests pin adds/changes/deletes, subdirectories, missing base and the
+  guard throws. Ungated (informational).
 
 ### `engine-metadata`, first run (2026-12-05) — and what it found
 
