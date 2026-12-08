@@ -489,11 +489,14 @@ public sealed class DatabaseInstance(
         if (Layout == StorageLayout.Directory &&
             _config.DatabasePath.EndsWith(".scdb", StringComparison.OrdinalIgnoreCase))
         {
+            // Strip CR/LF before logging configured values (log-injection safe, as elsewhere in the server).
+            var safeName = _config.Name.Replace("\r", string.Empty).Replace("\n", string.Empty);
+            var safeMode = _config.StorageMode.Replace("\r", string.Empty).Replace("\n", string.Empty);
             _logger.LogWarning(
                 "Database '{Name}' has a '.scdb' path but StorageMode='{Mode}', so it is hosted as a directory " +
                 "database. Set StorageMode to 'SingleFile' to host a real single file.",
-                _config.Name,
-                _config.StorageMode);
+                safeName,
+                safeMode);
         }
 
         // Initialize connection pool
