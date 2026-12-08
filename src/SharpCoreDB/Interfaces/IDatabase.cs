@@ -184,6 +184,33 @@ public interface IDatabase : IAsyncDisposable
     void CancelBatchUpdate();
 
     /// <summary>
+    /// Begins a storage-level write transaction (the directory engine's low-level path used by the server's
+    /// per-session transaction gate). Single-file storage manages its own WAL, so this is a no-op there. The
+    /// default implementation is a no-op so non-directory <see cref="IDatabase"/> implementations need not
+    /// override it; <see cref="Database"/> overrides it with the real directory-engine path.
+    /// </summary>
+    void BeginStorageTransactionOnly()
+    {
+    }
+
+    /// <summary>
+    /// Commits the storage-level write transaction begun with <see cref="BeginStorageTransactionOnly"/>. The
+    /// directory engine overrides this; single-file storage has no separate storage transaction, so the default
+    /// is a no-op.
+    /// </summary>
+    void CommitStorageTransaction()
+    {
+    }
+
+    /// <summary>
+    /// Rolls back the storage-level write transaction begun with <see cref="BeginStorageTransactionOnly"/>. Must
+    /// be idempotent (returning early when no transaction is open). The default is a no-op.
+    /// </summary>
+    void RollbackStorageTransaction()
+    {
+    }
+
+    /// <summary>
     /// Executes a compiled query plan (zero parsing overhead).
     /// Expected performance: 5-10x faster than ExecuteQuery for repeated queries.
     /// Target: 1000 identical SELECTs in less than 8ms total.

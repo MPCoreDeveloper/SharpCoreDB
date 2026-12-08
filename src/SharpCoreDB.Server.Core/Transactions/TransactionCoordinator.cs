@@ -31,7 +31,7 @@ internal static class TransactionCoordinator
     /// <param name="sql">The INSERT statement.</param>
     /// <param name="parameters">Bound parameters.</param>
     /// <returns><c>true</c> when the statement was buffered.</returns>
-    public static bool TryBufferInsert(ClientSession session, Database database, string sql, Dictionary<string, object?> parameters)
+    public static bool TryBufferInsert(ClientSession session, SharpCoreDB.Interfaces.IDatabase database, string sql, Dictionary<string, object?> parameters)
     {
         if (!StatementInspector.TryParseSingleRowInsert(sql, parameters, out var parsed))
         {
@@ -154,7 +154,7 @@ internal static class TransactionCoordinator
     /// <param name="projection">The explicit projection, or <c>null</c> for <c>*</c>.</param>
     /// <returns>The rows to append to the committed result.</returns>
     public static List<Dictionary<string, object>> BuildOverlay(
-        Database database,
+        SharpCoreDB.Interfaces.IDatabase database,
         ClientSession session,
         string table,
         string? where,

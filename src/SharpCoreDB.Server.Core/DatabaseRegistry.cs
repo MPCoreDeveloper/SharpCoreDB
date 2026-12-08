@@ -428,7 +428,7 @@ public sealed class DatabaseInstance(
 {
     private readonly DatabaseInstanceConfiguration _config = config;
     private readonly ILogger _logger = logger;
-    private Database? _database;
+    private SharpCoreDB.Interfaces.IDatabase? _database;
     private ConnectionPool? _connectionPool;
 
     /// <summary>
@@ -442,12 +442,12 @@ public sealed class DatabaseInstance(
     public DatabaseInstanceConfiguration Configuration => _config;
 
     /// <summary>
-    /// Gets the on-disk layout this instance actually uses (issue #612). This is the authoritative,
-    /// engine-derived fact: the server builds the directory engine today, so it is
-    /// <see cref="Core.StorageLayout.Directory"/> regardless of a configured <c>StorageMode</c> or a
-    /// <c>.scdb</c>-suffixed path. Backup and restore route by it instead of probing the path.
+    /// Gets the on-disk layout this instance actually uses (issue #612), read from the live engine's
+    /// <see cref="SharpCoreDB.Interfaces.IDatabase.StorageMode"/>. This is the authoritative, engine-derived
+    /// fact — not the configured mode or the path extension — so backup and restore route by it. Before the
+    /// database is initialized it reports <see cref="StorageLayout.Directory"/>.
     /// </summary>
-    public StorageLayout Layout { get; private set; } = StorageLayout.Directory;
+    public StorageLayout Layout => StorageLayoutRules.For(_database);
 
     /// <summary>
     /// Gets the connection pool.
@@ -479,12 +479,10 @@ public sealed class DatabaseInstance(
             ? "default-password"
             : _config.EncryptionMasterPassword;
 
-        _database = new Database(serviceProvider, _config.DatabasePath, masterPassword, _config.IsReadOnly, config);
-
-        // Issue #612: the concrete `Database` above is the directory engine, so the authoritative layout is
-        // Directory regardless of the configured StorageMode or a `.scdb` path. Backup/restore route by this
-        // trusted, engine-derived fact instead of probing the path.
-        Layout = StorageLayout.Directory;
+        // Issue #612: build through a single seam so the storage layout is decided in one place. Directory (the
+        // engine reality today) is what we build; `Layout` is derived from the live engine's StorageMode, so
+        // backup/restore route by what was actually built, not the path extension.
+        _database = BuildDatabase(serviceProvider, config, masterPassword);
 
         // Issue #612 (slice 2): the server hosts every database through the directory engine, even when the
         // configured path ends in `.scdb`. Make that explicit so an operator who set StorageMode=SingleFile is
@@ -504,6 +502,19 @@ public sealed class DatabaseInstance(
         _logger.LogInformation("Database '{Name}' initialized with pool size {PoolSize}",
             _config.Name, _config.ConnectionPoolSize);
     }
+
+    /// <summary>
+    /// Builds the hosted database, deciding the storage layout in one place (issue #612). Directory — the engine
+    /// reality the server has always produced — is what we build today. The single-file flip (a configured
+    /// <c>SingleFile</c> mode creating a real <c>.scdb</c> via <see cref="SharpCoreDB.DatabaseFactory"/>) is the
+    /// next step: it is gated on correcting the configs/tenant defaults that currently label directory databases
+    /// <c>"SingleFile"</c>, so honouring the mode does not change their on-disk layout.
+    /// </summary>
+    private SharpCoreDB.Interfaces.IDatabase BuildDatabase(
+        IServiceProvider serviceProvider,
+        DatabaseConfig config,
+        string masterPassword) =>
+        new Database(serviceProvider, _config.DatabasePath, masterPassword, _config.IsReadOnly, config);
 
     /// <summary>
     /// Gets a connection from the pool.
@@ -540,7 +551,7 @@ public sealed class DatabaseInstance(
 
         if (_database != null)
         {
-            _database.Dispose();
+            await _database.DisposeAsync().ConfigureAwait(false);
         }
 
         _logger.LogInformation("Database '{Name}' shutdown complete", _config.Name);
@@ -559,7 +570,7 @@ public sealed class DatabaseInstance(
 /// </summary>
 public sealed class ConnectionPool : IAsyncDisposable
 {
-    private readonly Database _database;
+    private readonly SharpCoreDB.Interfaces.IDatabase _database;
     private readonly int _minPoolSize;
     private readonly int _maxPoolSize;
     private readonly TimeSpan _idleTimeout;
@@ -583,7 +594,7 @@ public sealed class ConnectionPool : IAsyncDisposable
     /// <param name="idleTimeoutSeconds">Idle timeout before eviction (default 300s).</param>
     /// <param name="acquireTimeoutSeconds">Max wait time to acquire a connection (default 30s).</param>
     public ConnectionPool(
-        Database database,
+        SharpCoreDB.Interfaces.IDatabase database,
         int maxPoolSize,
         ILogger logger,
         int minPoolSize = 2,
@@ -780,16 +791,16 @@ public sealed class ConnectionPool : IAsyncDisposable
 /// C# 15: Primary constructor, async dispose.
 /// </summary>
 public sealed class PooledConnection(
-    Database database,
+    SharpCoreDB.Interfaces.IDatabase database,
     Action<PooledConnection> returnAction) : IAsyncDisposable
 {
-    private readonly Database _database = database;
+    private readonly SharpCoreDB.Interfaces.IDatabase _database = database;
     private readonly Action<PooledConnection> _returnAction = returnAction;
     private bool _isReturned;
     private DateTimeOffset _lastUsed = DateTimeOffset.UtcNow;
 
     /// <summary>Gets the underlying database instance.</summary>
-    public Database Database => _database;
+    public SharpCoreDB.Interfaces.IDatabase Database => _database;
 
     /// <summary>Gets whether this connection is healthy (not yet returned).</summary>
     public bool IsHealthy => !_isReturned;
