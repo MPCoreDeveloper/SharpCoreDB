@@ -3,6 +3,7 @@
 // Licensed under the MIT License.
 // </copyright>
 
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.Logging;
 using SharpCoreDB.Server.Core.Security;
 
@@ -454,6 +455,10 @@ public sealed class TenantBackupRestoreService(
     /// </summary>
     /// <param name="databasePath">A database path, from configuration or a tenant mapping.</param>
     /// <returns><c>true</c> when the database is a single <c>.scdb</c> file.</returns>
+    [SuppressMessage(
+        "Security",
+        "S6549",
+        Justification = "The database path is the user-configured storage root (ServerConfiguration / tenant mapping), not untrusted request input; these existence checks only choose between the directory and single-file copy/replace route.")]
     internal static bool IsSingleFile(string databasePath) =>
         // Issue #612 (slice 2): decide by the *actual on-disk shape*, not the extension alone. The server
         // hosts every database through the directory engine (`Database`), so a path that is (or will become)
