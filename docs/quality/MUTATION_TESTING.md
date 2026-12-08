@@ -246,16 +246,31 @@ aggregates every JSON report into `artifacts/mutation/summary.{json,md}`.
 ```powershell
 pwsh scripts/run-mutation-matrix.ps1 -List -Tier all      # what exists
 pwsh scripts/run-mutation-matrix.ps1 -Tier pr             # fast modules (~15 slices)
-pwsh scripts/run-mutation-matrix.ps1 -Tier nightly        # engine slices (8)
+pwsh scripts/run-mutation-matrix.ps1 -Tier nightly        # engine + vectorsearch (12 enabled slices)
 pwsh scripts/run-mutation-matrix.ps1 -Slice functional -BreakAt 90
 pwsh scripts/run-mutation-matrix.ps1 -AggregateOnly       # re-render the summary
 ```
 
 - `pr` tier: one slice per adapter/module project, each with its own test host.
-- `nightly` tier: the engine, sliced per folder. `engine-sqlfunctions` (49 mutants, 11 m) and
-  `engine-timeseries-query` (1 007 mutants, 15 m 35 s) are validated end to end; `engine-services`,
-  `engine-datastructures` and `engine-metadata` carry a candidate `test-case-filter`; the remaining five are declared
-  with `"enabled": false` and a `reason`, because an unfiltered engine run hits the coverage-relay timeout storm.
+- `nightly` tier: the engine + vectorsearch, sliced per folder. Validated end to end earlier:
+  `engine-sqlfunctions` (49 mutants, 11 m) and `engine-timeseries-query` (1 007 mutants, 15 m 35 s).
+  `engine-services`, `engine-storage`, `engine-datastructures` and `engine-metadata` carry namespace filters.
+- **Enabling the remaining engine slices (#614, 2026-12-07).** Each filter was validated by counting the tests it
+  selects (`-list tests` on the NUnitLite host, 2 212 tests total), so it is non-empty and does **not** fall back to
+  the whole suite — the condition that made an unfiltered run hit the coverage-relay timeout storm:
+  - `engine-database` — `FullyQualifiedName~Database|FullyQualifiedName~Execution|FullyQualifiedName~Executor`
+    (123 / 17 / 58 matching tests), 120 m budget.
+  - `engine-optimizations` — `FullyQualifiedName~Pooling|FullyQualifiedName~Indexing|FullyQualifiedName~Optimiz`
+    (5 / 30 / 100), 120 m.
+  - `engine-misc` — `FullyQualifiedName~Compress|FullyQualifiedName~Net11|FullyQualifiedName~Migrat|FullyQualifiedName~Compilation`
+    (74 / 9 / 85 / 14), 120 m.
+  The first nightly run confirms timing/score; a slice that overruns reports `timeout` (score **unknown**, never a
+  false pass). `engine-core` stays `"enabled": false`: **0 of 269** discovered test classes match
+  `Core/Interfaces/Memory/MVCC/Platform`, so it needs dedicated module tests (or a coverage-scoped run) before it can
+  be scored — tracked on #614.
+- **Vectorsearch (#614).** `vectorsearch-index` / `-core` / `-artifacts` moved to `nightly` with a **2-3 h budget**
+  (`timeout-minutes: 180`). At the measured ~5-6 s/mutant, `index` (~629 mutants ≈ 60 m) and `artifacts` (~499 ≈ 47 m)
+  fit; `core` is unmeasured and may still time out (reported as `timeout`, not a failure).
 - `engine-metadata` (2026-12-05) covers the client metadata contract that issues #570/#574 grew:
   `DataStructures/TableDdlGenerator.cs`, `TableConstraints.cs`, `MetadataProjection.cs`, `ViewInfo.cs` and
   `Services/SqlViewColumns.cs`, with `FullyQualifiedName~Tests.Schema` as the test filter (the round-trip, provider,
