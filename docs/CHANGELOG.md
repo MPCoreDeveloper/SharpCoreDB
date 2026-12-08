@@ -83,6 +83,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the `.scdb` extension, which fixes a latent bug: a **directory** database named `*.scdb` was copied/replaced as a
   single file during restore. Pinned by `StorageLayoutTests`. This is the foundation for true single-file hosting
   (config-driven `Layout` + `SingleFileDatabase`) on #612.
+- **`IDatabase` seam for single-file hosting (#612, step 2).** `DatabaseInstance`, `ConnectionPool` and
+  `PooledConnection` now hold the `IDatabase` interface rather than the concrete directory `Database`, and
+  `DatabaseInstance.Layout` is derived from the live engine's `IDatabase.StorageMode`. `BeginStorageTransactionOnly` /
+  `CommitStorageTransaction` / `RollbackStorageTransaction` gained no-op defaults on `IDatabase` (the directory engine
+  overrides them), so the directory engine and a future `SingleFileDatabase` host share one seam. No behaviour change:
+  the server still builds the directory engine (the single flip point is `BuildDatabase`). `StorageLayoutTests` also
+  proves the engine materialises a real `.scdb` (factory → `StorageMode.SingleFile`). Full server suite green (362).
+  Flipping `BuildDatabase` to honour `StorageMode` is the remaining step, gated on correcting the configs/tenant
+  defaults that currently label directory databases `"SingleFile"`.
 
 ### Changed (dependencies)
 - **MessagePack 3.1.12 → 4.0.0** in every pin (central `Directory.Packages.props`, `SharpCoreDB.AppHost`,

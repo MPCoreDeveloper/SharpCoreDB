@@ -8,6 +8,7 @@ namespace SharpCoreDB.Server.IntegrationTests;
 using System;
 using System.IO;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using SharpCoreDB.Server.Core;
 using Xunit;
@@ -45,6 +46,33 @@ public sealed class StorageLayoutTests : IDisposable
         Assert.Equal(StorageLayout.Directory, instance.Layout);
         Assert.True(Directory.Exists(dbPath));
         Assert.False(File.Exists(dbPath));
+    }
+
+    [Fact]
+    public async Task Factory_SingleFile_ProducesSingleFileDatabase_ReportingSingleFileMode()
+    {
+        // Proves the mapping `IDatabase.StorageMode == SingleFile => StorageLayout.SingleFile` that `Layout` uses,
+        // and that the engine can actually materialise a single `.scdb` — the capability the server will host once
+        // the config/tenant defaults are corrected (#612).
+        var services = new ServiceCollection();
+        services.AddSharpCoreDB();
+        using var provider = services.BuildServiceProvider();
+        var factory = provider.GetRequiredService<SharpCoreDB.DatabaseFactory>();
+
+        var path = Path.Combine(_root, "single.scdb");
+        var options = SharpCoreDB.DatabaseOptions.CreateSingleFileDefault();
+
+        var database = factory.CreateWithOptions(path, "test-master-password", options);
+        try
+        {
+            Assert.Equal(SharpCoreDB.StorageMode.SingleFile, database.StorageMode);
+            Assert.True(File.Exists(path));
+            Assert.False(Directory.Exists(path));
+        }
+        finally
+        {
+            await database.DisposeAsync();
+        }
     }
 
     public void Dispose()
