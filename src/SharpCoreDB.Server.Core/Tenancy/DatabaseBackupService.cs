@@ -378,24 +378,8 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
         {
             if (rollbackCopied)
             {
-                try
-                {
-                    if (registry.DatabaseExists(databaseName))
-                    {
-                        await registry.UnregisterDatabaseRuntimeAsync(databaseName, cancellationToken: CancellationToken.None)
-                            .ConfigureAwait(false);
-                    }
-
-                    await TenantBackupRestoreService
-                        .ReplaceDatabaseAsync(rollbackPath, target, isSingleFile, CancellationToken.None)
-                        .ConfigureAwait(false);
-                    await RegisterFromConfigurationAsync(configuration, databaseName, CancellationToken.None)
-                        .ConfigureAwait(false);
-                }
-                catch (Exception rollbackEx)
-                {
-                    logger?.LogError(rollbackEx, "Rollback of database '{Database}' also failed", safeDatabaseName);
-                }
+                await TryRollbackRestoreAsync(configuration, databaseName, target, rollbackPath, isSingleFile, safeDatabaseName)
+                    .ConfigureAwait(false);
             }
 
             throw;
@@ -407,24 +391,68 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
                 TenantBackupRestoreService.DeleteDatabasePath(rollbackPath);
             }
 
-            if (reconstructedPath is not null)
+            TryDeleteReconstructedPath(reconstructedPath);
+        }
+    }
+
+    /// <summary>
+    /// Best-effort rollback of a failed restore: reopen the pre-restore copy at <paramref name="rollbackPath"/> and
+    /// re-register the database with its original configuration. A rollback failure is logged, never rethrown, so the
+    /// original restore exception is the one the caller sees.
+    /// </summary>
+    private async Task TryRollbackRestoreAsync(
+        DatabaseInstanceConfiguration configuration,
+        string databaseName,
+        string target,
+        string rollbackPath,
+        bool isSingleFile,
+        string safeDatabaseName)
+    {
+        try
+        {
+            if (registry.DatabaseExists(databaseName))
             {
-                try
-                {
-                    if (Directory.Exists(reconstructedPath))
-                    {
-                        Directory.Delete(reconstructedPath, recursive: true);
-                    }
-                    else if (File.Exists(reconstructedPath))
-                    {
-                        File.Delete(reconstructedPath);
-                    }
-                }
-                catch (IOException)
-                {
-                    // A leftover temp path is harmless; the restore itself already succeeded or rolled back.
-                }
+                await registry.UnregisterDatabaseRuntimeAsync(databaseName, cancellationToken: CancellationToken.None)
+                    .ConfigureAwait(false);
             }
+
+            await TenantBackupRestoreService
+                .ReplaceDatabaseAsync(rollbackPath, target, isSingleFile, CancellationToken.None)
+                .ConfigureAwait(false);
+            await RegisterFromConfigurationAsync(configuration, databaseName, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (Exception rollbackEx)
+        {
+            logger?.LogError(rollbackEx, "Rollback of database '{Database}' also failed", safeDatabaseName);
+        }
+    }
+
+    /// <summary>
+    /// Deletes a reconstructed differential's temporary full file/directory. Best-effort: a leftover temp path is
+    /// harmless (the restore itself already succeeded or rolled back), so an I/O failure is swallowed.
+    /// </summary>
+    private static void TryDeleteReconstructedPath(string? reconstructedPath)
+    {
+        if (reconstructedPath is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (Directory.Exists(reconstructedPath))
+            {
+                Directory.Delete(reconstructedPath, recursive: true);
+            }
+            else if (File.Exists(reconstructedPath))
+            {
+                File.Delete(reconstructedPath);
+            }
+        }
+        catch (IOException)
+        {
+            // A leftover temp path is harmless; the restore itself already succeeded or rolled back.
         }
     }
 
