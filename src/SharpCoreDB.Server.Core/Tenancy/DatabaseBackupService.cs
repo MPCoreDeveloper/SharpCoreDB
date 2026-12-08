@@ -386,11 +386,9 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
         }
         finally
         {
-            if (rollbackCopied)
-            {
-                TenantBackupRestoreService.DeleteDatabasePath(rollbackPath);
-            }
-
+            // DeleteDatabasePath is a no-op when the path does not exist (the copy may have failed before it was
+            // created) and also removes a partially-copied rollback file/directory, so no guard is needed here.
+            TenantBackupRestoreService.DeleteDatabasePath(rollbackPath);
             TryDeleteReconstructedPath(reconstructedPath);
         }
     }
