@@ -519,14 +519,6 @@ public sealed class DatabaseInstance(
     {
         if (string.Equals(_config.StorageMode, "SingleFile", StringComparison.OrdinalIgnoreCase))
         {
-            // The single-file provider opens the file directly and does not create its containing directory
-            // (the directory engine creates the whole tree itself). Ensure the parent exists first.
-            var parent = Path.GetDirectoryName(_config.DatabasePath);
-            if (!string.IsNullOrEmpty(parent))
-            {
-                Directory.CreateDirectory(parent);
-            }
-
             var factory = serviceProvider.GetRequiredService<SharpCoreDB.DatabaseFactory>();
             var options = SharpCoreDB.DatabaseOptions.CreateSingleFileDefault();
             options.IsReadOnly = _config.IsReadOnly;
