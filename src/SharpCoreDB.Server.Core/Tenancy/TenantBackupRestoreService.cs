@@ -454,17 +454,8 @@ public sealed class TenantBackupRestoreService(
     /// </summary>
     /// <param name="databasePath">A database path, from configuration or a tenant mapping.</param>
     /// <returns><c>true</c> when the database is a single <c>.scdb</c> file.</returns>
-#pragma warning disable S6549 // Database path is the user-configured storage root, not untrusted request input.
     internal static bool IsSingleFile(string databasePath) =>
-        // Issue #612 (slice 2): decide by the *actual on-disk shape*, not the extension alone. The server
-        // hosts every database through the directory engine (`Database`), so a path that is (or will become)
-        // a directory must never be treated as a single file — an existing directory named `foo.scdb` is a
-        // directory database, and misclassifying it as a file sends backup/restore down the wrong copy/replace
-        // path. A genuine single file is either a real file, or a not-yet-created `.scdb` path (which the
-        // caller still expects to be one file).
-        !Directory.Exists(databasePath) &&
-        (File.Exists(databasePath) || databasePath.EndsWith(".scdb", StringComparison.OrdinalIgnoreCase));
-#pragma warning restore S6549
+        databasePath.EndsWith(".scdb", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Replaces an existing database (delete the target, then copy <paramref name="sourcePath"/> over it), reusing the

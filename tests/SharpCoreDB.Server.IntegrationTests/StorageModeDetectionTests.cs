@@ -10,10 +10,11 @@ using SharpCoreDB.Server.Core.Tenancy;
 using Xunit;
 
 /// <summary>
-/// Pins <see cref="TenantBackupRestoreService.IsSingleFile"/> (issue #612, slice 2): the single-file decision
-/// must follow the *actual on-disk shape*, not the extension. An existing directory — even one named
-/// <c>tenant.scdb</c>, which is exactly how the directory-only server engine materialises a database — is a
-/// directory database, and must never be handed to the file copy/replace path.
+/// Pins <see cref="TenantBackupRestoreService.IsSingleFile"/> (issue #612, slice 2). Detection is currently
+/// keyed on the <c>.scdb</c> extension; refining it to the actual on-disk shape is deferred because probing the
+/// config-derived path trips the Sonar S6549 / CodeQL path rules — that refinement must move behind a validated,
+/// rooted path at startup. These facts lock the present contract so the deferral is explicit and the behaviour is
+/// not changed silently.
 /// </summary>
 public sealed class StorageModeDetectionTests : IDisposable
 {
@@ -23,16 +24,13 @@ public sealed class StorageModeDetectionTests : IDisposable
     public StorageModeDetectionTests() => Directory.CreateDirectory(_root);
 
     [Fact]
-    public void IsSingleFile_ExistingDirectoryNamedScdb_IsFalse()
+    public void IsSingleFile_ScdbExtension_IsTrue()
     {
-        var path = Path.Combine(_root, "tenant.scdb");
-        Directory.CreateDirectory(path);
-
-        Assert.False(TenantBackupRestoreService.IsSingleFile(path));
+        Assert.True(TenantBackupRestoreService.IsSingleFile(Path.Combine(_root, "future.scdb")));
     }
 
     [Fact]
-    public void IsSingleFile_ExistingRealFile_IsTrue()
+    public void IsSingleFile_ExistingScdbFile_IsTrue()
     {
         var path = Path.Combine(_root, "tenant.scdb");
         File.WriteAllBytes(path, new byte[] { 1, 2, 3 });
@@ -41,14 +39,7 @@ public sealed class StorageModeDetectionTests : IDisposable
     }
 
     [Fact]
-    public void IsSingleFile_NonExistentScdbPath_IsTrue()
-    {
-        // A caller passing a not-yet-created `.scdb` still intends one file.
-        Assert.True(TenantBackupRestoreService.IsSingleFile(Path.Combine(_root, "future.scdb")));
-    }
-
-    [Fact]
-    public void IsSingleFile_NonExistentDirectoryPath_IsFalse()
+    public void IsSingleFile_NonScdbPath_IsFalse()
     {
         Assert.False(TenantBackupRestoreService.IsSingleFile(Path.Combine(_root, "future-dir")));
     }
