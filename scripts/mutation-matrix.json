@@ -60,21 +60,17 @@
     },
     {
       "name": "vectorsearch-index",
-      "tier": "pr",
-      "enabled": false,
-      "reason": "629 mutants; measured >5.7 s per mutant on this box (vector index builds), so it exceeds a 60-minute slice. Split below ~400 mutants per slice or run it on a machine with more cores.",
+      "tier": "nightly",
       "project": "SharpCoreDB.VectorSearch.csproj",
       "run-from": "tests/SharpCoreDB.VectorSearch.Tests",
       "test-projects": ["SharpCoreDB.VectorSearch.Tests.csproj"],
       "mutate": ["**/src/SharpCoreDB.VectorSearch/Index/**/*.cs"],
       "additional-timeout": 15000,
-      "timeout-minutes": 60
+      "timeout-minutes": 180
     },
     {
       "name": "vectorsearch-core",
-      "tier": "pr",
-      "enabled": false,
-      "reason": "not run yet; the module measures ~5-6 s per mutant here, so even a third of it exceeded a 60-minute slice",
+      "tier": "nightly",
       "project": "SharpCoreDB.VectorSearch.csproj",
       "run-from": "tests/SharpCoreDB.VectorSearch.Tests",
       "test-projects": ["SharpCoreDB.VectorSearch.Tests.csproj"],
@@ -87,13 +83,11 @@
         "**/src/SharpCoreDB.VectorSearch/Shard/**/*.cs"
       ],
       "additional-timeout": 15000,
-      "timeout-minutes": 60
+      "timeout-minutes": 180
     },
     {
       "name": "vectorsearch-artifacts",
-      "tier": "pr",
-      "enabled": false,
-      "reason": "499 mutants took more than 60 minutes (measured ~5-6 s per mutant: vector index builds); raise the budget to 2-3 h or split to <=300 mutants per slice",
+      "tier": "nightly",
       "project": "SharpCoreDB.VectorSearch.csproj",
       "run-from": "tests/SharpCoreDB.VectorSearch.Tests",
       "test-projects": ["SharpCoreDB.VectorSearch.Tests.csproj"],
@@ -104,7 +98,7 @@
         "**/src/SharpCoreDB.VectorSearch/Fusion/**/*.cs"
       ],
       "additional-timeout": 15000,
-      "timeout-minutes": 60
+      "timeout-minutes": 180
     },
     {
       "name": "hybridsearch",
@@ -313,22 +307,21 @@
     {
       "name": "engine-database",
       "tier": "nightly",
-      "enabled": false,
-      "reason": "no narrow test-case-filter yet; Database/ and Execution/ are covered by the default namespace",
       "project": "SharpCoreDB.csproj",
       "run-from": "tests/SharpCoreDB.Tests",
       "test-projects": ["SharpCoreDB.Tests.csproj"],
+      "test-case-filter": "FullyQualifiedName~Database|FullyQualifiedName~Execution|FullyQualifiedName~Executor",
       "mutate": [
         "**/src/SharpCoreDB/Database/**/*.cs",
         "**/src/SharpCoreDB/Execution/**/*.cs"
       ],
-      "timeout-minutes": 90
+      "timeout-minutes": 120
     },
     {
       "name": "engine-core",
       "tier": "nightly",
       "enabled": false,
-      "reason": "no narrow test-case-filter yet; Core/, Interfaces/, Memory/, MVCC/ are covered across namespaces",
+      "reason": "no meaningful test-case-filter: 0 of 269 discovered test classes match Core/Interfaces/Memory/MVCC/Platform, so a run would fall back to the full suite per mutant (coverage-relay timeout). Needs dedicated unit tests for those modules (or a coverage-scoped run) before enabling. Tracked on #614.",
       "project": "SharpCoreDB.csproj",
       "run-from": "tests/SharpCoreDB.Tests",
       "test-projects": ["SharpCoreDB.Tests.csproj"],
@@ -344,27 +337,25 @@
     {
       "name": "engine-optimizations",
       "tier": "nightly",
-      "enabled": false,
-      "reason": "candidate filter FullyQualifiedName~Pooling|FullyQualifiedName~Indexing, not yet validated end to end",
       "project": "SharpCoreDB.csproj",
       "run-from": "tests/SharpCoreDB.Tests",
       "test-projects": ["SharpCoreDB.Tests.csproj"],
+      "test-case-filter": "FullyQualifiedName~Pooling|FullyQualifiedName~Indexing|FullyQualifiedName~Optimiz",
       "mutate": [
         "**/src/SharpCoreDB/Optimization/**/*.cs",
         "**/src/SharpCoreDB/Optimizations/**/*.cs",
         "**/src/SharpCoreDB/Pooling/**/*.cs",
         "**/src/SharpCoreDB/Indexing/**/*.cs"
       ],
-      "timeout-minutes": 90
+      "timeout-minutes": 120
     },
     {
       "name": "engine-misc",
       "tier": "nightly",
-      "enabled": false,
-      "reason": "Compression/OptionalCompressionLevel.cs produced 0 testable mutants (144 mutants all removed by Stryker Safe Mode as compile errors); the remaining folders need their own validated filter",
       "project": "SharpCoreDB.csproj",
       "run-from": "tests/SharpCoreDB.Tests",
       "test-projects": ["SharpCoreDB.Tests.csproj"],
+      "test-case-filter": "FullyQualifiedName~Compress|FullyQualifiedName~Net11|FullyQualifiedName~Migrat|FullyQualifiedName~Compilation",
       "mutate": [
         "**/src/SharpCoreDB/Compression/**/*.cs",
         "**/src/SharpCoreDB/Encoding/**/*.cs",
@@ -374,7 +365,7 @@
         "**/src/SharpCoreDB/Migration/**/*.cs",
         "**/src/SharpCoreDB/Net11/**/*.cs"
       ],
-      "timeout-minutes": 90
+      "timeout-minutes": 120
     }
   ]
 }

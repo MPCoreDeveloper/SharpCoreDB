@@ -69,6 +69,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   / CodeQL path rules (so the detection must move behind a validated, rooted path at startup), and the server still
   holds the concrete `Database` rather than the interface, whereas single file is a separate `SingleFileDatabase`
   with its own SQL path and limitations. Both are tracked on #612. Pinned by `StorageModeDetectionTests`.
+- **Mutation roadmap: more engine slices enabled (#614).** Validated the `test-case-filter` for the remaining engine
+  slices by counting the tests each one selects (`-list tests` on the NUnitLite host, 2 212 tests) and enabled them in
+  the nightly tier: `engine-database` (`~Database|~Execution|~Executor`, 123/17/58 tests), `engine-optimizations`
+  (`~Pooling|~Indexing|~Optimiz`, 5/30/100) and `engine-misc` (`~Compress|~Net11|~Migrat|~Compilation`, 74/9/85/14),
+  each at a 120-minute budget. `engine-core` stays disabled with evidence — **0 of 269** test classes match
+  `Core/Interfaces/Memory/MVCC/Platform`, so it needs dedicated module tests first. The vectorsearch slices moved to
+  `nightly` with a 2-3 h budget (`timeout-minutes: 180`) instead of a sub-60-minute split. A first nightly run
+  confirms timing; an overrun reports `timeout` (score unknown), never a false pass.
 
 ### Changed (dependencies)
 - **MessagePack 3.1.12 → 4.0.0** in every pin (central `Directory.Packages.props`, `SharpCoreDB.AppHost`,
