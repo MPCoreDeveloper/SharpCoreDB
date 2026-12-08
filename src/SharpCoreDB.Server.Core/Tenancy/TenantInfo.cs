@@ -78,7 +78,7 @@ public sealed record TenantDatabaseMapping(
     string DatabaseName,
     string DatabasePath,
     bool IsPrimary = true,
-    string StorageMode = "SingleFile",
+    string StorageMode = "Directory",
     bool EncryptionEnabled = false,
     string? EncryptionKeyReference = null,
     DateTime? CreatedAt = null)
@@ -91,7 +91,7 @@ public sealed record TenantDatabaseMapping(
         string databaseName,
         string databasePath,
         bool isPrimary = true,
-        string storageMode = "SingleFile",
+        string storageMode = "Directory",
         bool encryptionEnabled = false,
         string? encryptionKeyReference = null)
     {

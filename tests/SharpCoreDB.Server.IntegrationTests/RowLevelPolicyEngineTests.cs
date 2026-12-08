@@ -317,13 +317,13 @@ public sealed class RowLevelPolicyEngineTests : IAsyncLifetime
                 {
                     Name = "shared",
                     DatabasePath = Path.Combine(root, "shared.db"),
-                    StorageMode = "SingleFile",
+                    StorageMode = "Directory",
                 },
                 new DatabaseInstanceConfiguration
                 {
                     Name = "master",
                     DatabasePath = Path.Combine(root, "master.db"),
-                    StorageMode = "SingleFile",
+                    StorageMode = "Directory",
                     IsSystemDatabase = true,
                 },
             ],

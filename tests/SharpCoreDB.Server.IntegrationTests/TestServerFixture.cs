@@ -102,14 +102,14 @@ public sealed class TestServerFixture : IAsyncLifetime
                 {
                     Name = "testdb",
                     DatabasePath = Path.Combine(_testDataDir, "testdb.db"),
-                    StorageMode = "SingleFile",
+                    StorageMode = "Directory",
                     ConnectionPoolSize = 10,
                 },
                 new DatabaseInstanceConfiguration
                 {
                     Name = "master",
                     DatabasePath = Path.Combine(_testDataDir, "master.db"),
-                    StorageMode = "SingleFile",
+                    StorageMode = "Directory",
                     ConnectionPoolSize = 5,
                     IsSystemDatabase = true,
                 },

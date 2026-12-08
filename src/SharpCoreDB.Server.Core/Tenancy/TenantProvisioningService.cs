@@ -191,7 +191,7 @@ public sealed class TenantProvisioningService(
             _ = await databaseRegistry.RegisterDatabaseRuntimeAsync(
                 databaseName,
                 databasePath,
-                storageMode: "SingleFile",
+                storageMode: "Directory",
                 connectionPoolSize: 50,
                 encryptionEnabled: encryptionMaterial.EncryptionEnabled,
                 encryptionMasterPassword: encryptionMaterial.KeyMaterial,
@@ -206,7 +206,7 @@ public sealed class TenantProvisioningService(
                 databaseName,
                 databasePath,
                 isPrimary: true,
-                storageMode: "SingleFile",
+                storageMode: "Directory",
                 encryptionEnabled: encryptionMaterial.EncryptionEnabled,
                 encryptionKeyReference: encryptionMaterial.KeyReference,
                 cancellationToken: cancellationToken);

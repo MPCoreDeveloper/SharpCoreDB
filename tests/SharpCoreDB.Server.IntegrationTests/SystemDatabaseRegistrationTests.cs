@@ -157,7 +157,7 @@ public sealed class SystemDatabaseRegistrationTests : IAsyncLifetime
     {
         Name = name,
         DatabasePath = Path.Combine(_dataDir, fileName),
-        StorageMode = "SingleFile",
+        StorageMode = "Directory",
         ConnectionPoolSize = 5,
         IsSystemDatabase = name is "master" or "model" or "msdb" or "tempdb",
     };

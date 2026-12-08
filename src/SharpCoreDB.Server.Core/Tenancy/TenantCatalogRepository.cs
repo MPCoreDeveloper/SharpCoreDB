@@ -293,7 +293,7 @@ public sealed class TenantCatalogRepository(
         string databaseName,
         string databasePath,
         bool isPrimary = true,
-        string storageMode = "SingleFile",
+        string storageMode = "Directory",
         bool encryptionEnabled = false,
         string? encryptionKeyReference = null,
         CancellationToken cancellationToken = default)
@@ -720,7 +720,7 @@ public sealed class TenantCatalogRepository(
             DatabaseName: ReadString(row, "database_name") ?? string.Empty,
             DatabasePath: ReadString(row, "database_path") ?? string.Empty,
             IsPrimary: ReadBool(row, "is_primary"),
-            StorageMode: ReadString(row, "storage_mode") ?? "SingleFile",
+            StorageMode: ReadString(row, "storage_mode") ?? "Directory",
             EncryptionEnabled: ReadBool(row, "encryption_enabled"),
             EncryptionKeyReference: ReadString(row, "encryption_key_reference"),
             CreatedAt: ReadNullableDateTime(row, "created_at"));

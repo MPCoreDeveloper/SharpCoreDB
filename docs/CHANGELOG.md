@@ -92,6 +92,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   proves the engine materialises a real `.scdb` (factory → `StorageMode.SingleFile`). Full server suite green (362).
   Flipping `BuildDatabase` to honour `StorageMode` is the remaining step, gated on correcting the configs/tenant
   defaults that currently label directory databases `"SingleFile"`.
+- **Honour `StorageMode`: real single-file hosting (#612, step 3).** `DatabaseInstance.BuildDatabase` now creates a
+  true single `.scdb` via the public `DatabaseFactory` when `StorageMode = "SingleFile"` (the directory engine
+  otherwise), and `Layout` reflects what was built. Storage defaults were made truthful — the
+  `DatabaseInstanceConfiguration.StorageMode` default, the runtime/registration `storageMode` defaults, the
+  tenant/provisioning defaults and the catalog fallback all default to `"Directory"` (the engine reality), so existing
+  databases keep their on-disk layout; only an explicit `"SingleFile"` produces a single file. `StorageLayoutTests`
+  proves a `SingleFile` instance hosts a real `.scdb`. Full server suite 363/0.
 
 ### Changed (dependencies)
 - **MessagePack 3.1.12 → 4.0.0** in every pin (central `Directory.Packages.props`, `SharpCoreDB.AppHost`,

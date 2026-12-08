@@ -208,7 +208,7 @@ public sealed class TenantBackupRestoreServiceTests : IAsyncLifetime
                 {
                     Name = "master",
                     DatabasePath = Path.Combine(root, "master.db"),
-                    StorageMode = "SingleFile",
+                    StorageMode = "Directory",
                     IsSystemDatabase = true,
                     ConnectionPoolSize = 5,
                 },
