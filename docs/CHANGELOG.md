@@ -77,6 +77,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Core/Interfaces/Memory/MVCC/Platform`, so it needs dedicated module tests first. The vectorsearch slices moved to
   `nightly` with a 2-3 h budget (`timeout-minutes: 180`) instead of a sub-60-minute split. A first nightly run
   confirms timing; an overrun reports `timeout` (score unknown), never a false pass.
+- **Restore routing by authoritative layout (#612, first refactor step).** `DatabaseInstance` now exposes `Layout` —
+  the engine-derived on-disk fact (`Directory` today, whatever the configured `StorageMode` or a `.scdb` path). The
+  differential and restore paths route by it (`CreateDifferentialAsync`, `RestoreAsync`) instead of probing the path or
+  the `.scdb` extension, which fixes a latent bug: a **directory** database named `*.scdb` was copied/replaced as a
+  single file during restore. Pinned by `StorageLayoutTests`. This is the foundation for true single-file hosting
+  (config-driven `Layout` + `SingleFileDatabase`) on #612.
 
 ### Changed (dependencies)
 - **MessagePack 3.1.12 → 4.0.0** in every pin (central `Directory.Packages.props`, `SharpCoreDB.AppHost`,
