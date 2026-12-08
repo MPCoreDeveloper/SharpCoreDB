@@ -442,6 +442,14 @@ public sealed class DatabaseInstance(
     public DatabaseInstanceConfiguration Configuration => _config;
 
     /// <summary>
+    /// Gets the on-disk layout this instance actually uses (issue #612). This is the authoritative,
+    /// engine-derived fact: the server builds the directory engine today, so it is
+    /// <see cref="Core.StorageLayout.Directory"/> regardless of a configured <c>StorageMode</c> or a
+    /// <c>.scdb</c>-suffixed path. Backup and restore route by it instead of probing the path.
+    /// </summary>
+    public StorageLayout Layout { get; private set; } = StorageLayout.Directory;
+
+    /// <summary>
     /// Gets the connection pool.
     /// </summary>
     public ConnectionPool ConnectionPool => _connectionPool
@@ -472,6 +480,11 @@ public sealed class DatabaseInstance(
             : _config.EncryptionMasterPassword;
 
         _database = new Database(serviceProvider, _config.DatabasePath, masterPassword, _config.IsReadOnly, config);
+
+        // Issue #612: the concrete `Database` above is the directory engine, so the authoritative layout is
+        // Directory regardless of the configured StorageMode or a `.scdb` path. Backup/restore route by this
+        // trusted, engine-derived fact instead of probing the path.
+        Layout = StorageLayout.Directory;
 
         // Issue #612 (slice 2): the server hosts every database through the directory engine, even when the
         // configured path ends in `.scdb`. Make that explicit so an operator who set StorageMode=SingleFile is

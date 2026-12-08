@@ -149,7 +149,7 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
         Directory.CreateDirectory(target);
 
         long sizeBytes;
-        if (Directory.Exists(source))
+        if (instance.Layout == StorageLayout.Directory)
         {
             DirectoryBackupDelta.Compute(baseBackup.Path, source, target);
             sizeBytes = DirectorySize(target);
@@ -331,7 +331,9 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
 
         var configuration = instance.Configuration;
         var target = configuration.DatabasePath;
-        var isSingleFile = TenantBackupRestoreService.IsSingleFile(target);
+        // Issue #612: use the instance's authoritative layout, not the `.scdb` extension — a directory database
+        // named `*.scdb` must be copied/replaced as a directory, or restore misroutes it as a single file.
+        var isSingleFile = instance.Layout == StorageLayout.SingleFile;
 
         // Issue #612: a differential is a delta; reconstruct it to a full file/directory first, then restore that.
         var restoreSource = backup.Path;
