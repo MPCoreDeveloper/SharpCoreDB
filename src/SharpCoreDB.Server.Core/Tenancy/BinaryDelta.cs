@@ -47,8 +47,8 @@ public static class BinaryDelta
         ArgumentException.ThrowIfNullOrWhiteSpace(deltaPath);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(blockSize);
 
-        var baseBytes = File.Exists(basePath) ? File.ReadAllBytes(basePath) : [];
-        var currentBytes = File.ReadAllBytes(currentPath);
+        var baseBytes = File.Exists(basePath) ? ReadAllBytesShared(basePath) : [];
+        var currentBytes = ReadAllBytesShared(currentPath);
 
         var changed = new List<int>();
         for (var offset = 0; offset < currentBytes.Length; offset += blockSize)
@@ -116,7 +116,7 @@ public static class BinaryDelta
         var blockSize = reader.ReadInt32();
         var count = reader.ReadInt32();
 
-        var output = File.Exists(basePath) ? File.ReadAllBytes(basePath) : [];
+        var output = File.Exists(basePath) ? ReadAllBytesShared(basePath) : [];
         if (output.Length < targetLength)
         {
             Array.Resize(ref output, targetLength);
@@ -153,5 +153,21 @@ public static class BinaryDelta
         {
             Directory.CreateDirectory(directory);
         }
+    }
+
+    /// <summary>
+    /// Reads a file allowing concurrent writers (issue #612). The engine may hold a database file with
+    /// <c>FileShare.ReadWrite</c>; a plain <see cref="File.ReadAllBytes(string)"/> (which requests <c>FileShare.Read</c>)
+    /// is then denied, while <c>FileShare.ReadWrite</c> is allowed. This is the copy/snapshot read the differential relies
+    /// on.
+    /// </summary>
+    /// <param name="path">The file to read.</param>
+    /// <returns>The file's bytes.</returns>
+    private static byte[] ReadAllBytesShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var buffer = new MemoryStream();
+        stream.CopyTo(buffer);
+        return buffer.ToArray();
     }
 }

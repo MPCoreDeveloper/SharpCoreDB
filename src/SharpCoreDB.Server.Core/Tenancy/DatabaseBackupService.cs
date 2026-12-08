@@ -20,14 +20,16 @@ using Microsoft.Extensions.Logging;
 /// <param name="Kind">The backup kind; only <c>full</c> exists in this slice.</param>
 /// <param name="CreatedUtc">When it was taken.</param>
 /// <param name="SizeBytes">Size of the copied database on disk.</param>
-/// <param name="Path">Absolute path of the copied database file or directory.</param>
+/// <param name="Path">Absolute path of the copied database file or directory (for a differential, the delta directory).</param>
+/// <param name="BaseId">For a differential, the full backup it is based on; <c>null</c> otherwise.</param>
 public sealed record DatabaseBackupInfo(
     string Id,
     string Database,
     string Kind,
     DateTimeOffset CreatedUtc,
     long SizeBytes,
-    string Path);
+    string Path,
+    string? BaseId = null);
 
 /// <summary>Result of restoring a full backup into a hosted database (issue #572, restore slice).</summary>
 /// <param name="Database">The database that was restored.</param>
@@ -59,8 +61,11 @@ public sealed record DatabaseRestoreInfo(
 /// </summary>
 public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<DatabaseBackupService>? logger = null)
 {
-    /// <summary>The only backup kind this slice produces.</summary>
+    /// <summary>The full backup kind.</summary>
     public const string FullKind = "full";
+
+    /// <summary>The differential backup kind (changed blocks since a full).</summary>
+    public const string DifferentialKind = "differential";
 
     private static readonly JsonSerializerOptions ManifestOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
@@ -107,6 +112,110 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
             .ConfigureAwait(false);
 
         return info;
+    }
+
+    /// <summary>
+    /// Takes a differential backup: the blocks that changed since <paramref name="baseBackupId"/> (a full backup),
+    /// stored as a compact delta (issue #612). Mode-aware: a directory database is diffed per file
+    /// (<see cref="DirectoryBackupDelta"/>), a single-file database as one file (<see cref="BinaryDelta"/>).
+    /// </summary>
+    /// <param name="databaseName">The hosted database.</param>
+    /// <param name="baseBackupId">The full backup the delta is based on.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The new differential backup (its <see cref="DatabaseBackupInfo.Path"/> is the delta directory).</returns>
+    public async Task<DatabaseBackupInfo> CreateDifferentialAsync(
+        string databaseName,
+        string baseBackupId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(databaseName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(baseBackupId);
+
+        var instance = registry.GetDatabase(databaseName)
+            ?? throw new InvalidOperationException($"Database '{databaseName}' is not hosted.");
+        var source = instance.Configuration.DatabasePath;
+
+        var baseBackup = List(databaseName).FirstOrDefault(candidate =>
+            string.Equals(candidate.Id, baseBackupId, StringComparison.OrdinalIgnoreCase) && candidate.Kind == FullKind)
+            ?? throw new InvalidOperationException(
+                $"Base full backup '{baseBackupId}' was not found for database '{databaseName}'.");
+
+        instance.Database.Flush();
+
+        var id = $"{DateTime.UtcNow:yyyyMMdd'T'HHmmssfff'Z'}-{DifferentialKind}-{Guid.NewGuid().ToString("N")[..8]}";
+        var root = BackupRoot(source);
+        var target = Path.Combine(root, id);
+        EnsureWithinRoot(root, target);
+        Directory.CreateDirectory(target);
+
+        long sizeBytes;
+        if (Directory.Exists(source))
+        {
+            DirectoryBackupDelta.Compute(baseBackup.Path, source, target);
+            sizeBytes = DirectorySize(target);
+        }
+        else
+        {
+            var deltaPath = Path.Combine(target, "database.delta");
+            EnsureWithinRoot(root, deltaPath);
+            sizeBytes = BinaryDelta.Compute(baseBackup.Path, source, deltaPath).DeltaBytes;
+        }
+
+        var info = new DatabaseBackupInfo(id, databaseName, DifferentialKind, DateTimeOffset.UtcNow, sizeBytes, target, BaseId: baseBackupId);
+        await File
+            .WriteAllTextAsync(Path.Combine(target, "manifest.json"), JsonSerializer.Serialize(info, ManifestOptions), cancellationToken)
+            .ConfigureAwait(false);
+
+        return info;
+    }
+
+    /// <summary>
+    /// Reconstructs a differential backup into a full database file or directory (base + delta) for restore (issue #612).
+    /// </summary>
+    /// <param name="databaseName">The hosted database.</param>
+    /// <param name="backupId">The differential backup id.</param>
+    /// <param name="outputPath">Where to write the reconstructed database (file or directory, matching the layout).</param>
+    /// <returns><paramref name="outputPath"/>.</returns>
+    public string ReconstructAsync(string databaseName, string backupId, string outputPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(databaseName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(backupId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
+
+        var backup = List(databaseName).FirstOrDefault(candidate =>
+            string.Equals(candidate.Id, backupId, StringComparison.OrdinalIgnoreCase))
+            ?? throw new InvalidOperationException($"Backup '{backupId}' was not found for database '{databaseName}'.");
+
+        if (backup.Kind != DifferentialKind)
+        {
+            throw new InvalidOperationException($"Backup '{backupId}' is a '{backup.Kind}', not a differential.");
+        }
+
+        var baseBackup = List(databaseName).FirstOrDefault(candidate =>
+            string.Equals(candidate.Id, backup.BaseId, StringComparison.OrdinalIgnoreCase) && candidate.Kind == FullKind)
+            ?? throw new InvalidOperationException($"Base full backup '{backup.BaseId}' for differential '{backupId}' was not found.");
+
+        if (File.Exists(Path.Combine(backup.Path, "files.json")))
+        {
+            DirectoryBackupDelta.Apply(baseBackup.Path, backup.Path, outputPath);
+        }
+        else
+        {
+            BinaryDelta.Apply(baseBackup.Path, Path.Combine(backup.Path, "database.delta"), outputPath);
+        }
+
+        return outputPath;
+    }
+
+    private static long DirectorySize(string directory)
+    {
+        long total = 0;
+        foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+        {
+            total += new FileInfo(file).Length;
+        }
+
+        return total;
     }
 
     /// <summary>
@@ -224,6 +333,16 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
         var target = configuration.DatabasePath;
         var isSingleFile = TenantBackupRestoreService.IsSingleFile(target);
 
+        // Issue #612: a differential is a delta; reconstruct it to a full file/directory first, then restore that.
+        var restoreSource = backup.Path;
+        string? reconstructedPath = null;
+        if (backup.Kind == DifferentialKind)
+        {
+            reconstructedPath = Path.Combine(Path.GetTempPath(), $"scdb-restore-{Guid.NewGuid():N}");
+            ReconstructAsync(databaseName, backup.Id, reconstructedPath);
+            restoreSource = reconstructedPath;
+        }
+
         // Flush so the current file is a consistent rollback source before we touch anything.
         instance.Database.Flush();
 
@@ -241,7 +360,7 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
 
             // Replace the live database with the backup, then reopen it with the original settings to validate.
             await TenantBackupRestoreService
-                .ReplaceDatabaseAsync(backup.Path, target, isSingleFile, cancellationToken)
+                .ReplaceDatabaseAsync(restoreSource, target, isSingleFile, cancellationToken)
                 .ConfigureAwait(false);
             await RegisterFromConfigurationAsync(configuration, databaseName, cancellationToken).ConfigureAwait(false);
 
@@ -284,6 +403,25 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
             if (rollbackCopied)
             {
                 TenantBackupRestoreService.DeleteDatabasePath(rollbackPath);
+            }
+
+            if (reconstructedPath is not null)
+            {
+                try
+                {
+                    if (Directory.Exists(reconstructedPath))
+                    {
+                        Directory.Delete(reconstructedPath, recursive: true);
+                    }
+                    else if (File.Exists(reconstructedPath))
+                    {
+                        File.Delete(reconstructedPath);
+                    }
+                }
+                catch (IOException)
+                {
+                    // A leftover temp path is harmless; the restore itself already succeeded or rolled back.
+                }
             }
         }
     }
