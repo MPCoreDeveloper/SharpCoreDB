@@ -62,6 +62,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **both** storage layouts by inspecting the real path: a **directory** database is diffed per file
   (`DirectoryBackupDelta`), a **single-file** database as one file (`BinaryDelta`). No engine change and no forced
   mode. Pinned by `DatabaseBackupDifferentialTests` (directory end-to-end) and `DirectoryBackupDeltaTests`.
+- **Single-file detection by on-disk shape (#612 slice 2).** `TenantBackupRestoreService.IsSingleFile` now follows
+  the *actual artifact* rather than the extension: an existing directory — even one named `tenant.scdb`, which is
+  exactly how the directory-only server engine materialises a database — is a **directory** database and is never
+  handed to the single-file copy/replace path. The server also logs a warning when a `.scdb` path is hosted as a
+  directory. Pinned by `StorageModeDetectionTests`. **Full single-file hosting stays deferred**: it needs the server
+  refactored from the concrete `Database` to `IDatabase` and routed to the separate `SingleFileDatabase` (its own SQL
+  path and documented limitations), tracked on #612.
 
 ### Changed (dependencies)
 - **MessagePack 3.1.12 → 4.0.0** in every pin (central `Directory.Packages.props`, `SharpCoreDB.AppHost`,
