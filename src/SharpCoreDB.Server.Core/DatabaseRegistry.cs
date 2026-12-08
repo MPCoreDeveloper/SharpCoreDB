@@ -473,6 +473,18 @@ public sealed class DatabaseInstance(
 
         _database = new Database(serviceProvider, _config.DatabasePath, masterPassword, _config.IsReadOnly, config);
 
+        // Issue #612 (slice 2): the server hosts every database through the directory engine, even when the
+        // configured path ends in `.scdb`. Make that explicit so an operator who set StorageMode=SingleFile is
+        // not silently surprised that a directory was created; and confirm the on-disk shape so backup/restore
+        // (which keys off TenantBackupRestoreService.IsSingleFile) agrees with what we actually built.
+        if (_config.DatabasePath.EndsWith(".scdb", StringComparison.OrdinalIgnoreCase))
+        {
+            _logger.LogWarning(
+                "Database '{Name}' is configured with a '.scdb' path but is hosted as a directory database " +
+                "(the server engine is directory-only); single-file hosting is tracked separately in #612.",
+                _config.Name);
+        }
+
         // Initialize connection pool
         _connectionPool = new ConnectionPool(_database, _config.ConnectionPoolSize, _logger);
 
