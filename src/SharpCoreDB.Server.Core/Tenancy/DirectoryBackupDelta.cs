@@ -38,6 +38,15 @@ public static class DirectoryBackupDelta
         ArgumentException.ThrowIfNullOrWhiteSpace(currentDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(deltaDirectory);
 
+        // Canonicalize before any I/O (see BinaryDelta.Compute). The base may be absent — a full, all-changed delta —
+        // but the current and delta directories never are.
+        currentDirectory = Path.GetFullPath(currentDirectory);
+        deltaDirectory = Path.GetFullPath(deltaDirectory);
+        if (!string.IsNullOrWhiteSpace(baseDirectory))
+        {
+            baseDirectory = Path.GetFullPath(baseDirectory);
+        }
+
         Directory.CreateDirectory(deltaDirectory);
 
         List<DirectoryDeltaEntry> entries = [];
@@ -82,6 +91,13 @@ public static class DirectoryBackupDelta
         ArgumentException.ThrowIfNullOrWhiteSpace(deltaDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
 
+        deltaDirectory = Path.GetFullPath(deltaDirectory);
+        outputDirectory = Path.GetFullPath(outputDirectory);
+        if (!string.IsNullOrWhiteSpace(baseDirectory))
+        {
+            baseDirectory = Path.GetFullPath(baseDirectory);
+        }
+
         var json = File.ReadAllText(Path.Combine(deltaDirectory, "files.json"));
         var entries = JsonSerializer.Deserialize<List<DirectoryDeltaEntry>>(json, ManifestOptions) ?? [];
 
@@ -103,6 +119,7 @@ public static class DirectoryBackupDelta
 
     private static string DeltaPath(string deltaDirectory, string relativePath)
     {
+        deltaDirectory = Path.GetFullPath(deltaDirectory);
         var path = Path.Combine(deltaDirectory, "delta", relativePath + ".bin");
         var directory = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(directory))

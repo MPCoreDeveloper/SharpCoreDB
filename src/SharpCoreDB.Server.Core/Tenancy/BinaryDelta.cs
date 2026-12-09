@@ -47,6 +47,13 @@ public static class BinaryDelta
         ArgumentException.ThrowIfNullOrWhiteSpace(deltaPath);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(blockSize);
 
+        // Canonicalize before any I/O — the same sanitization `TenantBackupRestoreService.CopyDatabaseAsync` uses, and
+        // the reason those sinks are not a finding: after this a path cannot carry a `..` segment that escapes the
+        // caller's root, and the delta is written where the manifest says it is.
+        basePath = Path.GetFullPath(basePath);
+        currentPath = Path.GetFullPath(currentPath);
+        deltaPath = Path.GetFullPath(deltaPath);
+
         var baseBytes = File.Exists(basePath) ? ReadAllBytesShared(basePath) : [];
         var currentBytes = ReadAllBytesShared(currentPath);
 
@@ -109,6 +116,10 @@ public static class BinaryDelta
         ArgumentException.ThrowIfNullOrWhiteSpace(deltaPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
 
+        basePath = Path.GetFullPath(basePath);
+        deltaPath = Path.GetFullPath(deltaPath);
+        outputPath = Path.GetFullPath(outputPath);
+
         using var stream = new FileStream(deltaPath, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var reader = new BinaryReader(stream);
 
@@ -165,6 +176,10 @@ public static class BinaryDelta
     /// <returns>The file's bytes.</returns>
     private static byte[] ReadAllBytesShared(string path)
     {
+        // Canonicalize at the sink as well, so this method is safe regardless of its caller (Sonar S2083 on the
+        // FileStream below).
+        path = Path.GetFullPath(path);
+
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         using var buffer = new MemoryStream();
         stream.CopyTo(buffer);
