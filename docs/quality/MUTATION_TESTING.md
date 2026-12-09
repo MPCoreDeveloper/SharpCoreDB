@@ -559,6 +559,18 @@ test itself releases the handle. The `engine-storage-*` slices do not touch thos
 so the nightly is not at risk from them; closing the rest is a per-test cleanup, listed here with its number rather
 than dropped.
 
+**Verified on the runner (dispatch 2026-12-09, run `48267270205`, master `83ad8be3`).** The three slices were dispatched
+on the same hosted `windows-latest` image that had failed twice, and all of them completed:
+
+| Slice | Result | Killed / survived / no-coverage | Wall |
+|---|---|---|---|
+| `engine-storage-single-file` | `ok`, **26.57 %** | 251 / 359 / 354 | 3 690 s (~61 min) |
+| `engine-storage-page-columnar` | `ok`, **29.22 %** | 1 315 / 379 / 2 824 | 1 581 s (~26 min) |
+| `engine-storage-scdb` | `ok`, **12.96 %** | 260 / 204 / 1 549 | 1 194 s (~20 min) |
+
+The run's `Aggregate` job is green and no slice reported `timeout` or a disk error — the job that used to die at ~49
+minutes now finishes with the runner's disk untouched, which is what the leak fix bought.
+
 | Slice | Mutate scope | Files |
 |---|---|---|
 | `engine-storage-single-file` | `SingleFileStorageProvider.cs`, `SingleFileTableFactory.cs`, `StorageMode.cs` | 3 |
