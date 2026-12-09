@@ -266,9 +266,9 @@ pwsh scripts/run-mutation-matrix.ps1 -AggregateOnly       # re-render the summar
   - `engine-misc` — `FullyQualifiedName~Compress|FullyQualifiedName~Net11|FullyQualifiedName~Migrat|FullyQualifiedName~Compilation`
     (74 / 9 / 85 / 14), 120 m.
   The first nightly run confirms timing/score; a slice that overruns reports `timeout` (score **unknown**, never a
-  false pass). `engine-core` stays `"enabled": false`: **0 of 269** discovered test classes match
-  `Core/Interfaces/Memory/MVCC/Platform`, so it needs dedicated module tests (or a coverage-scoped run) before it can
-  be scored — tracked on #614.
+  false pass). `engine-core` was `"enabled": false` until 2026-12-09 — **0 of 269** discovered test classes matched
+  `Core/Interfaces/Memory/MVCC/Platform` — and is now **enabled** with `FullyQualifiedName~Tests.EngineCore`, the 69
+  dedicated module tests written for #630 (see the state section at the end of this file).
 - **Vectorsearch (#614).** `vectorsearch-index` / `-core` / `-artifacts` moved to `nightly` with a **2-3 h budget**
   (`timeout-minutes: 180`). At the measured ~5-6 s/mutant, `index` (~629 mutants ≈ 60 m) and `artifacts` (~499 ≈ 47 m)
   fit; `core` is unmeasured and may still time out (reported as `timeout`, not a failure).
@@ -570,6 +570,42 @@ on the same hosted `windows-latest` image that had failed twice, and all of them
 
 The run's `Aggregate` job is green and no slice reported `timeout` or a disk error — the job that used to die at ~49
 minutes now finishes with the runner's disk untouched, which is what the leak fix bought.
+
+## State 2026-12-09: `engine-core` is enabled — 69 module tests, and three defects they found (#630)
+
+The slice was declared but disabled with measured evidence: no `test-case-filter` could scope it, because none of the
+269 discovered test classes touched `Core/`, `Interfaces/`, `Memory/`, `MVCC/` or `Platform/`, so every mutant would have
+fallen back to the whole suite per mutant.
+
+It is now live:
+
+| New test class | Module | Tests |
+|---|---|---|
+| `EngineCore/MemoryPoolTests` | `Memory/ObjectPool`, `Memory/BufferPool` | 17 |
+| `EngineCore/MvccTests` | `MVCC/VersionedRow`, `VersionChain`, `MvccTransaction` | 12 |
+| `EngineCore/MvccManagerTests` | `MVCC/MvccManager` — insert/update/delete visibility, vacuum, statistics | 9 |
+| `EngineCore/PlatformOptimizationTests` | `Platform/PlatformOptimizations` | 6 |
+| `EngineCore/PageLayoutTests` | `Core/File/PageHeader`, `PageSerializer` | 9 |
+| `EngineCore/BinaryRowSerializerTests` | `Core/Serialization/BinaryRowSerializer` | 5 |
+| `EngineCore/PageCacheTests` | `Core/Cache/PageFrame`, `PageCache` | 11 |
+
+Filter: `FullyQualifiedName~Tests.EngineCore`, validated by counting what it selects — **69** tests of 3 335 (non-empty,
+and it does not fall back to the whole suite). Core suite **3 335 / 0** (1 skipped).
+
+### Three product defects the tests found, fixed in the same change
+
+1. **`PageSerializer.CreatePage` checksummed only the payload**, while `ValidatePage` recomputes the checksum over the
+   **whole data area** — so every page the engine wrote failed its own validation. `CreatePage` now lays the page out,
+   zeroes the tail, then checksums the area and rewrites the header.
+2. **`BinaryRowSerializer.ReadValue` under-counted by the type marker** for `DateTime`, `string` and `byte[]` (the other
+   markers included it), so every later column shifted by one byte per such value and a row with more than one column
+   threw `ArgumentOutOfRangeException` on deserialize. The three readers now include the marker.
+3. **MVCC deletes did not delete.** A tombstone was skipped by the chain's visibility scan, so the pre-delete version
+   stayed visible forever; and a committed transaction stayed in the active map (only `Dispose` removed it), which pinned
+   the vacuum horizon. The chain now returns the version that *applies* to the snapshot, the manager treats a tombstone
+   as absent, a delete stamps the version its commit will assign, and `CommitTransaction` retires the transaction.
+
+The slice's score is recorded by its first run after this change.
 
 | Slice | Mutate scope | Files |
 |---|---|---|

@@ -243,7 +243,10 @@ public static class BinaryRowSerializer
     {
         int length = BinaryPrimitives.ReadInt32LittleEndian(buffer);
         var value = Encoding.UTF8.GetString(buffer.Slice(sizeof(int), length));
-        return (value, sizeof(int) + length);
+
+        // The caller advances by this count, so it has to include the type marker — the other markers do, and leaving
+        // it out shifted every later column by one byte per string (issue #630).
+        return (value, sizeof(byte) + sizeof(int) + length);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -251,13 +254,13 @@ public static class BinaryRowSerializer
     {
         int length = BinaryPrimitives.ReadInt32LittleEndian(buffer);
         var value = buffer.Slice(sizeof(int), length).ToArray();
-        return (value, sizeof(int) + length);
+        return (value, sizeof(byte) + sizeof(int) + length);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static (DateTime value, int bytesRead) ReadDateTime(ReadOnlySpan<byte> buffer)
     {
         long binaryValue = BinaryPrimitives.ReadInt64LittleEndian(buffer);
-        return (DateTime.FromBinary(binaryValue), sizeof(long));
+        return (DateTime.FromBinary(binaryValue), sizeof(byte) + sizeof(long));
     }
 }

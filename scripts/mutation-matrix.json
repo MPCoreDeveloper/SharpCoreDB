@@ -371,11 +371,10 @@
     {
       "name": "engine-core",
       "tier": "nightly",
-      "enabled": false,
-      "reason": "no meaningful test-case-filter: 0 of 269 discovered test classes match Core/Interfaces/Memory/MVCC/Platform, so a run would fall back to the full suite per mutant (coverage-relay timeout). Needs dedicated unit tests for those modules (or a coverage-scoped run) before enabling. Tracked on #614.",
       "project": "SharpCoreDB.csproj",
       "run-from": "tests/SharpCoreDB.Tests",
       "test-projects": ["SharpCoreDB.Tests.csproj"],
+      "test-case-filter": "FullyQualifiedName~Tests.EngineCore",
       "mutate": [
         "**/src/SharpCoreDB/Core/**/*.cs",
         "**/src/SharpCoreDB/Interfaces/**/*.cs",

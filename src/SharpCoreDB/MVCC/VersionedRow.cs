@@ -98,12 +98,14 @@ public sealed class VersionChain<TData> where TData : class
     }
 
     /// <summary>
-    /// Gets the visible version for a given transaction.
-    /// Returns the latest version that is visible to the transaction.
+    /// Gets the version that applies to a transaction's snapshot: the newest version created at or before it.
+    /// This is the row's state as of that snapshot, which may be a tombstone — whether the row is <em>alive</em> is a
+    /// separate question (<c>DeletedVersion &lt;= snapshot</c>), because a tombstone created after an older snapshot is
+    /// invisible to that snapshot and the chain has to fall back to the version before it.
     /// Performance: O(n) where n = number of versions (typically 1-3).
     /// </summary>
     /// <param name="transactionVersion">The transaction's snapshot version.</param>
-    /// <returns>The visible version, or null if no visible version exists.</returns>
+    /// <returns>The applicable version, or null if no version existed yet.</returns>
     public VersionedRow<TData>? GetVisibleVersion(long transactionVersion)
     {
         lock (_lock)
@@ -112,7 +114,7 @@ public sealed class VersionChain<TData> where TData : class
             for (int i = _versions.Count - 1; i >= 0; i--)
             {
                 var version = _versions[i];
-                if (version.IsVisibleTo(transactionVersion))
+                if (version.Version <= transactionVersion)
                     return version;
             }
             return null;
