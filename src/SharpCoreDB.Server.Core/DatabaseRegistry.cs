@@ -76,6 +76,20 @@ public sealed class DatabaseRegistry(
     }
 
     /// <summary>
+    /// Reduces a value to one printable line before it is logged.
+    /// </summary>
+    /// <param name="value">The value to log.</param>
+    /// <returns>The value without CR/LF.</returns>
+    /// <remarks>
+    /// Database names reach the log from the runtime register and unregister paths, and those names come from callers
+    /// (tenant provisioning, the admin RPCs). A line break in one of them forges an extra log entry — the
+    /// <c>cs/log-forging</c> class — so every name and path written to the log is stripped of CR/LF first. The registry
+    /// and the catalog keep the exact value.
+    /// </remarks>
+    private static string ForLog(string? value) =>
+        (value ?? string.Empty).Replace("\r", string.Empty).Replace("\n", string.Empty);
+
+    /// <summary>
     /// Gets a database instance by name.
     /// </summary>
     /// <param name="databaseName">Database name.</param>
@@ -181,13 +195,13 @@ public sealed class DatabaseRegistry(
 
         logger.LogInformation(
             "Registering database '{Name}' at runtime from path '{Path}'",
-            databaseName, databasePath);
+            ForLog(databaseName), ForLog(databasePath));
 
         lock (_registryLock)
         {
             if (_databases.ContainsKey(databaseName))
             {
-                logger.LogError("Database '{Name}' is already registered", databaseName);
+                logger.LogError("Database '{Name}' is already registered", ForLog(databaseName));
                 throw new InvalidOperationException($"Database '{databaseName}' is already registered");
             }
         }
@@ -214,17 +228,17 @@ public sealed class DatabaseRegistry(
             {
                 if (!_databases.TryAdd(databaseName, instance))
                 {
-                    logger.LogError("Failed to add database '{Name}' to registry (race condition)", databaseName);
+                    logger.LogError("Failed to add database '{Name}' to registry (race condition)", ForLog(databaseName));
                     throw new InvalidOperationException($"Database '{databaseName}' registration race condition");
                 }
             }
 
-            logger.LogInformation("Database '{Name}' registered at runtime successfully", databaseName);
+            logger.LogInformation("Database '{Name}' registered at runtime successfully", ForLog(databaseName));
             return instance;
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Failed to register database '{Name}' at runtime", databaseName);
+            logger.LogError(ex, "Failed to register database '{Name}' at runtime", ForLog(databaseName));
             throw;
         }
     }
@@ -246,7 +260,7 @@ public sealed class DatabaseRegistry(
     {
         ArgumentNullException.ThrowIfNull(databaseName);
 
-        logger.LogInformation("Unregistering database '{Name}' at runtime", databaseName);
+        logger.LogInformation("Unregistering database '{Name}' at runtime", ForLog(databaseName));
 
         DatabaseInstance? instance = null;
 
@@ -254,14 +268,14 @@ public sealed class DatabaseRegistry(
         {
             if (!_databases.TryRemove(databaseName, out instance))
             {
-                logger.LogError("Database '{Name}' not found in registry", databaseName);
+                logger.LogError("Database '{Name}' not found in registry", ForLog(databaseName));
                 throw new InvalidOperationException($"Database '{databaseName}' not found");
             }
         }
 
         if (instance == null)
         {
-            logger.LogError("Database instance for '{Name}' is null", databaseName);
+            logger.LogError("Database instance for '{Name}' is null", ForLog(databaseName));
             throw new InvalidOperationException($"Database instance '{databaseName}' is null");
         }
 
@@ -269,21 +283,21 @@ public sealed class DatabaseRegistry(
         {
             logger.LogInformation(
                 "Draining connections for database '{Name}' with {Seconds}s timeout",
-                databaseName, gracefulTimeoutSeconds);
+                ForLog(databaseName), gracefulTimeoutSeconds);
 
             using var gracefulCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             gracefulCts.CancelAfter(TimeSpan.FromSeconds(gracefulTimeoutSeconds));
 
             await instance.ShutdownAsync(gracefulCts.Token);
 
-            logger.LogInformation("Database '{Name}' unregistered successfully", databaseName);
+            logger.LogInformation("Database '{Name}' unregistered successfully", ForLog(databaseName));
         }
         catch (OperationCanceledException ex)
         {
             logger.LogWarning(
                 ex,
                 "Graceful shutdown of database '{Name}' timed out after {Seconds}s",
-                databaseName, gracefulTimeoutSeconds);
+                ForLog(databaseName), gracefulTimeoutSeconds);
 
             // Force cleanup even on timeout
             await instance.ShutdownAsync(CancellationToken.None).ConfigureAwait(false);
@@ -291,7 +305,7 @@ public sealed class DatabaseRegistry(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Failed to unregister database '{Name}' at runtime", databaseName);
+            logger.LogError(ex, "Failed to unregister database '{Name}' at runtime", ForLog(databaseName));
             throw;
         }
     }
@@ -303,7 +317,7 @@ public sealed class DatabaseRegistry(
     /// <param name="cancellationToken">Cancellation token.</param>
     private async Task RegisterConfiguredDatabaseAsync(DatabaseInstanceConfiguration config, CancellationToken cancellationToken)
     {
-        logger.LogInformation("Registering database '{Name}' at '{Path}'", config.Name, config.DatabasePath);
+        logger.LogInformation("Registering database '{Name}' at '{Path}'", ForLog(config.Name), ForLog(config.DatabasePath));
 
         var instance = new DatabaseInstance(config, logger);
         await instance.InitializeAsync(cancellationToken);
@@ -314,7 +328,7 @@ public sealed class DatabaseRegistry(
             throw new InvalidOperationException($"Database '{config.Name}' is already registered");
         }
 
-        logger.LogInformation("Database '{Name}' registered successfully", config.Name);
+        logger.LogInformation("Database '{Name}' registered successfully", ForLog(config.Name));
     }
 
     /// <summary>
@@ -431,6 +445,14 @@ public sealed class DatabaseInstance(
     ILogger logger) : IAsyncDisposable
 {
     private readonly DatabaseInstanceConfiguration _config = config;
+
+    /// <summary>
+    /// The configured database name, reduced to one printable line. It reaches the log from four places in this class,
+    /// and a name that carries a line break forges an extra entry there (CodeQL <c>cs/log-forging</c> — the same
+    /// reason the server strips CR/LF from every other configured value it logs).
+    /// </summary>
+    private readonly string _nameForLog = config.Name.Replace("\r", string.Empty).Replace("\n", string.Empty);
+
     private readonly ILogger _logger = logger;
     private SharpCoreDB.Interfaces.IDatabase? _database;
     private ConnectionPool? _connectionPool;
@@ -471,7 +493,7 @@ public sealed class DatabaseInstance(
     /// <param name="cancellationToken">Cancellation token.</param>
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Initializing database '{Name}'", _config.Name);
+        _logger.LogInformation("Initializing database '{Name}'", _nameForLog);
 
         // Create database instance
         var services = new ServiceCollection();
@@ -494,7 +516,7 @@ public sealed class DatabaseInstance(
             _config.DatabasePath.EndsWith(".scdb", StringComparison.OrdinalIgnoreCase))
         {
             // Strip CR/LF before logging configured values (log-injection safe, as elsewhere in the server).
-            var safeName = _config.Name.Replace("\r", string.Empty).Replace("\n", string.Empty);
+            var safeName = _nameForLog;
             var safeMode = _config.StorageMode.Replace("\r", string.Empty).Replace("\n", string.Empty);
             _logger.LogWarning(
                 "Database '{Name}' has a '.scdb' path but StorageMode='{Mode}', so it is hosted as a directory " +
@@ -507,7 +529,7 @@ public sealed class DatabaseInstance(
         _connectionPool = new ConnectionPool(_database, _config.ConnectionPoolSize, _logger);
 
         _logger.LogInformation("Database '{Name}' initialized with pool size {PoolSize}",
-            _config.Name, _config.ConnectionPoolSize);
+            _nameForLog, _config.ConnectionPoolSize);
     }
 
     /// <summary>
@@ -559,7 +581,7 @@ public sealed class DatabaseInstance(
     /// <param name="cancellationToken">Cancellation token.</param>
     public async Task ShutdownAsync(CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Shutting down database '{Name}'", _config.Name);
+        _logger.LogInformation("Shutting down database '{Name}'", _nameForLog);
 
         if (_connectionPool != null)
         {
@@ -571,7 +593,7 @@ public sealed class DatabaseInstance(
             await _database.DisposeAsync().ConfigureAwait(false);
         }
 
-        _logger.LogInformation("Database '{Name}' shutdown complete", _config.Name);
+        _logger.LogInformation("Database '{Name}' shutdown complete", _nameForLog);
     }
 
     /// <inheritdoc />

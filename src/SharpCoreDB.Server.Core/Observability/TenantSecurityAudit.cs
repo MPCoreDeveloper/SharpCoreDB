@@ -158,15 +158,18 @@ public sealed class TenantSecurityAuditService(
             sink.Write(auditEvent);
         }
 
+        // Hardening (CodeQL cs/log-forging): every string here can come from a request — the principal is the login
+        // name, the database name is a query parameter — and a line break in one of them forges a second log entry.
+        // The audit store above keeps the exact values; the log line keeps one printable line per field.
         _logger.LogInformation(
             "Tenant security event {EventType} tenant={TenantId} db={Database} principal={Principal} protocol={Protocol} allowed={Allowed} code={Code}",
             auditEvent.EventType,
-            auditEvent.TenantId,
-            auditEvent.DatabaseName,
-            auditEvent.Principal,
-            auditEvent.Protocol,
+            auditEvent.TenantId.Replace("\r", string.Empty).Replace("\n", string.Empty),
+            auditEvent.DatabaseName.Replace("\r", string.Empty).Replace("\n", string.Empty),
+            auditEvent.Principal.Replace("\r", string.Empty).Replace("\n", string.Empty),
+            auditEvent.Protocol.Replace("\r", string.Empty).Replace("\n", string.Empty),
             auditEvent.IsAllowed,
-            auditEvent.DecisionCode);
+            auditEvent.DecisionCode.Replace("\r", string.Empty).Replace("\n", string.Empty));
     }
 
     /// <summary>

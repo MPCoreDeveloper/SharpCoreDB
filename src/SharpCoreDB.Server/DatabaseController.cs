@@ -3,6 +3,7 @@
 // Licensed under the MIT License.
 // </copyright>
 
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SharpCoreDB.Server.Core;
@@ -586,12 +587,15 @@ public sealed class DatabaseController(
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The created backup.</returns>
     /// <remarks>
-    /// No <c>[ValidateAntiForgeryToken]</c>: this API authenticates with the JWT bearer scheme only (there is no ambient
-    /// cookie to forge), and the attribute asked MVC for a filter type this API-only pipeline never registers, so every
-    /// call failed with <c>500</c> before reaching the action.
+    /// No <c>[ValidateAntiForgeryToken]</c>, by design: this API authenticates with the JWT bearer scheme only, which
+    /// is now pinned on the action, so a request carrying the WebAdmin cookie cannot reach it and there is no ambient
+    /// credential to forge (CSRF). The attribute cannot be used here either: it asks MVC for a filter this API-only
+    /// pipeline never registers, so every call failed with <c>500</c> before reaching the action. CodeQL's
+    /// <c>cs/web/missing-token-validation</c> flags the action anyway, because the project also hosts a cookie
+    /// scheme for the admin UI.
     /// </remarks>
     [HttpPost("backup/start")]
-    [Authorize(Roles = "admin")]
+    [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme, Roles = "admin")]
     [ProducesResponseType(typeof(DatabaseBackupInfo), 200)]
     [ProducesResponseType(typeof(ErrorResponse), 400)]
     public async Task<IActionResult> StartBackupAsync(
@@ -675,7 +679,7 @@ public sealed class DatabaseController(
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>What was restored.</returns>
     [HttpPost("backup/restore")]
-    [Authorize(Roles = "admin")]
+    [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme, Roles = "admin")]
     [ProducesResponseType(typeof(DatabaseRestoreInfo), 200)]
     [ProducesResponseType(typeof(ErrorResponse), 400)]
     public async Task<IActionResult> RestoreBackupAsync(
