@@ -506,9 +506,13 @@ public sealed class DatabaseController(
     /// <param name="baseId">For a delta, the backup it is based on.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The created backup.</returns>
+    /// <remarks>
+    /// No <c>[ValidateAntiForgeryToken]</c>: this API authenticates with the JWT bearer scheme only (there is no ambient
+    /// cookie to forge), and the attribute asked MVC for a filter type this API-only pipeline never registers, so every
+    /// call failed with <c>500</c> before reaching the action.
+    /// </remarks>
     [HttpPost("backup/start")]
     [Authorize(Roles = "admin")]
-    [ValidateAntiForgeryToken]
     [ProducesResponseType(typeof(DatabaseBackupInfo), 200)]
     [ProducesResponseType(typeof(ErrorResponse), 400)]
     public async Task<IActionResult> StartBackupAsync(
@@ -578,8 +582,14 @@ public sealed class DatabaseController(
         Ok(new DatabaseBackupService(databaseRegistry).List(database));
 
     /// <summary>
-    /// Restores a full backup over a hosted database (issue #572, restore slice). Administrator only — it replaces the
-    /// live database files.
+    /// Restores a full backup over a hosted database (issues #572, #612), reconstructing a delta chain first.
+    /// Administrator only — it replaces the live database files.
+    /// <para>
+    /// No <c>[ValidateAntiForgeryToken]</c>: this API authenticates with the JWT bearer scheme only (there is no
+    /// ambient cookie to forge), and the attribute asked MVC for a filter type this API-only pipeline never
+    /// registers, so every call failed with <c>500</c> before reaching the action. The WebAdmin Razor pages keep
+    /// their own <c>@Html.AntiForgeryToken()</c> protection.
+    /// </para>
     /// </summary>
     /// <param name="database">The hosted database name.</param>
     /// <param name="backupId">The backup id (from backup/list).</param>
@@ -587,7 +597,6 @@ public sealed class DatabaseController(
     /// <returns>What was restored.</returns>
     [HttpPost("backup/restore")]
     [Authorize(Roles = "admin")]
-    [ValidateAntiForgeryToken]
     [ProducesResponseType(typeof(DatabaseRestoreInfo), 200)]
     [ProducesResponseType(typeof(ErrorResponse), 400)]
     public async Task<IActionResult> RestoreBackupAsync(

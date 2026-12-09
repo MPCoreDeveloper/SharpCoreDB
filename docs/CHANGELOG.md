@@ -45,6 +45,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without a push (`coverage` skips on the scheduled run to bound cost). The PR gate still enforces
   `new_security_rating = A`, so a real regression cannot merge.
 
+### Fixed
+- **The REST backup endpoints answered `500` on every call.** `POST /api/v1/backup/start` and `…/backup/restore`
+  carried `[ValidateAntiForgeryToken]`, which asks MVC for `ValidateAntiforgeryTokenAuthorizationFilter` — a type this
+  API-only pipeline never registers — so the filter itself threw
+  `InvalidOperationException: No service for type …ValidateAntiforgeryTokenAuthorizationFilter has been registered`
+  before the action ran. Nothing in the unit suites could see it: they call the service, not the HTTP surface. The
+  attribute is removed (this API authenticates with the **JWT bearer** scheme only, so there is no ambient cookie to
+  forge; the WebAdmin Razor pages keep their own `@Html.AntiForgeryToken()`), and
+  `tests/CompatibilitySmoke/smoke_tests.py` now runs a **full → incremental → list → restore** round-trip over HTTPS on
+  every smoke run so the endpoint cannot silently regress again.
+- **A directory database named `*.scdb` could not be backed up.** The full-backup copy derived the shape from the path
+  extension (`TenantBackupRestoreService.IsSingleFile`), so the shipped smoke configuration — `StorageMode: Directory`
+  with a `smokedb.scdb` path — was copied as a file and failed with `UnauthorizedAccessException: Access to the path
+  … is denied`. The copy now uses the live engine's `Layout`, exactly as `RestoreAsync` already did after #612. Pinned by
+  `DatabaseBackupServiceTests.CreateAsync_DirectoryDatabaseNamedScdb_CopiesItAsADirectory` (red before: the same
+  `UnauthorizedAccessException`), and the smoke round-trip above covers it end-to-end.
+  *Known follow-up:* the tenant-scoped backup/restore service still derives the shape from the extension. Fixing it must
+  read the hosted instance's layout (not the tenant's stored `StorageMode`, which historical catalog rows may hold
+  wrongly), so it needs the registry inside that service — an owner decision, tracked in the #612 comment.
+
 ### Added (backup scheduling + retention, #612)
 - **Scheduled full backups + retention.** `Server:Backups` (`Enabled`, `IntervalMinutes`, `RetentionCount`,
   `Databases`) drives `DatabaseBackupSchedulerService` (a `BackgroundService`): every interval it takes a full backup of

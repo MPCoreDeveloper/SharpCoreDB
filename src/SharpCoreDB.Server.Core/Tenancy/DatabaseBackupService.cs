@@ -111,7 +111,12 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
         Directory.CreateDirectory(target);
 
         var targetPath = Path.Combine(target, fileName);
-        var sizeBytes = await CopyAsync(source, targetPath, cancellationToken).ConfigureAwait(false);
+
+        // The layout comes from the live engine, never from the path extension: a directory database may well be
+        // named `*.scdb` (the shipped smoke configuration is exactly that), and copying it as a file fails with
+        // "access to the path is denied" — the same defect `RestoreAsync` was fixed for on #612.
+        var sizeBytes = await CopyAsync(source, targetPath, instance.Layout == StorageLayout.SingleFile, cancellationToken)
+            .ConfigureAwait(false);
 
         var info = new DatabaseBackupInfo(id, databaseName, FullKind, DateTimeOffset.UtcNow, sizeBytes, targetPath);
         await File
@@ -776,17 +781,14 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
     /// <summary>
     /// Copies a database path through the reviewed helper the tenant backup service already uses, so the server
     /// assembly has exactly one implementation of "copy a configured database path" (and one place the analysis has
-    /// already reviewed). The layout is derived from the path, never probed, and the copied byte count is returned so
-    /// the manifest size is the copy's own total rather than a second filesystem sweep.
+    /// already reviewed). The caller passes the layout the live engine reported, never a guess from the extension, and
+    /// the copied byte count is returned so the manifest size is the copy's own total rather than a second sweep.
     /// </summary>
     /// <param name="source">The configured database path.</param>
     /// <param name="target">The destination inside the validated backup root.</param>
+    /// <param name="isSingleFile">Whether the live engine stores this database as one file.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The total number of bytes copied.</returns>
-    private static Task<long> CopyAsync(string source, string target, CancellationToken cancellationToken) =>
-        TenantBackupRestoreService.CopyDatabaseAsync(
-            source,
-            target,
-            TenantBackupRestoreService.IsSingleFile(source),
-            cancellationToken);
+    private static Task<long> CopyAsync(string source, string target, bool isSingleFile, CancellationToken cancellationToken) =>
+        TenantBackupRestoreService.CopyDatabaseAsync(source, target, isSingleFile, cancellationToken);
 }

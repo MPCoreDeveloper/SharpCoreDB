@@ -223,6 +223,65 @@ def test_http_metadata_discovery(
         report.add(TestResult("Metadata discovery (information_schema)", False, str(e)))
 
 
+def test_http_backup_roundtrip(
+    session: "requests.Session",
+    base_url: str,
+    token: str,
+    database: str,
+    report: SmokeReport,
+) -> None:
+    """Full → incremental → list → restore over REST (issues #572, #612).
+
+    Pins the HTTP path a studio actually calls: the backup endpoints once returned 500 because
+    `[ValidateAntiForgeryToken]` asked this API-only pipeline for an MVC filter type it never
+    registers, and nothing in the unit suites could see it.
+    """
+    t0 = time.perf_counter()
+    headers = {"Authorization": f"Bearer {token}"}
+    name = "HTTP backup round-trip (full → incremental → restore)"
+    try:
+        full = session.post(f"{base_url}/api/v1/backup/start", headers=headers, params={"database": database}, timeout=30)
+        if full.status_code != 200:
+            report.add(TestResult(name, False, f"full backup HTTP {full.status_code}: {full.text[:200]}", (time.perf_counter() - t0) * 1000))
+            return
+        full_body = full.json()
+
+        incremental = session.post(
+            f"{base_url}/api/v1/backup/start",
+            headers=headers,
+            params={"database": database, "kind": "incremental"},
+            timeout=30,
+        )
+        if incremental.status_code != 200:
+            report.add(TestResult(name, False, f"incremental HTTP {incremental.status_code}: {incremental.text[:200]}", (time.perf_counter() - t0) * 1000))
+            return
+        incremental_body = incremental.json()
+        if incremental_body.get("kind") != "incremental" or incremental_body.get("baseId") != full_body.get("id"):
+            report.add(TestResult(name, False, f"incremental did not chain onto the full: {incremental_body}", (time.perf_counter() - t0) * 1000))
+            return
+
+        listed = session.get(f"{base_url}/api/v1/backup/list", headers=headers, params={"database": database}, timeout=30)
+        ids = {entry.get("id") for entry in listed.json()} if listed.status_code == 200 else set()
+        if full_body.get("id") not in ids or incremental_body.get("id") not in ids:
+            report.add(TestResult(name, False, f"list HTTP {listed.status_code} without both backups: {listed.text[:200]}", (time.perf_counter() - t0) * 1000))
+            return
+
+        restored = session.post(
+            f"{base_url}/api/v1/backup/restore",
+            headers=headers,
+            params={"database": database, "backupId": incremental_body.get("id")},
+            timeout=60,
+        )
+        if restored.status_code != 200 or not restored.json().get("validated"):
+            report.add(TestResult(name, False, f"restore HTTP {restored.status_code}: {restored.text[:200]}", (time.perf_counter() - t0) * 1000))
+            return
+
+        elapsed = (time.perf_counter() - t0) * 1000
+        report.add(TestResult(name, True, f"full {full_body.get('id')} → incremental {incremental_body.get('id')}, validated restore", elapsed))
+    except Exception as e:
+        report.add(TestResult(name, False, str(e)))
+
+
 # ---------------------------------------------------------------------------
 # Binary protocol tests (raw TCP + TLS)
 # ---------------------------------------------------------------------------
@@ -399,6 +458,7 @@ def main() -> int:
         if token:
             test_http_simple_query(session, base_url, token, args.database, report)
             test_http_metadata_discovery(session, base_url, token, args.database, report)
+    test_http_backup_roundtrip(session, base_url, token, args.database, report)
 
     # Binary protocol tests
     print(f"\n{BOLD}── PostgreSQL Binary Protocol ────────────────{RESET}")

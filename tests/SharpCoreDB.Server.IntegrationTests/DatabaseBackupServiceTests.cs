@@ -12,9 +12,10 @@ using Xunit;
 namespace SharpCoreDB.Server.IntegrationTests;
 
 /// <summary>
-/// Issue #572, the first slice: the server had no backup surface at all. <see cref="DatabaseBackupService"/> flushes the
-/// live engine, copies the database path and writes a manifest; these cases run that against the fixture's hosted
-/// database and pin what it does — and what it deliberately does not do (restore, scheduling, incremental kinds).
+/// <see cref="DatabaseBackupService"/>: a backup flushes the live engine, copies the database path and writes a
+/// manifest. These cases run that against the fixture's hosted database and pin what the service does for a full
+/// backup — including that the shape of the copy follows the live engine's layout, not the path extension. The delta
+/// kinds and retention invariants live in <see cref="DatabaseBackupIncrementalTests"/>.
 /// </summary>
 public sealed class DatabaseBackupServiceTests : IAsyncLifetime
 {
@@ -45,6 +46,41 @@ public sealed class DatabaseBackupServiceTests : IAsyncLifetime
             Directory.Exists(backup.Path) || File.Exists(backup.Path),
             $"expected the copied database at {backup.Path}");
         Assert.True(File.Exists(Path.Combine(Path.GetDirectoryName(backup.Path)!, "manifest.json")));
+    }
+
+    [Fact]
+    public async Task CreateAsync_DirectoryDatabaseNamedScdb_CopiesItAsADirectory()
+    {
+        // The shipped smoke configuration points a Directory-mode database at `smokedb.scdb`, so the extension says
+        // "single file" while the engine hosts a directory. Deriving the copy shape from the extension failed with
+        // "Access to the path … is denied" (copying a directory as a file); the live layout must decide.
+        var root = Path.Combine(Path.GetTempPath(), "scdb-directory-named-" + Guid.NewGuid().ToString("N"));
+        var databasePath = Path.Combine(root, "named.scdb");
+        Directory.CreateDirectory(root);
+        await _fixture.DatabaseRegistry!.RegisterDatabaseAsync("named_db", databasePath, storageMode: "Directory");
+        try
+        {
+            var instance = _fixture.DatabaseRegistry.GetDatabase("named_db")!;
+            Assert.Equal(StorageLayout.Directory, instance.Layout);
+
+            var service = new DatabaseBackupService(_fixture.DatabaseRegistry);
+            var backup = await service.CreateAsync("named_db");
+
+            Assert.True(Directory.Exists(backup.Path), $"expected a directory copy at {backup.Path}");
+            Assert.False(File.Exists(backup.Path));
+            Assert.True(backup.SizeBytes > 0);
+        }
+        finally
+        {
+            await _fixture.DatabaseRegistry.UnregisterDatabaseAsync("named_db", gracefulTimeoutSeconds: 5);
+            try
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
     }
 
     [Fact]
