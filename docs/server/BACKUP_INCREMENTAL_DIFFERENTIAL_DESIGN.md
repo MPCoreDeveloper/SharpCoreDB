@@ -1,7 +1,9 @@
 # Design — incremental / differential backups (issue #612)
 
-**Status:** design agreed · **Tracked as [#612](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/612)** ·
-**Not implemented** (scheduling + retention shipped in #616).
+**Status:** **implemented 2026-12-09** — differential, incremental and the restore chain are live; the route that
+shipped is the block-delta model recorded at the end of this file, **not** the page/LSN sketch below it.
+**Tracked as [#612](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/612)** · scheduling + retention shipped in
+#616 (2026-12-07), mode-aware differential in #626, the incremental chain and retention safety on 2026-12-09.
 
 ## Goal
 
@@ -87,3 +89,38 @@ expected.
 - **Slice 1** — `GetChangeVersion` + page-identity/epoch + `differential`.
 - **Slice 2** — `incremental` chain.
 - **Slice 3** (optional) — directory-mode file-hash differential.
+
+## Implemented 2026-12-09 — the block-delta route, and why it replaced the LSN sketch
+
+The engine change sketched above turned out **not** to be necessary. The 2026-12-07 blocker was that a live `.scdb`
+could not be read from the server layer; the measured reason was the *share mode* of the open, not the engine's
+ownership of the file: the provider holds the database with `FileShare.ReadWrite`, while a plain
+`File.ReadAllBytes` asks for `FileShare.Read` and is refused. Reading the live path with
+`FileShare.ReadWrite` (`BinaryDelta.ReadAllBytesShared`) works, so a delta can be computed against a consistent
+post-`Flush()` copy without any engine API or format change.
+
+What that buys, and what it costs:
+
+- **Both layouts, one model.** A single-file database is diffed as one file (`BinaryDelta`, 64 KiB blocks); a
+  directory database per file (`DirectoryBackupDelta`, which reuses `BinaryDelta` and records deletions in
+  `files.json`). This supersedes the 2026-12-07 owner decision that "directory mode always takes full" — the "per-file
+  hash diff" that decision listed as a later option is what shipped.
+- **No page identity, no epoch.** The delta addresses byte blocks, so a compact, rebuild or format change cannot make
+  it point at the wrong page; it also means a delta is only as small as the bytes that changed, not as small as the
+  pages that changed. For the database sizes this path already copies whole, that is the right trade.
+- **Kinds.** `differential` measures against a named **full**; `incremental` against the previous backup of **any**
+  kind (default: the newest), so a schedule can take one full and then deltas. Both share one implementation
+  (`CreateDeltaAsync`) and differ only in the base they are handed.
+- **Restore.** `ReconstructAsync` walks `BaseId` up to the full and applies each delta in order, so the chain is one
+  code path for both kinds; a missing link or a loop is reported rather than producing a wrong rebuild. `RestoreAsync`
+  reconstructs any delta before replacing the live database.
+- **Retention** keeps every backup a retained one descends from. Without that rule, keeping the newest N backups could
+  delete the full a kept incremental still needs — and a delta's `Path` is its own directory, so the retention path
+  computation had to be layout-aware as well.
+- **Still open (optimisation, not a requirement):** the LSN/page route below would avoid reading the whole file per
+  delta and would bound a delta by changed pages. It stays the recorded direction for very large single-file
+  databases; nothing in the shipped chain depends on it.
+
+Tests: `DatabaseBackupDifferentialTests` (directory end-to-end), `DatabaseBackupIncrementalTests` (directory and
+single-file chains, retention invariants, restore-from-incremental, the two rejected shapes),
+`GrpcCapabilityContractTests` (kind over the contract) and `BinaryDeltaTests` / `DirectoryBackupDeltaTests`.

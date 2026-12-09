@@ -147,6 +147,40 @@ public sealed class GrpcCapabilityContractTests : IAsyncLifetime
         Assert.Contains(list.Backups, backup => backup.Id == started.Backup.Id);
     }
 
+    [Fact]
+    public async Task StartBackup_WithIncrementalKind_ChainsOntoThePreviousBackup()
+    {
+        var full = await _service.StartBackup(new StartBackupRequest { Database = "testdb" }, TestServerCallContext.Create());
+
+        var incremental = await _service.StartBackup(
+            new StartBackupRequest { Database = "testdb", Kind = "incremental" },
+            TestServerCallContext.Create());
+
+        // Issue #612: the kind travels over the contract and the base is reported back, so a studio can show the chain.
+        Assert.Equal("incremental", incremental.Backup.Kind);
+        Assert.Equal(full.Backup.Id, incremental.Backup.BaseId);
+    }
+
+    [Fact]
+    public async Task StartBackup_WithDifferentialKindAndNoBase_IsRejectedAsInvalidArgument()
+    {
+        var exception = await Assert.ThrowsAsync<RpcException>(() => _service.StartBackup(
+            new StartBackupRequest { Database = "testdb", Kind = "differential" },
+            TestServerCallContext.Create()));
+
+        Assert.Equal(StatusCode.InvalidArgument, exception.StatusCode);
+    }
+
+    [Fact]
+    public async Task StartBackup_WithAnUnknownKind_IsRejectedAsInvalidArgument()
+    {
+        var exception = await Assert.ThrowsAsync<RpcException>(() => _service.StartBackup(
+            new StartBackupRequest { Database = "testdb", Kind = "snapshot" },
+            TestServerCallContext.Create()));
+
+        Assert.Equal(StatusCode.InvalidArgument, exception.StatusCode);
+    }
+
     private Dictionary<string, Func<Task>> Invocations() => new(StringComparer.Ordinal)
     {
         ["Connect"] = () => _service.Connect(new ConnectRequest(), TestServerCallContext.Create()),

@@ -442,10 +442,17 @@ which is why it is `admin` only.
 - Covered by `ManagementActivityTests`. There is **no gRPC counterpart yet**; every RPC that exists is listed in
   [`GRPC_CAPABILITY_MATRIX.md`](GRPC_CAPABILITY_MATRIX.md).
 
-### POST `/api/v1/backup/start?database=appdb` — administrator only (issue #572)
+### POST `/api/v1/backup/start?database=appdb[&kind=full|differential|incremental][&baseId=<id>]` — administrator only (issues #572, #612)
 
-Takes a **full** backup of a hosted database: the engine flushes its WAL and metadata, the database path is copied to
-`<database root>/backups/<utc>-full-<random>/`, and a `manifest.json` is written next to it.
+Takes a backup of a hosted database. The engine flushes its WAL and metadata first, then:
+
+| `kind` | What is stored | `baseId` |
+|---|---|---|
+| `full` (default) | the whole database path, under `<database root>/backups/<utc>-full-<random>/` | ignored |
+| `differential` | the blocks that changed since a **full** backup, as a delta directory | **required** — the full backup's id |
+| `incremental` | the blocks that changed since the **previous backup of any kind** | optional — defaults to the newest backup |
+
+Every backup writes a `manifest.json` next to its payload, and a delta records the backup it descends from in `baseId`:
 
 ```json
 {
@@ -454,27 +461,41 @@ Takes a **full** backup of a hosted database: the engine flushes its WAL and met
   "kind": "full",
   "createdUtc": "2026-12-06T08:15:00.123Z",
   "sizeBytes": 14733312,
-  "path": "C:/data/appdb/backups/20261206T081500123Z-full-3f9a1c7d/appdb"
+  "path": "C:/data/appdb/backups/20261206T081500123Z-full-3f9a1c7d/appdb",
+  "baseId": null
 }
 ```
 
-- `path` is the copied database — a directory for directory storage, a single `.scdb` file for single-file storage. The id is generated (the database name is not part of the path: it comes from a request) and each backup records its database in the manifest.
-- An unknown database is `400 DATABASE_NOT_FOUND`; a copy failure is `500 BACKUP_ERROR` with the message.
-- **Only `full` exists.** Scheduling, retention and incremental/differential backups are not implemented (issue #572
-  stays open), and nothing here writes into the storage format. Restore is `POST /api/v1/backup/restore` (below).
+An incremental of that full reports `"kind": "incremental"`, `"baseId": "20261206T081500123Z-full-3f9a1c7d"` and a `path`
+that is the delta directory.
+
+- `path` is the copied database — a directory for directory storage, a single `.scdb` file for single-file storage; for
+  a delta it is the directory holding `files.json` + the delta tree (directory mode) or `database.delta` (single file).
+  The id is generated (the database name is not part of the path: it comes from a request) and each backup records its
+  database in the manifest.
+- An unknown database is `400 DATABASE_NOT_FOUND`; an unknown `kind`, or a `differential` without `baseId`, is
+  `400 INVALID_ARGUMENTS`; a delta with no base yet (no backup has been taken) or a base that is not a full for a
+  differential is `400 BACKUP_INVALID_STATE`; a copy failure is `500 BACKUP_ERROR` with the message.
+- Nothing here writes into the storage format. Scheduling and retention are configuration-driven (`Server:Backups`), and
+  retention keeps every backup a retained one descends from, so a kept delta is always restorable. Restore is
+  `POST /api/v1/backup/restore` (below).
 
 ### GET `/api/v1/backup/list?database=appdb` — administrator only (issue #572)
 
 Lists the backups that have a readable manifest, newest first; without `?database=` it walks every hosted database.
-A half-written or hand-edited manifest is skipped rather than guessed at. Covered by `DatabaseBackupServiceTests`.
+A half-written or hand-edited manifest is skipped rather than guessed at. `baseId` on an entry is the backup it
+descends from, so a client can draw the chain. Covered by `DatabaseBackupServiceTests` and
+`DatabaseBackupIncrementalTests`.
 
 ### POST `/api/v1/backup/restore?database=appdb&backupId=<id>` — administrator only (issue #572)
 
-Restores a full backup **over** the hosted database: flush, copy the current database aside, unregister it, replace it
-with the backup and reopen it with the original settings to validate; the pre-restore copy is put back if any step fails.
-`backupId` is one of the ids from `backup/list`. Returns `DatabaseRestoreInfo` (`database`, `backupId`, `restoredPath`,
-`bytesRestored`, `validated`, `rolledBack`). A missing argument is `400 INVALID_ARGUMENTS`; an unknown database or backup
-id is `400 RESTORE_REJECTED`; a failed restore is `500 RESTORE_ERROR`.
+Restores a backup **over** the hosted database: flush, copy the current database aside, unregister it, replace it with
+the backup and reopen it with the original settings to validate; the pre-restore copy is put back if any step fails.
+A `differential` or `incremental` is reconstructed first — walking `baseId` up to its full and applying each delta in
+order — and the reconstruction is restored like a full. `backupId` is one of the ids from `backup/list`. Returns
+`DatabaseRestoreInfo` (`database`, `backupId`, `restoredPath`, `bytesRestored`, `validated`, `rolledBack`). A missing
+argument is `400 INVALID_ARGUMENTS`; an unknown database or backup id is `400 RESTORE_REJECTED`; a failed restore is
+`500 RESTORE_ERROR`.
 
 
 
