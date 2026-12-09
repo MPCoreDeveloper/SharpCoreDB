@@ -104,8 +104,10 @@ public sealed class DatabaseInstanceConfiguration
     /// <summary>Physical database file path.</summary>
     public required string DatabasePath { get; init; }
 
-    /// <summary>Storage mode (SingleFile, Directory, Columnar).</summary>
-    public string StorageMode { get; init; } = "Directory";
+    /// <summary>
+    /// Storage mode: <see cref="StorageModeNames.Directory"/> (the default) or <see cref="StorageModeNames.SingleFile"/>.
+    /// </summary>
+    public string StorageMode { get; init; } = StorageModeNames.Directory;
 
     /// <summary>Enable encryption for this database.</summary>
     public bool EncryptionEnabled { get; init; }

@@ -8,16 +8,17 @@ namespace SharpCoreDB.Server.Core;
 /// <summary>
 /// The on-disk layout a hosted database actually uses (issue #612). This is the authoritative,
 /// engine-derived fact — not a guess from the path extension — so backup and restore route a database by how
-/// it is really stored. Today the server hosts every database through the directory engine, so
-/// <see cref="Directory"/> is the only value produced; it becomes configuration-driven when true single-file
-/// hosting (<c>SingleFileDatabase</c>) lands on #612.
+/// it is really stored. It is read from the live engine's
+/// <see cref="SharpCoreDB.Interfaces.IDatabase.StorageMode"/>, so it reports what was built: a configured
+/// <see cref="StorageModeNames.SingleFile"/> hosts a real single file (<see cref="SingleFile"/>), every other mode —
+/// and the default, <see cref="StorageModeNames.Directory"/> — builds the directory engine.
 /// </summary>
 public enum StorageLayout
 {
-    /// <summary>A directory of database files — the server engine's current reality.</summary>
+    /// <summary>A directory of database files — the directory engine's layout.</summary>
     Directory,
 
-    /// <summary>A single <c>.scdb</c> file — not yet hostable by the server; reserved for #612.</summary>
+    /// <summary>A single <c>.scdb</c> file, hosted through <c>SingleFileDatabase</c>.</summary>
     SingleFile,
 }
 

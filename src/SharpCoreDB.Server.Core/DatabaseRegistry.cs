@@ -104,7 +104,9 @@ public sealed class DatabaseRegistry(
     /// </summary>
     /// <param name="databaseName">Logical database name.</param>
     /// <param name="databasePath">Physical path to database file.</param>
-    /// <param name="storageMode">Storage mode (SingleFile, Directory, Columnar).</param>
+    /// <param name="storageMode">
+    /// Storage mode: <see cref="StorageModeNames.Directory"/> (default) or <see cref="StorageModeNames.SingleFile"/>.
+    /// </param>
     /// <param name="connectionPoolSize">Connection pool size for this database.</param>
     /// <param name="encryptionEnabled">Whether encryption is enabled.</param>
     /// <param name="encryptionMasterPassword">Optional master password for encryption.</param>
@@ -115,7 +117,7 @@ public sealed class DatabaseRegistry(
     public Task<DatabaseInstance> RegisterDatabaseAsync(
         string databaseName,
         string databasePath,
-        string storageMode = "Directory",
+        string storageMode = StorageModeNames.Directory,
         int connectionPoolSize = 10,
         bool encryptionEnabled = false,
         string? encryptionMasterPassword = null,
@@ -154,7 +156,9 @@ public sealed class DatabaseRegistry(
     /// </summary>
     /// <param name="databaseName">Logical database name.</param>
     /// <param name="databasePath">Physical path to database file.</param>
-    /// <param name="storageMode">Storage mode (SingleFile, Directory, Columnar).</param>
+    /// <param name="storageMode">
+    /// Storage mode: <see cref="StorageModeNames.Directory"/> (default) or <see cref="StorageModeNames.SingleFile"/>.
+    /// </param>
     /// <param name="connectionPoolSize">Connection pool size for this database.</param>
     /// <param name="encryptionEnabled">Whether encryption is enabled.</param>
     /// <param name="encryptionMasterPassword">Optional master password for encryption.</param>
@@ -165,7 +169,7 @@ public sealed class DatabaseRegistry(
     public async Task<DatabaseInstance> RegisterDatabaseRuntimeAsync(
         string databaseName,
         string databasePath,
-        string storageMode = "Directory",
+        string storageMode = StorageModeNames.Directory,
         int connectionPoolSize = 10,
         bool encryptionEnabled = false,
         string? encryptionMasterPassword = null,
@@ -335,7 +339,7 @@ public sealed class DatabaseRegistry(
         {
             Name = _config.SystemDatabases.MasterDatabaseName,
             DatabasePath = Path.Combine(_config.Databases[0].DatabasePath, "..", "master.db"),
-            StorageMode = "Directory",
+            StorageMode = StorageModeNames.Directory,
             IsSystemDatabase = true,
             ConnectionPoolSize = 10
         };
@@ -347,7 +351,7 @@ public sealed class DatabaseRegistry(
         {
             Name = _config.SystemDatabases.ModelDatabaseName,
             DatabasePath = Path.Combine(_config.Databases[0].DatabasePath, "..", "model.db"),
-            StorageMode = "Directory",
+            StorageMode = StorageModeNames.Directory,
             IsSystemDatabase = true,
             ConnectionPoolSize = 5
         };
@@ -517,7 +521,7 @@ public sealed class DatabaseInstance(
         DatabaseConfig config,
         string masterPassword)
     {
-        if (string.Equals(_config.StorageMode, "SingleFile", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(_config.StorageMode, StorageModeNames.SingleFile, StringComparison.OrdinalIgnoreCase))
         {
             var factory = serviceProvider.GetRequiredService<SharpCoreDB.DatabaseFactory>();
             var options = SharpCoreDB.DatabaseOptions.CreateSingleFileDefault();

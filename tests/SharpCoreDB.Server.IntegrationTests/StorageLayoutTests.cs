@@ -77,8 +77,8 @@ public sealed class StorageLayoutTests : IDisposable
     public async Task Factory_SingleFile_ProducesSingleFileDatabase_ReportingSingleFileMode()
     {
         // Proves the mapping `IDatabase.StorageMode == SingleFile => StorageLayout.SingleFile` that `Layout` uses,
-        // and that the engine can actually materialise a single `.scdb` — the capability the server will host once
-        // the config/tenant defaults are corrected (#612).
+        // and that the engine can actually materialise a single `.scdb` — the capability the server now hosts for a
+        // database configured with StorageMode = StorageModeNames.SingleFile (#612).
         var services = new ServiceCollection();
         services.AddSharpCoreDB();
         using var provider = services.BuildServiceProvider();
