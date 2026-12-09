@@ -320,6 +320,58 @@ public sealed class WherePredicateDiscriminatingTests : IDisposable
             (db as IDisposable)?.Dispose();
         }
     }
+
+    // --- A predicate the evaluator cannot answer must not become a tautology ---
+
+    /// <summary>
+    /// <c>MATCH(col) AGAINST('term')</c> is two top-level tokens, which is the shape the WHERE evaluator used to
+    /// treat as "no condition" and return every row. A studio's keyword filter then showed the whole table as
+    /// matches. The clause must fail loudly instead (SQLite answers "no such function: MATCH").
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WhereMatchAgainst_FailsLoudlyInsteadOfReturningEveryRow(bool singleFile)
+    {
+        var db = singleFile ? _factory.Create(_scdbPath, "pw") : _factory.Create(_dirPath, "pw");
+        try
+        {
+            Seed(db);
+
+            var error = Assert.ThrowsAny<Exception>(
+                () => db.ExecuteQuery("SELECT id FROM kg_nodes_test WHERE MATCH(external_id) AGAINST('WI-1')"));
+
+            Assert.Contains("WHERE predicate", error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            (db as IDisposable)?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// The single-column truth test keeps working — it is the shape linq2db's SQLite dialect emits and the reason
+    /// the fallback existed at all.
+    /// </summary>
+    [Fact]
+    public void WhereSingleColumnTruthTest_StillFiltersInsteadOfMatchingEverything()
+    {
+        var db = _factory.Create(_scdbPath, "pw");
+        try
+        {
+            db.ExecuteSQL("CREATE TABLE flags_test (id TEXT PRIMARY KEY, is_active INT NOT NULL)");
+            db.ExecuteSQL("INSERT INTO flags_test VALUES ('A', 1)");
+            db.ExecuteSQL("INSERT INTO flags_test VALUES ('B', 0)");
+
+            var rows = db.ExecuteQuery("SELECT id FROM flags_test WHERE is_active");
+
+            Assert.Equal("A", Assert.Single(rows)["id"]);
+        }
+        finally
+        {
+            (db as IDisposable)?.Dispose();
+        }
+    }
 }
 
 

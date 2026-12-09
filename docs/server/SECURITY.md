@@ -307,12 +307,44 @@ SharpCoreDB enforces three roles with hierarchical permissions:
 | Endpoint | Required Role |
 |----------|---------------|
 | `GET /api/v1/health` | Public |
-| `POST /api/v1/auth/login` | Public |
+| `GET /api/v1/health/detailed` | Public (no exception text; see below) |
+| `POST /api/v1/auth/login` | Public (per-principal lockout applies) |
 | `POST /api/v1/query` | Reader+ |
 | `POST /api/v1/execute` | Writer+ |
 | `POST /api/v1/batch` | Writer+ |
-| `GET /api/v1/schema` | Reader+ |
+| `GET /api/v1/schema` | Reader+ **and** a grant on the requested database |
+| `GET /api/v1/databases` | Reader+ (filtered to the caller's accessible databases) |
 | `GET /api/v1/metrics` | Reader+ |
+| `GET /api/v1/management/activity`, `/tenant-access/audit`, `/tenant-security/audit` | Admin |
+| `POST /api/v1/backup/start`, `GET /backup/list`, `POST /backup/restore` | Admin |
+
+`GET /api/v1/schema` and `GET /api/v1/databases` are metadata about a database, so they are authorized exactly
+as a read of that database (tenant policy **and** per-database grant). Before 2026-12-09 both answered any
+authenticated principal: a reader scoped to one database could enumerate the others and read their schema and DDL.
+
+`GET /api/v1/health/detailed` is public for monitoring and therefore never carries internal error text: a failed
+startup reports `errorCode: STARTUP_FAILED` (`STARTUP_IN_PROGRESS` while starting) and a database that cannot be
+opened appears as `Database 'x' could not be opened`, with the exception written to the server log only.
+
+---
+
+## Failed-login lockout
+
+Request rate limiting is per client IP, which does not stop a slow or distributed password guess against one
+account. `FailedLoginThrottle` counts failures per principal name:
+
+| Setting | Value |
+|---|---|
+| Failures before lockout | 5 |
+| Counting window | 5 minutes |
+| Lockout | 60 seconds |
+| Tracked principals | 10 000 (an active lockout is never evicted) |
+
+A locked principal is refused before any hashing: `POST /api/v1/auth/login` answers `429` with
+`Retry-After: <seconds>` and `code: LOGIN_THROTTLED`, a correct password is refused while the lockout lasts, a
+successful sign-in clears the counter, and the audit trail records a `LoginFailed` event with code
+`LOGIN_THROTTLED`. Password hashes are compared in constant time
+(`CryptographicOperations.FixedTimeEquals`), with hex case folded first.
 
 ---
 

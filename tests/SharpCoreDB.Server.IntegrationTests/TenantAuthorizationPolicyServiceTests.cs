@@ -211,6 +211,50 @@ public sealed class TenantAuthorizationPolicyServiceTests
         Assert.All(deniedEvents, static e => Assert.False(e.IsAllowed));
     }
 
+    [Fact]
+    public void FilterAccessibleDatabases_ScopedReader_SeesOnlyItsOwnDatabase()
+    {
+        // Arrange
+        var principal = CreateScopedPrincipal(
+            username: "reader1",
+            tenantId: "tenant-a",
+            allowedDatabases: ["db-a"],
+            permissions: DatabasePermission.Select | DatabasePermission.Connect);
+
+        // Act
+        var visible = _policy.FilterAccessibleDatabases(
+            principal,
+            ["db-a", "db-b", "tenant-b-db"],
+            protocol: "REST",
+            operation: "/api/v1/databases");
+
+        // Assert — GET /api/v1/databases used to return every hosted name to every authenticated principal,
+        // which let one tenant enumerate another tenant's databases.
+        Assert.Equal(["db-a"], visible);
+    }
+
+    [Fact]
+    public void FilterAccessibleDatabases_AdministratorWithoutScope_SeesEveryDatabase()
+    {
+        // Arrange — an administrator without tenant scope claims keeps the legacy full view.
+        var claims = new List<Claim>
+        {
+            new(ClaimTypes.NameIdentifier, "admin"),
+            new(ClaimTypes.Role, "admin"),
+        };
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, authenticationType: "ScopedToken"));
+
+        // Act
+        var visible = _policy.FilterAccessibleDatabases(
+            principal,
+            ["db-a", "db-b"],
+            protocol: "REST",
+            operation: "/api/v1/databases");
+
+        // Assert
+        Assert.Equal(["db-a", "db-b"], visible);
+    }
+
     private static ClaimsPrincipal CreateScopedPrincipal(
         string username,
         string tenantId,

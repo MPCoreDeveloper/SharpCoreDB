@@ -15,6 +15,23 @@ All endpoints (except health) require a JWT Bearer token:
 Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 ```
 
+Repeated failed logins are throttled per principal: five failures inside five minutes lock that username for
+60 seconds, after which `POST /api/v1/auth/login` answers `429` with `Retry-After: <seconds>` and
+`code: LOGIN_THROTTLED` (a correct password is refused while the lockout lasts; a success clears the counter).
+
+---
+
+## Request limits
+
+Every protocol applies the same limits (`SharpCoreDB.Server.Core.RequestLimits`), before the parser runs:
+
+| Limit | Value | Response |
+|---|---|---|
+| Single statement | 1 048 576 characters | `400 SQL_TOO_LONG` (gRPC `InvalidArgument`) |
+| Batch | 1 000 statements / 4 MiB combined | `400 BATCH_TOO_LARGE` (gRPC `InvalidArgument`) |
+
+An empty or whitespace-only `sql` answers `400 INVALID_SQL` on `/query` and `/execute`.
+
 ---
 
 ## Endpoints
@@ -206,7 +223,9 @@ protocols cannot describe the same database differently.
 
 ### GET `/api/v1/databases`
 
-List all hosted databases.
+List the hosted databases **the caller may read**. The list is filtered by the same tenant/grant policy as a
+read, so a user scoped to one database does not see the other tenants' database names (`GET /api/v1/schema`
+for a database outside the caller's scope answers `403`).
 
 **Response (200):**
 
