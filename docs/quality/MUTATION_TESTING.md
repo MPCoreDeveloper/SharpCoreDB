@@ -518,11 +518,36 @@ The other ten slices run on the same image and succeed, so the failure tracks sl
 This is not a defect in the product, and it was left as an owner decision: split the slice, get a bigger disk, or
 leave it red.
 
-## Resolution 2026-12-09: the slice is split into three — owner chose option 1
+## Resolution 2026-12-09: the slice is split, and the real cause — a test-suite temp-file leak — is fixed
 
-`engine-storage` (7 510 mutants in one job) is now **three** nightly slices in `scripts/mutation-matrix.json`, each with
-the same `test-case-filter` (`FullyQualifiedName~Tests.Storage`), so the mutation scope and the tests that kill it are
-unchanged — only the per-job mutant count (and therefore the peak disk) drops to roughly a third:
+**The split was not the fix.** Splitting `engine-storage` (7 510 mutants in one job) into **three** nightly slices with
+the same `test-case-filter` (`FullyQualifiedName~Tests.Storage`) was applied first, on the documented reasoning that the
+failure tracked slice size. The dispatched verification run disproved that: `engine-storage-scdb` passed,
+`engine-storage-page-columnar` **scored** (`ok, 29.46 %`, 1 325 killed) and then died on the disk at ~49 minutes, and
+`engine-storage-single-file` whose *slice step succeeded* failed in the runner's **Post Checkout** cleanup — i.e. the
+disk fills with **time**, not with mutant count, whatever the slice size.
+
+**The cause is a leak in the test suite.** `SingleFileCompressionTests` and `SingleFileReopenCriticalTests` collected
+their temp-database paths in a `_filesToCleanup` list but never implemented `IDisposable`, so nothing was ever deleted;
+`UnicodeStorageTests` deleted a fixed suffix list that missed a file; and two crash-simulation tests kept a provider
+alive on purpose, which locks the file for the rest of the process. Measured before the fix: **3 runs of the storage
+filter left +114 `.scdb` files / 357 MB** in `%TEMP%` (~38 files / ~119 MB per run). A mutation slice runs that suite
+once per mutant, so ~4 600 mutants ≈ 550 GB of leaked files — that is the 90 GB runner being exhausted in under an hour.
+
+**The fix** (`TempDatabaseFiles`, one helper used by all five storage classes):
+
+- `SingleFileCompressionTests` and `SingleFileReopenCriticalTests` now implement `IDisposable` and delete through the
+  helper; `UnicodeStorageTests`, `LargeBlobCompressionTests` and `SingleFileWriteBehindDurabilityTests` use the same
+  helper instead of their own suffix lists (one implementation, so a new test cannot forget a sidecar).
+- The helper deletes `<path>`, **every file whose name starts with it** (the engine's sidecars — the name carries a
+  GUID, so it cannot match a neighbour) and a directory-mode path; it forces a finalizer pass and retries, because a
+  disposed single-file database can still hold a memory-mapped handle.
+- The two crash-simulation tests now capture the **byte-for-byte image** a crash would leave on disk and restore it
+  after closing the handle — the reopen sees exactly the crash state, the assertion is unchanged, and no lock survives.
+
+Measured after the fix: **3 runs of the storage filter leave +0 files** (was +114), and the full core suite is
+3 266 / 0 (1 skipped). The three slices stay — they bound a job's peak disk to a third — but the nightly passes
+because the leak is gone, not because the slice got smaller.
 
 | Slice | Mutate scope | Files |
 |---|---|---|
@@ -530,13 +555,8 @@ unchanged — only the per-job mutant count (and therefore the peak disk) drops 
 | `engine-storage-scdb` | `Storage/Scdb/**` | 20 |
 | `engine-storage-page-columnar` | the page/columnar/directory/WAL/overflow machinery, listed file by file | 40 |
 
-The coverage of the split was checked mechanically, not by eye: every one of the **63** `.cs` files under
-`src/SharpCoreDB/Storage` matches **exactly one** slice — no gap (a silently unmutated file) and no overlap (the same
-mutant paid for twice). The page/columnar scope is an explicit file list rather than a glob with a negation, because
-only the explicit form is guaranteed to be honoured by both Stryker and the runner's own per-slice counting
-(`Test-InScope` skips `!`-patterns, which would have over-counted that slice).
-
-Verified by dispatching the workflow for the two new scopes (`workflow_dispatch`, `slice=engine-storage-single-file,
-engine-storage-scdb,engine-storage-page-columnar`) — the same hosted `windows-latest` image that failed twice — instead
-of waiting for the next 03:00 run.
+The coverage of the split was checked mechanically: every one of the **63** `.cs` files under
+`src/SharpCoreDB/Storage` matches **exactly one** slice — no gap and no overlap. The page/columnar scope is an explicit
+file list rather than a glob with a negation, because the runner's own per-slice counting (`Test-InScope`) skips
+`!`-patterns, which a negation would have over-counted.
 
