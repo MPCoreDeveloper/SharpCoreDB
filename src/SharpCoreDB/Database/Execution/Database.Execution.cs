@@ -30,6 +30,11 @@ public partial class Database
         if (_sharedSqlParser is null)
         {
             _sharedSqlParser = new SqlParser(tables, _dbPath, storage, isReadOnly, queryCache, config);
+
+            // Views and stored procedures are restored here rather than at open time: a handle that only reads tables
+            // never creates a parser, and a read-only metadata route opens one of those per call.
+            SeedPersistedCatalog(_sharedSqlParser);
+
             _sharedSqlParser.Database = this;
             AttachOptionalProviders(_sharedSqlParser);
         }

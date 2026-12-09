@@ -28,8 +28,10 @@ public partial class SqlParser
     /// mode (issue #570).
     /// </para>
     /// <para>
-    /// The registry is in memory only: a view does not survive a reopen yet, which
-    /// <see cref="Interfaces.IMetadataProvider.GetViews"/> documents.
+    /// The registry is persisted with the database's catalog — in the metadata document for directory storage, in the
+    /// <c>sys:catalog</c> block for single-file storage — and re-seeded through
+    /// <see cref="RegisterPersistedView"/> when the parser is created, so a view survives a reopen. It used to be
+    /// in memory only, which is why the metadata route a client opens per call never saw a view.
     /// </para>
     /// </summary>
     private readonly Dictionary<string, ViewDefinition> _views = new(StringComparer.OrdinalIgnoreCase);
@@ -124,6 +126,28 @@ public partial class SqlParser
         lock (_viewLock)
         {
             return _views.TryGetValue(name, out var v) ? v : null;
+        }
+    }
+
+    /// <summary>
+    /// Registers a view that came from persisted metadata rather than from <c>CREATE VIEW</c>.
+    /// <para>
+    /// Deliberately not routed through <see cref="ExecuteCreateView"/>: restoring a catalog is not DDL, so it must work
+    /// on a read-only database, it must not re-evaluate a materialized view's query at open time, and it must not
+    /// reject a definition whose base table is missing — SQLite keeps such a view in its schema and fails the query.
+    /// </para>
+    /// </summary>
+    /// <param name="name">The view name.</param>
+    /// <param name="selectQuery">The <c>SELECT</c> statement that defines the view.</param>
+    /// <param name="isMaterialized">Whether the view was declared <c>MATERIALIZED</c>.</param>
+    internal void RegisterPersistedView(string name, string selectQuery, bool isMaterialized)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(selectQuery);
+
+        lock (_viewLock)
+        {
+            _views[name] = new ViewDefinition(name, selectQuery, isMaterialized);
         }
     }
 

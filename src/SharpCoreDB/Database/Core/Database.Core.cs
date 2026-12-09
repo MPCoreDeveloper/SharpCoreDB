@@ -368,7 +368,11 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
         // ✅ 1.9.5: Read the persisted ULID-spec marker. Databases created before 1.9.5 lack it,
         // so their stored ULID strings may use the legacy Base32 encoding (see MigrateLegacyUlids).
         _ulidSpec = ReadUlidSpecMarker(meta, metaExists);
-        
+
+        // Views and stored procedures are catalog objects, not tables: read them before the table block, whose early
+        // returns below would otherwise drop the catalog of a database that holds only views.
+        LoadCatalog(meta);
+
         if (meta.TryGetValue(PersistenceConstants.TablesKey, out var tablesObj) != true || tablesObj is null)
         {
 #if DEBUG
@@ -590,6 +594,9 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
             IsNotNull = t.IsNotNull,
             DefaultValues = t.DefaultValues,
             DefaultExpressions = t.DefaultExpressions,
+            ColumnCheckExpressions = t.ColumnCheckExpressions,  // CHECK constraints: enforced after a reopen too
+            TableCheckConstraints = t.TableCheckConstraints,
+            ColumnLocaleNames = t.ColumnLocaleNames,  // the culture a LOCALE collation names, not just its type
             UniqueConstraints = t.UniqueConstraints,
             ForeignKeys = t.ForeignKeys,  // Added for Phase 1.2
             ColumnCollations = t.ColumnCollations,  // ✅ COLLATE Phase 1: Persist per-column collation
@@ -605,6 +612,14 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
         // ✅ 1.9.5: Persist the ULID-spec marker so reopened databases know whether they were created
         // by 1.9.5+ (spec-compliant ULIDs) or earlier (legacy ULIDs needing MigrateLegacyUlids()).
         meta[PersistenceConstants.UlidSpecMarkerKey] = _ulidSpec ?? true;
+
+        // Views and stored procedures travel in the same document, so one save keeps the whole schema consistent and a
+        // database with no catalog objects keeps writing the exact bytes it always did.
+        var catalog = CaptureCatalog();
+        if (HasCatalogContent(catalog))
+        {
+            meta[PersistenceConstants.CatalogKey] = catalog;
+        }
         var metaJson = JsonSerializer.Serialize(meta, MetadataJsonOptions.GetTypeInfo<Dictionary<string, object>>());
         
         if (_storageProvider is not null)

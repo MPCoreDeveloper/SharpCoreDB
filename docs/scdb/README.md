@@ -195,9 +195,18 @@ Blocks are namespaced strings; the type travels in the registry entry (`BlockTyp
 | `sys:fsm` | `FreeSpaceMap` | `FreeSpaceManager` |
 | `sys:wal` | `WriteAheadLog` | `WalManager` |
 | `sys:tabledir` | `TableDirectory` | `TableDirectoryManager` |
+| `sys:catalog` | `Unknown` (system namespace) | `SingleFileCatalog` — views, stored procedures and table-level `CHECK` expressions, as one versioned JSON document; written only when there is something to store |
 | `table:<name>:data` | `TableData` | table writer |
+| `table:<name>:columns` | `TableData` | `TableDirectoryManager` (one 48-byte entry per column plus its variable tail) |
 | `table:<name>:index:<column>` | `IndexData` | index writer |
 | `blob:*` / `temp:*` | `BlobData` / `TemporaryData` | overflow and temporary writers |
+
+Each `table:<name>:columns` entry is a 48-byte `ColumnDefinitionEntry` followed by
+`DefaultValueLength + CheckLength` bytes of variable tail. The tail carries the declared `DEFAULT` first (so a reader
+that predates the rest still decodes it) and then the schema extras as `[kind:1][length:4][payload]` records: the
+column-level `CHECK` expression and the locale name of a `COLLATE LOCALE(…)` column — see `ColumnSchemaTailCodec`. A
+file written before a field existed has a zero length there, which reads back as "not declared", and a reader skips a
+kind it does not know.
 
 ### Maintenance
 

@@ -55,6 +55,10 @@ var rows = db.ExecuteQuery("SELECT * FROM active_users WHERE age > 25");
 db.ExecuteSQL("DROP VIEW active_users");
 ```
 
+A view is part of the database's catalog, so it survives a reopen on both storage layouts (and so does a stored
+procedure, see §13.1). `IMetadataProvider.GetViews()` reports the definition, the `MATERIALIZED` flag and the derived
+columns; `SELECT … FROM <view>` expands the definition as a derived table.
+
 ## 13.3 Triggers
 
 Triggers run automatically on data changes:

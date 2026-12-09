@@ -52,6 +52,12 @@ public static class PersistenceConstants
     public const string UlidSpecMarkerKey = "ulidSpec";
 
     /// <summary>
+    /// The metadata key holding the database's catalog objects — views, stored procedures and (single-file only) the
+    /// table-level CHECK expressions — as <see cref="DatabaseCatalogDto"/>. Absent in databases written before 2.3.8.
+    /// </summary>
+    public const string CatalogKey = "catalog";
+
+    /// <summary>
     /// The name of the auto-generated internal row identifier column.
     /// Injected as primary key when a table is created without an explicit PRIMARY KEY.
     /// Uses ULID type for globally unique, lexicographically sortable identifiers.

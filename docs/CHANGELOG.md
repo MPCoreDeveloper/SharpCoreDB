@@ -5,9 +5,44 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.3.8] - 2026-12-09
 
-_Nothing yet._
+> **The catalog-persistence release.** A CHECK constraint, a view and a stored procedure were schema objects that only
+> the session which created them could see, so the metadata route a client opens per call reported half a database — and
+> a reopened database accepted rows its own CHECK constraints reject. Both storage layouts now persist the whole
+> constraint set and the catalog, single-file storage enforces CHECK for the first time, and the stored-procedure
+> registry is no longer process-wide.
+
+### Fixed
+
+- **A CHECK constraint, a view and a stored procedure now survive a reopen — and single-file storage enforces CHECK at
+  all.** Three persistence paths lost half of a database's schema, which is what a client's metadata route (one fresh
+  handle per call) exposed: `TableMetadataDto` had no field for `ColumnCheckExpressions`/`TableCheckConstraints`, so
+  `Database.Load` padded both lists with nulls and a **reopened database accepted rows SQLite rejects**; a view lived
+  only in the parser's registry, so `CREATE VIEW` was visible to the session that issued it and gone for the next
+  handle; and single-file storage wrote the column entry's reserved `CheckLength` tail as zero while no table-level slot
+  existed at all — and `SingleFileTable` evaluated a CHECK **nowhere**, so `.scdb` storage accepted rows a CHECK should
+  have rejected even in the creating session. Both layouts now persist the whole constraint set (two `TableMetadataDto`
+  fields for directory storage; the column tail's schema extras plus a new `sys:catalog` block for single-file, whose
+  table directory has no slot for a column check's expression, a table check, a view or a procedure), views and
+  procedures travel in the same catalog document (`catalog` key / `sys:catalog`) and are re-seeded **lazily** when the
+  parser is created, so a read-only metadata handle pays nothing for them. Enforcement is one resolver per layout, on
+  every write path (INSERT, batch INSERT, and the shared UPDATE applier, which covers the WHERE-matched,
+  computed-value, batch-by-key and by-primary-key entry points). Four defects found while fixing it are fixed with it:
+  the procedure registry was `static`, so a procedure created in one database was **executable from every other
+  database in the process** and its body ran there — the tenant leak #570 closed for views, still open for procedures;
+  a column CHECK containing a nested call was truncated at the first `)` (`CHECK (length(code) = 3)` was stored as
+  `length(code)`, so the table rejected every row — one depth- and quote-aware reader, `SqlCheckClause`, now serves both
+  layouts); `SingleFileTable.AddColumn` did not extend the per-column CHECK list, which drifted it out of alignment and
+  dropped the last column's check from the catalog; and a `COLLATE LOCALE(…)` column lost its culture on reopen
+  (`ColumnLocaleNames` was persisted by neither layout). Pinned by `ConstraintPersistenceTests`,
+  `ViewPersistenceTests` and `ProcedurePersistenceTests` (directory, page-based and single-file, each reopening through
+  `DatabaseFactory` — a second handle, the shape the studio uses), `TableCheckConstraintTests` (single-file added to its
+  matrix) and `TableDirectoryManagerTests`. **38 of the first 42 new cases failed before the fix**; the wider core suite
+  is green (3.404 tests). The reported case was also re-run end to end — a second handle on the same path, per layout,
+  `artifacts/checkview-probe.txt` — and reports both checks, the view, a round-tripping script and a rejected violating
+  insert. The `catalog` metadata key is written only when there is a view or a procedure to store, so a database without
+  catalog objects keeps its document shape; old files read back unchanged.
 
 ## [2.3.7] - 2026-12-09
 

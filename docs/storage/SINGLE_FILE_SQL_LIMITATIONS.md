@@ -121,9 +121,9 @@ Identical in both modes (measured row-for-row):
 SELECT as a derived table (`FROM (<view select>) AS <view>`) and runs through the existing derived-table path, so the
 outer projection / `WHERE` / `ORDER BY` apply on top. Before, `CREATE VIEW` / `DROP VIEW` were accepted and the view was
 described by `information_schema.tables` (`table_type = VIEW`) with its derived columns, but `SELECT … FROM <view>`
-answered `Table <view> does not exist`. Pinned by `ViewQueryTests` (directory + single-file, same session — the in-memory
-view registry does not survive a reopen yet). A `JOIN` against a view and correlated-subquery readers are not expanded
-in this slice.
+answered `Table <view> does not exist`. Pinned by `ViewQueryTests` and `ViewPersistenceTests` (directory + single-file,
+including a reopen: the registry is persisted in the `sys:catalog` block and re-seeded when the parser is created). A
+`JOIN` against a view and correlated-subquery readers are not expanded in this slice.
 
 **Gap 2 — fixed 2026-12-06, both modes.** A `WHERE` predicate that met a `NULL` disagreed between the modes and both
 departed from SQL's three-valued logic. Rows: `(1, 'Ann', 30)`, `(2, 'Bob', 40)`, `(3, 'Cid', NULL)`:

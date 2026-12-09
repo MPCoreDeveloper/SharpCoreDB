@@ -288,6 +288,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         {
             ApplyDefaults(row);
             ValidateNotNull(row, rowIndex: null);
+            ValidateCheckConstraints(row);
             EnforceTupleUniqueness(row);
             _rowCache.Add(row);
             IndexRow(row);
@@ -322,6 +323,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             {
                 ApplyDefaults(rows[i]);
                 ValidateNotNull(rows[i], rowIndex: i);
+                ValidateCheckConstraints(rows[i]);
 
                 if (batchKeys is not null)
                 {
@@ -682,6 +684,19 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 }
                 else
                 {
+                    // A CHECK constraint sees the row as the statement leaves it, and a rejected statement writes
+                    // nothing (SQLite's statement atomicity) — so the prospective row is validated before the write.
+                    if (HasCheckConstraints)
+                    {
+                        var prospective = new Dictionary<string, object>(row);
+                        foreach (var update in rowUpdates)
+                        {
+                            prospective[update.Key] = update.Value;
+                        }
+
+                        ValidateCheckConstraints(prospective);
+                    }
+
                     foreach (var update in rowUpdates)
                     {
                         row[update.Key] = update.Value;
@@ -1276,6 +1291,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         var uniqueConstraints = new List<List<string>>();
         var defaultValues = new List<object?>(columnDefs.Count);
         var defaultExpressions = new List<string?>(columnDefs.Count);
+        var checkExpressions = new List<string?>(columnDefs.Count);
+        var localeNames = new List<string?>(columnDefs.Count);
 
         foreach (var persistedColumn in columnDefs)
         {
@@ -1286,9 +1303,13 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             isNotNull.Add((entry.Flags & (uint)ColumnFlags.NotNull) != 0);
             collations.Add(ColumnDefinitionEntry.GetCollation(entry));
 
-            // A declared DEFAULT survives the reopen through the column entry's variable tail (issue #546).
+            // A declared DEFAULT survives the reopen through the column entry's variable tail (issue #546), and so do
+            // the column's CHECK expression and a LOCALE collation's culture — the same tail, which this format has
+            // always reserved. A file written before them has a zero length there and reports neither.
             defaultValues.Add(persistedColumn.DefaultValue);
             defaultExpressions.Add(persistedColumn.DefaultExpression);
+            checkExpressions.Add(persistedColumn.CheckExpression);
+            localeNames.Add(persistedColumn.LocaleName);
 
             bool isPrimaryKeyColumn = (entry.Flags & (uint)ColumnFlags.PrimaryKey) != 0;
             if (isPrimaryKeyColumn)
@@ -1315,6 +1336,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         UniqueConstraints = uniqueConstraints;
         DefaultValues = defaultValues;
         DefaultExpressions = defaultExpressions;
+        ColumnCheckExpressions = checkExpressions;
+        ColumnLocaleNames = localeNames;
     }
 
     private void InitializeColumnMetadata()
@@ -1499,7 +1522,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// Applies a fully validated multi-row UPDATE. The prospective primary-key tuple set is built first and
     /// every moved key is checked against it — a key move must not land on another row, including two matched
     /// rows moving onto the same key (plan 009 D1) — so a rejected statement writes nothing. The caller holds
-    /// <see cref="_tableLock"/> and has already applied the NOT NULL checks.
+    /// <see cref="_tableLock"/> and has already applied the NOT NULL checks; the CHECK constraints are evaluated
+    /// here, on each prospective row, so every UPDATE entry point that reaches this applier is covered once.
     /// </summary>
     /// <param name="matched">Each matched row with the values the statement applies to it.</param>
     /// <param name="updatesTouchKey">Whether any applied column participates in the key.</param>
@@ -1536,6 +1560,23 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 {
                     ThrowUniqueViolation();
                 }
+            }
+        }
+
+        // CHECK constraints see the row as the statement leaves it, and every match is validated before the first row
+        // is written — the same statement-atomicity rule the key-move check above follows. One pass here covers every
+        // UPDATE entry point that reaches this applier (WHERE-matched, computed-value, batch-by-key, by-primary-key).
+        if (HasCheckConstraints)
+        {
+            foreach (var (row, values) in matched)
+            {
+                var candidate = new Dictionary<string, object>(row);
+                foreach (var update in values)
+                {
+                    candidate[update.Key] = update.Value;
+                }
+
+                ValidateCheckConstraints(candidate);
             }
         }
 
@@ -1742,6 +1783,63 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         }
     }
 
+    /// <summary>
+    /// Enforces the column-level and table-level CHECK constraints, as the directory-mode table does.
+    /// <para>
+    /// Up to 2.3.7 the single-file table evaluated neither: a <c>CREATE TABLE … CHECK (…)</c> parsed, was stored in the
+    /// in-memory schema and never checked, so single-file storage accepted rows SQLite rejects — in the very session
+    /// that declared the constraint, not only after a reopen. One resolver covers every write path (INSERT, batch
+    /// INSERT and the shared UPDATE applier), so no path can silently skip it.
+    /// </para>
+    /// </summary>
+    /// <param name="row">The row as it would be written.</param>
+    private void ValidateCheckConstraints(Dictionary<string, object> row)
+    {
+        if (!HasCheckConstraints)
+        {
+            return;
+        }
+
+        for (int i = 0; i < ColumnCheckExpressions.Count && i < Columns.Count; i++)
+        {
+            var expression = ColumnCheckExpressions[i];
+            if (expression is not null && !TypeConverter.EvaluateCheckConstraint(expression, row, ColumnTypes))
+            {
+                throw new InvalidOperationException($"CHECK constraint violation for column '{Columns[i]}'");
+            }
+        }
+
+        foreach (var expression in TableCheckConstraints)
+        {
+            if (!TypeConverter.EvaluateCheckConstraint(expression, row, ColumnTypes))
+            {
+                throw new InvalidOperationException($"Table CHECK constraint violation: {expression}");
+            }
+        }
+    }
+
+    /// <summary>Whether this table declares any CHECK constraint. Allocates nothing.</summary>
+    private bool HasCheckConstraints
+    {
+        get
+        {
+            if (TableCheckConstraints.Count > 0)
+            {
+                return true;
+            }
+
+            foreach (var expression in ColumnCheckExpressions) // NOSONAR:S3267 - write hot path: LINQ would allocate
+            {
+                if (expression is not null)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
     /// <summary>Returns the first NOT NULL column an UPDATE would set to NULL, or <c>null</c>.</summary>
     private string? FindNotNullViolation(Dictionary<string, object> updates)
     {
@@ -1875,6 +1973,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         IsNotNull.Add(columnDef.IsNotNull);
         DefaultValues.Add(columnDef.DefaultValue);
         DefaultExpressions.Add(columnDef.DefaultExpression);
+        ColumnCheckExpressions.Add(columnDef.CheckExpression);
         ColumnCollations.Add(columnDef.Collation);
         ColumnLocaleNames.Add(columnDef.LocaleName);
 

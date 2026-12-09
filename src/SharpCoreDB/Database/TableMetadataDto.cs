@@ -64,6 +64,26 @@ public sealed class TableMetadataDto
     /// </summary>
     public List<string?>? DefaultExpressions { get; set; }
 
+    /// <summary>
+    /// Gets or sets the table-level CHECK constraint expressions, as the text between the parentheses. Persisted
+    /// with the column checks so a reopened table keeps every constraint it declared and still enforces it.
+    /// </summary>
+    public List<string>? TableCheckConstraints { get; set; }
+
+    /// <summary>
+    /// Gets or sets the column-level CHECK constraint expressions, one entry per column (null when a column declares
+    /// none). Missing in metadata written before 2.3.8, which carried no CHECK at all — such a table reopens with
+    /// every other constraint and no check, the behaviour those files had.
+    /// </summary>
+    public List<string?>? ColumnCheckExpressions { get; set; }
+
+    /// <summary>
+    /// Gets or sets the per-column locale names for <see cref="CollationType.Locale"/> columns, parallel to
+    /// <see cref="ColumnCollations"/>. The collation <em>type</em> has always travelled in the metadata; the culture it
+    /// names did not, so a <c>COLLATE LOCALE('de-DE')</c> column came back as a locale collation without a locale.
+    /// </summary>
+    public List<string?>? ColumnLocaleNames { get; set; }
+
     /// <summary>Gets or sets unique constraints.</summary>
     public List<List<string>>? UniqueConstraints { get; set; }
 

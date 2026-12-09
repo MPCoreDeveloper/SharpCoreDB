@@ -14,11 +14,16 @@ using SharpCoreDB.Interfaces;
 using Xunit;
 
 /// <summary>
-/// CHECK constraints evaluated as SQLite does.
+/// CHECK constraints evaluated as SQLite does, on every storage layout.
 /// <para>
 /// Up to 2.1.4 a table-level CHECK was stored with its keyword (<c>CHECK (n &lt;&gt; id)</c>), failed to evaluate and
 /// so rejected every row — a table with a table-level CHECK accepted no INSERT. <c>&lt;&gt;</c> was not an operator, and
 /// a NULL operand failed the check, where SQLite passes a CHECK whose result is NULL.
+/// </para>
+/// <para>
+/// Up to 2.3.7 the single-file table evaluated no CHECK at all: the statement parsed, the expression was stored in the
+/// in-memory schema and never read again, so <c>.scdb</c> storage accepted rows SQLite rejects. Single-file is part of
+/// the matrix below for that reason (see also <c>ConstraintPersistenceTests</c> for the reopen cases).
 /// </para>
 /// </summary>
 public sealed class TableCheckConstraintTests : IDisposable
@@ -34,7 +39,7 @@ public sealed class TableCheckConstraintTests : IDisposable
         Directory.CreateDirectory(_root);
     }
 
-    public static TheoryData<string> Modes => new() { "columnar", "page-based" };
+    public static TheoryData<string> Modes => new() { "columnar", "page-based", "single-file" };
 
     public void Dispose()
     {
@@ -110,6 +115,20 @@ public sealed class TableCheckConstraintTests : IDisposable
 
         db.ExecuteSQL("INSERT INTO t (id, code) VALUES (1, 'abc')");
         Assert.ThrowsAny<Exception>(() => db.ExecuteSQL("INSERT INTO t (id, code) VALUES (2, 'abcd')"));
+
+        Assert.Equal(["1,abc"], Rows(db, "SELECT id, code FROM t"));
+    }
+
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public void Insert_CheckWhoseLiteralContainsAParenthesis_IsParsedWhole(string mode)
+    {
+        // A reader that stops at the first ')' would store `code <> '` and reject every row — or, worse, accept a row
+        // that violates the real constraint. The expression is read by one depth- and quote-aware reader.
+        var (db, _) = Open(mode, "CREATE TABLE t (id INTEGER PRIMARY KEY, code TEXT CHECK (code <> ')'))");
+
+        db.ExecuteSQL("INSERT INTO t (id, code) VALUES (1, 'abc')");
+        Assert.ThrowsAny<Exception>(() => db.ExecuteSQL("INSERT INTO t (id, code) VALUES (2, ')')"));
 
         Assert.Equal(["1,abc"], Rows(db, "SELECT id, code FROM t"));
     }

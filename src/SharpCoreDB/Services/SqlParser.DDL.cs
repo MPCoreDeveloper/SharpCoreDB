@@ -193,27 +193,10 @@ public partial class SqlParser
             var useSqliteAffinity = this.config?.UseSqliteIntegerAffinity ?? false;
             var colType = SqlTypeAffinity.Resolve(declaredType, useSqliteAffinity);
 
-            // Parse inline CHECK constraint: e.g. "price REAL CHECK (price > 0)"
-            string? colCheckExpr = null;
-            var checkIdx = def.IndexOf("CHECK", StringComparison.OrdinalIgnoreCase);
-            if (checkIdx >= 0)
-            {
-                var afterCheck = def[checkIdx..].Trim();
-                var parenOpen = afterCheck.IndexOf('(');
-                if (parenOpen >= 0)
-                {
-                    int depth2 = 0;
-                    int closeP = -1;
-                    for (int ci = parenOpen; ci < afterCheck.Length; ci++)
-                    {
-                        if (afterCheck[ci] == '(') depth2++;
-                        else if (afterCheck[ci] == ')') { depth2--; if (depth2 == 0) { closeP = ci; break; } }
-                    }
-                    if (closeP > parenOpen)
-                        colCheckExpr = afterCheck[(parenOpen + 1)..closeP].Trim();
-                }
-            }
-
+            // Parse inline CHECK constraint: e.g. "price REAL CHECK (price > 0)". One shared reader (SqlCheckClause) so
+            // both storage layouts agree on the expression — including a nested call such as
+            // `CHECK (length(code) = 3)`, which a regex that stops at the first ')' truncated.
+            var colCheckExpr = SqlCheckClause.TryRead(def);
             columnTypes.Add(colType);
             isAuto.Add(isAutoGen);
             // An inline PRIMARY KEY is NOT NULL in this model, as single-file storage already records it. The

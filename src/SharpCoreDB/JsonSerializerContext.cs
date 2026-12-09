@@ -38,6 +38,7 @@ using System.Text.Json.Serialization;
 [JsonSerializable(typeof(List<ForeignKeyConstraint>))]
 [JsonSerializable(typeof(TableMetadataDto))]
 [JsonSerializable(typeof(List<TableMetadataDto>))]
+[JsonSerializable(typeof(DatabaseCatalogDto))]
 public partial class SharpCoreDBJsonContext : JsonSerializerContext
 {
 }
