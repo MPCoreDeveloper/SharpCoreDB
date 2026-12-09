@@ -410,7 +410,14 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
             }
         }
 
-        backups.Sort(static (left, right) => right.CreatedUtc.CompareTo(left.CreatedUtc));
+        // Newest first. Two backups can share a millisecond (a script taking a full and its differential back to
+        // back), so the id breaks the tie: `List` then returns the same order on every call, which the retention
+        // window and "the newest backup" as an incremental's default base both depend on.
+        backups.Sort(static (left, right) =>
+        {
+            var byTime = right.CreatedUtc.CompareTo(left.CreatedUtc);
+            return byTime != 0 ? byTime : string.CompareOrdinal(right.Id, left.Id);
+        });
         return backups;
     }
 

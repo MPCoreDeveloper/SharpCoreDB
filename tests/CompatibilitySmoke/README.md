@@ -171,6 +171,19 @@ The server returned `N` (TLS not supported). Confirm `EnableBinaryProtocol: true
 
 The password hash in `appsettings.smoke.json` must match the SHA-256 hash of `admin123`. Verify the `smokeadmin` user entry is present in the `Security.Users` array.
 
+### Server exits with `Failed to decrypt database metadata`
+
+`smoke-data/smokedb.scdb/` mixes one **tracked** file (`.salt`, the fixture's encryption salt) with **generated**
+`*.dat` files written by the run, and the two must belong together: restoring only `.salt` from git
+(`git checkout -- tests/CompatibilitySmoke/smoke-data/smokedb.scdb/.salt`) leaves metadata encrypted with a different
+salt, and the server cannot open the database. Clean the generated files and let the next run rebuild them against the
+tracked salt:
+
+```powershell
+git clean -xdf tests/CompatibilitySmoke/smoke-data
+pwsh run-smoke.ps1 -SkipBuild
+```
+
 ---
 
 ## CI Integration
