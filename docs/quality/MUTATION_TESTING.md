@@ -605,7 +605,17 @@ and it does not fall back to the whole suite). Core suite **3 335 / 0** (1 skipp
    the vacuum horizon. The chain now returns the version that *applies* to the snapshot, the manager treats a tombstone
    as absent, a delete stamps the version its commit will assign, and `CommitTransaction` retires the transaction.
 
-The slice's score is recorded by its first run after this change.
+The slice's first run after the change (dispatch 2026-12-09, run `48285224187`, master `d8d92470`) is green and scored:
+
+| Slice | Result | Killed / survived / no-coverage / compile-error | Wall |
+|---|---|---|---|
+| `engine-core` | `ok`, **27.68 %** | 259 / 120 / 567 / 14 | 422 s (~7 min) |
+
+The `Aggregate` job is green and the slice reports no timeout. 27.68 % is the honest baseline for a module that had no
+tests before: the 567 `NoCoverage` mutants sit in the parts the 69 cases do not exercise yet
+(`Core/File/TransactionBuffer`, `DatabaseFile`, `BufferedWriteManager`, `PageEncryption` and the interface-only files), and
+they count as *not detected* on purpose. The `break` threshold stays `0` — the number is a starting point to ratchet from,
+not a gate.
 
 | Slice | Mutate scope | Files |
 |---|---|---|
