@@ -281,4 +281,4 @@ so that entry's "returns to A(0)" describes its own session, not today. The gate
   the overall rating stays below A until the owner does it; the gate is unaffected.
 
 Measured in the fixing session: engine suite **3 266 / 0 failed** (1 skipped), server **366 / 0**, linq2DB **96 / 0**,
-EF Core **116 / 0**, build 0 errors.
+EF Core **116 / 0**, VectorSearch **372 / 0**, build 0 errors.
