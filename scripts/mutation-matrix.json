@@ -269,13 +269,64 @@
       "timeout-minutes": 120
     },
     {
-      "name": "engine-storage",
+      "name": "engine-storage-single-file",
       "tier": "nightly",
       "project": "SharpCoreDB.csproj",
       "run-from": "tests/SharpCoreDB.Tests",
       "test-projects": ["SharpCoreDB.Tests.csproj"],
       "test-case-filter": "FullyQualifiedName~Tests.Storage",
-      "mutate": ["**/src/SharpCoreDB/Storage/**/*.cs"],
+      "mutate": [
+        "**/src/SharpCoreDB/Storage/SingleFileStorageProvider.cs",
+        "**/src/SharpCoreDB/Storage/SingleFileTableFactory.cs",
+        "**/src/SharpCoreDB/Storage/StorageMode.cs"
+      ],
+      "timeout-minutes": 120
+    },
+    {
+      "name": "engine-storage-scdb",
+      "tier": "nightly",
+      "project": "SharpCoreDB.csproj",
+      "run-from": "tests/SharpCoreDB.Tests",
+      "test-projects": ["SharpCoreDB.Tests.csproj"],
+      "test-case-filter": "FullyQualifiedName~Tests.Storage",
+      "mutate": ["**/src/SharpCoreDB/Storage/Scdb/**/*.cs"],
+      "timeout-minutes": 120
+    },
+    {
+      "name": "engine-storage-page-columnar",
+      "tier": "nightly",
+      "project": "SharpCoreDB.csproj",
+      "run-from": "tests/SharpCoreDB.Tests",
+      "test-projects": ["SharpCoreDB.Tests.csproj"],
+      "test-case-filter": "FullyQualifiedName~Tests.Storage",
+      "mutate": [
+        "**/src/SharpCoreDB/Storage/Columnar/**/*.cs",
+        "**/src/SharpCoreDB/Storage/Engines/**/*.cs",
+        "**/src/SharpCoreDB/Storage/Hybrid/**/*.cs",
+        "**/src/SharpCoreDB/Storage/Overflow/**/*.cs",
+        "**/src/SharpCoreDB/Storage/BlockCompressionMode.cs",
+        "**/src/SharpCoreDB/Storage/BlockMetadataCache.cs",
+        "**/src/SharpCoreDB/Storage/BlockRegistry.cs",
+        "**/src/SharpCoreDB/Storage/CheckpointMetadata.cs",
+        "**/src/SharpCoreDB/Storage/ClockPageCache.cs",
+        "**/src/SharpCoreDB/Storage/ColumnarDataReader.cs",
+        "**/src/SharpCoreDB/Storage/ColumnarStorage.cs",
+        "**/src/SharpCoreDB/Storage/ColumnStore.Aggregates.cs",
+        "**/src/SharpCoreDB/Storage/ColumnStore.Buffers.cs",
+        "**/src/SharpCoreDB/Storage/ColumnStore.cs",
+        "**/src/SharpCoreDB/Storage/DirectoryStorageProvider.cs",
+        "**/src/SharpCoreDB/Storage/DirectoryTableFactory.cs",
+        "**/src/SharpCoreDB/Storage/FreeSpaceManager.cs",
+        "**/src/SharpCoreDB/Storage/HybridWalEntry.cs",
+        "**/src/SharpCoreDB/Storage/IStorageProvider.cs",
+        "**/src/SharpCoreDB/Storage/MigrationProgress.cs",
+        "**/src/SharpCoreDB/Storage/PageBasedDataWriter.cs",
+        "**/src/SharpCoreDB/Storage/PageManager.cs",
+        "**/src/SharpCoreDB/Storage/SmartPageCache.cs",
+        "**/src/SharpCoreDB/Storage/StorageMigrator.cs",
+        "**/src/SharpCoreDB/Storage/WalManager.cs",
+        "**/src/SharpCoreDB/Storage/WalOperationType.cs"
+      ],
       "timeout-minutes": 120
     },
     {

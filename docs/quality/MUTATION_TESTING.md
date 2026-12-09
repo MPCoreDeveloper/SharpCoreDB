@@ -254,7 +254,8 @@ pwsh scripts/run-mutation-matrix.ps1 -AggregateOnly       # re-render the summar
 - `pr` tier: one slice per adapter/module project, each with its own test host.
 - `nightly` tier: the engine + vectorsearch, sliced per folder. Validated end to end earlier:
   `engine-sqlfunctions` (49 mutants, 11 m) and `engine-timeseries-query` (1 007 mutants, 15 m 35 s).
-  `engine-services`, `engine-storage`, `engine-datastructures` and `engine-metadata` carry namespace filters.
+  `engine-services`, `engine-storage-single-file`, `engine-storage-scdb`, `engine-storage-page-columnar`,
+  `engine-datastructures` and `engine-metadata` carry namespace filters.
 - **Enabling the remaining engine slices (#614, 2026-12-07).** Each filter was validated by counting the tests it
   selects (`-list tests` on the NUnitLite host, 2 212 tests total), so it is non-empty and does **not** fall back to
   the whole suite — the condition that made an unfiltered run hit the coverage-relay timeout storm:
@@ -376,7 +377,7 @@ The table above is the **first full run**, kept as a record. Current state of th
 | `identity` | scored — 47.43 % in 23 m 23 s with a 90-minute budget |
 | `vectorsearch` | **split into three** (`-index`, `-core`, `-artifacts`); `-index` is declared with a measured reason, the other two run at `additional-timeout: 15000` |
 | `graph-advanced` | runs at `additional-timeout: 15000` with a 120-minute budget |
-| `engine-datastructures`, `engine-storage` | enabled with namespace filters, validating |
+| `engine-datastructures`, `engine-storage-single-file`, `-scdb`, `-page-columnar` | enabled with namespace filters, validating |
 
 A `timeout` row is **not a zero**: the slice did not finish inside its budget, so its score is *unknown* and
 it is excluded from the aggregate. The runner reports it as a warning and does not fail the tier, but it never
@@ -514,14 +515,28 @@ with `coverage-analysis: perTest` on a GitHub-hosted `windows-latest` runner, ~5
 
 The other ten slices run on the same image and succeed, so the failure tracks slice **size**, not the workflow.
 
-This is not a defect in the product, and the remedy is an owner decision rather than a code change:
+This is not a defect in the product, and it was left as an owner decision: split the slice, get a bigger disk, or
+leave it red.
 
-1. **Split the slice** (`engine-storage` → e.g. single-file and page-based scopes) in `scripts/mutation-matrix.json`,
-   which cuts the per-job mutant count. It also changes the recorded per-slice scores, so it is a roadmap decision.
-2. **Give the job a bigger disk** — a self-hosted or larger hosted runner — and keep the slice as it is.
-3. **Leave it red.** The score is informational and `Aggregate` still publishes the other ten slices, but a job that
-   cannot write its own log reads as a failure, which is the worst of the three.
+## Resolution 2026-12-09: the slice is split into three — owner chose option 1
 
-Until one is chosen, read `Mutation (engine-storage)` as **ran and scored, then lost to the runner's disk** — never as
-a failed mutation gate.
+`engine-storage` (7 510 mutants in one job) is now **three** nightly slices in `scripts/mutation-matrix.json`, each with
+the same `test-case-filter` (`FullyQualifiedName~Tests.Storage`), so the mutation scope and the tests that kill it are
+unchanged — only the per-job mutant count (and therefore the peak disk) drops to roughly a third:
+
+| Slice | Mutate scope | Files |
+|---|---|---|
+| `engine-storage-single-file` | `SingleFileStorageProvider.cs`, `SingleFileTableFactory.cs`, `StorageMode.cs` | 3 |
+| `engine-storage-scdb` | `Storage/Scdb/**` | 20 |
+| `engine-storage-page-columnar` | the page/columnar/directory/WAL/overflow machinery, listed file by file | 40 |
+
+The coverage of the split was checked mechanically, not by eye: every one of the **63** `.cs` files under
+`src/SharpCoreDB/Storage` matches **exactly one** slice — no gap (a silently unmutated file) and no overlap (the same
+mutant paid for twice). The page/columnar scope is an explicit file list rather than a glob with a negation, because
+only the explicit form is guaranteed to be honoured by both Stryker and the runner's own per-slice counting
+(`Test-InScope` skips `!`-patterns, which would have over-counted that slice).
+
+Verified by dispatching the workflow for the two new scopes (`workflow_dispatch`, `slice=engine-storage-single-file,
+engine-storage-scdb,engine-storage-page-columnar`) — the same hosted `windows-latest` image that failed twice — instead
+of waiting for the next 03:00 run.
 
