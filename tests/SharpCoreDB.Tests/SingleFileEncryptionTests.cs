@@ -30,10 +30,7 @@ public sealed class SingleFileEncryptionTests : IDisposable
         _scdbPath = Path.Combine(Path.GetTempPath(), $"SCDB_Enc_{Guid.NewGuid():N}.scdb");
     }
 
-    public void Dispose()
-    {
-        try { if (File.Exists(_scdbPath)) File.Delete(_scdbPath); } catch { }
-    }
+    public void Dispose() => TempDatabaseFiles.DeleteAll([_scdbPath]);
 
     private static DatabaseOptions EncryptedOptions(byte[] key) => new()
     {

@@ -549,6 +549,16 @@ Measured after the fix: **3 runs of the storage filter leave +0 files** (was +11
 3 266 / 0 (1 skipped). The three slices stay — they bound a job's peak disk to a third — but the nightly passes
 because the leak is gone, not because the slice got smaller.
 
+**Residual, measured (2026-12-09, second pass).** Extending the same helper to the four classes whose own
+`File.Delete` was silently failing (`EncryptionCryptoTests`, `PageBasedAdapterTests`, `SingleFileEncryptionTests`, and
+the two issue-migration classes in `SharpCoreDbMigrationExecutorTests` — a memory-mapped handle kept the file locked, so
+the `catch` swallowed the `IOException`) took a **full core-suite run from 432 leftover artifacts (~2.6 GB) to 23
+(~135 MB)**. What is left comes from tests that keep a database *object* alive (`issue221`/`issue227`,
+`SCDB_PageAdapter_*`, `SCDB_Enc_*`/`SCDB_Crypto_*` and `SCDB_SelectSemantics_*`), where no cleanup can win until the
+test itself releases the handle. The `engine-storage-*` slices do not touch those tests — their filter measures **0** —
+so the nightly is not at risk from them; closing the rest is a per-test cleanup, listed here with its number rather
+than dropped.
+
 | Slice | Mutate scope | Files |
 |---|---|---|
 | `engine-storage-single-file` | `SingleFileStorageProvider.cs`, `SingleFileTableFactory.cs`, `StorageMode.cs` | 3 |

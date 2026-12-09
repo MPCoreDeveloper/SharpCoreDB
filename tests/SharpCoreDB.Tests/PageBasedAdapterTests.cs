@@ -25,10 +25,7 @@ public sealed class PageBasedAdapterTests : IDisposable
     private readonly string _path = Path.Combine(Path.GetTempPath(), $"SCDB_PageAdapter_{Guid.NewGuid():N}.scdb");
     private static readonly DatabaseOptions Options = new() { StorageMode = StorageMode.SingleFile, PageSize = 4096 };
 
-    public void Dispose()
-    {
-        try { if (File.Exists(_path)) File.Delete(_path); } catch { }
-    }
+    public void Dispose() => TempDatabaseFiles.DeleteAll([_path]);
 
     [Fact]
     public void Insert_ThenRead_RoundTripsTheRecord()
