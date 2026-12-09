@@ -167,6 +167,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   proves a `SingleFile` instance hosts a real `.scdb`. Full server suite 363/0.
 
 ### Changed (dependencies)
+- **Every external NuGet pin is on its latest stable version (2026-12-09).** The 11.0.0 → 11.0.1 servicing train for
+  `Microsoft.Extensions.*`, `Microsoft.EntityFrameworkCore.*` and `Microsoft.AspNetCore.*` (`Http.Resilience` goes
+  11.0.1 → 11.1.0); `Microsoft.Data.Sqlite(.Core)` 11.0.1 **in both** the central file and the `Directory.Build.props`
+  override, which had been left on the 10.x line while the central pin already said 11.0.0; `Microsoft.NET.Test.Sdk`
+  18.12 → 18.13; `Microsoft.SourceLink.GitHub` 11.0.100 → 11.0.101; `System.Diagnostics.PerformanceCounter` 11.0.1;
+  `System.Security.Cryptography.Pkcs` 10.0.15 → 11.0.1 (a .NET 11 repository pinning the 10.x line);
+  `Aspire.Hosting` / `Aspire.Hosting.AppHost` 13.6.5 → **17.0.1** (already the version `SharpCoreDB.Aspire.Hosting`
+  requires); `KubernetesClient` 21.0.41, `Elastic.Clients.Elasticsearch` 9.6.0, `AWSSDK.Core` 4.1.2, `MimeKit` 5.1.0;
+  and the two OrchardCore transitive security pins move to their fixed **majors** — `SixLabors.ImageSharp` 3.2.0 →
+  **4.1.4**, `MySqlConnector` 2.6.2 → **3.0.0** (OrchardCore 3.0.1 still compiles against both, with no NU1608/NU1605
+  conflict and no NU1902/NU1903 left).
+  Verified after the bump: CI solution (`SharpCoreDB.CI.slnf`, local project references) **0 errors / 317 warnings** —
+  the same warning count as before, so the update introduces no new warning class; `SharpCoreDB.AppHost` and the
+  OrchardCore example build on the new majors; core **3 266 / 0** (1 skipped), server **378 / 0**, VectorSearch
+  **372 / 0**, EF Core **116 / 0** (on EF Core + Sqlite 11.0.1), linq2DB **96 / 0**, and the live compatibility smoke
+  **8 / 8**.
 - **MessagePack 3.1.12 → 4.0.0** in every pin (central `Directory.Packages.props`, `SharpCoreDB.AppHost`,
   `SharpCoreDB.Aspire.Hosting`; #611). The Aspire/StreamJsonRpc stack is not run by the unit suites, so
   `MessagePackRuntimeSmokeTests` now pins that the resolved assembly is really 4.x and that it loads and round-trips
