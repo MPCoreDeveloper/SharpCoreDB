@@ -497,3 +497,31 @@ Both directions were checked: the default run exits `0` with the break column po
   `GetHashCode` survivor and the async `Match` survivor were both real, and one of them was only visible
   with the right `T`.
 
+## State 2026-12-09: `engine-storage` exhausts the Windows runner's disk — owner decision, not a mutation gate
+
+Two consecutive nightly runs fail the same way, and **not** on the mutation result:
+
+| Run | Slice result | Job result |
+|---|---|---|
+| 47975534104 (2026-12-08 03:02Z) | `ok`, score **30.63 %** — 2 287 killed / 478 survived / 4 732 no-coverage | `##[error]There is not enough space on the disk. : 'C:\actions-runner\cached\…\_diag\pages\…_1.log'` |
+| 48217731655 (2026-12-09 03:02Z) | `ok`, score **30.76 %** — 2 296 / 473 / 4 727 | the identical error, in the same step |
+
+The error is raised *after* the summary has been printed, when the runner agent itself writes its diagnostics page —
+so the disk is already full: the slice scored, and then the host could not write a log file. The uploaded artefacts
+are not the cause: every artefact of the 2026-12-08 run totals **8.8 MB** (`api/…/actions/runs/…/artifacts`), and
+`engine-storage`'s own artefact never uploads because the job dies first. The consumer is transient — 7 510 mutants
+with `coverage-analysis: perTest` on a GitHub-hosted `windows-latest` runner, ~51 minutes of builds and test runs.
+
+The other ten slices run on the same image and succeed, so the failure tracks slice **size**, not the workflow.
+
+This is not a defect in the product, and the remedy is an owner decision rather than a code change:
+
+1. **Split the slice** (`engine-storage` → e.g. single-file and page-based scopes) in `scripts/mutation-matrix.json`,
+   which cuts the per-job mutant count. It also changes the recorded per-slice scores, so it is a roadmap decision.
+2. **Give the job a bigger disk** — a self-hosted or larger hosted runner — and keep the slice as it is.
+3. **Leave it red.** The score is informational and `Aggregate` still publishes the other ten slices, but a job that
+   cannot write its own log reads as a failure, which is the worst of the three.
+
+Until one is chosen, read `Mutation (engine-storage)` as **ran and scored, then lost to the runner's disk** — never as
+a failed mutation gate.
+
