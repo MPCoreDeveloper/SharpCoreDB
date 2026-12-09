@@ -125,7 +125,7 @@ public sealed class DatabaseController(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "REST query failed ({Statement})", DescribeStatement(request.Sql));
+            logger.LogError(ex, "REST query failed ({StatementClass}, {StatementLength} chars)", ClassifyStatement(request.Sql), request.Sql.Length);
             metricsCollector.RecordFailedRequest("REST/query", "QUERY_ERROR");
             return StatusCode(500, new ErrorResponse { Error = "Query execution failed", Code = "QUERY_ERROR", Details = ex.Message });
         }
@@ -210,7 +210,7 @@ public sealed class DatabaseController(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "REST execute failed ({Statement})", DescribeStatement(request.Sql));
+            logger.LogError(ex, "REST execute failed ({StatementClass}, {StatementLength} chars)", ClassifyStatement(request.Sql), request.Sql.Length);
             metricsCollector.RecordFailedRequest("REST/execute", "EXECUTE_ERROR");
             return StatusCode(500, new ErrorResponse { Error = "Execute failed", Code = "EXECUTE_ERROR", Details = ex.Message });
         }
@@ -781,21 +781,21 @@ public sealed class DatabaseController(
     }
 
     /// <summary>
-    /// Describes a statement for a log line without copying its text into the log.
+    /// Classifies a statement for a log line without copying any of its text into the log.
     /// </summary>
     /// <param name="sql">Statement that failed, possibly <see langword="null"/>.</param>
-    /// <returns>A length and leading keyword, for example <c>INSERT, 42 chars</c>.</returns>
+    /// <returns>One of a fixed set of classes: <c>READ</c>, <c>WRITE</c>, <c>DDL</c>, <c>OTHER</c>, <c>EMPTY</c>.</returns>
     /// <remarks>
     /// Hardening: the previous log lines wrote the full statement, so a failed
-    /// <c>INSERT INTO users VALUES ('secret')</c> put a literal credential into the server log and every
-    /// log aggregator behind it. The engine's own exception already carries the position, so the log only
-    /// needs to identify which statement class failed.
+    /// <c>INSERT INTO users VALUES ('secret')</c> put a literal credential into the server log and every aggregator
+    /// behind it. The class is chosen from a fixed set of literals — never a substring of the statement — so a
+    /// statement cannot forge a log entry, and the length is passed as a number.
     /// </remarks>
-    private static string DescribeStatement(string? sql)
+    private static string ClassifyStatement(string? sql)
     {
         if (string.IsNullOrWhiteSpace(sql))
         {
-            return "empty statement";
+            return "EMPTY";
         }
 
         var index = 0;
@@ -810,8 +810,14 @@ public sealed class DatabaseController(
             index++;
         }
 
-        var keyword = index > start ? sql[start..index].ToUpperInvariant() : "unknown";
-        return $"{keyword}, {sql.Length} chars";
+        return (index > start ? sql[start..index].ToUpperInvariant() : string.Empty) switch
+        {
+            "SELECT" or "WITH" or "EXPLAIN" or "SHOW" or "PRAGMA" => "READ",
+            "INSERT" or "UPDATE" or "DELETE" or "MERGE" or "UPSERT" or "REPLACE" => "WRITE",
+            "CREATE" or "ALTER" or "DROP" or "TRUNCATE" or "RENAME" => "DDL",
+            "" => "OTHER",
+            _ => "OTHER",
+        };
     }
 
     /// <summary>
@@ -1367,3 +1373,4 @@ public sealed record TenantSecurityAuditItem
     /// <summary>Decision reason.</summary>
     public required string Reason { get; init; }
 }
+

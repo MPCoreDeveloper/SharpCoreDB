@@ -43,9 +43,11 @@ public sealed class UserAuthenticationService(
         var throttleDecision = _failedLoginThrottle.Evaluate(username);
         if (!throttleDecision.IsAllowed)
         {
+            // The principal is not written to the log line: it is user input and a line break in it forges log
+            // entries (CodeQL "Log entries created from user input"). The audit event below carries the principal,
+            // which is where an operator looks for it.
             _logger.LogWarning(
-                "Authentication refused for user '{Username}': locked out after repeated failures, retry after {RetryAfterSeconds}s",
-                username,
+                "Authentication refused: principal is locked out after repeated failures, retry after {RetryAfterSeconds}s",
                 throttleDecision.RetryAfterSeconds);
 
             EmitLoginEvent(

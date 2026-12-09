@@ -47,8 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   32 entries (tenant databases are registered at runtime, so the list is not bounded by the config file).
 - **Failed-statement log lines no longer copy the statement.** `REST query failed: {Sql}` wrote the whole statement —
   a failed `INSERT INTO users VALUES ('secret')` put the literal in the log and every aggregator behind it. The log now
-  records the leading keyword and the length (`INSERT, 42 chars`); the engine's own exception still carries the
-  position. Startup also logs the real version (`ProductVersion.Current`) instead of the literal `v1.7.0`.
+  records a fixed class (`READ`/`WRITE`/`DDL`/`OTHER`) and the length as a number, so a statement can neither leak a
+  literal nor forge a log entry (CodeQL flagged the previous shape as "Log entries created from user input"); the
+  engine's own exception still carries the position. Startup also logs the real version
+  (`ProductVersion.Current`) instead of the literal `v1.7.0`.
 ### Fixed
 - **A `WHERE` predicate the engine cannot evaluate no longer matches the whole table (directory mode) or nothing
   (single file).** `SELECT … WHERE MATCH(title) AGAINST('engine')` is two top-level tokens: the directory evaluator
