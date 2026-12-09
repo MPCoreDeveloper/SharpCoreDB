@@ -20,7 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   paths, a trailing dot or space, and the characters no portable file name accepts — and it runs where the name enters
   the engine: both `CREATE TABLE` branches (through `ReadCreateTableName`) and the rename target, which is now also
   quote-stripped like every other identifier (`ALTER TABLE notes RENAME TO [renamed]` used to be catalogued as
-  `[renamed]`). Quoted names that stay one segment (`[my.table]`, names with spaces) keep working. Pinned by
+  `[renamed]`). Quoted names that stay one segment (`[my.table]`, names with spaces) keep working. This is the one
+  deliberate deviation from SQLite's identifier freedom: a file-backed table cannot honour a name SQLite would accept
+  but no filesystem can (`../x`, `a/b`), so it is refused instead of escaping the directory. Pinned by
   `TableNamePathSafetyTests` (19 cases; 7 fail without the fix, and the CREATE cases assert that nothing was written
   outside the database directory).
 
