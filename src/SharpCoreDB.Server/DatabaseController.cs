@@ -496,19 +496,29 @@ public sealed class DatabaseController(
     }
 
     /// <summary>
-    /// Takes a full backup of a hosted database (issue #572). Administrator only — a backup copies the whole database
-    /// to disk, which is an operator action.
+    /// Takes a backup of a hosted database (issues #572, #612). <c>kind</c> selects full (default), differential or
+    /// incremental, and <c>baseId</c> names the backup a delta is measured against — a differential needs a full
+    /// backup, an incremental defaults to the newest backup. Administrator only: a backup copies the database to disk,
+    /// which is an operator action.
     /// </summary>
     /// <param name="database">The hosted database name.</param>
+    /// <param name="kind">The backup kind: <c>full</c> (default), <c>differential</c> or <c>incremental</c>.</param>
+    /// <param name="baseId">For a delta, the backup it is based on.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The created backup.</returns>
+    /// <remarks>
+    /// No <c>[ValidateAntiForgeryToken]</c>: this API authenticates with the JWT bearer scheme only (there is no ambient
+    /// cookie to forge), and the attribute asked MVC for a filter type this API-only pipeline never registers, so every
+    /// call failed with <c>500</c> before reaching the action.
+    /// </remarks>
     [HttpPost("backup/start")]
     [Authorize(Roles = "admin")]
-    [ValidateAntiForgeryToken]
     [ProducesResponseType(typeof(DatabaseBackupInfo), 200)]
     [ProducesResponseType(typeof(ErrorResponse), 400)]
     public async Task<IActionResult> StartBackupAsync(
         [FromQuery] string database,
+        [FromQuery] string? kind = null,
+        [FromQuery] string? baseId = null,
         CancellationToken cancellationToken = default)
     {
         var safeDatabaseForLog = (database ?? string.Empty)
@@ -525,14 +535,33 @@ public sealed class DatabaseController(
             return BadRequest(new ErrorResponse { Error = "Database not found", Code = "DATABASE_NOT_FOUND", Details = $"Database '{database}' does not exist" });
         }
 
+        var requestedKind = string.IsNullOrWhiteSpace(kind) ? DatabaseBackupService.FullKind : kind.Trim();
+
         try
         {
             // The service is stateless: its only dependency is the registry the controller already owns.
-            var backup = await new DatabaseBackupService(databaseRegistry)
-                .CreateAsync(database, cancellationToken)
-                .ConfigureAwait(false);
+            var service = new DatabaseBackupService(databaseRegistry);
+            DatabaseBackupInfo backup = requestedKind.ToLowerInvariant() switch
+            {
+                DatabaseBackupService.FullKind => await service.CreateAsync(database, cancellationToken).ConfigureAwait(false),
+                DatabaseBackupService.DifferentialKind => string.IsNullOrWhiteSpace(baseId)
+                    ? throw new ArgumentException("A differential backup requires ?baseId=<full backup id>.", nameof(baseId))
+                    : await service.CreateDifferentialAsync(database, baseId, cancellationToken).ConfigureAwait(false),
+                DatabaseBackupService.IncrementalKind => await service.CreateIncrementalAsync(database, baseId, cancellationToken).ConfigureAwait(false),
+                _ => throw new ArgumentException($"Unknown backup kind '{requestedKind}'. Use full, differential or incremental.", nameof(kind)),
+            };
 
             return Ok(backup);
+        }
+        catch (ArgumentException ex)
+        {
+            // Caller error: an unknown kind, or a delta without the base it needs.
+            return BadRequest(new ErrorResponse { Error = "Invalid backup request", Code = "INVALID_ARGUMENTS", Details = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            // The base backup is not there (yet); nothing was written, so this is not a server fault.
+            return BadRequest(new ErrorResponse { Error = "Backup cannot run", Code = "BACKUP_INVALID_STATE", Details = ex.Message });
         }
         catch (Exception ex)
         {
@@ -553,8 +582,14 @@ public sealed class DatabaseController(
         Ok(new DatabaseBackupService(databaseRegistry).List(database));
 
     /// <summary>
-    /// Restores a full backup over a hosted database (issue #572, restore slice). Administrator only — it replaces the
-    /// live database files.
+    /// Restores a full backup over a hosted database (issues #572, #612), reconstructing a delta chain first.
+    /// Administrator only — it replaces the live database files.
+    /// <para>
+    /// No <c>[ValidateAntiForgeryToken]</c>: this API authenticates with the JWT bearer scheme only (there is no
+    /// ambient cookie to forge), and the attribute asked MVC for a filter type this API-only pipeline never
+    /// registers, so every call failed with <c>500</c> before reaching the action. The WebAdmin Razor pages keep
+    /// their own <c>@Html.AntiForgeryToken()</c> protection.
+    /// </para>
     /// </summary>
     /// <param name="database">The hosted database name.</param>
     /// <param name="backupId">The backup id (from backup/list).</param>
@@ -562,7 +597,6 @@ public sealed class DatabaseController(
     /// <returns>What was restored.</returns>
     [HttpPost("backup/restore")]
     [Authorize(Roles = "admin")]
-    [ValidateAntiForgeryToken]
     [ProducesResponseType(typeof(DatabaseRestoreInfo), 200)]
     [ProducesResponseType(typeof(ErrorResponse), 400)]
     public async Task<IActionResult> RestoreBackupAsync(

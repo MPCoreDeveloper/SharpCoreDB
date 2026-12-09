@@ -75,6 +75,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   four times in `DatabaseRegistry.cs`) and removes the drift that once labelled directory databases `SingleFile`.
   Pinned by `StorageModeNamesTests` (3 cases; setting the default back to `SingleFile` fails 2 of them).
 
+### Fixed
+- **The REST backup endpoints answered `500` on every call.** `POST /api/v1/backup/start` and `…/backup/restore`
+  carried `[ValidateAntiForgeryToken]`, which asks MVC for `ValidateAntiforgeryTokenAuthorizationFilter` — a type this
+  API-only pipeline never registers — so the filter itself threw
+  `InvalidOperationException: No service for type …ValidateAntiforgeryTokenAuthorizationFilter has been registered`
+  before the action ran. Nothing in the unit suites could see it: they call the service, not the HTTP surface. The
+  attribute is removed (this API authenticates with the **JWT bearer** scheme only, so there is no ambient cookie to
+  forge; the WebAdmin Razor pages keep their own `@Html.AntiForgeryToken()`), and
+  `tests/CompatibilitySmoke/smoke_tests.py` now runs a **full → incremental → list → restore** round-trip over HTTPS on
+  every smoke run so the endpoint cannot silently regress again.
+- **A directory database named `*.scdb` could not be backed up.** The full-backup copy derived the shape from the path
+  extension (`TenantBackupRestoreService.IsSingleFile`), so the shipped smoke configuration — `StorageMode: Directory`
+  with a `smokedb.scdb` path — was copied as a file and failed with `UnauthorizedAccessException: Access to the path
+  … is denied`. The copy now uses the live engine's `Layout`, exactly as `RestoreAsync` already did after #612. Pinned by
+  `DatabaseBackupServiceTests.CreateAsync_DirectoryDatabaseNamedScdb_CopiesItAsADirectory` (red before: the same
+  `UnauthorizedAccessException`), and the smoke round-trip above covers it end-to-end.
+  *Known follow-up:* the tenant-scoped backup/restore service still derives the shape from the extension. Fixing it must
+  read the hosted instance's layout (not the tenant's stored `StorageMode`, which historical catalog rows may hold
+  wrongly), so it needs the registry inside that service — an owner decision, tracked in the #612 comment.
+
 ### Added (backup scheduling + retention, #612)
 - **Scheduled full backups + retention.** `Server:Backups` (`Enabled`, `IntervalMinutes`, `RetentionCount`,
   `Databases`) drives `DatabaseBackupSchedulerService` (a `BackgroundService`): every interval it takes a full backup of
@@ -82,16 +102,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only the newest `RetentionCount` per database (`0` = keep all). Disabled by default, so a server that has not opted in
   never writes a backup.
 - `DatabaseBackupService.Prune` deletes stale backup directories only after proving each resolved path stays inside the
-  database's own backup root (`EnsureWithinRoot`). Pinned by `DatabaseBackupServiceTests.Prune_RetainsOnlyTheNewestBackups`
-  and `Prune_WithKeepZero_DeletesNothing`. Incremental/differential backups remain (issue #612).
+  database's own backup root (`EnsureWithinRoot`), and it keeps **every backup a retained backup depends on** (issue
+  #612). Two defects surfaced while wiring that rule: `Prune` computed a delta's directory with
+  `GetDirectoryName(Path)`, which returns the backup *root* for a delta (a delta's `Path` **is** its directory), so the
+  containment guard rejected it and retention could never delete a delta; and retention ignored `BaseId`, so it could
+  delete the full that a kept differential/incremental descends from. Both are fixed — pinned by
+  `DatabaseBackupIncrementalTests.Prune_KeepsTheBaseOfARetainedIncremental` (red before: the base was deleted and the
+  kept delta could no longer be reconstructed) and
+  `…Prune_StillDeletesOlderBackups_AndEveryRemainingDeltaStaysRestorable` (red before: the containment exception).
+  `Prune_RetainsOnlyTheNewestBackups` / `Prune_WithKeepZero_DeletesNothing` still cover the full-only policy.
 - **Differential groundwork (#612): `BinaryDelta`.** A fixed-block (64 KiB) binary diff computes the changed blocks
   between a base full backup and the current database file and reconstructs the exact file (`Compute`/`Apply`), so a
   differential/incremental can store only the delta with **no engine change**. Pinned by `BinaryDeltaTests` (3).
-  Backup-service wiring (`CreateDifferential` + restore chaining) is the next slice.
+  Backup-service wiring lands in the next two bullets.
 - **Mode-aware differential (#612).** `DatabaseBackupService.CreateDifferentialAsync` / `ReconstructAsync` now handle
   **both** storage layouts by inspecting the real path: a **directory** database is diffed per file
   (`DirectoryBackupDelta`), a **single-file** database as one file (`BinaryDelta`). No engine change and no forced
   mode. Pinned by `DatabaseBackupDifferentialTests` (directory end-to-end) and `DirectoryBackupDeltaTests`.
+- **Incremental backups and their chain (#612 — the kinds are complete).** `CreateIncrementalAsync` measures the
+  changed blocks against the **previous backup of any kind** (default: the newest), so a schedule can take one full and
+  then deltas. `ReconstructAsync` walks `BaseId` up to the full and applies every delta in order — one implementation
+  for both kinds, with a missing link or a loop reported instead of a silently wrong rebuild — and `RestoreAsync`
+  reconstructs any delta, not only a differential, before replacing the live database. The kind is on the server
+  surface: `POST /api/v1/backup/start?kind=&baseId=` and gRPC `StartBackup{kind, base_id}` with `BackupInfo.base_id`
+  (an empty kind is `full`, so existing callers are unchanged). Pinned by `DatabaseBackupIncrementalTests` (7: the
+  directory chain, the single-file chain, the two retention invariants, restore-from-incremental and the two rejected
+  shapes) and `GrpcCapabilityContractTests` (3: kind over the contract, a differential without a base, an unknown kind).
 - **Single-file visibility warning (#612 slice 2).** `DatabaseInstance` now logs a warning when a `.scdb` path is
   hosted as a directory (the server engine is directory-only), so an operator who set `StorageMode: SingleFile` is
   not silently surprised. **Full single-file support stays deferred**: refining `IsSingleFile` to the *on-disk shape*

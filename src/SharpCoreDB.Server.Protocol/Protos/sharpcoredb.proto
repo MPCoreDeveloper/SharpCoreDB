@@ -846,6 +846,11 @@ message SecurityAuditEvent {
 
 message StartBackupRequest {
   string database = 1;
+  // full (default) | differential | incremental (issue #612).
+  string kind = 2;
+  // For a delta: the backup it is measured against. Empty = the newest backup (incremental) and an error for a
+  // differential, which must name a full backup.
+  string base_id = 3;
 }
 
 message StartBackupResponse {
@@ -876,6 +881,8 @@ message BackupInfo {
   google.protobuf.Timestamp created_utc = 4;
   int64 size_bytes = 5;
   string path = 6;
+  // For a delta: the backup it is based on (issue #612); empty for a full.
+  string base_id = 7;
 }
 
 message RestoreInfo {

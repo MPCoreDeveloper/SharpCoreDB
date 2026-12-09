@@ -14,14 +14,15 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 
-/// <summary>One full backup of a hosted database (issue #572).</summary>
+/// <summary>One backup of a hosted database (issues #572, #612).</summary>
 /// <param name="Id">The backup id (also its directory name, e.g. <c>20261206T081500123Z-full</c>).</param>
 /// <param name="Database">The database that was backed up.</param>
-/// <param name="Kind">The backup kind; only <c>full</c> exists in this slice.</param>
+/// <param name="Kind">The backup kind: <c>full</c>, <c>differential</c> or <c>incremental</c>.</param>
 /// <param name="CreatedUtc">When it was taken.</param>
-/// <param name="SizeBytes">Size of the copied database on disk.</param>
-/// <param name="Path">Absolute path of the copied database file or directory (for a differential, the delta directory).</param>
-/// <param name="BaseId">For a differential, the full backup it is based on; <c>null</c> otherwise.</param>
+/// <param name="SizeBytes">Size of the copied database on disk (for a delta, the bytes the delta stores).</param>
+/// <param name="Path">Absolute path of the copied database file or directory (for a delta, the delta directory).</param>
+/// <param name="BaseId">For a delta, the backup it is based on — a full for a differential, any backup for an
+/// incremental; <c>null</c> for a full.</param>
 public sealed record DatabaseBackupInfo(
     string Id,
     string Database,
@@ -55,8 +56,11 @@ public sealed record DatabaseRestoreInfo(
 /// here reaches into the storage format.
 /// </para>
 /// <para>
-/// <b>Scope:</b> <see cref="CreateAsync"/>, <see cref="List"/>, <see cref="RestoreAsync"/> and <see cref="Prune"/>
-/// (full backups only). Incremental/differential backups are not implemented (issue #612).
+/// <b>Scope:</b> <see cref="CreateAsync"/> (full), <see cref="CreateDifferentialAsync"/> (changed blocks since a full),
+/// <see cref="CreateIncrementalAsync"/> (changed blocks since the previous backup of any kind), <see cref="List"/>,
+/// <see cref="RestoreAsync"/> and <see cref="Prune"/> (issue #612). A delta chain is reconstructed by walking
+/// <see cref="DatabaseBackupInfo.BaseId"/> up to a full, and <see cref="Prune"/> keeps every backup a retained backup
+/// depends on, so retention can never strand a chain.
 /// </para>
 /// </summary>
 public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<DatabaseBackupService>? logger = null)
@@ -66,6 +70,9 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
 
     /// <summary>The differential backup kind (changed blocks since a full).</summary>
     public const string DifferentialKind = "differential";
+
+    /// <summary>The incremental backup kind (changed blocks since the previous backup of any kind).</summary>
+    public const string IncrementalKind = "incremental";
 
     private static readonly JsonSerializerOptions ManifestOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
@@ -104,7 +111,12 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
         Directory.CreateDirectory(target);
 
         var targetPath = Path.Combine(target, fileName);
-        var sizeBytes = await CopyAsync(source, targetPath, cancellationToken).ConfigureAwait(false);
+
+        // The layout comes from the live engine, never from the path extension: a directory database may well be
+        // named `*.scdb` (the shipped smoke configuration is exactly that), and copying it as a file fails with
+        // "access to the path is denied" — the same defect `RestoreAsync` was fixed for on #612.
+        var sizeBytes = await CopyAsync(source, targetPath, instance.Layout == StorageLayout.SingleFile, cancellationToken)
+            .ConfigureAwait(false);
 
         var info = new DatabaseBackupInfo(id, databaseName, FullKind, DateTimeOffset.UtcNow, sizeBytes, targetPath);
         await File
@@ -123,7 +135,7 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
     /// <param name="baseBackupId">The full backup the delta is based on.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The new differential backup (its <see cref="DatabaseBackupInfo.Path"/> is the delta directory).</returns>
-    public async Task<DatabaseBackupInfo> CreateDifferentialAsync(
+    public Task<DatabaseBackupInfo> CreateDifferentialAsync(
         string databaseName,
         string baseBackupId,
         CancellationToken cancellationToken = default)
@@ -131,18 +143,55 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
         ArgumentException.ThrowIfNullOrWhiteSpace(databaseName);
         ArgumentException.ThrowIfNullOrWhiteSpace(baseBackupId);
 
+        var baseBackup = ResolveBase(databaseName, baseBackupId, requireFullBase: true);
+        return CreateDeltaAsync(databaseName, DifferentialKind, baseBackup, cancellationToken);
+    }
+
+    /// <summary>
+    /// Takes an incremental backup: the blocks that changed since the previous backup of <em>any</em> kind, stored as a
+    /// compact delta (issue #612). With <paramref name="baseBackupId"/> omitted the base is the newest backup of the
+    /// database, so a scheduled or scripted caller does not have to remember it; a differential always measures against
+    /// a full, an incremental against the previous step of the chain.
+    /// </summary>
+    /// <param name="databaseName">The hosted database.</param>
+    /// <param name="baseBackupId">The backup the delta is based on; <c>null</c> takes the newest backup.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The new incremental backup (its <see cref="DatabaseBackupInfo.Path"/> is the delta directory).</returns>
+    /// <exception cref="InvalidOperationException">The database has no backup yet, so there is no base for a delta.</exception>
+    public Task<DatabaseBackupInfo> CreateIncrementalAsync(
+        string databaseName,
+        string? baseBackupId = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(databaseName);
+
+        var baseBackup = ResolveBase(databaseName, baseBackupId, requireFullBase: false);
+        return CreateDeltaAsync(databaseName, IncrementalKind, baseBackup, cancellationToken);
+    }
+
+    /// <summary>
+    /// Takes a delta of <paramref name="kind"/> against <paramref name="baseBackup"/>: flush the live engine, compute the
+    /// changed blocks of the current database against the base backup's copy, and write a manifest that records the base.
+    /// Differential and incremental differ only in which base they are handed, so they share this implementation.
+    /// </summary>
+    /// <param name="databaseName">The hosted database.</param>
+    /// <param name="kind">The delta kind (<see cref="DifferentialKind"/> or <see cref="IncrementalKind"/>).</param>
+    /// <param name="baseBackup">The backup the delta is based on.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The new backup.</returns>
+    private async Task<DatabaseBackupInfo> CreateDeltaAsync(
+        string databaseName,
+        string kind,
+        DatabaseBackupInfo baseBackup,
+        CancellationToken cancellationToken)
+    {
         var instance = registry.GetDatabase(databaseName)
             ?? throw new InvalidOperationException($"Database '{databaseName}' is not hosted.");
         var source = instance.Configuration.DatabasePath;
 
-        var baseBackup = List(databaseName).FirstOrDefault(candidate =>
-            string.Equals(candidate.Id, baseBackupId, StringComparison.OrdinalIgnoreCase) && candidate.Kind == FullKind)
-            ?? throw new InvalidOperationException(
-                $"Base full backup '{baseBackupId}' was not found for database '{databaseName}'.");
-
         instance.Database.Flush();
 
-        var id = $"{DateTime.UtcNow:yyyyMMdd'T'HHmmssfff'Z'}-{DifferentialKind}-{Guid.NewGuid().ToString("N")[..8]}";
+        var id = $"{DateTime.UtcNow:yyyyMMdd'T'HHmmssfff'Z'}-{kind}-{Guid.NewGuid().ToString("N")[..8]}";
         var root = BackupRoot(source);
         var target = Path.Combine(root, id);
         EnsureWithinRoot(root, target);
@@ -161,7 +210,7 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
             sizeBytes = BinaryDelta.Compute(baseBackup.Path, source, deltaPath).DeltaBytes;
         }
 
-        var info = new DatabaseBackupInfo(id, databaseName, DifferentialKind, DateTimeOffset.UtcNow, sizeBytes, target, BaseId: baseBackupId);
+        var info = new DatabaseBackupInfo(id, databaseName, kind, DateTimeOffset.UtcNow, sizeBytes, target, BaseId: baseBackup.Id);
         await File
             .WriteAllTextAsync(Path.Combine(target, "manifest.json"), JsonSerializer.Serialize(info, ManifestOptions), cancellationToken)
             .ConfigureAwait(false);
@@ -170,41 +219,159 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
     }
 
     /// <summary>
-    /// Reconstructs a differential backup into a full database file or directory (base + delta) for restore (issue #612).
+    /// Resolves the backup a delta is measured against: the named one, or — when <paramref name="baseBackupId"/> is
+    /// <c>null</c> — the newest backup of the database. A differential must land on a full backup; an incremental may
+    /// land on any backup, which is what makes it a chain.
     /// </summary>
     /// <param name="databaseName">The hosted database.</param>
-    /// <param name="backupId">The differential backup id.</param>
+    /// <param name="baseBackupId">The requested base, or <c>null</c> for the newest backup.</param>
+    /// <param name="requireFullBase">Whether the base must be a full backup.</param>
+    /// <returns>The resolved base backup.</returns>
+    /// <exception cref="InvalidOperationException">The base is missing, or is not a full where that is required.</exception>
+    private DatabaseBackupInfo ResolveBase(string databaseName, string? baseBackupId, bool requireFullBase)
+    {
+        var backups = List(databaseName);
+
+        if (string.IsNullOrWhiteSpace(baseBackupId))
+        {
+            return backups.FirstOrDefault()
+                ?? throw new InvalidOperationException(
+                    $"Database '{databaseName}' has no backup yet, so there is no base for a delta. Take a full backup first.");
+        }
+
+        var baseBackup = backups.FirstOrDefault(candidate =>
+            string.Equals(candidate.Id, baseBackupId, StringComparison.OrdinalIgnoreCase)
+            && (!requireFullBase || candidate.Kind == FullKind));
+
+        if (baseBackup is null)
+        {
+            throw new InvalidOperationException(requireFullBase
+                ? $"Base full backup '{baseBackupId}' was not found for database '{databaseName}'."
+                : $"Base backup '{baseBackupId}' was not found for database '{databaseName}'.");
+        }
+
+        return baseBackup;
+    }
+
+    /// <summary>
+    /// Reconstructs a delta backup into a full database file or directory for restore (issue #612). A differential is
+    /// one step from its full base; an incremental is a link in a chain, so the chain is walked up to the full and every
+    /// delta is applied in order, each step's output becoming the next step's base.
+    /// </summary>
+    /// <param name="databaseName">The hosted database.</param>
+    /// <param name="backupId">The differential or incremental backup id.</param>
     /// <param name="outputPath">Where to write the reconstructed database (file or directory, matching the layout).</param>
     /// <returns><paramref name="outputPath"/>.</returns>
+    /// <exception cref="InvalidOperationException">The backup is a full, or a link in its chain is missing.</exception>
     public string ReconstructAsync(string databaseName, string backupId, string outputPath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databaseName);
         ArgumentException.ThrowIfNullOrWhiteSpace(backupId);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
 
-        var backup = List(databaseName).FirstOrDefault(candidate =>
+        var backups = List(databaseName);
+        var backup = backups.FirstOrDefault(candidate =>
             string.Equals(candidate.Id, backupId, StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidOperationException($"Backup '{backupId}' was not found for database '{databaseName}'.");
 
-        if (backup.Kind != DifferentialKind)
+        if (backup.Kind == FullKind)
         {
-            throw new InvalidOperationException($"Backup '{backupId}' is a '{backup.Kind}', not a differential.");
+            throw new InvalidOperationException($"Backup '{backupId}' is a full backup; restore it directly instead of reconstructing it.");
         }
 
-        var baseBackup = List(databaseName).FirstOrDefault(candidate =>
-            string.Equals(candidate.Id, backup.BaseId, StringComparison.OrdinalIgnoreCase) && candidate.Kind == FullKind)
-            ?? throw new InvalidOperationException($"Base full backup '{backup.BaseId}' for differential '{backupId}' was not found.");
+        var chain = ResolveChain(backups, backup);
 
-        if (File.Exists(Path.Combine(backup.Path, "files.json")))
+        // Every step turns the previous full into the next one; only the last step writes to the caller's path.
+        var working = chain[0].Path;
+        List<string> intermediatePaths = [];
+        try
         {
-            DirectoryBackupDelta.Apply(baseBackup.Path, backup.Path, outputPath);
+            for (var index = 1; index < chain.Count; index++)
+            {
+                var stepPath = index == chain.Count - 1
+                    ? outputPath
+                    : Path.Combine(Path.GetTempPath(), $"scdb-chain-{Guid.NewGuid():N}-{index}");
+
+                ApplyDelta(chain[index], working, stepPath);
+
+                if (index < chain.Count - 1)
+                {
+                    intermediatePaths.Add(stepPath);
+                }
+
+                working = stepPath;
+            }
         }
-        else
+        finally
         {
-            BinaryDelta.Apply(baseBackup.Path, Path.Combine(backup.Path, "database.delta"), outputPath);
+            foreach (var intermediate in intermediatePaths)
+            {
+                TryDeleteReconstructedPath(intermediate);
+            }
         }
 
         return outputPath;
+    }
+
+    /// <summary>
+    /// Resolves a delta's restore chain: the full backup it descends from followed by every delta up to and including
+    /// <paramref name="backup"/>, oldest first. A missing link or a cycle is reported instead of producing a silently
+    /// wrong reconstruction.
+    /// </summary>
+    /// <param name="backups">The database's backups, as <see cref="List"/> returned them.</param>
+    /// <param name="backup">The delta whose chain is wanted.</param>
+    /// <returns>The chain, oldest first; its first element is a full backup.</returns>
+    /// <exception cref="InvalidOperationException">A link is missing, or the chain loops.</exception>
+    private static List<DatabaseBackupInfo> ResolveChain(IReadOnlyList<DatabaseBackupInfo> backups, DatabaseBackupInfo backup)
+    {
+        List<DatabaseBackupInfo> chain = [backup];
+        HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase) { backup.Id };
+        var current = backup;
+
+        while (current.Kind != FullKind)
+        {
+            if (string.IsNullOrWhiteSpace(current.BaseId))
+            {
+                throw new InvalidOperationException(
+                    $"Backup '{current.Id}' is a '{current.Kind}' without a recorded base, so '{backup.Id}' cannot be reconstructed.");
+            }
+
+            if (!seen.Add(current.BaseId))
+            {
+                throw new InvalidOperationException(
+                    $"The backup chain of '{backup.Id}' loops at '{current.BaseId}', so it cannot be reconstructed.");
+            }
+
+            var baseBackup = backups.FirstOrDefault(candidate =>
+                string.Equals(candidate.Id, current.BaseId, StringComparison.OrdinalIgnoreCase))
+                ?? throw new InvalidOperationException(
+                    $"Base backup '{current.BaseId}' for '{current.Id}' is missing, so '{backup.Id}' cannot be reconstructed.");
+
+            chain.Add(baseBackup);
+            current = baseBackup;
+        }
+
+        chain.Reverse();
+        return chain;
+    }
+
+    /// <summary>
+    /// Applies one delta to the full state produced by the previous step. A directory delta carries a
+    /// <c>files.json</c>; a single-file delta is one <c>database.delta</c>.
+    /// </summary>
+    /// <param name="delta">The delta backup.</param>
+    /// <param name="basePath">The full file or directory the delta was computed against.</param>
+    /// <param name="outputPath">Where to write the reconstructed state.</param>
+    private static void ApplyDelta(DatabaseBackupInfo delta, string basePath, string outputPath)
+    {
+        if (File.Exists(Path.Combine(delta.Path, "files.json")))
+        {
+            DirectoryBackupDelta.Apply(basePath, delta.Path, outputPath);
+        }
+        else
+        {
+            BinaryDelta.Apply(basePath, Path.Combine(delta.Path, "database.delta"), outputPath);
+        }
     }
 
     private static long DirectorySize(string directory)
@@ -269,10 +436,29 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
             ?? throw new InvalidOperationException($"Database '{databaseName}' is not hosted.");
         var root = BackupRoot(instance.Configuration.DatabasePath);
 
-        List<string> deleted = [];
-        foreach (var stale in List(databaseName).Skip(keep))
+        var backups = List(databaseName);
+        if (backups.Count <= keep)
         {
-            var directory = Path.GetDirectoryName(stale.Path);
+            return [];
+        }
+
+        // Retention keeps the newest `keep` backups and every backup those depend on: deleting a chain's base would
+        // leave a kept differential/incremental that can never be restored again.
+        HashSet<string> retained = new(StringComparer.OrdinalIgnoreCase);
+        foreach (var backup in backups.Take(keep))
+        {
+            AddChainIds(backups, backup, retained);
+        }
+
+        List<string> deleted = [];
+        foreach (var stale in backups)
+        {
+            if (retained.Contains(stale.Id))
+            {
+                continue;
+            }
+
+            var directory = BackupDirectory(stale);
             if (directory is null)
             {
                 continue;
@@ -290,6 +476,59 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
         }
 
         return deleted;
+    }
+
+    /// <summary>
+    /// The directory one backup owns: its manifest lives there, and retention deletes exactly that directory
+    /// (issue #612). A full stores the copied database at <c>&lt;root&gt;/&lt;id&gt;/&lt;file&gt;</c>, so its directory is
+    /// the path's parent — but a delta's <see cref="DatabaseBackupInfo.Path"/> <em>is</em> the delta directory, because a
+    /// delta holds several files (<c>files.json</c> + the delta tree, or <c>database.delta</c>). Reading
+    /// <c>GetDirectoryName</c> on a delta used to return the backup root, which the containment check then rejected, so
+    /// retention could never delete a delta.
+    /// </summary>
+    /// <param name="backup">The backup whose directory is wanted.</param>
+    /// <returns>The backup's own directory, or <c>null</c> when the path has no parent.</returns>
+    private static string? BackupDirectory(DatabaseBackupInfo backup)
+    {
+        if (File.Exists(Path.Combine(backup.Path, "manifest.json")))
+        {
+            return backup.Path;
+        }
+
+        return Path.GetDirectoryName(backup.Path);
+    }
+
+    /// <summary>
+    /// Adds <paramref name="backup"/> and every backup it descends from to <paramref name="ids"/> (issue #612). Used by
+    /// retention so a kept delta keeps its base chain; the loop stops on a repeated id, so a hand-edited manifest that
+    /// points in a circle cannot spin here.
+    /// </summary>
+    /// <param name="backups">The database's backups.</param>
+    /// <param name="backup">The backup to walk up from.</param>
+    /// <param name="ids">The set of ids that must survive retention.</param>
+    private static void AddChainIds(
+        IReadOnlyList<DatabaseBackupInfo> backups,
+        DatabaseBackupInfo backup,
+        HashSet<string> ids)
+    {
+        var current = backup;
+        while (ids.Add(current.Id))
+        {
+            if (current.Kind == FullKind || string.IsNullOrWhiteSpace(current.BaseId))
+            {
+                return;
+            }
+
+            var baseBackup = backups.FirstOrDefault(candidate =>
+                string.Equals(candidate.Id, current.BaseId, StringComparison.OrdinalIgnoreCase));
+
+            if (baseBackup is null)
+            {
+                return;
+            }
+
+            current = baseBackup;
+        }
     }
 
     /// <summary>
@@ -335,10 +574,11 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
         // named `*.scdb` must be copied/replaced as a directory, or restore misroutes it as a single file.
         var isSingleFile = instance.Layout == StorageLayout.SingleFile;
 
-        // Issue #612: a differential is a delta; reconstruct it to a full file/directory first, then restore that.
+        // Issue #612: a differential or an incremental is a delta; reconstruct it (walking its chain up to the full)
+        // to a full file/directory first, then restore that.
         var restoreSource = backup.Path;
         string? reconstructedPath = null;
-        if (backup.Kind == DifferentialKind)
+        if (backup.Kind != FullKind)
         {
             reconstructedPath = Path.Combine(Path.GetTempPath(), $"scdb-restore-{Guid.NewGuid():N}");
             ReconstructAsync(databaseName, backup.Id, reconstructedPath);
@@ -541,17 +781,14 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
     /// <summary>
     /// Copies a database path through the reviewed helper the tenant backup service already uses, so the server
     /// assembly has exactly one implementation of "copy a configured database path" (and one place the analysis has
-    /// already reviewed). The layout is derived from the path, never probed, and the copied byte count is returned so
-    /// the manifest size is the copy's own total rather than a second filesystem sweep.
+    /// already reviewed). The caller passes the layout the live engine reported, never a guess from the extension, and
+    /// the copied byte count is returned so the manifest size is the copy's own total rather than a second sweep.
     /// </summary>
     /// <param name="source">The configured database path.</param>
     /// <param name="target">The destination inside the validated backup root.</param>
+    /// <param name="isSingleFile">Whether the live engine stores this database as one file.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The total number of bytes copied.</returns>
-    private static Task<long> CopyAsync(string source, string target, CancellationToken cancellationToken) =>
-        TenantBackupRestoreService.CopyDatabaseAsync(
-            source,
-            target,
-            TenantBackupRestoreService.IsSingleFile(source),
-            cancellationToken);
+    private static Task<long> CopyAsync(string source, string target, bool isSingleFile, CancellationToken cancellationToken) =>
+        TenantBackupRestoreService.CopyDatabaseAsync(source, target, isSingleFile, cancellationToken);
 }

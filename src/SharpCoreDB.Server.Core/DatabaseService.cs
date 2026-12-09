@@ -1170,14 +1170,42 @@ public sealed class DatabaseService(
     }
 
     /// <summary>
-    /// Takes a full backup of a hosted database over gRPC (issue #572), mirroring
-    /// <c>POST /api/v1/backup/start</c>. Administrator only.
+    /// Takes a backup of a hosted database over gRPC (issues #572, #612), mirroring
+    /// <c>POST /api/v1/backup/start</c>. <c>kind</c> selects full (default), differential or incremental, and
+    /// <c>base_id</c> names the backup a delta is measured against. Administrator only.
     /// </summary>
     public override async Task<StartBackupResponse> StartBackup(StartBackupRequest request, ServerCallContext context)
     {
-        var backup = await new SharpCoreDB.Server.Core.Tenancy.DatabaseBackupService(_databaseRegistry)
-            .CreateAsync(request.Database, context.CancellationToken)
-            .ConfigureAwait(false);
+        var service = new SharpCoreDB.Server.Core.Tenancy.DatabaseBackupService(_databaseRegistry);
+        var kind = string.IsNullOrWhiteSpace(request.Kind)
+            ? SharpCoreDB.Server.Core.Tenancy.DatabaseBackupService.FullKind
+            : request.Kind.Trim();
+        var baseId = string.IsNullOrWhiteSpace(request.BaseId) ? null : request.BaseId.Trim();
+
+        SharpCoreDB.Server.Core.Tenancy.DatabaseBackupInfo backup;
+        switch (kind.ToLowerInvariant())
+        {
+            case SharpCoreDB.Server.Core.Tenancy.DatabaseBackupService.FullKind:
+                backup = await service.CreateAsync(request.Database, context.CancellationToken).ConfigureAwait(false);
+                break;
+            case SharpCoreDB.Server.Core.Tenancy.DatabaseBackupService.DifferentialKind:
+                if (baseId is null)
+                {
+                    throw new RpcException(new Status(
+                        StatusCode.InvalidArgument,
+                        "A differential backup requires base_id: the full backup it is measured against."));
+                }
+
+                backup = await service.CreateDifferentialAsync(request.Database, baseId, context.CancellationToken).ConfigureAwait(false);
+                break;
+            case SharpCoreDB.Server.Core.Tenancy.DatabaseBackupService.IncrementalKind:
+                backup = await service.CreateIncrementalAsync(request.Database, baseId, context.CancellationToken).ConfigureAwait(false);
+                break;
+            default:
+                throw new RpcException(new Status(
+                    StatusCode.InvalidArgument,
+                    $"Unknown backup kind '{kind}'. Use full, differential or incremental."));
+        }
 
         return new StartBackupResponse { Backup = ToProto(backup) };
     }
@@ -1229,6 +1257,7 @@ public sealed class DatabaseService(
             Id = backup.Id,
             Database = backup.Database,
             Kind = backup.Kind,
+            BaseId = backup.BaseId ?? string.Empty,
             CreatedUtc = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTimeOffset(backup.CreatedUtc),
             SizeBytes = backup.SizeBytes,
             Path = backup.Path,
