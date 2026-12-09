@@ -5,6 +5,7 @@
 
 using System;
 using System.Linq;
+using System.Text.Json;
 using SharpCoreDB.Server.Core;
 using SharpCoreDB.Server.Core.Tenancy;
 using Xunit;
@@ -47,6 +48,46 @@ public sealed class DatabaseBackupServiceTests : IAsyncLifetime
             $"expected the copied database at {backup.Path}");
         Assert.True(File.Exists(Path.Combine(Path.GetDirectoryName(backup.Path)!, "manifest.json")));
     }
+
+    [Fact]
+    public async Task BackupManifest_StaysReadableInBothDirections_AcrossTheBaseIdAddition()
+    {
+        var service = new DatabaseBackupService(_fixture.DatabaseRegistry!);
+        var backup = await service.CreateAsync("testdb");
+        var manifestPath = Path.Combine(Path.GetDirectoryName(backup.Path)!, "manifest.json");
+        var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+
+        // 1. New manifest → an old reader (2.3.x, which had no `baseId` property) must still read it: the extra
+        //    member is additive and ignored, so a server downgrade cannot lose the backup list.
+        var legacyView = JsonSerializer.Deserialize<PreBaseIdManifest>(File.ReadAllText(manifestPath), jsonOptions);
+        Assert.NotNull(legacyView);
+        Assert.Equal(backup.Id, legacyView.Id);
+        Assert.Equal(backup.Path, legacyView.Path);
+
+        // 2. Old manifest → this version must read it: a file written before `baseId` existed has no such member,
+        //    which deserializes to null and means "full", so it lists and restores exactly as before.
+        var legacyJson = JsonSerializer.Serialize(
+            new { id = backup.Id, database = "testdb", kind = "full", createdUtc = backup.CreatedUtc, sizeBytes = backup.SizeBytes, path = backup.Path },
+            jsonOptions);
+        await File.WriteAllTextAsync(manifestPath, legacyJson);
+
+        var listed = service.List("testdb").Single(entry => entry.Id == backup.Id);
+        Assert.Null(listed.BaseId);
+        Assert.Equal(DatabaseBackupService.FullKind, listed.Kind);
+
+        var restore = await service.RestoreAsync("testdb", backup.Id);
+        Assert.True(restore.Validated);
+        Assert.False(restore.RolledBack);
+    }
+
+    /// <summary>The exact manifest shape the 2.3.x server wrote: no <c>baseId</c> member at all.</summary>
+    private sealed record PreBaseIdManifest(
+        string Id,
+        string Database,
+        string Kind,
+        DateTimeOffset CreatedUtc,
+        long SizeBytes,
+        string Path);
 
     [Fact]
     public async Task CreateAsync_DirectoryDatabaseNamedScdb_CopiesItAsADirectory()

@@ -111,9 +111,12 @@ public sealed class DatabaseBackupIncrementalTests : IAsyncLifetime
         var service = new DatabaseBackupService(_fixture.DatabaseRegistry!);
         await service.CreateAsync("testdb");
         await _fixture.ExecuteSetupSqlAsync("INSERT INTO inc VALUES (2, 'b')");
+        await Task.Delay(5); // the manifest's timestamp is the ordering key
         await service.CreateIncrementalAsync("testdb");
+        await Task.Delay(5);
         await service.CreateAsync("testdb");
         await _fixture.ExecuteSetupSqlAsync("INSERT INTO inc VALUES (3, 'c')");
+        await Task.Delay(5);
         await service.CreateIncrementalAsync("testdb");
 
         var deleted = service.Prune("testdb", 2);
