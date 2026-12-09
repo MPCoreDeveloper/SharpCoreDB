@@ -67,6 +67,7 @@ public sealed class MvccManager<TKey, TData> : IDisposable
         if (transaction.IsReadOnly)
         {
             transaction.Commit(transaction.SnapshotVersion);
+            _activeTransactions.TryRemove(transaction.TransactionId, out _);
             return;
         }
 
@@ -75,6 +76,10 @@ public sealed class MvccManager<TKey, TData> : IDisposable
             var commitVersion = ++_currentVersion;
             transaction.Commit(commitVersion);
         }
+
+        // A committed transaction is no longer active: leaving it in the map would pin the vacuum horizon until the
+        // caller happened to dispose it, so old versions could never be collected (issue #630).
+        _activeTransactions.TryRemove(transaction.TransactionId, out _);
     }
 
     #endregion
@@ -94,8 +99,17 @@ public sealed class MvccManager<TKey, TData> : IDisposable
             return null;
 
         var version = chain.GetVisibleVersion(transaction.SnapshotVersion);
-        return version?.Data;
+
+        // A tombstone created at or before this snapshot means the row is gone for this reader.
+        return version is null || IsDeletedFor(version, transaction.SnapshotVersion) ? null : version.Data;
     }
+
+    /// <summary>
+    /// Whether <paramref name="row"/> is deleted as of <paramref name="snapshotVersion"/> (issue #630: a chain hands
+    /// back the version that <em>applies</em> to the snapshot, which may be a tombstone).
+    /// </summary>
+    private static bool IsDeletedFor(VersionedRow<TData> row, long snapshotVersion) =>
+        row.DeletedVersion is { } deletedVersion && deletedVersion <= snapshotVersion;
 
     /// <summary>
     /// Gets multiple rows by keys (batch operation).
@@ -120,7 +134,7 @@ public sealed class MvccManager<TKey, TData> : IDisposable
         foreach (var chain in _versionChains.Values)
         {
             var version = chain.GetVisibleVersion(transaction.SnapshotVersion);
-            if (version != null)
+            if (version != null && !IsDeletedFor(version, transaction.SnapshotVersion))
                 yield return version.Data;
         }
     }
@@ -166,7 +180,7 @@ public sealed class MvccManager<TKey, TData> : IDisposable
 
         // Get the current visible version
         var currentVersion = chain.GetVisibleVersion(transaction.SnapshotVersion);
-        if (currentVersion == null)
+        if (currentVersion == null || IsDeletedFor(currentVersion, transaction.SnapshotVersion))
             return false;
 
         // Get the commit version for this transaction (assigned when it commits)
@@ -194,11 +208,17 @@ public sealed class MvccManager<TKey, TData> : IDisposable
             return false;
 
         var version = chain.GetVisibleVersion(transaction.SnapshotVersion);
-        if (version == null)
+        if (version == null || IsDeletedFor(version, transaction.SnapshotVersion))
             return false;
 
-        // Mark as deleted
-        chain.AddVersion(version.MarkDeleted(transaction.SnapshotVersion));
+        // Mark as deleted. The tombstone is a *new* version at the number the commit will assign, so a reader whose
+        // snapshot is older still falls back to the live row, and a reader at or after it sees the deletion.
+        lock (_versionLock)
+        {
+            var deletionVersion = _currentVersion + 1;
+            chain.AddVersion(new VersionedRow<TData>(version.Data, deletionVersion, DeletedVersion: deletionVersion));
+        }
+
         return true;
     }
 

@@ -76,6 +76,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Pinned by `StorageModeNamesTests` (3 cases; setting the default back to `SingleFile` fails 2 of them).
 
 ### Fixed
+- **`PageSerializer.CreatePage` wrote pages that failed `ValidatePage`.** The checksum covered only the payload, while
+  the validator recomputes it over the whole data area, so a page created this way was rejected by the engine's own
+  integrity check. Both sides now checksum the same bytes (issue #630, found by the new `engine-core` module tests).
+- **`BinaryRowSerializer` mis-read any row with a `DateTime`, `string` or `byte[]` column.** Those three readers did not
+  count their type marker in the returned size, so the offset drifted one byte per such value and a multi-column row
+  threw `ArgumentOutOfRangeException` on deserialize (issue #630).
+- **MVCC deletes did not delete, and a committed transaction pinned the vacuum.** A tombstone was skipped by the
+  visibility scan, so the pre-delete version stayed visible forever, and only `Dispose` retired a transaction from the
+  active map, so `Vacuum` could never advance its horizon. `GetVisibleVersion` now returns the version that *applies* to
+  the snapshot, `Get`/`Scan`/`Update`/`Delete` treat a tombstone as absent, a delete stamps the version its commit will
+  assign, and `CommitTransaction` retires the transaction (issue #630).
 - **The REST backup endpoints answered `500` on every call.** `POST /api/v1/backup/start` and `…/backup/restore`
   carried `[ValidateAntiForgeryToken]`, which asks MVC for `ValidateAntiforgeryTokenAuthorizationFilter` — a type this
   API-only pipeline never registers — so the filter itself threw

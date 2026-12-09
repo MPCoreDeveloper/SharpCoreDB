@@ -235,10 +235,9 @@ public static class PageSerializer
         if (data.Length > MaxDataSize)
             throw new ArgumentException($"Data too large: {data.Length} > {MaxDataSize}", nameof(data));
 
-        // Compute checksum
-        header.Checksum = ComputeChecksum(data);
         header.EntryCount = (ushort)data.Length;
         header.FreeSpaceOffset = (ushort)(HeaderSize + data.Length);
+        header.Checksum = 0;
 
         // Serialize header
         SerializeHeader(ref header, destination);
@@ -253,6 +252,11 @@ public static class PageSerializer
             // ✅ C# 15: Range operator for zero fill
             SimdHelper.ZeroBuffer(destination[(HeaderSize + data.Length)..]);
         }
+
+        // The checksum covers the whole data area — exactly what ValidatePage recomputes. Computing it over the payload
+        // alone made every page this method wrote fail its own validation (issue #630).
+        header.Checksum = ComputeChecksum(destination[HeaderSize..]);
+        SerializeHeader(ref header, destination);
     }
 
     /// <summary>
