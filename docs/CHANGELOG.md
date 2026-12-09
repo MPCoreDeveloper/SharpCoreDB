@@ -66,6 +66,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   engine's own exception still carries the position. Startup also logs the real version
   (`ProductVersion.Current`) instead of the literal `v1.7.0`.
 ### Fixed
+- **The 512-byte `.scdb` header block was written from an over-read of the 432-byte struct.** `ScdbFileHeader.WriteTo`
+  copied `HEADER_SIZE` (512) bytes out of `&this`, so the block's final 80 bytes were whatever followed the struct on
+  the stack — non-deterministic file bytes that could include adjacent stack memory — and on a thread-pool
+  continuation that read could cross an unmapped page and abort the process with `AccessViolationException`. It was
+  found in the coverage job of a documentation-only pull request (2026-12-09): `Fatal error …
+  at System.Buffer.MemoryCopy … at SharpCoreDB.Storage.Scdb.ScdbFileHeader.WriteTo …
+  SingleFileStorageProvider.WriteHeaderAsync`. The struct is now copied at its own size and the padding is zeroed, so
+  the block is deterministic. Pinned by `ScdbFileHeaderTests` (4 cases; the padding case fails on the previous
+  behaviour with 80 non-zero bytes).
 - **An empty result set describes its columns (REST).** Both protocol surfaces derived the column list from row 0, so a
   filter that matched nothing answered with `columns: []` — a studio then rendered an empty grid with no headers and
   could not tell "no rows" from "the query failed". gRPC already resolved the projection from the statement

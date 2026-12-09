@@ -154,6 +154,13 @@ public struct ScdbFileHeader
     /// <summary>Header size in bytes</summary>
     public const uint HEADER_SIZE = 512;
 
+    /// <summary>
+    /// Size of the struct itself, which is smaller than the <see cref="HEADER_SIZE"/>-byte block on disk — the
+    /// difference is padding. Kept next to the fields so a new field cannot silently make the struct larger than
+    /// the block <see cref="WriteTo"/> writes.
+    /// </summary>
+    public static readonly int SIZE_IN_BYTES = Unsafe.SizeOf<ScdbFileHeader>();
+
     /// <summary>Reserved block name for the Free Space Map in the dynamic-metadata layout (issue #345).</summary>
     public const string FSM_BLOCK_NAME = "sys:fsm";
     
@@ -290,15 +297,26 @@ public struct ScdbFileHeader
     /// Serializes header to byte buffer for writing.
     /// </summary>
     /// <param name="destination">Destination buffer</param>
+    /// <remarks>
+    /// The struct is <see cref="SIZE_IN_BYTES"/> bytes while the header block on disk is
+    /// <see cref="HEADER_SIZE"/> bytes, so the tail is padding. Copying <c>HEADER_SIZE</c> bytes out of the
+    /// struct — which is what this did — read <see cref="HEADER_SIZE"/> − <see cref="SIZE_IN_BYTES"/> bytes past
+    /// its end: whatever was on the stack landed in the file, and on a thread-pool continuation the read could
+    /// cross an unmapped page and abort the process with <c>AccessViolationException</c> (seen in the coverage
+    /// job, 2026-12-09). The struct is copied and the padding is zeroed, so the block is deterministic.
+    /// </remarks>
     public readonly unsafe void WriteTo(Span<byte> destination)
     {
         if (destination.Length < HEADER_SIZE)
             throw new ArgumentException($"Buffer too small: {destination.Length} < {HEADER_SIZE}");
 
-        fixed (byte* destPtr = destination)
+        var headerBlock = destination[..(int)HEADER_SIZE];
+        headerBlock.Clear();
+
+        fixed (byte* destPtr = headerBlock)
         fixed (ScdbFileHeader* srcPtr = &this)
         {
-            Buffer.MemoryCopy(srcPtr, destPtr, HEADER_SIZE, HEADER_SIZE);
+            Buffer.MemoryCopy(srcPtr, destPtr, HEADER_SIZE, SIZE_IN_BYTES);
         }
     }
 }
