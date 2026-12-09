@@ -85,7 +85,7 @@ public sealed class TenantCatalogRepository(
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(displayName);
 
-        logger.LogInformation("Creating tenant with key '{TenantKey}' and name '{DisplayName}'", tenantKey, displayName);
+        logger.LogInformation("Creating tenant with key '{TenantKey}' and name '{DisplayName}'", LogText.OneLine(tenantKey), LogText.OneLine(displayName));
 
         var tenant = TenantInfo.Create(tenantKey, displayName, planTier, createdBy, metadata);
 
@@ -110,7 +110,7 @@ public sealed class TenantCatalogRepository(
                 if (masterDatabase.Database.TryGetTable("tenants", out var table))
                 {
                     table.Insert(row);
-                    logger.LogInformation("Tenant '{TenantId}' created successfully", tenant.TenantId);
+                    logger.LogInformation("Tenant '{TenantId}' created successfully", LogText.OneLine(tenant.TenantId));
                 }
                 else
                 {
@@ -122,7 +122,7 @@ public sealed class TenantCatalogRepository(
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Failed to create tenant '{TenantKey}'", tenantKey);
+                logger.LogError(ex, "Failed to create tenant '{TenantKey}'", LogText.OneLine(tenantKey));
                 throw;
             }
         }
@@ -159,7 +159,7 @@ public sealed class TenantCatalogRepository(
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Failed to retrieve tenant '{TenantId}'", tenantId);
+                logger.LogError(ex, "Failed to retrieve tenant '{TenantId}'", LogText.OneLine(tenantId));
                 throw;
             }
         }
@@ -195,7 +195,7 @@ public sealed class TenantCatalogRepository(
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Failed to retrieve tenant by key '{TenantKey}'", tenantKey);
+                logger.LogError(ex, "Failed to retrieve tenant by key '{TenantKey}'", LogText.OneLine(tenantKey));
                 throw;
             }
         }
@@ -247,7 +247,7 @@ public sealed class TenantCatalogRepository(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
 
-        logger.LogInformation("Updating tenant '{TenantId}'", tenantId);
+        logger.LogInformation("Updating tenant '{TenantId}'", LogText.OneLine(tenantId));
 
         lock (_catalogLock)
         {
@@ -275,11 +275,11 @@ public sealed class TenantCatalogRepository(
                 var sql = $"UPDATE tenants SET {string.Join(", ", updates)} WHERE tenant_id = '{EscapeSql(tenantId)}'";
                 masterDatabase.Database.ExecuteSQL(sql);
 
-                logger.LogInformation("Tenant '{TenantId}' updated successfully", tenantId);
+                logger.LogInformation("Tenant '{TenantId}' updated successfully", LogText.OneLine(tenantId));
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Failed to update tenant '{TenantId}'", tenantId);
+                logger.LogError(ex, "Failed to update tenant '{TenantId}'", LogText.OneLine(tenantId));
                 throw;
             }
         }
@@ -302,7 +302,7 @@ public sealed class TenantCatalogRepository(
         ArgumentException.ThrowIfNullOrWhiteSpace(databaseName);
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
 
-        logger.LogInformation("Registering database '{DatabaseName}' for tenant '{TenantId}'", databaseName, tenantId);
+        logger.LogInformation("Registering database '{DatabaseName}' for tenant '{TenantId}'", LogText.OneLine(databaseName), LogText.OneLine(tenantId));
 
         lock (_catalogLock)
         {
@@ -341,7 +341,7 @@ public sealed class TenantCatalogRepository(
                 if (masterDatabase.Database.TryGetTable("tenant_databases", out var table))
                 {
                     table.Insert(row);
-                    logger.LogInformation("Database '{DatabaseName}' registered for tenant '{TenantId}'", databaseName, tenantId);
+                    logger.LogInformation("Database '{DatabaseName}' registered for tenant '{TenantId}'", LogText.OneLine(databaseName), LogText.OneLine(tenantId));
                 }
                 else
                 {
@@ -352,7 +352,7 @@ public sealed class TenantCatalogRepository(
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Failed to register database '{DatabaseName}' for tenant '{TenantId}'", databaseName, tenantId);
+                logger.LogError(ex, "Failed to register database '{DatabaseName}' for tenant '{TenantId}'", LogText.OneLine(databaseName), LogText.OneLine(tenantId));
                 throw;
             }
         }
@@ -410,8 +410,8 @@ public sealed class TenantCatalogRepository(
             {
                 logger.LogError(ex,
                     "Failed to update encryption settings for database '{DatabaseName}' tenant '{TenantId}'",
-                    databaseName,
-                    tenantId);
+                    LogText.OneLine(databaseName),
+                    LogText.OneLine(tenantId));
                 throw;
             }
         }
@@ -455,8 +455,8 @@ public sealed class TenantCatalogRepository(
             {
                 logger.LogError(ex,
                     "Failed to update location for database '{DatabaseName}' tenant '{TenantId}'",
-                    databaseName,
-                    tenantId);
+                    LogText.OneLine(databaseName),
+                    LogText.OneLine(tenantId));
                 throw;
             }
         }
@@ -493,7 +493,7 @@ public sealed class TenantCatalogRepository(
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Failed to retrieve databases for tenant '{TenantId}'", tenantId);
+                logger.LogError(ex, "Failed to retrieve databases for tenant '{TenantId}'", LogText.OneLine(tenantId));
                 throw;
             }
         }
@@ -535,7 +535,7 @@ public sealed class TenantCatalogRepository(
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Failed to record lifecycle event for tenant '{TenantId}'", tenantId);
+                logger.LogError(ex, "Failed to record lifecycle event for tenant '{TenantId}'", LogText.OneLine(tenantId));
                 throw;
             }
         }
@@ -578,7 +578,7 @@ public sealed class TenantCatalogRepository(
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Failed to retrieve lifecycle events for tenant '{TenantId}'", tenantId);
+                logger.LogError(ex, "Failed to retrieve lifecycle events for tenant '{TenantId}'", LogText.OneLine(tenantId));
                 throw;
             }
         }
@@ -616,7 +616,7 @@ public sealed class TenantCatalogRepository(
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Failed to get quota policy for tenant '{TenantId}'", tenantId);
+                logger.LogError(ex, "Failed to get quota policy for tenant '{TenantId}'", LogText.OneLine(tenantId));
                 throw;
             }
         }
@@ -649,7 +649,7 @@ public sealed class TenantCatalogRepository(
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Failed to upsert quota policy for tenant '{TenantId}'", quotaPolicy.TenantId);
+                logger.LogError(ex, "Failed to upsert quota policy for tenant '{TenantId}'", LogText.OneLine(quotaPolicy.TenantId));
                 throw;
             }
         }
@@ -677,7 +677,7 @@ public sealed class TenantCatalogRepository(
         }
         catch (Exception ex)
         {
-            logger.LogDebug(ex, "Index creation skipped for '{IndexName}'", indexName);
+            logger.LogDebug(ex, "Index creation skipped for '{IndexName}'", LogText.OneLine(indexName));
         }
     }
 

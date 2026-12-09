@@ -164,12 +164,12 @@ public sealed class TenantSecurityAuditService(
         _logger.LogInformation(
             "Tenant security event {EventType} tenant={TenantId} db={Database} principal={Principal} protocol={Protocol} allowed={Allowed} code={Code}",
             auditEvent.EventType,
-            auditEvent.TenantId.Replace("\r", string.Empty).Replace("\n", string.Empty),
-            auditEvent.DatabaseName.Replace("\r", string.Empty).Replace("\n", string.Empty),
-            auditEvent.Principal.Replace("\r", string.Empty).Replace("\n", string.Empty),
-            auditEvent.Protocol.Replace("\r", string.Empty).Replace("\n", string.Empty),
+            LogText.OneLine(auditEvent.TenantId),
+            LogText.OneLine(auditEvent.DatabaseName),
+            LogText.OneLine(auditEvent.Principal),
+            LogText.OneLine(auditEvent.Protocol),
             auditEvent.IsAllowed,
-            auditEvent.DecisionCode.Replace("\r", string.Empty).Replace("\n", string.Empty));
+            LogText.OneLine(auditEvent.DecisionCode));
     }
 
     /// <summary>

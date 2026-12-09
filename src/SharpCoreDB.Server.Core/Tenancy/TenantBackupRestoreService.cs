@@ -89,8 +89,8 @@ public sealed class TenantBackupRestoreService(
         {
             logger.LogError(ex,
                 "Failed to back up tenant '{TenantId}' database '{DatabaseName}'",
-                tenantId,
-                databaseName);
+                LogText.OneLine(tenantId),
+                LogText.OneLine(databaseName));
 
             operation.Status = TenantDataOperationStatus.Failed;
             operation.CompletedAt = DateTime.UtcNow;
@@ -221,8 +221,8 @@ public sealed class TenantBackupRestoreService(
         {
             logger.LogError(ex,
                 "Failed to restore tenant '{TenantId}' database '{DatabaseName}'",
-                tenantId,
-                databaseName);
+                LogText.OneLine(tenantId),
+                LogText.OneLine(databaseName));
 
             operation.Status = TenantDataOperationStatus.Failed;
             operation.CompletedAt = DateTime.UtcNow;
@@ -245,7 +245,7 @@ public sealed class TenantBackupRestoreService(
                 {
                     logger.LogError(registerEx,
                         "Failed to re-register original database '{DatabaseName}' after restore rollback",
-                        databaseName);
+                        LogText.OneLine(databaseName));
                 }
             }
 
@@ -268,7 +268,7 @@ public sealed class TenantBackupRestoreService(
                 }
                 catch (IOException ioEx)
                 {
-                    logger.LogWarning(ioEx, "Failed to delete temporary rollback copy '{RollbackCopyPath}'", rollbackCopyPath);
+                    logger.LogWarning(ioEx, "Failed to delete temporary rollback copy '{RollbackCopyPath}'", LogText.OneLine(rollbackCopyPath));
                 }
             }
         }

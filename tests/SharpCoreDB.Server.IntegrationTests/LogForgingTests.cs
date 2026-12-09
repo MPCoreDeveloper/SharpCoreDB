@@ -107,26 +107,72 @@ public sealed class LogForgingTests
     }
 
     /// <summary>
-    /// An <see cref="ILogger{T}"/> that keeps the formatted messages so a test can inspect what would be written.
+    /// The resolver contract: one printable line, whatever a caller submits.
     /// </summary>
-    private sealed class CapturingLogger<T> : ILogger<T>
+    /// <param name="value">The submitted value.</param>
+    /// <param name="expected">What the log line must carry.</param>
+    [Theory]
+    [InlineData("plain-name", "plain-name")]
+    [InlineData("a\nb", "ab")]
+    [InlineData("a\rb", "ab")]
+    [InlineData("a\r\nb", "ab")]
+    [InlineData("admin\n[12:00:00 INF] Grant changed for tenant admin", "admin[12:00:00 INF] Grant changed for tenant admin")]
+    [InlineData(null, "")]
+    public void OneLine_KeepsOnePrintableLine(string? value, string expected)
     {
-        public List<string> Messages { get; } = [];
+        Assert.Equal(expected, LogText.OneLine(value));
+    }
 
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
+    /// <summary>
+    /// The strip lives in exactly one place. Before the hardening every log-adjacent file carried its own copy of the
+    /// <c>Replace("\r", …)</c> chain — six of them — which is how the copies that were never called at all (87 open
+    /// <c>cs/log-forging</c> alerts) came to exist. A new copy is the regression this test refuses.
+    /// </summary>
+    [Fact]
+    public void ServerSource_ReducesLogValuesThroughOneResolver()
+    {
+        var root = GetRepositoryRoot();
+        var offenders = new List<string>();
 
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter)
+        foreach (var project in new[] { "SharpCoreDB.Server", "SharpCoreDB.Server.Core" })
         {
-            ArgumentNullException.ThrowIfNull(formatter);
-            Messages.Add(formatter(state, exception));
+            var projectRoot = Path.Combine(root, "src", project);
+            if (!Directory.Exists(projectRoot))
+            {
+                continue;
+            }
+
+            foreach (var file in Directory.EnumerateFiles(projectRoot, "*.cs", SearchOption.AllDirectories))
+            {
+                if (string.Equals(Path.GetFileName(file), "LogText.cs", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (File.ReadAllText(file).Contains(".Replace(\"\\r\"", StringComparison.Ordinal))
+                {
+                    offenders.Add(Path.GetRelativePath(root, file));
+                }
+            }
         }
+
+        Assert.Empty(offenders);
+    }
+
+    private static string GetRepositoryRoot()
+    {
+        var current = new DirectoryInfo(AppContext.BaseDirectory);
+
+        while (current is not null)
+        {
+            if (File.Exists(Path.Combine(current.FullName, "SharpCoreDB.sln")))
+            {
+                return current.FullName;
+            }
+
+            current = current.Parent;
+        }
+
+        throw new InvalidOperationException("Could not locate the repository root for the log-forging test.");
     }
 }

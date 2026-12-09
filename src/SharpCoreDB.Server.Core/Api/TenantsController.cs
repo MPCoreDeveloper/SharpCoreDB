@@ -58,7 +58,7 @@ public sealed class TenantsController(
 
             logger.LogInformation(
                 "REST CreateTenant request for tenant '{TenantKey}'",
-                request.TenantKey);
+                LogText.OneLine(request.TenantKey));
 
             var (tenant, operation) = await provisioningService.CreateTenantAsync(
                 request.TenantKey,
@@ -193,7 +193,7 @@ public sealed class TenantsController(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Failed to get tenant '{TenantId}'", tenantId);
+            logger.LogError(ex, "Failed to get tenant '{TenantId}'", LogText.OneLine(tenantId));
             return StatusCode(500,
                 new ErrorResponse { Message = "Failed to retrieve tenant" });
         }
@@ -308,7 +308,7 @@ public sealed class TenantsController(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Failed to update tenant '{TenantId}'", tenantId);
+            logger.LogError(ex, "Failed to update tenant '{TenantId}'", LogText.OneLine(tenantId));
             return StatusCode(500,
                 new ErrorResponse { Message = "Failed to update tenant" });
         }
@@ -332,7 +332,7 @@ public sealed class TenantsController(
     {
         try
         {
-            logger.LogInformation("REST DeleteTenant request for tenant '{TenantId}'", tenantId);
+            logger.LogInformation("REST DeleteTenant request for tenant '{TenantId}'", LogText.OneLine(tenantId));
 
             var operation = await provisioningService.DeleteTenantAsync(
                 tenantId,
@@ -350,7 +350,7 @@ public sealed class TenantsController(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Failed to delete tenant '{TenantId}'", tenantId);
+            logger.LogError(ex, "Failed to delete tenant '{TenantId}'", LogText.OneLine(tenantId));
             return StatusCode(500,
                 new ErrorResponse { Message = "Failed to delete tenant" });
         }
@@ -405,7 +405,7 @@ public sealed class TenantsController(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Failed to get operation status '{OperationId}'", operationId);
+            logger.LogError(ex, "Failed to get operation status '{OperationId}'", LogText.OneLine(operationId));
             return StatusCode(500,
                 new ErrorResponse { Message = "Failed to retrieve operation status" });
         }

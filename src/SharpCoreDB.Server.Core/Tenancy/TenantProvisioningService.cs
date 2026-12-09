@@ -105,7 +105,7 @@ public sealed class TenantProvisioningService(
 
         logger.LogInformation(
             "Provisioning new tenant '{TenantKey}' (idempotency: {IdempotencyKey})",
-            tenantKey, idempotencyKey);
+            LogText.OneLine(tenantKey), LogText.OneLine(idempotencyKey));
 
         securityAuditService.Emit(new TenantSecurityAuditEvent(
             TimestampUtc: DateTime.UtcNow,
@@ -125,8 +125,8 @@ public sealed class TenantProvisioningService(
             {
                 logger.LogInformation(
                     "Returning cached create operation '{OperationId}' for tenant '{TenantKey}'",
-                    existingOperation.OperationId,
-                    tenantKey);
+                    LogText.OneLine(existingOperation.OperationId),
+                    LogText.OneLine(tenantKey));
 
                 return (existingTenant, existingOperation);
             }
@@ -154,7 +154,7 @@ public sealed class TenantProvisioningService(
             {
                 logger.LogInformation(
                     "Tenant '{TenantKey}' already exists (idempotent), returning existing tenant",
-                    tenantKey);
+                    LogText.OneLine(tenantKey));
 
                 operation.TenantId = existingTenant.TenantId;
                 operation.Status = OperationStatus.Completed;
@@ -224,7 +224,7 @@ public sealed class TenantProvisioningService(
 
             logger.LogInformation(
                 "Tenant '{TenantKey}' (ID: {TenantId}) provisioned successfully",
-                tenantKey, tenant.TenantId);
+                LogText.OneLine(tenantKey), LogText.OneLine(tenant.TenantId));
 
             securityAuditService.Emit(new TenantSecurityAuditEvent(
                 TimestampUtc: DateTime.UtcNow,
@@ -241,7 +241,7 @@ public sealed class TenantProvisioningService(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Failed to provision tenant '{TenantKey}'", tenantKey);
+            logger.LogError(ex, "Failed to provision tenant '{TenantKey}'", LogText.OneLine(tenantKey));
 
             operation.Status = OperationStatus.Failed;
             operation.ErrorMessage = ex.Message;
@@ -291,7 +291,7 @@ public sealed class TenantProvisioningService(
 
         logger.LogInformation(
             "Deprovisioning tenant '{TenantId}' (idempotency: {IdempotencyKey})",
-            tenantId, idempotencyKey);
+            LogText.OneLine(tenantId), LogText.OneLine(idempotencyKey));
 
         securityAuditService.Emit(new TenantSecurityAuditEvent(
             TimestampUtc: DateTime.UtcNow,
@@ -308,8 +308,8 @@ public sealed class TenantProvisioningService(
         {
             logger.LogInformation(
                 "Returning cached delete operation '{OperationId}' for tenant '{TenantId}'",
-                existingOperation.OperationId,
-                tenantId);
+                LogText.OneLine(existingOperation.OperationId),
+                LogText.OneLine(tenantId));
             return existingOperation;
         }
 
@@ -330,7 +330,7 @@ public sealed class TenantProvisioningService(
             var tenant = await catalogRepository.GetTenantByIdAsync(tenantId, cancellationToken);
             if (tenant == null)
             {
-                logger.LogInformation("Tenant '{TenantId}' not found, skipping delete", tenantId);
+                logger.LogInformation("Tenant '{TenantId}' not found, skipping delete", LogText.OneLine(tenantId));
                 operation.Status = OperationStatus.Completed;
                 operation.CompletedAt = DateTime.UtcNow;
                 return operation;
@@ -350,7 +350,7 @@ public sealed class TenantProvisioningService(
             {
                 try
                 {
-                    logger.LogInformation("Unregistering database '{DatabaseName}' for tenant", db.DatabaseName);
+                    logger.LogInformation("Unregistering database '{DatabaseName}' for tenant", LogText.OneLine(db.DatabaseName));
                     await databaseRegistry.UnregisterDatabaseRuntimeAsync(
                         db.DatabaseName,
                         gracefulTimeoutSeconds: 30,
@@ -360,7 +360,7 @@ public sealed class TenantProvisioningService(
                 }
                 catch (Exception ex)
                 {
-                    logger.LogError(ex, "Failed to unregister database '{DatabaseName}'", db.DatabaseName);
+                    logger.LogError(ex, "Failed to unregister database '{DatabaseName}'", LogText.OneLine(db.DatabaseName));
                     throw;
                 }
             }
@@ -382,7 +382,7 @@ public sealed class TenantProvisioningService(
             operation.Status = OperationStatus.Completed;
             operation.CompletedAt = DateTime.UtcNow;
 
-            logger.LogInformation("Tenant '{TenantId}' deprovisioned successfully", tenantId);
+            logger.LogInformation("Tenant '{TenantId}' deprovisioned successfully", LogText.OneLine(tenantId));
 
             securityAuditService.Emit(new TenantSecurityAuditEvent(
                 TimestampUtc: DateTime.UtcNow,
@@ -399,7 +399,7 @@ public sealed class TenantProvisioningService(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Failed to deprovision tenant '{TenantId}'", tenantId);
+            logger.LogError(ex, "Failed to deprovision tenant '{TenantId}'", LogText.OneLine(tenantId));
 
             operation.Status = OperationStatus.Failed;
             operation.ErrorMessage = ex.Message;
@@ -502,7 +502,7 @@ public sealed class TenantProvisioningService(
     {
         logger.LogWarning(
             "Rolling back provisioning operation '{OperationId}' (created {ResourceCount} resources)",
-            operation.OperationId, operation.CreatedResources.Count);
+            LogText.OneLine(operation.OperationId), operation.CreatedResources.Count);
 
         foreach (var resource in operation.CreatedResources)
         {
@@ -514,12 +514,12 @@ public sealed class TenantProvisioningService(
                     continue; // Already unregistered
                 }
 
-                logger.LogInformation("Rolling back resource '{Resource}'", resource);
+                logger.LogInformation("Rolling back resource '{Resource}'", LogText.OneLine(resource));
                 await databaseRegistry.UnregisterDatabaseRuntimeAsync(resource, cancellationToken: cancellationToken);
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Failed to rollback resource '{Resource}'", resource);
+                logger.LogError(ex, "Failed to rollback resource '{Resource}'", LogText.OneLine(resource));
                 // Continue rollback despite errors
             }
         }

@@ -83,9 +83,9 @@ public sealed class SessionManager(
                     _metricsCollector?.RecordFailedRequest("session/create", "JWT_SCOPE_DENIED");
                     _logger.LogWarning(
                         "Session creation denied by JWT scope for user '{User}' tenant '{TenantId}' database '{Database}' (scope_version={ScopeVersion})",
-                        userName,
-                        tenantId,
-                        databaseName,
+                        LogText.OneLine(userName),
+                        LogText.OneLine(tenantId),
+                        LogText.OneLine(databaseName),
                         scopeVersion);
 
                     throw new UnauthorizedAccessException("JWT_SCOPE_DENIED: database is not in token's allowed_databases claim.");
@@ -97,9 +97,9 @@ public sealed class SessionManager(
                     _metricsCollector?.RecordFailedRequest("session/create", "JWT_PERMISSION_DENIED");
                     _logger.LogWarning(
                         "Session creation denied by JWT permission for user '{User}' tenant '{TenantId}' database '{Database}' (required={Required})",
-                        userName,
-                        tenantId,
-                        databaseName,
+                        LogText.OneLine(userName),
+                        LogText.OneLine(tenantId),
+                        LogText.OneLine(databaseName),
                         requiredPermission);
 
                     throw new UnauthorizedAccessException("JWT_PERMISSION_DENIED: token does not have CONNECT permission.");
@@ -132,9 +132,9 @@ public sealed class SessionManager(
                     _metricsCollector?.RecordFailedRequest("session/create", "DATABASE_GRANT_DENIED");
                     _logger.LogWarning(
                         "Session creation denied by grants for user '{User}' tenant '{TenantId}' database '{Database}'",
-                        userName,
-                        tenantId,
-                        databaseName);
+                        LogText.OneLine(userName),
+                        LogText.OneLine(tenantId),
+                        LogText.OneLine(databaseName));
 
                     throw new UnauthorizedAccessException("DATABASE_GRANT_DENIED: principal is not granted CONNECT on the requested database.");
                 }
@@ -158,12 +158,12 @@ public sealed class SessionManager(
 
         _logger.LogInformation(
             "Created session {SessionId} for user '{User}' tenant '{TenantId}' (role={Role}) from {ClientAddress} to database '{Database}'",
-            newSessionId,
-            userName ?? "anonymous",
-            tenantId,
+            LogText.OneLine(newSessionId),
+            LogText.OneLine(userName ?? "anonymous"),
+            LogText.OneLine(tenantId),
             role,
-            clientAddress,
-            databaseName);
+            LogText.OneLine(clientAddress),
+            LogText.OneLine(databaseName));
 
         _metricsCollector?.RecordSuccessfulRequest("session/create", 0, 0, 0, 0);
 
@@ -213,7 +213,7 @@ public sealed class SessionManager(
         }
 
         _logger.LogInformation("Removed session {SessionId} for user '{User}'",
-            sessionId, session.UserName ?? "anonymous");
+            LogText.OneLine(sessionId), LogText.OneLine(session.UserName ?? "anonymous"));
 
         if (session.HasActiveTransaction)
         {
@@ -233,7 +233,7 @@ public sealed class SessionManager(
                 _logger.LogWarning(
                     ex,
                     "Rollback of the active transaction failed while removing session {SessionId}",
-                    sessionId);
+                    LogText.OneLine(sessionId));
             }
         }
 

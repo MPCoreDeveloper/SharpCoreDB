@@ -372,7 +372,7 @@ public sealed class DatabaseController(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Schema retrieval failed for '{Database}'", databaseName);
+            logger.LogError(ex, "Schema retrieval failed for '{Database}'", LogText.OneLine(databaseName));
             return StatusCode(500, new ErrorResponse { Error = "Schema retrieval failed", Code = "SCHEMA_ERROR", Details = ex.Message });
         }
         finally
@@ -477,7 +477,7 @@ public sealed class DatabaseController(
         }
 
         logger.LogInformation("REST login succeeded for user '{Username}' (role={Role})",
-            request.Username, result.Role);
+            LogText.OneLine(request.Username), result.Role);
 
         return Ok(new LoginResponse
         {
@@ -604,9 +604,7 @@ public sealed class DatabaseController(
         [FromQuery] string? baseId = null,
         CancellationToken cancellationToken = default)
     {
-        var safeDatabaseForLog = (database ?? string.Empty)
-            .Replace("\r", string.Empty)
-            .Replace("\n", string.Empty);
+        var safeDatabaseForLog = LogText.OneLine(database);
 
         if (string.IsNullOrWhiteSpace(database))
         {
@@ -687,9 +685,7 @@ public sealed class DatabaseController(
         [FromQuery] string backupId,
         CancellationToken cancellationToken = default)
     {
-        var safeDatabaseForLog = (database ?? string.Empty)
-            .Replace("\r", string.Empty)
-            .Replace("\n", string.Empty);
+        var safeDatabaseForLog = LogText.OneLine(database);
 
         if (string.IsNullOrWhiteSpace(database) || string.IsNullOrWhiteSpace(backupId))
         {
@@ -878,9 +874,9 @@ public sealed class DatabaseController(
                     logger.LogWarning(
                         "REST grants enforcement denied {Permission} for user '{User}' on database '{Database}' (protocol=REST, operation={Operation})",
                         requiredPermission,
-                        username,
-                        name,
-                        HttpContext.Request.Path);
+                        LogText.OneLine(username),
+                        LogText.OneLine(name),
+                        LogText.OneLine(HttpContext.Request.Path));
 
                     var err = StatusCode(StatusCodes.Status403Forbidden,
                         new ErrorResponse
@@ -914,8 +910,8 @@ public sealed class DatabaseController(
         {
             logger.LogWarning(ex,
                 "REST session creation denied by grants for user '{User}' on database '{Database}'",
-                User.Identity?.Name ?? "anonymous",
-                name);
+                LogText.OneLine(User.Identity?.Name ?? "anonymous"),
+                LogText.OneLine(name));
 
             var err = StatusCode(StatusCodes.Status403Forbidden,
                 new ErrorResponse

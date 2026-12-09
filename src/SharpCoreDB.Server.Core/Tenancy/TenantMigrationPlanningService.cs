@@ -76,10 +76,10 @@ public sealed class TenantMigrationPlanningService(
 
         logger.LogInformation(
             "Created tenant migration plan {PlanId} for tenant '{TenantId}' database '{DatabaseName}' target '{TargetServer}'",
-            plan.PlanId,
-            tenantId,
-            databaseName,
-            targetServer);
+            LogText.OneLine(plan.PlanId),
+            LogText.OneLine(tenantId),
+            LogText.OneLine(databaseName),
+            LogText.OneLine(targetServer));
 
         return plan;
     }
