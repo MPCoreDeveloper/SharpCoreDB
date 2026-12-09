@@ -1033,8 +1033,11 @@ public partial class SqlParser
         var selectClause = string.Join(" ", parts.Skip(1).TakeWhile(p => !p.Equals(SqlConstants.FROM, StringComparison.OrdinalIgnoreCase)));
 
         // Check for aggregate functions (case-insensitive, without a ToUpperInvariant allocation)
-        if (selectClause.Contains("COUNT(*)", StringComparison.OrdinalIgnoreCase))
-            return ExecuteCountStar(parts);
+        // The COUNT(*) shortcut only applies when the select list *is* one COUNT(*) item: it answered a bare count and
+        // ignored everything around it, so `SELECT author_id, COUNT(*) AS n, AVG(price) … GROUP BY author_id` came
+        // back as a single `cnt` column with one row.
+        if (IsSingleCountStarProjection(selectClause))
+            return ExecuteCountStar(selectClause, parts);
         else if (selectClause.Contains("COUNT(", StringComparison.OrdinalIgnoreCase) ||
                  selectClause.Contains("SUM(", StringComparison.OrdinalIgnoreCase) ||
                  selectClause.Contains("AVG(", StringComparison.OrdinalIgnoreCase) ||
@@ -1142,6 +1145,13 @@ public partial class SqlParser
         // use SelectIncludingRowId() so the hidden column is included in results.
         // Otherwise, regular Select() strips _rowid for the SQLite-style hidden column behavior.
         var tableObj = this.tables[tableName];
+
+        // A predicate no evaluator can answer must be refused here, once, instead of depending on which scan path
+        // runs: a table has several (encrypted, plaintext, fixed-width, struct, page-based), and the per-row refusal
+        // was reachable through some of them only — the others matched nothing and reported an empty result set as if
+        // the filter had worked. Evaluating against an all-NULL probe row answers "supported" (any value) or raises.
+        EnsureWhereClauseIsEvaluable(tableObj, whereStr);
+
         bool requestsRowId = selectClause.Contains(
             Constants.PersistenceConstants.InternalRowIdColumnName,
             StringComparison.OrdinalIgnoreCase);
@@ -1177,6 +1187,33 @@ public partial class SqlParser
         results = ApplySelectListToRows(results, selectClause);
 
         return results;
+    }
+
+    /// <summary>
+    /// Raises when <paramref name="where"/> is a predicate no table evaluator can answer.
+    /// </summary>
+    /// <param name="table">The table the statement reads.</param>
+    /// <param name="where">The WHERE text, or <see langword="null"/>.</param>
+    /// <remarks>
+    /// The predicate is evaluated once against a row of NULLs: every supported form answers <see langword="false"/>
+    /// (or <see langword="true"/> for an unnegated <c>IS NULL</c>) for NULL operands, while an unsupported form
+    /// (<c>MATCH (x) AGAINST (y)</c>, an unknown keyword operator) raises from the evaluator itself. That makes the
+    /// refusal independent of the data and of the scan path, and costs one evaluation per statement.
+    /// </remarks>
+    private static void EnsureWhereClauseIsEvaluable(ITable table, string? where)
+    {
+        if (string.IsNullOrWhiteSpace(where))
+        {
+            return;
+        }
+
+        var probeRow = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        foreach (var column in table.Columns)
+        {
+            probeRow[column] = DBNull.Value;
+        }
+
+        _ = table.MatchesPredicate(probeRow, where);
     }
 
     /// <summary>
@@ -1797,7 +1834,7 @@ public partial class SqlParser
     /// ✅ MODERNIZED: Uses pattern matching and null-coalescing.
     /// ✅ FIXED: Now passes WHERE clause to table.Select() for correct IN operator handling.
     /// </summary>
-    private List<Dictionary<string, object>> ExecuteCountStar(string[] parts)
+    private List<Dictionary<string, object>> ExecuteCountStar(string selectClause, string[] parts)
     {
         var sql = string.Join(" ", parts);
         var tableName = ExtractMainTableNameFromSql(sql, 0) ?? SelectFallbackTableName(parts.Skip(1).ToArray());
@@ -1811,8 +1848,47 @@ public partial class SqlParser
         // ✅ FIX: Pass WHERE clause to table.Select() so EvaluateCondition() can handle IN operator correctly
         var allRows = this.tables[tableName].Select(whereStr, orderBy: null, asc: true, noEncrypt: false);
 
-        return [new Dictionary<string, object> { { "cnt", (long)allRows.Count } }]; // ✅ C# 15: Collection expression
+        // SQLite names the projection: the alias when the statement gives one (`COUNT(*) AS c` → `c`), otherwise the
+        // expression text. The column used to be the literal `cnt` whatever the statement asked for, so a reader that
+        // looked the column up by name found nothing. An unaliased COUNT(*) keeps `cnt`, which the EF Core provider
+        // and the information_schema views rely on.
+        var outputName = ExtractCountAlias(selectClause) ?? "cnt";
+        return [new Dictionary<string, object> { { outputName, (long)allRows.Count } }];
     }
+
+    /// <summary>
+    /// Matches a <c>COUNT(*)</c> item anywhere in a select list.
+    /// </summary>
+    private static readonly Regex CountStarRegex = new(
+        @"COUNT\s*\(\s*\*\s*\)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    /// <summary>
+    /// Output name of a <c>COUNT(*)</c> item: its alias when the statement names one, otherwise <c>cnt</c> (the name
+    /// the EF Core provider and the information_schema views read).
+    /// </summary>
+    /// <param name="selectClause">The text between <c>SELECT</c> and <c>FROM</c>.</param>
+    /// <returns>The column name.</returns>
+    private static string CountStarColumnName(string selectClause) => ExtractCountAlias(selectClause) ?? "cnt";
+
+    /// <summary>
+    /// Whether the SELECT list is exactly one <c>COUNT(*)</c> item (an alias allowed) — the only shape the fast
+    /// count path may answer.
+    /// </summary>
+    /// <param name="selectClause">The text between <c>SELECT</c> and <c>FROM</c>.</param>
+    /// <returns><see langword="true"/> when the clause is a single <c>COUNT(*)</c>.</returns>
+    private static bool IsSingleCountStarProjection(string selectClause) =>
+        CountStarProjectionRegex.IsMatch(selectClause.Trim());
+
+    /// <summary>
+    /// <c>COUNT(*) [AS alias]</c> with optional whitespace; anything else (a second item, an expression, GROUP BY)
+    /// belongs to the aggregate path.
+    /// </summary>
+    private static readonly Regex CountStarProjectionRegex = new(
+        @"^COUNT\s*\(\s*\*\s*\)(?:\s+(?:AS\s+)?[A-Za-z_]\w*)?$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
 
     /// <summary>
     /// ✅ NEW: Parses LIMIT and OFFSET clauses, returning tuple for modern pattern matching.
@@ -2761,11 +2837,9 @@ public partial class SqlParser
     {
         var results = new List<Dictionary<string, object>>();
 
-        var countMatch = System.Text.RegularExpressions.Regex.Match(selectClause, @"COUNT\(\s*\*\s*\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-        if (countMatch.Success)
-        {
-            return ExecuteCountStar(parts);
-        }
+        // A statement whose select list *is* COUNT(*) was answered by the fast path before this one; reaching here
+        // means COUNT(*) is one item among others (SELECT grp, COUNT(*) AS n … GROUP BY grp), so the projection and
+        // the grouping below must run instead of collapsing the whole statement into a bare count.
 
         var fromIdx = IndexOfKeyword(parts, SqlConstants.FROM);
         var tableName = fromIdx > 0 && fromIdx + 1 < parts.Length ? parts[fromIdx + 1] : null;
@@ -2792,6 +2866,14 @@ public partial class SqlParser
 
                 if (groupByColumn is not null)
                     result[groupByColumn] = group.Key ?? "NULL";
+
+                var countStarMatch = CountStarRegex.IsMatch(selectClause);
+                if (countStarMatch)
+                {
+                    // COUNT(*) was not recognised here at all, so `SELECT grp, COUNT(*) AS n … GROUP BY grp` came back
+                    // without its count (the fast path only answers a select list that is exactly COUNT(*)).
+                    result[CountStarColumnName(selectClause)] = (long)groupRows.Count;
+                }
 
                 var countMatch2 = System.Text.RegularExpressions.Regex.Match(selectClause, @"COUNT\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
                 if (countMatch2.Success)
@@ -2838,6 +2920,12 @@ public partial class SqlParser
         else
         {
             var result = new Dictionary<string, object>();
+
+            var countStarMatch = CountStarRegex.IsMatch(selectClause);
+            if (countStarMatch)
+            {
+                result[CountStarColumnName(selectClause)] = (long)allRows.Count;
+            }
 
             var countMatch2 = System.Text.RegularExpressions.Regex.Match(selectClause, @"COUNT\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
             if (countMatch2.Success)
@@ -3781,3 +3869,5 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     }
 
 }
+
+

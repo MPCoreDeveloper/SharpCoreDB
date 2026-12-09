@@ -52,17 +52,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   engine's own exception still carries the position. Startup also logs the real version
   (`ProductVersion.Current`) instead of the literal `v1.7.0`.
 ### Fixed
+- **An empty result set describes its columns (REST).** Both protocol surfaces derived the column list from row 0, so a
+  filter that matched nothing answered with `columns: []` — a studio then rendered an empty grid with no headers and
+  could not tell "no rows" from "the query failed". gRPC already resolved the projection from the statement
+  (`SqlProjection`, issue #554); REST now uses the same resolver through the new `QueryResultColumns`, which reports the
+  projected names and their real types (`SELECT id, title, price …` → `Int32`, `String`, `Double`; `SELECT *` expands
+  the schema; `AS` aliases are honoured). Ordinals are now correct on the non-empty path too (every column used to
+  report `ordinal: 0`). Pinned by `QueryResultColumnsTests` (3 of 4 cases fail on the previous behaviour) and verified
+  live against a running server.
 - **A `WHERE` predicate the engine cannot evaluate no longer matches the whole table (directory mode) or nothing
   (single file).** `SELECT … WHERE MATCH(title) AGAINST('engine')` is two top-level tokens: the directory evaluator
   fell through to `return true` and returned **every** row, so a keyword filter looked like it matched everything,
   while the single-file evaluator failed closed and returned **no** row. Both now try the predicate as a boolean
   expression and otherwise raise `WHERE predicate is not supported: …`, the way SQLite answers
   "no such function: MATCH" (an unimplemented clause is an error, not a wildcard). The single-column truth test
-  (`WHERE is_active`, linq2db's shape) is unchanged. Pinned by
+  (`WHERE is_active`, linq2db's shape) is unchanged. The SQL layer additionally validates the predicate **once** per
+  statement against an all-NULL probe row (`SqlParser.EnsureWhereClauseIsEvaluable` via `ITable.MatchesPredicate`), so
+  the refusal cannot depend on which of the table's scan implementations (encrypted, plaintext, fixed-width, struct,
+  page-based) happens to run. Pinned by
   `WherePredicateDiscriminatingTests.WhereMatchAgainst_FailsLoudlyInsteadOfReturningEveryRow` (both modes fail without
-  the fix) and `WhereSingleColumnTruthTest_StillFiltersInsteadOfMatchingEverything`. Through the server the clause now
-  yields an empty result set instead of the whole table; the scan wrapper above the evaluator does not propagate the
-  message to the client, which is fail-closed and is tracked separately.
+  the fix), `WhereMatchAgainst_ThroughTheLegacyDatabaseEntryPoint_FailsLoudly` (both encryption modes, through the
+  entry point the server uses) and `WhereMatchAgainst_OnAConstrainedFixedWidthTable_FailsLoudly`; verified live —
+  `POST /api/v1/query` answers `500 QUERY_ERROR` with that message instead of `200` with an empty result set.
+- **`COUNT(*)` keeps the rest of the select list and honours its alias.** The fast count path triggered on "the select
+  clause contains `COUNT(*)`" and always answered a single column named `cnt`, so
+  `SELECT grp, COUNT(*) AS n FROM t GROUP BY grp` came back as one row with one column — every other column and the
+  grouping silently dropped — and `SELECT COUNT(*) AS c` answered `cnt`, a name a caller cannot look up. The shortcut
+  now applies only when the select list *is* `COUNT(*)`, the column is named by its alias (`c`), and the aggregate path
+  recognises `COUNT(*)` per group (aliased the same way). An unaliased `COUNT(*)` still answers `cnt`, which the EF Core
+  provider and the information_schema views read. **Behaviour change:** a `COUNT(*)` that names an alias now reports that
+  alias instead of `cnt` (SQLite's rule); `SingleFileEncryptionTests` pinned the old name and was corrected. Pinned by
+  `SqlAggregateProjectionTests` (4 cases; 3 fail without the fix).
 - **`VACUUM` is valid SQLite and used to throw.** `VACUUM;` answered "VACUUM requires a table name" (a 500 through
   `POST /api/v1/execute`, because a single-word statement keeps its terminating `;` through the whitespace split), and
   `VACUUM <table>` announced the result on `Console.WriteLine` — a server-side library must not write to stdout.

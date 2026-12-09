@@ -372,6 +372,72 @@ public sealed class WherePredicateDiscriminatingTests : IDisposable
             (db as IDisposable)?.Dispose();
         }
     }
+
+    /// <summary>
+    /// The server's own entry point: <c>new Database(provider, path, password, isReadOnly, config)</c> with
+    /// <see cref="DatabaseConfig.NoEncryptMode"/> set the way <c>DatabaseRegistry</c> builds it. The scan has more
+    /// than one read path (encrypted, plaintext, fixed-width, page-based), and the loud failure has to reach the
+    /// caller through every one of them.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WhereMatchAgainst_ThroughTheLegacyDatabaseEntryPoint_FailsLoudly(bool noEncrypt)
+    {
+        var services = new ServiceCollection();
+        services.AddSharpCoreDB();
+        var provider = services.BuildServiceProvider();
+        var config = new DatabaseConfig { NoEncryptMode = noEncrypt };
+        var db = new Database(provider, _dirPath, "pw", isReadOnly: false, config);
+        try
+        {
+            db.ExecuteSQL("CREATE TABLE t (id INT PRIMARY KEY, title TEXT)");
+            db.ExecuteSQL("INSERT INTO t VALUES (1, 'engine internals')");
+            db.ExecuteSQL("INSERT INTO t VALUES (2, 'storage layout')");
+
+            var error = Assert.ThrowsAny<Exception>(
+                () => db.ExecuteQuery("SELECT title FROM t WHERE MATCH(title) AGAINST('engine')"));
+
+            Assert.Contains("WHERE predicate", error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            (db as IDisposable)?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// The shape the server actually showed the bug on: a table with a foreign key, a check constraint and a
+    /// fixed-width-friendly column set. Its scan path reported "no rows" instead of raising, which is why the
+    /// server answered <c>200</c> with an empty result set while a simpler table already failed loudly.
+    /// </summary>
+    [Fact]
+    public void WhereMatchAgainst_OnAConstrainedFixedWidthTable_FailsLoudly()
+    {
+        var services = new ServiceCollection();
+        services.AddSharpCoreDB();
+        var provider = services.BuildServiceProvider();
+        var db = new Database(provider, _dirPath, "pw", isReadOnly: false, new DatabaseConfig());
+        try
+        {
+            db.ExecuteSQL("CREATE TABLE authors (id INT PRIMARY KEY, name TEXT NOT NULL)");
+            db.ExecuteSQL(
+                "CREATE TABLE booksx (id INT PRIMARY KEY, author_id INT, title TEXT, price DOUBLE, " +
+                "CONSTRAINT fk_author FOREIGN KEY (author_id) REFERENCES authors(id), CONSTRAINT ck_price CHECK (price >= 0))");
+            db.ExecuteSQL("INSERT INTO booksx (id, author_id, title, price) VALUES (1, 1, 'engine internals', 20)");
+            db.ExecuteSQL("INSERT INTO booksx (id, author_id, title, price) VALUES (2, 1, 'storage layout', 30)");
+
+            var error = Assert.ThrowsAny<Exception>(
+                () => db.ExecuteQuery("SELECT title FROM booksx WHERE MATCH(title) AGAINST('engine')"));
+
+            Assert.Contains("WHERE predicate", error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            (db as IDisposable)?.Dispose();
+        }
+    }
 }
+
 
 

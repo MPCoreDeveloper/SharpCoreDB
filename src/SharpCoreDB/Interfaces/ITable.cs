@@ -22,6 +22,22 @@ public interface ITable
     List<string> Columns { get; }
 
     /// <summary>
+    /// Evaluates a WHERE clause against one row.
+    /// </summary>
+    /// <param name="row">The candidate row, keyed by column name.</param>
+    /// <param name="where">The SQL WHERE predicate, or <see langword="null"/>/empty for "every row".</param>
+    /// <returns><see langword="true"/> when the row satisfies the predicate.</returns>
+    /// <remarks>
+    /// A real table <b>raises</b> for a predicate its evaluator cannot answer (<c>MATCH (x) AGAINST (y)</c>), which is
+    /// how the SQL layer refuses an unimplementable filter instead of silently matching every row or none. The class
+    /// scan paths call it per row; <see cref="SqlParser"/> calls it once against an all-NULL probe row so the refusal
+    /// does not depend on which scan implementation the storage mode happens to use. The default answers
+    /// <see langword="true"/> so an implementation without a text evaluator (a test double) is never asked to validate
+    /// anything.
+    /// </remarks>
+    bool MatchesPredicate(Dictionary<string, object> row, string? where) => true;
+
+    /// <summary>
     /// Gets the column types.
     /// </summary>
     List<DataType> ColumnTypes { get; }
