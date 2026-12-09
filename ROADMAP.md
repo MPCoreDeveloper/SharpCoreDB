@@ -172,6 +172,28 @@
   open — every session-removal path rolls it back, and a reaper now runs the expiry sweep that nothing
   scheduled before.
 
+### ⏳ Merged on `master`, not yet on NuGet.org (after 2.3.6)
+
+> Nothing below changes a version number: the packages on NuGet.org are still `2.3.6`. The notes live under
+> `[Unreleased]` in [`docs/CHANGELOG.md`](docs/CHANGELOG.md).
+
+- ✅ **Backup and restore surface (2026-12-09)** — create, list and restore over gRPC *and* REST for a hosted
+  database, with full, incremental and differential kinds restorable as a chain (#572, #612).
+- ✅ **Server hardening (2026-12-09)** — `AllowedDatabases` is authoritative (a configured scope used to fail
+  open), `/api/v1/schema` and `/api/v1/databases` run the two-layer authorization, per-principal login lockout,
+  request-size limits shared by REST and gRPC, health payloads without exception text, `VACUUM;`, `COUNT(*)`
+  aliases, an unevaluable `WHERE` that raises instead of matching everything, and columns for an empty result set.
+- ✅ **Log hygiene (2026-12-09)** — one resolver (`LogText.OneLine`) for every request-derived value that reaches a
+  log line; the 90 dismissed `cs/log-forging` code-scanning instances it closes, and the source guard that refuses
+  a second copy of the strip.
+- ✅ **Quality pipelines (2026-12-09)** — `engine-core` mutation slice enabled (69 module tests, three defects fixed),
+  `engine-storage` split into three slices after the runner's disk was filled by a test-suite temp-file leak, and
+  the temp-file leak itself fixed.
+- ✅ **Studio parity** — the official studio (SCDMS) is verified against the whole network contract: every gRPC
+  method implemented, transactions, `GetSchema`, `rowsAffected`, zero-row metadata, `sqlite_master`, backups. See
+  [`docs/SCDMS.md`](docs/SCDMS.md).
+
+
 ### Vector and artifact round (2.2 – 2.3)
 
 - ✅ **Content-verified artifacts (manifest v2)** — logical `idx2-…` id from the `BuildSpec` hash, physical
@@ -237,7 +259,7 @@
   reports the beam, the nodes it visited and the distances it computed.
 - ⬜ A sealed-artifact **store** (the reader verifies; nothing persists the shards yet)
 
-### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.5)
+### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.6)
 >> **Branch model:** **`master` is the net11.0 / C# 15 line** (promoted 2026-10-10 —
 >> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.6**. The v2.0 stable packages stay on
 >> **net10.0 / C# 14**, parked on `release/v2.0` and built by `ci-net10.yml`.

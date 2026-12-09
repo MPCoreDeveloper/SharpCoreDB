@@ -227,6 +227,22 @@ before / green after) and the end-to-end `ServerProbe` check. The engine assembl
 version (it shipped `FileVersion 0.0.0.0`), and a nightly workflow probes `sharpcoredb-server:latest`.
 Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.6]`.
 
+#### On `master` after 2.3.6 (merged, not yet on NuGet.org)
+
+- **Server hardening (2026-12-09).** A configured tenant scope no longer fails open (`AllowedDatabases` is
+  authoritative), `GET /api/v1/schema` and `/api/v1/databases` run the same two-layer authorization as a read,
+  a per-principal login lockout answers `429` with `Retry-After` instead of another `401`, request-size limits are
+  shared by REST and gRPC, the anonymous health payload carries no exception text, `VACUUM;` is valid, `COUNT(*)`
+  honours its alias, an unevaluable `WHERE` raises instead of matching every row, and an empty result set reports
+  its columns.
+- **Backups.** Create, list and restore ship over gRPC and REST, full + incremental + differential, restorable as a
+  chain (issues #572 / #612).
+- **Log hygiene.** One resolver (`LogText.OneLine`) reduces every request-derived value that reaches a log line to
+  one printable line, closing 90 `cs/log-forging` code-scanning instances across 13 server files.
+
+Their notes live under `[Unreleased]` in [`docs/CHANGELOG.md`](docs/CHANGELOG.md); the version stays `2.3.6` until
+the owner bumps it.
+
 ### v2.3.4 — toolchain, tests and CI
 
 **The modern toolchain and the release discipline.** C# 15 pinned as GA (no longer "preview"), a full unit-test
@@ -696,6 +712,7 @@ dotnet add package SharpCoreDB.Functional.Linq2DB --version 2.0.0.3
 ## Important documentation links
 
 - **Manual (start here):** [`docs/manual/README.md`](docs/manual/README.md) — full feature manual with index
+- **SCDMS (the studio):** [`docs/SCDMS.md`](docs/SCDMS.md) — what the official studio consumes, verified contract by contract
 - **Performance Guide:** [`docs/manual/performance.md`](docs/manual/performance.md) — when SharpCoreDB is fastest + measured v2.x numbers
 - **Roadmap:** [`ROADMAP.md`](./ROADMAP.md) — shipped features, near-term plans, long-term vision
 - Documentation hub: `docs/INDEX.md`
