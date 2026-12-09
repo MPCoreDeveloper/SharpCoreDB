@@ -171,7 +171,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Microsoft.Extensions.*`, `Microsoft.EntityFrameworkCore.*` and `Microsoft.AspNetCore.*` (`Http.Resilience` goes
   11.0.1 → 11.1.0); `Microsoft.Data.Sqlite(.Core)` 11.0.1 **in both** the central file and the `Directory.Build.props`
   override, which had been left on the 10.x line while the central pin already said 11.0.0; `Microsoft.NET.Test.Sdk`
-  18.12 → 18.13; `Microsoft.SourceLink.GitHub` 11.0.100 → 11.0.101; `System.Diagnostics.PerformanceCounter` 11.0.1;
+  18.12 → 18.13; `Microsoft.SourceLink.GitHub` 11.0.100 → 11.0.101 in the central file **and** in the two Aspire
+  projects that build with `ManagePackageVersionsCentrally=false`; `System.Diagnostics.PerformanceCounter` 11.0.1;
   `System.Security.Cryptography.Pkcs` 10.0.15 → 11.0.1 (a .NET 11 repository pinning the 10.x line);
   `Aspire.Hosting` / `Aspire.Hosting.AppHost` 13.6.5 → **17.0.1** (already the version `SharpCoreDB.Aspire.Hosting`
   requires); `KubernetesClient` 21.0.41, `Elastic.Clients.Elasticsearch` 9.6.0, `AWSSDK.Core` 4.1.2, `MimeKit` 5.1.0;
