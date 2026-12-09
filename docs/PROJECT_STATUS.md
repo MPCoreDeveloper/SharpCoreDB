@@ -1,12 +1,47 @@
 # SharpCoreDB Project Status
 
-**Version:** 2.3.6 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
-**Status:** ✅ v2.3.6 released on the main branch · ⏳ work merged on `master` after 2.3.6, not yet on NuGet.org · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
+**Version:** 2.3.7 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
+**Status:** ✅ v2.3.7 released on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
 **Last Updated:** December 9, 2026
 
 ## Current Status
 
-The **current release is `2.3.6` (2026-12-05)** — the
+The **current release is `2.3.7` (2026-12-09)** — the hardening and studio-parity release. Everything the official
+studio (SCDMS) needs over the network was verified contract by contract ([`SCDMS.md`](SCDMS.md)), and what that check
+and CI found was fixed in the same pass:
+
+- **Server security.** A configured `AllowedDatabases` tenant scope is authoritative (the binder appended `*` to the
+  default list, so a scoped principal could enumerate and read every database), `GET /api/v1/schema` and
+  `GET /api/v1/databases` run the read path's two-layer authorization, a per-principal login lockout answers `429` with
+  `Retry-After` (5 failures / 5 min → 60 s), password hashes are compared in constant time, request limits are shared
+  by REST and gRPC, health payloads carry an error code instead of exception text, and a failed statement is logged as
+  a class plus a length instead of its text.
+- **Log hygiene.** One resolver (`LogText.OneLine`) reduces every request-derived value that reaches a log line to a
+  single printable line. It closed **90 `cs/log-forging`** code-scanning findings across 13 server files — only two of
+  which were ever *open*, because CodeQL reuses a dismissal for the same location — and a source guard refuses a
+  second copy of the strip.
+- **Engine correctness.** An unevaluable `WHERE` raises instead of returning every row, `COUNT(*)` keeps the rest of
+  the select list and honours its alias, `VACUUM;` is valid, an empty result set reports its columns, a table name
+  cannot escape the database directory (`S2083`), and `SUM`/`AVG`/`MIN`/`MAX`/`COUNT(column)` handle `NULL` the way
+  SQL does in both storage modes.
+- **The `.scdb` header crash.** `ScdbFileHeader.WriteTo` copied `HEADER_SIZE` (512) bytes out of a 432-byte struct, so
+  the header's last 80 bytes were an over-read of the stack — non-deterministic file bytes — and on a thread-pool
+  continuation it could abort the process with `AccessViolationException` (it did, in the coverage job). Now copied at
+  its own size with deterministic zero padding, pinned by `ScdbFileHeaderTests`.
+- **Operate surface.** Full, incremental and differential backups with scheduling and retention (#572, #612), live
+  activity (`GetActivity`, #573), `EXPLAIN` (`Explain`, #569), the security-audit stream (`GetSecurityAudit`, #576), a
+  capability contract (`GrpcCapabilityContract`, #575), queryable views (#570), constraint/DDL metadata and
+  per-session transactions (#564).
+- **Studio parity.** All **32** gRPC RPCs are implemented (none answers `UNIMPLEMENTED`) and every capability id SCDMS
+  advertises is served. The two standing limits are documented rather than hidden: one storage transaction per
+  database ([#564](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/564)) and a stale `AssemblyVersion`
+  (2.2.0.0) that a consumer must work around.
+
+Validated by the core suite **3 353 / 0 failed / 1 skipped**, the server integration suite **408 / 0 / 0**, all **17**
+test projects (**5 609 tests / 0 failed**) and the regression canaries (60 / 0). Notes:
+[`CHANGELOG.md`](CHANGELOG.md) › `[2.3.7]`.
+
+The **previous release was `2.3.6` (2026-12-05)** — the
 **[#566](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/566) fix**, the engine-version metadata fix and a
 nightly probe:
 
@@ -25,30 +60,6 @@ nightly probe:
   consumer upgrades into it.
 
 Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.6]`.
-
-## Merged on `master` after 2.3.6 (not yet on NuGet.org)
-
-The version is unchanged, so nothing below is on NuGet.org yet; it is merged, tested and recorded under
-`[Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md).
-
-- **Backups (#572, #612)** — create, list and restore over gRPC *and* REST for a hosted database; full,
-  incremental and differential kinds restorable as a chain.
-- **Server hardening (2026-12-09)** — a configured `AllowedDatabases` scope is authoritative (it used to fail open),
-  `/api/v1/schema` and `/api/v1/databases` run the read path's two-layer authorization, a per-principal login lockout
-  answers `429` + `Retry-After`, request limits are shared by REST and gRPC, health payloads carry an error code
-  instead of exception text, `VACUUM;` works, `COUNT(*)` honours its alias, an unevaluable `WHERE` raises instead of
-  returning every row, and an empty result set reports its columns.
-- **Log hygiene (2026-12-09)** — one resolver (`LogText.OneLine`) for every request-derived value that reaches a log
-  line; it closes 90 `cs/log-forging` code-scanning instances across 13 server files and a source guard refuses a
-  second copy of the strip.
-- **Quality (2026-12-09)** — the `engine-core` mutation slice is enabled (69 module tests; three product defects
-  fixed), `engine-storage` is split into three slices, and the test-suite temp-file leak that exhausted the mutation
-  runner's disk is fixed.
-- **Studio parity** — SCDMS (the official studio) pins 2.3.6 and every contract it advertises is verified against
-  this repository: all 32 gRPC RPCs implemented, transactions, `GetSchema`, `rowsAffected`, zero-row metadata,
-  `sqlite_master`, backups. See [`SCDMS.md`](SCDMS.md) for the contract-by-contract check and the two standing limits
-  (one storage transaction per database, [#564](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/564); the stale
-  `AssemblyVersion` 2.2.0.0 that a consumer must work around).
 
 The **previous release was `2.3.5` (2026-12-05)** — the
 **[#563](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/563) fix**: an abandoned session no longer leaves

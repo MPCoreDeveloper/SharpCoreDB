@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**Last updated: 2.3.6 · 2026-12-05 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
+**Last updated: 2.3.7 · 2026-12-09 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
 
 </div>
 
@@ -172,26 +172,33 @@
   open — every session-removal path rolls it back, and a reaper now runs the expiry sweep that nothing
   scheduled before.
 
-### ⏳ Merged on `master`, not yet on NuGet.org (after 2.3.6)
+### v2.3.7 — hardening, studio parity and the Operate surface (2026-12-09)
 
-> Nothing below changes a version number: the packages on NuGet.org are still `2.3.6`. The notes live under
-> `[Unreleased]` in [`docs/CHANGELOG.md`](docs/CHANGELOG.md).
+> The release that made the network surface honest: what the official studio advertises was verified contract by
+> contract ([`docs/SCDMS.md`](docs/SCDMS.md)), and what that check and CI found was fixed in the same pass. Notes:
+> [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.7]`.
 
-- ✅ **Backup and restore surface (2026-12-09)** — create, list and restore over gRPC *and* REST for a hosted
-  database, with full, incremental and differential kinds restorable as a chain (#572, #612).
-- ✅ **Server hardening (2026-12-09)** — `AllowedDatabases` is authoritative (a configured scope used to fail
-  open), `/api/v1/schema` and `/api/v1/databases` run the two-layer authorization, per-principal login lockout,
-  request-size limits shared by REST and gRPC, health payloads without exception text, `VACUUM;`, `COUNT(*)`
-  aliases, an unevaluable `WHERE` that raises instead of matching everything, and columns for an empty result set.
-- ✅ **Log hygiene (2026-12-09)** — one resolver (`LogText.OneLine`) for every request-derived value that reaches a
-  log line; the 90 dismissed `cs/log-forging` code-scanning instances it closes, and the source guard that refuses
-  a second copy of the strip.
-- ✅ **Quality pipelines (2026-12-09)** — `engine-core` mutation slice enabled (69 module tests, three defects fixed),
-  `engine-storage` split into three slices after the runner's disk was filled by a test-suite temp-file leak, and
-  the temp-file leak itself fixed.
-- ✅ **Studio parity** — the official studio (SCDMS) is verified against the whole network contract: every gRPC
-  method implemented, transactions, `GetSchema`, `rowsAffected`, zero-row metadata, `sqlite_master`, backups. See
-  [`docs/SCDMS.md`](docs/SCDMS.md).
+- ✅ **Server security** — a configured `AllowedDatabases` scope is authoritative (it failed open because the binder
+  appended `*` to the default), `/api/v1/schema` and `/api/v1/databases` run the read path's two-layer
+  authorization, a per-principal login lockout (`429` + `Retry-After`), constant-time password comparison,
+  request-size limits shared by REST and gRPC, health payloads without exception text, and statement text kept out
+  of log lines.
+- ✅ **Log hygiene** — one resolver (`LogText.OneLine`) for every request-derived value that reaches a log line; the
+  **90 `cs/log-forging`** code-scanning findings it closes, and the source guard that refuses a second copy.
+- ✅ **Engine correctness** — an unevaluable `WHERE` raises instead of matching every row, `COUNT(*)` keeps the rest
+  of the select list and honours its alias, `VACUUM;` is valid, an empty result set reports its columns, a table name
+  cannot escape the database directory (`S2083`), and `SUM`/`AVG`/`MIN`/`MAX`/`COUNT(column)` handle `NULL` the way
+  SQL does in both storage modes.
+- ✅ **The `.scdb` header crash** — `ScdbFileHeader.WriteTo` copied 512 bytes out of a 432-byte struct (an 80-byte
+  over-read that put stack memory in the file and could abort the process with `AccessViolationException`); now
+  copied at its own size with deterministic zero padding.
+- ✅ **Backups** — full, incremental and differential create/list/restore over gRPC *and* REST, scheduled full
+  backups with retention (#572, #612).
+- ✅ **Operate surface** — live activity (`GetActivity`, #573), `EXPLAIN` (`Explain`, #569), the security-audit stream
+  (`GetSecurityAudit`, #576), the capability contract (`GrpcCapabilityContract`, #575), queryable views (#570),
+  constraint/DDL metadata and per-session transactions (#564 slice 1 + the buffered overlay).
+- ✅ **Studio parity** — all 32 gRPC RPCs implemented, and SCDMS's capability ids verified one by one; the two
+  standing limits are documented (one storage transaction per database, #564; the stale `AssemblyVersion`).
 
 
 ### Vector and artifact round (2.2 – 2.3)
@@ -259,7 +266,7 @@
   reports the beam, the nodes it visited and the distances it computed.
 - ⬜ A sealed-artifact **store** (the reader verifies; nothing persists the shards yet)
 
-### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.6)
+### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.7)
 >> **Branch model:** **`master` is the net11.0 / C# 15 line** (promoted 2026-10-10 —
 >> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.6**. The v2.0 stable packages stay on
 >> **net10.0 / C# 14**, parked on `release/v2.0` and built by `ci-net10.yml`.
@@ -299,14 +306,16 @@
 ---
 
 ### Enterprise Backup Orchestrator (v2.4)
-> **Why:** The WAL and `RecoveryManager` are the foundation, but there is no scheduled/streaming backup engine yet.
+> **Why:** the on-box half shipped in 2.3.7 (scheduling, retention, all three kinds, REST + gRPC). What remains is the
+> off-box half: remote targets, an integrity test-restore, and a dedicated package.
 
-- Scheduled full, incremental, and differential backups
-- Remote target support: **Azure Blob Storage**, **AWS S3**, **SFTP**
-- Backup retention policies (keep last N, time-window based)
-- Backup catalog with integrity verification (checksum + test-restore)
-- `SharpCoreDB.Backup` optional NuGet package
-- REST + gRPC management endpoints (`/backup/start`, `/backup/list`, `/backup/restore`)
+- ✅ **Scheduled full backups + retention (2.3.7)** — `Server:Backups` (`Enabled`, `IntervalMinutes`, `RetentionCount`)
+- ✅ **Full, incremental and differential kinds (2.3.7)** — created, listed and restored as a chain (#612)
+- ✅ **REST + gRPC management endpoints (2.3.7)** — `StartBackup` / `ListBackups` / `RestoreBackup`, `/api/v1/backup/*`
+- 🗓️ Remote target support: **Azure Blob Storage**, **AWS S3**, **SFTP**
+- 🗓️ Backup catalog with integrity verification (checksum + test-restore) — the manifest is versioned and pinned by a
+  compatibility test, but nothing verifies the payload or performs a test restore yet
+- 🗓️ `SharpCoreDB.Backup` optional NuGet package — today the service lives in `SharpCoreDB.Server.Core`
 
 ---
 
@@ -422,7 +431,7 @@ These are ideas raised by the community that need more design work or votes befo
 | **v2.1** ✅ | .NET 11 / C# 15 line, fixed-width record layout for PK tables, in-place UPDATE, quoted-identifier DDL, AOT-verified packages |
 | **v2.2** ✅ | .NET 11 dependency majors + EF Core 11, SQLite expression parity (#525), quality patch 2.2.1 |
 | **v2.3** ✅ | **Schema discovery (issue #546)** — key identity, `PRAGMA table_info`, `information_schema` constraints, gRPC `GetSchema`, REST `/schema`, `CREATE TABLE … DEFAULT`, single-file `ALTER TABLE`; patches through 2.3.6 |
-| **v2.4** | Native AOT warning cleanup, Let's Encrypt/ACME, Enterprise Backup Orchestrator, plan explorer in SCDMS, HNSW diagnostics, sealed-artifact store |
+| **v2.4** | Native AOT warning cleanup, Let's Encrypt/ACME, remote backup targets + backup integrity test-restore, plan explorer in SCDMS, HNSW diagnostics, sealed-artifact store |
 | **v2.5** | Column-Level Security (masking + `GRANT UNMASK`), storage-level DELETE slot reuse |
 | **v2.x** | PITR (requires the backup foundation), Automated Data Tiering, full OTel distributed tracing, advanced plan profiling |
 

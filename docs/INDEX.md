@@ -1,6 +1,6 @@
 # SharpCoreDB Documentation Index
 
-**Status:** Active documentation set (`2.3.6` — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
+**Status:** Active documentation set (`2.3.7` — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
 
 ## 0. Manual (start here)
 
@@ -23,11 +23,11 @@ guide explaining when SharpCoreDB is fastest.
 
 ## 0b. Release notes
 
-- `CHANGELOG.md` — **authoritative release history**; `[2.3.6]` (the #566 session-close fix), `[2.3.5]` (the #563
-  session-removal fix), `[2.3.4]` (toolchain/tests/CI), `[2.3.3]` (server-mode correctness, #553–#560), `[2.3.2]`
-  (container release path, #550), `[2.3.1]` (the transaction/ALTER patch), `[2.3.0]` (schema discovery, issue #546),
-  `[2.2.1]`, `[2.2.0]`, and the v2.1 line below — `[Unreleased]` holds the backups, the 2026-12-09 hardening and the
-  log-hygiene sweep that are on `master` but not yet published
+- `CHANGELOG.md` — **authoritative release history**; `[2.3.7]` (hardening, log hygiene, the `.scdb` header fix and
+  the Operate surface), `[2.3.6]` (the #566 session-close fix), `[2.3.5]` (the #563 session-removal fix), `[2.3.4]`
+  (toolchain/tests/CI), `[2.3.3]` (server-mode correctness, #553–#560), `[2.3.2]` (container release path, #550),
+  `[2.3.1]` (the transaction/ALTER patch), `[2.3.0]` (schema discovery, issue #546), `[2.2.1]`, `[2.2.0]`, and
+  the v2.1 line below
 - `SCDMS.md` — **what the official studio consumes**, verified contract by contract (gRPC surface, capability ids,
   standing limits)
 - `../ROADMAP.md` — **what shipped** (v1.x → 2.3.5) and what is planned (v2.4 / v2.5)

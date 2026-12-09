@@ -87,12 +87,12 @@ Every method SCDMS can reach is implemented — `DatabaseService` overrides all 
    assembly version is a breaking change for already-compiled consumers, so it is an owner decision for the next
    release — it is *not* changed silently.
 
-### What is on `master` but not in the published 2.3.6
+### What is in 2.3.7 and later
 
-The 2026-12-09 work is merged to `master` and **not yet released**: the server hardening (authoritative
-`AllowedDatabases`, authorization on `/schema` and `/databases`, per-principal login lockout, shared request limits,
-health endpoints without exception text, `VACUUM;`, `COUNT(*)` alias, a refusing unevaluable `WHERE`, and the REST
-zero-row column list) and the log-injection sweep (`LogText.OneLine`). A consumer on NuGet `2.3.6` does not have
-them yet; see [`CHANGELOG.md`](CHANGELOG.md) › `[Unreleased]`.
+The 2026-12-09 work shipped in **2.3.7**: the server hardening (authoritative `AllowedDatabases`, authorization on
+`/schema` and `/databases`, per-principal login lockout, shared request limits, health endpoints without exception
+text, `VACUUM;`, `COUNT(*)` alias, a refusing unevaluable `WHERE`, and the REST zero-row column list), the
+log-injection sweep (`LogText.OneLine`) and the `.scdb` header fix (`ScdbFileHeader.WriteTo` no longer reads past its
+struct). A consumer pinned to an older 2.3.x does not have them; see [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.7]`.
 
 

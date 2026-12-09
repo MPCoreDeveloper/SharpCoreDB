@@ -1,4 +1,4 @@
-# SharpCoreDB.Server.Core / SharpCoreDB.Server.Protocol 2.3.6
+# SharpCoreDB.Server.Core / SharpCoreDB.Server.Protocol 2.3.7
 Network database server libraries for `SharpCoreDB` — the gRPC-first server that a database studio (SCDMS), an
 application or a service connects to.
 
@@ -22,12 +22,12 @@ application or a service connects to.
   the transaction is released immediately.
 - **Container release path (2.3.2)** — `Connect` is public, the minted JWT travels in
   `ConnectResponse.access_token`, and a grant-less principal follows the session rule.
-- **On `master`, not yet in a published package** — the backup surface (`StartBackup`/`ListBackups`/`RestoreBackup`
-  over gRPC, REST `/api/v1/backup*`, full/incremental/differential) and the 2026-12-09 hardening: an authoritative
-  `AllowedDatabases` tenant scope, authorization on `/api/v1/schema` and `/api/v1/databases`, a per-principal login
-  lockout, request-size limits shared by REST and gRPC, health endpoints without exception text, and one resolver
-  (`LogText.OneLine`) for every request-derived value that reaches a log line. See `docs/CHANGELOG.md` ›
-  `[Unreleased]`.
+- **2.3.7 — hardening, log hygiene and the backup surface** — the backup surface
+  (`StartBackup`/`ListBackups`/`RestoreBackup` over gRPC, REST `/api/v1/backup*`, full/incremental/differential,
+  scheduled with retention) and the hardening of 2026-12-09: an authoritative `AllowedDatabases` tenant scope,
+  authorization on `/api/v1/schema` and `/api/v1/databases`, a per-principal login lockout, request-size limits shared
+  by REST and gRPC, health endpoints without exception text, and one resolver (`LogText.OneLine`) for every
+  request-derived value that reaches a log line. See `docs/CHANGELOG.md` › `[2.3.7]`.
 
 ## Features
 
@@ -40,8 +40,8 @@ application or a service connects to.
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Server.Core --version 2.3.6
-dotnet add package SharpCoreDB.Server.Protocol --version 2.3.6
+dotnet add package SharpCoreDB.Server.Core --version 2.3.7
+dotnet add package SharpCoreDB.Server.Protocol --version 2.3.7
 ```
 
 ## Documentation

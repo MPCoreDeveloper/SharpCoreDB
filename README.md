@@ -24,22 +24,27 @@ Use it when you need:
 - Fast embedded storage with **AES-256-GCM encryption** and ACID guarantees
 - A secure network database via **gRPC (HTTP/2 + HTTP/3)**
 - Built-in **vector search**, **advanced analytics**, and **GraphRAG/graph algorithms**
-- A production-focused stack validated by the core suite (**3 156 / 0 failed / 1 skipped**), the server
-  integration suite (**294 / 0 / 0**) and the regression canaries — all measured 2026-12-05 — including the
+- A production-focused stack validated by the core suite (**3 353 / 0 failed / 1 skipped**), the server
+  integration suite (**408 / 0 / 0**) and the regression canaries — all measured 2026-12-09 — including the
   write-path regression gate and the reopen round-trip matrix
 
-> **Current release: v2.3.6 (2026-12-05) — the .NET 11 / C# 15 line, on `master`.** The **#566 fix**: the .NET
-> client now ends its server session on `CloseAsync`/`DisposeAsync` (best-effort `Disconnect`), so a graceful
-> close releases the storage transaction immediately instead of waiting for the 30-minute reaper. The engine
-> assembly also now reports its declared version (it shipped `FileVersion 0.0.0.0`), and a nightly workflow probes
-> `sharpcoredb-server:latest`. Pinned by `SharpCoreDBConnectionDisconnectTests` (6 facts, red before / green
-> after), `EngineAssemblyVersionTests` (3 facts) and the end-to-end `ServerProbe` check.
-> Validated by the core suite **3 165 / 0 failed / 1 skipped**.
-> Full notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.6]`.
+> **Current release: v2.3.7 (2026-12-09) — the .NET 11 / C# 15 line, on `master`.** The **hardening and
+> studio-parity release**: a configured tenant scope no longer fails open, `/api/v1/schema` and `/api/v1/databases`
+> run the full authorization of a read, a per-principal login lockout answers `429`, request limits are shared by
+> REST and gRPC, statements are never copied into log lines and one resolver makes every request-derived log value a
+> single printable line (90 `cs/log-forging` findings). Engine side: an unevaluable `WHERE` raises instead of
+> matching every row, `COUNT(*)` keeps the rest of the select list and honours its alias, `VACUUM;` works, the
+> 512-byte `.scdb` header is written deterministically (it read 80 bytes past its struct and could crash the
+> process), and backups are full, incremental and differential with scheduling and retention. Validated by the core
+> suite **3 353 / 0 failed / 1 skipped** and the server integration suite **408 / 0 / 0**.
+> Full notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.7]` · studio contract: [`docs/SCDMS.md`](docs/SCDMS.md).
 >
 > **What changed between the 2.3.x versions** (per-version detail in
 > [`docs/CHANGELOG.md`](docs/CHANGELOG.md) and the release history in [`ROADMAP.md`](ROADMAP.md)):
 >
+> - **2.3.7 (2026-12-09) — hardening and studio parity.** Tenant scope, authorization, login lockout, request
+>   limits, log hygiene; `WHERE`/`COUNT(*)`/`VACUUM`/empty-result-set fixes; the `.scdb` header crash fix;
+>   full/incremental/differential backups, the Operate surface, `EXPLAIN` and per-session transactions.
 > - **2.3.6 (2026-12-05) — the #566 client fix + engine metadata.** Graceful close ends the session; the
 >   engine assembly carries its real version; a nightly probe watches `:latest`.
 > - **2.3.5 (2026-12-05) — the #563 fix.** Abandoned sessions release their storage transaction; the
@@ -174,13 +179,13 @@ Use it when you need:
 
 ## Requirements and the two release lines
 
-| | **v2.3.6 — this line (`master`)** | **v2.0.0.3 — parked line (`release/v2.0`)** |
+| | **v2.3.7 — this line (`master`)** | **v2.0.0.3 — parked line (`release/v2.0`)** |
 |---|---|---|
 | Target framework | `net11.0` only (every project under `src`) | `net10.0` |
 | Language | C# 15 (`LangVersion=15.0`, GA) | C# 14 |
 | SDK | .NET 11 GA, pinned in `global.json` (`11.0.100`, `rollForward: latestPatch`) | .NET 10 (`10.0.x`) |
 | Pipeline | `.github/workflows/ci.yml` | `.github/workflows/ci-net10.yml` |
-| Packages | `2.3.6` — the 28 packable projects under `src` | `2.0.0.3` |
+| Packages | `2.3.7` — the 28 packable projects under `src` | `2.0.0.3` |
 | Status | current release, receives new work | servicing only |
 
 - **Pick one line per solution.** The package references are line-specific: a `net10.0` project uses the
@@ -216,7 +221,35 @@ Use it when you need:
 
 ---
 
-## What's new in v2.3.6 (current release)
+## What's new in v2.3.7 (current release)
+
+**The hardening and studio-parity release.** Everything the official studio (SCDMS) needs over the network was
+verified contract by contract — see [`docs/SCDMS.md`](docs/SCDMS.md) — and what that check and CI found was fixed in
+the same pass.
+
+- **Server security.** A configured `AllowedDatabases` tenant scope no longer fails open (the binder added `*` to the
+  developer's list, so the wildcard won), `GET /api/v1/schema` and `GET /api/v1/databases` now run the same two-layer
+  authorization as a read, a per-principal login lockout answers `429` with `Retry-After`, password hashes are
+  compared in constant time, request-size limits are shared by REST and gRPC, the anonymous health payload carries an
+  error code instead of exception text, and a failed statement is logged as a class plus a length instead of its text.
+- **Log hygiene.** One resolver (`LogText.OneLine`) reduces every request-derived value that reaches a log line to a
+  single printable line; it closed **90 `cs/log-forging`** code-scanning findings across 13 server files, and a source
+  guard refuses a second copy of the strip.
+- **Engine correctness.** An unevaluable `WHERE` raises instead of returning every row, `COUNT(*)` keeps the rest of
+  the select list and honours its alias, `VACUUM;` is valid, an empty result set reports its columns, and a table name
+  can no longer escape the database directory.
+- **The `.scdb` header crash.** `ScdbFileHeader.WriteTo` copied 512 bytes out of a 432-byte struct, so the header's
+  last 80 bytes were an over-read of the stack (non-deterministic file bytes) and could abort the process with
+  `AccessViolationException`. It is now copied at its own size with deterministic zero padding.
+- **Operate surface.** Full, incremental and differential backups with scheduling and retention (issues #572 / #612),
+  live activity (`GetActivity`), `EXPLAIN` (`Explain`), the security-audit stream (`GetSecurityAudit`), a capability
+  contract (`GrpcCapabilityContract`), queryable views, constraint/DDL metadata and per-session transactions (#564).
+
+Validated by the core suite **3 353 / 0 / 1**, the server integration suite **408 / 0 / 0**, all 17 test projects
+(**5 609 tests / 0 failed**) and the regression canaries (60 / 0). Notes:
+[`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.7]`.
+
+### v2.3.6 — the session-close fix
 
 **The #566 fix — a graceful close ends the session.** `SharpCoreDB.Client` dropped the gRPC channel on
 `CloseAsync`/`DisposeAsync` without sending `Disconnect`, so a cleanly closed session (and the shared storage
@@ -226,22 +259,6 @@ so the next `BeginTransaction` works immediately. Pinned by `SharpCoreDBConnecti
 before / green after) and the end-to-end `ServerProbe` check. The engine assembly also now reports its declared
 version (it shipped `FileVersion 0.0.0.0`), and a nightly workflow probes `sharpcoredb-server:latest`.
 Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.6]`.
-
-#### On `master` after 2.3.6 (merged, not yet on NuGet.org)
-
-- **Server hardening (2026-12-09).** A configured tenant scope no longer fails open (`AllowedDatabases` is
-  authoritative), `GET /api/v1/schema` and `/api/v1/databases` run the same two-layer authorization as a read,
-  a per-principal login lockout answers `429` with `Retry-After` instead of another `401`, request-size limits are
-  shared by REST and gRPC, the anonymous health payload carries no exception text, `VACUUM;` is valid, `COUNT(*)`
-  honours its alias, an unevaluable `WHERE` raises instead of matching every row, and an empty result set reports
-  its columns.
-- **Backups.** Create, list and restore ship over gRPC and REST, full + incremental + differential, restorable as a
-  chain (issues #572 / #612).
-- **Log hygiene.** One resolver (`LogText.OneLine`) reduces every request-derived value that reaches a log line to
-  one printable line, closing 90 `cs/log-forging` code-scanning instances across 13 server files.
-
-Their notes live under `[Unreleased]` in [`docs/CHANGELOG.md`](docs/CHANGELOG.md); the version stays `2.3.6` until
-the owner bumps it.
 
 ### v2.3.4 — toolchain, tests and CI
 
@@ -553,7 +570,7 @@ Headline changes, grouped by area. Everything below is in the shipped `2.1.0` pa
 ### 1) Embedded mode
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.6
+dotnet add package SharpCoreDB --version 2.3.7
 ```
 
 ```csharp
@@ -590,8 +607,8 @@ gRPC endpoint: `https://localhost:5001`
 Install client/server packages:
 
 ```bash
-dotnet add package SharpCoreDB.Server.Core --version 2.3.6
-dotnet add package SharpCoreDB.Client --version 2.3.6
+dotnet add package SharpCoreDB.Server.Core --version 2.3.7
+dotnet add package SharpCoreDB.Client --version 2.3.7
 ```
 
 > The server host is a standalone executable (`src/SharpCoreDB.Server`), distributed as the
@@ -622,47 +639,47 @@ dotnet add package SharpCoreDB.Client --version 2.3.6
 
 ## Available NuGet packages
 
-### v2.3.6 — current release (`master`, net11.0 / C# 15)
+### v2.3.7 — current release (`master`, net11.0 / C# 15)
 
 ```bash
 # Core
-dotnet add package SharpCoreDB --version 2.3.6
+dotnet add package SharpCoreDB --version 2.3.7
 
 # Server/client
-dotnet add package SharpCoreDB.Server.Core --version 2.3.6
-dotnet add package SharpCoreDB.Server.Protocol --version 2.3.6
-dotnet add package SharpCoreDB.Client --version 2.3.6
-dotnet add package SharpCoreDB.Client.Protocol --version 2.3.6
-dotnet add package SharpCoreDB.Data.Provider --version 2.3.6
+dotnet add package SharpCoreDB.Server.Core --version 2.3.7
+dotnet add package SharpCoreDB.Server.Protocol --version 2.3.7
+dotnet add package SharpCoreDB.Client --version 2.3.7
+dotnet add package SharpCoreDB.Client.Protocol --version 2.3.7
+dotnet add package SharpCoreDB.Data.Provider --version 2.3.7
 
 # Engines and extensions
-dotnet add package SharpCoreDB.Analytics --version 2.3.6
-dotnet add package SharpCoreDB.VectorSearch --version 2.3.6
-dotnet add package SharpCoreDB.Search --version 2.3.6
-dotnet add package SharpCoreDB.HybridSearch --version 2.3.6
-dotnet add package SharpCoreDB.Graph --version 2.3.6
-dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.6
-dotnet add package SharpCoreDB.Distributed --version 2.3.6
-dotnet add package SharpCoreDB.Provider.Sync --version 2.3.6
-dotnet add package SharpCoreDB.Provider.YesSql --version 2.3.6
-dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.6
-dotnet add package SharpCoreDB.Extensions --version 2.3.6
-dotnet add package SharpCoreDB.Identity --version 2.3.6
-dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.6
+dotnet add package SharpCoreDB.Analytics --version 2.3.7
+dotnet add package SharpCoreDB.VectorSearch --version 2.3.7
+dotnet add package SharpCoreDB.Search --version 2.3.7
+dotnet add package SharpCoreDB.HybridSearch --version 2.3.7
+dotnet add package SharpCoreDB.Graph --version 2.3.7
+dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.7
+dotnet add package SharpCoreDB.Distributed --version 2.3.7
+dotnet add package SharpCoreDB.Provider.Sync --version 2.3.7
+dotnet add package SharpCoreDB.Provider.YesSql --version 2.3.7
+dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.7
+dotnet add package SharpCoreDB.Extensions --version 2.3.7
+dotnet add package SharpCoreDB.Identity --version 2.3.7
+dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.7
 
 # Optional architecture packages
-dotnet add package SharpCoreDB.EventSourcing --version 2.3.6
-dotnet add package SharpCoreDB.Projections --version 2.3.6
-dotnet add package SharpCoreDB.CQRS --version 2.3.6
+dotnet add package SharpCoreDB.EventSourcing --version 2.3.7
+dotnet add package SharpCoreDB.Projections --version 2.3.7
+dotnet add package SharpCoreDB.CQRS --version 2.3.7
 
 # Optional functional adapters
-dotnet add package SharpCoreDB.Functional --version 2.3.6
-dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.6
-dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.6
-dotnet add package SharpCoreDB.Functional.Linq2DB --version 2.3.6
+dotnet add package SharpCoreDB.Functional --version 2.3.7
+dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.7
+dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.7
+dotnet add package SharpCoreDB.Functional.Linq2DB --version 2.3.7
 
 # Hosting and tooling
-dotnet add package SharpCoreDB.Aspire.Hosting --version 2.3.6
+dotnet add package SharpCoreDB.Aspire.Hosting --version 2.3.7
 ```
 
 > The 28 commands above are the complete packable set of this line. **`2.3.0` is a stable release**, so

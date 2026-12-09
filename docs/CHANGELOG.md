@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [2.3.7] - 2026-12-09
+
+> **The hardening and studio-parity release.** Everything a database studio needs over the network was verified
+> contract by contract — all 32 gRPC RPCs implemented, per-session transactions, `GetSchema`, real `rowsAffected`,
+> zero-row metadata, `sqlite_master`, and backups — and the defects that verification and CI surfaced were fixed:
+> a tenant scope that failed open, unauthenticated schema/database enumeration, statements copied into log lines,
+> 90 `cs/log-forging` findings, a `WHERE` the engine cannot evaluate matching every row, `COUNT(*)` dropping the
+> rest of the select list, a `.scdb` header write that read 80 bytes past its struct (a process crash), and a
+> backup surface that answered `500`. The operational surface grew too: full/incremental/differential backups with
+> scheduling and retention, live activity (`GetActivity`), `EXPLAIN` (`Explain`), the security-audit stream
+> (`GetSecurityAudit`), queryable views, constraint/DDL metadata, and per-session transactions (#564). The public
+> surface is **additive only** — new members and additive proto fields, nothing removed — and the version is a
+> patch by the owner's decision. Notes: [`SCDMS.md`](SCDMS.md) records the studio contract check.
+
 > **Issue #572 — the server can take a full backup.** There was no backup or restore management surface at all, so a
 > studio could not offer Operate › Backup. Create + list + restore now ship over both REST and gRPC. Scheduling,
 > retention and the incremental/differential kinds remain and are tracked in #612.

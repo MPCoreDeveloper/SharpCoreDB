@@ -1,4 +1,4 @@
-# SharpCoreDB Feature Matrix (2.3.6)
+# SharpCoreDB Feature Matrix (2.3.7)
 
 > Consolidated feature coverage by package, current for **2.3.5** (`master`, net11.0 / C# 15);
 > the v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
@@ -129,13 +129,14 @@
 | Result shape | zero-row results still carry their projection (#554); column metadata reports real types (#556); `rowsAffected` is the engine's own count (#557). The REST surface resolves the same projection through `QueryResultColumns` (2026-12-09), including correct ordinals. |
 | Client schema | `SharpCoreDBConnection.GetSchemaAsync` calls the `GetSchema` RPC with the session's own token (#559). |
 | Observability | `GetServerInfo`, `GetMetrics`, `GetActivity`, `Explain` and `GetSecurityAudit` implemented; no RPC answers `UNIMPLEMENTED` (#555, #569, #573, #576). |
-| Backups | `StartBackup`/`ListBackups`/`RestoreBackup` over gRPC and REST `/api/v1/backup*`, full + incremental + differential, restorable as a chain (#572, #612 — merged, not yet released). |
-| Hardening (2026-12-09) | a configured `AllowedDatabases` scope is authoritative; `/api/v1/schema` and `/api/v1/databases` require the same two-layer authorization as a read; per-principal login lockout (`429` + `Retry-After`); constant-time password comparison; request limits shared by REST and gRPC (1 MiB statement, 1 000 statements / 4 MiB batch); health payloads carry an error code, never exception text; one resolver (`LogText.OneLine`) for every request-derived log value. Merged on `master`, not yet released. |
+| Backups | `StartBackup`/`ListBackups`/`RestoreBackup` over gRPC and REST `/api/v1/backup*`, full + incremental + differential, restorable as a chain, scheduled with retention (#572, #612 — since 2.3.7). |
+| Hardening (since 2.3.7) | a configured `AllowedDatabases` scope is authoritative; `/api/v1/schema` and `/api/v1/databases` require the same two-layer authorization as a read; per-principal login lockout (`429` + `Retry-After`); constant-time password comparison; request limits shared by REST and gRPC (1 MiB statement, 1 000 statements / 4 MiB batch); health payloads carry an error code, never exception text; one resolver (`LogText.OneLine`) for every request-derived log value. |
 | Release gate | `tools/SharpCoreDB.ServerProbe` exercises a published image with only the client stack, wired into `docker-publish.yml` (#553); a nightly workflow probes `sharpcoredb-server:latest` (2.3.6). |
 
 ## Quality and compatibility summary
 
-- **3,349 core tests / 0 failures / 1 skipped** on `master` (server integration **408 / 0 / 0**; 17 test projects)
+- **3,353 core tests / 0 failures / 1 skipped** on `master` (server integration **408 / 0 / 0**; 17 test projects,
+  **5 609 tests** in total) at 2.3.7
 - **Native AOT smoke test** publishes and runs successfully (CREATE/INSERT/query/StructRow/reopen, exit 0)
 - 2.x is **drop-in backward compatible** with 1.9.x — no public API breaking changes; 2.3.x add
   members and proto fields, they remove none

@@ -1,8 +1,8 @@
-# SharpCoreDB 2.3.6 — Performance-First Database Engine
+# SharpCoreDB 2.3.7 — Performance-First Database Engine
 
 **High-Performance Embedded AND Networked Database for .NET 11 (C# 15)**
 
-> **This is the 2.3.x release line (current: 2.3.6)** — it targets **net11.0 only** with
+> **This is the 2.3.x release line (current: 2.3.7)** — it targets **net11.0 only** with
 > **C# 15** (`LangVersion=15.0`, GA). The net10.0 / C# 14 packages are the v2.0 stable
 > line, parked on `release/v2.0`. See `docs/net11/UPGRADE.md` for what the .NET 11 line adds.
 
@@ -19,6 +19,11 @@ SharpCoreDB is a modern, encrypted, file-based database engine with SQL support,
 The 2.3 line is what a database studio actually needs from the engine. Everything below is released on
 NuGet.org; the per-version notes live in `docs/CHANGELOG.md`.
 
+- **2.3.7 — hardening and studio parity.** An unevaluable `WHERE` raises instead of returning every row, `COUNT(*)`
+  keeps the rest of the select list and honours its alias, `VACUUM;` is valid, an empty result set reports its
+  columns, a table name can no longer escape the database directory, and the 512-byte `.scdb` header is written
+  deterministically — it used to be copied from an over-read of the 432-byte struct, which put stack memory in the
+  file and could abort the process with `AccessViolationException`.
 - **2.3.6** — the .NET client ends its server session on close (a best-effort `Disconnect`), so a graceful
   close releases the storage transaction immediately; the engine assembly reports its real version.
 - **2.3.5** — an abandoned session no longer leaves the storage transaction open: every removal path rolls
@@ -380,16 +385,16 @@ db.Flush(); // Persist to disk
 ## 📦 Installation
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.6
+dotnet add package SharpCoreDB --version 2.3.7
 ```
 
 **Optional companion packages:**
 
 ```bash
-dotnet add package SharpCoreDB.Functional --version 2.3.6
-dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.6
-dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.6
-dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.6
+dotnet add package SharpCoreDB.Functional --version 2.3.7
+dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.7
+dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.7
+dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.7
 ```
 
 ## 🔄 Upgrading from v1.9
