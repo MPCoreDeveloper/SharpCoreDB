@@ -1330,10 +1330,7 @@ public sealed class Issue227IntegrationTests : IDisposable
         _dbPath = Path.Combine(Path.GetTempPath(), $"issue227_{Guid.NewGuid():N}.scdb");
     }
 
-    public void Dispose()
-    {
-        try { if (File.Exists(_dbPath)) File.Delete(_dbPath); } catch { /* ignore */ }
-    }
+    public void Dispose() => TempDatabaseFiles.DeleteAll([_dbPath]);
 
     [Fact]
     public void MigrateUp_WithEmbeddedSingleFileDatabase_DoesNotThrowInvalidCreateTableSyntax()
@@ -1448,10 +1445,7 @@ public sealed class Issue221UnsupportedDdlIntegrationTests : IDisposable
         _dbPath = Path.Combine(Path.GetTempPath(), $"issue221_{Guid.NewGuid():N}.scdb");
     }
 
-    public void Dispose()
-    {
-        try { if (File.Exists(_dbPath)) File.Delete(_dbPath); } catch { /* ignore */ }
-    }
+    public void Dispose() => TempDatabaseFiles.DeleteAll([_dbPath]);
 
     [Fact]
     public void MigrateUpTo_UnsupportedAlterColumn_ThrowsNotSupportedException()

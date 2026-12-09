@@ -30,10 +30,7 @@ public sealed class EncryptionCryptoTests : IDisposable
         _scdbPath = Path.Combine(Path.GetTempPath(), $"SCDB_Crypto_{Guid.NewGuid():N}.scdb");
     }
 
-    public void Dispose()
-    {
-        try { if (File.Exists(_scdbPath)) File.Delete(_scdbPath); } catch { /* best-effort cleanup */ }
-    }
+    public void Dispose() => TempDatabaseFiles.DeleteAll([_scdbPath]);
 
     // ── Password → KEK derivation (PBKDF2-HMAC-SHA256) ──────────────────────────────
 
