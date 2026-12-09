@@ -11,6 +11,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > studio could not offer Operate › Backup. Create + list + restore now ship over both REST and gRPC. Scheduling,
 > retention and the incremental/differential kinds remain and are tracked in #612.
 
+### Security
+- **A table name can no longer reach outside the database directory (`S2083`, BLOCKER — real, not a false positive).**
+  A directory-mode table is one file, `<database directory>/<name>.dat` (or `.pages`), and both the `CREATE TABLE` name
+  and the `ALTER TABLE … RENAME TO` target came straight from the statement: `CREATE TABLE "../x" (…)` wrote `x.dat`
+  **beside** the database directory, and `ALTER TABLE t RENAME TO "..\x"` moved the table's file out of it. The new
+  `TableNameRules` (engine root) rejects a name that is not exactly one path segment — separators, `.`/`..`, rooted
+  paths, a trailing dot or space, and the characters no portable file name accepts — and it runs where the name enters
+  the engine: both `CREATE TABLE` branches (through `ReadCreateTableName`) and the rename target, which is now also
+  quote-stripped like every other identifier (`ALTER TABLE notes RENAME TO [renamed]` used to be catalogued as
+  `[renamed]`). Quoted names that stay one segment (`[my.table]`, names with spaces) keep working. Pinned by
+  `TableNamePathSafetyTests` (19 cases; 7 fail without the fix, and the CREATE cases assert that nothing was written
+  outside the database directory).
+
 ### Added (per-session transactions, #564 slice 1)
 - **`BeginTransaction` is logical.** It no longer opens the engine's single storage transaction, so two sessions can
   begin at the same time (the #564 headline). The first write in a transaction takes a per-database
@@ -44,6 +57,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added a **weekly `schedule`** (`0 3 * * 1`) to `ci.yml` so the SonarCloud analysis re-runs on a fixed cadence even
   without a push (`coverage` skips on the scheduled run to bound cost). The PR gate still enforces
   `new_security_rating = A`, so a real regression cannot merge.
+- **Correction (2026-12-09, measured via `api/measures/component`):** the project's overall `security_rating` is
+  **5.0 (E)**, not A — three `VULNERABILITY` findings are open on the engine, all created before that triage
+  (2025-12-13 and 2026-01-04). The quality *gate* is `OK` because it judges new code only. Two of the three
+  (`S2083` in the ALTER TABLE parser) were **real** and are fixed under *Security* above; the third (`S6549` in
+  `SingleFileStorageProvider.Open`) is the documented host-configured-path trust boundary. Recorded in
+  `docs/quality/SONAR_AND_COVERAGE.md`.
+
+### Quality (SonarCloud maintainability, #612)
+- **One source of truth for the storage-mode strings.** `StorageModeNames` (`SharpCoreDB.Server.Core`) declares
+  `Directory` and `SingleFile` with `nameof` against the engine's `SharpCoreDB.StorageMode` enum, and every one of the
+  **eleven** server copies of the literal — the hosted-instance configuration default, the runtime and tenant
+  registration defaults, the tenant mapping record, the catalog fallback and the system-database configurations — now
+  uses it. This closes the last new-code finding of the single-file hosting work (Sonar `S1192`: `'Directory'` repeated
+  four times in `DatabaseRegistry.cs`) and removes the drift that once labelled directory databases `SingleFile`.
+  Pinned by `StorageModeNamesTests` (3 cases; setting the default back to `SingleFile` fails 2 of them).
 
 ### Added (backup scheduling + retention, #612)
 - **Scheduled full backups + retention.** `Server:Backups` (`Enabled`, `IntervalMinutes`, `RetentionCount`,
