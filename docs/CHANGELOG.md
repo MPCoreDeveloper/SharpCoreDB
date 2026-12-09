@@ -74,6 +74,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the fix), `WhereMatchAgainst_ThroughTheLegacyDatabaseEntryPoint_FailsLoudly` (both encryption modes, through the
   entry point the server uses) and `WhereMatchAgainst_OnAConstrainedFixedWidthTable_FailsLoudly`; verified live —
   `POST /api/v1/query` answers `500 QUERY_ERROR` with that message instead of `200` with an empty result set.
+- **`COUNT(*)` keeps the rest of the select list and honours its alias.** The fast count path triggered on "the select
+  clause contains `COUNT(*)`" and always answered a single column named `cnt`, so
+  `SELECT grp, COUNT(*) AS n FROM t GROUP BY grp` came back as one row with one column — every other column and the
+  grouping silently dropped — and `SELECT COUNT(*) AS c` answered `cnt`, a name a caller cannot look up. The shortcut
+  now applies only when the select list *is* `COUNT(*)`, the column is named by its alias (`c`), and the aggregate path
+  recognises `COUNT(*)` per group (aliased the same way). An unaliased `COUNT(*)` still answers `cnt`, which the EF Core
+  provider and the information_schema views read. **Behaviour change:** a `COUNT(*)` that names an alias now reports that
+  alias instead of `cnt` (SQLite's rule); `SingleFileEncryptionTests` pinned the old name and was corrected. Pinned by
+  `SqlAggregateProjectionTests` (4 cases; 3 fail without the fix).
 - **`VACUUM` is valid SQLite and used to throw.** `VACUUM;` answered "VACUUM requires a table name" (a 500 through
   `POST /api/v1/execute`, because a single-word statement keeps its terminating `;` through the whitespace split), and
   `VACUUM <table>` announced the result on `Console.WriteLine` — a server-side library must not write to stdout.

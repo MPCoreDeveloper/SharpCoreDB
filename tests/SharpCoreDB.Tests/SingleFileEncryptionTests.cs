@@ -316,11 +316,11 @@ public sealed class SingleFileEncryptionTests : IDisposable
             var result = await db.VacuumAsync(VacuumMode.Full);
             Assert.True(result.Success, result.ErrorMessage);
 
-            // Data must survive the full-vacuum file swap on an encrypted database.
-            // The query engine canonicalizes COUNT(*) to the "cnt" column.
+            // Data must survive the full-vacuum file swap on an encrypted database. The projection is named by its
+            // alias, as in SQLite (it used to be the literal "cnt" whatever the statement asked for).
             var rows = db.ExecuteQuery("SELECT COUNT(*) AS c FROM BigTable");
             Assert.Single(rows);
-            Assert.Equal(100L, Convert.ToInt64(rows[0]["cnt"]));
+            Assert.Equal(100L, Convert.ToInt64(rows[0]["c"]));
         }
         finally
         {
@@ -333,7 +333,7 @@ public sealed class SingleFileEncryptionTests : IDisposable
         {
             var rows = reopened.ExecuteQuery("SELECT COUNT(*) AS c FROM BigTable");
             Assert.Single(rows);
-            Assert.Equal(100L, Convert.ToInt64(rows[0]["cnt"]));
+            Assert.Equal(100L, Convert.ToInt64(rows[0]["c"]));
         }
         finally
         {
