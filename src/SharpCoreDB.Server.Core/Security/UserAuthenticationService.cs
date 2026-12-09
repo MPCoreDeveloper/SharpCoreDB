@@ -16,12 +16,14 @@ public sealed class UserAuthenticationService(
     IOptions<ServerConfiguration> configuration,
     JwtTokenService tokenService,
     TenantSecurityAuditService securityAuditService,
-    ILogger<UserAuthenticationService> logger)
+    ILogger<UserAuthenticationService> logger,
+    FailedLoginThrottle? failedLoginThrottle = null)
 {
     private readonly ServerConfiguration _config = configuration.Value;
     private readonly JwtTokenService _tokenService = tokenService;
     private readonly TenantSecurityAuditService _securityAuditService = securityAuditService;
     private readonly ILogger<UserAuthenticationService> _logger = logger;
+    private readonly FailedLoginThrottle _failedLoginThrottle = failedLoginThrottle ?? new FailedLoginThrottle();
 
     /// <summary>
     /// Authenticates a user and returns a result with JWT token and role.
@@ -36,11 +38,35 @@ public sealed class UserAuthenticationService(
         ArgumentException.ThrowIfNullOrWhiteSpace(password);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
 
+        // Hardening: per-principal lockout. The IP rate limiter bounds request volume but not a slow,
+        // distributed guess against one account, so a locked principal is refused before any hashing.
+        var throttleDecision = _failedLoginThrottle.Evaluate(username);
+        if (!throttleDecision.IsAllowed)
+        {
+            // The principal is not written to the log line: it is user input and a line break in it forges log
+            // entries (CodeQL "Log entries created from user input"). The audit event below carries the principal,
+            // which is where an operator looks for it.
+            _logger.LogWarning(
+                "Authentication refused: principal is locked out after repeated failures, retry after {RetryAfterSeconds}s",
+                throttleDecision.RetryAfterSeconds);
+
+            EmitLoginEvent(
+                eventType: TenantSecurityEventType.LoginFailed,
+                tenantId: "unknown",
+                principal: username,
+                isAllowed: false,
+                code: "LOGIN_THROTTLED",
+                reason: $"Too many failed attempts; retry after {throttleDecision.RetryAfterSeconds} seconds");
+
+            return AuthenticationResult.Throttled(throttleDecision.RetryAfterSeconds);
+        }
+
         var user = _config.Security.Users
             .FirstOrDefault(u => u.Username.Equals(username, StringComparison.OrdinalIgnoreCase));
 
         if (user is null)
         {
+            _failedLoginThrottle.RecordFailure(username);
             _logger.LogWarning("Authentication failed: user '{Username}' not found", username);
             EmitLoginEvent(
                 eventType: TenantSecurityEventType.LoginFailed,
@@ -54,8 +80,9 @@ public sealed class UserAuthenticationService(
         }
 
         var passwordHash = ComputeSha256Hash(password);
-        if (!string.Equals(passwordHash, user.PasswordHash, StringComparison.OrdinalIgnoreCase))
+        if (!PasswordHashMatches(passwordHash, user.PasswordHash))
         {
+            _failedLoginThrottle.RecordFailure(username);
             _logger.LogWarning("Authentication failed: invalid password for user '{Username}'", username);
             EmitLoginEvent(
                 eventType: TenantSecurityEventType.LoginFailed,
@@ -71,6 +98,10 @@ public sealed class UserAuthenticationService(
         var role = ParseRole(user.Role);
         var tenantScope = BuildTenantScope(user, role);
         var token = _tokenService.GenerateToken(username, sessionId, user.Role, tenantScope);
+
+        // A successful sign-in clears the failure history so a legitimate user who mistyped a few times
+        // is not locked out later in the same window.
+        _failedLoginThrottle.RecordSuccess(username);
 
         _logger.LogInformation(
             "User '{Username}' authenticated successfully with role '{Role}' and tenant '{TenantId}' scope",
@@ -215,6 +246,29 @@ public sealed class UserAuthenticationService(
         return Convert.ToHexStringLower(hashBytes);
     }
 
+    /// <summary>
+    /// Compares a computed password hash against the configured one in fixed time.
+    /// </summary>
+    /// <param name="computedHash">Lower-case hex hash of the submitted password.</param>
+    /// <param name="configuredHash">Hash from server configuration, any hex case.</param>
+    /// <returns><see langword="true"/> when the hashes match.</returns>
+    /// <remarks>
+    /// Hardening: a byte-at-a-time equality check returns sooner on the first mismatching character, which
+    /// leaks how much of a guess was correct. Hex case is folded first so configurations that stored an
+    /// upper-case hash keep authenticating exactly as before.
+    /// </remarks>
+    private static bool PasswordHashMatches(string computedHash, string? configuredHash)
+    {
+        if (string.IsNullOrWhiteSpace(configuredHash))
+        {
+            return false;
+        }
+
+        var computed = Encoding.ASCII.GetBytes(computedHash.ToLowerInvariant());
+        var configured = Encoding.ASCII.GetBytes(configuredHash.Trim().ToLowerInvariant());
+        return CryptographicOperations.FixedTimeEquals(computed, configured);
+    }
+
     private void EmitLoginEvent(
         TenantSecurityEventType eventType,
         string tenantId,
@@ -253,6 +307,15 @@ public sealed class AuthenticationResult
     /// <summary>Error message (only set on failure).</summary>
     public string? ErrorMessage { get; private init; }
 
+    /// <summary>
+    /// Gets a value indicating whether the attempt was refused because the principal is locked out after
+    /// repeated failures (<see cref="FailedLoginThrottle"/>).
+    /// </summary>
+    public bool IsThrottled { get; private init; }
+
+    /// <summary>Gets the seconds the caller has to wait before another attempt is accepted.</summary>
+    public int RetryAfterSeconds { get; private init; }
+
     /// <summary>Creates a successful authentication result.</summary>
     public static AuthenticationResult Succeeded(string token, DatabaseRole role) => new()
     {
@@ -266,5 +329,17 @@ public sealed class AuthenticationResult
     {
         IsAuthenticated = false,
         ErrorMessage = errorMessage,
+    };
+
+    /// <summary>
+    /// Creates a result for a principal that is temporarily locked out after repeated failed attempts.
+    /// </summary>
+    /// <param name="retryAfterSeconds">Seconds until the next attempt is accepted.</param>
+    public static AuthenticationResult Throttled(int retryAfterSeconds) => new()
+    {
+        IsAuthenticated = false,
+        IsThrottled = true,
+        RetryAfterSeconds = retryAfterSeconds,
+        ErrorMessage = "Too many failed attempts; try again later",
     };
 }

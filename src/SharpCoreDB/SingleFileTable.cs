@@ -2531,10 +2531,17 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
         if (op == null || opIndex < 0)
         {
-            // ✅ Issue #348: fail closed — an unrecognized condition must NOT accept every
-            // row (the old "return true" turned malformed/unsupported predicates into a
-            // tautology that silently returned the whole table).
-            return false;
+            // Issue #348 made this fail closed; it must fail *loudly*. An unrecognised predicate — `MATCH(x) AGAINST(y)`
+            // is the shape a studio's keyword filter produces — silently matched no row, so a filter the engine cannot
+            // answer looked like "no data". SQLite reports "no such function: MATCH"; do the same, and keep the two
+            // table implementations (directory and single file) answering alike.
+            if (SqlScalarExpression.TryParse(condition, out var predicate)
+                && SqlScalarExpression.Evaluate(predicate, row) is bool predicateValue)
+            {
+                return predicateValue;
+            }
+
+            throw new InvalidOperationException($"WHERE predicate is not supported: {condition}");
         }
 
         var columnName = condition[..opIndex].Trim();

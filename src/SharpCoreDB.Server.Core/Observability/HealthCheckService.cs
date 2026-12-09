@@ -4,6 +4,7 @@
 // </copyright>
 
 using System.Diagnostics;
+using Microsoft.Extensions.Logging;
 
 namespace SharpCoreDB.Server.Core.Observability;
 
@@ -15,11 +16,20 @@ namespace SharpCoreDB.Server.Core.Observability;
 public sealed class HealthCheckService(
     DatabaseRegistry databaseRegistry,
     SessionManager sessionManager,
-    MetricsCollector metricsCollector)
+    MetricsCollector metricsCollector,
+    ILogger<HealthCheckService> logger)
 {
+    /// <summary>
+    /// Upper bound on reported database failures. Tenant databases are registered at runtime, so the list
+    /// is not bounded by the configuration file and an unbounded payload would be a self-inflicted flood on
+    /// a health poller.
+    /// </summary>
+    public const int MaxReportedDatabaseErrors = 32;
+
     private readonly DatabaseRegistry _databaseRegistry = databaseRegistry;
     private readonly SessionManager _sessionManager = sessionManager;
     private readonly MetricsCollector _metricsCollector = metricsCollector;
+    private readonly ILogger<HealthCheckService> _logger = logger;
     private readonly Stopwatch _uptime = Stopwatch.StartNew();
 
     /// <summary>
@@ -48,8 +58,19 @@ public sealed class HealthCheckService(
             }
             catch (Exception ex)
             {
-                dbErrors.Add($"Database '{dbName}' error: {ex.Message}");
+                // Hardening: the exception text names the database path and, for an encrypted database, the
+                // key reference. /api/v1/health/detailed is anonymous, so the payload carries a stable reason
+                // and the exception stays in the log with its stack trace.
+                _logger.LogError(ex, "Health check could not open database '{DatabaseName}'", dbName);
+                dbErrors.Add($"Database '{dbName}' could not be opened");
             }
+        }
+
+        if (dbErrors.Count > MaxReportedDatabaseErrors)
+        {
+            var hidden = dbErrors.Count - MaxReportedDatabaseErrors;
+            dbErrors.RemoveRange(MaxReportedDatabaseErrors, hidden);
+            dbErrors.Add($"{hidden} more databases could not be opened");
         }
 
         // Memory metrics

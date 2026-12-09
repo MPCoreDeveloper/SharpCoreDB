@@ -376,6 +376,7 @@ builder.Services.AddHostedService<SharpCoreDB.Server.SessionReaperService>();
 builder.Services.AddSingleton<SharpCoreDB.Server.Core.Tenancy.DatabaseBackupService>();
 builder.Services.AddHostedService<SharpCoreDB.Server.DatabaseBackupSchedulerService>();
 builder.Services.AddSingleton<RbacService>();
+builder.Services.AddSingleton<FailedLoginThrottle>();
 builder.Services.AddSingleton<UserAuthenticationService>();
 builder.Services.AddSingleton<TenantAccessAuditStore>();
 builder.Services.AddSingleton<TenantSecurityAuditStore>();
@@ -490,10 +491,14 @@ app.MapGet("/api/v1/health/detailed", (HealthCheckService healthService, Startup
 {
     if (!startupState.IsReady)
     {
+        // Hardening: this endpoint is anonymous, and the startup failure is an exception message that names
+        // the database and its path (a corrupt file, a missing key, a misconfigured storage mode). A probe
+        // needs to know that startup failed and that it is not a transient state; it does not need the text,
+        // which stays in the log where it was written with the stack trace.
         return Results.Json(new
         {
             status = startupState.ErrorMessage is null ? "starting" : "failed",
-            error = startupState.ErrorMessage,
+            errorCode = startupState.ErrorMessage is null ? "STARTUP_IN_PROGRESS" : "STARTUP_FAILED",
         }, statusCode: StatusCodes.Status503ServiceUnavailable);
     }
 
@@ -506,7 +511,7 @@ app.MapGet("/api/v1/health/detailed", (HealthCheckService healthService, Startup
 .Produces(StatusCodes.Status503ServiceUnavailable);
 
 // Start the server
-Log.Information("Starting SharpCoreDB Server v1.7.0");
+Log.Information("Starting SharpCoreDB Server v{Version}", ProductVersion.Current);
 Log.Information("🔒 Security Features:");
 Log.Information("  • Security Headers (SafeWebCore): HSTS / X-Content-Type-Options / Referrer-Policy / Server removal");
 Log.Information("  • Web Admin CSP: Nonce-based (active at /admin when EnableWebAdmin = true)");

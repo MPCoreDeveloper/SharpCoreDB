@@ -445,6 +445,16 @@ public sealed class DatabaseService(
             throw new RpcException(new Status(StatusCode.InvalidArgument, "SQL is required."));
         }
 
+        // Hardening: refuse an oversized statement before it is parsed and compiled. gRPC's message limit is a
+        // transport guard; a 20 MB statement that passes it still costs the engine a full parse and plan.
+        if (!RequestLimits.IsStatementLengthAllowed(request.Sql))
+        {
+            _metricsCollector.RecordFailedRequest(method, RequestLimits.StatementTooLongCode);
+            throw new RpcException(new Status(
+                StatusCode.InvalidArgument,
+                $"SQL exceeds the {RequestLimits.MaxStatementLength} character limit."));
+        }
+
         var sql = request.Sql;
 
         // Issue #564: while another session owns the database's storage transaction, any read — a plain
@@ -701,6 +711,22 @@ public sealed class DatabaseService(
                 context.Method,
                 context.CancellationToken)
             .ConfigureAwait(false);
+
+        // Hardening (bug fix): an empty statement used to reach the engine and surface as Internal, and an
+        // oversized one as a long parse. Both are client errors and answer InvalidArgument.
+        if (string.IsNullOrWhiteSpace(request.Sql))
+        {
+            _metricsCollector.RecordFailedRequest(method, "INVALID_ARGUMENT");
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "SQL is required."));
+        }
+
+        if (!RequestLimits.IsStatementLengthAllowed(request.Sql))
+        {
+            _metricsCollector.RecordFailedRequest(method, RequestLimits.StatementTooLongCode);
+            throw new RpcException(new Status(
+                StatusCode.InvalidArgument,
+                $"SQL exceeds the {RequestLimits.MaxStatementLength} character limit."));
+        }
 
         await using var connection = await session.DatabaseInstance.GetConnectionAsync(context.CancellationToken);
 

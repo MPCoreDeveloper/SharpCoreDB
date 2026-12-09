@@ -193,7 +193,10 @@ leaves this section enabled), and that combination must not be read as a duplica
 
 **`Users[]`** — `Username` (required), `PasswordHash` (required, **SHA-256 hex**, not plaintext),
 `Role` (`admin` | `writer` | `reader`, default `reader`), `TenantId` (default `default`),
-`AllowedDatabases` (default `["*"]`), `ScopeVersion` (default `1`).
+`AllowedDatabases` (default empty = wildcard; **a configured list is authoritative**), `ScopeVersion` (default `1`).
+The `AllowedDatabases` default used to be `["*"]`, and because the configuration binder *adds* JSON array items to the
+list a property starts with, `"AllowedDatabases": ["master"]` produced `["*", "master"]` — a scoped user silently had
+wildcard access. Leave the property out for wildcard access.
 
 **`CertificateRoleMappings[]`** — `Thumbprint` (required, SHA-256 hex, case-insensitive),
 `Role` (default `reader`), `Description`.

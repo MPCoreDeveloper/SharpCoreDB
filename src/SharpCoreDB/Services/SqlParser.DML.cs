@@ -153,7 +153,9 @@ public partial class SqlParser
         long classifyStart = Diagnostics.WritePathProfiler.Stamp();
 
         // ✅ C# 15: Use pattern matching with ordinal string comparison
-        var firstWord = parts[0].ToUpperInvariant();
+        // A single-word statement keeps its terminator through the whitespace split (`VACUUM;` is one token), so the
+        // keyword is trimmed before dispatch: SQLite accepts the terminator and a studio sends it.
+        var firstWord = parts[0].ToUpperInvariant().TrimEnd(';');
         var secondWord = parts.Length > 1 ? parts[1].ToUpperInvariant() : string.Empty;
 
         Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.Classify, classifyStart);
@@ -2535,18 +2537,33 @@ public partial class SqlParser
     }
 
     /// <summary>
-    /// VACUUM command stub - adds compaction logging.
+    /// Executes <c>VACUUM</c> or <c>VACUUM &lt;table&gt;</c>.
     /// </summary>
+    /// <param name="parts">Statement tokens.</param>
+    /// <remarks>
+    /// Directory-mode storage is one file per table and has no page-level fragmentation yet, so there is nothing to
+    /// compact: the statement validates its optional table argument and succeeds, the way SQLite's <c>VACUUM;</c>
+    /// succeeds once it has rewritten the file. It used to require a table name — so valid SQLite <c>VACUUM;</c>
+    /// threw "VACUUM requires a table name" and a studio's maintenance button answered 500 — and it announced the
+    /// result on stdout, which a server-side library must never do.
+    /// </remarks>
     private void ExecuteVacuum(string[] parts)
     {
         if (parts.Length < 2)
-            throw new InvalidOperationException("VACUUM requires a table name");
+        {
+            return;
+        }
 
-        var tableName = parts[1];
-        if (!this.tables.TryGetValue(tableName, out _))
+        var tableName = parts[1].Trim().TrimEnd(';').Trim('"', '\'', '[', ']', '`');
+        if (tableName.Length == 0)
+        {
+            return;
+        }
+
+        if (!tables.TryGetValue(tableName, out _))
+        {
             throw new InvalidOperationException($"Table {tableName} does not exist");
-
-        Console.WriteLine($"VACUUM: {tableName} - compaction completed");
+        }
     }
 
     /// <summary>

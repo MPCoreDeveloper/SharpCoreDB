@@ -12,6 +12,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > retention and the incremental/differential kinds remain and are tracked in #612.
 
 ### Security
+- **Server hardening: a configured tenant scope silently failed open (`AllowedDatabases` could not restrict anything).**
+  The configuration binder *adds* JSON array items to the list a property is initialized with, so a user configured as
+  `"AllowedDatabases": ["master"]` came out as `["*", "master"]` — the wildcard default survived and won. A reader
+  who was meant to see one database could `GET /api/v1/databases` and enumerate every database, read any database's
+  schema, and reach them over gRPC. The default is now empty (`[]`, resolved to `["*"]` only when nothing is
+  configured, in `UserAuthenticationService.BuildTenantScope`), so a configured scope is authoritative. Pinned by
+  `SecurityHardeningTests.ConfigurationBinding_ConfiguredAllowedDatabases_IsAuthoritative` (fails on the old
+  default) and `Authenticate_UserScopedToOneDatabase_TokenDoesNotGrantAnother`. Verified live: `GET /api/v1/databases`
+  for a reader scoped to `master` returned `other,master` before and `master` after.
+- **`GET /api/v1/schema` and `GET /api/v1/databases` skipped authorization.** Schema resolution went straight to the
+  registry, so any authenticated principal — any role, any tenant — could read another database's table names,
+  columns, keys, constraints and generated DDL (`?database=other` answered 200). Both endpoints now run the same
+  two-layer check as a read (tenant policy + per-database grants): the schema path through `ResolveSessionAsync`, the
+  list through the new `TenantAuthorizationPolicyService.FilterAccessibleDatabases` (denials are audited like any
+  other). Verified live: `?database=other` for a scoped reader answers 403.
+- **Per-principal login lockout (`FailedLoginThrottle`).** The server rate-limited requests per client IP, which does
+  not stop a slow or distributed password guess against one account: 5 failures inside 5 minutes now lock that
+  principal for 60 seconds, `POST /api/v1/auth/login` answers `429` with `Retry-After` and code `LOGIN_THROTTLED`
+  instead of another `401`, a correct password is refused while the lockout lasts, and a successful sign-in clears the
+  history. The audit trail records `LOGIN_THROTTLED`; the tracked-principal dictionary is bounded (10 000) and never
+  evicts an active lockout. Pinned by 5 `SecurityHardeningTests` cases.
+- **Password hashes are compared in constant time** (`CryptographicOperations.FixedTimeEquals`) instead of a
+  byte-at-a-time `string.Equals`, so a mismatching guess no longer returns earlier than a nearly-matching one. Hex case
+  is folded first, so a configuration that stored an upper-case hash keeps authenticating (pinned).
+- **Request-size limits are shared by every protocol (`RequestLimits`).** A statement over 1 MiB, a batch over 1 000
+  statements or 4 MiB now answers `400 SQL_TOO_LONG` / `400 BATCH_TOO_LARGE` on REST and `InvalidArgument` on gRPC,
+  before the parser and the planner see it. Kestrel's 30 MB body limit was the only guard, and it lets a 20 MB
+  statement through to a full parse.
+- **The anonymous diagnostics payload no longer carries exception text.** `/api/v1/health/detailed` and
+  `/api/v1/health` reported the raw startup failure message (database name, path, key reference) and a per-database
+  `ex.Message`; they now report `errorCode: STARTUP_FAILED` / `STARTUP_IN_PROGRESS` and
+  `Database 'x' could not be opened`, with the exception logged server-side, and the per-database list is capped at
+  32 entries (tenant databases are registered at runtime, so the list is not bounded by the config file).
+- **Failed-statement log lines no longer copy the statement.** `REST query failed: {Sql}` wrote the whole statement —
+  a failed `INSERT INTO users VALUES ('secret')` put the literal in the log and every aggregator behind it. The log now
+  records a fixed class (`READ`/`WRITE`/`DDL`/`OTHER`) and the length as a number, so a statement can neither leak a
+  literal nor forge a log entry (CodeQL flagged the previous shape as "Log entries created from user input"); the
+  engine's own exception still carries the position. Startup also logs the real version
+  (`ProductVersion.Current`) instead of the literal `v1.7.0`.
+### Fixed
+- **A `WHERE` predicate the engine cannot evaluate no longer matches the whole table (directory mode) or nothing
+  (single file).** `SELECT … WHERE MATCH(title) AGAINST('engine')` is two top-level tokens: the directory evaluator
+  fell through to `return true` and returned **every** row, so a keyword filter looked like it matched everything,
+  while the single-file evaluator failed closed and returned **no** row. Both now try the predicate as a boolean
+  expression and otherwise raise `WHERE predicate is not supported: …`, the way SQLite answers
+  "no such function: MATCH" (an unimplemented clause is an error, not a wildcard). The single-column truth test
+  (`WHERE is_active`, linq2db's shape) is unchanged. Pinned by
+  `WherePredicateDiscriminatingTests.WhereMatchAgainst_FailsLoudlyInsteadOfReturningEveryRow` (both modes fail without
+  the fix) and `WhereSingleColumnTruthTest_StillFiltersInsteadOfMatchingEverything`. Through the server the clause now
+  yields an empty result set instead of the whole table; the scan wrapper above the evaluator does not propagate the
+  message to the client, which is fail-closed and is tracked separately.
+- **`VACUUM` is valid SQLite and used to throw.** `VACUUM;` answered "VACUUM requires a table name" (a 500 through
+  `POST /api/v1/execute`, because a single-word statement keeps its terminating `;` through the whitespace split), and
+  `VACUUM <table>` announced the result on `Console.WriteLine` — a server-side library must not write to stdout.
+  Directory storage has no page-level fragmentation to compact, so the statement now accepts the optional table name,
+  validates it when present, and succeeds; the keyword is trimmed before dispatch so `VACUUM;` reaches the handler.
+  Pinned by `SqlVacuumTests` (3 of 4 cases fail without the fix).
+- **`POST /api/v1/execute` and the gRPC `ExecuteNonQuery` rejected an empty statement as an internal error.** An empty
+  or whitespace-only `sql` reached the engine and came back as `500 EXECUTE_ERROR` / `Internal` with an engine message;
+  `POST /api/v1/query` already answered `400 INVALID_SQL`. Both now validate before touching the database. Pinned by
+  `SecurityHardeningTests.ExecuteNonQuery_EmptyStatement_IsInvalidArgumentNotInternal` plus the oversized-statement
+  pair (3 of 12 new cases fail without the fix: `Internal` instead of `InvalidArgument`).
+
 - **A table name can no longer reach outside the database directory (`S2083`, BLOCKER — real, not a false positive).**
   A directory-mode table is one file, `<database directory>/<name>.dat` (or `.pages`), and both the `CREATE TABLE` name
   and the `ALTER TABLE … RENAME TO` target came straight from the statement: `CREATE TABLE "../x" (…)` wrote `x.dat`

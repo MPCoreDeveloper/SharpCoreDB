@@ -12,6 +12,7 @@ using SharpCoreDB.Server.Core.Observability;
 using SharpCoreDB.Server.Core.Security;
 using SharpCoreDB.Server.Core.Tenancy;
 using System.Diagnostics;
+using System.Globalization;
 
 namespace SharpCoreDB.Server;
 
@@ -56,6 +57,16 @@ public sealed class DatabaseController(
         if (string.IsNullOrWhiteSpace(request.Sql))
         {
             return BadRequest(new ErrorResponse { Error = "SQL is required", Code = "INVALID_SQL", Details = "Query SQL cannot be empty" });
+        }
+
+        if (!RequestLimits.IsStatementLengthAllowed(request.Sql))
+        {
+            return BadRequest(new ErrorResponse
+            {
+                Error = "SQL statement is too long",
+                Code = RequestLimits.StatementTooLongCode,
+                Details = $"Statements are limited to {RequestLimits.MaxStatementLength} characters",
+            });
         }
 
         var (db, session, error) = await ResolveSessionAsync(request.Database, DatabasePermission.Select, cancellationToken);
@@ -114,7 +125,7 @@ public sealed class DatabaseController(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "REST query failed: {Sql}", request.Sql);
+            logger.LogError(ex, "REST query failed ({StatementClass}, {StatementLength} chars)", ClassifyStatement(request.Sql), request.Sql.Length);
             metricsCollector.RecordFailedRequest("REST/query", "QUERY_ERROR");
             return StatusCode(500, new ErrorResponse { Error = "Query execution failed", Code = "QUERY_ERROR", Details = ex.Message });
         }
@@ -137,6 +148,23 @@ public sealed class DatabaseController(
         CancellationToken cancellationToken = default)
     {
         var start = Stopwatch.GetTimestamp();
+
+        // Hardening (bug fix): /execute accepted an empty statement and let the engine throw, so a client
+        // mistake surfaced as a 500 with an internal message instead of the 400 /query already returned.
+        if (string.IsNullOrWhiteSpace(request.Sql))
+        {
+            return BadRequest(new ErrorResponse { Error = "SQL is required", Code = "INVALID_SQL", Details = "Statement SQL cannot be empty" });
+        }
+
+        if (!RequestLimits.IsStatementLengthAllowed(request.Sql))
+        {
+            return BadRequest(new ErrorResponse
+            {
+                Error = "SQL statement is too long",
+                Code = RequestLimits.StatementTooLongCode,
+                Details = $"Statements are limited to {RequestLimits.MaxStatementLength} characters",
+            });
+        }
 
         var (db, session, error) = await ResolveSessionAsync(request.Database, DatabasePermission.Insert, cancellationToken);
         if (error is not null) return error;
@@ -182,7 +210,7 @@ public sealed class DatabaseController(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "REST execute failed: {Sql}", request.Sql);
+            logger.LogError(ex, "REST execute failed ({StatementClass}, {StatementLength} chars)", ClassifyStatement(request.Sql), request.Sql.Length);
             metricsCollector.RecordFailedRequest("REST/execute", "EXECUTE_ERROR");
             return StatusCode(500, new ErrorResponse { Error = "Execute failed", Code = "EXECUTE_ERROR", Details = ex.Message });
         }
@@ -209,6 +237,16 @@ public sealed class DatabaseController(
         if (request.Statements is not { Length: > 0 })
         {
             return BadRequest(new ErrorResponse { Error = "No statements", Code = "EMPTY_BATCH", Details = "Batch requires at least one statement" });
+        }
+
+        if (!RequestLimits.IsBatchAllowed(request.Statements))
+        {
+            return BadRequest(new ErrorResponse
+            {
+                Error = "Batch is too large",
+                Code = RequestLimits.BatchTooLargeCode,
+                Details = $"A batch accepts at most {RequestLimits.MaxBatchStatements} statements and {RequestLimits.MaxBatchLength} characters",
+            });
         }
 
         var (db, session, error) = await ResolveSessionAsync(request.Database, DatabasePermission.Insert, cancellationToken);
@@ -277,10 +315,14 @@ public sealed class DatabaseController(
         CancellationToken cancellationToken = default)
     {
         var databaseName = database ?? "master";
-        var db = databaseRegistry.GetDatabase(databaseName);
-        if (db is null)
+
+        // Hardening: a schema is database content, so it goes through the same two-layer authorization as a read
+        // (tenant policy + per-database grants). The endpoint used to resolve the database straight from the
+        // registry, so any authenticated principal could read another tenant's table names, columns, keys and DDL.
+        var (db, session, error) = await ResolveSessionAsync(databaseName, DatabasePermission.Select, cancellationToken);
+        if (error is not null)
         {
-            return BadRequest(new ErrorResponse { Error = "Database not found", Code = "DATABASE_NOT_FOUND", Details = $"Database '{databaseName}' does not exist" });
+            return error;
         }
 
         try
@@ -328,6 +370,13 @@ public sealed class DatabaseController(
             logger.LogError(ex, "Schema retrieval failed for '{Database}'", databaseName);
             return StatusCode(500, new ErrorResponse { Error = "Schema retrieval failed", Code = "SCHEMA_ERROR", Details = ex.Message });
         }
+        finally
+        {
+            if (session is not null)
+            {
+                await sessionManager.RemoveSessionAsync(session.SessionId, cancellationToken);
+            }
+        }
     }
 
     private static RestConstraintInfo ToRestConstraint(SharpCoreDB.DataStructures.ConstraintDescriptor constraint) => new()
@@ -350,7 +399,15 @@ public sealed class DatabaseController(
     [ProducesResponseType(typeof(DatabaseListResponse), 200)]
     public IActionResult ListDatabases()
     {
-        var databases = databaseRegistry.DatabaseNames.Select(name =>
+        // Hardening: the list is filtered by the same tenant/grant policy as a read, so a reader in one tenant
+        // cannot enumerate the other tenants' database names.
+        var visible = tenantAuthorizationPolicyService.FilterAccessibleDatabases(
+            User,
+            databaseRegistry.DatabaseNames,
+            protocol: "REST",
+            operation: HttpContext.Request.Path);
+
+        var databases = visible.Select(name =>
         {
             var db = databaseRegistry.GetDatabase(name);
             return new DatabaseInfo
@@ -387,6 +444,22 @@ public sealed class DatabaseController(
 
         var sessionId = Guid.NewGuid().ToString();
         var result = authService.Authenticate(request.Username, request.Password, sessionId);
+
+        if (result.IsThrottled)
+        {
+            // Hardening: a locked-out principal answers 429 with Retry-After instead of another 401, so a
+            // legitimate client knows to back off and a password guesser gains nothing per attempt.
+            Response.Headers.RetryAfter = result.RetryAfterSeconds.ToString(CultureInfo.InvariantCulture);
+
+            return StatusCode(
+                StatusCodes.Status429TooManyRequests,
+                new ErrorResponse
+                {
+                    Error = "Too many failed login attempts",
+                    Code = "LOGIN_THROTTLED",
+                    Details = $"Retry after {result.RetryAfterSeconds} seconds",
+                });
+        }
 
         if (!result.IsAuthenticated)
         {
@@ -430,7 +503,9 @@ public sealed class DatabaseController(
                 TotalDatabases = databaseRegistry.DatabaseNames.Count,
                 DatabasesOnline = 0,
                 ErrorRatePercent = 0,
-                LastFailureCode = startupState.ErrorMessage ?? string.Empty,
+                // Hardening: this endpoint is anonymous. The startup failure text is an exception message
+                // (database name and path), so the payload carries a stable code and the text stays in the log.
+                LastFailureCode = startupState.ErrorMessage is null ? "STARTUP_IN_PROGRESS" : "STARTUP_FAILED",
                 Uptime = ServerUptime.Elapsed.ToString(@"d\.hh\:mm\:ss"),
                 Checks = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                 {
@@ -703,6 +778,46 @@ public sealed class DatabaseController(
                 Reason = e.Reason,
             }).ToArray(),
         });
+    }
+
+    /// <summary>
+    /// Classifies a statement for a log line without copying any of its text into the log.
+    /// </summary>
+    /// <param name="sql">Statement that failed, possibly <see langword="null"/>.</param>
+    /// <returns>One of a fixed set of classes: <c>READ</c>, <c>WRITE</c>, <c>DDL</c>, <c>OTHER</c>, <c>EMPTY</c>.</returns>
+    /// <remarks>
+    /// Hardening: the previous log lines wrote the full statement, so a failed
+    /// <c>INSERT INTO users VALUES ('secret')</c> put a literal credential into the server log and every aggregator
+    /// behind it. The class is chosen from a fixed set of literals — never a substring of the statement — so a
+    /// statement cannot forge a log entry, and the length is passed as a number.
+    /// </remarks>
+    private static string ClassifyStatement(string? sql)
+    {
+        if (string.IsNullOrWhiteSpace(sql))
+        {
+            return "EMPTY";
+        }
+
+        var index = 0;
+        while (index < sql.Length && (char.IsWhiteSpace(sql[index]) || sql[index] == '('))
+        {
+            index++;
+        }
+
+        var start = index;
+        while (index < sql.Length && char.IsLetter(sql[index]))
+        {
+            index++;
+        }
+
+        return (index > start ? sql[start..index].ToUpperInvariant() : string.Empty) switch
+        {
+            "SELECT" or "WITH" or "EXPLAIN" or "SHOW" or "PRAGMA" => "READ",
+            "INSERT" or "UPDATE" or "DELETE" or "MERGE" or "UPSERT" or "REPLACE" => "WRITE",
+            "CREATE" or "ALTER" or "DROP" or "TRUNCATE" or "RENAME" => "DDL",
+            "" => "OTHER",
+            _ => "OTHER",
+        };
     }
 
     /// <summary>
@@ -1258,3 +1373,4 @@ public sealed record TenantSecurityAuditItem
     /// <summary>Decision reason.</summary>
     public required string Reason { get; init; }
 }
+

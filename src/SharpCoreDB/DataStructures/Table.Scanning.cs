@@ -309,7 +309,17 @@ public partial class Table
                 return truth;
             }
 
-            return true;
+            // A predicate this evaluator cannot split — `MATCH(title) AGAINST('engine')` is two tokens — used to fall
+            // through to `return true` and match every row, so a filter the engine cannot answer returned the whole
+            // table: a wrong answer, not a missing feature. Evaluate it as a boolean expression and refuse anything
+            // else, the way SQLite reports "no such function" instead of ignoring the clause.
+            if (SqlScalarExpression.TryParse(where, out var predicate)
+                && SqlScalarExpression.Evaluate(predicate, row) is bool predicateValue)
+            {
+                return predicateValue;
+            }
+
+            throw new InvalidOperationException($"WHERE predicate is not supported: {where}");
         }
 
         // ✅ Issue #348: split compound conditions on top-level AND/OR and evaluate each

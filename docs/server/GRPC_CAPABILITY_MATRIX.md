@@ -53,7 +53,7 @@ a client can branch on it.
 | `SharpCoreDB.VectorSearch` | `VectorSearch` RPC | `CREATE VECTOR INDEX` + SQL | single searches only (`VectorSearchBatch` is `UNIMPLEMENTED`) |
 | `SharpCoreDB.Graph` | local-only | graph tables are SELECT-able | `GraphTraverse`/`GraphShortestPath` are `UNIMPLEMENTED` |
 | `SharpCoreDB.Graph.Advanced` | local-only | graph tables are SELECT-able | community detection and centrality run in-process |
-| `SharpCoreDB.Search` | local-only | full-text SQL (`MATCH`, full-text index) | no dedicated RPC |
+| `SharpCoreDB.Search` | local-only | none — the core parser does not implement `MATCH … AGAINST`, and since 2026-12-09 it refuses the clause instead of silently matching every row | no dedicated RPC |
 | `SharpCoreDB.HybridSearch` | local-only (vector leg via `VectorSearch`) | the vector leg through SQL | fusion/routing options are not exposed over gRPC |
 | Time-series | local-only | the time-series tables are ordinary tables | archival/tiering controls are in-process only |
 
@@ -75,9 +75,38 @@ A feature is only advertised when the matching RPC answers — that is what the 
 |---|---|
 | gRPC over HTTPS (HTTP/2, optional HTTP/3) | flagship; the matrix above |
 | Binary TCP | handshake, query, non-query and DDL |
-| REST (`/api/v1/*`) | query, execute, batch, schema (#574), health, metrics, databases |
+| REST (`/api/v1/*`) | query, execute, batch, schema (#574), health, metrics, databases (filtered to the caller's grants), management activity (#573), tenant audits, backups (full/incremental/differential, #572) |
 | WebSocket | streaming query results |
 | PostgreSQL wire | catalog (`pg_catalog`, `information_schema`) and query forwarding |
+
+## What a studio (SCDMS) needs — verified 2026-12-09
+
+SCDMS's capability contract (`CapabilityContractBuilder`) reports five features as `Unknown` and its roadmap lists
+four Operate gaps. All of them were checked against a running server on 2026-12-09 (two databases, an admin token and
+a reader scoped to one database):
+
+| Studio need | SharpCoreDB surface | State |
+|---|---|---|
+| Query, parameters, browse, edit | REST `/query`, `/execute`, `/batch`; gRPC `ExecuteQuery` (+`parameters`), `ExecuteNonQuery` | available |
+| Transactions, safe mode | gRPC `Begin/Commit/RollbackTransaction`; REST per-request session | available (one storage transaction at a time, #560) |
+| Schema, ER, typed designer | REST `/schema?includeScripts=true`, gRPC `GetSchema` | available, **including foreign keys and checks**: `constraints=[PRIMARY KEY, NOT NULL, CHECK, FOREIGN KEY]` and the round-trip script contains `FOREIGN KEY` and `CHECK` |
+| DDL execution | `ExecuteNonQuery` with the DDL (`CreateTable`/`AlterTable`/… are `UNIMPLEMENTED`) | available via SQL |
+| Analytics (group-by, windows) | SQL aggregates/window functions through `ExecuteQuery` | available via SQL; `ExecuteAnalytics` is `UNIMPLEMENTED` |
+| Full-text / hybrid search | `SharpCoreDB.Search` (in-process BM25); the core SQL parser does not implement `MATCH … AGAINST` and now refuses it instead of matching every row | **local-only**; the Search Studio needs the package in-process |
+| Vector search | gRPC `VectorSearch`; SQL `CREATE VECTOR INDEX` | available (single search; `VectorSearchBatch` is `UNIMPLEMENTED`) |
+| Graph traversal | graph tables are SELECT-able; `GraphTraverse`/`GraphShortestPath` are `UNIMPLEMENTED` | **local-only over the network** |
+| Query plan | gRPC `Explain` (versioned JSON, v1) and `QueryOptions.include_execution_plan`; SQL `EXPLAIN` | available |
+| Health, latency, storage | REST `/health`, `/health/detailed`, `/metrics`; gRPC `HealthCheck`, `GetServerInfo`, `GetMetrics` | available |
+| Active queries, blocked sessions | REST `/management/activity`, gRPC `GetActivity` (admin) | available (#573); verified `403` for a non-admin |
+| Lock waits | the engine has one storage transaction per database (#560), so the honest report is a transaction conflict, not a lock wait | available **as such**, by design |
+| Audit | REST `/tenant-access/audit`, `/tenant-security/audit`; gRPC `GetSecurityAudit` (admin) | available (#576) |
+| Backup / restore | REST `backup/start|list|restore` (kind=full|incremental|differential, `baseId` for the deltas), gRPC `StartBackup`/`ListBackups`/`RestoreBackup` | available (#572, #612) |
+| Vacuum, flush | SQL `VACUUM` through `ExecuteQuery`/`ExecuteNonQuery` | available via SQL (verified 2026-12-09) |
+| Metrics consumption | REST `/api/v1/metrics` (JSON snapshot; there is no Prometheus text endpoint in this build) | available |
+
+The two capabilities a remote studio cannot get are **graph traversal** and **`ExecuteAnalytics`**; both have a
+documented SQL/in-process path, and `ConnectResponse.supported_features` deliberately does not claim them.
+
 
 ## Keeping it honest
 

@@ -266,8 +266,18 @@ public sealed class UserConfiguration
     /// <summary>Tenant ID to embed in JWT scope claims (default: "default").</summary>
     public string TenantId { get; init; } = "default";
 
-    /// <summary>Allowed databases for JWT scope claims (default: wildcard access).</summary>
-    public List<string> AllowedDatabases { get; init; } = ["*"];
+    /// <summary>
+    /// Allowed databases for JWT scope claims. An empty list means wildcard access; a configured list is
+    /// authoritative.
+    /// </summary>
+    /// <remarks>
+    /// The default used to be <c>["*"]</c>, which made a configured scope silently fail open: the configuration
+    /// binder *adds* JSON array items to the list a property is initialized with, so
+    /// <c>"AllowedDatabases": ["master"]</c> produced <c>["*", "master"]</c> and the wildcard won. A reader
+    /// scoped to one database could then read every other database's schema and enumerate them
+    /// (<c>UserAuthenticationService.BuildTenantScope</c> resolves the empty case to <c>["*"]</c>).
+    /// </remarks>
+    public List<string> AllowedDatabases { get; init; } = [];
 
     /// <summary>JWT scope claim version emitted for this user (default: "1").</summary>
     public string ScopeVersion { get; init; } = "1";
@@ -426,3 +436,5 @@ public sealed class ProjectionRuntimeConfiguration
     /// <summary>Maximum hosted worker iterations. Null means continuous execution until cancellation.</summary>
     public int? MaxIterations { get; init; }
 }
+
+

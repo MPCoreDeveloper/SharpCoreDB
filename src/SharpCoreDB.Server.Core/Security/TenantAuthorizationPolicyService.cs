@@ -122,6 +122,41 @@ public sealed class TenantAuthorizationPolicyService(
         return FinalizeDecision(TenantAuthorizationDecision.Allow(username, tenantId, databaseName, protocol, operation));
     }
 
+    /// <summary>
+    /// Filters a database list down to the databases <paramref name="principal"/> may read.
+    /// </summary>
+    /// <param name="principal">The authenticated principal.</param>
+    /// <param name="databaseNames">Every database the server hosts.</param>
+    /// <param name="protocol">Protocol name used for auditing.</param>
+    /// <param name="operation">Operation name used for auditing.</param>
+    /// <returns>The names the principal is allowed to read, in input order.</returns>
+    /// <remarks>
+    /// <c>GET /api/v1/databases</c> used to hand every hosted database name to every authenticated principal, so a
+    /// reader in one tenant could enumerate the other tenants' databases. A name is metadata about a database, so it
+    /// is authorized with the same policy as reading the database itself. A denial here is audited like any other,
+    /// because repeated enumeration attempts are exactly what the audit trail is for.
+    /// </remarks>
+    public IReadOnlyList<string> FilterAccessibleDatabases(
+        ClaimsPrincipal principal,
+        IEnumerable<string> databaseNames,
+        string protocol,
+        string operation)
+    {
+        ArgumentNullException.ThrowIfNull(principal);
+        ArgumentNullException.ThrowIfNull(databaseNames);
+
+        var allowed = new List<string>();
+        foreach (var databaseName in databaseNames)
+        {
+            if (AuthorizeDatabaseAccess(principal, databaseName, DatabasePermission.Select, protocol, operation).IsAllowed)
+            {
+                allowed.Add(databaseName);
+            }
+        }
+
+        return allowed;
+    }
+
     private TenantAuthorizationDecision FinalizeDecision(TenantAuthorizationDecision decision)
     {
         ArgumentNullException.ThrowIfNull(decision);
