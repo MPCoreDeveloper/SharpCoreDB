@@ -1,4 +1,4 @@
-# SharpCoreDB Feature Matrix (2.3.5)
+# SharpCoreDB Feature Matrix (2.3.6)
 
 > Consolidated feature coverage by package, current for **2.3.5** (`master`, net11.0 / C# 15);
 > the v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
@@ -118,26 +118,30 @@
 | DDL | `CREATE TABLE … DEFAULT` (constants, folded constants, `CURRENT_TIMESTAMP`/`GETDATE`/`GETUTCDATE`/`NEWID`/`NEWSEQUENTIALID`) parsed, enforced and persisted on both layouts; column-level `REFERENCES`; `ALTER TABLE` ADD/DROP/RENAME COLUMN and `RENAME TO` persisted on both layouts, with existing rows rewritten under the new column set. |
 | Paging and ordering | `LIMIT n`, `LIMIT n OFFSET m`, `LIMIT m, n`, `LIMIT -1 OFFSET m`, `LIMIT 0`; a bare `OFFSET` is rejected (SQLite's syntax error) rather than ignored; `ORDER BY` reads the whole list — direction, expressions, aliases, ordinals, `COLLATE`, `NULLS FIRST|LAST`, quoted identifiers; clause keywords are matched case-insensitively. |
 
-## Server mode (2.3.2 – 2.3.5)
+## Server mode (2.3.2 – 2.3.6)
 
 | Surface | Contract |
 |---------|----------|
 | gRPC transactions | `BeginTransaction` is logical — two sessions can begin concurrently. The first write takes the database's single storage transaction (per-database `DatabaseTransactionGate`); `CommitTransaction` persists it, `RollbackTransaction` discards it, and every other statement serializes behind the owner so it never sees uncommitted rows (#560, #564 slice 1). |
-| Session removal | a session that ends — `Disconnect`, 30-minute expiry, quota cleanup or REST — rolls back its active storage transaction before it is dropped (`SessionManager.RemoveSessionAsync`). An abandoned client no longer leaves the database in batch mode for the life of the process (#563, 2.3.5). |
+| Session removal | a session that ends — `Disconnect`, 30-minute expiry, quota cleanup or REST — rolls back its active storage transaction before it is dropped (`SessionManager.RemoveSessionAsync`). An abandoned client no longer leaves the database in batch mode for the life of the process (#563, 2.3.5). A graceful close sends `Disconnect` first, so the transaction is released immediately (#566, 2.3.6). |
 | Session reaping | `SessionReaperService` runs `CleanupExpiredSessionsAsync` every minute against the 30-minute session timeout, so the expiry path is actually scheduled (#563, 2.3.5). |
 | Catalog over gRPC | `sqlite_master`/`sqlite_schema` answered from the engine metadata, honouring the SELECT projection and `ORDER BY`, with real `CREATE` DDL (#558). |
-| Result shape | zero-row results still carry their projection (#554); column metadata reports real types (#556); `rowsAffected` is the engine's own count (#557). |
+| Result shape | zero-row results still carry their projection (#554); column metadata reports real types (#556); `rowsAffected` is the engine's own count (#557). The REST surface resolves the same projection through `QueryResultColumns` (2026-12-09), including correct ordinals. |
 | Client schema | `SharpCoreDBConnection.GetSchemaAsync` calls the `GetSchema` RPC with the session's own token (#559). |
-| Observability | `GetServerInfo` and `GetMetrics` implemented; unimplemented RPCs answer `UNIMPLEMENTED` with an actionable message (#555). |
-| Release gate | `tools/SharpCoreDB.ServerProbe` exercises a published image with only the client stack, wired into `docker-publish.yml` (#553). |
+| Observability | `GetServerInfo`, `GetMetrics`, `GetActivity`, `Explain` and `GetSecurityAudit` implemented; no RPC answers `UNIMPLEMENTED` (#555, #569, #573, #576). |
+| Backups | `StartBackup`/`ListBackups`/`RestoreBackup` over gRPC and REST `/api/v1/backup*`, full + incremental + differential, restorable as a chain (#572, #612 — merged, not yet released). |
+| Hardening (2026-12-09) | a configured `AllowedDatabases` scope is authoritative; `/api/v1/schema` and `/api/v1/databases` require the same two-layer authorization as a read; per-principal login lockout (`429` + `Retry-After`); constant-time password comparison; request limits shared by REST and gRPC (1 MiB statement, 1 000 statements / 4 MiB batch); health payloads carry an error code, never exception text; one resolver (`LogText.OneLine`) for every request-derived log value. Merged on `master`, not yet released. |
+| Release gate | `tools/SharpCoreDB.ServerProbe` exercises a published image with only the client stack, wired into `docker-publish.yml` (#553); a nightly workflow probes `sharpcoredb-server:latest` (2.3.6). |
 
 ## Quality and compatibility summary
 
-- **3,156 core tests / 0 failures / 1 skipped** at 2.3.5 (server integration 294 / 0 / 0; 17 test projects in total)
+- **3,349 core tests / 0 failures / 1 skipped** on `master` (server integration **408 / 0 / 0**; 17 test projects)
 - **Native AOT smoke test** publishes and runs successfully (CREATE/INSERT/query/StructRow/reopen, exit 0)
 - 2.x is **drop-in backward compatible** with 1.9.x — no public API breaking changes; 2.3.x add
   members and proto fields, they remove none
-- **.NET 11 / C# 15 is the `master` line (2.3.5)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
+- **.NET 11 / C# 15 is the `master` line (2.3.6)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
+- **A studio consumes it end to end:** SCDMS pins the 2.3.6 packages and every contract it advertises is verified —
+  see [`SCDMS.md`](SCDMS.md)
 
 ## Related docs
 

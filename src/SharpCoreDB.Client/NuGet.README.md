@@ -1,39 +1,39 @@
-# SharpCoreDB.Client 2.1.0
-.NET client library for `SharpCoreDB.Server`.
+# SharpCoreDB.Client 2.3.6
+.NET client library for `SharpCoreDB.Server` — the gRPC connection a studio, a service or a test harness uses.
 
+## What's new in 2.3.x
 
-## Patch updates in v1.9.5 (archived; current release 2.1.0)
-
-- ✅ **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
-- ✅ **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
-- ✅ **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
-- ✅ **NuGet dependencies updated** to their latest stable versions.
-- ✅ Aligned package metadata and version references to the synchronized 1.9.5 release line.
-- ✅ Release automation now publishes all packable SharpCoreDB packages in CI/CD.
+- **A graceful close ends the session (2.3.6)** — `CloseAsync`/`DisposeAsync` send a best-effort `Disconnect`
+  before dropping the channel, so the storage transaction the session held is released immediately instead of
+  waiting for the 30-minute reaper. A client that truly vanishes is still reclaimed by that reaper.
+- **The minted JWT comes back from `Connect` (2.3.2)** — `ConnectResponse.access_token` is bound to the session the
+  caller receives, and the client sends it as `authorization: Bearer …` on every call
+  (`SharpCoreDBConnection.AccessToken`). A `CallInvoker` constructor supports caller-owned channels.
+- **Real server transactions (2.3.3)** — `BeginTransaction`/`CommitTransaction`/`RollbackTransaction` enlist the
+  session's engine transaction, so several statements commit (or roll back) as one.
+- **Named parameters travel the wire** — `Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and
+  WebSocket, with token-aware binding (`@t` vs `@tid`).
+- **Result metadata is real** — column names *and* types, also for a zero-row result, plus `rowsAffected` on
+  non-queries and `GetSchema` for the inspector.
 
 ## Features
 
-
-- ADO.NET-style connection/command/data-reader API
-- Async query and command execution
-- Parameterized command support
-- gRPC-first connectivity model for server deployments
-
-## Changes in v1.9.5
-
-- Package/docs aligned to the synchronized `v1.9.5` release line
-- Client guidance updated for current server protocol/security defaults
+- ADO.NET-style connection/command/data-reader API with async execution
+- Parameterized commands and streaming queries
+- gRPC-first connectivity (`HTTP/2`, `HTTP/3`), TLS 1.2+ enforced by the server
+- Connection-level access token, `CallInvoker` support and caller-owned channels
 
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Client --version 2.2.0
+dotnet add package SharpCoreDB.Client --version 2.3.6
 ```
 
 ## Documentation
 
 - `docs/INDEX.md`
 - `docs/server/CLIENT_GUIDE.md`
+- `docs/SCDMS.md` — the contract a studio consumes over this client, verified per capability
 
 
 

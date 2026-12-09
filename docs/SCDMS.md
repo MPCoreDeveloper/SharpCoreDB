@@ -36,3 +36,63 @@ project left in this solution (`SharpCoreDB.sln` / `SharpCoreDB.slnx`).
   `scdms-standalone-plan.md`) are not preserved in this repository; the current plan and
   documentation live in the SCDMS repository.
 
+---
+
+## What SCDMS needs from this repository
+
+**Verified 2026-12-09** against SCDMS `1.x` (which pins **`SharpCoreDB` 2.3.6** for the engine, the ADO.NET
+provider, `SharpCoreDB.Client` and `SharpCoreDB.Aspire.Hosting`) and against this repository's `master`
+(`2.3.6` + the unreleased hardening below). SCDMS states its requirements in
+[ADR-0004](https://github.com/MPCoreDeveloper/SCDMS/blob/main/docs/adr/0004-capability-contract.md) and in
+`CapabilityContractBuilder`; this section maps each of them to the contract that serves it here.
+
+### The gRPC surface
+
+Every method SCDMS can reach is implemented — `DatabaseService` overrides all **32** RPCs declared in
+[`sharpcoredb.proto`](../src/SharpCoreDB.Server.Protocol/Protos/sharpcoredb.proto). The ones a studio uses:
+
+`Connect` · `Disconnect` · `Ping` · `ExecuteQuery` · `ExecuteNonQuery` · `ExecuteBatch` · `GetSchema` ·
+`BeginTransaction` · `CommitTransaction` · `RollbackTransaction` · `GetServerInfo` · `GetMetrics` ·
+`HealthCheck` · `StartBackup` · `ListBackups` · `RestoreBackup`
+
+### Capability by capability
+
+| SCDMS capability id | What SCDMS does with it | Contract in this repo | Status |
+|---|---|---|---|
+| `sql.query` | streaming `SELECT` over gRPC | `ExecuteQuery` (server-stream) | ✅ |
+| `sql.parameters` | named parameters on every statement | `QueryRequest.Parameters`, token-aware binding | ✅ |
+| `sql.transactions` | staged edits in one server transaction | `Begin/Commit/RollbackTransaction` over the session's engine transaction | ✅ (one writer at a time — see limits) |
+| `schema.metadata` | inspector: columns, types, keys, indexes, triggers, DDL | `GetSchema` (2.3.0) + `information_schema` constraint views + `sqlite_master` | ✅ DDL is approximate for FK/CHECK, as SCDMS documents |
+| `data.browse` | bounded, sorted preview | `SELECT … ORDER BY … LIMIT/OFFSET` on both layouts | ✅ |
+| `data.edit` | `UPDATE`/`DELETE` with `rowsAffected` | `ExecuteNonQuery` → `NonQueryResponse.RowsAffected` | ✅ |
+| row identity | edit without guessing from values | `TableInfo.PrimaryKeyColumns` / `RowIdColumn` (`_rowid` for keyless tables) | ✅ |
+| zero-row results | render headers for an empty filter | projection resolved from the statement, not from row 0 | ✅ gRPC since #554; REST since the 2026-12-09 fix |
+| `analytics.aggregations` | aggregation over SQL | engine aggregates, incl. aliased `COUNT(*)` | ✅ engine / ⛔ studio (SCDMS side) |
+| `search.fulltext` | full-text | FTS **indexes** (`IIndexKey.FullText`, `SharpCoreDB.Search`); `MATCH(…) AGAINST(…)` in `WHERE` is **not** implemented and now raises instead of matching everything | ⚠️ engine provides FTS, not the SQLite FTS5 syntax SCDMS's label implies |
+| `admin.vacuum` | maintenance | `VACUUM;` and `VACUUM <table>` are valid and succeed (2026-12-09 fix) | ✅ engine / ⛔ studio (SCDMS side) |
+| `admin.backup` | backup/restore | `StartBackup`/`ListBackups`/`RestoreBackup` over gRPC, REST `/api/v1/backup*`, full + incremental + differential | ✅ engine / ⛔ studio (SCDMS side) |
+| `server.metrics` | server dashboard | `GetMetrics`, `GetServerInfo`, `GetActivity` | ✅ engine / ⛔ studio (SCDMS side) |
+
+### The three things a consumer must know
+
+1. **One storage transaction per database.** Two sessions can `Begin` at the same time (2.3.x), but the engine
+   serializes the second writer behind the first (bounded, 10 s) — a studio with two open transactions on one
+   database sees that wait. Tracked in
+   [#564](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/564); SCDMS documents it as an engine design limit.
+2. **A closed or abandoned session releases its transaction.** `CloseAsync`/`DisposeAsync` send `Disconnect`
+   (#566, 2.3.6) and every removal path rolls the storage transaction back, with a 30-minute reaper for a client
+   that vanishes (#563, 2.3.5).
+3. **`AssemblyVersion` is still `2.2.0.0`** while `Version`/`FileVersion` are `2.3.6`. SCDMS therefore resolves the
+   engine version from the informational version first and keeps an embedded fallback (ADR-0004). Correcting the
+   assembly version is a breaking change for already-compiled consumers, so it is an owner decision for the next
+   release — it is *not* changed silently.
+
+### What is on `master` but not in the published 2.3.6
+
+The 2026-12-09 work is merged to `master` and **not yet released**: the server hardening (authoritative
+`AllowedDatabases`, authorization on `/schema` and `/databases`, per-principal login lockout, shared request limits,
+health endpoints without exception text, `VACUUM;`, `COUNT(*)` alias, a refusing unevaluable `WHERE`, and the REST
+zero-row column list) and the log-injection sweep (`LogText.OneLine`). A consumer on NuGet `2.3.6` does not have
+them yet; see [`CHANGELOG.md`](CHANGELOG.md) › `[Unreleased]`.
+
+

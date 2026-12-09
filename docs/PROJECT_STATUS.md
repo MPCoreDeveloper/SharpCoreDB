@@ -1,8 +1,8 @@
 # SharpCoreDB Project Status
 
 **Version:** 2.3.6 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
-**Status:** ✅ v2.3.6 released on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
-**Last Updated:** December 5, 2026
+**Status:** ✅ v2.3.6 released on the main branch · ⏳ work merged on `master` after 2.3.6, not yet on NuGet.org · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
+**Last Updated:** December 9, 2026
 
 ## Current Status
 
@@ -25,6 +25,30 @@ nightly probe:
   consumer upgrades into it.
 
 Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.6]`.
+
+## Merged on `master` after 2.3.6 (not yet on NuGet.org)
+
+The version is unchanged, so nothing below is on NuGet.org yet; it is merged, tested and recorded under
+`[Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md).
+
+- **Backups (#572, #612)** — create, list and restore over gRPC *and* REST for a hosted database; full,
+  incremental and differential kinds restorable as a chain.
+- **Server hardening (2026-12-09)** — a configured `AllowedDatabases` scope is authoritative (it used to fail open),
+  `/api/v1/schema` and `/api/v1/databases` run the read path's two-layer authorization, a per-principal login lockout
+  answers `429` + `Retry-After`, request limits are shared by REST and gRPC, health payloads carry an error code
+  instead of exception text, `VACUUM;` works, `COUNT(*)` honours its alias, an unevaluable `WHERE` raises instead of
+  returning every row, and an empty result set reports its columns.
+- **Log hygiene (2026-12-09)** — one resolver (`LogText.OneLine`) for every request-derived value that reaches a log
+  line; it closes 90 `cs/log-forging` code-scanning instances across 13 server files and a source guard refuses a
+  second copy of the strip.
+- **Quality (2026-12-09)** — the `engine-core` mutation slice is enabled (69 module tests; three product defects
+  fixed), `engine-storage` is split into three slices, and the test-suite temp-file leak that exhausted the mutation
+  runner's disk is fixed.
+- **Studio parity** — SCDMS (the official studio) pins 2.3.6 and every contract it advertises is verified against
+  this repository: all 32 gRPC RPCs implemented, transactions, `GetSchema`, `rowsAffected`, zero-row metadata,
+  `sqlite_master`, backups. See [`SCDMS.md`](SCDMS.md) for the contract-by-contract check and the two standing limits
+  (one storage transaction per database, [#564](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/564); the stale
+  `AssemblyVersion` 2.2.0.0 that a consumer must work around).
 
 The **previous release was `2.3.5` (2026-12-05)** — the
 **[#563](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/563) fix**: an abandoned session no longer leaves

@@ -1,33 +1,28 @@
-# SharpCoreDB.Data.Provider 2.1.0
+# SharpCoreDB.Data.Provider 2.3.6
 **ADO.NET Data Provider for SharpCoreDB**
 
 Complete ADO.NET provider enabling standard database connectivity patterns with SharpCoreDB's encryption and performance.
 
+## What's new in 2.3.x
 
-## Patch updates in v1.9.5 (archived; current release 2.1.0)
-
-- ✅ **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
-- ✅ **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
-- ✅ **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
-- ✅ **NuGet dependencies updated** to their latest stable versions.
-- ✅ Aligned package metadata and version references to the synchronized 1.9.5 release line.
-- ✅ Release automation now publishes all packable SharpCoreDB packages in CI/CD.
+- **Real key metadata (2.3.0)** — `GetSchema`/`GetColumns` report `IsPrimaryKey`, `IsUnique`, `IsAutoIncrement`,
+  `DefaultValue`/`DefaultExpression`, composite `PrimaryKeyColumns`, unique constraints and the `_rowid` locator,
+  so a tool can edit rows without guessing from values.
+- **`PRAGMA table_info(name)`** answers on directory *and* single-file storage with SQLite's row shape.
+- **Transactions that survive the commit (2.3.1)** — a committed transaction no longer empties the primary-key
+  index (reads through the same connection kept working only because tests reopened first), and a rolled-back insert
+  no longer reappears after a reopen.
+- **`ALTER TABLE … ADD/DROP/RENAME COLUMN`** keeps existing rows readable and persists on both layouts.
+- **Reading back what you wrote** — a default read from the metadata JSON is converted to the column's type, and a
+  folded constant `DEFAULT (2 * 3)` no longer throws on insert.
 
 ## Features
 
-
-- ✅ Inherits metadata improvements from SharpCoreDB v1.9.5
-- ✅ Enterprise connectivity features
-- ✅ Full ADO.NET compatibility
-- ✅ Zero breaking changes
-
-## 🚀 Key Features
-
 - **ADO.NET Compatibility**: DbConnection, DbCommand, DbDataReader implementations
 - **Standard Patterns**: Connection pooling, parameterized queries, transactions
+- **Schemas and metadata**: column identity, keys, constraints, indexes and `PRAGMA table_info`
 - **Encryption**: AES-256-GCM transparent encryption
-- **Performance**: High-speed data access with caching
-- **Production Ready**: Enterprise-grade reliability
+- **Production Ready**: tested against the studio that consumes it (SCDMS), see `docs/SCDMS.md`
 
 ## 💻 Quick Example
 

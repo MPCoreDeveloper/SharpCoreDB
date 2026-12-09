@@ -1,9 +1,9 @@
-# SharpCoreDB 2.2.0 — Performance-First Database Engine
+# SharpCoreDB 2.3.6 — Performance-First Database Engine
 
 **High-Performance Embedded AND Networked Database for .NET 11 (C# 15)**
 
-> **This is the 2.1.x release line (current: 2.2.0)** — it targets **net11.0 only** with
-> **C# 15** (`LangVersion=preview`). The net10.0 / C# 14 packages are the v2.0 stable
+> **This is the 2.3.x release line (current: 2.3.6)** — it targets **net11.0 only** with
+> **C# 15** (`LangVersion=15.0`, GA). The net10.0 / C# 14 packages are the v2.0 stable
 > line, parked on `release/v2.0`. See `docs/net11/UPGRADE.md` for what the .NET 11 line adds.
 
 SharpCoreDB is a modern, encrypted, file-based database engine with SQL support, built for production applications. Now available as both embedded database and network server.
@@ -13,6 +13,43 @@ SharpCoreDB is a modern, encrypted, file-based database engine with SQL support,
 [![.NET 11](https://img.shields.io/badge/.NET-11-blue.svg)](https://dotnet.microsoft.com/download)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![SonarCloud Quality Gate](https://img.shields.io/sonar/quality_gate/MPCoreDeveloper_SharpCoreDB?server=https%3A%2F%2Fsonarcloud.io&logo=sonarcloud)](https://sonarcloud.io/dashboard?id=MPCoreDeveloper_SharpCoreDB)
+
+## What's New in 2.3.x
+
+The 2.3 line is what a database studio actually needs from the engine. Everything below is released on
+NuGet.org; the per-version notes live in `docs/CHANGELOG.md`.
+
+- **2.3.6** — the .NET client ends its server session on close (a best-effort `Disconnect`), so a graceful
+  close releases the storage transaction immediately; the engine assembly reports its real version.
+- **2.3.5** — an abandoned session no longer leaves the storage transaction open: every removal path rolls
+  it back, and a reaper runs the 30-minute expiry sweep.
+- **2.3.4** — C# 15 GA, a unit-test suite for the server-core code, Stryker coverage, and the server
+  integration suite wired into CI on three operating systems.
+- **2.3.3** — real gRPC transactions, `sqlite_master` over gRPC, zero-row projections, real column types,
+  bounded execution, real `rowsAffected`.
+- **2.3.2** — the container release path: `Connect` is public, the minted JWT travels in
+  `ConnectResponse.access_token`, and the grant check shares the session rule.
+- **2.3.1** — the patch that re-ran issue #546's own cases against the published 2.3.0: a committed
+  transaction no longer destroys the primary-key index, a folded constant `DEFAULT` converts to the column's
+  type, `ALTER TABLE … ADD/DROP COLUMN` keeps existing rows readable, and a rolled-back insert stays gone
+  after a reopen.
+- **2.3.0 — schema discovery.** `ColumnInfo`/`TableInfo` carry the key identity (`IsPrimaryKey`, `IsUnique`,
+  `IsAutoIncrement`, defaults, `PrimaryKeyColumns`, `UniqueConstraints`, `RowIdColumn`),
+  `PRAGMA table_info(name)` answers on both storage layouts, the `information_schema` constraint views are
+  populated, `CREATE TABLE … DEFAULT` is parsed/enforced/persisted, a column-level `REFERENCES` is honoured,
+  a bare `OFFSET` is rejected, lower-case SQL keeps its clauses, and single-file `ALTER TABLE` persists.
+
+```sql
+-- 2.3.0, both storage layouts
+CREATE TABLE notes (
+    id      INTEGER PRIMARY KEY,
+    title   TEXT NOT NULL DEFAULT 'untitled',
+    body    TEXT,
+    created TEXT DEFAULT (2 * 3)      -- folded constants are evaluated
+);
+PRAGMA table_info(notes);              -- id, title, body, created with types + NOT NULL
+ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;   -- persisted, rows re-shaped
+```
 
 ## What's New in 2.2.0
 
@@ -343,16 +380,16 @@ db.Flush(); // Persist to disk
 ## 📦 Installation
 
 ```bash
-dotnet add package SharpCoreDB --version 2.2.0
+dotnet add package SharpCoreDB --version 2.3.6
 ```
 
 **Optional companion packages:**
 
 ```bash
-dotnet add package SharpCoreDB.Functional --version 2.2.0
-dotnet add package SharpCoreDB.Functional.Dapper --version 2.2.0
-dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.2.0
-dotnet add package SharpCoreDB.Graph.Advanced --version 2.2.0
+dotnet add package SharpCoreDB.Functional --version 2.3.6
+dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.6
+dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.6
+dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.6
 ```
 
 ## 🔄 Upgrading from v1.9
