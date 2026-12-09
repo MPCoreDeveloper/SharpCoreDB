@@ -31,13 +31,7 @@ public sealed class SingleFileWriteBehindDurabilityTests : IDisposable
 {
     private readonly List<string> _filesToCleanup = [];
 
-    public void Dispose()
-    {
-        foreach (var path in _filesToCleanup)
-        {
-            try { if (File.Exists(path)) File.Delete(path); } catch { /* ignore cleanup errors */ }
-        }
-    }
+    public void Dispose() => TempDatabaseFiles.DeleteAll(_filesToCleanup);
 
     // ========================================
     // Provider-level: growing block + flush + reopen must be byte-exact

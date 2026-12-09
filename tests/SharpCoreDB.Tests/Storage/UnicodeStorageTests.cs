@@ -160,6 +160,9 @@ public sealed class UnicodeStorageTests : IDisposable
         var originalString = payload.ToString();
         var factory = BuildFactory();
         var db = factory.Create(_testDbPath, "unused");
+        // The handle is only needed to materialise the file; this test asserts on the provider below, so it is released
+        // here — otherwise it stays open until process exit and leaks the file into %TEMP% on every run.
+        DisposeDatabase(db);
 
         // Use a parameterized-style approach or just large block insertion
         // Since SQL INSERT might choke on massive strings without parameterization,
@@ -186,19 +189,5 @@ public sealed class UnicodeStorageTests : IDisposable
     // Cleanup
     // ========================================
 
-    public void Dispose()
-    {
-        foreach (var file in _filesToCleanup)
-        {
-            try
-            {
-                if (File.Exists(file)) File.Delete(file);
-                if (File.Exists(file + ".wal")) File.Delete(file + ".wal");
-                if (File.Exists(file + ".vacuum.tmp")) File.Delete(file + ".vacuum.tmp");
-                if (File.Exists(file + ".vacuum.tmp.scdb")) File.Delete(file + ".vacuum.tmp.scdb");
-                if (File.Exists(file + ".backup")) File.Delete(file + ".backup");
-            }
-            catch { }
-        }
-    }
+    public void Dispose() => TempDatabaseFiles.DeleteAll(_filesToCleanup);
 }

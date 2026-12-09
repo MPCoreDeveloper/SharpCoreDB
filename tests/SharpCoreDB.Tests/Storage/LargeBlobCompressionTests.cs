@@ -165,19 +165,5 @@ public sealed class LargeBlobCompressionTests : IDisposable
         return buffer;
     }
 
-    public void Dispose()
-    {
-        foreach (var file in _filesToCleanup)
-        {
-            try
-            {
-                if (File.Exists(file)) File.Delete(file);
-                if (File.Exists(file + ".wal")) File.Delete(file + ".wal");
-                if (File.Exists(file + ".vacuum.tmp")) File.Delete(file + ".vacuum.tmp");
-                if (File.Exists(file + ".vacuum.tmp.scdb")) File.Delete(file + ".vacuum.tmp.scdb");
-                if (File.Exists(file + ".backup")) File.Delete(file + ".backup");
-            }
-            catch { }
-        }
-    }
+    public void Dispose() => TempDatabaseFiles.DeleteAll(_filesToCleanup);
 }

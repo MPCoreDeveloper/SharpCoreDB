@@ -26,7 +26,7 @@ using Xunit;
 /// FIX:
 /// InitializeNewFile() now writes header immediately with durable flush.
 /// </summary>
-public sealed class SingleFileReopenCriticalTests
+public sealed class SingleFileReopenCriticalTests : IDisposable
 {
     private readonly string _testDbPath;
     private readonly List<string> _filesToCleanup = [];
@@ -36,6 +36,13 @@ public sealed class SingleFileReopenCriticalTests
         _testDbPath = Path.Combine(Path.GetTempPath(), $"reopen_test_{Guid.NewGuid():N}.scdb");
         _filesToCleanup.Add(_testDbPath);
     }
+
+    /// <summary>
+    /// Deletes the databases this test created. Like its compression sibling, the class collected the paths but never
+    /// implemented <see cref="IDisposable"/>, so every run left 18 <c>.scdb</c> files in <c>%TEMP%</c> — the leak that
+    /// filled the mutation runner's disk (see <see cref="TempDatabaseFiles"/>).
+    /// </summary>
+    public void Dispose() => TempDatabaseFiles.DeleteAll(_filesToCleanup);
 
     /// <summary>
     /// Disposes an IDatabase if the underlying implementation supports it.
@@ -123,15 +130,17 @@ public sealed class SingleFileReopenCriticalTests
         // The background write worker may or may not have run.
         // Since InitializeNewFile now writes the header, file is always valid.
 
-        // Arrange - Create provider, then abandon it without clean dispose
-        var provider = CreateSingleFileProvider(_testDbPath);
-        // Intentionally not disposing — simulates abrupt termination
-        provider = null!;
+        // Arrange — create the file, take the byte-for-byte image a crash would leave on disk, then close the
+        // handle. A real crash closes every handle with the process, so that image *is* the crash state; leaving a
+        // provider un-disposed in-process only keeps the file locked and leaks it into %TEMP% on every run (the leak
+        // that filled the mutation runner's disk), without making the simulation any truer.
+        byte[] crashImage;
+        using (var provider = CreateSingleFileProvider(_testDbPath))
+        {
+            crashImage = ReadImage(_testDbPath);
+        }
 
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        // Allow background tasks to settle (write worker may still be running)
-        Thread.Sleep(500);
+        File.WriteAllBytes(_testDbPath, crashImage);
 
         // Assert - File should still be valid and reopenable
         using var recovered = CreateSingleFileProvider(_testDbPath);
@@ -146,14 +155,16 @@ public sealed class SingleFileReopenCriticalTests
         // so data loss is NOT guaranteed. The key invariant is: database reopens
         // without corruption regardless of whether data survived.
 
-        var provider = CreateSingleFileProvider(_testDbPath);
-        await provider.WriteBlockAsync("test_block", new byte[] { 1, 2, 3, 4, 5 });
+        // Same crash image as above: whatever the file held before the handle closed is what a process death would
+        // leave behind, so the reopen sees exactly that state.
+        byte[] crashImage;
+        using (var provider = CreateSingleFileProvider(_testDbPath))
+        {
+            await provider.WriteBlockAsync("test_block", new byte[] { 1, 2, 3, 4, 5 });
+            crashImage = ReadImage(_testDbPath);
+        }
 
-        // Simulate crash — abandon without flush
-        provider = null!;
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        Thread.Sleep(500);
+        File.WriteAllBytes(_testDbPath, crashImage);
 
         // Assert - Reopens without corruption
         using var recovered = CreateSingleFileProvider(_testDbPath);
@@ -161,6 +172,18 @@ public sealed class SingleFileReopenCriticalTests
 
         // Data may or may not survive — background worker could have persisted it.
         // The critical invariant is that the database is not corrupted on reopen.
+    }
+
+    /// <summary>
+    /// Reads a single-file database's bytes while the engine holds it open (the provider shares the file), so a test
+    /// can capture the on-disk image a crash would leave without keeping a handle that locks the file forever.
+    /// </summary>
+    private static byte[] ReadImage(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var buffer = new MemoryStream();
+        stream.CopyTo(buffer);
+        return buffer.ToArray();
     }
 
     // ========================================

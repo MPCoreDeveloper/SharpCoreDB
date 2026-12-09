@@ -30,7 +30,7 @@ using Xunit;
 /// - 10M record POC: 87% peak file size reduction, 30% faster inserts
 /// - All spot-read verifications passed with human-readable data integrity
 /// </summary>
-public sealed class SingleFileCompressionTests
+public sealed class SingleFileCompressionTests : IDisposable
 {
     private readonly string _testDbPath;
     private readonly List<string> _filesToCleanup = [];
@@ -40,6 +40,13 @@ public sealed class SingleFileCompressionTests
         _testDbPath = Path.Combine(Path.GetTempPath(), $"compression_test_{Guid.NewGuid():N}.scdb");
         _filesToCleanup.Add(_testDbPath);
     }
+
+    /// <summary>
+    /// Deletes the databases this test created. The class collected the paths but never implemented
+    /// <see cref="IDisposable"/>, so every run left 19 <c>.scdb</c> files in <c>%TEMP%</c> — the leak that filled the
+    /// mutation runner's disk (see <see cref="TempDatabaseFiles"/>).
+    /// </summary>
+    public void Dispose() => TempDatabaseFiles.DeleteAll(_filesToCleanup);
 
     /// <summary>
     /// Disposes an IDatabase if the underlying implementation supports it.
