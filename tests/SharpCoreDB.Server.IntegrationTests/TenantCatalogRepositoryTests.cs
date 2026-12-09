@@ -107,6 +107,34 @@ public sealed class TenantCatalogRepositoryTests : IAsyncLifetime
         Assert.Equal("tenant_reload_primary", mappings[0].DatabaseName);
     }
 
+    [Fact]
+    public async Task CreateTenant_KeyWithLineBreak_LogsOneLine()
+    {
+        await _catalogRepository.InitializeCatalogAsync(CancellationToken.None);
+
+        var master = _databaseRegistry.GetDatabase("master")
+            ?? throw new InvalidOperationException("Master database is required for catalog tests.");
+
+        var logger = new CapturingLogger<TenantCatalogRepository>();
+        var repository = new TenantCatalogRepository(master, logger);
+
+        // Act — the tenant key and display name are what POST /api/v1/tenants carries.
+        await repository.CreateTenantAsync(
+            "forged\n[12:00:00 INF] Grant changed for tenant admin",
+            "Display\r\nName",
+            planTier: "pro",
+            createdBy: "integration-test",
+            cancellationToken: CancellationToken.None);
+
+        // Assert — the catalog keeps the exact value, the log keeps one line.
+        Assert.NotEmpty(logger.Messages);
+        Assert.All(logger.Messages, static message =>
+        {
+            Assert.DoesNotContain('\n', message);
+            Assert.DoesNotContain('\r', message);
+        });
+    }
+
     private static ServerConfiguration CreateConfiguration(string masterDatabasePath)
     {
         return new ServerConfiguration

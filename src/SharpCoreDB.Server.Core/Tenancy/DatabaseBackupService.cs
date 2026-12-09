@@ -561,12 +561,8 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
         ArgumentException.ThrowIfNullOrWhiteSpace(databaseName);
         ArgumentException.ThrowIfNullOrWhiteSpace(backupId);
 
-        var safeDatabaseName = databaseName
-            .Replace("\r", string.Empty)
-            .Replace("\n", string.Empty);
-        var safeBackupId = backupId
-            .Replace("\r", string.Empty)
-            .Replace("\n", string.Empty);
+        var safeDatabaseName = LogText.OneLine(databaseName);
+        var safeBackupId = LogText.OneLine(backupId);
 
         var instance = registry.GetDatabase(databaseName)
             ?? throw new InvalidOperationException($"Database '{databaseName}' is not hosted.");

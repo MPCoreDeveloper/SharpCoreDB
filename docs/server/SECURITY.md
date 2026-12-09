@@ -12,10 +12,12 @@
 3. [JWT Authentication](#jwt-authentication)
 4. [Mutual TLS (Certificate Authentication)](#mutual-tls-certificate-authentication)
 5. [Role-Based Access Control (RBAC)](#role-based-access-control-rbac)
-6. [Rate Limiting](#rate-limiting)
-7. [Systemd Hardening (Linux)](#systemd-hardening-linux)
-8. [Docker Hardening](#docker-hardening)
-9. [Production Checklist](#production-checklist)
+6. [Failed-login lockout](#failed-login-lockout)
+7. [Rate Limiting](#rate-limiting)
+8. [Log hygiene](#log-hygiene)
+9. [Systemd Hardening (Linux)](#systemd-hardening-linux)
+10. [Docker Hardening](#docker-hardening)
+11. [Production Checklist](#production-checklist)
 
 ---
 
@@ -374,6 +376,26 @@ Rate limiting is enforced per client IP address using a fixed-window algorithm.
 When exceeded, clients receive:
 - **HTTP:** `429 Too Many Requests`
 - **gRPC:** `RESOURCE_EXHAUSTED` status code
+
+---
+
+## Log hygiene
+
+A log line is a security boundary: whatever a client can name ends up in a log an operator trusts.
+
+- **Every request-derived value is reduced to one printable line** by `LogText.OneLine` before it reaches
+  `ILogger` — tenant keys, database names, principals (login names), grant and operation ids, database paths.
+  CR and LF are stripped; a value such as
+  `admin\n[12:00:00 INF] Grant changed for tenant admin` therefore cannot forge a second entry
+  (CWE-117, the `cs/log-forging` CodeQL class).
+- **The audit trail is not flattened.** `TenantSecurityAuditStore` and the tenant catalog keep the exact submitted
+  value; only the log line is reduced, so an investigation still sees what was actually sent.
+- **One resolver, not one per file.** The strip lives in `SharpCoreDB.Server.Core/LogText.cs`.
+  `LogForgingTests.ServerSource_ReducesLogValuesThroughOneResolver` fails the build if a second copy appears.
+- **Statements are never copied into a log.** A failed statement is logged as a class (`READ`/`WRITE`/`DDL`) plus a
+  length, never as text, so a literal in a failed `INSERT` cannot leak through the log.
+
+See also: [Failed-login lockout](#failed-login-lockout) (the principal stays in the audit event, not in the log line).
 
 ---
 

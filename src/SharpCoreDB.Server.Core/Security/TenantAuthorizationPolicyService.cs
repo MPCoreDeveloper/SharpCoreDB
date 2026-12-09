@@ -185,12 +185,12 @@ public sealed class TenantAuthorizationPolicyService(
         {
             _logger.LogInformation(
                 "Tenant authorization allowed [{Code}] user={User} tenant={TenantId} database={Database} protocol={Protocol} operation={Operation}",
-                decision.Code,
-                decision.Username,
-                decision.TenantId,
-                decision.DatabaseName,
-                decision.Protocol,
-                decision.Operation);
+                LogText.OneLine(decision.Code),
+                LogText.OneLine(decision.Username),
+                LogText.OneLine(decision.TenantId),
+                LogText.OneLine(decision.DatabaseName),
+                LogText.OneLine(decision.Protocol),
+                LogText.OneLine(decision.Operation));
 
             return decision;
         }
@@ -208,13 +208,13 @@ public sealed class TenantAuthorizationPolicyService(
 
         _logger.LogWarning(
             "Tenant authorization denied [{Code}] user={User} tenant={TenantId} database={Database} protocol={Protocol} operation={Operation}: {Reason}",
-            decision.Code,
-            decision.Username,
-            decision.TenantId,
-            decision.DatabaseName,
-            decision.Protocol,
-            decision.Operation,
-            decision.Reason);
+            LogText.OneLine(decision.Code),
+            LogText.OneLine(decision.Username),
+            LogText.OneLine(decision.TenantId),
+            LogText.OneLine(decision.DatabaseName),
+            LogText.OneLine(decision.Protocol),
+            LogText.OneLine(decision.Operation),
+            LogText.OneLine(decision.Reason));
 
         return decision;
     }

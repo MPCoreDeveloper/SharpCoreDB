@@ -12,6 +12,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > retention and the incremental/differential kinds remain and are tracked in #612.
 
 ### Security
+- **Log-injection hardening: one resolver, and the 90 `cs/log-forging` findings that were dismissed as false
+  positives.** Code scanning reported 90 `This log entry depends on a user-provided value` instances (CWE-117) across
+  13 server files — tenant keys, database names, principals (login names), grant ids, operation ids and paths were
+  written into log lines verbatim, so a value carrying a line break forged a second, convincing entry
+  (`admin\n[12:00:00 INF] Grant changed for tenant admin`). Only two were ever open; the rest had been dismissed, and
+  CodeQL reuses a dismissal for the same location, so the "0 open" count hid them. Every such value now goes through
+  the new `LogText.OneLine` (`Server.Core`), and the **six private copies** of that strip are gone (the
+  `DatabaseInstance` field, `DatabaseRegistry.ForLog`, `TenantEncryptionKeyRotationService.SanitizeForLog`, the inline
+  chains in `TenantSecurityAudit` and `TenantAuthorizationPolicyService`, plus the two in `DatabaseBackupService` and
+  `DatabaseController`). The audit store and the tenant catalog keep the exact value; only the log line is flattened.
+  Pinned by `LogForgingTests` (6 `OneLine` contract cases, the audit and registry lines, and a source guard that
+  refuses a seventh copy of the strip) and
+  `TenantCatalogRepositoryTests.CreateTenant_KeyWithLineBreak_LogsOneLine` — **7 of the 12 focused cases fail** with
+  the resolver neutered, and the guard failed on the one copy the sweep had missed.
 - **Server hardening: a configured tenant scope silently failed open (`AllowedDatabases` could not restrict anything).**
   The configuration binder *adds* JSON array items to the list a property is initialized with, so a user configured as
   `"AllowedDatabases": ["master"]` came out as `["*", "master"]` — the wildcard default survived and won. A reader

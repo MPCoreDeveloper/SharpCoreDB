@@ -150,7 +150,7 @@ public sealed class DatabaseGrantsRepository(
 
         logger.LogInformation(
             "Granting {Permission} on database '{DatabaseName}' to principal '{Principal}' for tenant '{TenantId}'",
-            permission, databaseName, principal, tenantId);
+            permission, LogText.OneLine(databaseName), LogText.OneLine(principal), LogText.OneLine(tenantId));
 
         var grant = DatabaseGrant.Create(tenantId, databaseName, principal, permission, isGrantable);
 
@@ -226,7 +226,7 @@ public sealed class DatabaseGrantsRepository(
 
                 logger.LogDebug(
                     "Checking permission {Permission} for principal '{Principal}' on database '{DatabaseName}'",
-                    requiredPermission, principal, databaseName);
+                    requiredPermission, LogText.OneLine(principal), LogText.OneLine(databaseName));
 
                 var utcNow = DateTime.UtcNow;
                 var grants = table.Select();
@@ -271,7 +271,7 @@ public sealed class DatabaseGrantsRepository(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(grantId);
 
-        logger.LogInformation("Revoking grant '{GrantId}'", grantId);
+        logger.LogInformation("Revoking grant '{GrantId}'", LogText.OneLine(grantId));
 
         lock (_grantsLock)
         {
@@ -279,7 +279,7 @@ public sealed class DatabaseGrantsRepository(
             {
                 var sql = $"UPDATE database_grants SET revoked_at = datetime('now') WHERE grant_id = '{EscapeSql(grantId)}'";
                 masterDatabase.Database.ExecuteSQL(sql);
-                logger.LogInformation("Grant '{GrantId}' revoked", grantId);
+                logger.LogInformation("Grant '{GrantId}' revoked", LogText.OneLine(grantId));
 
                 securityAuditService.Emit(new TenantSecurityAuditEvent(
                     TimestampUtc: DateTime.UtcNow,
@@ -357,7 +357,7 @@ public sealed class DatabaseGrantsRepository(
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Failed to retrieve grants for principal '{Principal}'", principal);
+                logger.LogError(ex, "Failed to retrieve grants for principal '{Principal}'", LogText.OneLine(principal));
                 throw;
             }
         }
@@ -498,7 +498,7 @@ public sealed class DatabaseGrantsRepository(
         }
         catch (Exception ex)
         {
-            logger.LogDebug(ex, "Index creation skipped for '{IndexName}'", indexName);
+            logger.LogDebug(ex, "Index creation skipped for '{IndexName}'", LogText.OneLine(indexName));
         }
     }
 
@@ -533,7 +533,7 @@ public sealed class DatabaseAuthorizationService(
 
         logger.LogDebug(
             "Authorizing {Permission} for principal '{Principal}' on database '{DatabaseName}'",
-            requiredPermission, principal, databaseName);
+            requiredPermission, LogText.OneLine(principal), LogText.OneLine(databaseName));
 
         try
         {
@@ -544,7 +544,7 @@ public sealed class DatabaseAuthorizationService(
             {
                 logger.LogWarning(
                     "Authorization denied: {Permission} for principal '{Principal}' on database '{DatabaseName}'",
-                    requiredPermission, principal, databaseName);
+                    requiredPermission, LogText.OneLine(principal), LogText.OneLine(databaseName));
             }
 
             return hasPermission;
@@ -585,7 +585,7 @@ public sealed class DatabaseAuthorizationService(
         catch (Exception ex)
         {
             // Fail closed: an unreadable grant store must not silently lift grant enforcement.
-            logger.LogError(ex, "Failed to read grants for principal '{Principal}'", principal);
+            logger.LogError(ex, "Failed to read grants for principal '{Principal}'", LogText.OneLine(principal));
             return true;
         }
     }

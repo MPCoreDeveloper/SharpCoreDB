@@ -67,7 +67,7 @@ public sealed class UserAuthenticationService(
         if (user is null)
         {
             _failedLoginThrottle.RecordFailure(username);
-            _logger.LogWarning("Authentication failed: user '{Username}' not found", username);
+            _logger.LogWarning("Authentication failed: user '{Username}' not found", LogText.OneLine(username));
             EmitLoginEvent(
                 eventType: TenantSecurityEventType.LoginFailed,
                 tenantId: "unknown",
@@ -83,7 +83,7 @@ public sealed class UserAuthenticationService(
         if (!PasswordHashMatches(passwordHash, user.PasswordHash))
         {
             _failedLoginThrottle.RecordFailure(username);
-            _logger.LogWarning("Authentication failed: invalid password for user '{Username}'", username);
+            _logger.LogWarning("Authentication failed: invalid password for user '{Username}'", LogText.OneLine(username));
             EmitLoginEvent(
                 eventType: TenantSecurityEventType.LoginFailed,
                 tenantId: string.IsNullOrWhiteSpace(user.TenantId) ? "default" : user.TenantId,
@@ -105,7 +105,7 @@ public sealed class UserAuthenticationService(
 
         _logger.LogInformation(
             "User '{Username}' authenticated successfully with role '{Role}' and tenant '{TenantId}' scope",
-            username, role, tenantScope.TenantId);
+            LogText.OneLine(username), role, LogText.OneLine(tenantScope.TenantId));
 
         EmitLoginEvent(
             eventType: TenantSecurityEventType.LoginSucceeded,
