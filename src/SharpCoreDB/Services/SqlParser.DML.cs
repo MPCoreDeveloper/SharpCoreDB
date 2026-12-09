@@ -1142,6 +1142,13 @@ public partial class SqlParser
         // use SelectIncludingRowId() so the hidden column is included in results.
         // Otherwise, regular Select() strips _rowid for the SQLite-style hidden column behavior.
         var tableObj = this.tables[tableName];
+
+        // A predicate no evaluator can answer must be refused here, once, instead of depending on which scan path
+        // runs: a table has several (encrypted, plaintext, fixed-width, struct, page-based), and the per-row refusal
+        // was reachable through some of them only — the others matched nothing and reported an empty result set as if
+        // the filter had worked. Evaluating against an all-NULL probe row answers "supported" (any value) or raises.
+        EnsureWhereClauseIsEvaluable(tableObj, whereStr);
+
         bool requestsRowId = selectClause.Contains(
             Constants.PersistenceConstants.InternalRowIdColumnName,
             StringComparison.OrdinalIgnoreCase);
@@ -1177,6 +1184,33 @@ public partial class SqlParser
         results = ApplySelectListToRows(results, selectClause);
 
         return results;
+    }
+
+    /// <summary>
+    /// Raises when <paramref name="where"/> is a predicate no table evaluator can answer.
+    /// </summary>
+    /// <param name="table">The table the statement reads.</param>
+    /// <param name="where">The WHERE text, or <see langword="null"/>.</param>
+    /// <remarks>
+    /// The predicate is evaluated once against a row of NULLs: every supported form answers <see langword="false"/>
+    /// (or <see langword="true"/> for an unnegated <c>IS NULL</c>) for NULL operands, while an unsupported form
+    /// (<c>MATCH (x) AGAINST (y)</c>, an unknown keyword operator) raises from the evaluator itself. That makes the
+    /// refusal independent of the data and of the scan path, and costs one evaluation per statement.
+    /// </remarks>
+    private static void EnsureWhereClauseIsEvaluable(ITable table, string? where)
+    {
+        if (string.IsNullOrWhiteSpace(where))
+        {
+            return;
+        }
+
+        var probeRow = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        foreach (var column in table.Columns)
+        {
+            probeRow[column] = DBNull.Value;
+        }
+
+        _ = table.MatchesPredicate(probeRow, where);
     }
 
     /// <summary>
@@ -3781,3 +3815,5 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     }
 
 }
+
+

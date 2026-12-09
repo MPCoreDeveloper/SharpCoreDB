@@ -60,6 +60,12 @@ Execute a SELECT query and return results as JSON.
 | `parameters` | object | — | `null` | Named query parameters |
 | `timeoutMs` | int | — | `30000` | Query timeout (ms) |
 
+**Columns are always described.** `columns` comes from the result rows when there are any, and from the statement's
+projection (resolved against the live schema) when the result set is empty — so a filter that matches nothing still
+reports `id`, `name`, `age` with their real types and correct `ordinal` values, and a client can render headers and
+tell "no rows" from "the query failed". A `WHERE` clause the engine cannot evaluate (`MATCH … AGAINST`) is an error
+(`500 QUERY_ERROR`, `details` carrying `WHERE predicate is not supported: …`), never an empty result set.
+
 **Response (200):**
 
 ```json

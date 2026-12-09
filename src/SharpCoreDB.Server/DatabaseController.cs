@@ -89,22 +89,26 @@ public sealed class DatabaseController(
 
             var result = connection.Database.ExecuteQuery(request.Sql, request.Parameters ?? []);
 
-            var columns = Array.Empty<ColumnInfo>();
-            var rows = Array.Empty<object?[]>();
+            var resolvedColumns = QueryResultColumns.Resolve(request.Sql, connection.Database, result);
+            ColumnInfo[] columns = [.. resolvedColumns.Select((column, ordinal) => new ColumnInfo
+            {
+                Name = column.Name,
+                Type = column.ClrType,
+                Nullable = true,
+                Ordinal = ordinal,
+            })];
 
+            object?[][] rows;
             if (result.Count > 0)
             {
                 var keys = result[0].Keys.ToArray();
-                columns = keys.Select(name => new ColumnInfo
-                {
-                    Name = name,
-                    Type = result[0][name]?.GetType().Name ?? "string",
-                    Nullable = true,
-                }).ToArray();
-
                 rows = result.Select(row =>
                     keys.Select(k => row.GetValueOrDefault(k)).ToArray()
                 ).ToArray();
+            }
+            else
+            {
+                rows = [];
             }
 
             var elapsed = Stopwatch.GetElapsedTime(start);
