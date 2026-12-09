@@ -194,6 +194,7 @@ text or request input. That is the `SingleFileStorageProvider` argument, applied
    keys are stored.
 2. `api/settings/set` for the list key itself, with `values=e1,e2,e3` **and** with `fieldValues=e1,e2,e3` — **400**
    both times.
+
 3. `api/issues/bulk_change` with `issue=` repeated in the query string, and with `issues=` comma-separated in a form
    body (`do_transition=true&transition=falsepositive`) — **400** both times. Most likely the token lacks
    *Administer Issues*.
@@ -246,3 +247,38 @@ configuration, generated id, requested database name validated and recorded in t
 → **A** (oracle-free copy, single sink). This section is the state to read against the SonarCloud analysis of the merge
 commit; if a rating differs from **A**, correct it here first. Server suite 311/0 and the six backup/tenant cases pass
 unchanged.
+
+## State 2026-12-09: the unrecorded 2026-12-08 sweep, and two `S2083` findings that were real
+
+The 2026-12-08 session cleared the new-code findings of the #612/#613 work one PR per finding, and that sequence was
+never written down here. Recorded first, then the two defects found while closing it.
+
+| PR | Findings | Fix |
+|---|---|---|
+| #624 | `S3267` x2, `S6966` x3, `S3776` x2, `S127` | LINQ `Any`, `await ExecuteSQLAsync`, `BuildOverlayRow` split; annotated suppression on the statement scanners |
+| #625 | `S2325` | `MaterializeBeforeCommitAsync` made `static` |
+| #634 | `S3776` (17 > 15) | `RestoreAsync` rollback and temp-cleanup extracted into `TryRollbackRestoreAsync` / `TryDeleteReconstructedPath` |
+| #635 | `S2589` | the redundant `if (rollbackCopied)` guard dropped from the `finally` |
+
+**What was left, and what it really was.** The analysis of that work left one more new-code smell and, independently,
+a rating that had to be measured rather than assumed: `api/measures/component` reports **`security_rating = 5.0 (E)**
+with three open `VULNERABILITY` findings**, all created *before* the 2026-12-06 triage (2025-12-13 and 2026-01-04) —
+so that entry's "returns to A(0)" describes its own session, not today. The gate is `OK` because it judges new code.
+
+- `S1192` (`DatabaseRegistry.cs`, `'Directory'` four times) — **fixed**: `StorageModeNames` derives the server's
+  `Directory`/`SingleFile` strings from the engine enum with `nameof`, and all eleven copies of the literal use it.
+  `StorageModeNamesTests` pins the bridge, the defaults and the defaulted instance's built mode.
+- `S2083` x2 (`SqlParser.ExecuteAlterTable`) — **not the trust boundary the 2026-12-06 entry argued.** `newName` came
+  from `parts[5]`, i.e. from the statement, and became `<database directory>/<name>.dat`: `ALTER TABLE t RENAME TO
+  "..\x"` moved the table's file out of the database directory, and `CREATE TABLE "../x" (…)` created one beside it.
+  **Fixed in code**: `TableNameRules` (engine root) is the single validator, called where a name enters the engine —
+  `ReadCreateTableName` (both `CREATE TABLE` branches) and the rename target, which is now quote-stripped like every
+  other identifier. `TableNamePathSafetyTests`: 19 cases, **7 red before the fix**, and the CREATE cases assert that no
+  file appeared outside the database directory.
+- `S6549` (`SingleFileStorageProvider.Open`) — **stays**, and is the one case where the 2026-12-06 argument holds: the
+  path is the caller's `Data Source`, the same contract as `File.Open` and SQLite's own connection string. Transitioning
+  it to *false positive* needs project-administration rights the API token does not have (see the 2026-12-06 entry), so
+  the overall rating stays below A until the owner does it; the gate is unaffected.
+
+Measured in the fixing session: engine suite **3 266 / 0 failed** (1 skipped), server **366 / 0**, linq2DB **96 / 0**,
+EF Core **116 / 0**, VectorSearch **372 / 0**, build 0 errors.

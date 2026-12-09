@@ -505,12 +505,12 @@ public partial class SqlParser
     /// </para>
     /// </summary>
     /// <param name="token">The table-name token as split out of the statement.</param>
-    /// <returns>The name the catalog is keyed by.</returns>
+    /// <returns>The name the catalog is keyed by, validated as one path segment (<see cref="TableNameRules"/>).</returns>
     private static string ReadCreateTableName(string token)
     {
         var parenIndex = token.IndexOf('(');
         var name = parenIndex >= 0 ? token[..parenIndex] : token;
-        return SqlIdentifierScanner.IdentifierText(name.AsSpan());
+        return TableNameRules.Validate(SqlIdentifierScanner.IdentifierText(name.AsSpan()));
     }
 
     /// <summary>
@@ -881,7 +881,10 @@ public partial class SqlParser
         
         if (parts.Length > 4 && parts[3].ToUpper() == "RENAME" && parts[4].ToUpper() == "TO")
         {
-            var newName = parts[5];
+            // The target name arrives from the statement and becomes `<name>.dat` inside the database directory, so it
+            // is quote-stripped like every other identifier and then refused if it would resolve outside that
+            // directory — `..\..\x` via SQL is a real traversal sink (S2083), not a host-configured path.
+            var newName = TableNameRules.Validate(SqlIdentifierScanner.IdentifierText(parts[5].AsSpan()));
             
             if (this.tables.ContainsKey(newName))
                 throw new InvalidOperationException($"Table {newName} already exists");
