@@ -412,6 +412,12 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
                 MetadataJsonOptions.GetTypeInfo<Table>());
             if (table is not null)  // ✅ C# 15: is not null pattern
             {
+                // The table's data file belongs to the directory that was opened, not to the location that was recorded
+                // when the table was created. Metadata stores an absolute path, so a folder that was copied or moved
+                // would otherwise point at the old directory: reading the original's file (or nothing, once it is gone)
+                // — a copy that silently wrote into the database it was copied from.
+                table.DataFile = ResolveDataFilePath(table.DataFile);
+
                 // Backward compatibility: older metadata may not include StorageMode.
                 // Infer PAGE_BASED when table data file uses the .pages convention.
                 if (!tableDict.ContainsKey(nameof(Table.StorageMode)) &&

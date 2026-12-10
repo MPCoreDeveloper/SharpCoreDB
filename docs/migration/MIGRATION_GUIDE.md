@@ -152,11 +152,20 @@ one is refused too.
 - **`CREATE UNIQUE INDEX` is refused on a single-file target.** `.scdb` storage cannot enforce uniqueness, so the
   migration fails with the engine's explanation rather than quietly dropping a constraint. Declare uniqueness through the
   `PRIMARY KEY` (which single-file storage does enforce), or keep the database in directory storage.
-- **A directory database's metadata stores an *absolute* `DataFile` path per table.** Copying the folder with Explorer (or
-  `xcopy`, or a restore that lands somewhere else) leaves the schema intact and the rows gone: `GetTables()` lists the
-  tables, `SELECT` returns nothing. Move directory databases with the API — a migration or `ChangePassword` re-points the
-  paths — or re-run the migration from a database still at its original location.
-- **The user store does not cross into `.scdb`.** If you depend on database users, migrate to directory storage.
+- **The user store does not cross into `.scdb`.** If you depend on database users, migrate to directory storage. Single-file
+  storage has no user store at all — `CreateUser` throws `NotSupportedException` there, with or without a migration.
+- **Auto-increment counters and WAL state are not carried.** The copy writes fresh rows; a sequence continues from the
+  migrated maximum.
+
+## Moving or copying a database
+
+Both layouts can be moved with the filesystem — `Directory.Move`, Explorer, `xcopy`, a restore onto another machine —
+with no handle open. A directory database's table data files belong to the directory that is opened, not to the path
+recorded when the table was created (2.3.8 resolves that at open time; before it, a *copy* resolved to the **original's**
+data file and wrote into the database it had been copied from). Copy the whole folder, `.salt` and `meta.dat` included,
+and `.scdb` is of course a single file.
+
+Do not copy a database while a handle has unflushed writes: close it first.
 
 ## Troubleshooting
 
@@ -167,7 +176,7 @@ one is refused too.
 | `A migration needs the master passwords of the source and the target.` | You used the password-less `ScdbMigrator` constructor. Use `new ScdbMigrator(source, target, sourcePassword, targetPassword)`. |
 | `The target '...' already exists.` | A logical copy fills a **fresh** database; an existing one is never overwritten. Delete or rename it first. |
 | `Migration failed: Copying index '...' failed: CREATE UNIQUE INDEX is not supported ...` | See the limitation above. |
-| Target opens, tables listed, zero rows | The directory was moved out from under its metadata — see the limitation above. |
+| Tables listed, zero rows | A table's data file was deleted from the database directory, or the folder was copied without its `*.dat` files — each table reads `<db>/<table>.dat`. |
 
 ## See also
 

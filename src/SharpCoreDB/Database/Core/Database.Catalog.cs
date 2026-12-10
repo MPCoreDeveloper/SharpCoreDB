@@ -135,42 +135,34 @@ public partial class Database
     }
 
     /// <summary>
-    /// Re-points every table's persisted data-file path from one directory root to another.
+    /// Resolves a table's persisted data-file path against the directory that was opened.
     /// </summary>
-    /// <param name="oldRoot">The root the paths were created under.</param>
-    /// <param name="newRoot">The root they should point at.</param>
+    /// <param name="recorded">The path stored in the metadata document.</param>
+    /// <returns>
+    /// The path to use for this handle: the file inside the opened directory when it is there (or when nothing exists yet).
+    /// </returns>
     /// <remarks>
-    /// Directory-mode metadata stores an <b>absolute</b> <c>DataFile</c> per table, so a database whose directory is moved
-    /// keeps its schema and loses its rows: the path points at the old location. A password change rewrites the database
-    /// into a sibling directory and swaps it in, which is exactly that move — this is the step that keeps the rows.
-    /// (The same wart means a directory database copied with Explorer breaks; it is tracked separately.)
+    /// Directory metadata records an <b>absolute</b> data-file path per table, captured when the table was created. A
+    /// database folder that was copied or moved elsewhere therefore pointed every table at the old location — the copy read
+    /// the original's file, and a write through the copy landed in it. The data file belongs to the directory that was
+    /// opened; the recorded path is only trusted when it is the one file that exists (a database still where it was
+    /// created, opened through a different path spelling).
     /// </remarks>
-    internal void RebaseDataFiles(string oldRoot, string newRoot)
+    internal string ResolveDataFilePath(string recorded)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(oldRoot);
-        ArgumentException.ThrowIfNullOrWhiteSpace(newRoot);
-
-        var normalizedOldRoot = Path.GetFullPath(oldRoot);
-        var normalizedNewRoot = Path.GetFullPath(newRoot);
-        var changed = false;
-
-        foreach (var table in tables.Values.OfType<Table>())
+        if (string.IsNullOrWhiteSpace(recorded))
         {
-            var dataFile = table.DataFile;
-            if (string.IsNullOrEmpty(dataFile) ||
-                !dataFile.StartsWith(normalizedOldRoot, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            table.DataFile = Path.Combine(normalizedNewRoot, Path.GetRelativePath(normalizedOldRoot, dataFile));
-            changed = true;
+            return recorded;
         }
 
-        if (changed)
+        var fileName = Path.GetFileName(recorded);
+        if (string.IsNullOrEmpty(fileName))
         {
-            SaveMetadata();
+            return recorded;
         }
+
+        var inOpenedDirectory = Path.Combine(_dbPath, fileName);
+        return File.Exists(inOpenedDirectory) || !File.Exists(recorded) ? inOpenedDirectory : recorded;
     }
 
     /// <summary>

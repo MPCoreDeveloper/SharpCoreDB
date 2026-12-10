@@ -59,10 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   index intact, and the CHECK still refuses a violating row), the old password refused, `users.json` carried, a wrong
   current password refused with the database untouched.
 
-  Two defects surfaced by making this work are fixed with it: directory metadata stores an **absolute** `DataFile` per
-  table, so a database whose directory moves keeps its schema and loses its rows (`Database.RebaseDataFiles` re-points
-  them — the same wart means a directory database copied with Explorer breaks, which is documented as a limitation), and
-  an **encrypted `.scdb` could not be opened with its password alone** (see Fixed).
+  Two defects surfaced by making this work are fixed with it: directory metadata stored an **absolute** `DataFile` per
+  table, so a copied or moved database folder pointed every table at the old location (`Database.ResolveDataFilePath`
+  now resolves the path against the directory that was opened — see Fixed), and an **encrypted `.scdb` could not be
+  opened with its password alone** (also Fixed).
 
 - **`CREATE MATERIALIZED VIEW` no longer pretends to materialize.** The statement stored the definition **and** ran the
   query once, caching the rows in a member nothing ever read: the query path has always re-executed the definition, so
@@ -88,12 +88,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   caller's back, and a raw-key caller keeps its key. Found while making `ChangePassword` work, pinned by
   `PasswordChangeTests` (the `.scdb` cases reopen with the new password through a plain `Create`).
 
-- **Moving a directory database no longer keeps the schema and loses the rows.** Directory metadata stores an
-  **absolute** `DataFile` per table, so `Directory.Move` on a database folder left every table pointing at the old
-  location: `GetTables()` reported them, `SELECT` returned zero rows, and nothing said why. `Database.RebaseDataFiles`
-  re-points the persisted paths (used by the password change, which rewrites a database into a sibling directory and
-  swaps it in). A directory database copied with Explorer still breaks the same way — that is the underlying wart, now
-  documented in `docs/migration/MIGRATION_GUIDE.md` rather than left to be discovered.
+- **Moving or copying a directory database no longer keeps the schema and loses the rows — and a copy no longer writes
+  into the original.** Directory metadata records an **absolute** data-file path per table, captured at `CREATE TABLE`
+  time, and `Database.Load` used it verbatim. So `Directory.Move` on a database folder left every table pointing at the
+  old location (`GetTables()` listed them, `SELECT` returned zero rows, and nothing said why) — and a **copy** was worse
+  than broken: while the original was still in place, the copy resolved to the *original's* data file, so writing through
+  the copy modified the database it had been copied from (measured: two rows in the original became three). The path now
+  resolves at load against the directory that was actually opened (`Database.ResolveDataFilePath`), which makes Explorer
+  or `xcopy` a valid way to move or back up a directory database. Pinned by `DirectoryDatabaseRelocationTests` — moved
+  folder, copied folder, and a write through the copy that must leave the original at two rows (**2 of its 3 cases
+  failed before the fix**, one of them reporting the original with three rows).
 
 - **A CHECK constraint, a view and a stored procedure now survive a reopen — and single-file storage enforces CHECK at
   all.** Three persistence paths lost half of a database's schema, which is what a client's metadata route (one fresh
