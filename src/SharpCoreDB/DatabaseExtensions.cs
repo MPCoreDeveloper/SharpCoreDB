@@ -81,7 +81,12 @@ public partial class DatabaseFactory(IServiceProvider services)
 
         return options.StorageMode switch
         {
-            StorageMode.SingleFile => CreateSingleFileDatabase(dbPath, masterPassword, options, services.GetService<ICryptoService>()),
+            StorageMode.SingleFile => CreateSingleFileDatabase(
+            dbPath,
+            masterPassword,
+            options,
+            services.GetService<ICryptoService>(),
+            services.GetService<IVectorQueryOptimizer>()?.CreateScoped(dbPath)),
             StorageMode.Directory => CreateDirectoryDatabase(dbPath, masterPassword, options),
             _ => throw new ArgumentException($"Invalid storage mode: {options.StorageMode}")
         };
@@ -98,7 +103,8 @@ public partial class DatabaseFactory(IServiceProvider services)
         string dbPath,
         string masterPassword,
         DatabaseOptions options,
-        ICryptoService? cryptoService)
+        ICryptoService? cryptoService,
+        IVectorQueryOptimizer? vectorOptimizer)
     {
         if (options.DatabaseConfig is not null)
         {
@@ -122,7 +128,8 @@ public partial class DatabaseFactory(IServiceProvider services)
             dbPath,
             masterPassword,
             options,
-            cryptoService);
+            cryptoService,
+            vectorOptimizer);
     }
 
     private static DatabaseOptions DetectStorageMode(string dbPath, DatabaseConfig? config)
@@ -182,6 +189,12 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     /// <summary>The credential logic, shared with directory storage; only the backing store differs.</summary>
     private readonly Services.UserService _userService;
+
+    /// <summary>
+    /// The vector-search optimizer, scoped to this database — single-file storage had none attached at all, so a vector query
+    /// there always scanned. Resolved by the factory, which is the only place a service provider exists.
+    /// </summary>
+    private readonly IVectorQueryOptimizer? _vectorOptimizer;
 
     /// <summary>
     /// The key-sequence high-water marks already written to the catalog block, so a flush writes only what changed.
@@ -255,7 +268,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         string dbPath,
         string masterPassword,
         DatabaseOptions options,
-        ICryptoService? cryptoService = null)
+        ICryptoService? cryptoService = null,
+        IVectorQueryOptimizer? vectorOptimizer = null)
     {
         _storageProvider = storageProvider ?? throw new ArgumentNullException(nameof(storageProvider));
         _dbPath = dbPath ?? throw new ArgumentNullException(nameof(dbPath));
@@ -263,6 +277,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         _tableDirectoryManager = ((SingleFileStorageProvider)storageProvider).TableDirectoryManager;
         _catalog = SingleFileCatalog.Load(storageProvider);
         _queryCache = new Services.QueryCache(options.DatabaseConfig?.QueryCacheSize ?? 1024);
+        _vectorOptimizer = vectorOptimizer;
 
         // The user store lives in a block of the file (sys:users), encrypted with it like everything else, so the
         // credential logic is the same UserService a directory database uses — only the backing store differs.
@@ -270,6 +285,10 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         _userService = new Services.UserService(cryptoService ?? new Services.CryptoService(), _userStoreBacking);
 
         LoadTables();
+
+        // A vector index stored in this file is restored here, so the first vector query after a restart uses it instead of
+        // scanning — and one built from other vectors is discarded rather than trusted.
+        RestoreVectorArtifacts();
     }
 
     /// <summary>
@@ -308,10 +327,112 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             // Views and stored procedures are restored here rather than at open time: a handle that only reads tables
             // never creates a parser, and a client's metadata route opens one of those per call.
             CatalogSnapshot.Restore(_catalog.ToDocument(), _sqlParser);
+
+            // The vector optimizer is attached at the same moment: it is optional (a package), and a handle that never runs a
+            // query should not pay for it either.
+            if (_vectorOptimizer is not null)
+            {
+                _sqlParser.SetVectorQueryOptimizer(_vectorOptimizer);
+            }
         }
 
         return _sqlParser;
     }
+
+    /// <summary>
+    /// Writes an artifact for every live vector index into a block of this file, and clears the ones whose index is gone.
+    /// </summary>
+    /// <remarks>
+    /// Runs on flush and on close, where the index is complete. Single-file storage had no vector acceleration at all before
+    /// this (no optimizer was attached), so the artifact is also the only way it can exist across a restart.
+    /// </remarks>
+    private void PersistVectorArtifacts()
+    {
+        if (_vectorOptimizer is null)
+        {
+            return;
+        }
+
+        foreach (var (tableName, table) in _tables)
+        {
+            foreach (var definition in table.RegisteredIndexDefinitions)
+            {
+                if (definition.Kind != PersistedIndexDto.VectorKind ||
+                    definition.Columns is not { Count: > 0 } columns ||
+                    string.IsNullOrWhiteSpace(columns[0]))
+                {
+                    continue;
+                }
+
+                var columnName = columns[0];
+                if (_vectorOptimizer.TrySerializeIndex(tableName, columnName) is not { } payload)
+                {
+                    continue;
+                }
+
+                var artifact = VectorIndexArtifact.Create(
+                    definition.Algorithm ?? "HNSW",
+                    columnName,
+                    table.Select(),
+                    payload);
+
+                _storageProvider.WriteBlockAsync(VectorArtifactBlockName(tableName, columnName), artifact.ToBytes())
+                    .GetAwaiter().GetResult();
+            }
+        }
+
+        _storageProvider.FlushAsync().GetAwaiter().GetResult();
+    }
+
+    /// <summary>
+    /// Restores the artifacts whose vectors still match, and discards the rest.
+    /// </summary>
+    private void RestoreVectorArtifacts()
+    {
+        if (_vectorOptimizer is null)
+        {
+            return;
+        }
+
+        foreach (var (tableName, table) in _tables)
+        {
+            foreach (var definition in table.RegisteredIndexDefinitions)
+            {
+                if (definition.Kind != PersistedIndexDto.VectorKind ||
+                    definition.Columns is not { Count: > 0 } columns ||
+                    string.IsNullOrWhiteSpace(columns[0]))
+                {
+                    continue;
+                }
+
+                var columnName = columns[0];
+                var blockName = VectorArtifactBlockName(tableName, columnName);
+                if (!_storageProvider.BlockExists(blockName))
+                {
+                    continue;
+                }
+
+                var bytes = _storageProvider.ReadBlockAsync(blockName).GetAwaiter().GetResult();
+                if (bytes is not { Length: > 0 })
+                {
+                    continue;
+                }
+
+                var artifact = VectorIndexArtifact.TryParse(bytes);
+                if (artifact is null || !artifact.Matches(table.Select(), columnName))
+                {
+                    // Not this table's vectors any more: drop it rather than answer from a graph that is no longer true.
+                    _storageProvider.DeleteBlockAsync(blockName).GetAwaiter().GetResult();
+                    continue;
+                }
+
+                _vectorOptimizer.LoadIndex(table, tableName, columnName, artifact.IndexType, artifact.Payload);
+            }
+        }
+    }
+
+    private static string VectorArtifactBlockName(string tableName, string columnName) =>
+        $"sys:vec:{tableName}.{columnName}";
 
     /// <inheritdoc />
     public bool TryGetTable(string tableName, out ITable table)
@@ -783,6 +904,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         }
 
         PersistAutoIncrementCounters();
+        PersistVectorArtifacts();
 
         _storageProvider.FlushAsync().GetAwaiter().GetResult();
     }
@@ -1039,6 +1161,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // The key sequence's high-water mark lives in memory only, so it has to be written on the way out.
         PersistAutoIncrementCounters();
+
+        // And the built vector indexes: their serialized form is the only copy, and the storage is still open here.
+        PersistVectorArtifacts();
 
         // IStorageProvider always implements IAsyncDisposable, so the sync-dispose fallback was dead code.
         await _storageProvider.DisposeAsync().ConfigureAwait(false);

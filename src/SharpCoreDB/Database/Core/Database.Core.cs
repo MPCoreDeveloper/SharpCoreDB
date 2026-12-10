@@ -197,6 +197,10 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         // This ensures tables dictionary is populated before any operations
         Load();
 
+        // A persisted vector index is restored here, so the first vector query after a restart answers from the graph instead
+        // of rebuilding it — and a graph whose vectors no longer match is discarded rather than trusted.
+        RestoreVectorArtifacts();
+
         // ✅ UNIFIED: Create unified IStorageEngine that handles ALL persistence
         // StorageEngineFactory selects the optimal engine based on config
         // This engine internally uses IStorage and handles WAL properly
@@ -881,6 +885,10 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         {
             Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.DbFlush, dbFlushStart);
         }
+
+        // After the data and schema are on disk, and deliberately outside the DbFlush measurement: serializing a vector index
+        // is not part of the write path this profiler guards, and on a database without one it is a single null check.
+        PersistVectorArtifacts();
     }
 
     /// <inheritdoc />
@@ -1009,6 +1017,9 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
             {
                 try
                 {
+                    // The index is complete here and the storage is still open, so the artifact can be written before the
+                    // handles close.
+                    PersistVectorArtifacts();
                     SaveMetadata();
                 }
                 catch (Exception ex)
