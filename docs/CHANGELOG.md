@@ -71,7 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   part cannot collide, and `CREATE UNIQUE INDEX` over rows that already hold a duplicate is refused instead of registering
   a constraint the data violates. The declared definition now records **every** column too — `CREATE INDEX … ON t(a, b)`
   used to persist only `a`, which described a different index than the one declared. Pinned by
-  `SingleFileUniqueIndexTests` (**all 9 of its cases fail against 2.3.8**: five on the refusal, four on the enforcement).
+  `SingleFileUniqueIndexTests` — **all 9 of its cases fail against 2.3.8**, because the statement was refused outright and
+  a column-level `UNIQUE` was not enforced at all.
 
 - **A single-file database has a user store.** `CreateUser`/`Login` used to throw `NotSupportedException` there, so a
   `.scdb` deployment had no database users at all while a directory one did. The store is the same document `users.json`
