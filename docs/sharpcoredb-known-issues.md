@@ -459,7 +459,7 @@ SELECT id FROM t;
 
 ---
 
-## 9. ✅ FIXED (directory storage) — A column-level `UNIQUE` constraint was not enforced
+## 9. ✅ FIXED (both storage modes) — A column-level `UNIQUE` constraint was not enforced
 
 > ✅ **FIXED (2026-11-17, `fix/pk-update-and-unique-constraints`) on directory storage.** A single-column UNIQUE
 > (column-level or table-level `UNIQUE (col)`) gets an automatic unique hash index, as SQLite's `sqlite_autoindex_…` —
@@ -467,10 +467,15 @@ SELECT id FROM t;
 > tables with a unique index) and every UPDATE path are checked; NULLs never conflict. On the way: a UNIQUE *index* was
 > enforced only by a single-row INSERT into a columnar table, and a second NULL was rejected as a duplicate. Pinned by
 > `UniqueConstraintTests` (columnar and page-based). A multi-column `UNIQUE (a, b)` is enforced too since
-> `fix/composite-keys-update-atomicity-orderby` (INSERT, multi-row INSERT and UPDATE; `CompositeKeyTests`). **Still
-> open:** single-file storage (its persisted `ColumnFlags.Unique` is also written for every inline PRIMARY KEY column, so
-> a reopened file cannot tell a declared UNIQUE from an EF Core composite key's column — the format decision of
-> §10/§11; tried and backed out when `CompleteExampleIntegrationTests.CompositeKey_*` failed).
+> `fix/composite-keys-update-atomicity-orderby` (INSERT, multi-row INSERT and UPDATE; `CompositeKeyTests`).
+>
+> ✅ **FIXED on single-file storage too (2026-12-10, `fix/catalog-persistence`).** The persisted `ColumnFlags.Unique` is
+> ambiguous there (it is written for every inline PRIMARY KEY column, so a reopened file cannot tell a declared UNIQUE
+> from an EF Core composite key's column), so the constraint lists travel in the catalog block instead
+> (`DatabaseCatalogDto.TableUniques`, where a table's CHECK expressions already live) and are restored on open. Every
+> single-file write path enforces them through the table's unique-key sets — the same canonical tuples the primary key
+> uses — on INSERT, batch INSERT and UPDATE, with `NULL` parts distinct as in SQLite. Pinned by
+> `SingleFileUniqueIndexTests.ColumnUniqueConstraint_OnSingleFile_IsEnforcedAndSurvivesAReopen` (red before).
 
 Found 2026-11-17. A column declared `UNIQUE` accepts duplicates on both storage modes:
 
@@ -551,6 +556,34 @@ single-file cases in `PrimaryKeyUniquenessTests`.
 
 ---
 
+## 12. ✅ FIXED — Single-file storage refused `CREATE UNIQUE INDEX` and had no user store
+
+> ✅ **FIXED (2026-12-10, `fix/catalog-persistence`).** Two capabilities the directory layout had and the single-file layout
+> did not:
+>
+> - **`CREATE UNIQUE INDEX`** was refused by `.scdb` (2.3.8's honest answer to "I can record it but never check it"). It is
+>   now accepted and enforced through the table's unique-key sets — canonical, collation-aware tuples maintained on INSERT,
+>   batch INSERT, UPDATE and DELETE and rebuilt on open from the catalog block. `NULL` key parts are distinct, and
+>   `CREATE UNIQUE INDEX` over data that already holds a duplicate is refused instead of registered. `DROP INDEX` stops the
+>   enforcement. Fixed with it: `CREATE INDEX … ON t(a, b)` persisted **only the first column** on `.scdb`.
+> - **`CreateUser`/`Login`** threw `NotSupportedException` on `.scdb`, so a single-file deployment had no database users.
+>   The store is now the same document `users.json` holds, kept in a `sys:users` block (covered by the file's encryption,
+>   written and flushed like a schema write), and a migration carries it in both directions.
+>
+> Pinned by `SingleFileUniqueIndexTests` (9), `SingleFileUserStoreTests` (5), `IndexPersistenceTests` and the migration
+> suite — **13 of the 13 new cases failed with the `src` change stashed**.
+
+**Still open in this area, by design or for later work:**
+
+- A logical copy does not carry auto-increment counters or WAL state (a sequence continues from the migrated maximum).
+- Vector-index **data** is not persisted, only its definition (it is rebuilt on demand) — unchanged by this work.
+- `StorageFormatSwitcher.SwitchToScdbAsync`/`SwitchToDirectoryAsync` still return a refusal: they wrap an already-open
+  provider and hold no password with which to open a second database. `ScdbMigrator` (with both passwords) is the route.
+- Two handles each load the user store at open, so `CreateUser` through one handle while another is open is last-write-wins
+  — a property directory storage has always had, now shared by `.scdb`.
+
+---
+
 ## Priority summary
 
 | # | Issue | Severity | Status in ServiceMq.SharpCoreDb | In SharpCoreDB 2.1.0 |
@@ -563,6 +596,7 @@ single-file cases in `PrimaryKeyUniquenessTests`.
 | 6 | INTEGER → Int32 | 🟡 Low | `BIGINT` columns | **Still the default** — opt in with `UseSqliteIntegerAffinity` |
 | 7 | Bound text re-parsed as SQL | 🔴 High | Write through `ITable.Insert` instead of SQL text | **Fixed** — one `SqlLiteralScanner` (SQL/SQLite: a doubled quote is one quote, a backslash is data) behind every scanner; `ParseValue` strips one pair and un-collapses doubling; a tuple with too many values is rejected. `ParameterLiteralRoundTripTests` 74/74 |
 | 8 | PK-changing UPDATE loses/duplicates a row | 🔴 High | — | **Fixed on both storage modes** — every UPDATE path validates the prospective key before writing; single-file moved to one shared atomic applier on 2026-11-30 (`ApplyMatchedUpdates`) |
-| 9 | Column `UNIQUE` not enforced | 🟠 Medium | — | **Fixed on directory storage** — automatic unique index, composite `UNIQUE (a, b)` included; single-file column-level `UNIQUE` remains open (PK/composite keys are fixed, §11) |
+| 9 | Column `UNIQUE` not enforced | 🟠 Medium | — | **Fixed on both storage modes** — directory storage through an automatic unique index (composite `UNIQUE (a, b)` included); single-file through the catalog block's constraint lists and the table's unique-key sets (2026-12-10) |
 | 10 | Single-file ignores `COLLATE` | 🟡 Low | — | **Fixed (D2=A)** — parsed, persisted (flags bits 8–11), reloaded, honoured in WHERE/ORDER BY/keys; RTRIM and collation-aware key uniqueness added 2026-11-30 (§10) |
 | 11 | PK uniqueness / composite keys | 🔴 High | — | **Fixed (D1=A)** on both modes for tables created by this version — every key column persisted + marker bit, tuple uniqueness on INSERT/multi-row/UPDATE; older files stay unenforced by design (§11) |
+| 12 | Single-file: no `UNIQUE INDEX` enforcement, no user store | 🟠 Medium | — | **Fixed** — `CREATE UNIQUE INDEX` and column `UNIQUE` are enforced through the table's unique-key sets; users live in a `sys:users` block and travel with a migration (§12) |
