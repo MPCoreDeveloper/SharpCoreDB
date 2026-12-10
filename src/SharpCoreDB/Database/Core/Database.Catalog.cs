@@ -134,6 +134,12 @@ public partial class Database
         storage.Write(Path.Combine(_dbPath, "users.json"), json);
     }
 
+    /// <inheritdoc />
+    string? IUserStoreHost.ReadUserStoreJson() => this.ReadUserStoreJson();
+
+    /// <inheritdoc />
+    void IUserStoreHost.WriteUserStoreJson(string? json) => this.WriteUserStoreJson(json);
+
     /// <summary>
     /// Resolves a table's persisted data-file path against the directory that was opened.
     /// </summary>

@@ -276,6 +276,16 @@ Two details that are easy to trip over, both handled for you:
   the same DEK under a fresh `KdfSalt` and bumps `EncryptionKeyId`; no data is rewritten. An
   unencrypted file has no key bundle to re-wrap and says so.
 
+### Users and unique indexes
+
+Two things a `.scdb` file used to be missing, both inside the file now:
+
+- **Database users** — `CreateUser`/`Login` keep the store in the `sys:users` block, so it is covered
+  by the file's encryption and travels with a migration. `users.json` is the directory-mode equivalent.
+- **`CREATE UNIQUE INDEX`** — accepted and enforced. Single-file storage has no index objects, so the
+  index's column list is checked through the table's unique-key sets (the primary-key machinery); the
+  definition persists in `sys:catalog`, and `NULL` key parts are distinct as in SQLite.
+
 See **[`ENCRYPTION.md`](./ENCRYPTION.md)** for the complete feature documentation — key model,
 password & key rotation, crash-safety, AOT/Sonar compliance notes and a full worked example.
 

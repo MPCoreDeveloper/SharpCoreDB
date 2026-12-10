@@ -141,19 +141,14 @@ one is refused too.
 | Tables, columns, keys, defaults | ✅ | schema replayed as DDL, so the target has the same shape |
 | Rows | ✅ | copied with SQL, so codecs and conversions apply as usual |
 | CHECK constraints (column and table) | ✅ | still enforced in both layouts |
-| Indexes (declared definitions) | ✅ | a **UNIQUE** index is refused on a single-file target — see below |
+| Indexes (declared definitions) | ✅ | a **UNIQUE** index is enforced by both layouts — single-file through the table's unique-key sets |
 | Vector index definitions | ✅ | definitions only; the index data is rebuilt on demand, as on any reopen |
 | Views, stored procedures | ✅ | catalogue replayed |
-| `users.json` (user store) | ✅ directory → directory | a `.scdb` file has no user store, so a `.scdb` side cannot carry it |
+| User store (`users.json` / `sys:users`) | ✅ both directions | the same document travels; every user keeps the password they had |
 | Auto-increment counters, WAL state | ❌ | the copy writes fresh rows; a sequence continues from the migrated maximum |
 
 ## Limitations
 
-- **`CREATE UNIQUE INDEX` is refused on a single-file target.** `.scdb` storage cannot enforce uniqueness, so the
-  migration fails with the engine's explanation rather than quietly dropping a constraint. Declare uniqueness through the
-  `PRIMARY KEY` (which single-file storage does enforce), or keep the database in directory storage.
-- **The user store does not cross into `.scdb`.** If you depend on database users, migrate to directory storage. Single-file
-  storage has no user store at all — `CreateUser` throws `NotSupportedException` there, with or without a migration.
 - **Auto-increment counters and WAL state are not carried.** The copy writes fresh rows; a sequence continues from the
   migrated maximum.
 
@@ -175,7 +170,7 @@ Do not copy a database while a handle has unflushed writes: close it first.
 | `... could not be opened with the current password: ...` | Wrong password, corrupted file, or an **unencrypted** `.scdb` (there is nothing to re-key — recreate it with `DatabaseOptions.CreateSingleFileDefault(enableEncryption: true)` and an `EncryptionPassword`). |
 | `A migration needs the master passwords of the source and the target.` | You used the password-less `ScdbMigrator` constructor. Use `new ScdbMigrator(source, target, sourcePassword, targetPassword)`. |
 | `The target '...' already exists.` | A logical copy fills a **fresh** database; an existing one is never overwritten. Delete or rename it first. |
-| `Migration failed: Copying index '...' failed: CREATE UNIQUE INDEX is not supported ...` | See the limitation above. |
+| `Migration failed: Copying index '...' failed: UNIQUE constraint failed: ...` | The source data violated the unique index it declared (impossible for a faithful copy of a database that enforced it) — the source is worth a look, nothing was written to the target. |
 | Tables listed, zero rows | A table's data file was deleted from the database directory, or the folder was copied without its `*.dat` files — each table reads `<db>/<table>.dat`. |
 
 ## See also

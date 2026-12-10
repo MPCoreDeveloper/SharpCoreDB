@@ -40,11 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (directory → `.scdb` and `.scdb` → directory), `MigrationResult.TablesCopied`/`RowsCopied` report what was copied, the
   target must not exist (an existing database is never overwritten), a wrong source password fails with no half-written
   target left behind, and a target created with a password is **encrypted** — a migration must not hand back less
-  protection than the source had. Two honest limits are reported rather than hidden: `CREATE UNIQUE INDEX` is refused on
-  a `.scdb` target (single-file storage cannot enforce it, and dropping the constraint silently would be worse), and the
-  user store travels only between directory databases, since a `.scdb` file has no user store. Pinned by
-  `DirectoryToSingleFileMigrationTests` (directory → `.scdb`, `.scdb` → directory, target exists, wrong password,
-  unique-index refusal) and `ScdbMigratorTests`.
+  protection than the source had. It carries the whole catalogue: CHECK constraints, declared indexes (including a
+  `UNIQUE` one, which the target now enforces), views, stored procedures and the user store — in either direction, because
+  both layouts keep a user store. Pinned by `DirectoryToSingleFileMigrationTests` (directory → `.scdb`, `.scdb` →
+  directory, target exists, wrong password, unique index carried and enforced), `SingleFileUserStoreTests` (the user store
+  crossing both ways) and `ScdbMigratorTests`.
 
 - **`DatabaseFactory.ChangePassword(dbPath, currentPassword, newPassword)` changes the master password of an existing
   database.** The two layouts cost very different amounts of work, and both are handled: a `.scdb` file already stores a
@@ -64,6 +64,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now resolves the path against the directory that was opened — see Fixed), and an **encrypted `.scdb` could not be
   opened with its password alone** (also Fixed).
 
+- **Single-file storage enforces a declared `UNIQUE` index.** It has no index objects, as 2.3.8's refusal said — but it
+  does have the table's unique-key machinery (the primary-key tuple sets, canonicalised per collation), so a unique column
+  list is enforced through that: `CREATE UNIQUE INDEX` is accepted, checked on INSERT, batch INSERT and UPDATE, dropped by
+  `DROP INDEX`, and rebuilt on open from the catalog block. Two honest rules, both matching SQLite: a tuple with a `NULL`
+  part cannot collide, and `CREATE UNIQUE INDEX` over rows that already hold a duplicate is refused instead of registering
+  a constraint the data violates. The declared definition now records **every** column too — `CREATE INDEX … ON t(a, b)`
+  used to persist only `a`, which described a different index than the one declared. Pinned by
+  `SingleFileUniqueIndexTests` (**all 9 of its cases fail against 2.3.8**: five on the refusal, four on the enforcement).
+
+- **A single-file database has a user store.** `CreateUser`/`Login` used to throw `NotSupportedException` there, so a
+  `.scdb` deployment had no database users at all while a directory one did. The store is the same document `users.json`
+  holds — a JSON map of user to salt and derived key — kept in a `sys:users` block of the file, so the file's encryption
+  covers it and a write follows the same durability path as a schema write. The credential logic is shared: `UserService`
+  now takes an `IUserStoreBacking`, and the two layouts differ only in where the document lives (one credential
+  implementation, not two). A migration carries the store in **both** directions, so the earlier "users only travel
+  between directory databases" limitation is gone. Pinned by `SingleFileUserStoreTests` (login after a reopen, login after
+  a password change, no plaintext user name in an encrypted file, both migration directions) — **all 5 cases fail against
+  2.3.8**.
+
 - **`CREATE MATERIALIZED VIEW` no longer pretends to materialize.** The statement stored the definition **and** ran the
   query once, caching the rows in a member nothing ever read: the query path has always re-executed the definition, so
   the cache paid for a full `SELECT` at CREATE time and bought nothing — and it made the statement execute and validate
@@ -76,6 +95,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (that one failed before).
 
 ### Fixed
+
+- **A reopened single-file table forgot its column-level `UNIQUE` constraint.** `CREATE TABLE t (email TEXT UNIQUE)` on
+  `.scdb` recorded the constraint in the session that created it and in no other: the table directory has a slot for a
+  column's flags but none for a unique column list, so a second handle accepted the duplicate the first one rejected. The
+  constraints now travel in the catalog block (`DatabaseCatalogDto.TableUniques`, where the table CHECKs already live) and
+  are restored on open —
+  `SingleFileUniqueIndexTests.ColumnUniqueConstraint_OnSingleFile_IsEnforcedAndSurvivesAReopen` failed before this and
+  passes after.
 
 - **An encrypted `.scdb` can be opened with its password alone.** `DatabaseFactory.Create("db.scdb", password)` built its
   options from `DatabaseOptions.CreateSingleFileDefault()`, which has `EnableEncryption = false`, and never put the
@@ -141,9 +168,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   optimizer), and the definition is reported as such rather than pretending the acceleration is there. Two deliberate
   behaviour changes: `information_schema.indexes` lists **declared** indexes only — the automatic per-column hash
   indexes were an engine detail a reopened handle could never reproduce, so the same table described itself differently
-  on every open — and single-file storage **refuses** `CREATE UNIQUE INDEX` with an explanatory error instead of
-  accepting a constraint it cannot enforce. Pinned by `IndexPersistenceTests` (**all 21 of its cases fail against
-  2.3.8**).
+  on every open — and a `UNIQUE` index is enforced by both layouts, single-file through the table's unique-key sets (it
+  has no index objects) instead of refusing the statement. Pinned by `IndexPersistenceTests` (**all 21 of its cases fail
+  against 2.3.8**).
 
 ## [2.3.7] - 2026-12-09
 

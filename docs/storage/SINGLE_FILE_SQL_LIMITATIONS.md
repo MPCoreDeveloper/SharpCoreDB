@@ -50,7 +50,7 @@ name-keyed blocks, so the change survives a reopen.
 | `CREATE TABLE IF NOT EXISTS` | ✅ | ✅ | |
 | `DROP TABLE` / `DROP TABLE IF EXISTS` | ✅ | ✅ | Quoted identifiers supported |
 | `CREATE INDEX` | ✅ | ✅ | Persisted with the schema; single-file storage reports it but builds no physical index |
-| `CREATE UNIQUE INDEX` | ⛔ refused | ✅ | Single-file storage has no index engine, so it would record a constraint it cannot enforce — it raises an explanatory error instead (declare uniqueness through the `PRIMARY KEY`, which is enforced) |
+| `CREATE UNIQUE INDEX` | ✅ | ✅ | Enforced on both layouts. Single-file storage has no index objects, so it checks the index's column list through the table's unique-key sets (the primary-key machinery); the definition persists in the catalog block. A `NULL` key part is distinct, as in SQLite, and `CREATE UNIQUE INDEX` over rows that already hold a duplicate is refused |
 | `DROP INDEX` | ✅ | ✅ | By declared name; persisted |
 | `ALTER TABLE … RENAME TO` | ✅ | ✅ | Persisted — the name-keyed blocks move |
 | `ALTER TABLE … ADD COLUMN` | ✅ | ✅ | Persisted; reads `NOT NULL`, `UNIQUE`, `AUTO`, `PRIMARY KEY`, `COLLATE`, `DEFAULT`; rejects `NOT NULL` without a default on a non-empty table |
@@ -168,7 +168,7 @@ understood only `type = 'index'`) and the alias threw on directory mode. Both ha
 | FluentMigrator operation | `.scdb` | directory | Notes |
 |---|---|---|---|
 | `Create.Table`, `Delete.Table` | ✅ | ✅ | |
-| `Create.Index`, `Delete.Index` | ✅ | ✅ | Adds a declared index to the catalogue, which survives a reopen; single-file storage builds no physical index, and `Create.Index` with `IsUnique` is refused there (see the DDL table above) |
+| `Create.Index`, `Delete.Index` | ✅ | ✅ | Adds a declared index to the catalogue, which survives a reopen; single-file storage builds no physical index, but a `Create.Index` with `IsUnique` is **enforced** there through the table's unique-key sets |
 | `Alter.Table(...).AddColumn / AlterColumn` | ✅ | ✅ | |
 | `Rename.Column(...).OnTable(...)` | ✅ | ✅ | |
 | `Insert.IntoTable(...).Row(...)` | ✅ | ✅ | |

@@ -146,14 +146,6 @@ public partial class DatabaseFactory
 
             var statistics = LogicalDatabaseCopy.Copy(source, target);
 
-            // The user store sits beside the tables, encrypted with the master key, and is not part of the schema. The
-            // copy's data-file paths resolve against whatever directory the rewritten database is opened from, so the
-            // swap below needs no path fix-ups (see Database.ResolveDataFilePath).
-            if (source is Database sourceDatabase && target is Database targetDatabase)
-            {
-                targetDatabase.WriteUserStoreJson(sourceDatabase.ReadUserStoreJson());
-            }
-
             (target as IDisposable)?.Dispose();
             target = null;
             (source as IDisposable)?.Dispose();

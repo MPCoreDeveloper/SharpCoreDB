@@ -10,18 +10,46 @@ using System.Security.Cryptography;
 
 /// <summary>
 /// Implementation of IUserService.
+/// <para>
+/// The credential logic — a per-user random 128-bit salt and a key derived through
+/// <see cref="ICryptoService.DeriveKey"/> — lives here once. Where the document is stored is a
+/// <see cref="IUserStoreBacking"/>: <c>users.json</c> for a directory database, a block of the file for a single-file one.
+/// </para>
 /// </summary>
-/// <param name="crypto">The crypto service.</param>
-/// <param name="storage">The storage service.</param>
-/// <param name="dbPath">The database path.</param>
-public sealed class UserService(ICryptoService crypto, IStorage storage, string dbPath) : IUserService
+public sealed class UserService : IUserService
 {
-    private Dictionary<string, UserCredentials> users = LoadUsersInternal(storage, dbPath);
+    private readonly ICryptoService crypto;
+    private readonly IUserStoreBacking backing;
+    private Dictionary<string, UserCredentials> users;
 
-    private static Dictionary<string, UserCredentials> LoadUsersInternal(IStorage storage, string dbPath)
+    /// <summary>
+    /// Initializes a new instance of the <see cref="UserService"/> class for a directory database, whose user store is
+    /// <c>users.json</c> beside the tables.
+    /// </summary>
+    /// <param name="crypto">The crypto service.</param>
+    /// <param name="storage">The storage service, which encrypts the file.</param>
+    /// <param name="dbPath">The database path.</param>
+    public UserService(ICryptoService crypto, IStorage storage, string dbPath)
+        : this(crypto, new FileUserStoreBacking(storage, dbPath))
     {
-        var path = Path.Combine(dbPath, "users.json");
-        var data = storage.Read(path);
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="UserService"/> class over an arbitrary backing store — how a
+    /// single-file database keeps its users in a block of the file.
+    /// </summary>
+    /// <param name="crypto">The crypto service.</param>
+    /// <param name="backing">Where the document lives.</param>
+    internal UserService(ICryptoService crypto, IUserStoreBacking backing)
+    {
+        this.crypto = crypto ?? throw new ArgumentNullException(nameof(crypto));
+        this.backing = backing ?? throw new ArgumentNullException(nameof(backing));
+        this.users = LoadUsers(this.backing);
+    }
+
+    private static Dictionary<string, UserCredentials> LoadUsers(IUserStoreBacking backing)
+    {
+        var data = backing.ReadJson();
         if (data != null)
         {
             try
@@ -45,11 +73,7 @@ public sealed class UserService(ICryptoService crypto, IStorage storage, string 
         return [];
     }
 
-    private void SaveUsers()
-    {
-        var path = Path.Combine(dbPath, "users.json");
-        storage.Write(path, AotJsonSerializer.Serialize(users));
-    }
+    private void SaveUsers() => this.backing.WriteJson(AotJsonSerializer.Serialize(this.users));
 
     /// <inheritdoc />
     public void CreateUser(string username, string password)

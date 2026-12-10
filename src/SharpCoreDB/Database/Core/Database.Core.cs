@@ -30,7 +30,7 @@ using System.Threading;
 /// Purpose: Core initialization, field declarations, Load/Save metadata, Dispose pattern
 /// Dependencies: IStorage, IUserService, tables dictionary, caches
 /// </summary>
-public partial class Database : IDatabase, IDisposable, IAsyncDisposable
+public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserStoreHost
 {
     // Diagnostics: number of DELETE statements routed through the canonical structured batch path
     // (proves the scanner/batch fast paths are engaged; 0 means everything fell back to regex).

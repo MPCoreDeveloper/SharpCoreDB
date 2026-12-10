@@ -128,6 +128,22 @@ Opening an existing **encrypted** file needs only the password: the provider det
 password the factory received. (A new file still follows `options.EnableEncryption` exactly, so nothing becomes
 encrypted behind a caller's back.)
 
+### Database users
+
+`CreateUser`/`Login` work in both layouts; only where the store lives differs:
+
+| Layout | User store | Notes |
+|---|---|---|
+| Directory | `users.json` beside the tables, encrypted by the database's storage | read and written through `IStorage` |
+| `.scdb` | the `sys:users` block inside the file | covered by the file's own encryption, written and flushed like a schema write |
+
+Both hold the same document — a JSON map of user name to a random 128-bit salt and the key derived from the password — so a
+migration carries the users across in either direction and every user keeps the password they had. A missing store simply
+means "no users"; a corrupted one is reported and treated as empty rather than making the database unopenable.
+
+> The user store is a **soft** authorization layer: it separates the applications and clients that share a database, not
+> people who already know the master password — anyone with it can decrypt the file.
+
 ## 3.4 Metadata & catalog
 
 The catalog (tables, columns, indexes, statistics) is versioned and cached in memory:

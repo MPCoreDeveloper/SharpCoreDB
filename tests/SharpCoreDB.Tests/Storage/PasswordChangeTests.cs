@@ -89,10 +89,11 @@ public sealed class PasswordChangeTests : IDisposable
         }
     }
 
-    [Fact]
-    public void ChangePassword_OnADirectoryDatabase_CarriesTheUserStore()
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public void ChangePassword_CarriesTheUserStore(string mode)
     {
-        var path = NewPath("directory");
+        var path = NewPath(mode);
         CreatePopulatedDatabase(path, "old-password");
 
         var seeded = _factory.Create(path, "old-password");
@@ -110,7 +111,8 @@ public sealed class PasswordChangeTests : IDisposable
         var reopened = _factory.Create(path, "new-password");
         try
         {
-            // users.json is encrypted with the master key, so a faithful rewrite has to carry it across.
+            // users.json (directory) and the sys:users block (.scdb) are encrypted with the master key, so a faithful
+            // rewrite has to carry the users across in either layout.
             Assert.True(reopened.Login("alice", "secret"));
         }
         finally

@@ -163,16 +163,20 @@ public sealed class IndexPersistenceTests : IDisposable
     }
 
     [Fact]
-    public void SingleFileStorage_RefusesACreateUniqueIndex()
+    public void SingleFileStorage_AcceptsACreateUniqueIndex_AndEnforcesItAfterAReopen()
     {
         var path = Path.Combine(this._root, "unique_single-file");
-        var db = Open("single-file", path);
-        db.ExecuteSQL("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)");
+        CreateAndClose("single-file", path, "CREATE UNIQUE INDEX ux_notes_body ON notes(body)");
 
-        // Silently recording a constraint the layout can never enforce is the lie this release removes.
-        var refused = Assert.ThrowsAny<Exception>(() => db.ExecuteSQL("CREATE UNIQUE INDEX ux_notes_body ON notes(body)"));
-        Assert.Contains("not supported", refused.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Empty(db.ExecuteQuery("SELECT index_name FROM information_schema.indexes WHERE table_name = 'notes' AND index_name = 'ux_notes_body'"));
+        // Single-file storage has no index objects, so the index is enforced through the table's unique-key sets — which
+        // makes accepting it honest. Before that, this statement was refused because the definition could never be checked.
+        var reopened = Open("single-file", path);
+
+        Assert.Contains(
+            reopened.ExecuteQuery("SELECT index_name, is_unique FROM information_schema.indexes WHERE table_name = 'notes' AND index_name = 'ux_notes_body'"),
+            row => Convert.ToString(row["is_unique"]) == "YES");
+        Assert.ThrowsAny<Exception>(() => reopened.ExecuteSQL("INSERT INTO notes (id, body) VALUES (2, 'first')"));
+        reopened.ExecuteSQL("INSERT INTO notes (id, body) VALUES (2, 'second')");
     }
 
     [Theory]

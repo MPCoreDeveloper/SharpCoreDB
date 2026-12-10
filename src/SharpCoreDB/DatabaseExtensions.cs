@@ -81,7 +81,7 @@ public partial class DatabaseFactory(IServiceProvider services)
 
         return options.StorageMode switch
         {
-            StorageMode.SingleFile => CreateSingleFileDatabase(dbPath, masterPassword, options),
+            StorageMode.SingleFile => CreateSingleFileDatabase(dbPath, masterPassword, options, services.GetService<ICryptoService>()),
             StorageMode.Directory => CreateDirectoryDatabase(dbPath, masterPassword, options),
             _ => throw new ArgumentException($"Invalid storage mode: {options.StorageMode}")
         };
@@ -94,7 +94,11 @@ public partial class DatabaseFactory(IServiceProvider services)
         return new Database(services, dbPath, masterPassword, options.IsReadOnly, config);
     }
 
-    private static IDatabase CreateSingleFileDatabase(string dbPath, string masterPassword, DatabaseOptions options)
+    private static IDatabase CreateSingleFileDatabase(
+        string dbPath,
+        string masterPassword,
+        DatabaseOptions options,
+        ICryptoService? cryptoService)
     {
         if (options.DatabaseConfig is not null)
         {
@@ -113,7 +117,12 @@ public partial class DatabaseFactory(IServiceProvider services)
         }
 
         var provider = SingleFileStorageProvider.Open(dbPath, options);
-        return new SingleFileDatabase(provider, dbPath, masterPassword, options);
+        return new SingleFileDatabase(
+            provider,
+            dbPath,
+            masterPassword,
+            options,
+            cryptoService);
     }
 
     private static DatabaseOptions DetectStorageMode(string dbPath, DatabaseConfig? config)
@@ -153,7 +162,7 @@ public partial class DatabaseFactory(IServiceProvider services)
 /// the complete support matrix.
 /// </para>
 /// </summary>
-internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDisposable, IAsyncDisposable
+internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDisposable, IAsyncDisposable, IUserStoreHost
 {
     private readonly IStorageProvider _storageProvider;
     private readonly string _dbPath;
@@ -167,6 +176,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// </summary>
     private readonly SingleFileCatalog _catalog;
     private readonly Services.QueryCache _queryCache;
+
+    /// <summary>Where this database's user store lives — the <c>sys:users</c> block of the file.</summary>
+    private readonly Services.IUserStoreBacking _userStoreBacking;
+
+    /// <summary>The credential logic, shared with directory storage; only the backing store differs.</summary>
+    private readonly Services.UserService _userService;
+
     private readonly Dictionary<string, CachedQueryPlan> _preparedPlans = new(StringComparer.Ordinal);
     private readonly Lock _batchUpdateLock = new();
     private static readonly Lock _batchLogLock = new();
@@ -229,7 +245,12 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         }
     }
 
-    public SingleFileDatabase(IStorageProvider storageProvider, string dbPath, string masterPassword, DatabaseOptions options)
+    public SingleFileDatabase(
+        IStorageProvider storageProvider,
+        string dbPath,
+        string masterPassword,
+        DatabaseOptions options,
+        ICryptoService? cryptoService = null)
     {
         _storageProvider = storageProvider ?? throw new ArgumentNullException(nameof(storageProvider));
         _dbPath = dbPath ?? throw new ArgumentNullException(nameof(dbPath));
@@ -237,6 +258,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         _tableDirectoryManager = ((SingleFileStorageProvider)storageProvider).TableDirectoryManager;
         _catalog = SingleFileCatalog.Load(storageProvider);
         _queryCache = new Services.QueryCache(options.DatabaseConfig?.QueryCacheSize ?? 1024);
+
+        // The user store lives in a block of the file (sys:users), encrypted with it like everything else, so the
+        // credential logic is the same UserService a directory database uses — only the backing store differs.
+        _userStoreBacking = new Services.BlockUserStoreBacking(storageProvider);
+        _userService = new Services.UserService(cryptoService ?? new Services.CryptoService(), _userStoreBacking);
 
         LoadTables();
     }
@@ -402,8 +428,32 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         throw new NotSupportedException(
             "ExecuteBatchPrepared is supported on multi-file (directory) storage; in single-file mode use ExecuteBatchSQL with raw SQL.");
 
-    public void CreateUser(string username, string password) => throw new NotSupportedException("User management is not supported in single-file mode");
-    public bool Login(string username, string password) => false;
+    public void CreateUser(string username, string password) => _userService.CreateUser(username, password);
+
+    public bool Login(string username, string password) => _userService.Login(username, password);
+
+    /// <summary>
+    /// The user store document, as stored in the <c>sys:users</c> block.
+    /// </summary>
+    /// <returns>The plaintext JSON, or <see langword="null"/> when the database has no users.</returns>
+    /// <remarks>Used by a migration, which carries the user store into the target database in either layout.</remarks>
+    internal string? ReadUserStoreJson() => _userStoreBacking.ReadJson();
+
+    /// <summary>Replaces the user store document.</summary>
+    /// <param name="json">The plaintext JSON; <see langword="null"/> or empty is ignored.</param>
+    internal void WriteUserStoreJson(string? json)
+    {
+        if (!string.IsNullOrWhiteSpace(json))
+        {
+            _userStoreBacking.WriteJson(json);
+        }
+    }
+
+    /// <inheritdoc />
+    string? IUserStoreHost.ReadUserStoreJson() => this.ReadUserStoreJson();
+
+    /// <inheritdoc />
+    void IUserStoreHost.WriteUserStoreJson(string? json) => this.WriteUserStoreJson(json);
 
     /// <summary>
     /// Prepares a SQL statement for efficient repeated execution in single-file mode.
@@ -948,6 +998,14 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 table.TableCheckConstraints = [.. _catalog.GetTableChecks(tableName)];
                 // Declared indexes come back the same way, replayed through the DDL's own registration path.
                 table.RestoreIndexDefinitions(_catalog.GetTableIndexes(tableName));
+                // And the declared UNIQUE column lists: without them a reopened single-file table enforced the key of its
+                // CREATE TABLE session only, because the table directory has no slot for a UNIQUE constraint.
+                var uniqueConstraints = _catalog.GetTableUniques(tableName);
+                if (uniqueConstraints.Count > 0)
+                {
+                    table.UniqueConstraints = [.. uniqueConstraints];
+                    table.InvalidateUniqueKeySets();
+                }
                 // B6: forward the database config's fixed-width flag on reopen too — a legacy JSON
                 // table opened with FixedWidthRecordLayout is auto-migrated on first load. (The
                 // on-disk binary format is still authoritative for reading regardless of config.)
@@ -1657,23 +1715,33 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             throw new InvalidOperationException($"Table '{tableName}' does not exist");
         }
 
-        if (unique)
+        // Every column of the index, not just the first: a composite index is what makes a composite UNIQUE index
+        // enforceable, and recording only `a` for `ON t(a, b)` described a different index than the one declared.
+        var columns = m.Groups[3].Value
+            .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Select(static column => column.Trim().Trim('"', '`', '[', ']', '\''))
+            .Where(static column => column.Length > 0)
+            .ToList();
+
+        if (columns.Count == 0)
         {
-            // Single-file storage has no index engine, so a UNIQUE index could only be recorded and never enforced —
-            // which is the silent integrity lie this release removes everywhere else. Refuse it and say why.
-            throw new NotSupportedException(
-                "CREATE UNIQUE INDEX is not supported on single-file (.scdb) storage: the definition would be recorded but never enforced. " +
-                "Declare the uniqueness through the PRIMARY KEY (which single-file storage enforces) or use directory storage.");
+            return;
         }
 
-        var columnName = m.Groups[3].Value.Split(',')[0].Trim().Trim('"', '`', '[', ']', '\'');
+        if (unique && table is SingleFileTable singleFileTable)
+        {
+            // Single-file storage has no index objects, so the table itself enforces a unique column list. That is only
+            // honest if it holds for the rows already there — SQLite refuses the same way, and a constraint the data
+            // already violates is exactly the silent lie this storage used to tell.
+            singleFileTable.VerifyUniqueIndexCanBeCreated(columns);
+        }
 
         table.RegisterIndexDefinition(new PersistedIndexDto
         {
             Name = indexName,
-            Columns = [columnName],
+            Columns = columns,
             Kind = PersistedIndexDto.HashKind,
-            IsUnique = false,
+            IsUnique = unique,
             Sql = sql,
         });
 
@@ -1721,6 +1789,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     {
         _catalog.SetTableChecks(tableName, table.TableCheckConstraints);
         _catalog.SetTableIndexes(tableName, table.RegisteredIndexDefinitions);
+        _catalog.SetTableUniques(tableName, table.UniqueConstraints);
         _catalog.Save();
     }
 

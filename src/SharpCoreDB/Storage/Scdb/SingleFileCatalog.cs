@@ -79,6 +79,44 @@ internal sealed class SingleFileCatalog
         }
     }
 
+    /// <summary>Gets the declared <c>UNIQUE</c> column lists persisted for a table.</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <returns>One entry per constraint, each listing the constraint's columns; empty when the table declares none.</returns>
+    internal IReadOnlyList<List<string>> GetTableUniques(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        return this._document.TableUniques is { } uniques && uniques.TryGetValue(tableName, out var constraints)
+            ? constraints
+            : [];
+    }
+
+    /// <summary>Replaces a table's declared <c>UNIQUE</c> column lists.</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="constraints">One entry per constraint; empty removes the table's entry.</param>
+    internal void SetTableUniques(string tableName, IEnumerable<List<string>> constraints)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+        ArgumentNullException.ThrowIfNull(constraints);
+
+        List<List<string>> list = [.. constraints];
+
+        if (list.Count == 0)
+        {
+            if (this._document.TableUniques is { } existing &&
+                existing.Remove(tableName) &&
+                existing.Count == 0)
+            {
+                this._document.TableUniques = null;
+            }
+
+            return;
+        }
+
+        this._document.TableUniques ??= new Dictionary<string, List<List<string>>>(StringComparer.OrdinalIgnoreCase);
+        this._document.TableUniques[tableName] = list;
+    }
+
     /// <summary>
     /// Gets the table-level CHECK expressions persisted for a table.
     /// </summary>
@@ -128,6 +166,11 @@ internal sealed class SingleFileCatalog
         {
             this._document.TableIndexes = null;
         }
+
+        if (this._document.TableUniques is { } uniques && uniques.Remove(tableName) && uniques.Count == 0)
+        {
+            this._document.TableUniques = null;
+        }
     }
 
     /// <summary>Re-keys a table's entry, as <c>ALTER TABLE … RENAME TO</c> does.</summary>
@@ -148,6 +191,12 @@ internal sealed class SingleFileCatalog
         {
             indexes.Remove(oldName);
             indexes[newName] = indexDefinitions;
+        }
+
+        if (this._document.TableUniques is { } uniques && uniques.TryGetValue(oldName, out var constraints))
+        {
+            uniques.Remove(oldName);
+            uniques[newName] = constraints;
         }
     }
 
@@ -218,7 +267,8 @@ internal sealed class SingleFileCatalog
             (this._document.Views?.Count ?? 0) > 0 ||
             (this._document.Procedures?.Count ?? 0) > 0 ||
             (this._document.TableChecks?.Count ?? 0) > 0 ||
-            (this._document.TableIndexes?.Count ?? 0) > 0;
+            (this._document.TableIndexes?.Count ?? 0) > 0 ||
+            (this._document.TableUniques?.Count ?? 0) > 0;
 
         if (!hasContent)
         {

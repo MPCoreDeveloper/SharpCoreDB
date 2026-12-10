@@ -32,11 +32,12 @@ internal static class LogicalDatabaseCopy
     /// <param name="Views">Views recreated.</param>
     /// <param name="Indexes">Declared indexes recreated.</param>
     /// <param name="Procedures">Stored procedures recreated.</param>
-    internal sealed record CopyStatistics(int Tables, long Rows, int Views, int Indexes, int Procedures)
+    internal sealed record CopyStatistics(int Tables, long Rows, int Views, int Indexes, int Procedures, bool Users)
     {
         /// <inheritdoc/>
         public override string ToString() =>
-            $"{Tables} table(s), {Rows} row(s), {Views} view(s), {Indexes} index(es), {Procedures} procedure(s)";
+            $"{Tables} table(s), {Rows} row(s), {Views} view(s), {Indexes} index(es), {Procedures} procedure(s)"
+            + (Users ? ", user store" : string.Empty);
     }
 
     /// <summary>
@@ -97,8 +98,33 @@ internal static class LogicalDatabaseCopy
         }
 
         var procedures = CopyProcedures(source, target, progress);
+        var users = CopyUserStore(source, target, progress);
 
-        return new CopyStatistics(tables.Count, rows, views, indexes, procedures);
+        return new CopyStatistics(tables.Count, rows, views, indexes, procedures, users);
+    }
+
+    /// <summary>
+    /// Carries the user store, when both sides have one: <c>users.json</c> between directory databases, the
+    /// <c>sys:users</c> block between single-file ones, and across the layouts either way. The document is layout-neutral
+    /// (a JSON map of user to salt and derived key), so it moves verbatim and every user keeps the password it had.
+    /// </summary>
+    /// <returns>Whether a store was carried.</returns>
+    private static bool CopyUserStore(IDatabase source, IDatabase target, IProgress<string>? progress)
+    {
+        if (source is not IUserStoreHost sourceHost || target is not IUserStoreHost targetHost)
+        {
+            return false;
+        }
+
+        var json = sourceHost.ReadUserStoreJson();
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return false;
+        }
+
+        progress?.Report("Copying the user store");
+        targetHost.WriteUserStoreJson(json);
+        return true;
     }
 
     /// <summary>
@@ -170,8 +196,9 @@ internal static class LogicalDatabaseCopy
     /// Recreates a table's declared indexes from the persisted definitions.
     /// </summary>
     /// <remarks>
-    /// A <c>UNIQUE</c> index into single-file storage fails here on purpose: that layout cannot enforce it, and dropping it
-    /// silently would hand the caller a database whose constraints are weaker than the source's.
+    /// A <c>UNIQUE</c> index is recreated as a <c>UNIQUE</c> index in either layout: single-file storage enforces it through
+    /// the table's unique-key sets (it has no index objects), and it refuses the statement when the rows it copied already
+    /// violate the constraint — which cannot happen for a faithful copy of a database that enforced it.
     /// </remarks>
     private static int RecreateIndexes(
         IDatabase target,

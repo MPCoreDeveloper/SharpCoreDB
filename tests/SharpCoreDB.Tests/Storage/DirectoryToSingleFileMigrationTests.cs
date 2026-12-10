@@ -156,7 +156,7 @@ public sealed class DirectoryToSingleFileMigrationTests : IDisposable
     }
 
     [Fact]
-    public async Task Migrate_UniqueIndexIntoASingleFileTarget_IsRefusedWithTheEngineMessage()
+    public async Task Migrate_UniqueIndexIntoASingleFileTarget_IsCarriedAndEnforced()
     {
         var sourcePath = Path.Combine(_root, "source");
         var targetPath = Path.Combine(_root, "target.scdb");
@@ -178,19 +178,18 @@ public sealed class DirectoryToSingleFileMigrationTests : IDisposable
         {
             var result = await migrator.MigrateAsync(new MigrationOptions { CreateBackup = false });
 
-            // Single-file storage cannot enforce uniqueness, so the index is refused rather than silently dropped: a
-            // migration that quietly discards a constraint hands back a weaker database than the one it copied.
-            Assert.False(result.Success);
-            Assert.Contains("CREATE UNIQUE INDEX is not supported", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+            // A unique index used to be refused on a single-file target, because that layout could not enforce it. It can
+            // now, so the index migrates and the target refuses a duplicate the same way the source does.
+            Assert.True(result.Success, result.ErrorMessage);
+            Assert.Equal(1, result.TablesCopied);
         }
 
-        Assert.False(File.Exists(targetPath));
-
-        // The source is untouched and still enforces its own index.
-        var reopened = _factory.Create(sourcePath, "source-pw");
+        var reopened = _factory.Create(targetPath, "target-pw");
         try
         {
             Assert.ThrowsAny<Exception>(() => reopened.ExecuteSQL("INSERT INTO notes (id, body) VALUES (2, 'first')"));
+            reopened.ExecuteSQL("INSERT INTO notes (id, body) VALUES (2, 'second')");
+            Assert.Equal(2, reopened.ExecuteQuery("SELECT id FROM notes").Count);
         }
         finally
         {
@@ -342,8 +341,9 @@ public sealed class DirectoryToSingleFileMigrationTests : IDisposable
     /// <summary>
     /// The database every migration case copies: two rows, a CHECK, an explicit (non-unique) index and a view.
     /// <para>
-    /// The index is deliberately not UNIQUE: <c>.scdb</c> refuses <c>CREATE UNIQUE INDEX</c> because it cannot enforce it,
-    /// so a unique index is its own case — <see cref="Migrate_UniqueIndexIntoASingleFileTarget_IsRefusedWithTheEngineMessage"/>.
+    /// The index is deliberately not UNIQUE so the shared cases copy a database whose constraints both layouts enforce
+    /// identically; a unique index into a single-file target is its own case —
+    /// <see cref="Migrate_UniqueIndexIntoASingleFileTarget_IsCarriedAndEnforced"/>.
     /// </para>
     /// </summary>
     private static void SeedDatabase(Func<IDatabase> open)

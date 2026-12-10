@@ -46,6 +46,18 @@ public sealed class DatabaseCatalogDto
     /// them in its table directory; directory storage keeps its own copy in <see cref="TableMetadataDto.Indexes"/>.
     /// </summary>
     public Dictionary<string, List<PersistedIndexDto>>? TableIndexes { get; set; }
+
+    /// <summary>
+    /// Gets or sets the column lists a table declares <c>UNIQUE</c> per table, keyed by table name — one inner list per
+    /// constraint, holding its column names in declaration order.
+    /// <para>
+    /// The single-file table directory records a column's flags but has no slot for a composite <c>UNIQUE (a, b)</c>, and a
+    /// reopened table used to lose a column-level <c>UNIQUE</c> entirely: the constraint existed for the session that
+    /// created it and for no other. Single-file storage enforces both forms through the table's unique-key sets, so this is
+    /// what makes that enforcement survive a reopen.
+    /// </para>
+    /// </summary>
+    public Dictionary<string, List<List<string>>>? TableUniques { get; set; }
 }
 
 /// <summary>
