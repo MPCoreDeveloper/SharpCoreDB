@@ -29,6 +29,22 @@ JoinExecutor.ExecuteCrossJoin(leftRows, rightRows, leftAlias, rightAlias)
 - Evaluates conditions against row pairs
 - Handles qualified column references (table.column)
 
+## Row shape (contract, 2.3.8)
+
+A row produced by a join has to answer for **every** column of **every** side, and both join implementations owe the same
+shape (pinned by `tests/SharpCoreDB.Tests/Query/JoinProjectionColumnTests.cs`, plus `internals/DERIVED_TABLE_PROJECTION_PLAN.md`):
+
+- each side contributes its bare name, `alias.column` and `table.column` (`AstExecutor.QualifyRow`), so a qualified
+  projection is an exact key rather than a fallback;
+- a side that **has no rows at all** still contributes its keys, as `NULL`: `JoinExecutor` takes them from the optional
+  `rightColumns`/`leftColumns` every outer-join entry point accepts, and `AstExecutor` from `BuildQualifiedNullTemplate` /
+  `BuildNullTemplateFor`. Deriving them from a sample row was wrong — an empty side has no sample, so the keys vanished and a
+  projection of `v.column` resolved to nothing;
+- a JOIN that follows a **derived** `FROM (SELECT …) alias` is executed like any other; the derived branch of
+  `AstExecutor.ResolveSourceRows` must not return before the join loop;
+- the engine refuses a projected name the row does not carry (`no such column: <name>`), which is only honest because of the
+  three rules above — see `../sharpcoredb-known-issues.md` §13.
+
 **Public API**:
 ```csharp
 var evaluator = JoinConditionEvaluator.CreateEvaluator(

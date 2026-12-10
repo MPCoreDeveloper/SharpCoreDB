@@ -5,9 +5,340 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.3.9] - 2026-12-10
 
-_Nothing yet._
+> **The catalog-persistence release.** A CHECK constraint, a view and a stored procedure were schema objects that only
+> the session which created them could see, so the metadata route a client opens per call reported half a database — and
+> a reopened database accepted rows its own CHECK constraints reject. Both storage layouts now persist the whole
+> constraint set and the catalog, single-file storage enforces CHECK for the first time, and the stored-procedure
+> registry is no longer process-wide.
+>
+> **Version note:** the branch carried `2.3.8` while this work was in progress and never published it, so the content ships
+> as **2.3.9** — the version numbers in the text below ("against 2.3.8") name that unpublished intermediate build, not a
+> release.
+
+### Fixed
+
+- **A literal in a `SELECT` list is a value, and a qualified column the row does not carry is no longer refused.** Two
+  shapes the "unknown column is refused" rule rejected even though they are legal: `SELECT 1` (a literal has no column to
+  resolve against a row — EF Core projects `1` for an `EXISTS` check) and `SELECT v.company_id` where the derived row is
+  keyed `c0.Id`/`Id` because the join materialized only the columns its `ON` matched (EF Core's `Include` shape). Both threw
+  `no such column: 1` / `no such column: CompanyId`, which broke **6 of 116** `SharpCoreDB.EntityFrameworkCore.Tests` cases
+  that pass on 2.3.7. A SELECT-list literal is now parsed as a literal by both projection paths (it used to be looked up as
+  a column and projected `NULL`), and the refusal is scoped to what it promised: an **unqualified** name the row does not
+  carry at all — `SELECT body FROM a_view_without_body` and `SELECT missing FROM t` still answer `no such column`, and a
+  qualified reference keeps the `NULL` 2.3.7 returned. Pinned by `ViewMissingColumnTests` (+4 cases, both layouts) and the
+  full EF Core suite — **4 of the 8 cases in that file fail with the `src` change stashed**, while the two refusal cases
+  stay green in both states.
+
+- **An outer join's empty side contributed no columns, and a JOIN after a derived table was not executed at all.** Two
+  shapes made a qualified projection resolve to nothing: `FROM t c LEFT JOIN u v` with **no rows** in `u` produced rows
+  without any `v.*` key (`JoinExecutor` derived its NULL placeholders from a sample row, and an empty side has none), and
+  `FROM (SELECT …) c0 LEFT JOIN t v` dropped the join entirely (`AstExecutor.ResolveSourceRows` returned from its derived
+  branch before the join loop). Before 2.3.8 the first returned `NULL` silently; with part 7's unknown-column rule it threw
+  `no such column: title`, which is how 6 of 116 `SharpCoreDB.EntityFrameworkCore.Tests` cases broke and why part 11 had to
+  scope the rule back. Both are fixed at the cause — an outer join's declared columns answer when a side has no rows, and the
+  derived branch now shares one join loop with the base-table branch — so a row is authoritative for **both** forms and the
+  refusal applies to qualified names again (`no such column: v.missing`). The full investigation, the measured shape-by-shape
+  matrix and the two candidates the measurements refuted are in `internals/DERIVED_TABLE_PROJECTION_PLAN.md`. Pinned by
+  `JoinProjectionColumnTests` (8 cases × both layouts) and `ViewMissingColumnTests` — **8 of the 20 cases those files first
+  held fail against the pre-fix build**, while the EF Core suite stays **116/116** and the core suite **3504 passed / 0
+  failed**.
+- **Silent zero-row joins: a chained `FULL OUTER JOIN`, `LEFT`/`RIGHT OUTER JOIN`, and a literal in an `ON` predicate.**
+  Asking "is that chained-join note not a future bug?" found three defects in the legacy join path, each silently wrong:
+  `… INNER JOIN … FULL OUTER JOIN …` produced **zero rows** (the look-ahead knew `FULL` but not `FULL OUTER`, so the first
+  join's `ON` swallowed the second join); `LEFT OUTER JOIN`/`RIGHT OUTER JOIN` were **not in the parser's vocabulary at
+  all** (as a second join the first `ON` swallowed them, as a first join nothing matched the pattern); and a **literal in an
+  `ON` predicate never matched** (`ON c.id = 1`, `ON c.name = 'Acme'` — every side was resolved as a column name on both
+  rows). All three are fixed: the pattern accepts `(?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?` in the capture and the
+  look-ahead and the type is compared by prefix, an `ON` side that is a literal is compared as a value, and a chained outer
+  join takes its left-side NULL placeholders from **every** source merged so far (`LeftKeysForNulls`). Pinned by
+  `ChainedFullOuterJoin_KeepsTheUnmatchedRightRow`, `ChainedFullOuterJoin_ReturnsBothUnmatchedSides`,
+  `ChainedLeftOuterJoin_IsExecuted`, `ChainedRightJoin_EmptyMergedLeftSide_ProjectsNullForEveryLeftSource` and
+  `InnerJoin_OnALiteral_Matches` (both layouts) — **6 of the 22 cases in `JoinProjectionColumnTests` fail against the build
+  before these fixes**.
+
+- **Always the newest stable package, and never a vulnerable or deprecated one, is now the repository's rule** (owner
+  directive, 2026-12-10): `Directory.Packages.props` carries the newest stable pin, the CI gates
+  (`dotnet list package --deprecated` / `--vulnerable` / `--outdated` over `SharpCoreDB.CI.slnf`) must all report nothing,
+  and a project that needs to deviate does it through central package management rather than an inline version. This release
+  is the first measured against that rule, and all three gates report nothing.
+
+- **`Serilog.Sinks.PeriodicBatching` is gone — the sink uses Serilog's own batching.** The package is deprecated for
+  **every** version ("legacy, no longer maintained"), and Serilog 4.x batches natively, so `SharpCoreDB.Serilog.Sinks`
+  implements `Serilog.Core.IBatchedLogEventSink` (note the `IReadOnlyCollection<LogEvent>` batch signature) and configures
+  `LoggerSinkConfiguration.Sink(sink, new BatchingOptions { … }, level)` instead of wrapping a `PeriodicBatchingSink`. The
+  public API is unchanged — the same `batchPostingLimit`/`period` arguments now map to `BatchSizeLimit` /
+  `BufferingTimeLimit`. Verified live: a logger writing through `WriteTo.SharpCoreDB(db)` puts **5 of 5** events in the log
+  table and they read back as `Message`/`Level` rows.
+
+- **`Microsoft.Bcl.Cryptography` is pinned at 11.0.1 for CVE-2026-128145** (GHSA-jhxf-6qff-p2jg, High, CVSS 7.5): every
+  `10.0.0`–`10.0.15` and `11.0.0` is affected, the fixes are `10.0.16`/`11.0.1`. The vulnerable copies arrived
+  **transitively** (via the Sqlite/EF dependencies) in six projects, so the pin is central and
+  `CentralPackageTransitivePinningEnabled` — already on — raises them; `--vulnerable --include-transitive` now reports
+  nothing.
+
+- **`MessagePack` 4.1.1 and `Google.Protobuf` 3.37.0** are the newest stable. `SharpCoreDB.AppHost` (which must opt out of
+  central package management for the Aspire SDK) and `SharpCoreDB.Aspire.Hosting`'s `VersionOverride` carried `4.0.0`
+  inline, which is why the central pin alone left the old version resolved.
+
+- **`Microsoft.Identity.Web` is pinned at 4.16.1 for CVE-2026-80092** (GHSA-699m-v2jh-245p, Moderate): `<3.16.0`,
+  `4.0.0`–`4.15.0` and `4.16.0` are affected. OrchardCore's sample pulls `4.10.0` transitively. With it, the four packages
+  that solution reached behind `SharpCoreDB.CI.slnf` were taken to their newest stable — `AWSSDK.Core` 4.1.3,
+  `Elastic.Clients.Elasticsearch` 9.6.1, `HtmlSanitizer` 11.0.88 and `MailKit` 5.1.0 — so `SharpCoreDB.sln` (not only the CI
+  filter) reports nothing for `--deprecated`, `--vulnerable --include-transitive` and `--outdated`.
+
+### Changed
+
+- **Single-file storage runs a vector query through the optimizer for the first time.** `SingleFileDatabase` never attached
+  an `IVectorQueryOptimizer`, so on a `.scdb` file `CREATE VECTOR INDEX` registered a definition and built nothing, and
+  `ORDER BY vec_distance_*(…) LIMIT k` always scanned and sorted every row. The factory now passes a per-database scoped
+  optimizer (the same `CreateScoped` the directory layout uses) and the parser receives it when it is created, so both
+  layouts accelerate the same query and persist the same artifact.
+
+- **A format conversion between the two storage layouts is refused instead of silently producing an empty database.**
+  `ScdbMigrator.MigrateAsync` and `StorageFormatSwitcher.SwitchToScdbAsync`/`SwitchToDirectoryAsync` streamed the source's
+  `*.dat` blocks into the target and reported `Success = true` — but the layouts are not block-compatible: directory
+  storage keeps its schema in `meta.dat` (read through `IStorage`, not as a block) and encrypts every record with a key
+  derived from the master password, while a `.scdb` file keeps its schema in `sys:tabledir` with its own key material,
+  and a target's table directory is only written by the engine's own DDL. Measured before the fix: a directory database
+  with a table, a row and a view migrated "successfully" into a `.scdb` whose `GetTables()` was **empty**. Both entry
+  points now return a failed result with the reason and the supported alternative (a logical copy: schema through
+  `IMetadataProvider.GetCreateTableScript`/`GetConstraints`/`GetViews`, rows through SQL), and leave the source untouched;
+  the dead block-copy machinery is gone. Pinned by `DirectoryToSingleFileMigrationTests` (both directions, nothing
+  exported, source still readable) and by `ScdbMigratorTests`, whose four "migration succeeds" cases were rewritten —
+  they never opened the target, which is exactly how the defect hid. `StorageFormatSwitcher` still refuses: it wraps an
+  already-open provider and has no password with which to open a second database — the supported route is `ScdbMigrator`
+  with both master passwords, described under **Added** below.
+
+### Added
+
+- **A built vector index survives a restart, on both storage layouts.** `CREATE VECTOR INDEX` built an HNSW graph that
+  lived only in the process: closing the database threw it away, so the next open rebuilt it from the rows (minutes on a
+  large table). The engine now persists the built index as an artifact — `vec_<table>_<column>.bin` beside a directory
+  database, a `sys:vec:<table>.<column>` block inside a `.scdb` file — and restores it at open, so the first query after a
+  restart answers from the stored graph instead of rebuilding it. The artifact carries a SHA-256 **fingerprint of the vector
+  column** plus the row count; on open the fingerprint is recomputed and a mismatch discards the artifact, after which the
+  query scans (correct, just not accelerated). The fingerprint covers the vectors and nothing else, so an update of an
+  unrelated column keeps the index while an insert, a delete or an edited embedding retires it — and a close **after** such a
+  write deletes the artifact rather than re-stamping the stale graph with the new row set's fingerprint, so a later open can
+  never be told the graph is fresher than it is. The payload is opaque to the engine
+  (`IVectorQueryOptimizer.TrySerializeIndex`/`LoadIndex`, both default members, so an optimizer with nothing to persist
+  still compiles and simply scans); a database without a vector index carries no artifact, and `DROP INDEX` leaves nothing
+  to restore. Pinned by `VectorArtifactPersistenceTests` (the engine's own seam, both layouts, recording optimizer) and
+  `VectorIndexPersistenceTests` (the shipped package: same ids and distances before and after the restart, restored without
+  a rebuild, discarded after a vector insert, nothing to restore after `DROP INDEX`) — **4 of the 8 new cases fail with the
+  `src` change stashed**, on both layouts of the two stale-graph cases.
+
+- **The user store can be managed, not only populated.** `GetUsers()`, `UserExists(name)`, `DeleteUser(name)` and
+  `ChangeUserPassword(name, current, next)` are now on `IDatabase`/`IUserService` — added as **default interface members**
+  (`false`/empty), so an implementation that predates them still compiles. `ChangeUserPassword` verifies the current
+  password and rotates the user's random salt, so a captured salt+hash pair cannot be reused. Both layouts implement them
+  over the same `UserService`, and every change persists (a deleted user stays deleted after a reopen). Pinned by
+  `UserManagementTests` (both layouts, the full lifecycle plus a reopen).
+
+- **`StorageFormatSwitcher` converts a database when it is given both master passwords.** `SwitchToScdbAsync(path,
+  sourcePassword, targetPassword)` and `SwitchToDirectoryAsync(path, sourcePassword, targetPassword)` run the same logical
+  copy as `ScdbMigrator` and, on success, point `CurrentProvider` at the new layout — opened with the target password and
+  encryption, because the conversion created an encrypted target — and dispose the old provider. The password-less
+  overloads keep refusing, and now say why in the same breath: the switcher holds an already-open provider and cannot open
+  a second database without the passwords. Pinned by `StorageFormatSwitcherTests` (both directions, the swap, and the
+  refusal leaving the provider and the target untouched).
+
+- **A migration between the two storage layouts is now a real logical copy, and it takes the source and target master
+  passwords.** `new ScdbMigrator(sourcePath, targetPath, sourcePassword, targetPassword)` opens the source, replays its
+  schema (tables with their CHECK constraints and column extras, then the declared indexes, then the views and the stored
+  procedures) and copies the rows with SQL through `LogicalDatabaseCopy` — the engine's own write path, so every
+  constraint, default and codec behaves exactly as it would in a freshly created database. Both directions work
+  (directory → `.scdb` and `.scdb` → directory), `MigrationResult.TablesCopied`/`RowsCopied` report what was copied, the
+  target must not exist (an existing database is never overwritten), a wrong source password fails with no half-written
+  target left behind, and a target created with a password is **encrypted** — a migration must not hand back less
+  protection than the source had. It carries the whole catalogue: CHECK constraints, declared indexes (including a
+  `UNIQUE` one, which the target now enforces), views, stored procedures and the user store — in either direction, because
+  both layouts keep a user store. Pinned by `DirectoryToSingleFileMigrationTests` (directory → `.scdb`, `.scdb` →
+  directory, target exists, wrong password, unique index carried and enforced), `SingleFileUserStoreTests` (the user store
+  crossing both ways) and `ScdbMigratorTests`.
+
+- **`DatabaseFactory.ChangePassword(dbPath, currentPassword, newPassword)` changes the master password of an existing
+  database.** The two layouts cost very different amounts of work, and both are handled: a `.scdb` file already stores a
+  random data-encryption-key in its header wrapped by a key derived from the password (`KdfSalt` + `WrappedDek` +
+  `KdfIterations`, with an `EncryptionKeyId` rotation counter), so the password change re-wraps **that same DEK** under a
+  fresh salt and bumps the counter — **O(1), no data rewritten**; a directory database has no data-key indirection
+  (every record is encrypted with a key derived from the password), so it is rewritten by the logical copy into a
+  sibling directory with the new password and swapped in atomically, carrying rows, CHECK constraints, indexes, views,
+  procedures and `users.json`. A wrong current password is refused and the database is left exactly as it was (the
+  original directory is restored, the temporary one deleted), and so is a request whose new password equals the old one.
+  Pinned by `PasswordChangeTests` — both layouts, reopening with the new password (row, both CHECK constraints, view and
+  index intact, and the CHECK still refuses a violating row), the old password refused, `users.json` carried, a wrong
+  current password refused with the database untouched.
+
+  Two defects surfaced by making this work are fixed with it: directory metadata stored an **absolute** `DataFile` per
+  table, so a copied or moved database folder pointed every table at the old location (`Database.ResolveDataFilePath`
+  now resolves the path against the directory that was opened — see Fixed), and an **encrypted `.scdb` could not be
+  opened with its password alone** (also Fixed).
+
+- **Single-file storage enforces a declared `UNIQUE` index.** It has no index objects, as 2.3.8's refusal said — but it
+  does have the table's unique-key machinery (the primary-key tuple sets, canonicalised per collation), so a unique column
+  list is enforced through that: `CREATE UNIQUE INDEX` is accepted, checked on INSERT, batch INSERT and UPDATE, dropped by
+  `DROP INDEX`, and rebuilt on open from the catalog block. Two honest rules, both matching SQLite: a tuple with a `NULL`
+  part cannot collide, and `CREATE UNIQUE INDEX` over rows that already hold a duplicate is refused instead of registering
+  a constraint the data violates. The declared definition now records **every** column too — `CREATE INDEX … ON t(a, b)`
+  used to persist only `a`, which described a different index than the one declared. Pinned by
+  `SingleFileUniqueIndexTests` — **all 9 of its cases fail against 2.3.8**, because the statement was refused outright and
+  a column-level `UNIQUE` was not enforced at all.
+
+- **A single-file database has a user store.** `CreateUser`/`Login` used to throw `NotSupportedException` there, so a
+  `.scdb` deployment had no database users at all while a directory one did. The store is the same document `users.json`
+  holds — a JSON map of user to salt and derived key — kept in a `sys:users` block of the file, so the file's encryption
+  covers it and a write follows the same durability path as a schema write. The credential logic is shared: `UserService`
+  now takes an `IUserStoreBacking`, and the two layouts differ only in where the document lives (one credential
+  implementation, not two). A migration carries the store in **both** directions, so the earlier "users only travel
+  between directory databases" limitation is gone. Pinned by `SingleFileUserStoreTests` (login after a reopen, login after
+  a password change, no plaintext user name in an encrypted file, both migration directions) — **all 5 cases fail against
+  2.3.8**.
+
+- **`CREATE MATERIALIZED VIEW` no longer pretends to materialize.** The statement stored the definition **and** ran the
+  query once, caching the rows in a member nothing ever read: the query path has always re-executed the definition, so
+  the cache paid for a full `SELECT` at CREATE time and bought nothing — and it made the statement execute and validate
+  its query, so a view over a table that does not exist yet was rejected where SQLite accepts it and fails at use.
+  `MATERIALIZED` is now a **declared** flag end to end: stored, persisted, reported by `IMetadataProvider.GetViews()`,
+  and documented as "not cached, no `REFRESH`" (`ViewInfo.IsMaterialized`, `manual/advanced.md` §13.2,
+  `features/README.md`, `FEATURE_MATRIX.md`), with `ViewDefinition.CachedResults`/`LastRefresh` marked reserved. Pinned by
+  `MaterializedViewSemanticsTests` — a materialized view sees rows inserted after it was created (the canary that keeps a
+  future cache from landing without a refresh), and a view over a missing table is accepted at CREATE and fails at query
+  (that one failed before).
+
+### Fixed
+
+- **A user change could be lost by a second handle.** The user store is one JSON document, so every operation is a
+  read-modify-write of the **whole document**; each handle held the copy it loaded at open, so the later write dropped the
+  other's change — a user deleted through one handle came back on the next write from the other (a resurrected account),
+  and a rotated password silently reverted to the old hash. Mutations now run under **one gate per store document** (shared
+  by every handle in the process, keyed by the file path) and re-read the document inside it; `Login`, `UserExists` and
+  `GetUsers` re-read rather than trusting the snapshot (cached-first, so the common path stays cheap). Pinned by
+  `UserManagementTests.TwoHandles_DoNotLoseEachOthersUserChanges`.
+  <br/>Scope, stated honestly: **directory storage is coherent across handles in one process**. A **single-file** handle
+  cannot see another *live* handle's write at all — the provider keeps its block registry per instance, which is true for
+  tables as much as for users — so the model there is one handle for user changes, and other handles pick them up when they
+  open the file (`SingleFileUserStore_IsManagedThroughOneHandle` pins exactly that). Two **processes** are last-writer-wins
+  on both layouts; that needs a lock outside the language.
+
+- **An auto-increment sequence no longer restarts, and a logical copy carries it.** Two halves of one thing: single-file
+  storage kept its key generator in memory only — re-derived from the surviving rows on every open — so a key deleted from
+  the top of the range was handed out **again**, and a copy of a table whose keys had come in with explicit ids made the
+  generator produce an already-used key (`UNIQUE constraint failed: notes.id`). The high-water mark is persisted in the
+  catalog block now (`DatabaseCatalogDto.TableAutoIncrement`, written on flush and on close, and only when it changed), the
+  generator also observes the key of any row that arrives with one, and `LogicalDatabaseCopy` carries each table's sequence
+  to the target — both directions, across layouts — so a retired key stays retired. Measured before: `.scdb` after a delete
+  handed out 3 where 4 was due, and a migrated table handed out 3 where 6 was due. Pinned by `AutoIncrementTests` (reopen,
+  delete-then-reopen, both copy directions — **3 of its 6 cases failed before**).
+
+- **An unknown column is refused instead of projected as a blank one.** `SELECT body FROM <view>` where the view projects
+  only `id` — and `SELECT missing FROM t` on a plain table — returned a result set whose column was `NULL` in every row: the
+  query "succeeded" against a column that does not exist. SQLite answers `no such column: body`, and so does this now, on
+  both the row-projection path and the derived-table/`AstExecutor` path that expands a view (which is why a view was the
+  most visible case). A computed item (`upper(name) AS n`) is unaffected, and a column whose value is `NULL` is not mistaken
+  for a missing one. Pinned by `ViewMissingColumnTests` — **all 4 of its cases failed before this** (both layouts, view and
+  table).
+
+- **A table's data-file path is stored relative, not absolute.** Directory metadata recorded `D:\…\mydb\notes.dat`, so it
+  described the machine and folder the table was created in; the loader resolves that (part 5), but the stored document
+  itself stayed location-bound. It is the bare file name now (`notes.dat`), resolved against whichever directory is opened,
+  and a database written by an older build — still holding absolute paths — keeps working and becomes relative on its next
+  save. Pinned by `DirectoryDatabaseRelocationTests.DirectoryDatabase_PersistsItsDataFilesByFileName` plus the move/copy
+  cases.
+
+- **`QueryPlan.ToJson()` no longer needs reflection.** It called `JsonSerializer.Serialize(object)`, which is
+  `[RequiresUnreferencedCode]`/`[RequiresDynamicCode]` and raised **IL2026 + IL3050** for every native-AOT consumer of the
+  plan contract — exactly the deployment the plan exists for. It serializes through the source-generated metadata now
+  (`AotJsonSerializer`, with `QueryPlan`/`QueryPlanNode` registered in `SharpCoreDBJsonContext`), and a measured
+  `dotnet publish -p:PublishAot=true` went from **4 warnings to 0**. The JSON is byte-identical (PascalCase, declaration
+  order), pinned by `QueryPlanJsonTests`.
+
+- **A reopened single-file table forgot its column-level `UNIQUE` constraint.** `CREATE TABLE t (email TEXT UNIQUE)` on
+  `.scdb` recorded the constraint in the session that created it and in no other: the table directory has a slot for a
+  column's flags but none for a unique column list, so a second handle accepted the duplicate the first one rejected. The
+  constraints now travel in the catalog block (`DatabaseCatalogDto.TableUniques`, where the table CHECKs already live) and
+  are restored on open —
+  `SingleFileUniqueIndexTests.ColumnUniqueConstraint_OnSingleFile_IsEnforcedAndSurvivesAReopen` failed before this and
+  passes after.
+
+- **An encrypted `.scdb` can be opened with its password alone.** `DatabaseFactory.Create("db.scdb", password)` built its
+  options from `DatabaseOptions.CreateSingleFileDefault()`, which has `EnableEncryption = false`, and never put the
+  password into the options — so a file created with encryption could not be reopened through the factory at all: the
+  provider saw an encrypted header with encryption switched off and threw *"This SCDB file is encrypted; open it with
+  EnableEncryption = true and the correct EncryptionKey"*, and the password the caller had just supplied was never even
+  considered. The factory now passes the master password to the provider when the caller supplied no raw key, and the
+  provider treats *encrypted header + supplied key material* as "open it encrypted". This is **detection, not a default
+  change**: a new file still follows `options.EnableEncryption` exactly, so nothing starts being encrypted behind a
+  caller's back, and a raw-key caller keeps its key. Found while making `ChangePassword` work, pinned by
+  `PasswordChangeTests` (the `.scdb` cases reopen with the new password through a plain `Create`).
+
+- **Moving or copying a directory database no longer keeps the schema and loses the rows — and a copy no longer writes
+  into the original.** Directory metadata records an **absolute** data-file path per table, captured at `CREATE TABLE`
+  time, and `Database.Load` used it verbatim. So `Directory.Move` on a database folder left every table pointing at the
+  old location (`GetTables()` listed them, `SELECT` returned zero rows, and nothing said why) — and a **copy** was worse
+  than broken: while the original was still in place, the copy resolved to the *original's* data file, so writing through
+  the copy modified the database it had been copied from (measured: two rows in the original became three). The path now
+  resolves at load against the directory that was actually opened (`Database.ResolveDataFilePath`), which makes Explorer
+  or `xcopy` a valid way to move or back up a directory database. Pinned by `DirectoryDatabaseRelocationTests` — moved
+  folder, copied folder, and a write through the copy that must leave the original at two rows (**2 of its 3 cases
+  failed before the fix**, one of them reporting the original with three rows).
+
+- **A CHECK constraint, a view and a stored procedure now survive a reopen — and single-file storage enforces CHECK at
+  all.** Three persistence paths lost half of a database's schema, which is what a client's metadata route (one fresh
+  handle per call) exposed: `TableMetadataDto` had no field for `ColumnCheckExpressions`/`TableCheckConstraints`, so
+  `Database.Load` padded both lists with nulls and a **reopened database accepted rows SQLite rejects**; a view lived
+  only in the parser's registry, so `CREATE VIEW` was visible to the session that issued it and gone for the next
+  handle; and single-file storage wrote the column entry's reserved `CheckLength` tail as zero while no table-level slot
+  existed at all — and `SingleFileTable` evaluated a CHECK **nowhere**, so `.scdb` storage accepted rows a CHECK should
+  have rejected even in the creating session. Both layouts now persist the whole constraint set (two `TableMetadataDto`
+  fields for directory storage; the column tail's schema extras plus a new `sys:catalog` block for single-file, whose
+  table directory has no slot for a column check's expression, a table check, a view or a procedure), views and
+  procedures travel in the same catalog document (`catalog` key / `sys:catalog`) and are re-seeded **lazily** when the
+  parser is created, so a read-only metadata handle pays nothing for them. Enforcement is one resolver per layout, on
+  every write path (INSERT, batch INSERT, and the shared UPDATE applier, which covers the WHERE-matched,
+  computed-value, batch-by-key and by-primary-key entry points). Four defects found while fixing it are fixed with it:
+  the procedure registry was `static`, so a procedure created in one database was **executable from every other
+  database in the process** and its body ran there — the tenant leak #570 closed for views, still open for procedures;
+  a column CHECK containing a nested call was truncated at the first `)` (`CHECK (length(code) = 3)` was stored as
+  `length(code)`, so the table rejected every row — one depth- and quote-aware reader, `SqlCheckClause`, now serves both
+  layouts); `SingleFileTable.AddColumn` did not extend the per-column CHECK list, which drifted it out of alignment and
+  dropped the last column's check from the catalog; and a `COLLATE LOCALE(…)` column lost its culture on reopen
+  (`ColumnLocaleNames` was persisted by neither layout). Pinned by `ConstraintPersistenceTests`,
+  `ViewPersistenceTests` and `ProcedurePersistenceTests` (directory, page-based and single-file, each reopening through
+  `DatabaseFactory` — a second handle, the shape the studio uses), `TableCheckConstraintTests` (single-file added to its
+  matrix) and `TableDirectoryManagerTests`. **38 of the first 42 new cases failed before the fix**; the wider core suite
+  is green (3.404 tests). The reported case was also re-run end to end — a second handle on the same path, per layout,
+  `artifacts/checkview-probe.txt` — and reports both checks, the view, a round-tripping script and a rejected violating
+  insert. The `catalog` metadata key is written only when there is a view or a procedure to store, so a database without
+  catalog objects keeps its document shape; old files read back unchanged.
+
+- **A declared index now survives a reopen — and a `UNIQUE` index is still enforced.** `CREATE INDEX`,
+  `CREATE UNIQUE INDEX` and `CREATE VECTOR INDEX` registered the index in the engine's in-memory registry only, so
+  `information_schema.indexes`, the gRPC `GetSchema` and REST `/schema` index lists, `CREATE INDEX IF NOT EXISTS`,
+  `DROP INDEX <name>` and the `sqlite_master` index probe all described a different table on the next handle; a
+  `CREATE UNIQUE INDEX` stopped rejecting duplicates after a reopen — the same silent integrity loss as the CHECK
+  defect above — and in `.scdb` it was recorded but **never** enforced. The declared definition
+  (`PersistedIndexDto`: name, columns, kind, vector algorithm, uniqueness, SQL) is now part of the schema — the
+  per-table `Indexes` list for directory storage, the catalog block's `TableIndexes` for single-file — replayed through
+  the same registration path the DDL uses and read by every catalogue surface through one reader (`IndexCatalog`).
+  Vector-index **definitions** persist too; their index data does not (it is rebuilt on demand by the optional
+  optimizer), and the definition is reported as such rather than pretending the acceleration is there. Two deliberate
+  behaviour changes: `information_schema.indexes` lists **declared** indexes only — the automatic per-column hash
+  indexes were an engine detail a reopened handle could never reproduce, so the same table described itself differently
+  on every open — and a `UNIQUE` index is enforced by both layouts, single-file through the table's unique-key sets (it
+  has no index objects) instead of refusing the statement. Pinned by `IndexPersistenceTests` (**all 21 of its cases fail
+  against 2.3.8**).
+
+### Testing
+
+- **The native-AOT probe lives in the repository now**: `tests/SharpCoreDB.AotProbe` (its `README.md` has the commands). It
+  creates a database, closes it and reopens it through a second handle on **both** layouts, asserting that CHECK
+  constraints, a view, a stored procedure, a declared index, a declared `UNIQUE` index, a column `UNIQUE`, the user store
+  and the query-plan JSON all survive — with `JsonSerializerIsReflectionEnabledByDefault=false`, so a plain `dotnet run`
+  checks the same thing a publish does. It stays outside `SharpCoreDB.CI.slnf` on purpose: the publish needs the platform's
+  native toolchain, and it is the only place IL2026/IL3050 surface, so it is a documented manual gate before a release.
 
 ## [2.3.7] - 2026-12-09
 

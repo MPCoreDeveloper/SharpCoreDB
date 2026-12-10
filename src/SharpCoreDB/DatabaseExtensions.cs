@@ -41,7 +41,7 @@ public static class DatabaseExtensions
 /// Factory for creating Database instances with dependency injection.
 /// Modern C# 15 primary constructor pattern with enhanced storage mode support.
 /// </summary>
-public class DatabaseFactory(IServiceProvider services)
+public partial class DatabaseFactory(IServiceProvider services)
 {
     /// <summary>
     /// Creates a new Database instance (legacy method, backward compatible).
@@ -81,7 +81,12 @@ public class DatabaseFactory(IServiceProvider services)
 
         return options.StorageMode switch
         {
-            StorageMode.SingleFile => CreateSingleFileDatabase(dbPath, masterPassword, options),
+            StorageMode.SingleFile => CreateSingleFileDatabase(
+            dbPath,
+            masterPassword,
+            options,
+            services.GetService<ICryptoService>(),
+            services.GetService<IVectorQueryOptimizer>()?.CreateScoped(dbPath)),
             StorageMode.Directory => CreateDirectoryDatabase(dbPath, masterPassword, options),
             _ => throw new ArgumentException($"Invalid storage mode: {options.StorageMode}")
         };
@@ -94,7 +99,12 @@ public class DatabaseFactory(IServiceProvider services)
         return new Database(services, dbPath, masterPassword, options.IsReadOnly, config);
     }
 
-    private static IDatabase CreateSingleFileDatabase(string dbPath, string masterPassword, DatabaseOptions options)
+    private static IDatabase CreateSingleFileDatabase(
+        string dbPath,
+        string masterPassword,
+        DatabaseOptions options,
+        ICryptoService? cryptoService,
+        IVectorQueryOptimizer? vectorOptimizer)
     {
         if (options.DatabaseConfig is not null)
         {
@@ -102,8 +112,24 @@ public class DatabaseFactory(IServiceProvider services)
         }
         options.WalBufferSizePages = options.WalBufferSizePages > 0 ? options.WalBufferSizePages : 2048;
         options.FileShareMode = System.IO.FileShare.ReadWrite;
+
+        // The password the caller handed the factory is the one the file is encrypted with (or will be, when the options
+        // enable encryption). Without this an existing encrypted .scdb could not be opened with its password alone: the
+        // provider would see no key material and refuse. A raw-key caller keeps its key — the password is only filled in
+        // when no key was supplied.
+        if (options.EncryptionKey is null && string.IsNullOrWhiteSpace(options.EncryptionPassword))
+        {
+            options.EncryptionPassword = masterPassword;
+        }
+
         var provider = SingleFileStorageProvider.Open(dbPath, options);
-        return new SingleFileDatabase(provider, dbPath, masterPassword, options);
+        return new SingleFileDatabase(
+            provider,
+            dbPath,
+            masterPassword,
+            options,
+            cryptoService,
+            vectorOptimizer);
     }
 
     private static DatabaseOptions DetectStorageMode(string dbPath, DatabaseConfig? config)
@@ -130,32 +156,61 @@ public class DatabaseFactory(IServiceProvider services)
 /// Database implementation for single-file (.scdb) storage.
 /// Wraps SingleFileStorageProvider and provides IDatabase interface.
 /// <para>
-/// <b>SQL support:</b> DML and SELECT are routed through the shared <c>SqlParser</c> engine,
-/// which means single-file mode supports the same SELECT feature set as directory mode:
-/// aggregates (COUNT, SUM, AVG, MIN, MAX), GROUP BY, JOINs, subqueries, DISTINCT, LIMIT,
-/// ORDER BY and WHERE operators (=, <>, <, >, <=, >=, IN, LIKE, IS NULL /
-/// IS NOT NULL, BETWEEN). DDL (CREATE/DROP/ALTER TABLE, CREATE/DROP INDEX) uses an internal
-/// regex path with full parity for common operations.
+/// SQL support: DML and SELECT are routed through the shared <c>SqlParser</c> engine, which means single-file mode
+/// supports the same SELECT feature set as directory mode: aggregates (COUNT, SUM, AVG, MIN, MAX), GROUP BY, JOINs,
+/// subqueries, DISTINCT, LIMIT, ORDER BY and WHERE operators (=, &lt;&gt;, &lt;, &gt;, &lt;=, &gt;=, IN, LIKE,
+/// IS NULL / IS NOT NULL, BETWEEN). DDL (CREATE/DROP/ALTER TABLE, CREATE/DROP INDEX, CREATE/DROP VIEW, CREATE/DROP
+/// PROCEDURE) uses an internal regex path for tables and the shared parser for the catalog objects, which are persisted
+/// in the <c>sys:catalog</c> block.
 /// </para>
 /// <para>
-/// Remaining intentionally-unimplemented features: <c>CREATE VIEW</c> / <c>TRIGGER</c> and
-/// per-statement <c>STORAGE = COLUMNAR</c> hints (directory-mode only). See
-/// <c>docs/storage/SINGLE_FILE_SQL_LIMITATIONS.md</c> for the complete support matrix.
+/// Remaining intentionally-unimplemented features: <c>TRIGGER</c> (ignored, as in directory mode) and per-statement
+/// <c>STORAGE = COLUMNAR</c> hints (directory-mode only). See <c>docs/storage/SINGLE_FILE_SQL_LIMITATIONS.md</c> for
+/// the complete support matrix.
 /// </para>
 /// </summary>
-internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDisposable, IAsyncDisposable
+internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDisposable, IAsyncDisposable, IUserStoreHost
 {
     private readonly IStorageProvider _storageProvider;
     private readonly string _dbPath;
     private readonly DatabaseOptions _options;
     private readonly Dictionary<string, ITable> _tables = new(StringComparer.OrdinalIgnoreCase);
     private readonly TableDirectoryManager _tableDirectoryManager;
+
+    /// <summary>
+    /// The database's catalog objects (views, stored procedures, table-level CHECK constraints), persisted in the
+    /// <c>sys:catalog</c> block. Nothing here is a table, which is why none of it can live in the table directory.
+    /// </summary>
+    private readonly SingleFileCatalog _catalog;
     private readonly Services.QueryCache _queryCache;
+
+    /// <summary>Where this database's user store lives — the <c>sys:users</c> block of the file.</summary>
+    private readonly Services.IUserStoreBacking _userStoreBacking;
+
+    /// <summary>The credential logic, shared with directory storage; only the backing store differs.</summary>
+    private readonly Services.UserService _userService;
+
+    /// <summary>
+    /// The vector-search optimizer, scoped to this database — single-file storage had none attached at all, so a vector query
+    /// there always scanned. Resolved by the factory, which is the only place a service provider exists.
+    /// </summary>
+    private readonly IVectorQueryOptimizer? _vectorOptimizer;
+
+    /// <summary>
+    /// The fingerprint of the vectors each live index was <b>built</b> from, keyed by artifact block name — see
+    /// <c>Database.VectorArtifacts</c> for why a graph may not be re-stamped with the current row set.
+    /// </summary>
+    private readonly Dictionary<string, byte[]> _vectorIndexFingerprints = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The key-sequence high-water marks already written to the catalog block, so a flush writes only what changed.
+    /// </summary>
+    private readonly Dictionary<string, long> _persistedAutoIncrement = new(StringComparer.OrdinalIgnoreCase);
+
     private readonly Dictionary<string, CachedQueryPlan> _preparedPlans = new(StringComparer.Ordinal);
     private readonly Lock _batchUpdateLock = new();
     private static readonly Lock _batchLogLock = new();
     private bool _isBatchUpdateActive;
-    private readonly Dictionary<string, IndexRegistryEntry> _indexRegistry = new(StringComparer.OrdinalIgnoreCase);
 
     // Shared SqlParser for DML + SELECT in single-file mode.`r`n    // DDL (CREATE / DROP TABLE) is intentionally handled by the regex path in this class because`r`n    // SqlParser.DDL.cs operates on directory-mode Table instances and is not compatible with`r`n    // SingleFileTable.
     private Services.SqlParser? _sqlParser;
@@ -214,15 +269,32 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         }
     }
 
-    public SingleFileDatabase(IStorageProvider storageProvider, string dbPath, string masterPassword, DatabaseOptions options)
+    public SingleFileDatabase(
+        IStorageProvider storageProvider,
+        string dbPath,
+        string masterPassword,
+        DatabaseOptions options,
+        ICryptoService? cryptoService = null,
+        IVectorQueryOptimizer? vectorOptimizer = null)
     {
         _storageProvider = storageProvider ?? throw new ArgumentNullException(nameof(storageProvider));
         _dbPath = dbPath ?? throw new ArgumentNullException(nameof(dbPath));
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _tableDirectoryManager = ((SingleFileStorageProvider)storageProvider).TableDirectoryManager;
+        _catalog = SingleFileCatalog.Load(storageProvider);
         _queryCache = new Services.QueryCache(options.DatabaseConfig?.QueryCacheSize ?? 1024);
-        
+        _vectorOptimizer = vectorOptimizer;
+
+        // The user store lives in a block of the file (sys:users), encrypted with it like everything else, so the
+        // credential logic is the same UserService a directory database uses — only the backing store differs.
+        _userStoreBacking = new Services.BlockUserStoreBacking(storageProvider);
+        _userService = new Services.UserService(cryptoService ?? new Services.CryptoService(), _userStoreBacking);
+
         LoadTables();
+
+        // A vector index stored in this file is restored here, so the first vector query after a restart uses it instead of
+        // scanning — and one built from other vectors is discarded rather than trusted.
+        RestoreVectorArtifacts();
     }
 
     /// <summary>
@@ -249,12 +321,155 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// </summary>
     private Services.SqlParser GetSqlParser()
     {
-        return _sqlParser ??= new Services.SqlParser(
-            _tables,
-            _dbPath,
-            isReadOnly: _options.IsReadOnly,
-            queryCache: _queryCache,
-            config: _options.DatabaseConfig);
+        if (_sqlParser is null)
+        {
+            _sqlParser = new Services.SqlParser(
+                _tables,
+                _dbPath,
+                isReadOnly: _options.IsReadOnly,
+                queryCache: _queryCache,
+                config: _options.DatabaseConfig);
+
+            // Views and stored procedures are restored here rather than at open time: a handle that only reads tables
+            // never creates a parser, and a client's metadata route opens one of those per call.
+            CatalogSnapshot.Restore(_catalog.ToDocument(), _sqlParser);
+
+            // The vector optimizer is attached at the same moment: it is optional (a package), and a handle that never runs a
+            // query should not pay for it either.
+            if (_vectorOptimizer is not null)
+            {
+                _sqlParser.SetVectorQueryOptimizer(_vectorOptimizer);
+
+                // The parser builds an index; this database persists it, so it records which rows the build consumed.
+                _sqlParser.VectorIndexBuiltCallback = this.OnVectorIndexBuilt;
+            }
+        }
+
+        return _sqlParser;
+    }
+
+    /// <summary>
+    /// Writes an artifact for every live vector index into a block of this file, and clears the ones whose index is gone.
+    /// </summary>
+    /// <remarks>
+    /// Runs on flush and on close, where the index is complete. Single-file storage had no vector acceleration at all before
+    /// this (no optimizer was attached), so the artifact is also the only way it can exist across a restart.
+    /// </remarks>
+    private void PersistVectorArtifacts()
+    {
+        if (_vectorOptimizer is null)
+        {
+            return;
+        }
+
+        foreach (var (tableName, table) in _tables)
+        {
+            foreach (var definition in table.RegisteredIndexDefinitions)
+            {
+                if (definition.Kind != PersistedIndexDto.VectorKind ||
+                    definition.Columns is not { Count: > 0 } columns ||
+                    string.IsNullOrWhiteSpace(columns[0]))
+                {
+                    continue;
+                }
+
+                var columnName = columns[0];
+                var blockName = VectorArtifactBlockName(tableName, columnName);
+                var rows = table.Select();
+
+                // Only a graph built from exactly these vectors may be persisted; see Database.VectorArtifacts for the reason.
+                if (!_vectorIndexFingerprints.TryGetValue(blockName, out var builtFrom) ||
+                    !builtFrom.AsSpan().SequenceEqual(VectorIndexArtifact.ComputeFingerprint(rows, columnName)))
+                {
+                    _vectorIndexFingerprints.Remove(blockName);
+                    _storageProvider.DeleteBlockAsync(blockName).GetAwaiter().GetResult();
+                    continue;
+                }
+
+                if (_vectorOptimizer.TrySerializeIndex(tableName, columnName) is not { } payload)
+                {
+                    continue;
+                }
+
+                var artifact = VectorIndexArtifact.Create(
+                    definition.Algorithm ?? "HNSW",
+                    columnName,
+                    rows,
+                    payload);
+
+                _storageProvider.WriteBlockAsync(VectorArtifactBlockName(tableName, columnName), artifact.ToBytes())
+                    .GetAwaiter().GetResult();
+            }
+        }
+
+        _storageProvider.FlushAsync().GetAwaiter().GetResult();
+    }
+
+    /// <summary>
+    /// Restores the artifacts whose vectors still match, and discards the rest.
+    /// </summary>
+    private void RestoreVectorArtifacts()
+    {
+        if (_vectorOptimizer is null)
+        {
+            return;
+        }
+
+        foreach (var (tableName, table) in _tables)
+        {
+            foreach (var definition in table.RegisteredIndexDefinitions)
+            {
+                if (definition.Kind != PersistedIndexDto.VectorKind ||
+                    definition.Columns is not { Count: > 0 } columns ||
+                    string.IsNullOrWhiteSpace(columns[0]))
+                {
+                    continue;
+                }
+
+                var columnName = columns[0];
+                var blockName = VectorArtifactBlockName(tableName, columnName);
+                if (!_storageProvider.BlockExists(blockName))
+                {
+                    continue;
+                }
+
+                var bytes = _storageProvider.ReadBlockAsync(blockName).GetAwaiter().GetResult();
+                if (bytes is not { Length: > 0 })
+                {
+                    continue;
+                }
+
+                var artifact = VectorIndexArtifact.TryParse(bytes);
+                if (artifact is null || !artifact.Matches(table.Select(), columnName))
+                {
+                    // Not this table's vectors any more: drop it rather than answer from a graph that is no longer true.
+                    _storageProvider.DeleteBlockAsync(blockName).GetAwaiter().GetResult();
+                    continue;
+                }
+
+                _vectorOptimizer.LoadIndex(table, tableName, columnName, artifact.IndexType, artifact.Payload);
+
+                // Remember what the restored graph describes, so the close-time pass can tell whether it is still true.
+                _vectorIndexFingerprints[VectorArtifactBlockName(tableName, columnName)] = artifact.Fingerprint;
+            }
+        }
+    }
+
+    private static string VectorArtifactBlockName(string tableName, string columnName) =>
+        $"sys:vec:{tableName}.{columnName}";
+
+    /// <summary>
+    /// Records which vectors an index was just built from, so a later persistence pass can tell whether it is still true.
+    /// </summary>
+    /// <param name="tableName">The table the index belongs to.</param>
+    /// <param name="columnName">The indexed VECTOR column.</param>
+    private void OnVectorIndexBuilt(string tableName, string columnName)
+    {
+        if (_tables.TryGetValue(tableName, out var table))
+        {
+            _vectorIndexFingerprints[VectorArtifactBlockName(tableName, columnName)] =
+                VectorIndexArtifact.ComputeFingerprint(table.Select(), columnName);
+        }
     }
 
     /// <inheritdoc />
@@ -377,8 +592,45 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         throw new NotSupportedException(
             "ExecuteBatchPrepared is supported on multi-file (directory) storage; in single-file mode use ExecuteBatchSQL with raw SQL.");
 
-    public void CreateUser(string username, string password) => throw new NotSupportedException("User management is not supported in single-file mode");
-    public bool Login(string username, string password) => false;
+    public void CreateUser(string username, string password) => _userService.CreateUser(username, password);
+
+    public bool Login(string username, string password) => _userService.Login(username, password);
+
+    /// <inheritdoc />
+    public bool UserExists(string username) => _userService.UserExists(username);
+
+    /// <inheritdoc />
+    public IReadOnlyList<string> GetUsers() => _userService.GetUsers();
+
+    /// <inheritdoc />
+    public bool DeleteUser(string username) => _userService.DeleteUser(username);
+
+    /// <inheritdoc />
+    public bool ChangeUserPassword(string username, string currentPassword, string newPassword) =>
+        _userService.ChangeUserPassword(username, currentPassword, newPassword);
+
+    /// <summary>
+    /// The user store document, as stored in the <c>sys:users</c> block.
+    /// </summary>
+    /// <returns>The plaintext JSON, or <see langword="null"/> when the database has no users.</returns>
+    /// <remarks>Used by a migration, which carries the user store into the target database in either layout.</remarks>
+    internal string? ReadUserStoreJson() => _userStoreBacking.ReadJson();
+
+    /// <summary>Replaces the user store document.</summary>
+    /// <param name="json">The plaintext JSON; <see langword="null"/> or empty is ignored.</param>
+    internal void WriteUserStoreJson(string? json)
+    {
+        if (!string.IsNullOrWhiteSpace(json))
+        {
+            _userStoreBacking.WriteJson(json);
+        }
+    }
+
+    /// <inheritdoc />
+    string? IUserStoreHost.ReadUserStoreJson() => this.ReadUserStoreJson();
+
+    /// <inheritdoc />
+    void IUserStoreHost.WriteUserStoreJson(string? json) => this.WriteUserStoreJson(json);
 
     /// <summary>
     /// Prepares a SQL statement for efficient repeated execution in single-file mode.
@@ -689,7 +941,48 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             }
         }
 
+        PersistAutoIncrementCounters();
+        PersistVectorArtifacts();
+
         _storageProvider.FlushAsync().GetAwaiter().GetResult();
+    }
+
+    /// <summary>
+    /// Persists each table's key-sequence high-water mark into the catalog block.
+    /// </summary>
+    /// <remarks>
+    /// Single-file storage keeps a table's generator in memory — the table directory has no slot for it — so without this the
+    /// sequence restarted from the surviving rows on the next open, handing a deleted key out again, which
+    /// <c>AUTOINCREMENT</c> promises never to do. It runs on flush and on close, and writes only when a value changed, so an
+    /// ordinary flush pays nothing.
+    /// </remarks>
+    private void PersistAutoIncrementCounters()
+    {
+        var changed = false;
+
+        foreach (var (tableName, table) in _tables)
+        {
+            if (table is not SingleFileTable singleFileTable)
+            {
+                continue;
+            }
+
+            var lastUsed = singleFileTable.AutoIncrementLastUsed;
+            if (lastUsed <= 0 ||
+                (_persistedAutoIncrement.TryGetValue(tableName, out var known) && known == lastUsed))
+            {
+                continue;
+            }
+
+            _catalog.SetTableAutoIncrement(tableName, lastUsed);
+            _persistedAutoIncrement[tableName] = lastUsed;
+            changed = true;
+        }
+
+        if (changed)
+        {
+            _catalog.Save();
+        }
     }
 
     public void ForceSave()
@@ -904,6 +1197,12 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             }
         }
 
+        // The key sequence's high-water mark lives in memory only, so it has to be written on the way out.
+        PersistAutoIncrementCounters();
+
+        // And the built vector indexes: their serialized form is the only copy, and the storage is still open here.
+        PersistVectorArtifacts();
+
         // IStorageProvider always implements IAsyncDisposable, so the sync-dispose fallback was dead code.
         await _storageProvider.DisposeAsync().ConfigureAwait(false);
     }
@@ -918,6 +1217,27 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             if (metadata != null)
             {
                 var table = new SingleFileTable(tableName, _storageProvider, metadata.Value);
+                // A table-level CHECK has no slot in the table directory, so it travels in the database catalog: without
+                // this a reopened table kept every other constraint and silently dropped its table checks.
+                table.TableCheckConstraints = [.. _catalog.GetTableChecks(tableName)];
+                // Declared indexes come back the same way, replayed through the DDL's own registration path.
+                table.RestoreIndexDefinitions(_catalog.GetTableIndexes(tableName));
+                // And the declared UNIQUE column lists: without them a reopened single-file table enforced the key of its
+                // CREATE TABLE session only, because the table directory has no slot for a UNIQUE constraint.
+                var uniqueConstraints = _catalog.GetTableUniques(tableName);
+                if (uniqueConstraints.Count > 0)
+                {
+                    table.UniqueConstraints = [.. uniqueConstraints];
+                    table.InvalidateUniqueKeySets();
+                }
+
+                // The key sequence's high-water mark: without it a key deleted from the top of the range would be handed out
+                // again by the next open (see DatabaseCatalogDto.TableAutoIncrement).
+                if (_catalog.GetTableAutoIncrement(tableName) is { } lastUsed)
+                {
+                    table.ApplyAutoIncrementLastUsed(lastUsed);
+                    _persistedAutoIncrement[tableName] = lastUsed;
+                }
                 // B6: forward the database config's fixed-width flag on reopen too — a legacy JSON
                 // table opened with FixedWidthRecordLayout is auto-migrated on first load. (The
                 // on-disk binary format is still authoritative for reading regardless of config.)
@@ -982,6 +1302,14 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         if (upperSql.StartsWith("DROP INDEX"))
         {
             ExecuteDropIndexInternal(sql);
+            return;
+        }
+
+        // CREATE VIEW / CREATE MATERIALIZED VIEW / DROP VIEW and the procedure pair are catalog DDL: the parser owns
+        // the registries, and the result is persisted to the catalog block straight after the statement, so the next
+        // handle — which is what a studio's metadata route opens — sees it.
+        if (ExecuteCatalogDdl(upperSql, sql))
+        {
             return;
         }
 
@@ -1216,25 +1544,10 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 }
             }
 
-            // Check for column-level CHECK
-            var checkIndex = upper.IndexOf("CHECK", StringComparison.OrdinalIgnoreCase);
-            if (checkIndex >= 0)
-            {
-                var checkPart = trimmed.Substring(checkIndex);
-                var checkMatch = Regex.Match(checkPart, @"CHECK\s*\(\s*(.+?)\s*\)", RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
-                if (checkMatch.Success)
-                {
-                    columnCheckExpressions.Add(checkMatch.Groups[1].Value.Trim());
-                }
-                else
-                {
-                    columnCheckExpressions.Add(null);
-                }
-            }
-            else
-            {
-                columnCheckExpressions.Add(null);
-            }
+            // Check for column-level CHECK — read by the same balanced-parenthesis reader directory storage uses. The
+            // regex this replaces (`CHECK\s*\((.+?)\)`) stopped at the first ')', so `CHECK (length(code) = 3)` was
+            // stored as `length(code` and the table rejected every row: the same DDL described two different tables.
+            columnCheckExpressions.Add(SqlCheckClause.TryRead(trimmed));
 
             isAuto.Add(autoInc);
             isNotNull.Add(notNull);
@@ -1291,6 +1604,10 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var columnEntries = BuildColumnEntries(table);
         _tableDirectoryManager.CreateTable(table, 0, columnEntries, [], defaultValues, defaultExpressions);
         _tableDirectoryManager.Flush();
+
+        // A table-level CHECK has no slot in the table directory, so it is catalog data in single-file mode; the same
+        // entry now also carries the declared index definitions.
+        PersistTableCatalog(tableName, table);
     }
 
     /// <summary>
@@ -1323,6 +1640,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             {
                 DataType = (uint)table.ColumnTypes[i],
                 Flags = (uint)flags,
+                // Both tail lengths are filled in by TableDirectoryManager.StoreColumnDefinitions, which encodes the
+                // declared DEFAULT and the column's CHECK/locale into the variable tail (see ColumnSchemaTailCodec).
                 DefaultValueLength = 0,
                 CheckLength = 0
             };
@@ -1355,6 +1674,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         _tableDirectoryManager.UpdateColumnDefinitions(
             table, BuildColumnEntries(table), table.DefaultValues, table.DefaultExpressions);
         _tableDirectoryManager.Flush();
+
+        // The column checks and locale names travel in the column tail (rewritten just above) while a table-level CHECK
+        // and the index definitions live in the catalog — rewriting one without the other would let an ALTER drop half
+        // the constraints.
+        PersistTableCatalog(table.Name, table);
     }
 
     /// <summary>
@@ -1485,6 +1809,91 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         else
             parser.Execute(sql);
     }
+
+    /// <summary>
+    /// Executes the catalog DDL single-file storage keeps outside the table directory — <c>CREATE [MATERIALIZED]
+    /// VIEW</c>, <c>DROP VIEW</c>, <c>CREATE PROCEDURE</c> and <c>DROP PROCEDURE</c> — and persists the registries
+    /// immediately, so a second handle on the same file sees the object.
+    /// </summary>
+    /// <param name="upperSql">The trimmed, upper-cased statement, for prefix matching.</param>
+    /// <param name="sql">The statement as written.</param>
+    /// <returns><see langword="true"/> when the statement was a catalog statement and has been executed.</returns>
+    private bool ExecuteCatalogDdl(string upperSql, string sql)
+    {
+        var isView = upperSql.StartsWith("CREATE VIEW", StringComparison.Ordinal)
+            || upperSql.StartsWith("CREATE MATERIALIZED", StringComparison.Ordinal)
+            || upperSql.StartsWith("DROP VIEW", StringComparison.Ordinal);
+        var isProcedure = upperSql.StartsWith("CREATE PROCEDURE", StringComparison.Ordinal)
+            || upperSql.StartsWith("DROP PROCEDURE", StringComparison.Ordinal);
+
+        // A vector index is a catalog object too: the parser registers the definition on the table, and the catalog
+        // block is what makes it survive this handle (single-file storage has no table-directory slot for it).
+        var isVectorIndex = upperSql.StartsWith("CREATE VECTOR", StringComparison.Ordinal)
+            || upperSql.StartsWith("DROP VECTOR", StringComparison.Ordinal);
+
+        if (!isView && !isProcedure && !isVectorIndex)
+        {
+            return false;
+        }
+
+        ExecuteDMLInternal(sql, null);
+
+        if (isVectorIndex)
+        {
+            PersistAllTableCatalogs();
+        }
+        else
+        {
+            PersistCatalog();
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Rewrites every table's catalog entries — table-level CHECK expressions and declared index definitions — and
+    /// flushes the block. Used by the DDL a parser handles without naming its table here (vector index create/drop), so
+    /// the catalogue cannot silently miss a change.
+    /// </summary>
+    private void PersistAllTableCatalogs()
+    {
+        foreach (var (tableName, table) in _tables)
+        {
+            _catalog.SetTableChecks(tableName, table.TableCheckConstraints);
+            _catalog.SetTableIndexes(tableName, table.RegisteredIndexDefinitions);
+        }
+
+        _catalog.Save();
+    }
+
+    /// <summary>
+    /// Gets the stored procedures this database holds, for the logical copy (<see cref="LogicalDatabaseCopy"/>) — the
+    /// metadata contract exposes views but not procedure bodies.
+    /// </summary>
+    /// <returns>The procedure definitions, in name order.</returns>
+    internal IReadOnlyList<Services.StoredProcedureDefinition> GetRegisteredProcedureDefinitions() =>
+        GetSqlParser().GetRegisteredProcedures();
+
+    /// <summary>
+    /// Writes the parser's view and procedure registries to the catalog block.
+    /// </summary>
+    /// <remarks>
+    /// The parser's registries are authoritative whenever a parser exists (it is the only thing that can change them),
+    /// so a capture cannot drop an object this handle did not touch. The table-level CHECK section is left untouched —
+    /// it is maintained by the table DDL paths.
+    /// </remarks>
+    private void PersistCatalog()
+    {
+        if (_sqlParser is null)
+        {
+            return;
+        }
+
+        var captured = CatalogSnapshot.Capture(_sqlParser, null);
+        _catalog.SetViews(captured.Views ?? []);
+        _catalog.SetProcedures(captured.Procedures ?? []);
+        _catalog.Save();
+    }
     private void ExecuteDropTableInternal(string sql)
     {
         // Support both quoted and unquoted table names: DROP TABLE IF EXISTS "users_tracking"
@@ -1512,6 +1921,10 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             _tables.Remove(tableName);
             _tableDirectoryManager.DeleteTable(tableName);
             _tableDirectoryManager.Flush();
+
+            // The table's table-level CHECK expressions go with it; a view that referenced it stays, as in SQLite.
+            _catalog.RemoveTable(tableName);
+            _catalog.Save();
         }
     }
 
@@ -1527,7 +1940,44 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var tableName = m.Groups[2].Value;
         var unique = Regex.IsMatch(sql, @"CREATE\s+UNIQUE\s+INDEX", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
-        _indexRegistry[indexName] = new IndexRegistryEntry(indexName, tableName, unique);
+        if (!_tables.TryGetValue(tableName, out var table))
+        {
+            // SQLite refuses to index a table that is not there; recording the name anyway is how this path used to
+            // describe an index over nothing.
+            throw new InvalidOperationException($"Table '{tableName}' does not exist");
+        }
+
+        // Every column of the index, not just the first: a composite index is what makes a composite UNIQUE index
+        // enforceable, and recording only `a` for `ON t(a, b)` described a different index than the one declared.
+        var columns = m.Groups[3].Value
+            .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Select(static column => column.Trim().Trim('"', '`', '[', ']', '\''))
+            .Where(static column => column.Length > 0)
+            .ToList();
+
+        if (columns.Count == 0)
+        {
+            return;
+        }
+
+        if (unique && table is SingleFileTable singleFileTable)
+        {
+            // Single-file storage has no index objects, so the table itself enforces a unique column list. That is only
+            // honest if it holds for the rows already there — SQLite refuses the same way, and a constraint the data
+            // already violates is exactly the silent lie this storage used to tell.
+            singleFileTable.VerifyUniqueIndexCanBeCreated(columns);
+        }
+
+        table.RegisterIndexDefinition(new PersistedIndexDto
+        {
+            Name = indexName,
+            Columns = columns,
+            Kind = PersistedIndexDto.HashKind,
+            IsUnique = unique,
+            Sql = sql,
+        });
+
+        PersistTableCatalog(tableName, table);
     }
 
     private void ExecuteDropIndexInternal(string sql)
@@ -1536,8 +1986,43 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var m = Regex.Match(sql,
             @"DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?[""'`\[]?(\w+)[""'`\]]?",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-        if (m.Success)
-            _indexRegistry.Remove(m.Groups[1].Value);
+        if (!m.Success)
+        {
+            return;
+        }
+
+        var indexName = m.Groups[1].Value;
+        var ifExists = sql.Contains("IF EXISTS", StringComparison.OrdinalIgnoreCase);
+
+        foreach (var (tableName, table) in _tables)
+        {
+            if (!table.RemoveIndexDefinition(indexName))
+            {
+                continue;
+            }
+
+            PersistTableCatalog(tableName, table);
+            return;
+        }
+
+        if (!ifExists)
+        {
+            throw new InvalidOperationException($"{indexName} is not a table index.");
+        }
+    }
+
+    /// <summary>
+    /// Writes a table's catalog entries — its table-level CHECK expressions and its declared index definitions — so a
+    /// second handle sees the same schema, in the same way for every DDL that changes either.
+    /// </summary>
+    /// <param name="tableName">The table whose entries changed.</param>
+    /// <param name="table">The live table.</param>
+    private void PersistTableCatalog(string tableName, ITable table)
+    {
+        _catalog.SetTableChecks(tableName, table.TableCheckConstraints);
+        _catalog.SetTableIndexes(tableName, table.RegisteredIndexDefinitions);
+        _catalog.SetTableUniques(tableName, table.UniqueConstraints);
+        _catalog.Save();
     }
 
     private void ExecuteAlterTableInternal(string sql)
@@ -1686,6 +2171,10 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         _tableDirectoryManager.RenameTable(oldName, newName);
         _tableDirectoryManager.Flush();
 
+        // The catalog's table-level CHECK entry is keyed by name too.
+        _catalog.RenameTable(oldName, newName);
+        _catalog.Save();
+
         // Only the renamed table should remain: drop the old name's blocks.
         foreach (var suffix in new[] { "data", "overflow", "columns", "indexes" })
         {
@@ -1789,15 +2278,27 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             }
         }
 
-        if (typeFilter is "index" && nameFilter is not null && !nameLike
-            && _indexRegistry.TryGetValue(nameFilter, out var entry))
+        if (typeFilter is "index" && nameFilter is not null && !nameLike)
         {
-            results.Add(new Dictionary<string, object>
+            foreach (var (tableName, table) in _tables)
             {
-                ["name"] = entry.Name,
-                ["tbl_name"] = entry.TableName,
-                ["type"] = "index"
-            });
+                var definition = table.RegisteredIndexDefinitions.FirstOrDefault(candidate =>
+                    candidate.Name is { } declared && declared.Equals(nameFilter, StringComparison.OrdinalIgnoreCase));
+
+                if (definition is null)
+                {
+                    continue;
+                }
+
+                results.Add(new Dictionary<string, object>
+                {
+                    ["name"] = definition.Name!,
+                    ["tbl_name"] = tableName,
+                    ["type"] = "index"
+                });
+
+                break;
+            }
         }
 
         return results;
@@ -1980,7 +2481,3 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     }
 }
 
-/// <summary>
-/// Tracks a created index in the single-file database for IndexExists() queries.
-/// </summary>
-internal sealed record IndexRegistryEntry(string Name, string TableName, bool IsUnique);

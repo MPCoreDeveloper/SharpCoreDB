@@ -49,8 +49,9 @@ name-keyed blocks, so the change survives a reopen.
 | `CREATE TABLE` | ✅ | ✅ | Quoted identifiers supported |
 | `CREATE TABLE IF NOT EXISTS` | ✅ | ✅ | |
 | `DROP TABLE` / `DROP TABLE IF EXISTS` | ✅ | ✅ | Quoted identifiers supported |
-| `CREATE [UNIQUE] INDEX` | ✅ | ✅ | Tracked for `IndexExists()` probes |
-| `DROP INDEX` | ✅ | ✅ | |
+| `CREATE INDEX` | ✅ | ✅ | Persisted with the schema; single-file storage reports it but builds no physical index |
+| `CREATE UNIQUE INDEX` | ✅ | ✅ | Enforced on both layouts. Single-file storage has no index objects, so it checks the index's column list through the table's unique-key sets (the primary-key machinery); the definition persists in the catalog block. A `NULL` key part is distinct, as in SQLite, and `CREATE UNIQUE INDEX` over rows that already hold a duplicate is refused |
+| `DROP INDEX` | ✅ | ✅ | By declared name; persisted |
 | `ALTER TABLE … RENAME TO` | ✅ | ✅ | Persisted — the name-keyed blocks move |
 | `ALTER TABLE … ADD COLUMN` | ✅ | ✅ | Persisted; reads `NOT NULL`, `UNIQUE`, `AUTO`, `PRIMARY KEY`, `COLLATE`, `DEFAULT`; rejects `NOT NULL` without a default on a non-empty table |
 | `ALTER TABLE … RENAME COLUMN … TO` | ✅ | ✅ | Persisted — schema, rows, unique constraints and foreign keys updated |
@@ -121,9 +122,9 @@ Identical in both modes (measured row-for-row):
 SELECT as a derived table (`FROM (<view select>) AS <view>`) and runs through the existing derived-table path, so the
 outer projection / `WHERE` / `ORDER BY` apply on top. Before, `CREATE VIEW` / `DROP VIEW` were accepted and the view was
 described by `information_schema.tables` (`table_type = VIEW`) with its derived columns, but `SELECT … FROM <view>`
-answered `Table <view> does not exist`. Pinned by `ViewQueryTests` (directory + single-file, same session — the in-memory
-view registry does not survive a reopen yet). A `JOIN` against a view and correlated-subquery readers are not expanded
-in this slice.
+answered `Table <view> does not exist`. Pinned by `ViewQueryTests` and `ViewPersistenceTests` (directory + single-file,
+including a reopen: the registry is persisted in the `sys:catalog` block and re-seeded when the parser is created). A
+`JOIN` against a view and correlated-subquery readers are not expanded in this slice.
 
 **Gap 2 — fixed 2026-12-06, both modes.** A `WHERE` predicate that met a `NULL` disagreed between the modes and both
 departed from SQL's three-valued logic. Rows: `(1, 'Ann', 30)`, `(2, 'Bob', 40)`, `(3, 'Cid', NULL)`:
@@ -167,7 +168,7 @@ understood only `type = 'index'`) and the alias threw on directory mode. Both ha
 | FluentMigrator operation | `.scdb` | directory | Notes |
 |---|---|---|---|
 | `Create.Table`, `Delete.Table` | ✅ | ✅ | |
-| `Create.Index`, `Delete.Index` | ✅ | ✅ | Single-file records the index for `IndexExists()`; it does not create a physical index |
+| `Create.Index`, `Delete.Index` | ✅ | ✅ | Adds a declared index to the catalogue, which survives a reopen; single-file storage builds no physical index, but a `Create.Index` with `IsUnique` is **enforced** there through the table's unique-key sets |
 | `Alter.Table(...).AddColumn / AlterColumn` | ✅ | ✅ | |
 | `Rename.Column(...).OnTable(...)` | ✅ | ✅ | |
 | `Insert.IntoTable(...).Row(...)` | ✅ | ✅ | |

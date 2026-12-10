@@ -165,6 +165,32 @@ public interface ITable
     List<string> TableCheckConstraints { get => []; set { /* Intentionally ignored in this implementation. */ } }
 
     /// <summary>
+    /// Gets the index definitions this table declared — <c>CREATE [UNIQUE] INDEX</c> and <c>CREATE VECTOR INDEX</c> — as
+    /// the schema keeps them so they survive a reopen.
+    /// <para>
+    /// This is the persisted form, not the live engine state: a reopened database reads the definitions back and
+    /// re-registers them, which is what restores both the catalog rows and a unique index's enforcement. The metadata
+    /// contract (<c>information_schema.indexes</c>, the gRPC/REST schema routes) reads this list, so the two storage
+    /// layouts cannot report different indexes for the same DDL.
+    /// </para>
+    /// </summary>
+    IReadOnlyList<PersistedIndexDto> RegisteredIndexDefinitions { get => []; }
+
+    /// <summary>
+    /// Records an index definition and registers it with the storage engine. Called by the DDL that declares an index
+    /// and by the load path that restores one, so there is exactly one registration path.
+    /// </summary>
+    /// <param name="definition">The definition to record.</param>
+    void RegisterIndexDefinition(PersistedIndexDto definition) { }
+
+    /// <summary>
+    /// Removes an index definition — and its engine registration — by name.
+    /// </summary>
+    /// <param name="indexName">The declared index name.</param>
+    /// <returns><see langword="true"/> when one was removed.</returns>
+    bool RemoveIndexDefinition(string indexName) => false;
+
+    /// <summary>
     /// Initializes (or re-initializes) the underlying storage engine for this table.
     /// For directory-mode tables this opens or creates the columnar/page-based file.
     /// For single-file tables this is a no-op (storage is managed by the provider).

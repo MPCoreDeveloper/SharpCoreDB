@@ -30,7 +30,7 @@ using System.Threading;
 /// Purpose: Core initialization, field declarations, Load/Save metadata, Dispose pattern
 /// Dependencies: IStorage, IUserService, tables dictionary, caches
 /// </summary>
-public partial class Database : IDatabase, IDisposable, IAsyncDisposable
+public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserStoreHost
 {
     // Diagnostics: number of DELETE statements routed through the canonical structured batch path
     // (proves the scanner/batch fast paths are engaged; 0 means everything fell back to regex).
@@ -97,6 +97,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
     /// <c>InternalsVisibleTo</c>) so <c>DatabaseFlushMetadataTests</c> can prove that a data-only
     /// <see cref="Flush"/> does not rewrite the schema (issue #532). Not part of the public API.
     /// </summary>
+    /// <summary>Number of metadata writes, so a test can assert that a read-only path does not save.</summary>
     internal int MetadataSaveCount { get; private set; }
 
     /// <summary>
@@ -195,6 +196,10 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
         // ✅ CRITICAL FIX: Load tables BEFORE initializing StorageEngine
         // This ensures tables dictionary is populated before any operations
         Load();
+
+        // A persisted vector index is restored here, so the first vector query after a restart answers from the graph instead
+        // of rebuilding it — and a graph whose vectors no longer match is discarded rather than trusted.
+        RestoreVectorArtifacts();
 
         // ✅ UNIFIED: Create unified IStorageEngine that handles ALL persistence
         // StorageEngineFactory selects the optimal engine based on config
@@ -368,7 +373,11 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
         // ✅ 1.9.5: Read the persisted ULID-spec marker. Databases created before 1.9.5 lack it,
         // so their stored ULID strings may use the legacy Base32 encoding (see MigrateLegacyUlids).
         _ulidSpec = ReadUlidSpecMarker(meta, metaExists);
-        
+
+        // Views and stored procedures are catalog objects, not tables: read them before the table block, whose early
+        // returns below would otherwise drop the catalog of a database that holds only views.
+        LoadCatalog(meta);
+
         if (meta.TryGetValue(PersistenceConstants.TablesKey, out var tablesObj) != true || tablesObj is null)
         {
 #if DEBUG
@@ -408,6 +417,12 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
                 MetadataJsonOptions.GetTypeInfo<Table>());
             if (table is not null)  // ✅ C# 15: is not null pattern
             {
+                // The table's data file belongs to the directory that was opened, not to the location that was recorded
+                // when the table was created. Metadata stores an absolute path, so a folder that was copied or moved
+                // would otherwise point at the old directory: reading the original's file (or nothing, once it is gone)
+                // — a copy that silently wrote into the database it was copied from.
+                table.DataFile = ResolveDataFilePath(table.DataFile);
+
                 // Backward compatibility: older metadata may not include StorageMode.
                 // Infer PAGE_BASED when table data file uses the .pages convention.
                 if (!tableDict.ContainsKey(nameof(Table.StorageMode)) &&
@@ -506,6 +521,10 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
                 {
                     table.ColumnCollations.Add(CollationType.Binary);
                 }
+                // Declared index definitions are replayed here — the same registration path the DDL uses — so the
+                // catalogue and a UNIQUE index's enforcement come back with the table. The DTO carries them; the Table
+                // itself has no settable property for them, so they are read from the metadata dictionary.
+                table.RestoreIndexDefinitions(ReadIndexDefinitions(tableDict));
                 // ✅ Phase 9: Backward compatible — missing locale names default to null
                 while (table.ColumnLocaleNames.Count < table.Columns.Count)
                 {
@@ -584,12 +603,17 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
             ColumnTypes = t.ColumnTypes,
             PrimaryKeyIndex = t.PrimaryKeyIndex,
             HasInternalRowId = t.HasInternalRowId,  // ✅ AUTO-ROWID: Persist internal _rowid flag
-            DataFile = t.DataFile,
+            DataFile = ToPersistedDataFile(t.DataFile),
             StorageMode = t.StorageMode,
             IsAuto = t.IsAuto,
             IsNotNull = t.IsNotNull,
             DefaultValues = t.DefaultValues,
             DefaultExpressions = t.DefaultExpressions,
+            ColumnCheckExpressions = t.ColumnCheckExpressions,  // CHECK constraints: enforced after a reopen too
+            TableCheckConstraints = t.TableCheckConstraints,
+            ColumnLocaleNames = t.ColumnLocaleNames,  // the culture a LOCALE collation names, not just its type
+            // Declared index definitions: an index — and with it a UNIQUE index's enforcement — survives a reopen.
+            Indexes = t.RegisteredIndexDefinitions.Count > 0 ? [.. t.RegisteredIndexDefinitions] : null,
             UniqueConstraints = t.UniqueConstraints,
             ForeignKeys = t.ForeignKeys,  // Added for Phase 1.2
             ColumnCollations = t.ColumnCollations,  // ✅ COLLATE Phase 1: Persist per-column collation
@@ -605,6 +629,14 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
         // ✅ 1.9.5: Persist the ULID-spec marker so reopened databases know whether they were created
         // by 1.9.5+ (spec-compliant ULIDs) or earlier (legacy ULIDs needing MigrateLegacyUlids()).
         meta[PersistenceConstants.UlidSpecMarkerKey] = _ulidSpec ?? true;
+
+        // Views and stored procedures travel in the same document, so one save keeps the whole schema consistent and a
+        // database with no catalog objects keeps writing the exact bytes it always did.
+        var catalog = CaptureCatalog();
+        if (HasCatalogContent(catalog))
+        {
+            meta[PersistenceConstants.CatalogKey] = catalog;
+        }
         var metaJson = JsonSerializer.Serialize(meta, MetadataJsonOptions.GetTypeInfo<Dictionary<string, object>>());
         
         if (_storageProvider is not null)
@@ -767,6 +799,19 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
     public bool Login(string username, string password) => userService.Login(username, password);
 
     /// <inheritdoc />
+    public bool UserExists(string username) => userService.UserExists(username);
+
+    /// <inheritdoc />
+    public IReadOnlyList<string> GetUsers() => userService.GetUsers();
+
+    /// <inheritdoc />
+    public bool DeleteUser(string username) => userService.DeleteUser(username);
+
+    /// <inheritdoc />
+    public bool ChangeUserPassword(string username, string currentPassword, string newPassword) =>
+        userService.ChangeUserPassword(username, currentPassword, newPassword);
+
+    /// <inheritdoc />
     public IDatabase Initialize(string dbPath, string masterPassword) => this;
 
     /// <inheritdoc />
@@ -840,6 +885,10 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
         {
             Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.DbFlush, dbFlushStart);
         }
+
+        // After the data and schema are on disk, and deliberately outside the DbFlush measurement: serializing a vector index
+        // is not part of the write path this profiler guards, and on a database without one it is a single null check.
+        PersistVectorArtifacts();
     }
 
     /// <inheritdoc />
@@ -968,6 +1017,9 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
             {
                 try
                 {
+                    // The index is complete here and the storage is still open, so the artifact can be written before the
+                    // handles close.
+                    PersistVectorArtifacts();
                     SaveMetadata();
                 }
                 catch (Exception ex)

@@ -644,39 +644,14 @@ public partial class SqlParser
                 ? table.Columns[table.PrimaryKeyIndex]
                 : null;
 
-            if (table is Table concrete)
+            // One reader for every layout (IndexCatalog): it reads the declared definitions, so a reopened handle
+            // reports the indexes the declaring session did. The engine's live registry used to drive this view, which
+            // listed the automatic per-column indexes and then lost every row on the next open.
+            foreach (var (indexName, columnName, indexType, isUnique) in IndexCatalog.Describe(table))
             {
-                // Locked snapshot: index name, indexed column, kind and uniqueness.
-                foreach (var (indexName, columnName, indexType, isUnique) in concrete.GetIndexCatalogSnapshot())
-                {
-                    rows.Add(NewInformationSchemaIndexRow(
-                        catalog, tableName, indexName, columnName, indexType, isUnique,
-                        columnName.Equals(primaryKeyColumn, StringComparison.OrdinalIgnoreCase)));
-                }
-            }
-            else
-            {
-                // Other ITable implementations expose the per-column hash-index probe only.
-                foreach (var columnName in table.Columns)
-                {
-                    if (!table.HasHashIndex(columnName))
-                        continue;
-
-                    rows.Add(NewInformationSchemaIndexRow(
-                        catalog, tableName, columnName, columnName, "HASH", false,
-                        columnName.Equals(primaryKeyColumn, StringComparison.OrdinalIgnoreCase)));
-                }
-            }
-
-            // CREATE VECTOR INDEX stores name/type/sql on the table as metadata (see ExecuteCreateVectorIndex).
-            foreach (var columnName in table.Columns)
-            {
-                if (table.GetMetadata($"vector_index:{columnName}:name") is not string vectorIndexName)
-                    continue;
-
-                var vectorIndexType = table.GetMetadata($"vector_index:{columnName}:type") as string ?? "FLAT";
                 rows.Add(NewInformationSchemaIndexRow(
-                    catalog, tableName, vectorIndexName, columnName, vectorIndexType, false, false));
+                    catalog, tableName, indexName, columnName, indexType, isUnique,
+                    columnName.Equals(primaryKeyColumn, StringComparison.OrdinalIgnoreCase)));
             }
         }
 

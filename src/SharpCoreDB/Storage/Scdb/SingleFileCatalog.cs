@@ -1,0 +1,333 @@
+// <copyright file="SingleFileCatalog.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+// </copyright>
+
+namespace SharpCoreDB.Storage.Scdb;
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+
+/// <summary>
+/// The single-file database's catalog objects — views, stored procedures and the table-level <c>CHECK</c> expressions —
+/// persisted as one versioned JSON document in the <c>sys:catalog</c> block.
+/// <para>
+/// The table directory keeps a table's columns, and its per-column tail now carries a column-level CHECK, but it has no
+/// slot for a table constraint and no concept of a view or a procedure at all: those live here. The block is written
+/// only when there is something to write, so a database without catalog objects keeps the exact file layout it always
+/// had, and it is deleted when the last object goes.
+/// </para>
+/// <para>
+/// Writes follow the same durability path as a schema write: <c>WriteBlockAsync</c> (or <c>DeleteBlockAsync</c>)
+/// followed by <c>FlushAsync</c>, which is what makes the object survive a crash rather than only the next open.
+/// </para>
+/// </summary>
+internal sealed class SingleFileCatalog
+{
+    /// <summary>The name of the block holding the catalog document.</summary>
+    internal const string BlockName = "sys:catalog";
+
+    private readonly IStorageProvider _provider;
+    private DatabaseCatalogDto _document;
+
+    private SingleFileCatalog(IStorageProvider provider, DatabaseCatalogDto document)
+    {
+        this._provider = provider;
+        this._document = document;
+    }
+
+    /// <summary>The views as loaded.</summary>
+    internal IReadOnlyList<PersistedViewDto> Views => this._document.Views ?? [];
+
+    /// <summary>The procedures as loaded.</summary>
+    internal IReadOnlyList<PersistedProcedureDto> Procedures => this._document.Procedures ?? [];
+
+    /// <summary>
+    /// Reads the catalog block of a database.
+    /// </summary>
+    /// <param name="provider">The single-file storage provider.</param>
+    /// <returns>The catalog; empty when the file has none, and empty rather than raising when the block cannot be read
+    /// — a catalog this build cannot parse must not make the database unopenable.</returns>
+    internal static SingleFileCatalog Load(IStorageProvider provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+
+        try
+        {
+            if (!provider.BlockExists(BlockName))
+            {
+                return new SingleFileCatalog(provider, new DatabaseCatalogDto());
+            }
+
+            var bytes = provider.ReadBlockAsync(BlockName).GetAwaiter().GetResult();
+            if (bytes is null || bytes.Length == 0)
+            {
+                return new SingleFileCatalog(provider, new DatabaseCatalogDto());
+            }
+
+            var document = JsonSerializer.Deserialize(
+                bytes,
+                AotJsonSerializer.Options.GetTypeInfo<DatabaseCatalogDto>());
+
+            return new SingleFileCatalog(provider, document ?? new DatabaseCatalogDto());
+        }
+        catch (Exception exception) when (exception is JsonException or IOException or InvalidOperationException)
+        {
+            return new SingleFileCatalog(provider, new DatabaseCatalogDto());
+        }
+    }
+
+    /// <summary>Gets the declared <c>UNIQUE</c> column lists persisted for a table.</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <returns>One entry per constraint, each listing the constraint's columns; empty when the table declares none.</returns>
+    internal IReadOnlyList<List<string>> GetTableUniques(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        return this._document.TableUniques is { } uniques && uniques.TryGetValue(tableName, out var constraints)
+            ? constraints
+            : [];
+    }
+
+    /// <summary>Replaces a table's declared <c>UNIQUE</c> column lists.</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="constraints">One entry per constraint; empty removes the table's entry.</param>
+    internal void SetTableUniques(string tableName, IEnumerable<List<string>> constraints)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+        ArgumentNullException.ThrowIfNull(constraints);
+
+        List<List<string>> list = [.. constraints];
+
+        if (list.Count == 0)
+        {
+            if (this._document.TableUniques is { } existing &&
+                existing.Remove(tableName) &&
+                existing.Count == 0)
+            {
+                this._document.TableUniques = null;
+            }
+
+            return;
+        }
+
+        this._document.TableUniques ??= new Dictionary<string, List<List<string>>>(StringComparer.OrdinalIgnoreCase);
+        this._document.TableUniques[tableName] = list;
+    }
+
+    /// <summary>Gets the last generated key value persisted for a table, if any.</summary>
+    /// <param name="tableName">The table name.</param>
+    internal long? GetTableAutoIncrement(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        return this._document.TableAutoIncrement is { } counters && counters.TryGetValue(tableName, out var lastUsed)
+            ? lastUsed
+            : null;
+    }
+
+    /// <summary>Records the last generated key value for a table.</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="lastUsed">The last value the table's sequence has used.</param>
+    internal void SetTableAutoIncrement(string tableName, long lastUsed)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        this._document.TableAutoIncrement ??= new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        this._document.TableAutoIncrement[tableName] = lastUsed;
+    }
+
+    /// <summary>
+    /// Gets the table-level CHECK expressions persisted for a table.
+    /// </summary>
+    /// <param name="tableName">The table name.</param>
+    /// <returns>The expressions, in declaration order; empty when the table declares none.</returns>
+    internal IReadOnlyList<string> GetTableChecks(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        return this._document.TableChecks is { } checks && checks.TryGetValue(tableName, out var expressions)
+            ? expressions
+            : [];
+    }
+
+    /// <summary>Replaces a table's table-level CHECK expressions.</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="expressions">The expressions, in declaration order; empty removes the entry.</param>
+    internal void SetTableChecks(string tableName, IEnumerable<string> expressions)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+        ArgumentNullException.ThrowIfNull(expressions);
+
+        List<string> list = [.. expressions];
+
+        if (list.Count == 0)
+        {
+            this.RemoveTable(tableName);
+            return;
+        }
+
+        this._document.TableChecks ??= new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        this._document.TableChecks[tableName] = list;
+    }
+
+    /// <summary>Drops a table's entry, as <c>DROP TABLE</c> does.</summary>
+    /// <param name="tableName">The table name.</param>
+    internal void RemoveTable(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        if (this._document.TableChecks is { } checks && checks.Remove(tableName) && checks.Count == 0)
+        {
+            this._document.TableChecks = null;
+        }
+
+        if (this._document.TableIndexes is { } indexes && indexes.Remove(tableName) && indexes.Count == 0)
+        {
+            this._document.TableIndexes = null;
+        }
+
+        if (this._document.TableUniques is { } uniques && uniques.Remove(tableName) && uniques.Count == 0)
+        {
+            this._document.TableUniques = null;
+        }
+
+        if (this._document.TableAutoIncrement is { } counters && counters.Remove(tableName) && counters.Count == 0)
+        {
+            this._document.TableAutoIncrement = null;
+        }
+    }
+
+    /// <summary>Re-keys a table's entry, as <c>ALTER TABLE … RENAME TO</c> does.</summary>
+    /// <param name="oldName">The current name.</param>
+    /// <param name="newName">The new name.</param>
+    internal void RenameTable(string oldName, string newName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(oldName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(newName);
+
+        if (this._document.TableChecks is { } checks && checks.TryGetValue(oldName, out var expressions))
+        {
+            checks.Remove(oldName);
+            checks[newName] = expressions;
+        }
+
+        if (this._document.TableIndexes is { } indexes && indexes.TryGetValue(oldName, out var indexDefinitions))
+        {
+            indexes.Remove(oldName);
+            indexes[newName] = indexDefinitions;
+        }
+
+        if (this._document.TableUniques is { } uniques && uniques.TryGetValue(oldName, out var constraints))
+        {
+            uniques.Remove(oldName);
+            uniques[newName] = constraints;
+        }
+
+        if (this._document.TableAutoIncrement is { } counters && counters.TryGetValue(oldName, out var lastUsed))
+        {
+            counters.Remove(oldName);
+            counters[newName] = lastUsed;
+        }
+    }
+
+    /// <summary>Replaces the persisted views.</summary>
+    /// <param name="views">The views, in name order.</param>
+    internal void SetViews(IEnumerable<PersistedViewDto> views)
+    {
+        ArgumentNullException.ThrowIfNull(views);
+
+        List<PersistedViewDto> list = [.. views];
+        this._document.Views = list.Count == 0 ? null : list;
+    }
+
+    /// <summary>Replaces the persisted stored procedures.</summary>
+    /// <param name="procedures">The procedures, in name order.</param>
+    internal void SetProcedures(IEnumerable<PersistedProcedureDto> procedures)
+    {
+        ArgumentNullException.ThrowIfNull(procedures);
+
+        List<PersistedProcedureDto> list = [.. procedures];
+        this._document.Procedures = list.Count == 0 ? null : list;
+    }
+
+    /// <summary>Gets the declared index definitions persisted for a table.</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <returns>The definitions, in declaration order; empty when the table declares none.</returns>
+    internal IReadOnlyList<PersistedIndexDto> GetTableIndexes(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        return this._document.TableIndexes is { } indexes && indexes.TryGetValue(tableName, out var definitions)
+            ? definitions
+            : [];
+    }
+
+    /// <summary>Replaces a table's declared index definitions.</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="definitions">The definitions, in declaration order; empty removes the entry.</param>
+    internal void SetTableIndexes(string tableName, IEnumerable<PersistedIndexDto> definitions)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+        ArgumentNullException.ThrowIfNull(definitions);
+
+        List<PersistedIndexDto> list = [.. definitions];
+
+        if (list.Count == 0)
+        {
+            if (this._document.TableIndexes is { } existing &&
+                existing.Remove(tableName) &&
+                existing.Count == 0)
+            {
+                this._document.TableIndexes = null;
+            }
+
+            return;
+        }
+
+        this._document.TableIndexes ??= new Dictionary<string, List<PersistedIndexDto>>(StringComparer.OrdinalIgnoreCase);
+        this._document.TableIndexes[tableName] = list;
+    }
+
+    /// <summary>
+    /// Writes the catalog block and flushes it, or removes the block when nothing is left to store.
+    /// </summary>
+    internal void Save()
+    {
+        var hasContent =
+            (this._document.Views?.Count ?? 0) > 0 ||
+            (this._document.Procedures?.Count ?? 0) > 0 ||
+            (this._document.TableChecks?.Count ?? 0) > 0 ||
+            (this._document.TableIndexes?.Count ?? 0) > 0 ||
+            (this._document.TableUniques?.Count ?? 0) > 0 ||
+            (this._document.TableAutoIncrement?.Count ?? 0) > 0;
+
+        if (!hasContent)
+        {
+            if (this._provider.BlockExists(BlockName))
+            {
+                this._provider.DeleteBlockAsync(BlockName).GetAwaiter().GetResult();
+                this._provider.FlushAsync().GetAwaiter().GetResult();
+            }
+
+            return;
+        }
+
+        this._document.Version = DatabaseCatalogDto.CurrentVersion;
+
+        var payload = JsonSerializer.SerializeToUtf8Bytes(
+            this._document,
+            AotJsonSerializer.Options.GetTypeInfo<DatabaseCatalogDto>());
+
+        this._provider.WriteBlockAsync(BlockName, payload).GetAwaiter().GetResult();
+        this._provider.FlushAsync().GetAwaiter().GetResult();
+    }
+
+    /// <summary>
+    /// Gets the catalog as a document, so a freshly created parser can be seeded with the persisted catalog.
+    /// </summary>
+    /// <returns>The document.</returns>
+    internal DatabaseCatalogDto ToDocument() => this._document;
+}

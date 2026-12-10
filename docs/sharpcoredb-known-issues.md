@@ -459,7 +459,7 @@ SELECT id FROM t;
 
 ---
 
-## 9. ✅ FIXED (directory storage) — A column-level `UNIQUE` constraint was not enforced
+## 9. ✅ FIXED (both storage modes) — A column-level `UNIQUE` constraint was not enforced
 
 > ✅ **FIXED (2026-11-17, `fix/pk-update-and-unique-constraints`) on directory storage.** A single-column UNIQUE
 > (column-level or table-level `UNIQUE (col)`) gets an automatic unique hash index, as SQLite's `sqlite_autoindex_…` —
@@ -467,10 +467,15 @@ SELECT id FROM t;
 > tables with a unique index) and every UPDATE path are checked; NULLs never conflict. On the way: a UNIQUE *index* was
 > enforced only by a single-row INSERT into a columnar table, and a second NULL was rejected as a duplicate. Pinned by
 > `UniqueConstraintTests` (columnar and page-based). A multi-column `UNIQUE (a, b)` is enforced too since
-> `fix/composite-keys-update-atomicity-orderby` (INSERT, multi-row INSERT and UPDATE; `CompositeKeyTests`). **Still
-> open:** single-file storage (its persisted `ColumnFlags.Unique` is also written for every inline PRIMARY KEY column, so
-> a reopened file cannot tell a declared UNIQUE from an EF Core composite key's column — the format decision of
-> §10/§11; tried and backed out when `CompleteExampleIntegrationTests.CompositeKey_*` failed).
+> `fix/composite-keys-update-atomicity-orderby` (INSERT, multi-row INSERT and UPDATE; `CompositeKeyTests`).
+>
+> ✅ **FIXED on single-file storage too (2026-12-10, `fix/catalog-persistence`).** The persisted `ColumnFlags.Unique` is
+> ambiguous there (it is written for every inline PRIMARY KEY column, so a reopened file cannot tell a declared UNIQUE
+> from an EF Core composite key's column), so the constraint lists travel in the catalog block instead
+> (`DatabaseCatalogDto.TableUniques`, where a table's CHECK expressions already live) and are restored on open. Every
+> single-file write path enforces them through the table's unique-key sets — the same canonical tuples the primary key
+> uses — on INSERT, batch INSERT and UPDATE, with `NULL` parts distinct as in SQLite. Pinned by
+> `SingleFileUniqueIndexTests.ColumnUniqueConstraint_OnSingleFile_IsEnforcedAndSurvivesAReopen` (red before).
 
 Found 2026-11-17. A column declared `UNIQUE` accepts duplicates on both storage modes:
 
@@ -551,6 +556,82 @@ single-file cases in `PrimaryKeyUniquenessTests`.
 
 ---
 
+## 12. ✅ FIXED — Single-file storage refused `CREATE UNIQUE INDEX` and had no user store
+
+> ✅ **FIXED (2026-12-10, `fix/catalog-persistence`).** Two capabilities the directory layout had and the single-file layout
+> did not:
+>
+> - **`CREATE UNIQUE INDEX`** was refused by `.scdb` (2.3.8's honest answer to "I can record it but never check it"). It is
+>   now accepted and enforced through the table's unique-key sets — canonical, collation-aware tuples maintained on INSERT,
+>   batch INSERT, UPDATE and DELETE and rebuilt on open from the catalog block. `NULL` key parts are distinct, and
+>   `CREATE UNIQUE INDEX` over data that already holds a duplicate is refused instead of registered. `DROP INDEX` stops the
+>   enforcement. Fixed with it: `CREATE INDEX … ON t(a, b)` persisted **only the first column** on `.scdb`.
+> - **`CreateUser`/`Login`** threw `NotSupportedException` on `.scdb`, so a single-file deployment had no database users.
+>   The store is now the same document `users.json` holds, kept in a `sys:users` block (covered by the file's encryption,
+>   written and flushed like a schema write), and a migration carries it in both directions.
+>
+> Pinned by `SingleFileUniqueIndexTests` (9), `SingleFileUserStoreTests` (5), `IndexPersistenceTests` and the migration
+> suite — **13 of the 13 new cases failed with the `src` change stashed**.
+
+**Still open in this area, by design or for later work:**
+
+- A logical copy carries each table's **key sequence** (2026-12-10), so a retired key stays retired; WAL frames are not
+  carried and need not be — the target writes its own log, and only committed rows are replayed.
+- **A built vector index is persisted as data, not only as its definition** (2026-12-10). The graph `CREATE VECTOR INDEX`
+  builds is serialized into an artifact (`vec_<table>_<column>.bin` beside a directory database, a `sys:vec:<table>.<column>`
+  block in a `.scdb` file) together with a SHA-256 fingerprint of the vector column, and restored on the next open — so a
+  restart answers from the stored graph instead of rebuilding it. A fingerprint that no longer matches (an insert, a delete,
+  an edited embedding) discards the artifact and the query scans, and a close after such a write deletes it rather than
+  re-stamping the stale graph. Single-file storage had **no vector optimizer attached at all** before this, so a `.scdb`
+  deployment could not accelerate a vector query even in the session that declared the index. Pinned by
+  `VectorArtifactPersistenceTests` and `VectorIndexPersistenceTests`.
+- `StorageFormatSwitcher.SwitchToScdbAsync`/`SwitchToDirectoryAsync` **do** convert when given both master passwords; the
+  password-less overloads still refuse, because the switcher wraps an already-open provider and holds no password with which
+  to open a second database. `ScdbMigrator` (also with both passwords) is the direct route.
+- Two handles each load the user store at open. **Directory storage is coherent across handles in one process**: a mutation
+  runs under a per-document gate and re-reads inside it, so a `DeleteUser`/`ChangeUserPassword` through one handle is not
+  undone by a write from another (pinned by `UserManagementTests`). A **single-file** handle cannot see another *live*
+  handle's write at all — the provider keeps its block registry per instance, tables included — so manage users through one
+  handle there; other handles pick the changes up when they open the file. Two **processes** are last-writer-wins on both
+  layouts.
+
+---
+
+## 13. ✅ FIXED — An unknown column was projected as a blank one (views and tables)
+
+> ✅ **FIXED (2026-12-10, `fix/catalog-persistence`).** `SELECT body FROM <view>` where the view projects only `id` — and
+> `SELECT missing FROM t` on a plain table — came back as a row whose column was `NULL` in every row, so the query
+> "succeeded" against a column that does not exist. Both projection paths now answer SQLite's `no such column: <name>`: the
+> row projection (`ProjectColumns`) and the derived-table/`AstExecutor` path that expands a view. Computed items
+> (`upper(name) AS n`) and columns that merely hold `NULL` are unaffected. Pinned by `ViewMissingColumnTests` — **all 4
+> cases failed before** (both layouts, view and table).
+>
+> The rule's exact scope, so it is not read as more than it is: it refuses a name the row does not carry — bare **or
+> qualified** — which is what "the view does not project it" looks like. 2.3.8 first scoped it to unqualified names only,
+> because a qualified reference could be unresolvable for a reason that was the engine's fault; that fault is fixed (part 13
+> and `internals/DERIVED_TABLE_PROJECTION_PLAN.md`): an outer join's empty side now contributes its declared columns as
+> `NULL`, and a JOIN after a derived `FROM (SELECT …)` is executed instead of dropped. A SELECT-list literal (`SELECT 1`,
+> `'x'`, `NULL`) is a value and is projected as one by both paths. Both shapes are pinned by `ViewMissingColumnTests` and
+> `JoinProjectionColumnTests` (both layouts).
+>
+> Hardening done in the same pass, each with its own pin:
+>
+> - **The data-file path is stored relative** (`notes.dat`) instead of absolute, so directory metadata describes the
+>   database rather than the folder it was created in; older files keep working and become relative on the next save.
+>   `DirectoryDatabaseRelocationTests.DirectoryDatabase_PersistsItsDataFilesByFileName`.
+> - **`QueryPlan.ToJson()` is AOT-safe** — it used the reflection `JsonSerializer.Serialize(object)` overload
+>   (IL2026/IL3050 for every native-AOT consumer of the plan contract) and now serializes through the source-generated
+>   metadata. Measured: a `PublishAot` of the probe went from **4 warnings to 0**. `QueryPlanJsonTests`.
+> - **The user store is manageable** — `UserExists`, `GetUsers`, `DeleteUser`, `ChangeUserPassword` (default interface
+>   members, so an older implementation still compiles), with the password change rotating the user's salt.
+>   `UserManagementTests`.
+> - **`StorageFormatSwitcher` converts when given both master passwords** and points `CurrentProvider` at the new layout;
+>   the password-less overloads still refuse. `StorageFormatSwitcherTests`.
+> - **The native-AOT probe lives in the repository** (`tests/SharpCoreDB.AotProbe`) with the commands in its `README.md`,
+>   so the "no reflection" claim is reproducible without this session.
+
+---
+
 ## Priority summary
 
 | # | Issue | Severity | Status in ServiceMq.SharpCoreDb | In SharpCoreDB 2.1.0 |
@@ -563,6 +644,8 @@ single-file cases in `PrimaryKeyUniquenessTests`.
 | 6 | INTEGER → Int32 | 🟡 Low | `BIGINT` columns | **Still the default** — opt in with `UseSqliteIntegerAffinity` |
 | 7 | Bound text re-parsed as SQL | 🔴 High | Write through `ITable.Insert` instead of SQL text | **Fixed** — one `SqlLiteralScanner` (SQL/SQLite: a doubled quote is one quote, a backslash is data) behind every scanner; `ParseValue` strips one pair and un-collapses doubling; a tuple with too many values is rejected. `ParameterLiteralRoundTripTests` 74/74 |
 | 8 | PK-changing UPDATE loses/duplicates a row | 🔴 High | — | **Fixed on both storage modes** — every UPDATE path validates the prospective key before writing; single-file moved to one shared atomic applier on 2026-11-30 (`ApplyMatchedUpdates`) |
-| 9 | Column `UNIQUE` not enforced | 🟠 Medium | — | **Fixed on directory storage** — automatic unique index, composite `UNIQUE (a, b)` included; single-file column-level `UNIQUE` remains open (PK/composite keys are fixed, §11) |
+| 9 | Column `UNIQUE` not enforced | 🟠 Medium | — | **Fixed on both storage modes** — directory storage through an automatic unique index (composite `UNIQUE (a, b)` included); single-file through the catalog block's constraint lists and the table's unique-key sets (2026-12-10) |
 | 10 | Single-file ignores `COLLATE` | 🟡 Low | — | **Fixed (D2=A)** — parsed, persisted (flags bits 8–11), reloaded, honoured in WHERE/ORDER BY/keys; RTRIM and collation-aware key uniqueness added 2026-11-30 (§10) |
 | 11 | PK uniqueness / composite keys | 🔴 High | — | **Fixed (D1=A)** on both modes for tables created by this version — every key column persisted + marker bit, tuple uniqueness on INSERT/multi-row/UPDATE; older files stay unenforced by design (§11) |
+| 12 | Single-file: no `UNIQUE INDEX` enforcement, no user store | 🟠 Medium | — | **Fixed** — `CREATE UNIQUE INDEX` and column `UNIQUE` are enforced through the table's unique-key sets; users live in a `sys:users` block and travel with a migration (§12) |
+| 13 | Unknown column returned a blank value | 🟠 Medium | — | **Fixed** — both projection paths answer `no such column: <name>`; with it: relative data-file paths, AOT-safe `QueryPlan.ToJson`, the user-store management API and the `StorageFormatSwitcher` password overloads (§13) |

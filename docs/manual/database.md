@@ -92,6 +92,81 @@ using var db = factory.Create(@"C:\data\devdb", masterPassword: "x", config: con
 > comparisons vs SQLite/LiteDB, both sides should run unencrypted (or the encrypted-write delta
 > should be documented explicitly). See the [Performance Guide](performance.md).
 
+### Changing the master password
+
+`DatabaseFactory.ChangePassword(dbPath, currentPassword, newPassword)` re-keys an existing database. The cost depends on
+the layout:
+
+| Layout | What happens | Cost |
+|---|---|---|
+| Directory | every record and `meta.dat` are encrypted with a key derived from the password, so the database is rewritten by a logical copy into a sibling directory and swapped in atomically (rows, CHECKs, indexes, views, procedures and `users.json` all travel) | full rewrite |
+| `.scdb` | the header holds a random DEK wrapped by a password-derived key (`KdfSalt`/`WrappedDek`/`KdfIterations`, with an `EncryptionKeyId` counter); the same DEK is re-wrapped under a fresh salt | **O(1)**, one header write, no data rewritten |
+
+```csharp
+var change = factory.ChangePassword("C:\\data\\db", "old-secret", "new-secret");
+if (!change.Success)
+{
+    Console.WriteLine(change.ErrorMessage);   // e.g. "The current password and the new password are the same."
+}
+```
+
+A wrong current password is refused and the database is left exactly as it was. An **unencrypted** `.scdb` has no key
+material to re-wrap, so the call reports that rather than pretending to change something.
+
+### Single-file passwords need `EnableEncryption` *or* nothing else
+
+`DatabaseOptions.CreateSingleFileDefault()` has `EnableEncryption = false`, so a `.scdb` created through it is not
+encrypted — the `masterPassword` argument does not switch encryption on by itself. To create an encrypted file:
+
+```csharp
+var options = DatabaseOptions.CreateSingleFileDefault(enableEncryption: true);
+options.EncryptionPassword = "master-secret";
+using var db = factory.CreateWithOptions("C:\\data\\db.scdb", "master-secret", options);
+```
+
+Opening an existing **encrypted** file needs only the password: the provider detects the encrypted header and uses the
+password the factory received. (A new file still follows `options.EnableEncryption` exactly, so nothing becomes
+encrypted behind a caller's back.)
+
+### Database users
+
+`CreateUser`/`Login` work in both layouts; only where the store lives differs:
+
+| Layout | User store | Notes |
+|---|---|---|
+| Directory | `users.json` beside the tables, encrypted by the database's storage | read and written through `IStorage` |
+| `.scdb` | the `sys:users` block inside the file | covered by the file's own encryption, written and flushed like a schema write |
+
+Both hold the same document — a JSON map of user name to a random 128-bit salt and the key derived from the password — so a
+migration carries the users across in either direction and every user keeps the password they had. A missing store simply
+means "no users"; a corrupted one is reported and treated as empty rather than making the database unopenable.
+
+The store is manageable, not just populatable:
+
+```csharp
+db.CreateUser("alice", "secret");
+bool exists = db.UserExists("alice");                     // true
+var names   = db.GetUsers();                              // ["alice"] — names only, never hashes
+
+bool rotated = db.ChangeUserPassword("alice", "secret", "better");   // verifies the current one, rotates the salt
+bool removed = db.DeleteUser("alice");                    // true once, false the next time
+```
+
+`ChangeUserPassword` is the **user's** password, not the database's master password (that is
+`DatabaseFactory.ChangePassword`). It needs the current password and issues a fresh random salt, so an old salt+hash pair
+cannot be replayed.
+
+**Concurrency, stated plainly.** The store is one document, so a user operation is a read-modify-write of the whole thing:
+
+| Situation | Behaviour |
+|---|---|
+| Two handles on a **directory** database, one process | Coherent: mutations are serialized per document and re-read inside the gate, so deleting a user through one handle is not undone by a write from the other |
+| Two handles on a **`.scdb`** file, one process | Manage users through **one** handle: a live second handle cannot see the first one's write at all (the provider's block registry is per instance — true for tables too) and picks the changes up when it is opened |
+| Two **processes** | Last-writer-wins on both layouts; coordinate outside the database (or give each its own database) |
+
+> The user store is a **soft** authorization layer: it separates the applications and clients that share a database, not
+> people who already know the master password — anyone with it can decrypt the file.
+
 ## 3.4 Metadata & catalog
 
 The catalog (tables, columns, indexes, statistics) is versioned and cached in memory:
@@ -104,7 +179,12 @@ The catalog (tables, columns, indexes, statistics) is versioned and cached in me
 shape — `TableInfo.PrimaryKeyColumns` / `UniqueConstraints` / `RowIdColumn` and `ColumnInfo.IsPrimaryKey` /
 `IsUnique` / `IsAutoIncrement` / `DefaultValue` / `DefaultExpression` — on both storage layouts. The same
 model answers `PRAGMA table_info(name)`, the five `information_schema` constraint views, the gRPC `GetSchema`
-RPC and REST `/api/v1/schema`, so no protocol describes a table differently. Full syntax and boundaries:
+RPC and REST `/api/v1/schema`, so no protocol describes a table differently. The persisted catalog also carries what is
+not a table — views, stored procedures, the declared index definitions — together with each table's column- and
+table-level `CHECK` constraints, so a handle opened after a restart reports the whole schema; those objects are restored
+lazily, when the shared parser is created, which is why a read-only metadata handle pays nothing for them. Index
+definitions are replayed through the same registration path the DDL uses, so a `UNIQUE` index keeps rejecting duplicates
+after a reopen. Full syntax and boundaries:
 [`query.md`](query.md) §6.8 and [`server.md`](server.md) §9.7.
 
 ## 3.5 Concurrency & threading model
@@ -129,6 +209,8 @@ RPC and REST `/api/v1/schema`, so no protocol describes a table differently. Ful
 | `db.Prepare(sql)` / `ExecutePrepared` / `ExecuteCompiledQuery` | Prepared statement lifecycle |
 | `db.ClearQueryCache()` | Drop cached query plans |
 
-> **Backup & repair** are handled by `RepairTool` and `ScdbMigrator` for `.scdb` files
+> **Backup & repair** are handled by `RepairTool` for `.scdb` files
 > ([`docs/scdb/PRODUCTION_GUIDE.md`](../scdb/PRODUCTION_GUIDE.md)), and by the server-mode
-> backup/restore runbook
+> backup/restore runbook. **Converting** a database between the directory and single-file layouts is not available:
+> `ScdbMigrator`/`StorageFormatSwitcher` refuse it because the layouts are not block-compatible — the supported route is a
+> logical copy ([`docs/migration/MIGRATION_GUIDE.md`](../migration/MIGRATION_GUIDE.md)). 

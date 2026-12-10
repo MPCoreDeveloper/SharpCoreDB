@@ -6,35 +6,44 @@
 namespace SharpCoreDB.Migration;
 
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
+using SharpCoreDB.Interfaces;
 using SharpCoreDB.Storage;
+using SharpCoreDB.Storage.Scdb;
 
 /// <summary>
-/// Provides bidirectional migration between directory-based and single-file (.scdb) storage formats.
-/// Supports incremental migration with checkpoints for recovery from interruptions.
-/// C# 15: Uses modern async patterns, file scoped namespaces, and primary constructors.
+/// Bidirectional conversion between the two storage layouts, as a <b>logical</b> copy: the source is opened with its
+/// master password, its schema is replayed as DDL and its rows are copied with SQL through the engine's own write path.
+/// <para>
+/// This class used to stream the source's <c>*.dat</c> files into the target as blocks and report
+/// <c>Success = true</c>, which produced a <c>.scdb</c> that opened with <b>no tables at all</b> — the layouts are not
+/// block-compatible (directory storage keeps its schema in <c>meta.dat</c> and derives its record key from the password;
+/// a <c>.scdb</c> file keeps its schema in <c>sys:tabledir</c> with its own key material). It is now a thin façade over
+/// <see cref="ScdbMigrator"/>, which performs the logical copy, so the documented methods and the supported behaviour say
+/// the same thing.
+/// </para>
+/// <para>
+/// The single <c>password</c> parameter of each method is used for <b>both</b> sides: the source is read with it and the
+/// target is created with it. Use <see cref="ScdbMigrator"/> directly to give the two databases different passwords.
+/// </para>
 /// </summary>
 public static class DatabaseMigrator
 {
-    /// <summary>
-    /// Migrates a directory-based database to single-file (.scdb) format.
-    /// </summary>
-    /// <param name="sourceDirectoryPath">Source directory containing .dat and metadata files</param>
-    /// <param name="targetScdbPath">Target .scdb file path</param>
-    /// <param name="password">Master password for encryption/decryption</param>
-    /// <param name="options">Optional database options for target file</param>
-    /// <param name="progress">Progress callback (0.0 to 1.0)</param>
-    /// <param name="cancellationToken">Cancellation token</param>
-    /// <returns>Migration result with statistics</returns>
+    /// <summary>Migrates a directory-based database to single-file (<c>.scdb</c>) format.</summary>
+    /// <param name="sourceDirectoryPath">Source database directory.</param>
+    /// <param name="targetScdbPath">Target <c>.scdb</c> path; must not exist yet (a <c>.scdb</c> extension is added if missing).</param>
+    /// <param name="password">Master password, used to read the source <b>and</b> to encrypt the target.</param>
+    /// <param name="options">Optional target options (for example a non-default page size).</param>
+    /// <param name="progress">Progress sink. The logical copy is one transaction, so it reports 0 at the start and 1 on
+    /// completion rather than inventing intermediate values.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The migration result; a failure carries the reason and leaves no target behind.</returns>
     public static async Task<MigrationResult> MigrateToSingleFileAsync(
         string sourceDirectoryPath,
         string targetScdbPath,
@@ -52,129 +61,30 @@ public static class DatabaseMigrator
             throw new DirectoryNotFoundException($"Source directory not found: {sourceDirectoryPath}");
         }
 
-        var sw = Stopwatch.StartNew();
-        var result = new MigrationResult
+        if (!targetScdbPath.EndsWith(".scdb", StringComparison.OrdinalIgnoreCase))
         {
-            SourcePath = sourceDirectoryPath,
-            TargetPath = targetScdbPath,
-            SourceFormat = StorageMode.Directory,
-            TargetFormat = StorageMode.SingleFile,
-            StartTime = DateTime.UtcNow
-        };
-
-        try
-        {
-            // Create checkpoint file for incremental migration
-            var checkpointPath = targetScdbPath + ".checkpoint";
-            var checkpoint = await LoadOrCreateCheckpoint(checkpointPath);
-
-            // Setup target options
-            options ??= DatabaseOptions.CreateSingleFileDefault();
-            options.StorageMode = StorageMode.SingleFile;
-            
-            // Ensure .scdb extension
-            if (!targetScdbPath.EndsWith(".scdb", StringComparison.OrdinalIgnoreCase))
-            {
-                targetScdbPath += ".scdb";
-            }
-
-            // Open source directory provider
-            using var sourceProvider = DirectoryStorageProvider.Open(sourceDirectoryPath, options);
-            
-            // Create or resume target single-file provider
-            using var targetProvider = SingleFileStorageProvider.Open(targetScdbPath, options);
-
-            // Get all blocks from source
-            var sourceBlocks = sourceProvider.EnumerateBlocks().ToList();
-            result.TotalFiles = sourceBlocks.Count;
-
-            // Migrate each block
-            for (var i = 0; i < sourceBlocks.Count; i++)
-            {
-                var blockName = sourceBlocks[i];
-                
-                // Skip if already migrated (checkpoint recovery)
-                if (checkpoint.MigratedBlocks.Contains(blockName))
-                {
-                    result.FilesMigrated++;
-                    continue;
-                }
-
-                cancellationToken.ThrowIfCancellationRequested();
-
-                // Read from source
-                var blockData = await sourceProvider.ReadBlockAsync(blockName, cancellationToken);
-                if (blockData == null)
-                {
-                    result.FilesSkipped++;
-                    continue;
-                }
-
-                // Calculate checksum before migration
-                var checksumBefore = SHA256.HashData(blockData);
-
-                // Write to target
-                await targetProvider.WriteBlockAsync(blockName, blockData, cancellationToken);
-
-                // Verify checksum after migration
-                var verifyData = await targetProvider.ReadBlockAsync(blockName, cancellationToken);
-                var checksumAfter = SHA256.HashData(verifyData);
-
-                if (!checksumBefore.SequenceEqual(checksumAfter))
-                {
-                    throw new InvalidDataException($"Checksum mismatch for block '{blockName}'");
-                }
-
-                result.BytesMigrated += blockData.Length;
-                result.FilesMigrated++;
-
-                // Update checkpoint
-                checkpoint.MigratedBlocks.Add(blockName);
-                await SaveCheckpoint(checkpointPath, checkpoint);
-
-                // Report progress
-                progress?.Report((double)(i + 1) / sourceBlocks.Count);
-            }
-
-            // Flush target to ensure all data is written
-            await targetProvider.FlushAsync(cancellationToken);
-
-            // Run VACUUM to optimize the new file
-            var vacuumResult = await targetProvider.VacuumAsync(VacuumMode.Full, cancellationToken);
-            result.VacuumDuration = TimeSpan.FromMilliseconds(vacuumResult.DurationMs);
-
-            // Delete checkpoint file on success
-            if (File.Exists(checkpointPath))
-            {
-                File.Delete(checkpointPath);
-            }
-
-            result.Success = true;
-            result.EndTime = DateTime.UtcNow;
-            result.Duration = sw.Elapsed;
-
-            return result;
+            targetScdbPath += ".scdb";
         }
-        catch (Exception ex)
-        {
-            result.Success = false;
-            result.ErrorMessage = ex.Message;
-            result.EndTime = DateTime.UtcNow;
-            result.Duration = sw.Elapsed;
-            throw;
-        }
+
+        return await MigrateAsync(
+            sourceDirectoryPath,
+            targetScdbPath,
+            password,
+            StorageMode.Directory,
+            StorageMode.SingleFile,
+            options,
+            progress,
+            cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Migrates a single-file (.scdb) database back to directory-based format.
-    /// </summary>
-    /// <param name="sourceScdbPath">Source .scdb file path</param>
-    /// <param name="targetDirectoryPath">Target directory path</param>
-    /// <param name="password">Master password for encryption/decryption</param>
-    /// <param name="options">Optional database options</param>
-    /// <param name="progress">Progress callback (0.0 to 1.0)</param>
-    /// <param name="cancellationToken">Cancellation token</param>
-    /// <returns>Migration result with statistics</returns>
+    /// <summary>Migrates a single-file (<c>.scdb</c>) database to directory format.</summary>
+    /// <param name="sourceScdbPath">Source <c>.scdb</c> file.</param>
+    /// <param name="targetDirectoryPath">Target database directory; must not exist yet.</param>
+    /// <param name="password">Master password, used to read the source <b>and</b> to encrypt the target.</param>
+    /// <param name="options">Optional target options.</param>
+    /// <param name="progress">Progress sink; 0 at the start and 1 on completion.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The migration result; a failure carries the reason and leaves no target behind.</returns>
     public static async Task<MigrationResult> MigrateToDirectoryAsync(
         string sourceScdbPath,
         string targetDirectoryPath,
@@ -189,371 +99,274 @@ public static class DatabaseMigrator
 
         if (!File.Exists(sourceScdbPath))
         {
-            throw new FileNotFoundException($"Source file not found: {sourceScdbPath}");
+            throw new FileNotFoundException($"Source .scdb file not found: {sourceScdbPath}", sourceScdbPath);
         }
 
-        var sw = Stopwatch.StartNew();
+        return await MigrateAsync(
+            sourceScdbPath,
+            targetDirectoryPath,
+            password,
+            StorageMode.SingleFile,
+            StorageMode.Directory,
+            options,
+            progress,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Performs the logical copy in either direction and maps the copy's statistics onto <see cref="MigrationResult"/>.
+    /// </summary>
+    private static async Task<MigrationResult> MigrateAsync(
+        string sourcePath,
+        string targetPath,
+        string password,
+        StorageMode sourceFormat,
+        StorageMode targetFormat,
+        DatabaseOptions? targetOptions,
+        IProgress<double>? progress,
+        CancellationToken cancellationToken)
+    {
+        var stopwatch = Stopwatch.StartNew();
         var result = new MigrationResult
         {
-            SourcePath = sourceScdbPath,
-            TargetPath = targetDirectoryPath,
-            SourceFormat = StorageMode.SingleFile,
-            TargetFormat = StorageMode.Directory,
-            StartTime = DateTime.UtcNow
+            SourcePath = sourcePath,
+            TargetPath = targetPath,
+            SourceFormat = sourceFormat,
+            TargetFormat = targetFormat,
+            StartTime = DateTime.UtcNow,
         };
+
+        progress?.Report(0.0);
 
         try
         {
-            // Create checkpoint file
-            var checkpointPath = Path.Combine(targetDirectoryPath, ".migration.checkpoint");
-            Directory.CreateDirectory(targetDirectoryPath);
-            var checkpoint = await LoadOrCreateCheckpoint(checkpointPath);
+            using var migrator = new ScdbMigrator(
+                sourcePath,
+                targetPath,
+                password,
+                password,
+                sourceOptions: null,
+                targetOptions: targetOptions);
 
-            // Setup options
-            options ??= DatabaseOptions.CreateDirectoryDefault();
-            
-            // Open source single-file provider
-            var sourceOptions = new DatabaseOptions
-            {
-                StorageMode = StorageMode.SingleFile,
-                PageSize = options.PageSize,
-                EnableEncryption = options.EnableEncryption,
-                EncryptionKey = options.EncryptionKey,
-                EnableMemoryMapping = options.EnableMemoryMapping
-            };
-            using var sourceProvider = SingleFileStorageProvider.Open(sourceScdbPath, sourceOptions);
+            var copy = await migrator.MigrateAsync(new MigrationOptions { CreateBackup = false }, cancellationToken)
+                .ConfigureAwait(false);
 
-            // Open target directory provider
-            using var targetProvider = DirectoryStorageProvider.Open(targetDirectoryPath, options);
-
-            // Get all blocks from source
-            var sourceBlocks = sourceProvider.EnumerateBlocks().ToList();
-            result.TotalFiles = sourceBlocks.Count;
-
-            // Migrate each block
-            for (var i = 0; i < sourceBlocks.Count; i++)
-            {
-                var blockName = sourceBlocks[i];
-                
-                // Skip if already migrated
-                if (checkpoint.MigratedBlocks.Contains(blockName))
-                {
-                    result.FilesMigrated++;
-                    continue;
-                }
-
-                cancellationToken.ThrowIfCancellationRequested();
-
-                // Read from source
-                var blockData = await sourceProvider.ReadBlockAsync(blockName, cancellationToken);
-                if (blockData == null)
-                {
-                    result.FilesSkipped++;
-                    continue;
-                }
-
-                // Calculate checksum
-                var checksumBefore = SHA256.HashData(blockData);
-
-                // Write to target
-                await targetProvider.WriteBlockAsync(blockName, blockData, cancellationToken);
-
-                // Verify
-                var verifyData = await targetProvider.ReadBlockAsync(blockName, cancellationToken);
-                var checksumAfter = SHA256.HashData(verifyData);
-
-                if (!checksumBefore.SequenceEqual(checksumAfter))
-                {
-                    throw new InvalidDataException($"Checksum mismatch for block '{blockName}'");
-                }
-
-                result.BytesMigrated += blockData.Length;
-                result.FilesMigrated++;
-
-                // Update checkpoint
-                checkpoint.MigratedBlocks.Add(blockName);
-                await SaveCheckpoint(checkpointPath, checkpoint);
-
-                // Report progress
-                progress?.Report((double)(i + 1) / sourceBlocks.Count);
-            }
-
-            // Flush target
-            await targetProvider.FlushAsync(cancellationToken);
-
-            // Delete checkpoint on success
-            if (File.Exists(checkpointPath))
-            {
-                File.Delete(checkpointPath);
-            }
-
-            result.Success = true;
+            stopwatch.Stop();
+            result.Success = copy.Success;
+            result.ErrorMessage = copy.ErrorMessage;
+            result.Duration = stopwatch.Elapsed;
             result.EndTime = DateTime.UtcNow;
-            result.Duration = sw.Elapsed;
 
+            // "Files" are tables in a logical copy: there is no block stream to count, and reporting a block count the
+            // copy never touched would be the same kind of fiction this class was rewritten to remove.
+            result.TotalFiles = copy.TablesCopied;
+            result.FilesMigrated = copy.Success ? copy.TablesCopied : 0;
+            result.BytesMigrated = copy.Success ? SizeOf(targetPath) : 0;
+
+            progress?.Report(copy.Success ? 1.0 : 0.0);
             return result;
         }
-        catch (Exception ex)
+        catch (OperationCanceledException)
         {
-            result.Success = false;
-            result.ErrorMessage = ex.Message;
-            result.EndTime = DateTime.UtcNow;
-            result.Duration = sw.Elapsed;
             throw;
+        }
+        catch (Exception exception)
+        {
+            stopwatch.Stop();
+            result.Success = false;
+            result.ErrorMessage = $"Migration failed: {exception.Message}";
+            result.Duration = stopwatch.Elapsed;
+            result.EndTime = DateTime.UtcNow;
+            return result;
         }
     }
 
     /// <summary>
-    /// Validates that two databases have identical content.
+    /// Compares two databases logically: the same tables, the same number of rows in each, and the same views.
     /// </summary>
-    /// <param name="path1">First database path</param>
-    /// <param name="path2">Second database path</param>
-    /// <param name="password">Master password</param>
-    /// <param name="cancellationToken">Cancellation token</param>
-    /// <returns>Validation result</returns>
-    public static async Task<ValidationResult> ValidateMigrationAsync(
+    /// <param name="path1">First database (either layout).</param>
+    /// <param name="path2">Second database (either layout).</param>
+    /// <param name="password">Master password — both databases must use it.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>
+    /// The comparison result. It replaces a block-by-block comparison, which cannot work between the two layouts (their
+    /// internal blocks have nothing in common) and therefore reported "valid" for a target that held no tables.
+    /// </returns>
+    public static Task<ValidationResult> ValidateMigrationAsync(
         string path1,
         string path2,
         string password,
         CancellationToken cancellationToken = default)
     {
-        var result = new ValidationResult { IsValid = true };
+        ArgumentException.ThrowIfNullOrWhiteSpace(path1);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path2);
+        ArgumentException.ThrowIfNullOrWhiteSpace(password);
+        cancellationToken.ThrowIfCancellationRequested();
 
+        var result = new ValidationResult();
+        var factory = CreateFactory();
+
+        var first = factory.Create(path1, password);
+        var second = factory.Create(path2, password);
         try
         {
-            // Detect storage modes
-            var mode1 = DetectStorageMode(path1);
-            var mode2 = DetectStorageMode(path2);
-
-            // Open both providers
-            using var provider1 = OpenProvider(path1, mode1, password);
-            using var provider2 = OpenProvider(path2, mode2, password);
-
-            // Get block lists
-            var blocks1 = provider1.EnumerateBlocks().OrderBy(b => b).ToList();
-            var blocks2 = provider2.EnumerateBlocks().OrderBy(b => b).ToList();
-
-            // Compare block counts
-            if (blocks1.Count != blocks2.Count)
-            {
-                result.IsValid = false;
-                result.Differences.Add($"Block count mismatch: {blocks1.Count} vs {blocks2.Count}");
-                return result;
-            }
-
-            // Compare each block
-            for (var i = 0; i < blocks1.Count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                var blockName = blocks1[i];
-                if (blockName != blocks2[i])
-                {
-                    result.IsValid = false;
-                    result.Differences.Add($"Block name mismatch at index {i}: '{blockName}' vs '{blocks2[i]}'");
-                    continue;
-                }
-
-                // Read both blocks
-                var data1 = await provider1.ReadBlockAsync(blockName, cancellationToken);
-                var data2 = await provider2.ReadBlockAsync(blockName, cancellationToken);
-
-                if (data1 == null || data2 == null)
-                {
-                    result.IsValid = false;
-                    result.Differences.Add($"Block '{blockName}' missing in one database");
-                    continue;
-                }
-
-                // Compare checksums
-                var checksum1 = SHA256.HashData(data1);
-                var checksum2 = SHA256.HashData(data2);
-
-                if (!checksum1.SequenceEqual(checksum2))
-                {
-                    result.IsValid = false;
-                    result.Differences.Add($"Block '{blockName}' content mismatch");
-                    result.Differences.Add($"  Checksum1: {Convert.ToHexString(checksum1)}");
-                    result.Differences.Add($"  Checksum2: {Convert.ToHexString(checksum2)}");
-                }
-                else
-                {
-                    result.BlocksValidated++;
-                }
-            }
-
-            return result;
+            Compare(first, second, path1, path2, result);
         }
-        catch (Exception ex)
+        finally
         {
-            result.IsValid = false;
-            result.Differences.Add($"Validation error: {ex.Message}");
-            return result;
+            (second as IDisposable)?.Dispose();
+            (first as IDisposable)?.Dispose();
+        }
+
+        result.IsValid = result.Differences.Count == 0;
+        return Task.FromResult(result);
+    }
+
+    /// <summary>Fills <paramref name="result"/> with the logical differences between two open databases.</summary>
+    private static void Compare(IDatabase first, IDatabase second, string path1, string path2, ValidationResult result)
+    {
+        var firstTables = ((IMetadataProvider)first).GetTables().Select(table => table.Name).OrderBy(name => name, StringComparer.Ordinal).ToList();
+        var secondTables = ((IMetadataProvider)second).GetTables().Select(table => table.Name).OrderBy(name => name, StringComparer.Ordinal).ToList();
+
+        foreach (var table in firstTables.Except(secondTables, StringComparer.Ordinal))
+        {
+            result.Differences.Add($"Table '{table}' is missing from {path2}.");
+        }
+
+        foreach (var table in secondTables.Except(firstTables, StringComparer.Ordinal))
+        {
+            result.Differences.Add($"Table '{table}' is not in {path1}.");
+        }
+
+        foreach (var table in firstTables.Intersect(secondTables, StringComparer.Ordinal))
+        {
+            result.BlocksValidated++;
+            var firstCount = first.ExecuteQuery($"SELECT * FROM {table}").Count;
+            var secondCount = second.ExecuteQuery($"SELECT * FROM {table}").Count;
+            if (firstCount != secondCount)
+            {
+                result.Differences.Add($"Table '{table}' holds {firstCount} row(s) in {path1} and {secondCount} in {path2}.");
+            }
+        }
+
+        var firstViews = ((IMetadataProvider)first).GetViews().Select(view => view.Name).OrderBy(name => name, StringComparer.Ordinal).ToList();
+        var secondViews = ((IMetadataProvider)second).GetViews().Select(view => view.Name).OrderBy(name => name, StringComparer.Ordinal).ToList();
+
+        foreach (var view in firstViews.Except(secondViews, StringComparer.Ordinal))
+        {
+            result.Differences.Add($"View '{view}' is missing from {path2}.");
+        }
+
+        foreach (var view in secondViews.Except(firstViews, StringComparer.Ordinal))
+        {
+            result.Differences.Add($"View '{view}' is not in {path1}.");
         }
     }
 
     /// <summary>
-    /// Estimates the size of the migrated database.
+    /// Estimates the size of the converted database, from the source's own size on disk (plus 10 % for a directory source,
+    /// whose per-table files become one page-aligned file).
     /// </summary>
-    /// <param name="sourcePath">Source database path</param>
-    /// <param name="password">Master password</param>
-    /// <returns>Estimated size in bytes</returns>
+    /// <param name="sourcePath">Source database path (either layout).</param>
+    /// <param name="password">Master password. Unused — the size is read from the filesystem, not from the ciphertext.</param>
+    /// <returns>Estimated size in bytes.</returns>
     public static long EstimateMigratedSize(string sourcePath, string password)
     {
         var mode = DetectStorageMode(sourcePath);
-        
+
         if (mode == StorageMode.Directory)
         {
-            // For directory: sum all file sizes + overhead
-            var files = Directory.GetFiles(sourcePath, "*", SearchOption.AllDirectories);
-            var totalSize = files.Sum(f => new FileInfo(f).Length);
-            
-            // Add 10% overhead for .scdb metadata
+            var totalSize = Directory.GetFiles(sourcePath, "*", SearchOption.AllDirectories).Sum(file => new FileInfo(file).Length);
             return (long)(totalSize * 1.1);
         }
-        else
-        {
-            // For single-file: already know the size
-            return new FileInfo(sourcePath).Length;
-        }
+
+        return new FileInfo(sourcePath).Length;
     }
 
-    // ==================== PRIVATE HELPER METHODS ====================
-
+    /// <summary>Classifies a path as a directory database or a single-file one.</summary>
     private static StorageMode DetectStorageMode(string path)
     {
         if (File.Exists(path) && path.EndsWith(".scdb", StringComparison.OrdinalIgnoreCase))
         {
             return StorageMode.SingleFile;
         }
-        else if (Directory.Exists(path))
+
+        if (Directory.Exists(path))
         {
             return StorageMode.Directory;
         }
-        else
-        {
-            throw new ArgumentException($"Invalid database path: {path}");
-        }
+
+        throw new ArgumentException($"Invalid database path: {path}", nameof(path));
     }
 
-    private static IStorageProvider OpenProvider(string path, StorageMode mode, string _)
+    /// <summary>The DI container the two database handles of a validation need.</summary>
+    private static DatabaseFactory CreateFactory()
     {
-        var options = mode == StorageMode.SingleFile
-            ? DatabaseOptions.CreateSingleFileDefault()
-            : DatabaseOptions.CreateDirectoryDefault();
-
-        return mode switch
-        {
-            StorageMode.SingleFile => SingleFileStorageProvider.Open(path, options),
-            StorageMode.Directory => DirectoryStorageProvider.Open(path, options),
-            _ => throw new ArgumentException($"Invalid storage mode: {mode}")
-        };
+        var services = new ServiceCollection();
+        services.AddSharpCoreDB();
+        return services.BuildServiceProvider().GetRequiredService<DatabaseFactory>();
     }
 
-    private static async Task<MigrationCheckpoint> LoadOrCreateCheckpoint(string path)
-    {
-        if (!File.Exists(path))
-        {
-            return new MigrationCheckpoint();
-        }
-
-        try
-        {
-            var json = await File.ReadAllTextAsync(path);
-            return AotJsonSerializer.Deserialize<MigrationCheckpoint>(json) ?? new MigrationCheckpoint();
-        }
-        catch
-        {
-            return new MigrationCheckpoint();
-        }
-    }
-
-    private static async Task SaveCheckpoint(string path, MigrationCheckpoint checkpoint)
-    {
-        var options = AotJsonSerializer.CreateOptions(writeIndented: true);
-        var json = JsonSerializer.Serialize(checkpoint, options.GetTypeInfo<MigrationCheckpoint>());
-        await File.WriteAllTextAsync(path, json);
-    }
+    /// <summary>Total size on disk of a database path, whichever layout it is.</summary>
+    private static long SizeOf(string path) =>
+        Directory.Exists(path)
+            ? Directory.GetFiles(path, "*", SearchOption.AllDirectories).Sum(file => new FileInfo(file).Length)
+            : File.Exists(path) ? new FileInfo(path).Length : 0;
 }
+
 
 /// <summary>
 /// Result of a migration operation.
 /// </summary>
 public sealed class MigrationResult
 {
-    /// <summary>
-    /// Gets or sets the source database path.
-    /// </summary>
+    /// <summary>Gets or sets the source database path.</summary>
     public required string SourcePath { get; init; }
 
-    /// <summary>
-    /// Gets or sets the target database path.
-    /// </summary>
+    /// <summary>Gets or sets the target database path.</summary>
     public required string TargetPath { get; init; }
 
-    /// <summary>
-    /// Gets or sets the source storage format.
-    /// </summary>
+    /// <summary>Gets or sets the source storage layout.</summary>
     public StorageMode SourceFormat { get; init; }
 
-    /// <summary>
-    /// Gets or sets the target storage format.
-    /// </summary>
+    /// <summary>Gets or sets the target storage layout.</summary>
     public StorageMode TargetFormat { get; init; }
 
-    /// <summary>
-    /// Gets or sets whether the migration was successful.
-    /// </summary>
+    /// <summary>Gets or sets whether the migration succeeded.</summary>
     public bool Success { get; set; }
 
     /// <summary>
-    /// Gets or sets the total number of files/blocks to migrate.
+    /// Gets or sets how many tables the source holds. A logical copy moves tables, not blocks, so this counts tables.
     /// </summary>
     public int TotalFiles { get; set; }
 
-    /// <summary>
-    /// Gets or sets the number of files successfully migrated.
-    /// </summary>
+    /// <summary>Gets or sets how many tables were copied into the target.</summary>
     public int FilesMigrated { get; set; }
 
     /// <summary>
-    /// Gets or sets the number of files skipped.
+    /// Gets or sets how many tables were skipped. Always 0 for a logical copy into a fresh target: it copies everything.
     /// </summary>
     public int FilesSkipped { get; set; }
 
-    /// <summary>
-    /// Gets or sets the total bytes migrated.
-    /// </summary>
+    /// <summary>Gets or sets the size of the written target on disk, in bytes.</summary>
     public long BytesMigrated { get; set; }
 
-    /// <summary>
-    /// Gets or sets the migration start time.
-    /// </summary>
+    /// <summary>Gets or sets the migration start time.</summary>
     public DateTime StartTime { get; set; }
 
-    /// <summary>
-    /// Gets or sets the migration end time.
-    /// </summary>
+    /// <summary>Gets or sets the migration end time.</summary>
     public DateTime EndTime { get; set; }
 
-    /// <summary>
-    /// Gets or sets the total migration duration.
-    /// </summary>
+    /// <summary>Gets or sets the total migration duration.</summary>
     public TimeSpan Duration { get; set; }
 
-    /// <summary>
-    /// Gets or sets the VACUUM duration (for single-file target).
-    /// </summary>
+    /// <summary>Gets or sets the VACUUM duration. Always <see langword="null"/>: a logical copy writes fresh pages.</summary>
     public TimeSpan? VacuumDuration { get; set; }
 
-    /// <summary>
-    /// Gets or sets the error message (if failed).
-    /// </summary>
+    /// <summary>Gets or sets the error message (if failed).</summary>
     public string? ErrorMessage { get; set; }
 
-    /// <summary>
-    /// Gets the migration throughput in MB/s.
-    /// </summary>
+    /// <summary>Gets the migration throughput in MB/s.</summary>
     public double ThroughputMBps => Duration.TotalSeconds > 0
         ? (BytesMigrated / 1024.0 / 1024.0) / Duration.TotalSeconds
         : 0;
@@ -564,34 +377,29 @@ public sealed class MigrationResult
 /// </summary>
 public sealed class ValidationResult
 {
-    /// <summary>
-    /// Gets or sets whether the databases are identical.
-    /// </summary>
+    /// <summary>Gets or sets whether the two databases hold the same tables, rows and views.</summary>
     public bool IsValid { get; set; }
 
-    /// <summary>
-    /// Gets or sets the number of blocks validated.
-    /// </summary>
+    /// <summary>Gets or sets how many tables were compared (row counts in both databases).</summary>
     public int BlocksValidated { get; set; }
 
-    /// <summary>
-    /// Gets the list of differences found.
-    /// </summary>
+    /// <summary>Gets the list of differences found.</summary>
     public List<string> Differences { get; } = new();
 }
 
 /// <summary>
-/// Checkpoint for incremental migration.
+/// Checkpoint for an incremental (block-level) migration.
+/// <para>
+/// Not written by <see cref="DatabaseMigrator"/> any more: a logical copy is one transaction into a fresh target, so there
+/// is nothing to resume. The type is retained because it is registered in the AOT JSON context.
+/// </para>
 /// </summary>
 internal sealed class MigrationCheckpoint
 {
-    /// <summary>
-    /// Gets the set of migrated block names.
-    /// </summary>
+    /// <summary>Gets the set of migrated block names.</summary>
     public HashSet<string> MigratedBlocks { get; init; } = new(StringComparer.Ordinal);
 
-    /// <summary>
-    /// Gets or sets the last update timestamp.
-    /// </summary>
+    /// <summary>Gets or sets the last update timestamp.</summary>
     public DateTime LastUpdate { get; set; } = DateTime.UtcNow;
 }
+

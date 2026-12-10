@@ -146,6 +146,16 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     internal void SetVectorQueryOptimizer(IVectorQueryOptimizer? optimizer)
         => this.VectorQueryOptimizer = optimizer;
 
+    /// <summary>
+    /// Called after <c>CREATE VECTOR INDEX</c> built an index, so the owner can remember which rows that build consumed.
+    /// </summary>
+    /// <remarks>
+    /// The parser builds the index; the database owns the artifact. Without this the persistence pass cannot tell a graph
+    /// that matches the table from one an insert has left behind, and a close would re-stamp a stale graph with the current
+    /// fingerprint — which is exactly the state the artifact's fingerprint check exists to prevent.
+    /// </remarks>
+    internal Action<string, string>? VectorIndexBuiltCallback { get; set; }
+
     /// <inheritdoc />
     public void Execute(string sql, IWAL? wal = null)
     {

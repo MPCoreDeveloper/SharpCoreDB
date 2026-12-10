@@ -133,6 +133,7 @@ guide explaining when SharpCoreDB is fastest.
 ## 6. Engine Implementation Notes
 
 - `internals/JOIN_IMPLEMENTATION.md`
+- `internals/DERIVED_TABLE_PROJECTION_PLAN.md` — derived-table/join projection: making a row authoritative for its columns (proposed)
 - `internals/SUBQUERY_IMPLEMENTATION.md`
 - `internals/SUBQUERY_INTEGRATION_GUIDE.md`
 - `internals/OPTIMIZER_ARCHITECTURE.md`

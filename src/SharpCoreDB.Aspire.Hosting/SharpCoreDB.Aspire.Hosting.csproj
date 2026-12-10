@@ -16,7 +16,7 @@
 
     <!-- Assembly info -->
     <AssemblyName>SharpCoreDB.Aspire.Hosting</AssemblyName>
-    <Version>2.3.7</Version>
+    <Version>2.3.8</Version>
     <Description>.NET Aspire hosting integration for the SharpCoreDB network server</Description>
 
     <!-- NuGet Package Properties -->
@@ -43,7 +43,7 @@
 
   <ItemGroup>
     <PackageReference Include="Grpc.Tools" VersionOverride="2.86.0" />
-    <PackageReference Include="MessagePack" VersionOverride="4.0.0" />
+    <PackageReference Include="MessagePack" VersionOverride="4.1.1" />
     <PackageReference Include="Microsoft.SourceLink.GitHub" Version="11.0.101">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>

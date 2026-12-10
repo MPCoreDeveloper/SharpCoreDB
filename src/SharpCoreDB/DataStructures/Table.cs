@@ -189,8 +189,13 @@ public partial class Table : ITable, IDisposable
     public IIndex<string, long> Index { get; set; } = new BTree<string, long>();
 
     /// <summary>
-    /// Extensible key-value metadata store for optional features (e.g., vector indexes).
-    /// Persisted alongside table schema. Keys are case-insensitive.
+    /// Extensible key-value metadata store for optional features. Keys are case-insensitive.
+    /// <para>
+    /// The vector-index keys (<c>vector_index:*</c>) are a <b>derived projection</b> of the table's declared index
+    /// definitions (<see cref="RegisteredIndexDefinitions"/>), which is what is persisted and what the metadata contract
+    /// reports; they are kept for the extension module and for compatibility. Nothing else in this dictionary is
+    /// persisted — use the schema members for anything that must survive a reopen.
+    /// </para>
     /// </summary>
     public Dictionary<string, object> Metadata { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 

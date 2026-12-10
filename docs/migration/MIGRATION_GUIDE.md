@@ -1,1061 +1,189 @@
 # Database Migration Guide - SharpCoreDB
 
+> **Two operations are supported, and both need the master password.**
+>
+> 1. **Converting a database between the two storage layouts** — `ScdbMigrator(source, target, sourcePassword,
+>    targetPassword)`, or the `DatabaseMigrator` façade when both sides use the same password.
+> 2. **Changing the master password of an existing database** — `DatabaseFactory.ChangePassword(dbPath,
+>    currentPassword, newPassword)`.
+>
+> Both are **logical** copies in the sense that matters: the tables, rows and catalogue go through the engine's own write
+> path (schema as DDL, rows as SQL), so constraints, defaults and codecs behave exactly as they would in a freshly
+> created database. Neither moves ciphertext between formats — that was the old block copy, which streamed the source's
+> `*.dat` files into the target and reported `Success = true` while producing a `.scdb` that opened with **no tables at
+> all**. Directory storage keeps its schema in `meta.dat` and derives each record's key from the password; a `.scdb` file
+> keeps its schema in `sys:tabledir` with its own wrapped data key. The bytes have nothing in common, and a migration
+> that says otherwise is lying.
+>
+> `StorageFormatSwitcher.SwitchToScdbAsync`/`SwitchToDirectoryAsync` also convert, when given **both master passwords**
+> (`sourcePassword`, `targetPassword`): they run the same logical copy and then point `CurrentProvider` at the new layout.
+> The password-less overloads still return a refusal — the switcher wraps an already-open provider and cannot open a second
+> database without the passwords. Use `ScdbMigrator` for a one-off conversion.
+
 ## Overview
 
-SharpCoreDB supports **bidirectional migration** between two storage formats:
+SharpCoreDB has two storage layouts, both fully supported for **use**:
 
-1. **Directory Mode** (Legacy) - Multi-file format with one file per block
-2. **Single-File Mode** (New) - `.scdb` format with all data in one file
+|  | Directory (multi-file) | Single-file (`.scdb`) |
+|---|---|---|
+| Schema | `meta.dat`, encrypted with a key derived from the password | `sys:tabledir` blocks, encrypted with a wrapped DEK |
+| Data | one `*.dat` file per table | pages inside the one file |
+| Encryption | always on; key derived from the master password | on or off at creation (`DatabaseOptions.EnableEncryption`); when on, a random DEK is wrapped by a password-derived key |
+| Password change | full rewrite (there is no DEK to re-wrap) | O(1) — re-wrap the same DEK |
+| Good for | very large databases, parallel I/O, existing tooling | fast startup, single-file backups, page-aligned I/O |
 
-Both formats are **fully supported** and maintained for backward compatibility. Migration is **completely optional**.
+Migration is optional: pick one at open time (`DatabaseOptions.StorageMode`, or a `.scdb` path).
 
----
+## When to migrate
 
-## 🎯 When to Migrate
+**To single-file (`.scdb`)** if you want faster startup (one file instead of hundreds), one-file backups, page-aligned
+I/O on SSD, fewer file handles, incremental `VACUUM`.
 
-### Migrate TO Single-File (.scdb) if you want:
-- ✅ **Faster startup** (10ms vs 100ms for 100 files)
-- ✅ **Easier backups** (copy 1 file instead of directory)
-- ✅ **Better SSD performance** (page-aligned I/O)
-- ✅ **Fewer file handles** (1 vs 100+)
-- ✅ **Incremental VACUUM** (defragmentation without full rewrite)
+**Stay with directory storage** if you have a very large database (>10 GB), need parallel I/O across files, or have
+tooling that works with the multi-file layout.
 
-### Stay with Directory Mode if you have:
-- ✅ **Very large databases** (>10GB)
-- ✅ **Need for parallel I/O** across multiple files
-- ✅ **Existing tooling** that works with multi-file format
-- ✅ **Legacy systems** that don't need migration
+**Do not migrate just to change a password** — `ChangePassword` does that in place, and for a `.scdb` file it costs one
+header write.
 
----
-
-## 📦 Migration API
-
-### Static Methods (Standalone)
+## Migrating: directory → `.scdb`
 
 ```csharp
-using SharpCoreDB.Migration;
+using SharpCoreDB.Storage.Scdb;
 
-// Migrate directory → .scdb
-var result = await DatabaseMigrator.MigrateToSingleFileAsync(
-    sourceDirectoryPath: "mydb/",
-    targetScdbPath: "mydb.scdb",
-    password: "masterPassword",
-    options: null, // Use defaults
-    progress: new Progress<double>(p => Console.WriteLine($"Progress: {p:P0}")),
-    cancellationToken: default
-);
+// Both passwords are explicit: the source is read with its own, the target is created with the second one.
+using var migrator = new ScdbMigrator(
+    sourcePath: "mydb/",
+    targetPath: "mydb.scdb",      // must not exist yet
+    sourcePassword: "old-secret",
+    targetPassword: "new-secret");
 
-// Migrate .scdb → directory
-var result = await DatabaseMigrator.MigrateToDirectoryAsync(
-    sourceScdbPath: "mydb.scdb",
-    targetDirectoryPath: "mydb_restored/",
-    password: "masterPassword",
-    options: null,
-    progress: new Progress<double>(p => Console.WriteLine($"Progress: {p:P0}")),
-    cancellationToken: default
-);
+var result = await migrator.MigrateAsync();
 
-// Validate migration
-var validation = await DatabaseMigrator.ValidateMigrationAsync(
-    path1: "mydb/",
-    path2: "mydb.scdb",
-    password: "masterPassword"
-);
-
-if (validation.IsValid)
+if (!result.Success)
 {
-    Console.WriteLine($"✅ Migration verified! {validation.BlocksValidated} blocks match.");
+    Console.WriteLine($"Migration refused or failed: {result.ErrorMessage}");
+    // The source is untouched and no target was left behind.
 }
 else
 {
-    foreach (var diff in validation.Differences)
+    Console.WriteLine($"{result.TablesCopied} table(s), {result.RowsCopied} row(s) in {result.Duration.TotalSeconds:F1}s");
+}
+```
+
+## Migrating: `.scdb` → directory
+
+Same call, other paths — the migrator decides the direction from the paths themselves:
+
+```csharp
+using var migrator = new ScdbMigrator("mydb.scdb", "mydb-restored/", "scdb-secret", "dir-secret");
+var result = await migrator.MigrateAsync();
+```
+
+A directory target is always encrypted, with `targetPassword` as the key.
+
+## The `DatabaseMigrator` façade
+
+If you already use `DatabaseMigrator` (or `db.MigrateToSingleFileAsync` / `db.ValidateAgainstAsync`), it is now a thin
+wrapper over the logical copy. It takes **one** password, used for both sides:
+
+```csharp
+using var db = factory.Create("mydb/", "master-secret");
+
+var result = await db.MigrateToSingleFileAsync("mydb.scdb", "master-secret");
+
+var validation = await db.ValidateAgainstAsync("mydb.scdb", "master-secret");
+if (!validation.IsValid)
+{
+    foreach (var difference in validation.Differences)
     {
-        Console.WriteLine($"❌ {diff}");
+        Console.WriteLine(difference);   // "Table 'notes' holds 2 row(s) in mydb/ and 0 in mydb.scdb."
     }
 }
 ```
 
-### Instance Methods (on Database)
+`ValidateMigrationAsync` compares the two **logically** — same tables, same row count per table, same views — because a
+block-by-block comparison cannot correspond between the layouts (the old one reported "valid" for a target with no
+tables at all).
+
+## Changing the master password
 
 ```csharp
-using SharpCoreDB;
-
-// Open existing database
-var db = factory.Create("mydb/", "masterPassword");
-
-// Migrate to single-file
-var result = await db.MigrateToSingleFileAsync(
-    targetScdbPath: "mydb.scdb",
-    masterPassword: "masterPassword", // Required for encryption
-    progress: new Progress<double>(p => Console.WriteLine($"{p:P0}"))
-);
-
-// Validate
-var validation = await db.ValidateAgainstAsync(
-    otherDatabasePath: "mydb.scdb",
-    masterPassword: "masterPassword"
-);
-
-// Check current format
-Console.WriteLine($"Current mode: {db.CurrentStorageMode}");
-```
-
----
-
-## 🔄 Complete Migration Workflow
-
-### Example 1: Migrate Directory → Single-File
-
-```csharp
-using SharpCoreDB;
-using SharpCoreDB.Migration;
-
 var factory = serviceProvider.GetRequiredService<DatabaseFactory>();
-var password = "myMasterPassword";
 
-// Step 1: Open original database
-using var dbOriginal = factory.Create("mydb/", password);
+var change = factory.ChangePassword(
+    dbPath: "mydb/",                     // or "mydb.scdb"
+    currentPassword: "old-secret",
+    newPassword: "new-secret");
 
-// Step 2: Perform migration
-Console.WriteLine("Starting migration...");
-var result = await DatabaseMigrator.MigrateToSingleFileAsync(
-    "mydb/",
-    "mydb.scdb",
-    password,
-    progress: new Progress<double>(p => Console.WriteLine($"Progress: {p:P0}"))
-);
-
-// Step 3: Check result
-if (result.Success)
+if (!change.Success)
 {
-    Console.WriteLine($"✅ Migration complete!");
-    Console.WriteLine($"   Files migrated: {result.FilesMigrated}");
-    Console.WriteLine($"   Bytes: {result.BytesMigrated:N0}");
-    Console.WriteLine($"   Duration: {result.Duration.TotalSeconds:F1}s");
-    Console.WriteLine($"   Throughput: {result.ThroughputMBps:F1} MB/s");
-    
-    if (result.VacuumDuration.HasValue)
-    {
-        Console.WriteLine($"   VACUUM: {result.VacuumDuration.Value.TotalMilliseconds:F0}ms");
-    }
-}
-else
-{
-    Console.WriteLine($"❌ Migration failed: {result.ErrorMessage}");
-    return;
-}
-
-// Step 4: Validate migration
-Console.WriteLine("\nValidating migration...");
-var validation = await DatabaseMigrator.ValidateMigrationAsync(
-    "mydb/",
-    "mydb.scdb",
-    password
-);
-
-if (validation.IsValid)
-{
-    Console.WriteLine($"✅ Validation passed! {validation.BlocksValidated} blocks verified.");
-    
-    // Step 5: Test new database
-    using var dbNew = factory.Create("mydb.scdb", password);
-    var stats = dbNew.GetDatabaseStatistics();
-    Console.WriteLine($"New database: {stats["TablesCount"]} tables");
-    
-    Console.WriteLine("\n✅ Migration complete and verified!");
-    Console.WriteLine("You can now:");
-    Console.WriteLine("  - Use mydb.scdb for all operations");
-    Console.WriteLine("  - Keep mydb/ as backup");
-    Console.WriteLine("  - Delete mydb/ after testing");
-}
-else
-{
-    Console.WriteLine($"❌ Validation failed!");
-    foreach (var diff in validation.Differences)
-    {
-        Console.WriteLine($"   - {diff}");
-    }
+    Console.WriteLine(change.ErrorMessage);
 }
 ```
 
-### Example 2: Migrate Single-File → Directory
+What it costs depends on the layout, and the difference is not small:
 
-```csharp
-using SharpCoreDB.Migration;
+- **`.scdb`** — the file stores a random data-encryption-key in its header, wrapped by a key derived from the password
+  (`KdfSalt` + `WrappedDek` + `KdfIterations`, with an `EncryptionKeyId` rotation counter). Changing the password
+  re-wraps **that same DEK** under a fresh salt and bumps the counter: one header write, **no data rewritten**. Works only
+  on an encrypted file — an unencrypted `.scdb` has no key material to re-wrap, and the call says so instead of
+  pretending.
+- **directory** — no DEK: every record is encrypted with a key derived from the password, and so is `meta.dat`. The new
+  password therefore means rewriting the database, which is done as a logical copy into a sibling directory, followed by
+  an atomic swap. Rows, CHECK constraints, indexes, views, procedures and `users.json` all travel.
 
-// Restore .scdb back to directory format
-var result = await DatabaseMigrator.MigrateToDirectoryAsync(
-    "mydb.scdb",
-    "mydb_restored/",
-    "masterPassword",
-    progress: new Progress<double>(p => Console.WriteLine($"{p:P0}"))
-);
+If the current password is wrong, the call returns `Success = false` with the reason and the database is left exactly as
+it was — the original directory is restored and the temporary one deleted. A request whose new password equals the old
+one is refused too.
 
-if (result.Success)
-{
-    Console.WriteLine($"✅ Restored to directory format!");
-    
-    // Validate
-    var validation = await DatabaseMigrator.ValidateMigrationAsync(
-        "mydb.scdb",
-        "mydb_restored/",
-        "masterPassword"
-    );
-    
-    Console.WriteLine(validation.IsValid 
-        ? "✅ Restoration verified!" 
-        : "❌ Restoration has differences!");
-}
-```
+## What travels, and what does not
+
+| Object | Migrated | Notes |
+|---|---|---|
+| Tables, columns, keys, defaults | ✅ | schema replayed as DDL, so the target has the same shape |
+| Rows | ✅ | copied with SQL, so codecs and conversions apply as usual |
+| CHECK constraints (column and table) | ✅ | still enforced in both layouts |
+| Indexes (declared definitions) | ✅ | a **UNIQUE** index is enforced by both layouts — single-file through the table's unique-key sets |
+| Vector index definitions | ✅ | definitions only; the index data is rebuilt on demand, as on any reopen |
+| Views, stored procedures | ✅ | catalogue replayed |
+| User store (`users.json` / `sys:users`) | ✅ both directions | the same document travels; every user keeps the password they had |
+| Auto-increment sequences | ✅ | the high-water mark travels, so a key the source retired is not handed out again |
+
+## Limitations
+
+- **WAL frames are not carried, and should not be.** A logical copy replays committed rows through the engine, so the target
+  writes its own write-ahead log; there is nothing in the source's log to transfer. What the copy *does* carry is the data,
+  each table's key sequence and the user store (above).
+
+## Moving or copying a database
+
+Both layouts can be moved with the filesystem — `Directory.Move`, Explorer, `xcopy`, a restore onto another machine —
+with no handle open. A directory database's table data files belong to the directory that is opened, not to the path
+recorded when the table was created (2.3.8 resolves that at open time; before it, a *copy* resolved to the **original's**
+data file and wrote into the database it had been copied from). Copy the whole folder, `.salt` and `meta.dat` included,
+and `.scdb` is of course a single file.
+
+Do not copy a database while a handle has unflushed writes: close it first.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `The current password and the new password are the same.` | Nothing to do; the call refuses a no-op. |
+| `... could not be opened with the current password: ...` | Wrong password, corrupted file, or an **unencrypted** `.scdb` (there is nothing to re-key — recreate it with `DatabaseOptions.CreateSingleFileDefault(enableEncryption: true)` and an `EncryptionPassword`). |
+| `A migration needs the master passwords of the source and the target.` | You used the password-less `ScdbMigrator` constructor. Use `new ScdbMigrator(source, target, sourcePassword, targetPassword)`. |
+| `The target '...' already exists.` | A logical copy fills a **fresh** database; an existing one is never overwritten. Delete or rename it first. |
+| `Migration failed: Copying index '...' failed: UNIQUE constraint failed: ...` | The source data violated the unique index it declared (impossible for a faithful copy of a database that enforced it) — the source is worth a look, nothing was written to the target. |
+| Tables listed, zero rows | A table's data file was deleted from the database directory, or the folder was copied without its `*.dat` files — each table reads `<db>/<table>.dat`. |
+
+## See also
+
+- [SCDB file format](../scdb/README.md)
+- [Database manual](../manual/database.md)
+- [Storage: single-file SQL limitations](../storage/SINGLE_FILE_SQL_LIMITATIONS.md)
 
 ---
 
-## 🛠️ Migration Features
+**License:** MIT
+**Status:** ✅ Supported (`ScdbMigrator`, `ChangePassword`) — block-level conversion is refused by design
 
-### 1. **Incremental Migration with Checkpoints**
-
-If migration is interrupted (power failure, crash), it can resume from checkpoint:
-
-```csharp
-// First attempt (crashes at 50%)
-await DatabaseMigrator.MigrateToSingleFileAsync("mydb/", "mydb.scdb", "password");
-// Creates: mydb.scdb.checkpoint
-
-// Second attempt (resumes from 50%)
-await DatabaseMigrator.MigrateToSingleFileAsync("mydb/", "mydb.scdb", "password");
-// Reads checkpoint, skips already-migrated blocks
-// ✅ Completes from 50% to 100%
-```
-
-**Checkpoint Format:**
-```json
-{
-  "MigratedBlocks": [
-    "table:users:data",
-    "table:orders:data",
-    ...
-  ],
-  "LastUpdate": "2026-01-XX..."
-}
-```
-
-### 2. **SHA-256 Checksum Verification**
-
-Every block is checksummed before and after migration:
-
-```csharp
-// Automatic verification during migration
-var blockData = await source.ReadBlockAsync(blockName);
-var checksumBefore = SHA256.HashData(blockData);
-
-await target.WriteBlockAsync(blockName, blockData);
-
-var verifyData = await target.ReadBlockAsync(blockName);
-var checksumAfter = SHA256.HashData(verifyData);
-
-if (!checksumBefore.SequenceEqual(checksumAfter))
-{
-    throw new InvalidDataException($"Checksum mismatch for block '{blockName}'");
-}
-```
-
-### 3. **Automatic VACUUM After Migration**
-
-Single-file migrations automatically run VACUUM Full for optimal compaction:
-
-```csharp
-var result = await DatabaseMigrator.MigrateToSingleFileAsync(...);
-
-// result.VacuumDuration contains the optimization time
-Console.WriteLine($"VACUUM: {result.VacuumDuration.Value.TotalMilliseconds}ms");
-```
-
-### 4. **Progress Reporting**
-
-Real-time progress for large databases:
-
-```csharp
-var progress = new Progress<double>(p => 
-{
-    Console.Write($"\rMigrating: {p:P0} ");
-});
-
-await DatabaseMigrator.MigrateToSingleFileAsync(
-    "mydb/",
-    "mydb.scdb",
-    "password",
-    progress: progress
-);
-
-// Output:
-// Migrating: 0%
-// Migrating: 25%
-// Migrating: 50%
-// Migrating: 75%
-// Migrating: 100%
-```
-
-### 5. **Encryption Handling**
-
-Migration automatically handles encryption/decryption:
-
-```csharp
-// Source encrypted with password "old123"
-// Target encrypted with password "new456"
-
-// Decrypt from source, re-encrypt to target
-var result = await DatabaseMigrator.MigrateToSingleFileAsync(
-    "mydb/",
-    "mydb.scdb",
-    password: "old123" // Used for both decryption and encryption
-);
-```
-
-### 6. **Size Estimation**
-
-Estimate target file size before migration:
-
-```csharp
-var estimatedBytes = DatabaseMigrator.EstimateMigratedSize("mydb/", "password");
-Console.WriteLine($"Estimated .scdb size: {estimatedBytes / 1024.0 / 1024.0:F1} MB");
-
-# Check available disk space
-var drive = new DriveInfo(Path.GetPathRoot("C:\\"));
-if (drive.AvailableFreeSpace < estimatedBytes * 1.2)
-{
-    Console.WriteLine("⚠️  WARNING: Low disk space!");
-}
-```
-
----
-
-## 📊 Migration Result
-
-The `MigrationResult` class provides detailed statistics:
-
-```csharp
-public sealed class MigrationResult
-{
-    public string SourcePath { get; init; }        // "mydb/"
-    public string TargetPath { get; init; }        // "mydb.scdb"
-    public StorageMode SourceFormat { get; init; } // Directory
-    public StorageMode TargetFormat { get; init; } // SingleFile
-    public bool Success { get; set; }              // true
-    public int TotalFiles { get; set; }            // 100
-    public int FilesMigrated { get; set; }         // 100
-    public int FilesSkipped { get; set; }          // 0
-    public long BytesMigrated { get; set; }        // 52428800 (50MB)
-    public DateTime StartTime { get; set; }        // 2026-01-XX...
-    public DateTime EndTime { get; set; }          // 2026-01-XX...
-    public TimeSpan Duration { get; set; }         // 00:00:12
-    public TimeSpan? VacuumDuration { get; set; }  // 00:00:02
-    public string? ErrorMessage { get; set; }      // null
-    public double ThroughputMBps { get; }          // 4.2 MB/s
-}
-```
-
----
-
-## 🧪 Testing Migration
-
-### Unit Test Example
-
-```csharp
-[Fact]
-public async Task Migration_DirectoryToSingleFile_Success()
-{
-    // Arrange
-    var factory = serviceProvider.GetRequiredService<DatabaseFactory>();
-    var db = factory.Create("test_db/", "password");
-    db.ExecuteSQL("CREATE TABLE users (id INTEGER, name TEXT)");
-    db.ExecuteSQL("INSERT INTO users VALUES (1, 'Alice')");
-    db.Dispose();
-
-    // Act
-    var result = await DatabaseMigrator.MigrateToSingleFileAsync(
-        "test_db/",
-        "test_db.scdb",
-        "password"
-    );
-
-    // Assert
-    Assert.True(result.Success);
-    Assert.Equal(1, result.FilesMigrated); // At least metadata
-    Assert.True(result.BytesMigrated > 0);
-    
-    // Verify
-    var validation = await DatabaseMigrator.ValidateMigrationAsync(
-        "test_db/",
-        "test_db.scdb",
-        "password"
-    );
-    Assert.True(validation.IsValid);
-}
-```
-
----
-
-## ⚠️ Important Notes
-
-### 1. **Original Database Preserved**
-
-Migration **never modifies** the source database:
-
-```csharp
-// Before:
-mydb/
-  ├── .meta
-  ├── table_users.dat
-  └── table_orders.dat
-
-// After migration:
-mydb/              ← UNCHANGED, safe to delete after verification
-  ├── .meta
-  ├── table_users.dat
-  └── table_orders.dat
-mydb.scdb          ← NEW FILE
-
-```
-
-### 2. **Password Required**
-
-You must provide the master password for migration (not stored in Database class):
-
-```csharp
-// ❌ This won't compile - password required
-await db.MigrateToSingleFileAsync("mydb.scdb");
-
-// ✅ Correct
-await db.MigrateToSingleFileAsync("mydb.scdb", "masterPassword");
-```
-
-### 3. **Backup Recommendation**
-
-Always backup before migration:
-
-```bash
-# Linux/Mac
-tar -czf mydb_backup.tar.gz mydb/
-
-# Windows
-Compress-Archive -Path mydb\ -DestinationPath mydb_backup.zip
-```
-
-### 4. **No In-Place Migration**
-
-Migration creates a NEW file/directory, doesn't modify source:
-
-```csharp
-// Migrating mydb/ → mydb.scdb
-await DatabaseMigrator.MigrateToSingleFileAsync("mydb/", "mydb.scdb", "password");
-
-// Now you have BOTH:
-// - mydb/      (original, can be deleted)
-// - mydb.scdb  (new)
-```
-
----
-
-## 🚀 Performance Expectations
-
-### Directory → Single-File
-
-| Database Size | File Count | Migration Time | Throughput |
-|---------------|------------|----------------|------------|
-| 10 MB | 50 files | ~3 seconds | ~3 MB/s |
-| 100 MB | 100 files | ~25 seconds | ~4 MB/s |
-| 1 GB | 500 files | ~4 minutes | ~4 MB/s |
-| 10 GB | 1000 files | ~40 minutes | ~4 MB/s |
-
-### Single-File → Directory
-
-Similar performance, no VACUUM overhead.
-
----
-
-## 📝 Best Practices
-
-### 1. **Test Migration First**
-
-```csharp
-// Test on a copy
-Directory.Copy("mydb/", "mydb_test/", recursive: true);
-await DatabaseMigrator.MigrateToSingleFileAsync("mydb_test/", "test.scdb", "password");
-
-// Verify test migration
-var validation = await DatabaseMigrator.ValidateMigrationAsync("mydb_test/", "test.scdb", "password");
-if (validation.IsValid)
-{
-    // Now migrate production
-    await DatabaseMigrator.MigrateToSingleFileAsync("mydb/", "mydb.scdb", "password");
-}
-```
-
-### 2. **Monitor Progress**
-
-```csharp
-var progress = new Progress<double>(p => 
-{
-    if (p % 0.1 < 0.01) // Every 10%
-    {
-        Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] Progress: {p:P0}");
-    }
-});
-
-await DatabaseMigrator.MigrateToSingleFileAsync(..., progress: progress);
-```
-
-### 3. **Handle Errors Gracefully**
-
-```csharp
-try
-{
-    var result = await DatabaseMigrator.MigrateToSingleFileAsync(...);
-    
-    if (!result.Success)
-    {
-        Console.WriteLine($"Migration failed: {result.ErrorMessage}");
-        // Cleanup partial file
-        if (File.Exists("mydb.scdb"))
-        {
-            File.Delete("mydb.scdb");
-        }
-    }
-}
-catch (Exception ex)
-{
-    Console.WriteLine($"Migration error: {ex.Message}");
-    // Original database unchanged
-}
-```
-
-### 4. **Cleanup After Verification**
-
-```csharp
-// Migrate
-var result = await DatabaseMigrator.MigrateToSingleFileAsync("mydb/", "mydb.scdb", "password");
-
-// Validate
-var validation = await DatabaseMigrator.ValidateMigrationAsync("mydb/", "mydb.scdb", "password");
-
-// Test new database
-using (var dbNew = factory.Create("mydb.scdb", "password"))
-{
-    // Run some queries to verify functionality
-    dbNew.ExecuteSQL("SELECT * FROM users");
-}
-
-// If all good, cleanup old database
-if (validation.IsValid)
-{
-    Directory.Delete("mydb/", recursive: true);
-    Console.WriteLine("✅ Old database removed");
-}
-```
-
----
-
-## 📖 See Also
-
-- [SCDB File Format Design](../scdb/README.md)
-- [SCDB Implementation Status](../scdb/README_INDEX.md)
-- [SCDB Format: Implementation Status](../scdb/README.md#-implementation-status)
-
----
-
-**License:** MIT  
-**Status:** ✅ Production Ready  
-**Version:** 1.0.0
-
----
-
-## FluentMigrator Compatibility Mode
-
-When using `SharpCoreDB.Extensions` registration helpers, `AddSharpCoreDBFluentMigrator()` now defaults the migration pipeline to SQLite compatibility unless you explicitly override it.
-
-Default behavior:
-
-- FluentMigrator generator id defaults to `sqlite`
-- processor `ProviderSwitches` defaults to `syntax=sqlite`
-- SQLite-incompatible DDL is rejected early with a clear `NotSupportedException`
-
-This default exists because the standard FluentMigrator integration path currently relies on SQLite-compatible generation rather than a dedicated native SharpCoreDB FluentMigrator provider.
-
-If you need a different syntax mode, configure it explicitly after registration:
-
-```csharp
-services.AddSharpCoreDBFluentMigrator();
-services.Configure<ProcessorOptions>(options =>
-{
-    options.ProviderSwitches = "syntax=postgresql";
-});
-```
-
-Explicit configuration is preserved and is not overwritten by the SharpCoreDB.Extensions registration helper.
-
----
-
-## 🔄 Complete Migration Workflow
-
-### Example 1: Migrate Directory → Single-File
-
-```csharp
-using SharpCoreDB;
-using SharpCoreDB.Migration;
-
-var factory = serviceProvider.GetRequiredService<DatabaseFactory>();
-var password = "myMasterPassword";
-
-// Step 1: Open original database
-using var dbOriginal = factory.Create("mydb/", password);
-
-// Step 2: Perform migration
-Console.WriteLine("Starting migration...");
-var result = await DatabaseMigrator.MigrateToSingleFileAsync(
-    "mydb/",
-    "mydb.scdb",
-    password,
-    progress: new Progress<double>(p => Console.WriteLine($"Progress: {p:P0}"))
-);
-
-// Step 3: Check result
-if (result.Success)
-{
-    Console.WriteLine($"✅ Migration complete!");
-    Console.WriteLine($"   Files migrated: {result.FilesMigrated}");
-    Console.WriteLine($"   Bytes: {result.BytesMigrated:N0}");
-    Console.WriteLine($"   Duration: {result.Duration.TotalSeconds:F1}s");
-    Console.WriteLine($"   Throughput: {result.ThroughputMBps:F1} MB/s");
-    
-    if (result.VacuumDuration.HasValue)
-    {
-        Console.WriteLine($"   VACUUM: {result.VacuumDuration.Value.TotalMilliseconds:F0}ms");
-    }
-}
-else
-{
-    Console.WriteLine($"❌ Migration failed: {result.ErrorMessage}");
-    return;
-}
-
-// Step 4: Validate migration
-Console.WriteLine("\nValidating migration...");
-var validation = await DatabaseMigrator.ValidateMigrationAsync(
-    "mydb/",
-    "mydb.scdb",
-    password
-);
-
-if (validation.IsValid)
-{
-    Console.WriteLine($"✅ Validation passed! {validation.BlocksValidated} blocks verified.");
-    
-    // Step 5: Test new database
-    using var dbNew = factory.Create("mydb.scdb", password);
-    var stats = dbNew.GetDatabaseStatistics();
-    Console.WriteLine($"New database: {stats["TablesCount"]} tables");
-    
-    Console.WriteLine("\n✅ Migration complete and verified!");
-    Console.WriteLine("You can now:");
-    Console.WriteLine("  - Use mydb.scdb for all operations");
-    Console.WriteLine("  - Keep mydb/ as backup");
-    Console.WriteLine("  - Delete mydb/ after testing");
-}
-else
-{
-    Console.WriteLine($"❌ Validation failed!");
-    foreach (var diff in validation.Differences)
-    {
-        Console.WriteLine($"   - {diff}");
-    }
-}
-```
-
-### Example 2: Migrate Single-File → Directory
-
-```csharp
-using SharpCoreDB.Migration;
-
-// Restore .scdb back to directory format
-var result = await DatabaseMigrator.MigrateToDirectoryAsync(
-    "mydb.scdb",
-    "mydb_restored/",
-    "masterPassword",
-    progress: new Progress<double>(p => Console.WriteLine($"{p:P0}"))
-);
-
-if (result.Success)
-{
-    Console.WriteLine($"✅ Restored to directory format!");
-    
-    // Validate
-    var validation = await DatabaseMigrator.ValidateMigrationAsync(
-        "mydb.scdb",
-        "mydb_restored/",
-        "masterPassword"
-    );
-    
-    Console.WriteLine(validation.IsValid 
-        ? "✅ Restoration verified!" 
-        : "❌ Restoration has differences!");
-}
-```
-
----
-
-## 🛠️ Migration Features
-
-### 1. **Incremental Migration with Checkpoints**
-
-If migration is interrupted (power failure, crash), it can resume from checkpoint:
-
-```csharp
-// First attempt (crashes at 50%)
-await DatabaseMigrator.MigrateToSingleFileAsync("mydb/", "mydb.scdb", "password");
-// Creates: mydb.scdb.checkpoint
-
-// Second attempt (resumes from 50%)
-await DatabaseMigrator.MigrateToSingleFileAsync("mydb/", "mydb.scdb", "password");
-// Reads checkpoint, skips already-migrated blocks
-// ✅ Completes from 50% to 100%
-```
-
-**Checkpoint Format:**
-```json
-{
-  "MigratedBlocks": [
-    "table:users:data",
-    "table:orders:data",
-    ...
-  ],
-  "LastUpdate": "2026-01-XX..."
-}
-```
-
-### 2. **SHA-256 Checksum Verification**
-
-Every block is checksummed before and after migration:
-
-```csharp
-// Automatic verification during migration
-var blockData = await source.ReadBlockAsync(blockName);
-var checksumBefore = SHA256.HashData(blockData);
-
-await target.WriteBlockAsync(blockName, blockData);
-
-var verifyData = await target.ReadBlockAsync(blockName);
-var checksumAfter = SHA256.HashData(verifyData);
-
-if (!checksumBefore.SequenceEqual(checksumAfter))
-{
-    throw new InvalidDataException($"Checksum mismatch for block '{blockName}'");
-}
-```
-
-### 3. **Automatic VACUUM After Migration**
-
-Single-file migrations automatically run VACUUM Full for optimal compaction:
-
-```csharp
-var result = await DatabaseMigrator.MigrateToSingleFileAsync(...);
-
-// result.VacuumDuration contains the optimization time
-Console.WriteLine($"VACUUM: {result.VacuumDuration.Value.TotalMilliseconds}ms");
-```
-
-### 4. **Progress Reporting**
-
-Real-time progress for large databases:
-
-```csharp
-var progress = new Progress<double>(p => 
-{
-    Console.Write($"\rMigrating: {p:P0} ");
-});
-
-await DatabaseMigrator.MigrateToSingleFileAsync(
-    "mydb/",
-    "mydb.scdb",
-    "password",
-    progress: progress
-);
-
-// Output:
-// Migrating: 0%
-// Migrating: 25%
-// Migrating: 50%
-// Migrating: 75%
-// Migrating: 100%
-```
-
-### 5. **Encryption Handling**
-
-Migration automatically handles encryption/decryption:
-
-```csharp
-// Source encrypted with password "old123"
-// Target encrypted with password "new456"
-
-// Decrypt from source, re-encrypt to target
-var result = await DatabaseMigrator.MigrateToSingleFileAsync(
-    "mydb/",
-    "mydb.scdb",
-    password: "old123" // Used for both decryption and encryption
-);
-```
-
-### 6. **Size Estimation**
-
-Estimate target file size before migration:
-
-```csharp
-var estimatedBytes = DatabaseMigrator.EstimateMigratedSize("mydb/", "password");
-Console.WriteLine($"Estimated .scdb size: {estimatedBytes / 1024.0 / 1024.0:F1} MB");
-
-# Check available disk space
-var drive = new DriveInfo(Path.GetPathRoot("C:\\"));
-if (drive.AvailableFreeSpace < estimatedBytes * 1.2)
-{
-    Console.WriteLine("⚠️  WARNING: Low disk space!");
-}
-```
-
----
-
-## 📊 Migration Result
-
-The `MigrationResult` class provides detailed statistics:
-
-```csharp
-public sealed class MigrationResult
-{
-    public string SourcePath { get; init; }        // "mydb/"
-    public string TargetPath { get; init; }        // "mydb.scdb"
-    public StorageMode SourceFormat { get; init; } // Directory
-    public StorageMode TargetFormat { get; init; } // SingleFile
-    public bool Success { get; set; }              // true
-    public int TotalFiles { get; set; }            // 100
-    public int FilesMigrated { get; set; }         // 100
-    public int FilesSkipped { get; set; }          // 0
-    public long BytesMigrated { get; set; }        // 52428800 (50MB)
-    public DateTime StartTime { get; set; }        // 2026-01-XX...
-    public DateTime EndTime { get; set; }          // 2026-01-XX...
-    public TimeSpan Duration { get; set; }         // 00:00:12
-    public TimeSpan? VacuumDuration { get; set; }  // 00:00:02
-    public string? ErrorMessage { get; set; }      // null
-    public double ThroughputMBps { get; }          // 4.2 MB/s
-}
-```
-
----
-
-## 🧪 Testing Migration
-
-### Unit Test Example
-
-```csharp
-[Fact]
-public async Task Migration_DirectoryToSingleFile_Success()
-{
-    // Arrange
-    var factory = serviceProvider.GetRequiredService<DatabaseFactory>();
-    var db = factory.Create("test_db/", "password");
-    db.ExecuteSQL("CREATE TABLE users (id INTEGER, name TEXT)");
-    db.ExecuteSQL("INSERT INTO users VALUES (1, 'Alice')");
-    db.Dispose();
-
-    // Act
-    var result = await DatabaseMigrator.MigrateToSingleFileAsync(
-        "test_db/",
-        "test_db.scdb",
-        "password"
-    );
-
-    // Assert
-    Assert.True(result.Success);
-    Assert.Equal(1, result.FilesMigrated); // At least metadata
-    Assert.True(result.BytesMigrated > 0);
-    
-    // Verify
-    var validation = await DatabaseMigrator.ValidateMigrationAsync(
-        "test_db/",
-        "test_db.scdb",
-        "password"
-    );
-    Assert.True(validation.IsValid);
-}
-```
-
----
-
-## ⚠️ Important Notes
-
-### 1. **Original Database Preserved**
-
-Migration **never modifies** the source database:
-
-```csharp
-// Before:
-mydb/
-  ├── .meta
-  ├── table_users.dat
-  └── table_orders.dat
-
-// After migration:
-mydb/              ← UNCHANGED, safe to delete after verification
-  ├── .meta
-  ├── table_users.dat
-  └── table_orders.dat
-mydb.scdb          ← NEW FILE
-
-```
-
-### 2. **Password Required**
-
-You must provide the master password for migration (not stored in Database class):
-
-```csharp
-// ❌ This won't compile - password required
-await db.MigrateToSingleFileAsync("mydb.scdb");
-
-// ✅ Correct
-await db.MigrateToSingleFileAsync("mydb.scdb", "masterPassword");
-```
-
-### 3. **Backup Recommendation**
-
-Always backup before migration:
-
-```bash
-# Linux/Mac
-tar -czf mydb_backup.tar.gz mydb/
-
-# Windows
-Compress-Archive -Path mydb\ -DestinationPath mydb_backup.zip
-```
-
-### 4. **No In-Place Migration**
-
-Migration creates a NEW file/directory, doesn't modify source:
-
-```csharp
-// Migrating mydb/ → mydb.scdb
-await DatabaseMigrator.MigrateToSingleFileAsync("mydb/", "mydb.scdb", "password");
-
-// Now you have BOTH:
-// - mydb/      (original, can be deleted)
-// - mydb.scdb  (new)
-```
-
----
-
-## 🚀 Performance Expectations
-
-### Directory → Single-File
-
-| Database Size | File Count | Migration Time | Throughput |
-|---------------|------------|----------------|------------|
-| 10 MB | 50 files | ~3 seconds | ~3 MB/s |
-| 100 MB | 100 files | ~25 seconds | ~4 MB/s |
-| 1 GB | 500 files | ~4 minutes | ~4 MB/s |
-| 10 GB | 1000 files | ~40 minutes | ~4 MB/s |
-
-### Single-File → Directory
-
-Similar performance, no VACUUM overhead.
-
----
-
-## 📝 Best Practices
-
-### 1. **Test Migration First**
-
-```csharp
-// Test on a copy
-Directory.Copy("mydb/", "mydb_test/", recursive: true);
-await DatabaseMigrator.MigrateToSingleFileAsync("mydb_test/", "test.scdb", "password");
-
-// Verify test migration
-var validation = await DatabaseMigrator.ValidateMigrationAsync("mydb_test/", "test.scdb", "password");
-if (validation.IsValid)
-{
-    // Now migrate production
-    await DatabaseMigrator.MigrateToSingleFileAsync("mydb/", "mydb.scdb", "password");
-}
-```
-
-### 2. **Monitor Progress**
-
-```csharp
-var progress = new Progress<double>(p => 
-{
-    if (p % 0.1 < 0.01) // Every 10%
-    {
-        Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] Progress: {p:P0}");
-    }
-});
-
-await DatabaseMigrator.MigrateToSingleFileAsync(..., progress: progress);
-```
-
-### 3. **Handle Errors Gracefully**
-
-```csharp
-try
-{
-    var result = await DatabaseMigrator.MigrateToSingleFileAsync(...);
-    
-    if (!result.Success)
-    {
-        Console.WriteLine($"Migration failed: {result.ErrorMessage}");
-        // Cleanup partial file
-        if (File.Exists("mydb.scdb"))
-        {
-            File.Delete("mydb.scdb");
-        }
-    }
-}
-catch (Exception ex)
-{
-    Console.WriteLine($"Migration error: {ex.Message}");
-    // Original database unchanged
-}
-```
-
-### 4. **Cleanup After Verification**
-
-```csharp
-// Migrate
-var result = await DatabaseMigrator.MigrateToSingleFileAsync("mydb/", "mydb.scdb", "password");
-
-// Validate
-var validation = await DatabaseMigrator.ValidateMigrationAsync("mydb/", "mydb.scdb", "password");
-
-// Test new database
-using (var dbNew = factory.Create("mydb.scdb", "password"))
-{
-    // Run some queries to verify functionality
-    dbNew.ExecuteSQL("SELECT * FROM users");
-}
-
-// If all good, cleanup old database
-if (validation.IsValid)
-{
-    Directory.Delete("mydb/", recursive: true);
-    Console.WriteLine("✅ Old database removed");
-}
-```
-
----
-
-## 📖 See Also
-
-- [SCDB File Format Design](../scdb/README.md)
-- [SCDB Implementation Status](../scdb/README_INDEX.md)
-- [Serialization and Storage Guide](../serialization/SERIALIZATION_AND_STORAGE_GUIDE.md)
-
----
-
-**License:** MIT  
-**Status:** ✅ Production Ready  
-**Version:** 1.0.0

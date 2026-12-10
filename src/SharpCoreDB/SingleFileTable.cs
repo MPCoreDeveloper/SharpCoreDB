@@ -98,6 +98,33 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// </summary>
     private readonly HashSet<string> _pkTupleKeys = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// The unique column lists this table enforces beyond its primary key — its declared <c>UNIQUE</c> constraints and its
+    /// declared <c>UNIQUE</c> indexes — each with the tuple keys currently present (see <see cref="GetTupleKey(Dictionary{string, object}, int[])"/>).
+    /// <para>
+    /// Directory storage enforces uniqueness with real index objects; single-file storage has none, so the definitions live
+    /// on the table and every write path checks them here. NULLs are distinct, as in SQLite: a tuple with a NULL part yields
+    /// no key and cannot collide.
+    /// </para>
+    /// </summary>
+    private readonly Dictionary<string, UniqueKeySet> _uniqueKeySets = new(StringComparer.Ordinal);
+
+    /// <summary>Whether <see cref="_uniqueKeySets"/> reflects the current schema; cleared whenever a definition changes.</summary>
+    private bool _uniqueKeySetsBuilt;
+
+    /// <summary>One enforced unique column list: its column ordinals, its SQLite-shaped name and its present tuple keys.</summary>
+    private sealed class UniqueKeySet(int[] columns, string displayName)
+    {
+        /// <summary>Gets the column ordinals the list spans.</summary>
+        internal int[] Columns { get; } = columns;
+
+        /// <summary>Gets the name SQLite reports in <c>UNIQUE constraint failed: …</c>.</summary>
+        internal string DisplayName { get; } = displayName;
+
+        /// <summary>Gets the tuple keys currently present, so a write is an O(1) membership test.</summary>
+        internal HashSet<string> Keys { get; } = new(StringComparer.Ordinal);
+    }
+
     // Comparison operators in precedence order for simple-condition fast-path parsing
     // (must match EvaluateSingleCondition's ordering: >= before >, etc.).
     private static readonly string[] SingleFileConditionOperators = [">=", "<=", "!=", "<>", "=", ">", "<"];
@@ -288,7 +315,9 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         {
             ApplyDefaults(row);
             ValidateNotNull(row, rowIndex: null);
+            ValidateCheckConstraints(row);
             EnforceTupleUniqueness(row);
+            EnforceUniqueKeySets(row);
             _rowCache.Add(row);
             IndexRow(row);
             _isDirty = true;
@@ -322,6 +351,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             {
                 ApplyDefaults(rows[i]);
                 ValidateNotNull(rows[i], rowIndex: i);
+                ValidateCheckConstraints(rows[i]);
 
                 if (batchKeys is not null)
                 {
@@ -333,6 +363,9 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                     }
                 }
             }
+
+            // The same pre-pass for the declared unique column lists, including a duplicate inside this statement.
+            EnforceUniqueKeySetsForBatch(rows);
 
             for (int i = 0; i < rows.Count; i++)
             {
@@ -682,6 +715,19 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 }
                 else
                 {
+                    // A CHECK constraint sees the row as the statement leaves it, and a rejected statement writes
+                    // nothing (SQLite's statement atomicity) — so the prospective row is validated before the write.
+                    if (HasCheckConstraints)
+                    {
+                        var prospective = new Dictionary<string, object>(row);
+                        foreach (var update in rowUpdates)
+                        {
+                            prospective[update.Key] = update.Value;
+                        }
+
+                        ValidateCheckConstraints(prospective);
+                    }
+
                     foreach (var update in rowUpdates)
                     {
                         row[update.Key] = update.Value;
@@ -718,6 +764,10 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 _rowCache.Clear();
                 _pkIndex.Clear();
                 _pkTupleKeys.Clear();
+                foreach (var uniqueSet in _uniqueKeySets.Values)
+                {
+                    uniqueSet.Keys.Clear();
+                }
             }
             else
             {
@@ -1276,6 +1326,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         var uniqueConstraints = new List<List<string>>();
         var defaultValues = new List<object?>(columnDefs.Count);
         var defaultExpressions = new List<string?>(columnDefs.Count);
+        var checkExpressions = new List<string?>(columnDefs.Count);
+        var localeNames = new List<string?>(columnDefs.Count);
 
         foreach (var persistedColumn in columnDefs)
         {
@@ -1286,9 +1338,13 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             isNotNull.Add((entry.Flags & (uint)ColumnFlags.NotNull) != 0);
             collations.Add(ColumnDefinitionEntry.GetCollation(entry));
 
-            // A declared DEFAULT survives the reopen through the column entry's variable tail (issue #546).
+            // A declared DEFAULT survives the reopen through the column entry's variable tail (issue #546), and so do
+            // the column's CHECK expression and a LOCALE collation's culture — the same tail, which this format has
+            // always reserved. A file written before them has a zero length there and reports neither.
             defaultValues.Add(persistedColumn.DefaultValue);
             defaultExpressions.Add(persistedColumn.DefaultExpression);
+            checkExpressions.Add(persistedColumn.CheckExpression);
+            localeNames.Add(persistedColumn.LocaleName);
 
             bool isPrimaryKeyColumn = (entry.Flags & (uint)ColumnFlags.PrimaryKey) != 0;
             if (isPrimaryKeyColumn)
@@ -1315,6 +1371,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         UniqueConstraints = uniqueConstraints;
         DefaultValues = defaultValues;
         DefaultExpressions = defaultExpressions;
+        ColumnCheckExpressions = checkExpressions;
+        ColumnLocaleNames = localeNames;
     }
 
     private void InitializeColumnMetadata()
@@ -1445,21 +1503,24 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     }
 
     /// <summary>
-    /// The composite primary-key form of a row — its key columns' canonical string forms joined by U+001F,
-    /// or <c>null</c> when any key column is NULL (SQLite treats NULLs as distinct, so such a row cannot
-    /// collide) or the table models no key.
+    /// The tuple form of a row over a column list — those columns' canonical string forms joined by U+001F, or
+    /// <c>null</c> when any of them is NULL (SQLite treats NULLs as distinct, so such a row cannot collide) or the
+    /// list is empty.
     /// </summary>
-    private string? GetTupleKey(Dictionary<string, object> row)
+    /// <param name="row">The row.</param>
+    /// <param name="columnIndexes">The ordinals to build the tuple over.</param>
+    /// <returns>The tuple key, or <see langword="null"/> when the row has no comparable key.</returns>
+    private string? GetTupleKey(Dictionary<string, object> row, IReadOnlyList<int> columnIndexes)
     {
-        if (PrimaryKeyColumnIndexes.Count == 0)
+        if (columnIndexes.Count == 0)
         {
             return null;
         }
 
-        var parts = new string[PrimaryKeyColumnIndexes.Count];
+        var parts = new string[columnIndexes.Count];
         for (int i = 0; i < parts.Length; i++)
         {
-            int columnIndex = PrimaryKeyColumnIndexes[i];
+            int columnIndex = columnIndexes[i];
             if (columnIndex < 0 || columnIndex >= Columns.Count ||
                 !row.TryGetValue(Columns[columnIndex], out var value) || value is null or DBNull)
             {
@@ -1471,6 +1532,12 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
         return string.Join('\u001F', parts);
     }
+
+    /// <summary>
+    /// The composite primary-key form of a row, over <see cref="PrimaryKeyColumnIndexes"/> (see
+    /// <see cref="GetTupleKey(Dictionary{string, object}, IReadOnlyList{int})"/>).
+    /// </summary>
+    private string? GetTupleKey(Dictionary<string, object> row) => this.GetTupleKey(row, PrimaryKeyColumnIndexes);
 
     /// <summary>
     /// The canonical form of one key-column value for the tuple key, under the column's declared collation
@@ -1499,7 +1566,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// Applies a fully validated multi-row UPDATE. The prospective primary-key tuple set is built first and
     /// every moved key is checked against it — a key move must not land on another row, including two matched
     /// rows moving onto the same key (plan 009 D1) — so a rejected statement writes nothing. The caller holds
-    /// <see cref="_tableLock"/> and has already applied the NOT NULL checks.
+    /// <see cref="_tableLock"/> and has already applied the NOT NULL checks; the CHECK constraints are evaluated
+    /// here, on each prospective row, so every UPDATE entry point that reaches this applier is covered once.
     /// </summary>
     /// <param name="matched">Each matched row with the values the statement applies to it.</param>
     /// <param name="updatesTouchKey">Whether any applied column participates in the key.</param>
@@ -1539,15 +1607,49 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             }
         }
 
+        // CHECK constraints see the row as the statement leaves it, and every match is validated before the first row
+        // is written — the same statement-atomicity rule the key-move check above follows. One pass here covers every
+        // UPDATE entry point that reaches this applier (WHERE-matched, computed-value, batch-by-key, by-primary-key).
+        if (HasCheckConstraints)
+        {
+            foreach (var (row, values) in matched)
+            {
+                var candidate = new Dictionary<string, object>(row);
+                foreach (var update in values)
+                {
+                    candidate[update.Key] = update.Value;
+                }
+
+                ValidateCheckConstraints(candidate);
+            }
+        }
+
+        // The declared unique column lists are checked the same way: keys this statement frees first, then every
+        // prospective row, so a move onto another row's key fails before anything is written.
+        EnforceUniqueKeySetsForUpdate(matched);
+
         foreach (var (row, values) in matched)
         {
             string? oldPkKey = updatesTouchKey ? GetPkKey(row) : null;
+
+            // With a declared unique list the row has to leave its old keys and take its new ones, whatever moved —
+            // which covers both the primary-key map and the unique sets in one place.
+            var reindex = _uniqueKeySets.Count > 0;
+            if (reindex)
+            {
+                UnindexRow(row);
+            }
+
             foreach (var update in values)
             {
                 row[update.Key] = update.Value;
             }
 
-            if (oldPkKey is not null)
+            if (reindex)
+            {
+                IndexRow(row);
+            }
+            else if (oldPkKey is not null)
             {
                 var newPkKey = GetPkKey(row);
                 if (!string.Equals(oldPkKey, newPkKey, StringComparison.Ordinal))
@@ -1599,9 +1701,269 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         ThrowUniqueViolation();
     }
 
+    /// <summary>
+    /// Enforces the declared unique column lists — a <c>UNIQUE</c> constraint or a declared <c>UNIQUE</c> index — on a row
+    /// about to be inserted.
+    /// </summary>
+    /// <param name="row">The row, after defaults and CHECK validation.</param>
+    private void EnforceUniqueKeySets(Dictionary<string, object> row)
+    {
+        EnsureUniqueKeySets();
+
+        foreach (var set in _uniqueKeySets.Values)
+        {
+            var key = GetTupleKey(row, set.Columns);
+            if (key is not null && set.Keys.Contains(key))
+            {
+                throw new InvalidOperationException($"UNIQUE constraint failed: {set.DisplayName}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Enforces the declared unique column lists over a whole INSERT batch <b>before</b> any row is cached: a key already
+    /// present and a key repeated inside the statement both fail, so a rejected batch leaves nothing behind.
+    /// </summary>
+    /// <param name="rows">The rows of the statement.</param>
+    private void EnforceUniqueKeySetsForBatch(List<Dictionary<string, object>> rows)
+    {
+        EnsureUniqueKeySets();
+        if (_uniqueKeySets.Count == 0 || rows.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var set in _uniqueKeySets.Values)
+        {
+            HashSet<string>? added = null;
+            foreach (var row in rows)
+            {
+                var key = GetTupleKey(row, set.Columns);
+                if (key is null)
+                {
+                    continue;
+                }
+
+                if (set.Keys.Contains(key) || !(added ??= new HashSet<string>(StringComparer.Ordinal)).Add(key))
+                {
+                    throw new InvalidOperationException($"UNIQUE constraint failed: {set.DisplayName}");
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Enforces the declared unique column lists over a validated multi-row UPDATE: every key the statement frees is
+    /// released first, then each prospective row claims its key — the same statement-atomicity rule the primary-key move
+    /// check follows, and the reason two matched rows cannot move onto one key.
+    /// </summary>
+    /// <param name="matched">Each matched row with the values the statement applies to it.</param>
+    private void EnforceUniqueKeySetsForUpdate(
+        List<(Dictionary<string, object> Row, Dictionary<string, object> Values)> matched)
+    {
+        EnsureUniqueKeySets();
+        if (_uniqueKeySets.Count == 0 || matched.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var set in _uniqueKeySets.Values)
+        {
+            var reserved = new HashSet<string>(set.Keys, StringComparer.Ordinal);
+            foreach (var (row, _) in matched)
+            {
+                if (GetTupleKey(row, set.Columns) is { } oldKey)
+                {
+                    reserved.Remove(oldKey);
+                }
+            }
+
+            foreach (var (row, values) in matched)
+            {
+                var prospective = new Dictionary<string, object>(row);
+                foreach (var update in values)
+                {
+                    prospective[update.Key] = update.Value;
+                }
+
+                if (GetTupleKey(prospective, set.Columns) is { } newKey && !reserved.Add(newKey))
+                {
+                    throw new InvalidOperationException($"UNIQUE constraint failed: {set.DisplayName}");
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Checks that a <c>UNIQUE</c> index can be created over the current rows, without registering anything.
+    /// </summary>
+    /// <param name="columns">The index's columns, in declaration order.</param>
+    /// <exception cref="InvalidOperationException">
+    /// A column does not exist, or the rows already contain a duplicate. SQLite refuses the index in both cases, and creating
+    /// it here would leave a constraint the table cannot vouch for.
+    /// </exception>
+    internal void VerifyUniqueIndexCanBeCreated(IReadOnlyList<string> columns)
+    {
+        ArgumentNullException.ThrowIfNull(columns);
+        EnsureCacheLoaded();
+
+        lock (_tableLock)
+        {
+            var ordinals = ResolveColumns(columns, throwOnUnknownColumn: true);
+            if (ordinals is null)
+            {
+                return;
+            }
+
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in _rowCache)
+            {
+                if (GetTupleKey(row, ordinals) is { } key && !seen.Add(key))
+                {
+                    throw new InvalidOperationException(
+                        $"UNIQUE constraint failed: {string.Join(", ", ordinals.Select(i => $"{Name}.{Columns[i]}"))}");
+                }
+            }
+        }
+    }
+
+    /// <summary>Drops the cached unique-key sets, so the next write rebuilds them from the current schema.</summary>
+    internal void InvalidateUniqueKeySets() => _uniqueKeySetsBuilt = false;
+
+    /// <summary>
+    /// Rebuilds the enforced unique column lists from the schema's <c>UNIQUE</c> constraints and the declared unique
+    /// indexes, filling each set from the rows currently held.
+    /// </summary>
+    private void EnsureUniqueKeySets()
+    {
+        if (_uniqueKeySetsBuilt)
+        {
+            return;
+        }
+
+        _uniqueKeySetsBuilt = true;
+        _uniqueKeySets.Clear();
+
+        var declared = new List<IReadOnlyList<string>>();
+        foreach (var constraint in UniqueConstraints)
+        {
+            declared.Add(constraint);
+        }
+
+        foreach (var definition in RegisteredIndexDefinitions)
+        {
+            if (definition.IsUnique && definition.Columns is { Count: > 0 } columns)
+            {
+                declared.Add(columns);
+            }
+        }
+
+        foreach (var columns in declared)
+        {
+            var ordinals = ResolveColumns(columns, throwOnUnknownColumn: false);
+            if (ordinals is null)
+            {
+                continue;
+            }
+
+            var set = new UniqueKeySet(
+                ordinals,
+                string.Join(", ", ordinals.Select(i => $"{Name}.{Columns[i]}")));
+
+            foreach (var row in _rowCache)
+            {
+                if (GetTupleKey(row, ordinals) is { } key)
+                {
+                    // A file written before this was enforced may already hold duplicates. The set describes what is there
+                    // instead of making the database unopenable; every new write is checked strictly.
+                    set.Keys.Add(key);
+                }
+            }
+
+            _uniqueKeySets[set.DisplayName] = set;
+        }
+    }
+
+    /// <summary>Resolves column names to ordinals, or returns <see langword="null"/> when one of them is unknown.</summary>
+    /// <param name="columns">The column names.</param>
+    /// <param name="throwOnUnknownColumn">Whether an unknown name throws instead of returning <see langword="null"/>.</param>
+    private int[]? ResolveColumns(IReadOnlyList<string> columns, bool throwOnUnknownColumn)
+    {
+        var ordinals = new int[columns.Count];
+        for (int i = 0; i < columns.Count; i++)
+        {
+            var index = Columns.FindIndex(column => string.Equals(column, columns[i], StringComparison.OrdinalIgnoreCase));
+            if (index < 0)
+            {
+                if (throwOnUnknownColumn)
+                {
+                    throw new InvalidOperationException($"table {Name} has no column named {columns[i]}");
+                }
+
+                return null;
+            }
+
+            ordinals[i] = index;
+        }
+
+        return ordinals;
+    }
+
+    /// <summary>
+    /// The last key value this table handed out or observed, so a copy can continue the sequence instead of restarting it.
+    /// </summary>
+    /// <remarks>
+    /// Single-file storage keeps one generator per table; directory storage keeps one per auto column. This is the
+    /// table-wide value, which is what a table-wide generator means.
+    /// </remarks>
+    internal long AutoIncrementLastUsed => _nextId - 1;
+
+    /// <summary>Raises the key generator so the next value it hands out is above <paramref name="lastUsed"/>.</summary>
+    /// <param name="lastUsed">The last value the sequence has used.</param>
+    internal void ApplyAutoIncrementLastUsed(long lastUsed)
+    {
+        if (lastUsed >= _nextId)
+        {
+            _nextId = lastUsed + 1;
+        }
+    }
+
+    /// <summary>
+    /// Keeps the generator above the keys a row already carries (see <see cref="IndexRow"/>).
+    /// </summary>
+    /// <param name="row">The row entering the table.</param>
+    private void ObserveAutoValues(Dictionary<string, object> row)
+    {
+        for (int i = 0; i < Columns.Count && i < ColumnTypes.Count; i++)
+        {
+            var generated = (IsAuto.Count > i && IsAuto[i]) || i == PrimaryKeyIndex;
+            if (!generated || !row.TryGetValue(Columns[i], out var value) || value is null or DBNull)
+            {
+                continue;
+            }
+
+            var numeric = value switch
+            {
+                int intValue => intValue,
+                long longValue => longValue,
+                _ => (long?)null,
+            };
+
+            if (numeric is { } lastUsed && lastUsed >= _nextId)
+            {
+                _nextId = lastUsed + 1;
+            }
+        }
+    }
+
     /// <summary>Adds a row to the primary-key index (no-op without a PK or null PK).</summary>
     private void IndexRow(Dictionary<string, object> row)
     {
+        // A row that arrives with an explicit key — a SQL INSERT that names the column, a logical copy, a reopened file —
+        // must not be handed out again by the generator. It used to keep counting from 1 in that case, so the next
+        // generated key collided with an existing row ("UNIQUE constraint failed") instead of continuing the sequence.
+        ObserveAutoValues(row);
+
         var key = GetPkKey(row);
         if (key is not null)
         {
@@ -1618,6 +1980,16 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         if (tupleKey is not null)
         {
             _pkTupleKeys.Add(tupleKey);
+        }
+
+        // The declared unique column lists are kept in step with the rows, so an INSERT is a membership test rather than
+        // a scan (single-file storage has no index objects to do this for it).
+        foreach (var set in _uniqueKeySets.Values)
+        {
+            if (GetTupleKey(row, set.Columns) is { } uniqueKey)
+            {
+                set.Keys.Add(uniqueKey);
+            }
         }
     }
 
@@ -1641,9 +2013,20 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         {
             _pkTupleKeys.Remove(tupleKey);
         }
+
+        foreach (var set in _uniqueKeySets.Values)
+        {
+            if (GetTupleKey(row, set.Columns) is { } uniqueKey)
+            {
+                set.Keys.Remove(uniqueKey);
+            }
+        }
     }
 
-    /// <summary>Rebuilds the primary-key index from the current row cache (cache load / rollback).</summary>
+    /// <summary>
+    /// Rebuilds the row indexes — the primary-key map, its tuple set and the declared unique column lists — from the
+    /// current row cache (cache load / rollback).
+    /// </summary>
     private void RebuildPkIndex()
     {
         _pkIndex.Clear();
@@ -1652,6 +2035,11 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         {
             IndexRow(row);
         }
+
+        // The unique sets are derived from the same rows: drop and re-derive them, so a rollback cannot leave a key
+        // belonging to a row that no longer exists.
+        _uniqueKeySetsBuilt = false;
+        EnsureUniqueKeySets();
     }
 
     /// <summary>
@@ -1742,6 +2130,63 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         }
     }
 
+    /// <summary>
+    /// Enforces the column-level and table-level CHECK constraints, as the directory-mode table does.
+    /// <para>
+    /// Up to 2.3.7 the single-file table evaluated neither: a <c>CREATE TABLE … CHECK (…)</c> parsed, was stored in the
+    /// in-memory schema and never checked, so single-file storage accepted rows SQLite rejects — in the very session
+    /// that declared the constraint, not only after a reopen. One resolver covers every write path (INSERT, batch
+    /// INSERT and the shared UPDATE applier), so no path can silently skip it.
+    /// </para>
+    /// </summary>
+    /// <param name="row">The row as it would be written.</param>
+    private void ValidateCheckConstraints(Dictionary<string, object> row)
+    {
+        if (!HasCheckConstraints)
+        {
+            return;
+        }
+
+        for (int i = 0; i < ColumnCheckExpressions.Count && i < Columns.Count; i++)
+        {
+            var expression = ColumnCheckExpressions[i];
+            if (expression is not null && !TypeConverter.EvaluateCheckConstraint(expression, row, ColumnTypes))
+            {
+                throw new InvalidOperationException($"CHECK constraint violation for column '{Columns[i]}'");
+            }
+        }
+
+        foreach (var expression in TableCheckConstraints)
+        {
+            if (!TypeConverter.EvaluateCheckConstraint(expression, row, ColumnTypes))
+            {
+                throw new InvalidOperationException($"Table CHECK constraint violation: {expression}");
+            }
+        }
+    }
+
+    /// <summary>Whether this table declares any CHECK constraint. Allocates nothing.</summary>
+    private bool HasCheckConstraints
+    {
+        get
+        {
+            if (TableCheckConstraints.Count > 0)
+            {
+                return true;
+            }
+
+            foreach (var expression in ColumnCheckExpressions) // NOSONAR:S3267 - write hot path: LINQ would allocate
+            {
+                if (expression is not null)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
     /// <summary>Returns the first NOT NULL column an UPDATE would set to NULL, or <c>null</c>.</summary>
     private string? FindNotNullViolation(Dictionary<string, object> updates)
     {
@@ -1817,8 +2262,125 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     public void InitializeStorageEngine() { }
 
     /// <inheritdoc />
-    /// <remarks>Single-file tables have no named index registry; always returns false.</remarks>
-    public bool HasIndex(string nameOrColumn) => false;
+    /// <remarks>
+    /// Single-file storage has no physical index engine, but it does keep the <b>declared</b> index definitions (see
+    /// <see cref="RegisteredIndexDefinitions"/>), so <c>CREATE INDEX IF NOT EXISTS</c> and <c>IndexExists()</c> answer
+    /// the same thing in every handle instead of forgetting the index on the next open.
+    /// </remarks>
+    public bool HasIndex(string nameOrColumn)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nameOrColumn);
+
+        lock (this._indexDefinitionLock)
+        {
+            foreach (var definition in this._indexDefinitions)
+            {
+                if (definition.Name is { } name && name.Equals(nameOrColumn, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                foreach (var column in definition.Columns ?? [])
+                {
+                    if (column.Equals(nameOrColumn, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <inheritdoc />
+    public IReadOnlyList<PersistedIndexDto> RegisteredIndexDefinitions
+    {
+        get
+        {
+            lock (this._indexDefinitionLock)
+            {
+                return [.. this._indexDefinitions];
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// No physical index is built here (single-file storage has none), but a <c>VECTOR</c> definition mirrors its three
+    /// <c>vector_index:*</c> keys so the metadata readers and the catalogue agree.
+    /// </remarks>
+    public void RegisterIndexDefinition(PersistedIndexDto definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        ArgumentException.ThrowIfNullOrWhiteSpace(definition.Name);
+
+        lock (this._indexDefinitionLock)
+        {
+            this._indexDefinitions.RemoveAll(existing =>
+                string.Equals(existing.Name, definition.Name, StringComparison.OrdinalIgnoreCase));
+            this._indexDefinitions.Add(definition);
+        }
+
+        // A unique definition changes what the table enforces, so the derived sets are rebuilt on the next write.
+        this.InvalidateUniqueKeySets();
+
+        if (definition.Kind == PersistedIndexDto.VectorKind && definition.Columns is { Count: > 0 } columns)
+        {
+            var column = columns[0];
+            this.SetMetadata($"vector_index:{column}:name", definition.Name!);
+            this.SetMetadata($"vector_index:{column}:type", definition.Algorithm ?? "FLAT");
+            if (!string.IsNullOrWhiteSpace(definition.Sql))
+            {
+                this.SetMetadata($"vector_index:{column}:sql", definition.Sql!);
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public bool RemoveIndexDefinition(string indexName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(indexName);
+
+        PersistedIndexDto? removed;
+        lock (this._indexDefinitionLock)
+        {
+            removed = this._indexDefinitions.FirstOrDefault(existing =>
+                string.Equals(existing.Name, indexName, StringComparison.OrdinalIgnoreCase));
+
+            if (removed is null)
+            {
+                return false;
+            }
+
+            this._indexDefinitions.Remove(removed);
+        }
+
+        foreach (var column in removed.Columns ?? [])
+        {
+            this.RemoveMetadata($"vector_index:{column}:name");
+            this.RemoveMetadata($"vector_index:{column}:type");
+            this.RemoveMetadata($"vector_index:{column}:sql");
+        }
+
+        // A dropped unique definition is no longer enforced: the derived sets are rebuilt from what is left.
+        this.InvalidateUniqueKeySets();
+
+        return true;
+    }
+
+    /// <summary>
+    /// Registers every persisted definition — the load path — so a reopened single-file database reports the same
+    /// catalogue it had when the index was declared.
+    /// </summary>
+    /// <param name="definitions">The definitions read back from the catalog block.</param>
+    internal void RestoreIndexDefinitions(IEnumerable<PersistedIndexDto>? definitions)
+    {
+        foreach (var definition in definitions ?? [])
+        {
+            this.RegisterIndexDefinition(definition);
+        }
+    }
 
     /// <inheritdoc />
     /// <remarks>
@@ -1875,6 +2437,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         IsNotNull.Add(columnDef.IsNotNull);
         DefaultValues.Add(columnDef.DefaultValue);
         DefaultExpressions.Add(columnDef.DefaultExpression);
+        ColumnCheckExpressions.Add(columnDef.CheckExpression);
         ColumnCollations.Add(columnDef.Collation);
         ColumnLocaleNames.Add(columnDef.LocaleName);
 
@@ -1886,6 +2449,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         if (columnDef.IsUnique)
         {
             UniqueConstraints.Add([columnDef.Name]);
+            this.InvalidateUniqueKeySets();
         }
 
         // SQLite's ALTER TABLE ADD COLUMN gives every existing row the declared default (NULL without one).
@@ -1952,6 +2516,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
             // Remove from unique constraints
             UniqueConstraints.RemoveAll(uc => uc.Any(c => c.Equals(columnName, StringComparison.OrdinalIgnoreCase)));
+            this.InvalidateUniqueKeySets();
 
             // Remove from foreign keys
             ForeignKeys.RemoveAll(fk => fk.ColumnName.Equals(columnName, StringComparison.OrdinalIgnoreCase));
@@ -2092,6 +2657,15 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     }
 
     private readonly Dictionary<string, object> _metadata = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The index definitions this table declared — the persisted half of the index catalogue. Single-file storage builds
+    /// no physical index, so the definition is the whole record; it is what keeps <c>information_schema.indexes</c> and
+    /// <c>IndexExists()</c> stable across a reopen.
+    /// </summary>
+    private readonly List<PersistedIndexDto> _indexDefinitions = [];
+
+    private readonly Lock _indexDefinitionLock = new();
 
     /// <summary>
     /// Resolves the engine type for a declared SQL type name (single-file ALTER TABLE ADD COLUMN).

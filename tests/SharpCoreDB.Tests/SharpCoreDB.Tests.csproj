@@ -50,6 +50,7 @@
     <ProjectReference Include="..\..\src\SharpCoreDB.Extensions\SharpCoreDB.Extensions.csproj" />
     <ProjectReference Include="..\..\src\SharpCoreDB.Graph\SharpCoreDB.Graph.csproj" />
     <ProjectReference Include="..\..\src\SharpCoreDB.Graph.Advanced\SharpCoreDB.Graph.Advanced.csproj" />
+    <ProjectReference Include="..\..\src\SharpCoreDB.VectorSearch\SharpCoreDB.VectorSearch.csproj" />
   </ItemGroup>
 
   <ItemGroup>

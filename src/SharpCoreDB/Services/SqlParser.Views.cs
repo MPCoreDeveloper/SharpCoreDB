@@ -16,6 +16,12 @@ using System.Linq;
 ///
 /// Views are virtual tables defined by a SELECT query.
 /// Querying a view rewrites the query against the base definition.
+/// <para>
+/// <c>MATERIALIZED</c> is accepted, stored and reported, but it does <b>not</b> precompute anything: a materialized view
+/// is a plain view with the flag set, re-executed for every query, and there is no <c>REFRESH</c> statement. That is the
+/// documented semantics rather than an omission — the caching that the flag implies was never implemented, and the
+/// catalogue must not claim otherwise. See <see cref="ViewInfo.IsMaterialized"/>.
+/// </para>
 /// </summary>
 public partial class SqlParser
 {
@@ -28,8 +34,10 @@ public partial class SqlParser
     /// mode (issue #570).
     /// </para>
     /// <para>
-    /// The registry is in memory only: a view does not survive a reopen yet, which
-    /// <see cref="Interfaces.IMetadataProvider.GetViews"/> documents.
+    /// The registry is persisted with the database's catalog — in the metadata document for directory storage, in the
+    /// <c>sys:catalog</c> block for single-file storage — and re-seeded through
+    /// <see cref="RegisterPersistedView"/> when the parser is created, so a view survives a reopen. It used to be
+    /// in memory only, which is why the metadata route a client opens per call never saw a view.
     /// </para>
     /// </summary>
     private readonly Dictionary<string, ViewDefinition> _views = new(StringComparer.OrdinalIgnoreCase);
@@ -63,14 +71,13 @@ public partial class SqlParser
         if (!selectQuery.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("View definition must be a SELECT statement");
 
+        // `MATERIALIZED` is a declared hint, not a performed optimization: the engine stores the definition and re-runs
+        // it for every query. Caching was never implemented — nothing ever read the cached rows, because the query path
+        // always rewrites from the definition — so computing them at CREATE was pure cost, and it also made
+        // `CREATE MATERIALIZED VIEW` execute and validate the query: a view over a table that does not exist yet was
+        // refused here, where SQLite accepts it. The flag is still stored, persisted and reported, and
+        // ViewInfo.IsMaterialized documents exactly that.
         var view = new ViewDefinition(viewName, selectQuery, materialized);
-
-        // If materialized, eagerly compute and cache the results
-        if (materialized)
-        {
-            var viewParts = selectQuery.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            view = view with { CachedResults = ExecuteSelectQuery(selectQuery, viewParts, false), LastRefresh = DateTime.UtcNow };
-        }
 
         lock (_viewLock)
         {
@@ -128,6 +135,28 @@ public partial class SqlParser
     }
 
     /// <summary>
+    /// Registers a view that came from persisted metadata rather than from <c>CREATE VIEW</c>.
+    /// <para>
+    /// Deliberately not routed through <see cref="ExecuteCreateView"/>: restoring a catalog is not DDL, so it must work
+    /// on a read-only database, it must not re-evaluate a materialized view's query at open time, and it must not
+    /// reject a definition whose base table is missing — SQLite keeps such a view in its schema and fails the query.
+    /// </para>
+    /// </summary>
+    /// <param name="name">The view name.</param>
+    /// <param name="selectQuery">The <c>SELECT</c> statement that defines the view.</param>
+    /// <param name="isMaterialized">Whether the view was declared <c>MATERIALIZED</c>.</param>
+    internal void RegisterPersistedView(string name, string selectQuery, bool isMaterialized)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(selectQuery);
+
+        lock (_viewLock)
+        {
+            _views[name] = new ViewDefinition(name, selectQuery, isMaterialized);
+        }
+    }
+
+    /// <summary>
     /// Gets a snapshot of the registered view definitions, ordered by name, so a metadata reader can describe them
     /// without holding the registry lock while it builds records (issue #570).
     /// </summary>
@@ -171,9 +200,18 @@ public partial class SqlParser
 /// <param name="IsMaterialized">Whether results are pre-computed and cached.</param>
 public sealed record ViewDefinition(string Name, string SelectQuery, bool IsMaterialized)
 {
-    /// <summary>Gets or sets cached results for materialized views.</summary>
+    /// <summary>
+    /// Cached results for materialized views — <b>reserved</b>: nothing populates or reads this member. A view declared
+    /// <c>MATERIALIZED</c> is stored as its definition and re-executed for every query
+    /// (<c>CREATE MATERIALIZED VIEW</c> is the same registration as <c>CREATE VIEW</c> plus the flag); precomputing was
+    /// never implemented, so the catalogue reports the flag as declared rather than implying that a cached snapshot
+    /// exists.
+    /// </summary>
     public List<Dictionary<string, object>>? CachedResults { get; init; }
 
-    /// <summary>Gets or sets when the materialized view was last refreshed.</summary>
+    /// <summary>
+    /// Gets or sets when the materialized view was last refreshed — <b>reserved</b>, like <see cref="CachedResults"/>:
+    /// there is no refresh, so it stays <see langword="null"/>.
+    /// </summary>
     public DateTime? LastRefresh { get; init; }
 }

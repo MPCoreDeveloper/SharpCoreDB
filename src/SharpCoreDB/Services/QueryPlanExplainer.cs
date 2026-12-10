@@ -42,7 +42,13 @@ public sealed record QueryPlan(
 {
     /// <summary>Serializes the plan with the stable contract shape (property order = declaration order).</summary>
     /// <returns>The JSON text.</returns>
-    public string ToJson() => JsonSerializer.Serialize(this);
+    /// <remarks>
+    /// Through the source-generated metadata (<see cref="AotJsonSerializer"/>) rather than
+    /// <c>JsonSerializer.Serialize(object)</c>: the reflection overload is <c>[RequiresUnreferencedCode]</c> and
+    /// <c>[RequiresDynamicCode]</c>, so it raised IL2026/IL3050 for every native-AOT consumer of the plan — the very
+    /// deployment shape this contract exists for (embedded engine and gRPC server producing identical JSON).
+    /// </remarks>
+    public string ToJson() => AotJsonSerializer.Serialize(this);
 }
 
 /// <summary>

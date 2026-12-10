@@ -15,17 +15,23 @@ using System.Text;
 using System.Text.Json;
 
 /// <summary>
-/// A persisted column definition plus the declared default stored in its variable tail. The tail is part of the table
-/// directory format (<c>FIXED_SIZE + DefaultValueLength + CheckLength</c> bytes per column); a file written before
-/// defaults were persisted has a zero length, which reads back as "no default" — the behaviour those files had.
+/// A persisted column definition plus the variable tail the format reserves after its fixed entry: the declared default
+/// (issue #546) and then the schema extras — the column's <c>CHECK</c> expression and the locale name of a
+/// <c>LOCALE</c> collation. The tail is part of the table directory format
+/// (<c>FIXED_SIZE + DefaultValueLength + CheckLength</c> bytes per column); a file written before a field was persisted
+/// has a zero length there, which reads back as "not declared" — the behaviour those files had.
 /// </summary>
 /// <param name="Entry">The fixed 48-byte column entry.</param>
 /// <param name="DefaultValue">The declared constant default, when one was persisted.</param>
 /// <param name="DefaultExpression">The declared default expression, when one was persisted.</param>
+/// <param name="CheckExpression">The column-level CHECK expression, when one was persisted.</param>
+/// <param name="LocaleName">The locale name of a LOCALE collation, when one was persisted.</param>
 internal readonly record struct PersistedColumn(
     ColumnDefinitionEntry Entry,
     object? DefaultValue,
-    string? DefaultExpression);
+    string? DefaultExpression,
+    string? CheckExpression = null,
+    string? LocaleName = null);
 
 /// <summary>
 /// Manages table metadata storage in single-file (.scdb) databases.
@@ -148,7 +154,7 @@ internal sealed class TableDirectoryManager : IDisposable
         SetTableName(ref metadata, table.Name);
         
         // Store column definitions
-        metadata.ColumnDefsOffset = StoreColumnDefinitions(table.Name, columnDefinitions, defaultValues, defaultExpressions);
+        metadata.ColumnDefsOffset = StoreColumnDefinitions(table, columnDefinitions, defaultValues, defaultExpressions);
         
         // Store index definitions
         metadata.IndexDefsOffset = StoreIndexDefinitions(table.Name, indexDefinitions);
@@ -208,7 +214,7 @@ internal sealed class TableDirectoryManager : IDisposable
             }
 
             metadata.ColumnDefsOffset = StoreColumnDefinitions(
-                table.Name, columnDefinitions, defaultValues, defaultExpressions);
+                table, columnDefinitions, defaultValues, defaultExpressions);
             metadata.ColumnCount = (uint)columnDefinitions.Count;
             metadata.ModifiedTime = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
@@ -439,16 +445,22 @@ internal sealed class TableDirectoryManager : IDisposable
     }
 
     private ulong StoreColumnDefinitions(
-        string tableName,
+        ITable table,
         List<ColumnDefinitionEntry> columns,
         IReadOnlyList<object?>? defaultValues,
         IReadOnlyList<string?>? defaultExpressions)
     {
+        ArgumentNullException.ThrowIfNull(table);
+
         if (columns.Count == 0) return 0;
 
-        // The declared default travels in the variable tail the format already reserves after each fixed entry.
-        // A column without a default keeps a zero length, which is exactly what a file written before this holds.
+        var tableName = table.Name;
+
+        // The declared default travels in the variable tail the format already reserves after each fixed entry — and so
+        // do the column's CHECK expression and locale name (see ColumnSchemaTailCodec). Nothing is added to the fixed
+        // entry, so a file written by an older engine is still read column-for-column exactly as before.
         var payloads = new byte[columns.Count][];
+        var tails = new byte[columns.Count][];
         var totalSize = 0;
         for (int i = 0; i < columns.Count; i++)
         {
@@ -456,9 +468,13 @@ internal sealed class TableDirectoryManager : IDisposable
             var expression = defaultExpressions is not null && i < defaultExpressions.Count ? defaultExpressions[i] : null;
             payloads[i] = ColumnDefaultCodec.Encode(value, expression);
 
+            var checkExpression = i < table.ColumnCheckExpressions.Count ? table.ColumnCheckExpressions[i] : null;
+            var localeName = i < table.ColumnLocaleNames.Count ? table.ColumnLocaleNames[i] : null;
+            tails[i] = ColumnSchemaTailCodec.Encode(checkExpression, localeName);
+
             totalSize += ColumnDefinitionEntry.FIXED_SIZE;
             totalSize += payloads[i].Length;
-            totalSize += (int)columns[i].CheckLength;
+            totalSize += tails[i].Length;
         }
 
         var buffer = ArrayPool<byte>.Shared.Rent(totalSize);
@@ -472,15 +488,17 @@ internal sealed class TableDirectoryManager : IDisposable
             {
                 var col = columns[i];
                 col.DefaultValueLength = (uint)payloads[i].Length;
+                col.CheckLength = (uint)tails[i].Length;
 
                 // Write fixed part
                 MemoryMarshal.Write(span.Slice(offset, ColumnDefinitionEntry.FIXED_SIZE), in col);
                 offset += ColumnDefinitionEntry.FIXED_SIZE;
 
-                // Write the default payload, then the CHECK tail this writer still leaves empty.
+                // Default payload first (an older reader decodes exactly these bytes), then the schema extras.
                 payloads[i].CopyTo(span[offset..]);
                 offset += payloads[i].Length;
-                offset += (int)col.CheckLength;
+                tails[i].CopyTo(span[offset..]);
+                offset += tails[i].Length;
             }
 
             // Store in block
@@ -575,10 +593,13 @@ internal sealed class TableDirectoryManager : IDisposable
                 ColumnDefaultCodec.Decode(span.Slice(offset, defaultLength), out var defaultValue, out var defaultExpression);
                 offset += defaultLength;
 
-                // The CHECK tail is still written empty; skip it defensively so a future writer stays readable.
-                offset += (int)Math.Min(column.CheckLength, (uint)Math.Max(0, span.Length - offset));
+                // The schema extras — a column CHECK and a LOCALE collation's culture — follow the default in the tail
+                // this format has always reserved. A file written before them has a zero length and reports neither.
+                int tailLength = (int)Math.Min(column.CheckLength, (uint)Math.Max(0, span.Length - offset));
+                ColumnSchemaTailCodec.Decode(span.Slice(offset, tailLength), out var checkExpression, out var localeName);
+                offset += tailLength;
 
-                columns.Add(new PersistedColumn(column, defaultValue, defaultExpression));
+                columns.Add(new PersistedColumn(column, defaultValue, defaultExpression, checkExpression, localeName));
             }
 
             return columns;

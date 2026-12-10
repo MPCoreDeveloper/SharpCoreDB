@@ -25,6 +25,10 @@ public sealed class TableDirectoryManagerTests
                 table.SetupGet(t => t.Name).Returns("orders");
                 // §4b: CreateTable now persists the table's inline capacity, so the strict mock needs it configured.
                 table.SetupGet(t => t.FixedWidthInlineValueBytes).Returns(0);
+                // The column tail carries the column-level CHECK expression and a LOCALE collation's culture, so the
+                // writer reads both per-column lists; an empty list is the "declares neither" case.
+                table.SetupGet(t => t.ColumnCheckExpressions).Returns([]);
+                table.SetupGet(t => t.ColumnLocaleNames).Returns([]);
 
                 var columns = new List<ColumnDefinitionEntry>
                 {

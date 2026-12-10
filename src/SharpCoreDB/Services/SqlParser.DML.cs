@@ -2068,8 +2068,35 @@ public partial class SqlParser
         var currentRows = firstTable.Select(null, null, true, false);
         var currentAlias = firstAlias;
 
+        // The sources merged into `currentRows` so far. A chained RIGHT/FULL join needs their columns as NULL
+        // placeholders when the merged left side has no rows at all; `MergeRows` receives a null left alias there, so the
+        // keys have to be handed over already qualified.
+        var joinedSources = new List<(string Alias, ITable Table)> { (firstAlias, firstTable) };
+
+        List<string> LeftKeysForNulls()
+        {
+            var keys = new List<string>();
+
+            if (currentAlias is not null)
+            {
+                // First join: MergeRows prefixes these with the alias itself.
+                keys.AddRange(firstTable.Columns);
+                return keys;
+            }
+
+            foreach (var (sourceAlias, sourceTable) in joinedSources)
+            {
+                foreach (var column in sourceTable.Columns)
+                {
+                    keys.Add($"{sourceAlias}.{column}");
+                }
+            }
+
+            return keys;
+        }
+
         // 2. Parse each JOIN clause
-        var joinPattern = @"(LEFT|RIGHT|INNER|FULL\s+OUTER|CROSS)?\s*JOIN\s+(\w+)(?:\s+(?:AS\s+)?(\w+))?\s+ON\s+(.*?)(?=(?:LEFT|RIGHT|INNER|FULL|CROSS)?\s*JOIN\b|WHERE\b|ORDER\b|LIMIT\b|GROUP\b|$)";
+        var joinPattern = @"((?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?)?\s*JOIN\s+(\w+)(?:\s+(?:AS\s+)?(\w+))?\s+ON\s+(.*?)(?=(?:(?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?)?\s*JOIN\b|WHERE\b|ORDER\b|LIMIT\b|GROUP\b|$)";
         var joinMatches = System.Text.RegularExpressions.Regex.Matches(
             sql, joinPattern,
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline, TimeSpan.FromSeconds(1));
@@ -2095,17 +2122,22 @@ public partial class SqlParser
             // Build condition from ON clause (e.g. "p.order_id = o.id")
             var condition = BuildOnCondition(onClause);
 
-            // Execute the join
+            // Execute the join. The type is compared by prefix: the ON-clause pattern above accepts `LEFT OUTER`,
+            // `RIGHT OUTER` and `FULL OUTER` as well as the bare keywords.
             IEnumerable<Dictionary<string, object>> joined = joinTypeStr switch
             {
-                "LEFT" => JoinExecutor.ExecuteLeftJoin(currentRows, rightRows, currentAlias, joinAlias, condition),
-                "RIGHT" => JoinExecutor.ExecuteRightJoin(currentRows, rightRows, currentAlias, joinAlias, condition),
-                var s when s.StartsWith("FULL") => JoinExecutor.ExecuteFullJoin(currentRows, rightRows, currentAlias, joinAlias, condition),
+                var s when s.StartsWith("LEFT", StringComparison.Ordinal)
+                    => JoinExecutor.ExecuteLeftJoin(currentRows, rightRows, currentAlias, joinAlias, condition, joinTable.Columns),
+                var s when s.StartsWith("RIGHT", StringComparison.Ordinal)
+                    => JoinExecutor.ExecuteRightJoin(currentRows, rightRows, currentAlias, joinAlias, condition, LeftKeysForNulls()),
+                var s when s.StartsWith("FULL", StringComparison.Ordinal)
+                    => JoinExecutor.ExecuteFullJoin(currentRows, rightRows, currentAlias, joinAlias, condition, LeftKeysForNulls(), joinTable.Columns),
                 "CROSS" => JoinExecutor.ExecuteCrossJoin(currentRows, rightRows, currentAlias, joinAlias),
                 _ => JoinExecutor.ExecuteInnerJoin(currentRows, rightRows, currentAlias, joinAlias, condition),
             };
 
             currentRows = joined.ToList();
+            joinedSources.Add((joinAlias, joinTable));
             // Result rows already have alias-prefixed column names; prevent double-prefixing in next join
             currentAlias = null;
         }
@@ -2236,7 +2268,19 @@ public partial class SqlParser
                     explicitAlias,
                     outputNameCounts);
 
-                var val = FindValue(row, sourceExpr);
+                // A literal project is a value, not a column (`SELECT 1`, `'x'`, `NULL`).
+                var literal = IsLiteralProjection(sourceExpr);
+                var val = literal ? ParseLiteralScalarValue(sourceExpr) : FindValue(row, sourceExpr);
+
+                // SQLite refuses a name it cannot resolve ("no such column: b") instead of projecting a blank column, and a
+                // view is where a caller most often asks for the wrong one: it is expanded as a derived table, so its rows
+                // carry only the columns the view projects.
+                if (val is null && row.Count > 0 && !literal &&
+                    IsPlainColumnReference(sourceExpr) && !RowHasKey(row, sourceExpr))
+                {
+                    throw new InvalidOperationException($"no such column: {bareName}");
+                }
+
                 projected[outputName] = val ?? DBNull.Value;
             }
 
@@ -2244,6 +2288,82 @@ public partial class SqlParser
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Whether an expression is a plain column reference — a bare or qualified identifier — rather than a computed value.
+    /// Only those are checked against the row (a computed item legitimately has no column of its own).
+    /// </summary>
+    /// <param name="sourceExpr">The SELECT-list item's source text.</param>
+    internal static bool IsPlainColumnReference(string sourceExpr)
+    {
+        var text = sourceExpr.Trim();
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        // An unquoted identifier starts with a letter or an underscore. A digit-leading token is a literal (`SELECT 1`),
+        // and treating it as a column name refused a legal projection as "no such column: 1".
+        if (!char.IsLetter(text[0]) && text[0] != '_')
+        {
+            return false;
+        }
+
+        foreach (var c in text)
+        {
+            if (!char.IsLetterOrDigit(c) && c is not ('_' or '.' or '"' or '`' or '[' or ']'))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Whether a SELECT-list item's source text is a literal value rather than a column, a call or an expression.
+    /// </summary>
+    /// <param name="sourceExpr">The item's source text.</param>
+    /// <remarks>
+    /// Both projection paths need this: a literal is a value with no column to resolve against a row. <c>SELECT 1</c>
+    /// (EF Core projects it for an <c>EXISTS</c> check) used to be written out as <c>NULL</c> by the simple path and, once
+    /// the "no such column" rule landed, refused outright by the derived-table path.
+    /// </remarks>
+    internal static bool IsLiteralProjection(string sourceExpr)
+    {
+        var text = sourceExpr.Trim();
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        if (char.IsDigit(text[0]) || text[0] is '\'' or '-' or '+')
+        {
+            return true;
+        }
+
+        return text.Equals("NULL", StringComparison.OrdinalIgnoreCase) ||
+               text.Equals("TRUE", StringComparison.OrdinalIgnoreCase) ||
+               text.Equals("FALSE", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Whether a row can resolve <paramref name="key"/> — the same resolution <see cref="FindValue"/> performs, asked as a
+    /// membership question so a column whose value is <c>NULL</c> is not mistaken for a column that does not exist.
+    /// </summary>
+    /// <param name="row">The row.</param>
+    /// <param name="key">The bare or qualified column reference.</param>
+    internal static bool RowHasKey(Dictionary<string, object> row, string key)
+    {
+        if (row.ContainsKey(key))
+        {
+            return true;
+        }
+
+        var bare = ExtractBareColumn(key);
+        return row.ContainsKey(bare) ||
+               row.Keys.Any(existing => existing.EndsWith("." + bare, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -2266,7 +2386,16 @@ public partial class SqlParser
 
                 var exprA = eqParts[0].Trim();
                 var exprB = eqParts[1].Trim();
-                return (exprA, exprB, colA: ExtractBareColumn(exprA), colB: ExtractBareColumn(exprB));
+                var isLitA = IsLiteralProjection(exprA);
+                var isLitB = IsLiteralProjection(exprB);
+
+                return (exprA, exprB,
+                    colA: ExtractBareColumn(exprA),
+                    colB: ExtractBareColumn(exprB),
+                    isLitA,
+                    litA: isLitA ? ParseLiteralScalarValue(exprA) : null,
+                    isLitB,
+                    litB: isLitB ? ParseLiteralScalarValue(exprB) : null);
             })
             .ToList();
 
@@ -2275,57 +2404,27 @@ public partial class SqlParser
 
         return (leftRow, rightRow) =>
         {
-            foreach (var (exprA, exprB, colA, colB) in predicates)
+            foreach (var (exprA, exprB, colA, colB, isLitA, litA, isLitB, litB) in predicates)
             {
-                bool matched = false;
-
-                // Orientation 1: exprA from left, exprB from right
-                var lVal = FindValue(leftRow, exprA);
-                var rVal = FindValue(rightRow, exprB);
-                if (lVal is not null and not DBNull && rVal is not null and not DBNull &&
-                    string.Equals(lVal.ToString(), rVal.ToString(), StringComparison.Ordinal))
+                // A literal on either side is compared as a value: `ON c.id = 1` and `ON c.name = 'Acme'` used to resolve
+                // `1`/`'Acme'` as a column name on both rows, so the predicate never held and the join silently returned no
+                // rows. Orientation-agnostic, as before: both directions are tried.
+                bool Matches(
+                    string leftExpr, string leftColumn, bool leftIsLiteral, object? leftLiteral,
+                    string rightExpr, string rightColumn, bool rightIsLiteral, object? rightLiteral)
                 {
-                    matched = true;
+                    var lVal = leftIsLiteral ? leftLiteral : FindValue(leftRow, leftExpr) ?? FindValue(leftRow, leftColumn);
+                    var rVal = rightIsLiteral ? rightLiteral : FindValue(rightRow, rightExpr) ?? FindValue(rightRow, rightColumn);
+
+                    return lVal is not null and not DBNull && rVal is not null and not DBNull &&
+                           string.Equals(lVal.ToString(), rVal.ToString(), StringComparison.Ordinal);
                 }
 
-                // Orientation 2: exprB from left, exprA from right
-                if (!matched)
+                if (!Matches(exprA, colA, isLitA, litA, exprB, colB, isLitB, litB) &&
+                    !Matches(exprB, colB, isLitB, litB, exprA, colA, isLitA, litA))
                 {
-                    lVal = FindValue(leftRow, exprB);
-                    rVal = FindValue(rightRow, exprA);
-                    if (lVal is not null and not DBNull && rVal is not null and not DBNull &&
-                        string.Equals(lVal.ToString(), rVal.ToString(), StringComparison.Ordinal))
-                    {
-                        matched = true;
-                    }
-                }
-
-                // Bare-column fallback orientation 1
-                if (!matched)
-                {
-                    lVal = FindValue(leftRow, colA);
-                    rVal = FindValue(rightRow, colB);
-                    if (lVal is not null and not DBNull && rVal is not null and not DBNull &&
-                        string.Equals(lVal.ToString(), rVal.ToString(), StringComparison.Ordinal))
-                    {
-                        matched = true;
-                    }
-                }
-
-                // Bare-column fallback orientation 2
-                if (!matched)
-                {
-                    lVal = FindValue(leftRow, colB);
-                    rVal = FindValue(rightRow, colA);
-                    if (lVal is not null and not DBNull && rVal is not null and not DBNull &&
-                        string.Equals(lVal.ToString(), rVal.ToString(), StringComparison.Ordinal))
-                    {
-                        matched = true;
-                    }
-                }
-
-                if (!matched)
                     return false;
+                }
             }
 
             return true;
@@ -3176,56 +3275,76 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             return [];
         }
 
+        List<Dictionary<string, object>> result;
+        string leftAliasForTemplate;
+        string leftNameForTemplate;
+        IReadOnlyList<string>? leftDeclaredColumns;
+        ITable? leftTable = null;
+
         if (from.Subquery is not null)
         {
             var rows = ExecuteSelect(from.Subquery);
             var alias = string.IsNullOrWhiteSpace(from.Alias) ? null : from.Alias;
-            if (alias is null)
-            {
-                return rows;
-            }
 
-            return [.. rows.Select(row =>
-            {
-                var qualified = new Dictionary<string, object>(row.Count * 2, StringComparer.OrdinalIgnoreCase);
-                foreach (var (key, value) in row)
+            // A derived table re-qualifies its own output with its alias, so a qualified reference is an exact key.
+            result = alias is null
+                ? rows
+                : [.. rows.Select(row =>
                 {
-                    var dot = key.LastIndexOf('.');
-                    var bare = dot >= 0 && dot < key.Length - 1 ? key[(dot + 1)..] : key;
-                    bare = bare.Trim('`', '"', '[', ']');
-                    qualified[$"{alias}.{bare}"] = value;
-                    qualified[bare] = value;
-                }
+                    var qualified = new Dictionary<string, object>(row.Count * 2, StringComparer.OrdinalIgnoreCase);
+                    foreach (var (key, value) in row)
+                    {
+                        var dot = key.LastIndexOf('.');
+                        var bare = dot >= 0 && dot < key.Length - 1 ? key[(dot + 1)..] : key;
+                        bare = bare.Trim('`', '"', '[', ']');
+                        qualified[$"{alias}.{bare}"] = value;
+                        qualified[bare] = value;
+                    }
 
-                return qualified;
-            })];
-        }
+                    return qualified;
+                })];
 
-        if (!_tables.TryGetValue(from.TableName, out var table))
-        {
-            throw new InvalidOperationException($"Table '{from.TableName}' does not exist.");
-        }
-
-        // ✅ AUTO-ROWID: Use SelectIncludingRowId when _rowid is explicitly requested
-        bool requestsRowId = columns.Any(c =>
-            c.Name.Contains(
-                Constants.PersistenceConstants.InternalRowIdColumnName,
-                StringComparison.OrdinalIgnoreCase));
-
-        List<Dictionary<string, object>> tableRows;
-        if (requestsRowId && table is Table tableWithRowId && tableWithRowId.HasInternalRowId)
-        {
-            tableRows = tableWithRowId.SelectIncludingRowId(
-                where: null, orderBy: null, asc: true, _noEncrypt);
+            // The JOINs below are executed for a derived FROM too. This branch used to return here, which dropped the join:
+            // `FROM (SELECT …) c0 LEFT JOIN t v` answered with the derived columns only and `v.*` resolved to nothing.
+            leftAliasForTemplate = alias ?? string.Empty;
+            leftNameForTemplate = leftAliasForTemplate;
+            leftDeclaredColumns = [.. from.Subquery.Columns.Select(static c => c.Alias ?? c.Name)];
         }
         else
         {
-            tableRows = table.Select(where: null, orderBy: null, asc: true, _noEncrypt);
+            if (!_tables.TryGetValue(from.TableName, out var table))
+            {
+                throw new InvalidOperationException($"Table '{from.TableName}' does not exist.");
+            }
+
+            // ✅ AUTO-ROWID: Use SelectIncludingRowId when _rowid is explicitly requested
+            bool requestsRowId = columns.Any(c =>
+                c.Name.Contains(
+                    Constants.PersistenceConstants.InternalRowIdColumnName,
+                    StringComparison.OrdinalIgnoreCase));
+
+            List<Dictionary<string, object>> tableRows;
+            if (requestsRowId && table is Table tableWithRowId && tableWithRowId.HasInternalRowId)
+            {
+                tableRows = tableWithRowId.SelectIncludingRowId(
+                    where: null, orderBy: null, asc: true, _noEncrypt);
+            }
+            else
+            {
+                tableRows = table.Select(where: null, orderBy: null, asc: true, _noEncrypt);
+            }
+
+            var tableAlias = string.IsNullOrWhiteSpace(from.Alias) ? from.TableName : from.Alias;
+
+            result = tableRows.Select(row => QualifyRow(row, tableAlias, from.TableName)).ToList();
+            leftAliasForTemplate = tableAlias;
+            leftNameForTemplate = from.TableName;
+            leftTable = table;
+
+            // Read only when a RIGHT join actually needs placeholders: a strict ITable mock in a unit test need not wire
+            // `Columns` for a query that never samples an empty side.
+            leftDeclaredColumns = null;
         }
-
-        var tableAlias = string.IsNullOrWhiteSpace(from.Alias) ? from.TableName : from.Alias;
-
-        var result = tableRows.Select(row => QualifyRow(row, tableAlias, from.TableName)).ToList();
 
         // Process JOINs parsed by EnhancedSqlParser
         foreach (var join in from.Joins)
@@ -3249,7 +3368,11 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             {
                 JoinNode.JoinType.Inner or JoinNode.JoinType.Cross => ExecuteInnerJoin(result, rightRows, join.OnCondition),
                 JoinNode.JoinType.Left => ExecuteLeftJoin(result, rightRows, join.OnCondition, rightNullTemplate),
-                JoinNode.JoinType.Right => ExecuteLeftJoin(rightRows, result, join.OnCondition),
+                JoinNode.JoinType.Right => ExecuteLeftJoin(
+                    rightRows,
+                    result,
+                    join.OnCondition,
+                    BuildNullTemplateFor(result, leftAliasForTemplate, leftNameForTemplate, leftDeclaredColumns ?? leftTable?.Columns)),
                 JoinNode.JoinType.Full => ExecuteFullJoin(result, rightRows, join.OnCondition),
                 _ => ExecuteInnerJoin(result, rightRows, join.OnCondition),
             };
@@ -3358,6 +3481,43 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         return qualified;
     }
 
+    /// <summary>
+    /// A NULL template for one side of an outer join, from its rows or — when it has none — from the columns it declares.
+    /// </summary>
+    /// <param name="rows">The side's rows (already qualified).</param>
+    /// <param name="alias">The side's alias.</param>
+    /// <param name="tableName">The side's table name (the alias itself for a derived table).</param>
+    /// <param name="declaredColumns">The columns the side declares, used when it has no rows to sample.</param>
+    /// <returns>A template whose keys are the bare, alias-qualified and table-qualified column names.</returns>
+    private static Dictionary<string, object> BuildNullTemplateFor(
+        IReadOnlyList<Dictionary<string, object>> rows,
+        string alias,
+        string tableName,
+        IReadOnlyList<string>? declaredColumns)
+    {
+        var template = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        IEnumerable<string> columns = rows.Count > 0 ? rows[0].Keys : declaredColumns ?? [];
+
+        foreach (var column in columns)
+        {
+            var dot = column.LastIndexOf('.');
+            var bare = (dot >= 0 && dot < column.Length - 1 ? column[(dot + 1)..] : column).Trim('`', '"', '[', ']');
+
+            template[bare] = DBNull.Value;
+            if (alias.Length > 0)
+            {
+                template[$"{alias}.{bare}"] = DBNull.Value;
+            }
+
+            if (tableName.Length > 0)
+            {
+                template[$"{tableName}.{bare}"] = DBNull.Value;
+            }
+        }
+
+        return template;
+    }
+
     private static Dictionary<string, object> BuildQualifiedNullTemplate(ITable table, string alias, string tableName)
     {
         var template = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
@@ -3398,6 +3558,21 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
                 }
                 else
                 {
+                    // A view (or derived table) is expanded from its own projection, so a column it does not expose is the
+                    // "no such column" SQLite refuses. It used to be written out as null, so the query "succeeded" with an
+                    // empty column that does not exist.
+                    //
+                    // Qualified references are judged too — a derived table re-qualifies its output with its own alias and a
+                    // join emits NULL placeholders for a side that has no rows, so a row is authoritative for both forms. The
+                    // shared predicate is RowHasKey, the same one the simple-select path uses.
+                    if (SqlParser.IsPlainColumnReference(column.Name) && !SqlParser.RowHasKey(row, column.Name))
+                    {
+                        var requested = string.IsNullOrWhiteSpace(column.TableAlias)
+                            ? column.Name
+                            : $"{column.TableAlias}.{column.Name}";
+                        throw new InvalidOperationException($"no such column: {requested}");
+                    }
+
                     value = !string.IsNullOrWhiteSpace(column.TableAlias)
                         ? GetValue(row, new ColumnReferenceNode
                         {

@@ -28,7 +28,7 @@
     <!-- Orchestration and Dashboard SDK are automatically provided by Aspire SDK, removed explicit references to fix NU1504 -->
     <PackageReference Include="KubernetesClient" Version="21.0.41" />
     <!-- Explicit override for vulnerable transitive MessagePack brought by KubernetesClient + Aspire/StreamJsonRpc (>=2.5.302 required) -->
-    <PackageReference Include="MessagePack" Version="4.0.0" />
+    <PackageReference Include="MessagePack" Version="4.1.1" />
     <PackageReference Include="Microsoft.SourceLink.GitHub" Version="11.0.101">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>

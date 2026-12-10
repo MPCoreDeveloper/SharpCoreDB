@@ -62,7 +62,7 @@ Every method SCDMS can reach is implemented — `DatabaseService` overrides all 
 | `sql.query` | streaming `SELECT` over gRPC | `ExecuteQuery` (server-stream) | ✅ |
 | `sql.parameters` | named parameters on every statement | `QueryRequest.Parameters`, token-aware binding | ✅ |
 | `sql.transactions` | staged edits in one server transaction | `Begin/Commit/RollbackTransaction` over the session's engine transaction | ✅ (one writer at a time — see limits) |
-| `schema.metadata` | inspector: columns, types, keys, indexes, triggers, DDL | `GetSchema` (2.3.0) + `information_schema` constraint views + `sqlite_master` | ✅ DDL is approximate for FK/CHECK, as SCDMS documents |
+| `schema.metadata` | inspector: columns, types, keys, indexes, triggers, DDL | `GetSchema` (2.3.0) + `information_schema` constraint views + `sqlite_master`; the generated `create_table_script` round-trips primary key, uniques, foreign keys, `CHECK` constraints and defaults, and every constraint survives a reopen | ✅ CHECK constraints now persist and are enforced on both layouts (this release), so the studio's earlier "CHECK is not persisted" limitation no longer applies — drop the `DoesNotContain("CHECK")` assertion against a build carrying this fix |
 | `data.browse` | bounded, sorted preview | `SELECT … ORDER BY … LIMIT/OFFSET` on both layouts | ✅ |
 | `data.edit` | `UPDATE`/`DELETE` with `rowsAffected` | `ExecuteNonQuery` → `NonQueryResponse.RowsAffected` | ✅ |
 | row identity | edit without guessing from values | `TableInfo.PrimaryKeyColumns` / `RowIdColumn` (`_rowid` for keyless tables) | ✅ |

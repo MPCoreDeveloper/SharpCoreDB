@@ -12,6 +12,10 @@ write-ahead log, the table directory and the data blocks.
   `.scdb`); columnar blocks written through the columnar adapter are Brotli-compressed by default.
 - **Integrity** — a SHA-256 checksum of the file in the header, plus a SHA-256 checksum per block
   registry entry.
+- **Vector indexes** — `CREATE VECTOR INDEX` persists the built HNSW graph in a `sys:vec:<table>.<column>`
+  block, with a SHA-256 fingerprint of the vector column; the next open restores it instead of rebuilding
+  it, and a fingerprint mismatch (rows inserted, deleted or re-embedded) discards it so the query scans
+  instead of answering from a stale graph. See [`../CHANGELOG.md`](../CHANGELOG.md) 2.3.8.
 
 Pass a `.scdb` path to select single-file mode automatically; a directory path selects the classic
 multi-file layout (`DirectoryStorageProvider`). Both are first-class in the 2.1 line.
@@ -195,9 +199,18 @@ Blocks are namespaced strings; the type travels in the registry entry (`BlockTyp
 | `sys:fsm` | `FreeSpaceMap` | `FreeSpaceManager` |
 | `sys:wal` | `WriteAheadLog` | `WalManager` |
 | `sys:tabledir` | `TableDirectory` | `TableDirectoryManager` |
+| `sys:catalog` | `Unknown` (system namespace) | `SingleFileCatalog` — views, stored procedures, table-level `CHECK` expressions and the declared index definitions, as one versioned JSON document; written only when there is something to store |
 | `table:<name>:data` | `TableData` | table writer |
+| `table:<name>:columns` | `TableData` | `TableDirectoryManager` (one 48-byte entry per column plus its variable tail) |
 | `table:<name>:index:<column>` | `IndexData` | index writer |
 | `blob:*` / `temp:*` | `BlobData` / `TemporaryData` | overflow and temporary writers |
+
+Each `table:<name>:columns` entry is a 48-byte `ColumnDefinitionEntry` followed by
+`DefaultValueLength + CheckLength` bytes of variable tail. The tail carries the declared `DEFAULT` first (so a reader
+that predates the rest still decodes it) and then the schema extras as `[kind:1][length:4][payload]` records: the
+column-level `CHECK` expression and the locale name of a `COLLATE LOCALE(…)` column — see `ColumnSchemaTailCodec`. A
+file written before a field existed has a zero length there, which reads back as "not declared", and a reader skips a
+kind it does not know.
 
 ### Maintenance
 
@@ -256,6 +269,31 @@ var options = DatabaseOptions.CreateSingleFileDefault(enableEncryption: true, en
 options.EncryptionPassword = "correct horse battery staple";
 ```
 
+Two details that are easy to trip over, both handled for you:
+
+- **Opening** an existing encrypted file needs only the master password —
+  `factory.Create("db.scdb", password)`. `CreateSingleFileDefault()` defaults to
+  `EnableEncryption = false`, but the provider detects an encrypted header and uses the password it
+  was given. A *new* file still follows `options.EnableEncryption` exactly, so nothing becomes
+  encrypted behind a caller's back.
+- **Changing** the password is O(1) — `DatabaseFactory.ChangePassword(path, current, next)` re-wraps
+  the same DEK under a fresh `KdfSalt` and bumps `EncryptionKeyId`; no data is rewritten. An
+  unencrypted file has no key bundle to re-wrap and says so.
+
+### Users and unique indexes
+
+Two things a `.scdb` file used to be missing, both inside the file now:
+
+- **Database users** — `CreateUser`/`Login` keep the store in the `sys:users` block, so it is covered
+  by the file's encryption and travels with a migration. `users.json` is the directory-mode equivalent.
+- **`CREATE UNIQUE INDEX`** — accepted and enforced. Single-file storage has no index objects, so the
+  index's column list is checked through the table's unique-key sets (the primary-key machinery); the
+  definition persists in `sys:catalog`, and `NULL` key parts are distinct as in SQLite.
+
+Both are covered by `tests/SharpCoreDB.AotProbe`, the native-AOT smoke probe in this repository: it
+creates, closes and reopens a database on both layouts and asserts the catalog, the user store and the
+query-plan JSON survive with no reflection available. See that project's `README.md` for the commands.
+
 See **[`ENCRYPTION.md`](./ENCRYPTION.md)** for the complete feature documentation — key model,
 password & key rotation, crash-safety, AOT/Sonar compliance notes and a full worked example.
 
@@ -295,7 +333,9 @@ tests/SharpCoreDB.Tests/bin/Release/net11.0/SharpCoreDB.Tests.exe -filterVSTest 
 Both layouts implement one interface, `IStorageProvider` (`SingleFileStorageProvider`,
 `DirectoryStorageProvider`), and `Database` picks one from the path it is given
 (`DatabaseExtensions.DetectStorageMode`: a `.scdb` file - or any existing file - means single-file).
-`StorageFormatSwitcher` covers the case where the active provider has to change at runtime.
+`StorageFormatSwitcher` exists for the case where the active provider has to change at runtime, but it **refuses** to
+convert between the two layouts: they are not block-compatible, so the conversion is a logical copy (schema through
+`IMetadataProvider`, rows through SQL) rather than a switch — see `docs/migration/MIGRATION_GUIDE.md`.
 
 ```csharp
 // Nothing to select by hand in the normal case:

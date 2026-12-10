@@ -1,0 +1,200 @@
+// <copyright file="DatabaseFactory.Password.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+// </copyright>
+namespace SharpCoreDB;
+
+using System;
+using System.IO;
+using System.Security.Cryptography;
+using SharpCoreDB.Storage;
+
+/// <summary>
+/// Changing the master password of an existing database, given the current one.
+/// <para>
+/// The two layouts need entirely different work, so the cost differs by orders of magnitude:
+/// </para>
+/// <list type="bullet">
+/// <item>
+/// <b>Single-file (<c>.scdb</c>)</b> — the file already uses envelope encryption: a random data-encryption-key is stored in
+/// the header wrapped by a key derived from the password (<c>KdfSalt</c> + <c>WrappedDek</c> + <c>KdfIterations</c>, with an
+/// <c>EncryptionKeyId</c> rotation counter). Changing the password re-wraps that same DEK under a fresh salt and bumps the
+/// counter: <b>O(1)</b>, no data is rewritten.
+/// </item>
+/// <item>
+/// <b>Directory (multi-file)</b> — there is no data-key indirection: every record is encrypted with a key derived from the
+/// password, and the schema lives in <c>meta.dat</c> under the same key. A new password therefore means rewriting the
+/// database, which is done as a logical copy into a sibling directory (schema as DDL, rows as SQL, catalogue replayed)
+/// followed by an atomic swap — so nothing is lost, including CHECK constraints, indexes, views, procedures and the user
+/// store.
+/// </item>
+/// </list>
+/// </summary>
+public partial class DatabaseFactory
+{
+    /// <summary>
+    /// Changes the master password of an existing database.
+    /// </summary>
+    /// <param name="dbPath">Path to the database — a directory or a <c>.scdb</c> file.</param>
+    /// <param name="currentPassword">The password the database is currently encrypted with.</param>
+    /// <param name="newPassword">The password to encrypt it with from now on.</param>
+    /// <param name="config">Optional database configuration (used to resolve the storage mode).</param>
+    /// <param name="options">Optional options for opening the database.</param>
+    /// <returns>
+    /// The rotation result. <see cref="EncryptionRotationResult.Success"/> is <see langword="false"/> with a reason when the
+    /// current password is wrong, the database is not encrypted, or the rewrite failed; the database is then left as it was.
+    /// </returns>
+    /// <remarks>
+    /// For a directory database the result's <see cref="EncryptionRotationResult.BlocksReEncrypted"/> counts the tables that
+    /// were rewritten, since that layout has no blocks to re-encrypt.
+    /// </remarks>
+    public EncryptionRotationResult ChangePassword(
+        string dbPath,
+        string currentPassword,
+        string newPassword,
+        DatabaseConfig? config = null,
+        DatabaseOptions? options = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(dbPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(currentPassword);
+        ArgumentException.ThrowIfNullOrWhiteSpace(newPassword);
+
+        if (string.Equals(currentPassword, newPassword, StringComparison.Ordinal))
+        {
+            return EncryptionRotationResult.Failed(
+                EncryptionRotationOperation.PasswordChanged,
+                "The current password and the new password are the same.");
+        }
+
+        var resolvedOptions = options ?? DetectStorageMode(dbPath, config);
+        resolvedOptions.EncryptionPassword = currentPassword;
+
+        if (IsSingleFilePath(dbPath) || resolvedOptions.StorageMode == StorageMode.SingleFile)
+        {
+            // Asking for encryption lets the FILE decide: an encrypted header unwraps with the password, and an
+            // unencrypted one fails with "not created with password-based encryption" — which is the honest answer, since
+            // there is no key material to re-wrap.
+            resolvedOptions.EnableEncryption = true;
+            return this.ChangeSingleFilePassword(dbPath, currentPassword, newPassword, resolvedOptions);
+        }
+
+        return this.ReEncryptDirectoryDatabase(dbPath, currentPassword, newPassword, resolvedOptions, config);
+    }
+
+    /// <summary>Single-file: open with the current password and re-wrap the data key (O(1)).</summary>
+    private EncryptionRotationResult ChangeSingleFilePassword(
+        string dbPath,
+        string currentPassword,
+        string newPassword,
+        DatabaseOptions options)
+    {
+        IDatabase database;
+        try
+        {
+            database = this.CreateWithOptions(dbPath, currentPassword, options);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or CryptographicException)
+        {
+            var hint = exception.Message.Contains("not created with password-based encryption", StringComparison.OrdinalIgnoreCase)
+                ? " This file is not encrypted, so there is nothing to re-key: create it with "
+                  + "DatabaseOptions.CreateSingleFileDefault(enableEncryption: true) and an EncryptionPassword."
+                : string.Empty;
+
+            return EncryptionRotationResult.Failed(
+                EncryptionRotationOperation.PasswordChanged,
+                $"The database could not be opened with the current password: {exception.Message}{hint}");
+        }
+
+        try
+        {
+            return database.ChangeEncryptionPasswordAsync(newPassword).GetAwaiter().GetResult();
+        }
+        finally
+        {
+            (database as IDisposable)?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Mirrors <c>DetectStorageMode</c>: a path ending in <c>.scdb</c>, or an existing file, is a single-file database.
+    /// </summary>
+    private static bool IsSingleFilePath(string dbPath) =>
+        dbPath.EndsWith(".scdb", StringComparison.OrdinalIgnoreCase) ||
+        (File.Exists(dbPath) && !Directory.Exists(dbPath));
+
+    /// <summary>
+    /// Directory layout: rewrite the database under the new key. There is no data-key indirection to re-wrap, so the copy
+    /// goes through the engine (schema as DDL, rows as SQL) into a sibling directory, which is then swapped in.
+    /// </summary>
+    private EncryptionRotationResult ReEncryptDirectoryDatabase(
+        string dbPath,
+        string currentPassword,
+        string newPassword,
+        DatabaseOptions options,
+        DatabaseConfig? config)
+    {
+        var fullPath = Path.GetFullPath(dbPath);
+        var tempPath = fullPath + ".reencrypt-" + Guid.NewGuid().ToString("N");
+        var backupPath = fullPath + ".reencrypt-old-" + Guid.NewGuid().ToString("N");
+
+        IDatabase? source = null;
+        IDatabase? target = null;
+        try
+        {
+            source = new Database(services, fullPath, currentPassword, isReadOnly: false, config ?? options.DatabaseConfig);
+            target = new Database(services, tempPath, newPassword, isReadOnly: false, config ?? options.DatabaseConfig);
+
+            var statistics = LogicalDatabaseCopy.Copy(source, target);
+
+            (target as IDisposable)?.Dispose();
+            target = null;
+            (source as IDisposable)?.Dispose();
+            source = null;
+
+            Directory.Move(fullPath, backupPath);
+            try
+            {
+                Directory.Move(tempPath, fullPath);
+            }
+            catch
+            {
+                Directory.Move(backupPath, fullPath); // put the original back before surfacing the failure
+                throw;
+            }
+
+            TryDeleteDirectory(backupPath);
+
+            return new EncryptionRotationResult
+            {
+                Operation = EncryptionRotationOperation.PasswordChanged,
+                BlocksReEncrypted = statistics.Tables,
+                Success = true,
+            };
+        }
+        catch (Exception exception)
+        {
+            (target as IDisposable)?.Dispose();
+            (source as IDisposable)?.Dispose();
+            TryDeleteDirectory(tempPath);
+
+            return EncryptionRotationResult.Failed(
+                EncryptionRotationOperation.PasswordChanged,
+                exception.Message);
+        }
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+            {
+                Directory.Delete(path, recursive: true);
+            }
+        }
+        catch
+        {
+            // Best effort: a leftover temp directory is not worth hiding the real result for.
+        }
+    }
+}

@@ -19,10 +19,18 @@ public partial class SqlParser
 {
     /// <summary>
     /// In-memory registry of stored procedures, keyed by name.
-    /// Static so procedures survive across SqlParser instances within the same process.
+    /// <para>
+    /// Per parser, and therefore per database — a database owns exactly one <see cref="SqlParser"/>, so a procedure
+    /// created in one database is not executable from another. It used to be a <c>static</c> dictionary "so procedures
+    /// survive across SqlParser instances within the same process", which leaked one tenant's procedures into every
+    /// other database in server mode: an <c>EXEC</c> ran SQL another tenant had authored. That is the same defect
+    /// issue #570 fixed for views, and it is replaced by the opposite mechanism — the registry is persisted with the
+    /// database's catalog and re-seeded when the parser is created, so surviving a reopen no longer needs a static.
+    /// </para>
     /// </summary>
-    private static readonly Dictionary<string, StoredProcedureDefinition> _procedures = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly Lock _procedureLock = new();
+    private readonly Dictionary<string, StoredProcedureDefinition> _procedures = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly Lock _procedureLock = new();
 
     /// <summary>
     /// Executes CREATE PROCEDURE statement.
@@ -146,6 +154,39 @@ public partial class SqlParser
         lock (_procedureLock)
         {
             return [.. _procedures.Keys];
+        }
+    }
+
+    /// <summary>
+    /// Gets a snapshot of the registered procedure definitions, ordered by name, so the catalog can be persisted
+    /// without holding the registry lock while it builds the records.
+    /// </summary>
+    /// <returns>The procedure definitions, ordered by name.</returns>
+    internal IReadOnlyList<StoredProcedureDefinition> GetRegisteredProcedures()
+    {
+        lock (_procedureLock)
+        {
+            return [.. _procedures.Values.OrderBy(static procedure => procedure.Name, StringComparer.OrdinalIgnoreCase)];
+        }
+    }
+
+    /// <summary>
+    /// Registers a procedure that came from persisted metadata rather than from <c>CREATE PROCEDURE</c>.
+    /// Restoring a catalog is not DDL, so this works on a read-only database too.
+    /// </summary>
+    /// <param name="name">The procedure name.</param>
+    /// <param name="parameters">The declared parameters, in declaration order.</param>
+    /// <param name="body">The SQL body between <c>BEGIN</c> and <c>END</c>.</param>
+    internal void RegisterPersistedProcedure(string name, List<ProcedureParameter> parameters, string body)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(parameters);
+        ArgumentNullException.ThrowIfNull(body);
+
+        var procedure = new StoredProcedureDefinition(name, parameters, body);
+        lock (_procedureLock)
+        {
+            _procedures[name] = procedure;
         }
     }
 

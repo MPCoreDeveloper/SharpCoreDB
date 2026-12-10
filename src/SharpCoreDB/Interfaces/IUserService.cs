@@ -28,4 +28,37 @@ public interface IUserService
     /// Gets the current logged-in user.
     /// </summary>
     string? CurrentUser { get; }
+
+    /// <summary>
+    /// Whether a user exists. The default implementation reports "no" for an implementation that predates this member, so
+    /// adding it stays source-compatible.
+    /// </summary>
+    /// <param name="username">The username.</param>
+    bool UserExists(string username) => false;
+
+    /// <summary>
+    /// Lists the user names, in ordinal order. Never the hashes or salts: those stay inside the store.
+    /// </summary>
+    /// <returns>The user names.</returns>
+    IReadOnlyList<string> GetUsers() => [];
+
+    /// <summary>
+    /// Deletes a user.
+    /// </summary>
+    /// <param name="username">The username.</param>
+    /// <returns><see langword="true"/> when the user existed and was removed.</returns>
+    bool DeleteUser(string username) => false;
+
+    /// <summary>
+    /// Changes a user's password, given the current one.
+    /// <para>
+    /// This is the <b>user</b> password, not the database's master password (that is
+    /// <c>DatabaseFactory.ChangePassword</c>): it rotates the user's salt and derived key in the store.
+    /// </para>
+    /// </summary>
+    /// <param name="username">The username.</param>
+    /// <param name="currentPassword">The password the user has now.</param>
+    /// <param name="newPassword">The password to store.</param>
+    /// <returns><see langword="true"/> when the user exists and the current password matched.</returns>
+    bool ChangeUserPassword(string username, string currentPassword, string newPassword) => false;
 }

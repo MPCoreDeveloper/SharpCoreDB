@@ -5,6 +5,7 @@
 namespace SharpCoreDB;
 
 using SharpCoreDB.DataStructures;
+using SharpCoreDB.Services;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -14,6 +15,8 @@ using System.Text.Json.Serialization;
 /// </summary>
 [JsonSerializable(typeof(Dictionary<string, object>))]
 [JsonSerializable(typeof(List<Dictionary<string, object>>))]
+[JsonSerializable(typeof(QueryPlan))]
+[JsonSerializable(typeof(QueryPlanNode))]
 [JsonSerializable(typeof(Table))]
 [JsonSerializable(typeof(List<Table>))]
 [JsonSerializable(typeof(string))]
@@ -38,6 +41,8 @@ using System.Text.Json.Serialization;
 [JsonSerializable(typeof(List<ForeignKeyConstraint>))]
 [JsonSerializable(typeof(TableMetadataDto))]
 [JsonSerializable(typeof(List<TableMetadataDto>))]
+[JsonSerializable(typeof(DatabaseCatalogDto))]
+[JsonSerializable(typeof(List<PersistedIndexDto>))]
 public partial class SharpCoreDBJsonContext : JsonSerializerContext
 {
 }

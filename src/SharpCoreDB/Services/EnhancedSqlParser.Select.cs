@@ -735,6 +735,32 @@ public partial class EnhancedSqlParser
             // Parse table.column or column
             // First check for parenthesized expression (scalar subquery or grouped expression)
             var remaining = _sql.Substring(_position);
+
+            // A SELECT-list item that is a literal is a value, not a column reference: EF Core projects `1` for an EXISTS
+            // check and `NULL`/`TRUE` appear the same way. It used to reach the column path below, where it projected NULL
+            // — and once the "no such column" rule landed it threw instead, because `1` is not a column of any row.
+            var literalItem = Regex.Match(
+                remaining,
+                @"^\s*(-?\d+(\.\d+)?([eE][+-]?\d+)?|'([^']|'')*'|NULL|TRUE|FALSE)(?![A-Za-z0-9_])",
+                RegexOptions.IgnoreCase,
+                TimeSpan.FromSeconds(1));
+            if (literalItem.Success)
+            {
+                var literal = ParseLiteral();
+                if (literal is not null)
+                {
+                    column.Expression = literal;
+                    column.Name = literal.Value?.ToString() ?? "NULL";
+
+                    if (MatchKeyword("AS"))
+                    {
+                        column.Alias = ConsumeIdentifier();
+                    }
+
+                    return column;
+                }
+            }
+
             if (remaining.TrimStart().StartsWith('('))
             {
                 var expr = ParsePrimaryExpression();

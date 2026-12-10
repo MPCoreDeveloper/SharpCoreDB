@@ -15,8 +15,14 @@ using MigrationProgress = SharpCoreDB.Storage.Scdb.MigrationProgress;
 using Xunit;
 
 /// <summary>
-/// Tests for ScdbMigrator.
-/// ✅ SCDB Phase 4: Verifies migration from Directory to SCDB format.
+/// Tests for <see cref="ScdbMigrator"/>.
+/// <para>
+/// The original cases here pinned "migration succeeds" for the directory → <c>.scdb</c> block copy — without ever opening
+/// the target. Measured against 2.3.8, that copy produced a <c>.scdb</c> whose <c>GetTables()</c> was empty while the
+/// result said <c>Success = true</c> (the layouts are not block-compatible; see <see cref="ScdbMigrator"/>), so the cases
+/// now pin the refusal and the invariants that still hold — nothing written, nothing lost, the source still readable.
+/// A logical migration (schema + rows through the public API) is an open feature, not a silently broken one.
+/// </para>
 /// </summary>
 public sealed class ScdbMigratorTests : IDisposable
 {
@@ -67,24 +73,24 @@ public sealed class ScdbMigratorTests : IDisposable
     }
 
     [Fact]
-    public async Task Migrate_EmptyDatabase_Success()
+    public async Task Migrate_EmptyDatabase_IsRefusedWithoutWritingATarget()
     {
-        // Arrange
         using var migrator = new ScdbMigrator(_sourceDir, _targetPath);
 
-        // Act
         var result = await migrator.MigrateAsync(new MigrationOptions { CreateBackup = false });
 
-        // Assert
         _output.WriteLine(result.ToString());
-        Assert.True(result.Success);
+        Assert.False(result.Success);
+        Assert.Contains("passwords", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(0, result.BlocksMigrated);
+        Assert.False(File.Exists(_targetPath), "A refused migration must not leave a target behind");
     }
 
     [Fact]
-    public async Task Migrate_WithBlocks_AllBlocksMigrated()
+    public async Task Migrate_WithBlocks_IsStillRefusedBecauseTheLayoutsAreNotBlockCompatible()
     {
-        // Arrange - Create some test blocks in source
+        // A directory that holds blocks is exactly the case the old implementation "migrated" into an empty .scdb: the
+        // engine's table directory is only written by its own DDL, so copied blocks cannot become tables.
         var options = new DatabaseOptions { StorageMode = StorageMode.Directory };
         using (var source = DirectoryStorageProvider.Open(_sourceDir, options))
         {
@@ -93,27 +99,24 @@ public sealed class ScdbMigratorTests : IDisposable
             await source.WriteBlockAsync("block3", new byte[] { 9, 10, 11, 12 });
             await source.FlushAsync();
         }
-        
+
         using var migrator = new ScdbMigrator(_sourceDir, _targetPath);
 
-        // Act
-        var result = await migrator.MigrateAsync(new MigrationOptions 
-        { 
+        var result = await migrator.MigrateAsync(new MigrationOptions
+        {
             CreateBackup = false,
             ValidateAfterMigration = true,
         });
 
-        // Assert
         _output.WriteLine(result.ToString());
-        Assert.True(result.Success);
-        Assert.Equal(3, result.BlocksMigrated);
-        Assert.True(result.BytesMigrated > 0);
+        Assert.False(result.Success);
+        Assert.Equal(0, result.BlocksMigrated);
+        Assert.False(File.Exists(_targetPath));
     }
 
     [Fact]
-    public async Task Migrate_WithProgress_ReportsProgress()
+    public async Task Migrate_WithProgress_ReportsTheRefusal()
     {
-        // Arrange
         var options = new DatabaseOptions { StorageMode = StorageMode.Directory };
         using (var source = DirectoryStorageProvider.Open(_sourceDir, options))
         {
@@ -123,28 +126,27 @@ public sealed class ScdbMigratorTests : IDisposable
             }
             await source.FlushAsync();
         }
-        
+
         var progressLock = new Lock();
         var progressReports = new List<MigrationProgress>();
-        var progress = new Progress<MigrationProgress>(p =>
+        IProgress<MigrationProgress> progress = new SynchronousProgress<MigrationProgress>(p =>
         {
             lock (progressLock)
             {
                 progressReports.Add(p);
             }
         });
-        
+
         using var migrator = new ScdbMigrator(_sourceDir, _targetPath);
 
-        // Act
-        var result = await migrator.MigrateAsync(new MigrationOptions 
-        { 
+        var result = await migrator.MigrateAsync(new MigrationOptions
+        {
             CreateBackup = false,
             Progress = progress,
             BatchSize = 5,
         });
 
-        // Assert
+        // Progress is synchronous here, so the reporter has already run.
         List<MigrationProgress> localReports;
         lock (progressLock)
         {
@@ -156,9 +158,21 @@ public sealed class ScdbMigratorTests : IDisposable
         {
             _output.WriteLine($"  {p.Message} - {p.PercentComplete:F1}%");
         }
-        
-        Assert.True(result.Success);
-        Assert.True(localReports.Count > 0);
+
+        Assert.False(result.Success);
+        Assert.Contains(localReports, report => report.Message.Contains("refused", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Reports synchronously. <see cref="Progress{T}"/> posts its callbacks to the captured context or the thread pool, so
+    /// an assertion right after the call would race with the very report it is checking.
+    /// </summary>
+    /// <typeparam name="T">The reported value.</typeparam>
+    /// <param name="report">The action to run for every report.</param>
+    private sealed class SynchronousProgress<T>(Action<T> report) : IProgress<T>
+    {
+        /// <inheritdoc/>
+        public void Report(T value) => report(value);
     }
 
     [Fact]
@@ -194,26 +208,24 @@ public sealed class ScdbMigratorTests : IDisposable
     }
 
     [Fact]
-    public async Task Migrate_WithBackup_CreatesBackup()
+    public async Task Migrate_WithBackup_WritesNothingAtAll()
     {
-        // Arrange
         var options = new DatabaseOptions { StorageMode = StorageMode.Directory };
         using (var source = DirectoryStorageProvider.Open(_sourceDir, options))
         {
             await source.WriteBlockAsync("test", new byte[] { 1, 2, 3 });
             await source.FlushAsync();
         }
-        
+
         using var migrator = new ScdbMigrator(_sourceDir, _targetPath);
 
-        // Act
         var result = await migrator.MigrateAsync(new MigrationOptions { CreateBackup = true });
 
-        // Assert
-        Assert.True(result.Success);
-        
-        // Check backup was created
-        var backupDirs = Directory.GetDirectories(Path.GetTempPath(), $"migrator_source_*_backup_*");
-        Assert.True(backupDirs.Length > 0, "Backup directory should exist");
+        Assert.False(result.Success);
+
+        // Nothing was attempted, so there is neither a backup nor a target — and the source is untouched.
+        Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), $"migrator_source_*_backup_*"));
+        Assert.False(File.Exists(_targetPath));
+        Assert.True(File.Exists(Path.Combine(_sourceDir, "test.dat")));
     }
 }
