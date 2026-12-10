@@ -173,6 +173,56 @@ public sealed class JoinProjectionColumnTests : IDisposable
         }
     }
 
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public void ChainedFullOuterJoin_KeepsTheUnmatchedRightRow(string mode)
+    {
+        var database = NewChainDatabase(mode);
+        try
+        {
+            // The ON clause of the first join used to swallow `FULL OUTER` (the look-ahead knew `FULL` but not
+            // `FULL OUTER`), so this answered with zero rows instead of the one unmatched right row.
+            var row = Assert.Single(database.ExecuteQuery(
+                "SELECT t.id AS tag_id, n.name FROM tags t INNER JOIN vacancies v ON v.id = t.id FULL OUTER JOIN notes n ON n.id = t.id"));
+
+            Assert.True(row["tag_id"] is null or DBNull);
+            Assert.Equal("N7", Convert.ToString(row["name"], System.Globalization.CultureInfo.InvariantCulture));
+        }
+        finally
+        {
+            (database as IDisposable)?.Dispose();
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public void ChainedRightJoin_EmptyMergedLeftSide_ProjectsNullForEveryLeftSource(string mode)
+    {
+        var database = NewChainDatabase(mode);
+        try
+        {
+            // The placeholder keys for a chained outer join come from every source merged so far, not just the first one.
+            var row = Assert.Single(database.ExecuteQuery(
+                "SELECT t.id AS tag_id, n.name FROM tags t INNER JOIN vacancies v ON v.id = t.id RIGHT JOIN notes n ON n.id = t.id"));
+
+            Assert.True(row["tag_id"] is null or DBNull);
+            Assert.Equal("N7", Convert.ToString(row["name"], System.Globalization.CultureInfo.InvariantCulture));
+        }
+        finally
+        {
+            (database as IDisposable)?.Dispose();
+        }
+    }
+
+    private IDatabase NewChainDatabase(string mode)
+    {
+        var database = NewDatabase(mode, "chain-" + mode);
+        database.ExecuteSQL("CREATE TABLE tags (id INTEGER PRIMARY KEY, label TEXT)");
+        database.ExecuteSQL("CREATE TABLE notes (id INTEGER PRIMARY KEY, name TEXT)");
+        database.ExecuteSQL("INSERT INTO notes (id, name) VALUES (7, 'N7')");
+        return database;
+    }
+
     private IDatabase NewDatabase(string mode, string suffix)
     {
         var path = mode == "single-file"

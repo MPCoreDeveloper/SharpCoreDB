@@ -1,7 +1,9 @@
 # Derived-table and join projection — making a row authoritative for its columns
 
-**Status:** ✅ **done** (2026-12-10) — phases 1–4 complete; pinned by `JoinProjectionColumnTests` (6 cases × 2 layouts) and
-`ViewMissingColumnTests` (4 cases × 2 layouts), **8 of the 20 cases in those two files fail with the `src` change stashed**.
+**Status:** ✅ **done** (2026-12-10) — phases 1–4 complete; pinned by `JoinProjectionColumnTests` (8 cases × 2 layouts) and
+`ViewMissingColumnTests` (4 cases × 2 layouts). **8 of the 20 cases that existed before the chained-join work failed against
+the pre-part-13 build**, and the chained `FULL OUTER` case (2 more, both layouts) failed against part 13 itself and is fixed
+in the same commit.
 **Scope:** the engine's SELECT projection paths.
 **Related:** `internals/JOIN_IMPLEMENTATION.md` (the row-shape contract this established), `sharpcoredb-known-issues.md` §13
 (the `no such column` rule, now without a leniency), `docs/CHANGELOG.md` 2.3.8 parts 7, 11 and 13.
@@ -93,6 +95,15 @@ why the plan was written down before any code changed.
 - one membership predicate (`SqlParser.RowHasKey`) answers "does this row carry this column" for both projection paths
   (started in part 11, kept).
 
+**Phase 2b — the chained outer join, found by asking "is that not a future bug?".** The plan had left a chained
+`RIGHT`/`FULL` join (an outer join *after* another join) as an accepted approximation: the placeholder keys came from the
+first FROM source only. Measuring it found something worse than an approximation — `… INNER JOIN … FULL OUTER JOIN …`
+answered with **zero rows** instead of the unmatched right row, because the join regex's look-ahead knew `FULL` but not
+`FULL OUTER`, so the first join's `ON` clause swallowed the second join entirely. Both are fixed: the look-ahead accepts
+`FULL(?:\s+OUTER)?`, and `LeftKeysForNulls()` collects the columns of **every** source merged so far (qualified, because
+`MergeRows` receives a null left alias on a chained join). Pinned by `ChainedFullOuterJoin_KeepsTheUnmatchedRightRow` and
+`ChainedRightJoin_EmptyMergedLeftSide_ProjectsNullForEveryLeftSource` (both layouts).
+
 **Phase 3 — tighten the rule.** Done: `AstExecutor.ApplyProjection` refuses a **qualified** reference the row does not carry
 (`no such column: v.missing`), and `ViewMissingColumnTests.Select_AQualifiedColumnTheRowDoesNotCarry_IsRefused` pins it.
 **EF Core stays 116/116** — the rail held because the engine now produces the columns instead of being let off.
@@ -115,6 +126,8 @@ change stashed**, one for each behaviour that changed:
 | `NestedDerivedTables_ResolveThroughTheAliasChain` | the alias chain survives the restructure |
 | `SameBareColumnOnBothSides_QualifiedProjectionGetsEachSide` | two `id` columns do not collapse onto one another |
 | `Join_UnknownQualifiedColumn_IsRefused` | a joined row's unknown qualified name is refused |
+| `ChainedFullOuterJoin_KeepsTheUnmatchedRightRow` | `… INNER JOIN … FULL OUTER JOIN …` keeps the unmatched right row (the ON clause of the first join used to swallow `FULL OUTER`, and the query answered **zero rows**) |
+| `ChainedRightJoin_EmptyMergedLeftSide_ProjectsNullForEveryLeftSource` | a chained outer join takes its placeholder keys from **every** source merged so far, not just the first |
 | `Select_ALiteral_ProjectsTheLiteral` | part 11's literal rule still holds inside a derived table |
 
 Rail runs after the change: core suite **3504 passed / 0 failed / 1 skipped**, `SharpCoreDB.EntityFrameworkCore.Tests`
@@ -134,8 +147,5 @@ Rail runs after the change: core suite **3504 passed / 0 failed / 1 skipped**, `
 
 - The append-only WAL/durability paths, the vector-index artifacts (part 10) and the catalog work (parts 1–9).
 - SQLite's full derived-table surface (LATERAL, `WITH` materialization hints) — only what the engine already accepts.
-- A **RIGHT/FULL** join following *another* join: the left-side placeholder set is taken from the first FROM source, which is
-  exact for the single-join case pinned here and approximate for a chained outer join. It is not needed by any consumer in
-  the suites, and it is the next refinement if one appears.
 
 

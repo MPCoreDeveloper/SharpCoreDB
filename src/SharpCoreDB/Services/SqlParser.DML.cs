@@ -2068,8 +2068,35 @@ public partial class SqlParser
         var currentRows = firstTable.Select(null, null, true, false);
         var currentAlias = firstAlias;
 
+        // The sources merged into `currentRows` so far. A chained RIGHT/FULL join needs their columns as NULL
+        // placeholders when the merged left side has no rows at all; `MergeRows` receives a null left alias there, so the
+        // keys have to be handed over already qualified.
+        var joinedSources = new List<(string Alias, ITable Table)> { (firstAlias, firstTable) };
+
+        List<string> LeftKeysForNulls()
+        {
+            var keys = new List<string>();
+
+            if (currentAlias is not null)
+            {
+                // First join: MergeRows prefixes these with the alias itself.
+                keys.AddRange(firstTable.Columns);
+                return keys;
+            }
+
+            foreach (var (sourceAlias, sourceTable) in joinedSources)
+            {
+                foreach (var column in sourceTable.Columns)
+                {
+                    keys.Add($"{sourceAlias}.{column}");
+                }
+            }
+
+            return keys;
+        }
+
         // 2. Parse each JOIN clause
-        var joinPattern = @"(LEFT|RIGHT|INNER|FULL\s+OUTER|CROSS)?\s*JOIN\s+(\w+)(?:\s+(?:AS\s+)?(\w+))?\s+ON\s+(.*?)(?=(?:LEFT|RIGHT|INNER|FULL|CROSS)?\s*JOIN\b|WHERE\b|ORDER\b|LIMIT\b|GROUP\b|$)";
+        var joinPattern = @"(LEFT|RIGHT|INNER|FULL\s+OUTER|CROSS)?\s*JOIN\s+(\w+)(?:\s+(?:AS\s+)?(\w+))?\s+ON\s+(.*?)(?=(?:LEFT|RIGHT|INNER|FULL(?:\s+OUTER)?|CROSS)?\s*JOIN\b|WHERE\b|ORDER\b|LIMIT\b|GROUP\b|$)";
         var joinMatches = System.Text.RegularExpressions.Regex.Matches(
             sql, joinPattern,
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline, TimeSpan.FromSeconds(1));
@@ -2099,13 +2126,14 @@ public partial class SqlParser
             IEnumerable<Dictionary<string, object>> joined = joinTypeStr switch
             {
                 "LEFT" => JoinExecutor.ExecuteLeftJoin(currentRows, rightRows, currentAlias, joinAlias, condition, joinTable.Columns),
-                "RIGHT" => JoinExecutor.ExecuteRightJoin(currentRows, rightRows, currentAlias, joinAlias, condition, currentAlias is null ? null : firstTable.Columns),
-                var s when s.StartsWith("FULL") => JoinExecutor.ExecuteFullJoin(currentRows, rightRows, currentAlias, joinAlias, condition, leftColumns: null, joinTable.Columns),
+                "RIGHT" => JoinExecutor.ExecuteRightJoin(currentRows, rightRows, currentAlias, joinAlias, condition, LeftKeysForNulls()),
+                var s when s.StartsWith("FULL") => JoinExecutor.ExecuteFullJoin(currentRows, rightRows, currentAlias, joinAlias, condition, LeftKeysForNulls(), joinTable.Columns),
                 "CROSS" => JoinExecutor.ExecuteCrossJoin(currentRows, rightRows, currentAlias, joinAlias),
                 _ => JoinExecutor.ExecuteInnerJoin(currentRows, rightRows, currentAlias, joinAlias, condition),
             };
 
             currentRows = joined.ToList();
+            joinedSources.Add((joinAlias, joinTable));
             // Result rows already have alias-prefixed column names; prevent double-prefixing in next join
             currentAlias = null;
         }
