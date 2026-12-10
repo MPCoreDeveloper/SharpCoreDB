@@ -20,6 +20,13 @@ using SharpCoreDB.Storage;
 /// </summary>
 internal interface IUserStoreBacking
 {
+    /// <summary>
+    /// Gets a stable identity for the underlying document — the path of the file, or of the database file holding the block.
+    /// Two handles in one process that name the same database must produce the same string, which is what lets them share
+    /// one gate around their read-modify-write.
+    /// </summary>
+    string Identity { get; }
+
     /// <summary>Reads the store document.</summary>
     /// <returns>The JSON, or <see langword="null"/> when the database has no user store yet.</returns>
     string? ReadJson();
@@ -37,6 +44,9 @@ internal sealed class FileUserStoreBacking(IStorage storage, string dbPath) : IU
     private readonly string path = Path.Combine(dbPath, "users.json");
 
     /// <inheritdoc />
+    public string Identity => Path.GetFullPath(this.path);
+
+    /// <inheritdoc />
     public string? ReadJson() => storage.Read(this.path);
 
     /// <inheritdoc />
@@ -52,6 +62,9 @@ internal sealed class BlockUserStoreBacking(IStorageProvider provider) : IUserSt
 {
     /// <summary>The block holding the user store document.</summary>
     internal const string BlockName = "sys:users";
+
+    /// <inheritdoc />
+    public string Identity => Path.GetFullPath(provider.RootPath);
 
     /// <inheritdoc />
     public string? ReadJson()

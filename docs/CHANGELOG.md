@@ -112,6 +112,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A user change could be lost by a second handle.** The user store is one JSON document, so every operation is a
+  read-modify-write of the **whole document**; each handle held the copy it loaded at open, so the later write dropped the
+  other's change — a user deleted through one handle came back on the next write from the other (a resurrected account),
+  and a rotated password silently reverted to the old hash. Mutations now run under **one gate per store document** (shared
+  by every handle in the process, keyed by the file path) and re-read the document inside it; `Login`, `UserExists` and
+  `GetUsers` re-read rather than trusting the snapshot (cached-first, so the common path stays cheap). Pinned by
+  `UserManagementTests.TwoHandles_DoNotLoseEachOthersUserChanges`.
+  <br/>Scope, stated honestly: **directory storage is coherent across handles in one process**. A **single-file** handle
+  cannot see another *live* handle's write at all — the provider keeps its block registry per instance, which is true for
+  tables as much as for users — so the model there is one handle for user changes, and other handles pick them up when they
+  open the file (`SingleFileUserStore_IsManagedThroughOneHandle` pins exactly that). Two **processes** are last-writer-wins
+  on both layouts; that needs a lock outside the language.
+
 - **An auto-increment sequence no longer restarts, and a logical copy carries it.** Two halves of one thing: single-file
   storage kept its key generator in memory only — re-derived from the surviving rows on every open — so a key deleted from
   the top of the range was handed out **again**, and a copy of a table whose keys had come in with explicit ids made the

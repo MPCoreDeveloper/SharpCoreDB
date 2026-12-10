@@ -156,6 +156,14 @@ bool removed = db.DeleteUser("alice");                    // true once, false th
 `DatabaseFactory.ChangePassword`). It needs the current password and issues a fresh random salt, so an old salt+hash pair
 cannot be replayed.
 
+**Concurrency, stated plainly.** The store is one document, so a user operation is a read-modify-write of the whole thing:
+
+| Situation | Behaviour |
+|---|---|
+| Two handles on a **directory** database, one process | Coherent: mutations are serialized per document and re-read inside the gate, so deleting a user through one handle is not undone by a write from the other |
+| Two handles on a **`.scdb`** file, one process | Manage users through **one** handle: a live second handle cannot see the first one's write at all (the provider's block registry is per instance — true for tables too) and picks the changes up when it is opened |
+| Two **processes** | Last-writer-wins on both layouts; coordinate outside the database (or give each its own database) |
+
 > The user store is a **soft** authorization layer: it separates the applications and clients that share a database, not
 > people who already know the master password — anyone with it can decrypt the file.
 

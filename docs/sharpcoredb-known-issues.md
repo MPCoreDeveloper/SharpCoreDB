@@ -581,9 +581,12 @@ single-file cases in `PrimaryKeyUniquenessTests`.
 - `StorageFormatSwitcher.SwitchToScdbAsync`/`SwitchToDirectoryAsync` **do** convert when given both master passwords; the
   password-less overloads still refuse, because the switcher wraps an already-open provider and holds no password with which
   to open a second database. `ScdbMigrator` (also with both passwords) is the direct route.
-- Two handles each load the user store at open, so `CreateUser` through one handle while another is open is last-write-wins
-  — a property directory storage has always had, now shared by `.scdb`. The same applies to `DeleteUser` and
-  `ChangeUserPassword`: they are read-modify-write on the store document, not a transaction across handles.
+- Two handles each load the user store at open. **Directory storage is coherent across handles in one process**: a mutation
+  runs under a per-document gate and re-reads inside it, so a `DeleteUser`/`ChangeUserPassword` through one handle is not
+  undone by a write from another (pinned by `UserManagementTests`). A **single-file** handle cannot see another *live*
+  handle's write at all — the provider keeps its block registry per instance, tables included — so manage users through one
+  handle there; other handles pick the changes up when they open the file. Two **processes** are last-writer-wins on both
+  layouts.
 
 ---
 
