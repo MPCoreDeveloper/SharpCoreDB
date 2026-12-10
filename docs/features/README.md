@@ -118,7 +118,7 @@ See [Collation Guide](../collation/COLLATION_GUIDE.md) for complete documentatio
 ### Phase 1.3: Stored Procedures & Views
 **Status:** ✅ **Complete**
 - CREATE PROCEDURE with IN/OUT/INOUT parameters
-- CREATE VIEW and CREATE MATERIALIZED VIEW
+- CREATE VIEW (and CREATE MATERIALIZED VIEW as a declared flag — no result caching, see `docs/manual/advanced.md` §13.2)
 - EXEC command with parameter binding
 
 ### Phase 1.4: Triggers
@@ -186,7 +186,8 @@ See [Collation Guide](../collation/COLLATION_GUIDE.md) for complete documentatio
 | JOIN Collations | ✅ Complete | 1.1.2 | +1-10% | ✅ |
 | Time-Series | ✅ Complete | 1.1.1+ | 80% compression | ✅ |
 | Stored Procedures | ✅ Complete | 1.1.0+ | N/A | ✅ |
-| Views & Materialized Views | ✅ Complete | 1.1.0+ | 2-100x | ✅ |
+| Views | ✅ Complete | 1.1.0+ | 2-100x | ✅ |
+| Materialized views | ⚠️ Declared only — `MATERIALIZED` is stored and reported, results are **not** cached (the definition is re-executed per query, no `REFRESH`) | 1.1.0+ | — | ✅ |
 | Triggers | ✅ Complete | 1.1.0+ | 0-5% | ✅ |
 
 ---

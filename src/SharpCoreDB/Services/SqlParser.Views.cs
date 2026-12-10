@@ -16,6 +16,12 @@ using System.Linq;
 ///
 /// Views are virtual tables defined by a SELECT query.
 /// Querying a view rewrites the query against the base definition.
+/// <para>
+/// <c>MATERIALIZED</c> is accepted, stored and reported, but it does <b>not</b> precompute anything: a materialized view
+/// is a plain view with the flag set, re-executed for every query, and there is no <c>REFRESH</c> statement. That is the
+/// documented semantics rather than an omission — the caching that the flag implies was never implemented, and the
+/// catalogue must not claim otherwise. See <see cref="ViewInfo.IsMaterialized"/>.
+/// </para>
 /// </summary>
 public partial class SqlParser
 {
@@ -65,14 +71,13 @@ public partial class SqlParser
         if (!selectQuery.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("View definition must be a SELECT statement");
 
+        // `MATERIALIZED` is a declared hint, not a performed optimization: the engine stores the definition and re-runs
+        // it for every query. Caching was never implemented — nothing ever read the cached rows, because the query path
+        // always rewrites from the definition — so computing them at CREATE was pure cost, and it also made
+        // `CREATE MATERIALIZED VIEW` execute and validate the query: a view over a table that does not exist yet was
+        // refused here, where SQLite accepts it. The flag is still stored, persisted and reported, and
+        // ViewInfo.IsMaterialized documents exactly that.
         var view = new ViewDefinition(viewName, selectQuery, materialized);
-
-        // If materialized, eagerly compute and cache the results
-        if (materialized)
-        {
-            var viewParts = selectQuery.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            view = view with { CachedResults = ExecuteSelectQuery(selectQuery, viewParts, false), LastRefresh = DateTime.UtcNow };
-        }
 
         lock (_viewLock)
         {
@@ -195,9 +200,18 @@ public partial class SqlParser
 /// <param name="IsMaterialized">Whether results are pre-computed and cached.</param>
 public sealed record ViewDefinition(string Name, string SelectQuery, bool IsMaterialized)
 {
-    /// <summary>Gets or sets cached results for materialized views.</summary>
+    /// <summary>
+    /// Cached results for materialized views — <b>reserved</b>: nothing populates or reads this member. A view declared
+    /// <c>MATERIALIZED</c> is stored as its definition and re-executed for every query
+    /// (<c>CREATE MATERIALIZED VIEW</c> is the same registration as <c>CREATE VIEW</c> plus the flag); precomputing was
+    /// never implemented, so the catalogue reports the flag as declared rather than implying that a cached snapshot
+    /// exists.
+    /// </summary>
     public List<Dictionary<string, object>>? CachedResults { get; init; }
 
-    /// <summary>Gets or sets when the materialized view was last refreshed.</summary>
+    /// <summary>
+    /// Gets or sets when the materialized view was last refreshed — <b>reserved</b>, like <see cref="CachedResults"/>:
+    /// there is no refresh, so it stays <see langword="null"/>.
+    /// </summary>
     public DateTime? LastRefresh { get; init; }
 }

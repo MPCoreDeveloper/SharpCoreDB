@@ -38,7 +38,9 @@ var result = db.ExecuteSQL("EXEC transfer_funds(1, 2, 100.00)");
 
 ## 13.2 Views & materialized views
 
-Views act as virtual tables; materialized views pre-compute results:
+Views act as virtual tables; `CREATE MATERIALIZED VIEW` is accepted, stored and reported (its `MATERIALIZED` flag is part
+of the view's metadata) but it does **not** precompute anything — the definition is re-executed for every query and there
+is no `REFRESH` statement. Materialize into a table if you need a snapshot:
 
 ```sql
 CREATE VIEW active_users AS

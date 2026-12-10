@@ -10,9 +10,9 @@ namespace SharpCoreDB.DataStructures;
 /// metadata contract had no record for anything else).
 /// <para>
 /// The definition is the <c>SELECT</c> the view was created with, and the columns are derived from it statically by
-/// <see cref="Services.SqlViewColumns"/> — the query is never executed to describe it. A view is not persisted
-/// today: it lives in the database's parser for the lifetime of the process, which
-/// <see cref="Interfaces.IMetadataProvider.GetViews"/> documents.
+/// <see cref="Services.SqlViewColumns"/> — the query is never executed to describe it. A view is persisted with the
+/// database's catalogue (the <c>catalog</c> key in the directory metadata document, the <c>sys:catalog</c> block for
+/// single-file storage) and re-seeded into the parser when it is created, so a reopened database reports it again.
 /// </para>
 /// </summary>
 public sealed record ViewInfo
@@ -23,7 +23,14 @@ public sealed record ViewInfo
     /// <summary>The <c>SELECT</c> the view is defined by, without its trailing semicolon.</summary>
     public required string Definition { get; init; }
 
-    /// <summary>Whether the view was created <c>MATERIALIZED</c> (results cached at creation time).</summary>
+    /// <summary>
+    /// Whether the view was declared <c>MATERIALIZED</c>.
+    /// <para>
+    /// A <b>declared</b> flag, not a runtime promise: the engine stores the definition and re-runs it for every query, so
+    /// no result is ever cached and there is no <c>REFRESH</c> statement. Reported as declared because that is what the
+    /// DDL said — a client that needs precomputed results should materialize them into a table.
+    /// </para>
+    /// </summary>
     public bool IsMaterialized { get; init; }
 
     /// <summary>

@@ -13,6 +13,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > constraint set and the catalog, single-file storage enforces CHECK for the first time, and the stored-procedure
 > registry is no longer process-wide.
 
+### Changed
+
+- **`CREATE MATERIALIZED VIEW` no longer pretends to materialize.** The statement stored the definition **and** ran the
+  query once, caching the rows in a member nothing ever read: the query path has always re-executed the definition, so
+  the cache paid for a full `SELECT` at CREATE time and bought nothing — and it made the statement execute and validate
+  its query, so a view over a table that does not exist yet was rejected where SQLite accepts it and fails at use.
+  `MATERIALIZED` is now a **declared** flag end to end: stored, persisted, reported by `IMetadataProvider.GetViews()`,
+  and documented as "not cached, no `REFRESH`" (`ViewInfo.IsMaterialized`, `manual/advanced.md` §13.2,
+  `features/README.md`, `FEATURE_MATRIX.md`), with `ViewDefinition.CachedResults`/`LastRefresh` marked reserved. Pinned by
+  `MaterializedViewSemanticsTests` — a materialized view sees rows inserted after it was created (the canary that keeps a
+  future cache from landing without a refresh), and a view over a missing table is accepted at CREATE and fails at query
+  (that one failed before).
+
 ### Fixed
 
 - **A CHECK constraint, a view and a stored procedure now survive a reopen — and single-file storage enforces CHECK at
