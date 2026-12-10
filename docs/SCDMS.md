@@ -42,7 +42,7 @@ project left in this solution (`SharpCoreDB.sln` / `SharpCoreDB.slnx`).
 
 **Verified 2026-12-10** against SCDMS `1.x` (which pins **`SharpCoreDB` 2.3.6** for the engine, the ADO.NET
 provider, `SharpCoreDB.Client` and `SharpCoreDB.Aspire.Hosting`) and against this repository's `master`
-(`2.3.9`). SCDMS states its requirements in
+(`2.3.10`). SCDMS states its requirements in
 [ADR-0004](https://github.com/MPCoreDeveloper/SCDMS/blob/main/docs/adr/0004-capability-contract.md) and in
 `CapabilityContractBuilder`; this section maps each of them to the contract that serves it here.
 
@@ -83,14 +83,14 @@ Every method SCDMS can reach is implemented — `DatabaseService` overrides all 
    (#566, 2.3.6) and every removal path rolls the storage transaction back, with a 30-minute reaper for a client
    that vanishes (#563, 2.3.5).
 3. **The assembly identity is back on the line.** `AssemblyVersion` is `2.3.0.0` and `FileVersion` derives from the
-   package version (`2.3.9`) since 2.3.9; until then the identity was stale at `2.2.0.0` while `Version`/`FileVersion`
+   package version (`2.3.10`) since 2.3.9; until then the identity was stale at `2.2.0.0` while `Version`/`FileVersion`
    moved, which is why SCDMS resolves the engine version from the informational version first and keeps an embedded
    fallback (ADR-0004). The identity moves with a major.minor line, never with a patch, so a 2.3.x upgrade does not
    change what an already-compiled consumer's reference resolves to.
 
-### What is in 2.3.9 and later
+### What is in 2.3.10 and later
 
-The 2026-12-10 work shipped in **2.3.9**: the whole catalogue persists (CHECK constraints, views, stored procedures,
+The 2026-12-10 catalog work shipped in **2.3.9**, and **2.3.10** is a log-hygiene patch on top of it (`ExecuteQuery` no longer writes a result value into the batch log): the whole catalogue persists (CHECK constraints, views, stored procedures,
 declared index definitions) on both layouts, the **built vector index is serialized** with a fingerprint of the vector
 column and restored on open, a cross-layout migration became a real logical copy that takes both master passwords, an
 existing database's password can be changed in place, single-file storage gained `UNIQUE` enforcement, a user store and a

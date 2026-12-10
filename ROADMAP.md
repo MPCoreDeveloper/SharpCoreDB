@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**Last updated: 2.3.9 · 2026-12-10 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
+**Last updated: 2.3.10 · 2026-12-10 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
 
 </div>
 
@@ -172,6 +172,16 @@
   open — every session-removal path rolls it back, and a reaper now runs the expiry sweep that nothing
   scheduled before.
 
+### v2.3.10 — log hygiene (2026-12-10)
+
+`SingleFileDatabase.ExecuteQuery` wrote the first row's column name **and its value** into the batch log when batch logging
+was enabled, so any query result could put a caller's data into a log file. It now reports only whether the result set
+carries data (`result set contains data` / `result set is empty`) — the same rule 2.3.7's log-forging sweep applied to
+statements. Closes CodeQL alerts **156** (clear-text storage of sensitive information) and **157** (exposure of private
+information), which both pointed at that line; landed as PR #657.
+
+> Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.10]`.
+
 ### v2.3.9 — catalog persistence, vector-index artifacts and honest projections (2026-12-10)
 
 A schema object that only the creating session can see is not schema, and a migration that reports success on an empty
@@ -281,9 +291,9 @@ chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule
   reports the beam, the nodes it visited and the distances it computed.
 - ⬜ A sealed-artifact **store** (the reader verifies; nothing persists the shards yet)
 
-### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.9)
+### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.10)
 >> **Branch model:** **`master` is the net11.0 / C# 15 line** (promoted 2026-10-10 —
->> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.9**. The v2.0 stable packages stay on
+>> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.10**. The v2.0 stable packages stay on
 >> **net10.0 / C# 14**, parked on `release/v2.0` and built by `ci-net10.yml`.
 
 - ✅ Runtime Async enabled on **every** net11.0 project (one definition in `Directory.Build.targets`)

@@ -5,6 +5,21 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.10] - 2026-12-10
+
+> **A log-hygiene patch.** Two CodeQL alerts — 156 (*clear-text storage of sensitive information*) and 157 (*exposure of
+> private information*) — pointed at the same debug line in `ExecuteQuery`: when batch logging was enabled it wrote the
+> first row's column name **and its value** into the log. It now reports only whether the result set carries data.
+
+### Fixed
+
+- **A row value no longer reaches a log line.** `SingleFileDatabase.ExecuteQuery` wrote `first row first value:
+  key=…, value=…` to the batch log (gated by `SCDB_BATCH_LOG`), so any query result could put a caller's data into a log
+  file. It now writes `result set contains data` or `result set is empty` and nothing else — the same rule the 2.3.7
+  log-forging sweep applied to statements (a class plus a length, never the text). Landed as PR **#657**, the stronger of
+  the two autofix proposals; **#656**, which redacted only the value, is closed as superseded because both alerts point at
+  the same line. CodeQL closes both alerts on its next analysis of `master`.
+
 ## [2.3.9] - 2026-12-10
 
 > **The catalog-persistence release.** A CHECK constraint, a view and a stored procedure were schema objects that only

@@ -1,12 +1,19 @@
 # SharpCoreDB Project Status
 
-**Version:** 2.3.9 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
-**Status:** ✅ v2.3.9 released on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
+**Version:** 2.3.10 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
+**Status:** ✅ v2.3.10 released on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
 **Last Updated:** December 10, 2026
 
 ## Current Status
 
-The **current release is `2.3.9` (2026-12-10)** — the catalog-persistence release. A schema object that only the creating
+The **current release is `2.3.10` (2026-12-10)** — a **log-hygiene patch**. `SingleFileDatabase.ExecuteQuery` wrote the
+first row's column name **and its value** into the batch log when batch logging was enabled, so any query result could put a
+caller's data into a log file; it now reports only whether the result set carries data (`result set contains data` /
+`result set is empty`). That closes CodeQL alerts **156** (*clear-text storage of sensitive information*) and **157**
+(*exposure of private information*), which both pointed at that line, and landed as PR **#657**. Notes:
+[`CHANGELOG.md`](CHANGELOG.md) › `[2.3.10]`.
+
+The **previous release was `2.3.9` (2026-12-10)** — the catalog-persistence release. A schema object that only the creating
 session could see is not schema, and a migration that reports success on an empty database is worse than none:
 
 - **The catalogue survives a reopen.** CHECK constraints (column- and table-level), views, stored procedures and declared
@@ -224,7 +231,7 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
   `SharpCoreDB.HybridSearch` and `SharpCoreDB.Aspire.Hosting` ship on this line for the first time
 - ✅ **2.1.0 was published from `master`, and `2.1.1` followed as a patch (2026-10-25)** — the publish
   trigger is the `push: branches: [master]` job in `.github/workflows/ci.yml`, which packs and pushes the
-  28 packages; `2.3.9` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
+  28 packages; `2.3.10` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
 - ✅ **Linux/macOS data-integrity defect fixed** — the AES-GCM cipher caches were shared across threads,
   which is only safe on Windows (dotnet/runtime#53320); they are thread-affine now, so concurrent
   encryption cannot corrupt a cipher's native state or repeat a nonce off Windows

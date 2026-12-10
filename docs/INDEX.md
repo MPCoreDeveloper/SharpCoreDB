@@ -1,6 +1,6 @@
 # SharpCoreDB Documentation Index
 
-**Status:** Active documentation set (`2.3.9` — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
+**Status:** Active documentation set (`2.3.10` — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
 
 ## 0. Manual (start here)
 
@@ -23,7 +23,8 @@ guide explaining when SharpCoreDB is fastest.
 
 ## 0b. Release notes
 
-- `CHANGELOG.md` — **authoritative release history**; `[2.3.9]` (catalog persistence, vector-index artifacts, migration
+- `CHANGELOG.md` — **authoritative release history**; `[2.3.10]` (log hygiene: a query result's value no longer reaches the
+batch log — CodeQL 156/157), `[2.3.9]` (catalog persistence, vector-index artifacts, migration
 and password change, single-file parity, the dependency policy and the projection/join fixes), `[2.3.7]` (hardening, log hygiene, the `.scdb` header fix and
   the Operate surface), `[2.3.6]` (the #566 session-close fix), `[2.3.5]` (the #563 session-removal fix), `[2.3.4]`
   (toolchain/tests/CI), `[2.3.3]` (server-mode correctness, #553–#560), `[2.3.2]` (container release path, #550),

@@ -1,8 +1,8 @@
-# SharpCoreDB Feature Matrix (2.3.9)
+# SharpCoreDB Feature Matrix (2.3.10)
 
-> Consolidated feature coverage by package, current for **2.3.9** (`master`, net11.0 / C# 15);
+> Consolidated feature coverage by package, current for **2.3.10** (`master`, net11.0 / C# 15);
 > the v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
-> Status at 2.3.9 (2026-12-10): core suite **3 516 / 0 failed / 1 skipped**, server integration
+> Status at 2.3.10 (2026-12-10): core suite **3 516 / 0 failed / 1 skipped**, server integration
 > **408 / 0 / 0**, all 17 test projects **5 772 / 0 failed / 1 skipped**, `SharpCoreDB.CI.slnf` **0 errors** ·
 > Native AOT smoke verified (exit 0) · no deprecated, vulnerable or outdated package in `SharpCoreDB.sln`.
 > 2.3.9 carries the catalog persistence (CHECK/views/procedures/index definitions), the persisted vector-index artifact,
@@ -142,7 +142,7 @@
 - **Native AOT smoke test** publishes and runs successfully (CREATE/INSERT/query/StructRow/reopen, exit 0)
 - 2.x is **drop-in backward compatible** with 1.9.x — no public API breaking changes; 2.3.x add
   members and proto fields, they remove none
-- **.NET 11 / C# 15 is the `master` line (2.3.9)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
+- **.NET 11 / C# 15 is the `master` line (2.3.10)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
 - **A studio consumes it end to end:** SCDMS pins the 2.3.x packages and every contract it advertises is verified —
   see [`SCDMS.md`](SCDMS.md)
 

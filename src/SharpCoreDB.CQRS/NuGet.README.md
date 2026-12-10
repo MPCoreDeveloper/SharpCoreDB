@@ -1,6 +1,6 @@
-# SharpCoreDB.CQRS 2.3.9
+# SharpCoreDB.CQRS 2.3.10
 
-> Current package version **2.3.9**; the release notes below describe the version they name.
+> Current package version **2.3.10**; the release notes below describe the version they name.
 CQRS and outbox primitives for `SharpCoreDB`.
 
 

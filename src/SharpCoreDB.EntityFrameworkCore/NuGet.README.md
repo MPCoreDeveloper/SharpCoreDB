@@ -1,6 +1,6 @@
-# SharpCoreDB.EntityFrameworkCore 2.3.9
+# SharpCoreDB.EntityFrameworkCore 2.3.10
 
-> Current package version **2.3.9**; the release notes below describe the version they name.
+> Current package version **2.3.10**; the release notes below describe the version they name.
 **Entity Framework Core Provider for SharpCoreDB**
 
 Full EF Core integration with SharpCoreDB's encryption and performance for modern .NET applications.
