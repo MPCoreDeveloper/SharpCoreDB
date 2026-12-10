@@ -71,60 +71,91 @@ public static class JoinExecutor
     /// Executes a LEFT OUTER JOIN between two table result sets.
     /// Returns all left rows + matched right rows (nulls for unmatched right).
     /// </summary>
+    /// <param name="leftRows">Left table rows.</param>
+    /// <param name="rightRows">Right table rows.</param>
+    /// <param name="leftAlias">Left table alias for column prefixing.</param>
+    /// <param name="rightAlias">Right table alias for column prefixing.</param>
+    /// <param name="onCondition">Join condition evaluator.</param>
+    /// <param name="rightColumns">
+    /// The right side's column names, used to emit NULL placeholders when the right side has <b>no rows at all</b>: without
+    /// them an empty right table produces left-only rows, and a projection of <c>right_alias.column</c> then resolves to
+    /// nothing instead of to <c>NULL</c> (the SQLite answer). <see cref="Services.AstExecutor"/> already carries this for the
+    /// derived-table path; this is the same rule for the legacy join path.
+    /// </param>
+    /// <returns>Streaming iterator of joined rows.</returns>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static IEnumerable<Dictionary<string, object>> ExecuteLeftJoin(
         IEnumerable<Dictionary<string, object>> leftRows,
         IEnumerable<Dictionary<string, object>> rightRows,
         string? leftAlias,
         string? rightAlias,
-        Func<Dictionary<string, object>, Dictionary<string, object>, bool> onCondition)
+        Func<Dictionary<string, object>, Dictionary<string, object>, bool> onCondition,
+        IReadOnlyList<string>? rightColumns = null)
     {
         var leftList = leftRows as List<Dictionary<string, object>> ?? leftRows.ToList();
         var rightList = rightRows as List<Dictionary<string, object>> ?? rightRows.ToList();
 
         return leftList.Count > HashJoinThreshold || rightList.Count > HashJoinThreshold
-            ? ExecuteHashJoin(leftList, rightList, leftAlias, rightAlias, onCondition, JoinType.Left)
-            : ExecuteNestedLoopJoin(leftList, rightList, leftAlias, rightAlias, onCondition, JoinType.Left);
+            ? ExecuteHashJoin(leftList, rightList, leftAlias, rightAlias, onCondition, JoinType.Left, leftColumns: null, rightColumns)
+            : ExecuteNestedLoopJoin(leftList, rightList, leftAlias, rightAlias, onCondition, JoinType.Left, leftColumns: null, rightColumns);
     }
 
     /// <summary>
     /// Executes a RIGHT OUTER JOIN between two table result sets.
     /// Returns all right rows + matched left rows (nulls for unmatched left).
     /// </summary>
+    /// <param name="leftRows">Left table rows.</param>
+    /// <param name="rightRows">Right table rows.</param>
+    /// <param name="leftAlias">Left table alias for column prefixing.</param>
+    /// <param name="rightAlias">Right table alias for column prefixing.</param>
+    /// <param name="onCondition">Join condition evaluator.</param>
+    /// <param name="leftColumns">The left side's column names, for NULL placeholders when the left side has no rows.</param>
+    /// <returns>Streaming iterator of joined rows.</returns>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static IEnumerable<Dictionary<string, object>> ExecuteRightJoin(
         IEnumerable<Dictionary<string, object>> leftRows,
         IEnumerable<Dictionary<string, object>> rightRows,
         string? leftAlias,
         string? rightAlias,
-        Func<Dictionary<string, object>, Dictionary<string, object>, bool> onCondition)
+        Func<Dictionary<string, object>, Dictionary<string, object>, bool> onCondition,
+        IReadOnlyList<string>? leftColumns = null)
     {
         var leftList = leftRows as List<Dictionary<string, object>> ?? leftRows.ToList();
         var rightList = rightRows as List<Dictionary<string, object>> ?? rightRows.ToList();
 
         return leftList.Count > HashJoinThreshold || rightList.Count > HashJoinThreshold
-            ? ExecuteHashJoin(leftList, rightList, leftAlias, rightAlias, onCondition, JoinType.Right)
-            : ExecuteNestedLoopJoin(leftList, rightList, leftAlias, rightAlias, onCondition, JoinType.Right);
+            ? ExecuteHashJoin(leftList, rightList, leftAlias, rightAlias, onCondition, JoinType.Right, leftColumns)
+            : ExecuteNestedLoopJoin(leftList, rightList, leftAlias, rightAlias, onCondition, JoinType.Right, leftColumns);
     }
 
     /// <summary>
     /// Executes a FULL OUTER JOIN between two table result sets.
     /// Returns all rows from both sides (nulls for unmatched).
     /// </summary>
+    /// <param name="leftRows">Left table rows.</param>
+    /// <param name="rightRows">Right table rows.</param>
+    /// <param name="leftAlias">Left table alias for column prefixing.</param>
+    /// <param name="rightAlias">Right table alias for column prefixing.</param>
+    /// <param name="onCondition">Join condition evaluator.</param>
+    /// <param name="leftColumns">The left side's column names, for NULL placeholders when the left side has no rows.</param>
+    /// <param name="rightColumns">The right side's column names, for NULL placeholders when the right side has no rows.</param>
+    /// <returns>Streaming iterator of joined rows.</returns>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static IEnumerable<Dictionary<string, object>> ExecuteFullJoin(
         IEnumerable<Dictionary<string, object>> leftRows,
         IEnumerable<Dictionary<string, object>> rightRows,
         string? leftAlias,
         string? rightAlias,
-        Func<Dictionary<string, object>, Dictionary<string, object>, bool> onCondition)
+        Func<Dictionary<string, object>, Dictionary<string, object>, bool> onCondition,
+        IReadOnlyList<string>? leftColumns = null,
+        IReadOnlyList<string>? rightColumns = null)
     {
         var leftList = leftRows as List<Dictionary<string, object>> ?? leftRows.ToList();
         var rightList = rightRows as List<Dictionary<string, object>> ?? rightRows.ToList();
 
         return leftList.Count > HashJoinThreshold || rightList.Count > HashJoinThreshold
-            ? ExecuteHashJoin(leftList, rightList, leftAlias, rightAlias, onCondition, JoinType.Full)
-            : ExecuteNestedLoopJoin(leftList, rightList, leftAlias, rightAlias, onCondition, JoinType.Full);
+            ? ExecuteHashJoin(leftList, rightList, leftAlias, rightAlias, onCondition, JoinType.Full, leftColumns, rightColumns)
+            : ExecuteNestedLoopJoin(leftList, rightList, leftAlias, rightAlias, onCondition, JoinType.Full, leftColumns, rightColumns);
     }
 
     /// <summary>
@@ -149,7 +180,7 @@ public static class JoinExecutor
         {
             foreach (var rightRow in rightList)
             {
-                yield return MergeRows(leftRow, rightRow, leftAlias, rightAlias, sampleLeft, sampleRight);
+                yield return MergeRows(leftRow, rightRow, leftAlias, rightAlias, sampleLeft, sampleRight, null, null);
             }
         }
     }
@@ -171,7 +202,9 @@ public static class JoinExecutor
         string? leftAlias,
         string? rightAlias,
         Func<Dictionary<string, object>, Dictionary<string, object>, bool> onCondition,
-        JoinType joinType)
+        JoinType joinType,
+        IReadOnlyList<string>? leftColumns = null,
+        IReadOnlyList<string>? rightColumns = null)
     {
         // Determine build/probe sides (smaller table for hash build)
         bool buildLeft = leftRows.Count <= rightRows.Count;
@@ -216,7 +249,7 @@ public static class JoinExecutor
                         foundMatch = true;
                         matchedBuildRows.Add(buildRow);
                         matchedProbeRows.Add(probeRow);
-                        yield return MergeRows(leftRow, rightRow, leftAlias, rightAlias, sampleLeftRow, sampleRightRow);
+                        yield return MergeRows(leftRow, rightRow, leftAlias, rightAlias, sampleLeftRow, sampleRightRow, leftColumns, rightColumns);
                     }
                 }
             }
@@ -224,13 +257,13 @@ public static class JoinExecutor
             // LEFT/FULL JOIN: Emit unmatched probe rows if probing right side
             if (!foundMatch && (joinType is JoinType.Left or JoinType.Full) && !buildLeft)
             {
-                yield return MergeRows(probeRow, null, leftAlias, rightAlias, sampleLeftRow, sampleRightRow);
+                yield return MergeRows(probeRow, null, leftAlias, rightAlias, sampleLeftRow, sampleRightRow, leftColumns, rightColumns);
             }
 
             // RIGHT/FULL JOIN: Emit unmatched probe rows if probing left side
             if (!foundMatch && (joinType is JoinType.Right or JoinType.Full) && buildLeft)
             {
-                yield return MergeRows(null, probeRow, leftAlias, rightAlias, sampleLeftRow, sampleRightRow);
+                yield return MergeRows(null, probeRow, leftAlias, rightAlias, sampleLeftRow, sampleRightRow, leftColumns, rightColumns);
             }
         }
 
@@ -241,7 +274,7 @@ public static class JoinExecutor
             {
                 if (!matchedBuildRows.Contains(buildRow))
                 {
-                    yield return MergeRows(buildRow, null, leftAlias, rightAlias, sampleLeftRow, sampleRightRow);
+                    yield return MergeRows(buildRow, null, leftAlias, rightAlias, sampleLeftRow, sampleRightRow, leftColumns, rightColumns);
                 }
             }
         }
@@ -253,7 +286,7 @@ public static class JoinExecutor
             {
                 if (!matchedBuildRows.Contains(buildRow))
                 {
-                    yield return MergeRows(null, buildRow, leftAlias, rightAlias, sampleLeftRow, sampleRightRow);
+                    yield return MergeRows(null, buildRow, leftAlias, rightAlias, sampleLeftRow, sampleRightRow, leftColumns, rightColumns);
                 }
             }
         }
@@ -275,7 +308,9 @@ public static class JoinExecutor
         string? leftAlias,
         string? rightAlias,
         Func<Dictionary<string, object>, Dictionary<string, object>, bool> onCondition,
-        JoinType joinType)
+        JoinType joinType,
+        IReadOnlyList<string>? leftColumns = null,
+        IReadOnlyList<string>? rightColumns = null)
     {
         HashSet<Dictionary<string, object>> matchedLeftRows = [];
         HashSet<Dictionary<string, object>> matchedRightRows = [];
@@ -296,14 +331,14 @@ public static class JoinExecutor
                     foundMatch = true;
                     matchedLeftRows.Add(leftRow);
                     matchedRightRows.Add(rightRow);
-                    yield return MergeRows(leftRow, rightRow, leftAlias, rightAlias, sampleLeftRow, sampleRightRow);
+                    yield return MergeRows(leftRow, rightRow, leftAlias, rightAlias, sampleLeftRow, sampleRightRow, leftColumns, rightColumns);
                 }
             }
 
             // LEFT/FULL JOIN: Emit unmatched left rows with NULL placeholders for right columns
             if (!foundMatch && (joinType is JoinType.Left or JoinType.Full))
             {
-                yield return MergeRows(leftRow, null, leftAlias, rightAlias, sampleLeftRow, sampleRightRow);
+                yield return MergeRows(leftRow, null, leftAlias, rightAlias, sampleLeftRow, sampleRightRow, leftColumns, rightColumns);
             }
         }
 
@@ -314,7 +349,7 @@ public static class JoinExecutor
             {
                 if (!matchedRightRows.Contains(rightRow))
                 {
-                    yield return MergeRows(null, rightRow, leftAlias, rightAlias, sampleLeftRow, sampleRightRow);
+                    yield return MergeRows(null, rightRow, leftAlias, rightAlias, sampleLeftRow, sampleRightRow, leftColumns, rightColumns);
                 }
             }
         }
@@ -336,7 +371,9 @@ public static class JoinExecutor
         string? leftAlias,
         string? rightAlias,
         Dictionary<string, object>? sampleLeftRow,
-        Dictionary<string, object>? sampleRightRow)
+        Dictionary<string, object>? sampleRightRow,
+        IReadOnlyList<string>? leftColumns,
+        IReadOnlyList<string>? rightColumns)
     {
         Dictionary<string, object> result = [];
 
@@ -351,10 +388,12 @@ public static class JoinExecutor
                 result[columnName] = value;
             }
         }
-        else if (sampleLeftRow is not null)
+        else if (sampleLeftRow is not null || leftColumns is not null)
         {
-            // ✅ RIGHT/FULL JOIN: Add NULL placeholders for left table columns
-            foreach (var key in sampleLeftRow.Keys)
+            // ✅ RIGHT/FULL JOIN: Add NULL placeholders for left table columns. The sample row is the usual source; when the
+            // left side has no rows at all the declared columns answer instead, so an empty side still produces its keys.
+            IEnumerable<string> leftKeys = sampleLeftRow is not null ? sampleLeftRow.Keys : leftColumns!;
+            foreach (var key in leftKeys)
             {
                 string columnName = string.IsNullOrEmpty(leftAlias)
                     ? key
@@ -374,10 +413,12 @@ public static class JoinExecutor
                 result[columnName] = value;
             }
         }
-        else if (sampleRightRow is not null)
+        else if (sampleRightRow is not null || rightColumns is not null)
         {
-            // ✅ LEFT/FULL JOIN: Add NULL placeholders for right table columns
-            foreach (var key in sampleRightRow.Keys)
+            // ✅ LEFT/FULL JOIN: Add NULL placeholders for right table columns, from the sample row or — when the right side
+            // has no rows at all — from its declared columns, so `v.title` is NULL instead of absent.
+            IEnumerable<string> rightKeys = sampleRightRow is not null ? sampleRightRow.Keys : rightColumns!;
+            foreach (var key in rightKeys)
             {
                 string columnName = string.IsNullOrEmpty(rightAlias)
                     ? key

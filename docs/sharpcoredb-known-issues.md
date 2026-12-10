@@ -606,13 +606,13 @@ single-file cases in `PrimaryKeyUniquenessTests`.
 > (`upper(name) AS n`) and columns that merely hold `NULL` are unaffected. Pinned by `ViewMissingColumnTests` — **all 4
 > cases failed before** (both layouts, view and table).
 >
-> The rule's exact scope, so it is not read as more than it is: it refuses an **unqualified** name the row does not carry,
-> which is what "the view does not project it" looks like. A **qualified** reference (`SELECT v.company_id`) keeps the
-> `NULL` 2.3.7 returned, because a join materializes only the columns its `ON` matched and the row shape is therefore not
-> authoritative — refusing there broke 6 EF Core `Include`/split-query cases that pass on 2.3.7. A SELECT-list literal
-> (`SELECT 1`, `'x'`, `NULL`) is a value and is now projected as one by both paths; it used to be looked up as a column and
-> projected `NULL`, and the rule then refused it as `no such column: 1`. Both shapes are pinned by
-> `ViewMissingColumnTests` (+4 cases, both layouts).
+> The rule's exact scope, so it is not read as more than it is: it refuses a name the row does not carry — bare **or
+> qualified** — which is what "the view does not project it" looks like. 2.3.8 first scoped it to unqualified names only,
+> because a qualified reference could be unresolvable for a reason that was the engine's fault; that fault is fixed (part 13
+> and `internals/DERIVED_TABLE_PROJECTION_PLAN.md`): an outer join's empty side now contributes its declared columns as
+> `NULL`, and a JOIN after a derived `FROM (SELECT …)` is executed instead of dropped. A SELECT-list literal (`SELECT 1`,
+> `'x'`, `NULL`) is a value and is projected as one by both paths. Both shapes are pinned by `ViewMissingColumnTests` and
+> `JoinProjectionColumnTests` (both layouts).
 >
 > Hardening done in the same pass, each with its own pin:
 >

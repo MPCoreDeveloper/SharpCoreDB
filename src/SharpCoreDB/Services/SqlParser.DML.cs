@@ -2098,9 +2098,9 @@ public partial class SqlParser
             // Execute the join
             IEnumerable<Dictionary<string, object>> joined = joinTypeStr switch
             {
-                "LEFT" => JoinExecutor.ExecuteLeftJoin(currentRows, rightRows, currentAlias, joinAlias, condition),
-                "RIGHT" => JoinExecutor.ExecuteRightJoin(currentRows, rightRows, currentAlias, joinAlias, condition),
-                var s when s.StartsWith("FULL") => JoinExecutor.ExecuteFullJoin(currentRows, rightRows, currentAlias, joinAlias, condition),
+                "LEFT" => JoinExecutor.ExecuteLeftJoin(currentRows, rightRows, currentAlias, joinAlias, condition, joinTable.Columns),
+                "RIGHT" => JoinExecutor.ExecuteRightJoin(currentRows, rightRows, currentAlias, joinAlias, condition, currentAlias is null ? null : firstTable.Columns),
+                var s when s.StartsWith("FULL") => JoinExecutor.ExecuteFullJoin(currentRows, rightRows, currentAlias, joinAlias, condition, leftColumns: null, joinTable.Columns),
                 "CROSS" => JoinExecutor.ExecuteCrossJoin(currentRows, rightRows, currentAlias, joinAlias),
                 _ => JoinExecutor.ExecuteInnerJoin(currentRows, rightRows, currentAlias, joinAlias, condition),
             };
@@ -3264,56 +3264,76 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             return [];
         }
 
+        List<Dictionary<string, object>> result;
+        string leftAliasForTemplate;
+        string leftNameForTemplate;
+        IReadOnlyList<string>? leftDeclaredColumns;
+        ITable? leftTable = null;
+
         if (from.Subquery is not null)
         {
             var rows = ExecuteSelect(from.Subquery);
             var alias = string.IsNullOrWhiteSpace(from.Alias) ? null : from.Alias;
-            if (alias is null)
-            {
-                return rows;
-            }
 
-            return [.. rows.Select(row =>
-            {
-                var qualified = new Dictionary<string, object>(row.Count * 2, StringComparer.OrdinalIgnoreCase);
-                foreach (var (key, value) in row)
+            // A derived table re-qualifies its own output with its alias, so a qualified reference is an exact key.
+            result = alias is null
+                ? rows
+                : [.. rows.Select(row =>
                 {
-                    var dot = key.LastIndexOf('.');
-                    var bare = dot >= 0 && dot < key.Length - 1 ? key[(dot + 1)..] : key;
-                    bare = bare.Trim('`', '"', '[', ']');
-                    qualified[$"{alias}.{bare}"] = value;
-                    qualified[bare] = value;
-                }
+                    var qualified = new Dictionary<string, object>(row.Count * 2, StringComparer.OrdinalIgnoreCase);
+                    foreach (var (key, value) in row)
+                    {
+                        var dot = key.LastIndexOf('.');
+                        var bare = dot >= 0 && dot < key.Length - 1 ? key[(dot + 1)..] : key;
+                        bare = bare.Trim('`', '"', '[', ']');
+                        qualified[$"{alias}.{bare}"] = value;
+                        qualified[bare] = value;
+                    }
 
-                return qualified;
-            })];
-        }
+                    return qualified;
+                })];
 
-        if (!_tables.TryGetValue(from.TableName, out var table))
-        {
-            throw new InvalidOperationException($"Table '{from.TableName}' does not exist.");
-        }
-
-        // ✅ AUTO-ROWID: Use SelectIncludingRowId when _rowid is explicitly requested
-        bool requestsRowId = columns.Any(c =>
-            c.Name.Contains(
-                Constants.PersistenceConstants.InternalRowIdColumnName,
-                StringComparison.OrdinalIgnoreCase));
-
-        List<Dictionary<string, object>> tableRows;
-        if (requestsRowId && table is Table tableWithRowId && tableWithRowId.HasInternalRowId)
-        {
-            tableRows = tableWithRowId.SelectIncludingRowId(
-                where: null, orderBy: null, asc: true, _noEncrypt);
+            // The JOINs below are executed for a derived FROM too. This branch used to return here, which dropped the join:
+            // `FROM (SELECT …) c0 LEFT JOIN t v` answered with the derived columns only and `v.*` resolved to nothing.
+            leftAliasForTemplate = alias ?? string.Empty;
+            leftNameForTemplate = leftAliasForTemplate;
+            leftDeclaredColumns = [.. from.Subquery.Columns.Select(static c => c.Alias ?? c.Name)];
         }
         else
         {
-            tableRows = table.Select(where: null, orderBy: null, asc: true, _noEncrypt);
+            if (!_tables.TryGetValue(from.TableName, out var table))
+            {
+                throw new InvalidOperationException($"Table '{from.TableName}' does not exist.");
+            }
+
+            // ✅ AUTO-ROWID: Use SelectIncludingRowId when _rowid is explicitly requested
+            bool requestsRowId = columns.Any(c =>
+                c.Name.Contains(
+                    Constants.PersistenceConstants.InternalRowIdColumnName,
+                    StringComparison.OrdinalIgnoreCase));
+
+            List<Dictionary<string, object>> tableRows;
+            if (requestsRowId && table is Table tableWithRowId && tableWithRowId.HasInternalRowId)
+            {
+                tableRows = tableWithRowId.SelectIncludingRowId(
+                    where: null, orderBy: null, asc: true, _noEncrypt);
+            }
+            else
+            {
+                tableRows = table.Select(where: null, orderBy: null, asc: true, _noEncrypt);
+            }
+
+            var tableAlias = string.IsNullOrWhiteSpace(from.Alias) ? from.TableName : from.Alias;
+
+            result = tableRows.Select(row => QualifyRow(row, tableAlias, from.TableName)).ToList();
+            leftAliasForTemplate = tableAlias;
+            leftNameForTemplate = from.TableName;
+            leftTable = table;
+
+            // Read only when a RIGHT join actually needs placeholders: a strict ITable mock in a unit test need not wire
+            // `Columns` for a query that never samples an empty side.
+            leftDeclaredColumns = null;
         }
-
-        var tableAlias = string.IsNullOrWhiteSpace(from.Alias) ? from.TableName : from.Alias;
-
-        var result = tableRows.Select(row => QualifyRow(row, tableAlias, from.TableName)).ToList();
 
         // Process JOINs parsed by EnhancedSqlParser
         foreach (var join in from.Joins)
@@ -3337,7 +3357,11 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             {
                 JoinNode.JoinType.Inner or JoinNode.JoinType.Cross => ExecuteInnerJoin(result, rightRows, join.OnCondition),
                 JoinNode.JoinType.Left => ExecuteLeftJoin(result, rightRows, join.OnCondition, rightNullTemplate),
-                JoinNode.JoinType.Right => ExecuteLeftJoin(rightRows, result, join.OnCondition),
+                JoinNode.JoinType.Right => ExecuteLeftJoin(
+                    rightRows,
+                    result,
+                    join.OnCondition,
+                    BuildNullTemplateFor(result, leftAliasForTemplate, leftNameForTemplate, leftDeclaredColumns ?? leftTable?.Columns)),
                 JoinNode.JoinType.Full => ExecuteFullJoin(result, rightRows, join.OnCondition),
                 _ => ExecuteInnerJoin(result, rightRows, join.OnCondition),
             };
@@ -3446,6 +3470,43 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         return qualified;
     }
 
+    /// <summary>
+    /// A NULL template for one side of an outer join, from its rows or — when it has none — from the columns it declares.
+    /// </summary>
+    /// <param name="rows">The side's rows (already qualified).</param>
+    /// <param name="alias">The side's alias.</param>
+    /// <param name="tableName">The side's table name (the alias itself for a derived table).</param>
+    /// <param name="declaredColumns">The columns the side declares, used when it has no rows to sample.</param>
+    /// <returns>A template whose keys are the bare, alias-qualified and table-qualified column names.</returns>
+    private static Dictionary<string, object> BuildNullTemplateFor(
+        IReadOnlyList<Dictionary<string, object>> rows,
+        string alias,
+        string tableName,
+        IReadOnlyList<string>? declaredColumns)
+    {
+        var template = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        IEnumerable<string> columns = rows.Count > 0 ? rows[0].Keys : declaredColumns ?? [];
+
+        foreach (var column in columns)
+        {
+            var dot = column.LastIndexOf('.');
+            var bare = (dot >= 0 && dot < column.Length - 1 ? column[(dot + 1)..] : column).Trim('`', '"', '[', ']');
+
+            template[bare] = DBNull.Value;
+            if (alias.Length > 0)
+            {
+                template[$"{alias}.{bare}"] = DBNull.Value;
+            }
+
+            if (tableName.Length > 0)
+            {
+                template[$"{tableName}.{bare}"] = DBNull.Value;
+            }
+        }
+
+        return template;
+    }
+
     private static Dictionary<string, object> BuildQualifiedNullTemplate(ITable table, string alias, string tableName)
     {
         var template = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
@@ -3490,15 +3551,15 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
                     // "no such column" SQLite refuses. It used to be written out as null, so the query "succeeded" with an
                     // empty column that does not exist.
                     //
-                    // Only an unqualified name is judged against the row: with a qualifier the row shape is not
-                    // authoritative — a join materializes the columns its ON matched — and refusing there broke a legal EF
-                    // Core query (`SELECT v.CompanyId` over a joined derived table) where the engine itself had dropped the
-                    // column. The documented guarantee is the view/table case: `SELECT body FROM a_view_without_body`.
-                    if (string.IsNullOrWhiteSpace(column.TableAlias) &&
-                        SqlParser.IsPlainColumnReference(column.Name) &&
-                        !SqlParser.RowHasKey(row, column.Name))
+                    // Qualified references are judged too — a derived table re-qualifies its output with its own alias and a
+                    // join emits NULL placeholders for a side that has no rows, so a row is authoritative for both forms. The
+                    // shared predicate is RowHasKey, the same one the simple-select path uses.
+                    if (SqlParser.IsPlainColumnReference(column.Name) && !SqlParser.RowHasKey(row, column.Name))
                     {
-                        throw new InvalidOperationException($"no such column: {column.Name}");
+                        var requested = string.IsNullOrWhiteSpace(column.TableAlias)
+                            ? column.Name
+                            : $"{column.TableAlias}.{column.Name}";
+                        throw new InvalidOperationException($"no such column: {requested}");
                     }
 
                     value = !string.IsNullOrWhiteSpace(column.TableAlias)

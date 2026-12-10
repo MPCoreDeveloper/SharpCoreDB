@@ -27,7 +27,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   full EF Core suite — **4 of the 8 cases in that file fail with the `src` change stashed**, while the two refusal cases
   stay green in both states.
 
-### Dependencies
+- **An outer join's empty side contributed no columns, and a JOIN after a derived table was not executed at all.** Two
+  shapes made a qualified projection resolve to nothing: `FROM t c LEFT JOIN u v` with **no rows** in `u` produced rows
+  without any `v.*` key (`JoinExecutor` derived its NULL placeholders from a sample row, and an empty side has none), and
+  `FROM (SELECT …) c0 LEFT JOIN t v` dropped the join entirely (`AstExecutor.ResolveSourceRows` returned from its derived
+  branch before the join loop). Before 2.3.8 the first returned `NULL` silently; with part 7's unknown-column rule it threw
+  `no such column: title`, which is how 6 of 116 `SharpCoreDB.EntityFrameworkCore.Tests` cases broke and why part 11 had to
+  scope the rule back. Both are fixed at the cause — an outer join's declared columns answer when a side has no rows, and the
+  derived branch now shares one join loop with the base-table branch — so a row is authoritative for **both** forms and the
+  refusal applies to qualified names again (`no such column: v.missing`). The full investigation, the measured shape-by-shape
+  matrix and the two candidates the measurements refuted are in `internals/DERIVED_TABLE_PROJECTION_PLAN.md`. Pinned by
+  `JoinProjectionColumnTests` (5 cases × both layouts) and `ViewMissingColumnTests` — **8 of the 20 cases in those files fail
+  with the `src` change stashed**, while the EF Core suite stays **116/116** and the core suite **3504 passed / 0 failed**.
 
 - **Always the newest stable package, and never a vulnerable or deprecated one, is now the repository's rule** (owner
   directive, 2026-12-10): `Directory.Packages.props` carries the newest stable pin, the CI gates

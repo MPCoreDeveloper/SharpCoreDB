@@ -1,8 +1,10 @@
 # Derived-table and join projection — making a row authoritative for its columns
 
-**Status:** proposed, not started (2026-12-10). **Scope:** the engine's SELECT projection paths.
-**Related:** `internals/JOIN_IMPLEMENTATION.md` (runtime behaviour), `sharpcoredb-known-issues.md` §13 (the
-`no such column` rule and its current scope), `docs/CHANGELOG.md` 2.3.8 parts 7 and 11.
+**Status:** ✅ **done** (2026-12-10) — phases 1–4 complete; pinned by `JoinProjectionColumnTests` (5 cases × 2 layouts) and
+`ViewMissingColumnTests` (+4 cases × 2 layouts), **8 of the 20 cases in those two files fail with the `src` change stashed**.
+**Scope:** the engine's SELECT projection paths.
+**Related:** `internals/JOIN_IMPLEMENTATION.md` (the row-shape contract this established), `sharpcoredb-known-issues.md` §13
+(the `no such column` rule, now without a leniency), `docs/CHANGELOG.md` 2.3.8 parts 7, 11 and 13.
 
 ## 1. The requirement
 
@@ -37,65 +39,103 @@ cannot produce that row: what reached the projection was a single company scan, 
 column of a derived table that had been reduced to its company half. That is an engine-side loss of the derived table's
 own select list, not a projection-rule problem.
 
-## 3. Root causes to confirm — three candidates, one experiment each
+## 3. Root causes — confirmed by measurement, and what they turned out to be
 
-| # | Candidate | How to discriminate |
+The plan listed three candidates. Phase 1 measured which one is real, and two of the three were wrong:
+
+| # | Candidate | Verdict (2026-12-10) |
 |---|---|---|
-| A | A derived table does not attach its own alias to the rows (`v.id` resolves only because the resolver falls back to the bare name) | Run `SELECT v.id …` with a source column whose bare name collides (`SELECT a.id, b.id …`): today the bare fallback picks one silently |
-| B | The derived table's inner select list is reduced before the outer projection sees it (the EF row above) | Capture the exact SQL EF sends (a temporary echo in `SqlParser.Execute`, or EF's `LogTo`), then run it by hand and compare stage by stage |
-| C | Three execution paths answer the same projection differently — `SqlParser.ProjectColumns` (simple selects), `AstExecutor.ApplyProjection` (derived tables/JOINs) and a derived-table rewrite in `SqlParser` | `SELECT v.missing …` returns `NULL` although `ProjectColumns`' own guard would refuse it, which proves the shape does **not** run through `ProjectColumns`; log which path runs per shape |
+| A | A derived table does not attach its own alias | **Refuted.** `AstExecutor.ResolveSourceRows` re-qualifies derived output with its alias (`v.id` next to `id`), and `QualifyRow` does the same for a base table (bare, `alias.`, `table.`). A qualified reference to an exposed column resolves exactly. |
+| B | The derived table's select list is reduced before the outer projection | **Partly right, different mechanism.** Nothing reduced the select list: a `FROM (SELECT …) c0 LEFT JOIN t v` **never ran the join at all** — the derived branch of `ResolveSourceRows` returned before the join loop, so the row carried the derived side only and every `v.*` reference resolved to nothing. |
+| C | Three projection paths disagree | **Partly right.** Derived-table queries always route to `AstExecutor` (`RequiresEnhancedParser` triggers on `(SELECT`), so there are two *paths* but **two join implementations** with different NULL handling: `AstExecutor`'s had a null-template for an empty side, `JoinExecutor`'s (the legacy path, used when the statement has no `(SELECT`) derived its placeholders from a sample row and produced **no keys at all** for a side with zero rows. |
 
-Candidate C is the one that makes the others hard to see, and it is the one the fix has to remove: one resolution rule, one
-membership predicate, used by every path (part 11 already reduced two guards to `SqlParser.RowHasKey`).
+Two defects followed from that, and both are fixed:
 
-## 4. Approach
+1. **A join attached to a derived FROM was dropped** (`FROM (SELECT …) c0 LEFT JOIN t v`). Fixed by restructuring
+   `ResolveSourceRows` so the derived and base branches both produce the left side and then share one join loop.
+2. **An outer join whose side has no rows produced no keys for that side.** Fixed in both implementations the same way: the
+   side's **declared columns** answer when there is no sample row — `JoinExecutor` gained an optional
+   `rightColumns`/`leftColumns` (fed from `ITable.Columns` by the legacy path, which is also lazy so a strict `ITable` mock
+   in a unit test never sees an unexpected `Columns` call), and `AstExecutor` gained `BuildNullTemplateFor` for its
+   swapped-side RIGHT join.
 
-**Phase 1 — characterise (no behaviour change).** A test matrix (see §5) that records, for every shape, which path ran and
-what the row keys were. Exit: a table in this document listing shape → path → keys → verdict, and the EF query reproduced
-by hand from its own SQL.
+With the row authoritative, the unknown-column rule was tightened back to what it promised (phase 3): a **qualified**
+reference to a name the row does not carry is refused too, with the qualifier in the message (`no such column: v.missing`).
+The refusal still resolves through the shared predicate `SqlParser.RowHasKey`, used by both projection paths.
 
-**Phase 2 — make the row authoritative.** For each shape that fails:
-- a derived table re-qualifies its output with its own alias (`v.id` next to `id`), so a qualified reference is exact and a
-  colliding bare name cannot win by accident;
-- the derived table's select list is carried through untouched (candidate B) — this is the fix that makes the EF query
-  work, and it must be pinned before any rule is tightened;
-- one membership resolver answers "does this row carry this column", used by both projection paths.
+### The measured matrix (phase 1 exit criterion)
 
-**Phase 3 — tighten the rule back, per shape.** Once phase 2 makes rows authoritative, the refusal applies to qualified
-references too, and the temporary leniency documented in `sharpcoredb-known-issues.md` §13 and
-`ViewMissingColumnTests.Select_AQualifiedColumnTheRowDoesNotCarry_IsNotRefused` is replaced by the refusal it should be.
-Exit: that test flips from `NULL` to `no such column: <name>`, and the EF Core suite stays 116/116.
+| Shape | Path | Before | After |
+|---|---|---|---|
+| `SELECT c.id, c.name FROM t c` | `ProjectColumns` | resolves | resolves |
+| `SELECT v.id FROM (SELECT …) v` | `AstExecutor` | resolves (alias re-qualified) | resolves |
+| `… FROM (SELECT …) c0 LEFT JOIN t v` (right side empty) | `AstExecutor` | `v.*` absent → `NULL`, then refused after part 7 | `v.*` present as `NULL` |
+| `… FROM (SELECT …) c0 LEFT JOIN t v` (right side has a row) | `AstExecutor` | **join dropped** → `NULL` | the joined value |
+| `… FROM t c LEFT JOIN u v` (right side empty) | `JoinExecutor` | `v.*` absent → `no such column: title` (6 EF Core cases) | `v.*` present as `NULL` |
+| `… FROM u v RIGHT JOIN t c` (left side empty) | both | left keys absent | left keys present as `NULL` |
+| nested derived tables | `AstExecutor` | resolves | resolves |
+| `SELECT v.missing FROM (SELECT …) v` | `AstExecutor` | `NULL` | `no such column: v.missing` |
+| `SELECT 1` inside a derived table | `AstExecutor` | literal (part 11) | literal |
 
-**Phase 4 — documentation.** `JOIN_IMPLEMENTATION.md` states the row shape as a contract; §13 and the CHANGELOG drop the
-leniency note.
 
-## 5. Test matrix (both storage layouts where the engine differs)
+## 4. What shipped, phase by phase
 
-| Shape | Expectation |
+**Phase 1 — characterise.** Done: §3's measured matrix was produced by running every shape against the engine, and the two
+join implementations were read to attribute each shape to its path. Two of the plan's three candidates were wrong, which is
+why the plan was written down before any code changed.
+
+**Phase 2 — make the row authoritative.** Done, in three pieces:
+- `AstExecutor.ResolveSourceRows` no longer returns from its derived branch: derived and base sources both produce the left
+  side and share one join loop, so a JOIN after `FROM (SELECT …)` is executed instead of dropped;
+- an outer join's empty side emits its declared columns as `NULL` (`JoinExecutor`'s new optional
+  `rightColumns`/`leftColumns`, `AstExecutor.BuildNullTemplateFor` for the swapped-side RIGHT join) — the declared columns
+  are read lazily, so a strict `ITable` mock in a unit test never sees an unexpected `Columns` call;
+- one membership predicate (`SqlParser.RowHasKey`) answers "does this row carry this column" for both projection paths
+  (started in part 11, kept).
+
+**Phase 3 — tighten the rule.** Done: `AstExecutor.ApplyProjection` refuses a **qualified** reference the row does not carry
+(`no such column: v.missing`), and `ViewMissingColumnTests.Select_AQualifiedColumnTheRowDoesNotCarry_IsRefused` pins it.
+**EF Core stays 116/116** — the rail held because the engine now produces the columns instead of being let off.
+
+**Phase 4 — documentation.** `JOIN_IMPLEMENTATION.md` states the row shape as a contract (§"Row shape"), §13 of
+`sharpcoredb-known-issues.md` drops the leniency note, and the CHANGELOG records the fix as part 13 of 2.3.8.
+
+## 5. Tests that pin it
+
+`tests/SharpCoreDB.Tests/Query/JoinProjectionColumnTests.cs` (5 cases × both layouts) and
+`tests/SharpCoreDB.Tests/Query/ViewMissingColumnTests.cs` (4 cases × both layouts). **8 of those 20 cases fail with the `src`
+change stashed**, one for each behaviour that changed:
+
+| Case | Pins |
 |---|---|
-| `SELECT c.id, c.name FROM t c` | resolves |
-| `SELECT v.id FROM (SELECT …) v` | resolves |
-| `SELECT v.id, v.name FROM (SELECT c.id, c.name …) v` | resolves, exact alias |
-| Two sources with the same bare column (`a.id`, `b.id`), qualified | each resolves to its own side |
-| `SELECT v.missing FROM (SELECT …) v` | `no such column: v.missing` (phase 3) |
-| INNER / LEFT / RIGHT / FULL JOIN with a projection on the outer side | every column of both sides present |
-| Nested derived tables (`(SELECT … FROM (SELECT …) x) y`) | alias chain resolves |
-| Composite-key EF shape (`TenantId`/`OrderNumber`), `Include`, split query | EF suite stays 116/116 |
-| `SELECT 1` inside a derived table | literal, not a column (pinned by part 11) |
+| `LeftJoin_EmptyRightTable_ProjectsNullForItsColumns` | the legacy `JoinExecutor` path emits the empty side's columns |
+| `LeftJoin_ThroughADerivedTable_ReturnsTheJoinedColumn` | a JOIN after a derived FROM is executed (was dropped) |
+| `RightJoin_EmptyLeftTable_ProjectsNullForItsColumns` | the swapped-side RIGHT join emits the empty left side's columns |
+| `Select_AQualifiedColumnTheRowDoesNotCarry_IsRefused` | the tightened rule (was `NULL`) |
+| `NestedDerivedTables_ResolveThroughTheAliasChain` | the alias chain survives the restructure |
+| `SameBareColumnOnBothSides_QualifiedProjectionGetsEachSide` | two `id` columns do not collapse onto one another |
+| `Join_UnknownQualifiedColumn_IsRefused` | a joined row's unknown qualified name is refused |
+| `Select_ALiteral_ProjectsTheLiteral` | part 11's literal rule still holds inside a derived table |
 
-## 6. Risks and rails
+Rail runs after the change: core suite **3504 passed / 0 failed / 1 skipped**, `SharpCoreDB.EntityFrameworkCore.Tests`
+**116/116**, AOT probe **0 IL2026/IL3050** and PASS.
 
-- **Do not reintroduce phantom child rows.** `GetValue`'s alias isolation exists because a LEFT JOIN `Include` materializes
-  child rows from `c0.Id` keys; a laxer qualified fallback created phantom children. Re-qualifying derived output (phase 2)
-  is the safe direction: it makes the exact key exist instead of loosening the fallback.
-- **Row width.** Adding `alias.` keys multiplies the per-row dictionary; measure memory and the read-path profile before
-  merging (`WritePathProfilerTests`, `SingleFileDirectoryParityTests` stay green).
-- **Encryption and durability are untouched** by this work: it is a projection/row-shape change only.
-- **Part 11 is the floor.** Whatever changes here, the EF Core suite must stay 116/116 and `ViewMissingColumnTests` must
-  keep its two refusal cases green.
+## 6. Risks and rails — and how they held
+
+- **Phantom child rows did not come back.** `GetValue`'s alias isolation is untouched; the fix makes the exact key exist
+  instead of loosening the fallback, so a LEFT JOIN `Include` still separates parent from child rows (EF suite 116/116).
+- **Row width is unchanged for the common path.** Only a shape with an *empty* joined side gains keys now; a matched join
+  already carried both sides. `SingleFileDirectoryParityTests` and `WritePathProfilerTests` stayed green.
+- **Encryption and durability were not touched** — this is a projection/row-shape change only.
+- **Part 11 remained the floor throughout:** the two original refusal cases stayed green in every state, including the
+  stashed (pre-fix) one.
 
 ## 7. Out of scope
 
 - The append-only WAL/durability paths, the vector-index artifacts (part 10) and the catalog work (parts 1–9).
 - SQLite's full derived-table surface (LATERAL, `WITH` materialization hints) — only what the engine already accepts.
+- A **RIGHT/FULL** join following *another* join: the left-side placeholder set is taken from the first FROM source, which is
+  exact for the single-join case pinned here and approximate for a chained outer join. It is not needed by any consumer in
+  the suites, and it is the next refinement if one appears.
+
 

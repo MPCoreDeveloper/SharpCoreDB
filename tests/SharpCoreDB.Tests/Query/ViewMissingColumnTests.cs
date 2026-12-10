@@ -124,7 +124,7 @@ public sealed class ViewMissingColumnTests : IDisposable
     [Theory]
     [InlineData("directory")]
     [InlineData("single-file")]
-    public void Select_AQualifiedColumnTheRowDoesNotCarry_IsNotRefused(string mode)
+    public void Select_AQualifiedColumnTheRowDoesNotCarry_IsRefused(string mode)
     {
         var database = _factory.Create(Path.Combine(_root, mode + "-qualified"), "pw");
         try
@@ -132,14 +132,16 @@ public sealed class ViewMissingColumnTests : IDisposable
             database.ExecuteSQL("CREATE TABLE companies (id INTEGER PRIMARY KEY, name TEXT)");
             database.ExecuteSQL("INSERT INTO companies (id, name) VALUES (1, 'Acme')");
 
-            // A qualifier drops out of the row when a join materializes only the columns its ON matched — the shape an EF
-            // Core `Include` produces, where `vacancies.company_id` was absent from a row keyed `c0.Id`/`Id`. The value is
-            // null (as it always was); the query must run instead of failing as "no such column".
-            var rows = database.ExecuteQuery(
-                "SELECT v.company_id FROM (SELECT c.id, c.name FROM companies c) v");
+            // A derived table re-qualifies its own output, so `v.id` is an exact key and `v.company_id` names nothing: the
+            // row is authoritative and SQLite's refusal applies to the qualified form too.
+            var failure = Assert.ThrowsAny<Exception>(() =>
+                database.ExecuteQuery("SELECT v.company_id FROM (SELECT c.id, c.name FROM companies c) v"));
 
-            var row = Assert.Single(rows);
-            Assert.True(row["company_id"] is null or DBNull);
+            Assert.Contains("no such column", failure.Message, StringComparison.OrdinalIgnoreCase);
+
+            // The column the derived table does expose still resolves through the qualifier.
+            var row = Assert.Single(database.ExecuteQuery("SELECT v.id FROM (SELECT c.id, c.name FROM companies c) v"));
+            Assert.Equal(1L, Convert.ToInt64(row["id"]));
         }
         finally
         {
