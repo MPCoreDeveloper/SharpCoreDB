@@ -97,6 +97,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
     /// <c>InternalsVisibleTo</c>) so <c>DatabaseFlushMetadataTests</c> can prove that a data-only
     /// <see cref="Flush"/> does not rewrite the schema (issue #532). Not part of the public API.
     /// </summary>
+    /// <summary>Number of metadata writes, so a test can assert that a read-only path does not save.</summary>
     internal int MetadataSaveCount { get; private set; }
 
     /// <summary>
@@ -598,7 +599,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
             ColumnTypes = t.ColumnTypes,
             PrimaryKeyIndex = t.PrimaryKeyIndex,
             HasInternalRowId = t.HasInternalRowId,  // ✅ AUTO-ROWID: Persist internal _rowid flag
-            DataFile = t.DataFile,
+            DataFile = ToPersistedDataFile(t.DataFile),
             StorageMode = t.StorageMode,
             IsAuto = t.IsAuto,
             IsNotNull = t.IsNotNull,
@@ -792,6 +793,19 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
 
     /// <inheritdoc />
     public bool Login(string username, string password) => userService.Login(username, password);
+
+    /// <inheritdoc />
+    public bool UserExists(string username) => userService.UserExists(username);
+
+    /// <inheritdoc />
+    public IReadOnlyList<string> GetUsers() => userService.GetUsers();
+
+    /// <inheritdoc />
+    public bool DeleteUser(string username) => userService.DeleteUser(username);
+
+    /// <inheritdoc />
+    public bool ChangeUserPassword(string username, string currentPassword, string newPassword) =>
+        userService.ChangeUserPassword(username, currentPassword, newPassword);
 
     /// <inheritdoc />
     public IDatabase Initialize(string dbPath, string masterPassword) => this;

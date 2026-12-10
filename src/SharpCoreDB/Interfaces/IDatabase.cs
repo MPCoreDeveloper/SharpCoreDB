@@ -97,6 +97,35 @@ public interface IDatabase : IAsyncDisposable
     bool Login(string username, string password);
 
     /// <summary>
+    /// Whether a user exists. Default: <see langword="false"/>, so an implementation that predates user management stays
+    /// source-compatible.
+    /// </summary>
+    /// <param name="username">The username.</param>
+    bool UserExists(string username) => false;
+
+    /// <summary>
+    /// Lists the user names — never the stored hashes. Default: empty.
+    /// </summary>
+    IReadOnlyList<string> GetUsers() => [];
+
+    /// <summary>
+    /// Deletes a user. Default: <see langword="false"/> (nothing removed).
+    /// </summary>
+    /// <param name="username">The username.</param>
+    /// <returns><see langword="true"/> when the user existed and was removed.</returns>
+    bool DeleteUser(string username) => false;
+
+    /// <summary>
+    /// Changes a <b>user's</b> password, given the current one — not the database's master password (see
+    /// <c>DatabaseFactory.ChangePassword</c>). Default: <see langword="false"/>.
+    /// </summary>
+    /// <param name="username">The username.</param>
+    /// <param name="currentPassword">The password the user has now.</param>
+    /// <param name="newPassword">The password to store.</param>
+    /// <returns><see langword="true"/> when the user exists and the current password matched.</returns>
+    bool ChangeUserPassword(string username, string currentPassword, string newPassword) => false;
+
+    /// <summary>
     /// Gets query cache statistics.
     /// </summary>
     /// <returns>A tuple containing cache hits, misses, hit rate, and total cached queries.</returns>

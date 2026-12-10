@@ -49,6 +49,25 @@ public sealed class DirectoryDatabaseRelocationTests : IDisposable
     }
 
     [Fact]
+    public void DirectoryDatabase_PersistsItsDataFilesByFileName()
+    {
+        var path = Path.Combine(_root, "original");
+        var database = (Database)_factory.Create(path, "pw");
+        try
+        {
+            database.ExecuteSQL("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)");
+
+            // The metadata describes the database, not the folder it was created in — a bare file name, resolved against
+            // whichever directory is opened. An absolute path is what used to pin a database to one location.
+            Assert.Equal("notes.dat", database.GetPersistedDataFile("notes"));
+        }
+        finally
+        {
+            (database as IDisposable)?.Dispose();
+        }
+    }
+
+    [Fact]
     public void DirectoryDatabase_AfterItsFolderIsCopiedElsewhere_StillReturnsItsRows()
     {
         var original = Path.Combine(_root, "original");

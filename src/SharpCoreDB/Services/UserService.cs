@@ -106,6 +106,55 @@ public sealed class UserService : IUserService
 
     /// <inheritdoc />
     public string? CurrentUser { get; private set; }
+
+    /// <inheritdoc />
+    public bool UserExists(string username) =>
+        !string.IsNullOrWhiteSpace(username) && this.users.ContainsKey(username);
+
+    /// <inheritdoc />
+    public IReadOnlyList<string> GetUsers() =>
+        [.. this.users.Keys.OrderBy(static name => name, StringComparer.OrdinalIgnoreCase)];
+
+    /// <inheritdoc />
+    public bool DeleteUser(string username)
+    {
+        if (string.IsNullOrWhiteSpace(username) || !this.users.Remove(username))
+        {
+            return false;
+        }
+
+        if (string.Equals(this.CurrentUser, username, StringComparison.OrdinalIgnoreCase))
+        {
+            this.CurrentUser = null;
+        }
+
+        this.SaveUsers();
+        return true;
+    }
+
+    /// <inheritdoc />
+    public bool ChangeUserPassword(string username, string currentPassword, string newPassword)
+    {
+        if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(newPassword))
+        {
+            return false;
+        }
+
+        if (!this.users.TryGetValue(username, out var credentials))
+        {
+            return false;
+        }
+
+        var currentHash = Convert.ToBase64String(this.crypto.DeriveKey(currentPassword, credentials.Salt));
+        if (!string.Equals(credentials.Hash, currentHash, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        // A new password gets a fresh random salt: re-deriving under the old one would keep a stolen salt+hash pair usable.
+        this.CreateUser(username, newPassword);
+        return true;
+    }
 }
 
 /// <summary>

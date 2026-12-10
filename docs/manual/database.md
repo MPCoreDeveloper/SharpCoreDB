@@ -141,6 +141,21 @@ Both hold the same document — a JSON map of user name to a random 128-bit salt
 migration carries the users across in either direction and every user keeps the password they had. A missing store simply
 means "no users"; a corrupted one is reported and treated as empty rather than making the database unopenable.
 
+The store is manageable, not just populatable:
+
+```csharp
+db.CreateUser("alice", "secret");
+bool exists = db.UserExists("alice");                     // true
+var names   = db.GetUsers();                              // ["alice"] — names only, never hashes
+
+bool rotated = db.ChangeUserPassword("alice", "secret", "better");   // verifies the current one, rotates the salt
+bool removed = db.DeleteUser("alice");                    // true once, false the next time
+```
+
+`ChangeUserPassword` is the **user's** password, not the database's master password (that is
+`DatabaseFactory.ChangePassword`). It needs the current password and issues a fresh random salt, so an old salt+hash pair
+cannot be replayed.
+
 > The user store is a **soft** authorization layer: it separates the applications and clients that share a database, not
 > people who already know the master password — anyone with it can decrypt the file.
 

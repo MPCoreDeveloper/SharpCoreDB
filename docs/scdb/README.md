@@ -286,6 +286,10 @@ Two things a `.scdb` file used to be missing, both inside the file now:
   index's column list is checked through the table's unique-key sets (the primary-key machinery); the
   definition persists in `sys:catalog`, and `NULL` key parts are distinct as in SQLite.
 
+Both are covered by `tests/SharpCoreDB.AotProbe`, the native-AOT smoke probe in this repository: it
+creates, closes and reopens a database on both layouts and asserts the catalog, the user store and the
+query-plan JSON survive with no reflection available. See that project's `README.md` for the commands.
+
 See **[`ENCRYPTION.md`](./ENCRYPTION.md)** for the complete feature documentation — key model,
 password & key rotation, crash-safety, AOT/Sonar compliance notes and a full worked example.
 

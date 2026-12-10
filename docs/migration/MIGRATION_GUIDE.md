@@ -15,8 +15,10 @@
 > keeps its schema in `sys:tabledir` with its own wrapped data key. The bytes have nothing in common, and a migration
 > that says otherwise is lying.
 >
-> `StorageFormatSwitcher.SwitchToScdbAsync`/`SwitchToDirectoryAsync` still return a refusal: they wrap an already-open
-> provider and hold no password with which to open a second database. Use `ScdbMigrator`.
+> `StorageFormatSwitcher.SwitchToScdbAsync`/`SwitchToDirectoryAsync` also convert, when given **both master passwords**
+> (`sourcePassword`, `targetPassword`): they run the same logical copy and then point `CurrentProvider` at the new layout.
+> The password-less overloads still return a refusal — the switcher wraps an already-open provider and cannot open a second
+> database without the passwords. Use `ScdbMigrator` for a one-off conversion.
 
 ## Overview
 

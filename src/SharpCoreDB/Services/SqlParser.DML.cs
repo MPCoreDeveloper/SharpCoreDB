@@ -2237,6 +2237,15 @@ public partial class SqlParser
                     outputNameCounts);
 
                 var val = FindValue(row, sourceExpr);
+
+                // SQLite refuses a name it cannot resolve ("no such column: b") instead of projecting a blank column, and a
+                // view is where a caller most often asks for the wrong one: it is expanded as a derived table, so its rows
+                // carry only the columns the view projects.
+                if (val is null && row.Count > 0 && IsPlainColumnReference(sourceExpr) && !RowHasKey(row, sourceExpr))
+                {
+                    throw new InvalidOperationException($"no such column: {bareName}");
+                }
+
                 projected[outputName] = val ?? DBNull.Value;
             }
 
@@ -2244,6 +2253,48 @@ public partial class SqlParser
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Whether an expression is a plain column reference — a bare or qualified identifier — rather than a computed value.
+    /// Only those are checked against the row (a computed item legitimately has no column of its own).
+    /// </summary>
+    /// <param name="sourceExpr">The SELECT-list item's source text.</param>
+    internal static bool IsPlainColumnReference(string sourceExpr)
+    {
+        var text = sourceExpr.Trim();
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (var c in text)
+        {
+            if (!char.IsLetterOrDigit(c) && c is not ('_' or '.' or '"' or '`' or '[' or ']'))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Whether a row can resolve <paramref name="key"/> — the same resolution <see cref="FindValue"/> performs, asked as a
+    /// membership question so a column whose value is <c>NULL</c> is not mistaken for a column that does not exist.
+    /// </summary>
+    /// <param name="row">The row.</param>
+    /// <param name="key">The bare or qualified column reference.</param>
+    private static bool RowHasKey(Dictionary<string, object> row, string key)
+    {
+        if (row.ContainsKey(key))
+        {
+            return true;
+        }
+
+        var bare = ExtractBareColumn(key);
+        return row.ContainsKey(bare) ||
+               row.Keys.Any(existing => existing.EndsWith("." + bare, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -3398,6 +3449,14 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
                 }
                 else
                 {
+                    // A view (or derived table) is expanded from its own projection, so a column it does not expose is the
+                    // "no such column" SQLite refuses. It used to be written out as null, so the query "succeeded" with an
+                    // empty column that does not exist.
+                    if (SqlParser.IsPlainColumnReference(column.Name) && !RowHasColumn(row, column))
+                    {
+                        throw new InvalidOperationException($"no such column: {column.Name}");
+                    }
+
                     value = !string.IsNullOrWhiteSpace(column.TableAlias)
                         ? GetValue(row, new ColumnReferenceNode
                         {
@@ -3420,6 +3479,53 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         }
 
         return projected;
+    }
+
+    /// <summary>
+    /// Whether a row carries the column a projection asks for — the same resolution
+    /// <see cref="GetValue(Dictionary{string, object}, ColumnReferenceNode)"/> performs, asked as membership so a column whose
+    /// value is <c>NULL</c> is not mistaken for one that does not exist.
+    /// </summary>
+    /// <param name="row">The row being projected.</param>
+    /// <param name="column">The projected column.</param>
+    private static bool RowHasColumn(Dictionary<string, object> row, ColumnNode column)
+    {
+        if (row.Count == 0)
+        {
+            return true;    // no row to judge: nothing to refuse
+        }
+
+        if (!string.IsNullOrWhiteSpace(column.TableAlias))
+        {
+            var alias = column.TableAlias.Trim('`', '"', '[', ']');
+            var name = column.Name.Trim('`', '"', '[', ']');
+
+            if (row.ContainsKey($"{alias}.{name}"))
+            {
+                return true;
+            }
+
+            // The qualified fallback GetValue performs: a key whose own alias part matches, normalized.
+            foreach (var key in row.Keys)
+            {
+                var dot = key.LastIndexOf('.');
+                if (dot <= 0 || dot >= key.Length - 1)
+                {
+                    continue;
+                }
+
+                if (key[..dot].Trim('`', '"', '[', ']').Equals(alias, StringComparison.OrdinalIgnoreCase) &&
+                    key[(dot + 1)..].Trim('`', '"', '[', ']').Equals(name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        return row.ContainsKey(column.Name) ||
+               row.Keys.Any(existing => existing.EndsWith("." + column.Name, StringComparison.OrdinalIgnoreCase));
     }
 
     private object? EvaluateExpression(ExpressionNode expression, Dictionary<string, object> row)

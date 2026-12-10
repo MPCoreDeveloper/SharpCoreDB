@@ -577,10 +577,39 @@ single-file cases in `PrimaryKeyUniquenessTests`.
 
 - A logical copy does not carry auto-increment counters or WAL state (a sequence continues from the migrated maximum).
 - Vector-index **data** is not persisted, only its definition (it is rebuilt on demand) — unchanged by this work.
-- `StorageFormatSwitcher.SwitchToScdbAsync`/`SwitchToDirectoryAsync` still return a refusal: they wrap an already-open
-  provider and hold no password with which to open a second database. `ScdbMigrator` (with both passwords) is the route.
+- `StorageFormatSwitcher.SwitchToScdbAsync`/`SwitchToDirectoryAsync` **do** convert when given both master passwords; the
+  password-less overloads still refuse, because the switcher wraps an already-open provider and holds no password with which
+  to open a second database. `ScdbMigrator` (also with both passwords) is the direct route.
 - Two handles each load the user store at open, so `CreateUser` through one handle while another is open is last-write-wins
-  — a property directory storage has always had, now shared by `.scdb`.
+  — a property directory storage has always had, now shared by `.scdb`. The same applies to `DeleteUser` and
+  `ChangeUserPassword`: they are read-modify-write on the store document, not a transaction across handles.
+
+---
+
+## 13. ✅ FIXED — An unknown column was projected as a blank one (views and tables)
+
+> ✅ **FIXED (2026-12-10, `fix/catalog-persistence`).** `SELECT body FROM <view>` where the view projects only `id` — and
+> `SELECT missing FROM t` on a plain table — came back as a row whose column was `NULL` in every row, so the query
+> "succeeded" against a column that does not exist. Both projection paths now answer SQLite's `no such column: <name>`: the
+> row projection (`ProjectColumns`) and the derived-table/`AstExecutor` path that expands a view. Computed items
+> (`upper(name) AS n`) and columns that merely hold `NULL` are unaffected. Pinned by `ViewMissingColumnTests` — **all 4
+> cases failed before** (both layouts, view and table).
+>
+> Hardening done in the same pass, each with its own pin:
+>
+> - **The data-file path is stored relative** (`notes.dat`) instead of absolute, so directory metadata describes the
+>   database rather than the folder it was created in; older files keep working and become relative on the next save.
+>   `DirectoryDatabaseRelocationTests.DirectoryDatabase_PersistsItsDataFilesByFileName`.
+> - **`QueryPlan.ToJson()` is AOT-safe** — it used the reflection `JsonSerializer.Serialize(object)` overload
+>   (IL2026/IL3050 for every native-AOT consumer of the plan contract) and now serializes through the source-generated
+>   metadata. Measured: a `PublishAot` of the probe went from **4 warnings to 0**. `QueryPlanJsonTests`.
+> - **The user store is manageable** — `UserExists`, `GetUsers`, `DeleteUser`, `ChangeUserPassword` (default interface
+>   members, so an older implementation still compiles), with the password change rotating the user's salt.
+>   `UserManagementTests`.
+> - **`StorageFormatSwitcher` converts when given both master passwords** and points `CurrentProvider` at the new layout;
+>   the password-less overloads still refuse. `StorageFormatSwitcherTests`.
+> - **The native-AOT probe lives in the repository** (`tests/SharpCoreDB.AotProbe`) with the commands in its `README.md`,
+>   so the "no reflection" claim is reproducible without this session.
 
 ---
 
@@ -600,3 +629,4 @@ single-file cases in `PrimaryKeyUniquenessTests`.
 | 10 | Single-file ignores `COLLATE` | 🟡 Low | — | **Fixed (D2=A)** — parsed, persisted (flags bits 8–11), reloaded, honoured in WHERE/ORDER BY/keys; RTRIM and collation-aware key uniqueness added 2026-11-30 (§10) |
 | 11 | PK uniqueness / composite keys | 🔴 High | — | **Fixed (D1=A)** on both modes for tables created by this version — every key column persisted + marker bit, tuple uniqueness on INSERT/multi-row/UPDATE; older files stay unenforced by design (§11) |
 | 12 | Single-file: no `UNIQUE INDEX` enforcement, no user store | 🟠 Medium | — | **Fixed** — `CREATE UNIQUE INDEX` and column `UNIQUE` are enforced through the table's unique-key sets; users live in a `sys:users` block and travel with a migration (§12) |
+| 13 | Unknown column returned a blank value | 🟠 Medium | — | **Fixed** — both projection paths answer `no such column: <name>`; with it: relative data-file paths, AOT-safe `QueryPlan.ToJson`, the user-store management API and the `StorageFormatSwitcher` password overloads (§13) |

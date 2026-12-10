@@ -32,6 +32,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The user store can be managed, not only populated.** `GetUsers()`, `UserExists(name)`, `DeleteUser(name)` and
+  `ChangeUserPassword(name, current, next)` are now on `IDatabase`/`IUserService` — added as **default interface members**
+  (`false`/empty), so an implementation that predates them still compiles. `ChangeUserPassword` verifies the current
+  password and rotates the user's random salt, so a captured salt+hash pair cannot be reused. Both layouts implement them
+  over the same `UserService`, and every change persists (a deleted user stays deleted after a reopen). Pinned by
+  `UserManagementTests` (both layouts, the full lifecycle plus a reopen).
+
+- **`StorageFormatSwitcher` converts a database when it is given both master passwords.** `SwitchToScdbAsync(path,
+  sourcePassword, targetPassword)` and `SwitchToDirectoryAsync(path, sourcePassword, targetPassword)` run the same logical
+  copy as `ScdbMigrator` and, on success, point `CurrentProvider` at the new layout — opened with the target password and
+  encryption, because the conversion created an encrypted target — and dispose the old provider. The password-less
+  overloads keep refusing, and now say why in the same breath: the switcher holds an already-open provider and cannot open
+  a second database without the passwords. Pinned by `StorageFormatSwitcherTests` (both directions, the swap, and the
+  refusal leaving the provider and the target untouched).
+
 - **A migration between the two storage layouts is now a real logical copy, and it takes the source and target master
   passwords.** `new ScdbMigrator(sourcePath, targetPath, sourcePassword, targetPassword)` opens the source, replays its
   schema (tables with their CHECK constraints and column extras, then the declared indexes, then the views and the stored
@@ -96,6 +111,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (that one failed before).
 
 ### Fixed
+
+- **An unknown column is refused instead of projected as a blank one.** `SELECT body FROM <view>` where the view projects
+  only `id` — and `SELECT missing FROM t` on a plain table — returned a result set whose column was `NULL` in every row: the
+  query "succeeded" against a column that does not exist. SQLite answers `no such column: body`, and so does this now, on
+  both the row-projection path and the derived-table/`AstExecutor` path that expands a view (which is why a view was the
+  most visible case). A computed item (`upper(name) AS n`) is unaffected, and a column whose value is `NULL` is not mistaken
+  for a missing one. Pinned by `ViewMissingColumnTests` — **all 4 of its cases failed before this** (both layouts, view and
+  table).
+
+- **A table's data-file path is stored relative, not absolute.** Directory metadata recorded `D:\…\mydb\notes.dat`, so it
+  described the machine and folder the table was created in; the loader resolves that (part 5), but the stored document
+  itself stayed location-bound. It is the bare file name now (`notes.dat`), resolved against whichever directory is opened,
+  and a database written by an older build — still holding absolute paths — keeps working and becomes relative on its next
+  save. Pinned by `DirectoryDatabaseRelocationTests.DirectoryDatabase_PersistsItsDataFilesByFileName` plus the move/copy
+  cases.
+
+- **`QueryPlan.ToJson()` no longer needs reflection.** It called `JsonSerializer.Serialize(object)`, which is
+  `[RequiresUnreferencedCode]`/`[RequiresDynamicCode]` and raised **IL2026 + IL3050** for every native-AOT consumer of the
+  plan contract — exactly the deployment the plan exists for. It serializes through the source-generated metadata now
+  (`AotJsonSerializer`, with `QueryPlan`/`QueryPlanNode` registered in `SharpCoreDBJsonContext`), and a measured
+  `dotnet publish -p:PublishAot=true` went from **4 warnings to 0**. The JSON is byte-identical (PascalCase, declaration
+  order), pinned by `QueryPlanJsonTests`.
 
 - **A reopened single-file table forgot its column-level `UNIQUE` constraint.** `CREATE TABLE t (email TEXT UNIQUE)` on
   `.scdb` recorded the constraint in the session that created it and in no other: the table directory has a slot for a
@@ -172,6 +209,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on every open — and a `UNIQUE` index is enforced by both layouts, single-file through the table's unique-key sets (it
   has no index objects) instead of refusing the statement. Pinned by `IndexPersistenceTests` (**all 21 of its cases fail
   against 2.3.8**).
+
+### Testing
+
+- **The native-AOT probe lives in the repository now**: `tests/SharpCoreDB.AotProbe` (its `README.md` has the commands). It
+  creates a database, closes it and reopens it through a second handle on **both** layouts, asserting that CHECK
+  constraints, a view, a stored procedure, a declared index, a declared `UNIQUE` index, a column `UNIQUE`, the user store
+  and the query-plan JSON all survive — with `JsonSerializerIsReflectionEnabledByDefault=false`, so a plain `dotnet run`
+  checks the same thing a publish does. It stays outside `SharpCoreDB.CI.slnf` on purpose: the publish needs the platform's
+  native toolchain, and it is the only place IL2026/IL3050 surface, so it is a documented manual gate before a release.
 
 ## [2.3.7] - 2026-12-09
 

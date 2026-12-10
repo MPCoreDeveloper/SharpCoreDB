@@ -432,6 +432,19 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     public bool Login(string username, string password) => _userService.Login(username, password);
 
+    /// <inheritdoc />
+    public bool UserExists(string username) => _userService.UserExists(username);
+
+    /// <inheritdoc />
+    public IReadOnlyList<string> GetUsers() => _userService.GetUsers();
+
+    /// <inheritdoc />
+    public bool DeleteUser(string username) => _userService.DeleteUser(username);
+
+    /// <inheritdoc />
+    public bool ChangeUserPassword(string username, string currentPassword, string newPassword) =>
+        _userService.ChangeUserPassword(username, currentPassword, newPassword);
+
     /// <summary>
     /// The user store document, as stored in the <c>sys:users</c> block.
     /// </summary>

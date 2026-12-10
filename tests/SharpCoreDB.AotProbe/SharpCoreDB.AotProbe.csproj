@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <RootNamespace>SharpCoreDB.AotProbe</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <!-- Native-AOT smoke probe: it proves the persisted catalog, the query-plan contract and the user store round-trip
+         through source-generated metadata, with no reflection fallback available. -->
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- The same switch a native-AOT publish applies, so `dotnet run` refuses the reflection resolver too: a plain run is
+         then a real check of the source-generated path rather than a JIT run that could quietly fall back. -->
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SharpCoreDB\SharpCoreDB.csproj" />
+  </ItemGroup>
+
+</Project>

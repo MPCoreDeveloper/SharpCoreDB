@@ -60,6 +60,87 @@ public sealed class StorageFormatSwitcher : IDisposable
     public StorageMode CurrentMode => _currentProvider.Mode;
 
     /// <summary>
+    /// Converts this database to the single-file (<c>.scdb</c>) format, given both master passwords.
+    /// <para>
+    /// The password-less overload below refuses, and that stays true: this switcher holds an <b>already-open</b> provider and
+    /// has no password with which to open a second database. With the passwords it can do the honest thing — run
+    /// <see cref="ScdbMigrator"/>, a logical copy through the engine's own DDL and SQL — and, on success, replace
+    /// <see cref="CurrentProvider"/> with the new file's provider and dispose the old one, which is what "switching" means
+    /// for the caller.
+    /// </para>
+    /// </summary>
+    /// <param name="scdbPath">Target <c>.scdb</c> path; must not exist yet.</param>
+    /// <param name="sourcePassword">The current database's master password.</param>
+    /// <param name="targetPassword">The master password for the new file.</param>
+    /// <param name="options">Options for the new provider.</param>
+    /// <param name="progress">Optional progress reporter.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The migration result; on failure the current provider and database are left untouched.</returns>
+    public async Task<MigrationResult> SwitchToScdbAsync(
+        string scdbPath,
+        string sourcePassword,
+        string targetPassword,
+        DatabaseOptions? options = null,
+        IProgress<MigrationProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(scdbPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourcePassword);
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetPassword);
+
+        lock (_switchLock)
+        {
+            if (_currentProvider.Mode == StorageMode.SingleFile)
+            {
+                return new MigrationResult
+                {
+                    Success = true,
+                    ErrorMessage = "Already using SingleFile format",
+                };
+            }
+        }
+
+        using var migrator = new ScdbMigrator(
+            _currentProvider.RootPath,
+            scdbPath,
+            sourcePassword,
+            targetPassword,
+            sourceOptions: null,
+            targetOptions: options);
+
+        var result = await migrator.MigrateAsync(
+            new MigrationOptions
+            {
+                CreateBackup = true,
+                ValidateAfterMigration = true,
+                Progress = progress,
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        if (result.Success)
+        {
+            lock (_switchLock)
+            {
+                var oldProvider = _currentProvider;
+
+                // The file was created with `targetPassword`, so it is encrypted: the provider that replaces the old one
+                // must open it with that password and with encryption on, or it would refuse its own conversion.
+                var newOptions = options ?? new DatabaseOptions();
+                newOptions.StorageMode = StorageMode.SingleFile;
+                newOptions.EnableEncryption = true;
+                newOptions.EncryptionPassword = targetPassword;
+
+                _currentProvider = SingleFileStorageProvider.Open(scdbPath, newOptions);
+
+                oldProvider.Dispose();
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
     /// Reports that switching to the SCDB single-file format is not supported, and why. The current provider is left
     /// untouched, so the database keeps working exactly as it did.
     /// </summary>
@@ -120,6 +201,83 @@ public sealed class StorageFormatSwitcher : IDisposable
             }
         }
         
+        return result;
+    }
+
+    /// <summary>
+    /// Exports this database to the directory (multi-file) format, given both master passwords.
+    /// <para>
+    /// The password-less overload refuses for the reason it states; with the passwords this runs the same logical copy as
+    /// <see cref="ScdbMigrator"/> in the other direction and, on success, points <see cref="CurrentProvider"/> at the new
+    /// directory and disposes the old provider.
+    /// </para>
+    /// </summary>
+    /// <param name="directoryPath">Target directory; must not exist yet.</param>
+    /// <param name="sourcePassword">The current file's master password.</param>
+    /// <param name="targetPassword">The master password for the new directory.</param>
+    /// <param name="options">Options for the new provider.</param>
+    /// <param name="progress">Optional progress reporter.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The migration result; on failure the current provider and database are left untouched.</returns>
+    public async Task<MigrationResult> SwitchToDirectoryAsync(
+        string directoryPath,
+        string sourcePassword,
+        string targetPassword,
+        DatabaseOptions? options = null,
+        IProgress<MigrationProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(directoryPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourcePassword);
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetPassword);
+
+        lock (_switchLock)
+        {
+            if (_currentProvider.Mode == StorageMode.Directory)
+            {
+                return new MigrationResult
+                {
+                    Success = true,
+                    ErrorMessage = "Already using Directory format",
+                };
+            }
+        }
+
+        using var migrator = new ScdbMigrator(
+            _currentProvider.RootPath,
+            directoryPath,
+            sourcePassword,
+            targetPassword,
+            sourceOptions: null,
+            targetOptions: options);
+
+        var result = await migrator.MigrateAsync(
+            new MigrationOptions
+            {
+                CreateBackup = true,
+                ValidateAfterMigration = true,
+                Progress = progress,
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        if (result.Success)
+        {
+            lock (_switchLock)
+            {
+                var oldProvider = _currentProvider;
+
+                // The new directory database is keyed by `targetPassword`, so the provider that replaces the old one has to
+                // know it — otherwise the very first read fails.
+                var newOptions = options ?? new DatabaseOptions();
+                newOptions.StorageMode = StorageMode.Directory;
+                newOptions.EncryptionPassword = targetPassword;
+
+                _currentProvider = DirectoryStorageProvider.Open(directoryPath, newOptions);
+                oldProvider.Dispose();
+            }
+        }
+
         return result;
     }
 

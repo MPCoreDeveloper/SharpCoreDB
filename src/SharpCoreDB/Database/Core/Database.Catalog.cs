@@ -172,6 +172,40 @@ public partial class Database
     }
 
     /// <summary>
+    /// The data-file path as it would be <b>persisted</b> for a table, so a test can pin the stored form (the metadata
+    /// document itself is encrypted).
+    /// </summary>
+    /// <param name="tableName">The table.</param>
+    /// <returns>The persisted path, or <see langword="null"/> when the table is unknown.</returns>
+    internal string? GetPersistedDataFile(string tableName) =>
+        tables.TryGetValue(tableName, out var table) ? ToPersistedDataFile(table.DataFile) : null;
+
+    /// <summary>
+    /// The form a table's data-file path is stored in: the bare file name when the file sits in the database directory, the
+    /// path as-is otherwise.
+    /// </summary>
+    /// <param name="dataFile">The live path.</param>
+    /// <returns>The path to persist.</returns>
+    /// <remarks>
+    /// Relative by default, so metadata describes the database rather than the machine and folder it was created in. The
+    /// load path resolves both forms (<see cref="ResolveDataFilePath"/>), so a database written by an older build — with
+    /// absolute paths — keeps working and becomes relative the next time it is saved.
+    /// </remarks>
+    private string ToPersistedDataFile(string dataFile)
+    {
+        if (string.IsNullOrWhiteSpace(dataFile))
+        {
+            return dataFile;
+        }
+
+        var directory = Path.GetDirectoryName(Path.GetFullPath(dataFile));
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_dbPath));
+        return string.Equals(Path.TrimEndingDirectorySeparator(directory ?? string.Empty), root, StringComparison.OrdinalIgnoreCase)
+            ? Path.GetFileName(dataFile)
+            : dataFile;
+    }
+
+    /// <summary>
     /// Captures the live catalog for persistence. The parser's registries are authoritative when one exists; otherwise
     /// the document as loaded is written back unchanged, so a save never drops objects it did not touch.
     /// </summary>
