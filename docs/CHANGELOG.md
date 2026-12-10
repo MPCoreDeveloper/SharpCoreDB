@@ -37,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   derived branch now shares one join loop with the base-table branch — so a row is authoritative for **both** forms and the
   refusal applies to qualified names again (`no such column: v.missing`). The full investigation, the measured shape-by-shape
   matrix and the two candidates the measurements refuted are in `internals/DERIVED_TABLE_PROJECTION_PLAN.md`. Pinned by
-  `JoinProjectionColumnTests` (5 cases × both layouts) and `ViewMissingColumnTests` — **8 of the 20 cases in those files fail
+  `JoinProjectionColumnTests` (6 cases × both layouts) and `ViewMissingColumnTests` — **8 of the 20 cases in those files fail
   with the `src` change stashed**, while the EF Core suite stays **116/116** and the core suite **3504 passed / 0 failed**.
 
 - **Always the newest stable package, and never a vulnerable or deprecated one, is now the repository's rule** (owner

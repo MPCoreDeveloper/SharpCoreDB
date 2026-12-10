@@ -1,7 +1,7 @@
 # Derived-table and join projection — making a row authoritative for its columns
 
-**Status:** ✅ **done** (2026-12-10) — phases 1–4 complete; pinned by `JoinProjectionColumnTests` (5 cases × 2 layouts) and
-`ViewMissingColumnTests` (+4 cases × 2 layouts), **8 of the 20 cases in those two files fail with the `src` change stashed**.
+**Status:** ✅ **done** (2026-12-10) — phases 1–4 complete; pinned by `JoinProjectionColumnTests` (6 cases × 2 layouts) and
+`ViewMissingColumnTests` (4 cases × 2 layouts), **8 of the 20 cases in those two files fail with the `src` change stashed**.
 **Scope:** the engine's SELECT projection paths.
 **Related:** `internals/JOIN_IMPLEMENTATION.md` (the row-shape contract this established), `sharpcoredb-known-issues.md` §13
 (the `no such column` rule, now without a leniency), `docs/CHANGELOG.md` 2.3.8 parts 7, 11 and 13.
@@ -102,7 +102,7 @@ why the plan was written down before any code changed.
 
 ## 5. Tests that pin it
 
-`tests/SharpCoreDB.Tests/Query/JoinProjectionColumnTests.cs` (5 cases × both layouts) and
+`tests/SharpCoreDB.Tests/Query/JoinProjectionColumnTests.cs` (6 cases × both layouts) and
 `tests/SharpCoreDB.Tests/Query/ViewMissingColumnTests.cs` (4 cases × both layouts). **8 of those 20 cases fail with the `src`
 change stashed**, one for each behaviour that changed:
 
