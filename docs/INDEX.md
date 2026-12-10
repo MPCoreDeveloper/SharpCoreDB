@@ -1,6 +1,6 @@
 # SharpCoreDB Documentation Index
 
-**Status:** Active documentation set (`2.3.7` — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
+**Status:** Active documentation set (`2.3.9` — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
 
 ## 0. Manual (start here)
 
@@ -23,14 +23,15 @@ guide explaining when SharpCoreDB is fastest.
 
 ## 0b. Release notes
 
-- `CHANGELOG.md` — **authoritative release history**; `[2.3.7]` (hardening, log hygiene, the `.scdb` header fix and
+- `CHANGELOG.md` — **authoritative release history**; `[2.3.9]` (catalog persistence, vector-index artifacts, migration
+and password change, single-file parity, the dependency policy and the projection/join fixes), `[2.3.7]` (hardening, log hygiene, the `.scdb` header fix and
   the Operate surface), `[2.3.6]` (the #566 session-close fix), `[2.3.5]` (the #563 session-removal fix), `[2.3.4]`
   (toolchain/tests/CI), `[2.3.3]` (server-mode correctness, #553–#560), `[2.3.2]` (container release path, #550),
   `[2.3.1]` (the transaction/ALTER patch), `[2.3.0]` (schema discovery, issue #546), `[2.2.1]`, `[2.2.0]`, and
   the v2.1 line below
 - `SCDMS.md` — **what the official studio consumes**, verified contract by contract (gRPC surface, capability ids,
   standing limits)
-- `../ROADMAP.md` — **what shipped** (v1.x → 2.3.5) and what is planned (v2.4 / v2.5)
+- `../ROADMAP.md` — **what shipped** (v1.x → 2.3.9) and what is planned (v2.4 / v2.5)
 - `2.1.0-RC.3_WHAT_CHANGED.md` — **what's new in 2.1.0-RC.3** (net11.0 / C# 15 RC: the
   inline-capacity default, the overflow-arena write path, the fair-PK UPDATE/DELETE position, plus
   the full validation table and the honest remaining gaps)
@@ -43,7 +44,7 @@ guide explaining when SharpCoreDB is fastest.
 ## 1. Project Entry Points
 
 - `../README.md`
-- `../ROADMAP.md` — shipped vs planned (current line 2.3.5)
+- `../ROADMAP.md` — shipped vs planned (current line 2.3.9)
 - `../Examples/README.md` — runnable end-to-end samples (CQRS, EventSourcing, EF Core, FluentMigrator, multi-tenant server, OrchardCore/CRUD web, GraphRAG AI assistant)
 - `README.md`
 - `FEATURE_MATRIX.md`

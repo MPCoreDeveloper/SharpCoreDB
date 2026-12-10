@@ -32,7 +32,7 @@ The server refuses to start without a TLS certificate, so use the wrapper script
 for `/health`, runs the probe, then tears the container down):
 
 ```pwsh
-./scripts/run-server-probe.ps1 -Image ghcr.io/mpcoredeveloper/sharpcoredb-server:2.3.5 -Version 2.3.5 `
+./scripts/run-server-probe.ps1 -Image ghcr.io/mpcoredeveloper/sharpcoredb-server:2.3.9 -Version 2.3.9 `
     -CertDir ./certs -ProbePassword $env:SERVER_PROBE_PASSWORD
 ```
 
@@ -44,7 +44,7 @@ $env:SHARPCOREDB_DATABASE  = 'master'
 $env:SHARPCOREDB_USER      = 'admin'
 $env:SHARPCOREDB_PASSWORD  = '<password>'
 $env:SHARPCOREDB_TLS       = 'true'
-$env:SHARPCOREDB_EXPECTED_VERSION = '2.3.5'   # optional
+$env:SHARPCOREDB_EXPECTED_VERSION = '2.3.9'   # optional
 dotnet run --project tools/SharpCoreDB.ServerProbe/SharpCoreDB.ServerProbe.csproj -c Release
 ```
 

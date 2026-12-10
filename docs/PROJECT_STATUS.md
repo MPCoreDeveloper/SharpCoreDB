@@ -1,12 +1,45 @@
 # SharpCoreDB Project Status
 
-**Version:** 2.3.7 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
-**Status:** ✅ v2.3.7 released on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
-**Last Updated:** December 9, 2026
+**Version:** 2.3.9 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
+**Status:** ✅ v2.3.9 released on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
+**Last Updated:** December 10, 2026
 
 ## Current Status
 
-The **current release is `2.3.7` (2026-12-09)** — the hardening and studio-parity release. Everything the official
+The **current release is `2.3.9` (2026-12-10)** — the catalog-persistence release. A schema object that only the creating
+session could see is not schema, and a migration that reports success on an empty database is worse than none:
+
+- **The catalogue survives a reopen.** CHECK constraints (column- and table-level), views, stored procedures and declared
+  index definitions persist on both layouts; single-file storage enforces CHECK and `UNIQUE` for the first time (through the
+  table's unique-key sets, since it has no index objects) and refuses a duplicate-creating `CREATE UNIQUE INDEX` instead of
+  registering a constraint the data violates; an unknown column in a projection is refused as SQLite refuses it.
+- **The built vector index is persisted, not just declared.** `CREATE VECTOR INDEX` serializes the HNSW graph into an
+  artifact (`vec_<table>_<column>.bin` beside a directory database, a `sys:vec:<table>.<column>` block in a `.scdb`) carrying
+  a SHA-256 fingerprint of the vector column and the row count; the next open restores it instead of rebuilding, a
+  fingerprint that no longer matches (an insert, a delete, an edited embedding) discards it, and a close after such a write
+  deletes it rather than re-stamping a stale graph. `SingleFileDatabase` attaches a vector optimizer here for the first time —
+  before 2.3.9 a `.scdb` built nothing and every vector query scanned.
+- **Migration and passwords.** `ScdbMigrator` / `StorageFormatSwitcher` perform a real logical copy in both directions given
+  both master passwords (schema through the metadata contract, rows through SQL, the user store carried), refuse an existing
+  target, and leave no half-written target behind; `DatabaseFactory.ChangePassword` re-wraps a `.scdb`'s data key in O(1) or
+  rewrites a directory database atomically, leaving it untouched on a wrong current password.
+- **Projections and joins are honest.** Four shapes that had been answering with **no rows** are fixed: an outer join whose
+  side has no rows contributed no columns, a JOIN after `FROM (SELECT …)` was dropped entirely, a chained
+  `FULL`/`LEFT OUTER` join lost its second join (the parser did not know `LEFT OUTER` at all), and a literal in an `ON`
+  predicate never matched. A literal in a select list is projected as a value, and the unknown-column rule covers qualified
+  names (`no such column: v.missing`). Investigation and the measured matrix:
+  [`internals/DERIVED_TABLE_PROJECTION_PLAN.md`](internals/DERIVED_TABLE_PROJECTION_PLAN.md).
+- **Dependencies.** Newest stable only, never deprecated and never vulnerable: `Serilog.Sinks.PeriodicBatching` removed in
+  favour of Serilog 4.x's native batching, `Microsoft.Bcl.Cryptography` 11.0.1 closes CVE-2026-128145,
+  `Microsoft.Identity.Web` 4.16.1 closes CVE-2026-80092, and `MessagePack` / `Google.Protobuf` / `AWSSDK.Core` /
+  `Elastic.Clients.Elasticsearch` / `HtmlSanitizer` / `MailKit` moved to their newest stable.
+- **Assembly metadata.** `AssemblyVersion` is back on the line (2.3.0.0, from 2.2.0.0) and `FileVersion` now derives from
+  the package version, so the "stale `AssemblyVersion` a consumer must work around" note below no longer applies.
+
+Validated by the core suite **3 516 / 0 failed / 1 skipped**, the server integration suite **408 / 0 / 0** and all **17**
+test projects (**5 772 tests / 0 failed / 1 skipped**). Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.9]`.
+
+The **previous release was `2.3.7` (2026-12-09)** — the hardening and studio-parity release. Everything the official
 studio (SCDMS) needs over the network was verified contract by contract ([`SCDMS.md`](SCDMS.md)), and what that check
 and CI found was fixed in the same pass:
 
@@ -35,7 +68,8 @@ and CI found was fixed in the same pass:
 - **Studio parity.** All **32** gRPC RPCs are implemented (none answers `UNIMPLEMENTED`) and every capability id SCDMS
   advertises is served. The two standing limits are documented rather than hidden: one storage transaction per
   database ([#564](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/564)) and a stale `AssemblyVersion`
-  (2.2.0.0) that a consumer must work around.
+  (2.2.0.0) that a consumer must work around — the latter fixed in 2.3.9, which puts the assembly identity back on the line
+  (2.3.0.0) and derives `FileVersion` from the package version.
 
 Validated by the core suite **3 353 / 0 failed / 1 skipped**, the server integration suite **408 / 0 / 0**, all **17**
 test projects (**5 609 tests / 0 failed**) and the regression canaries (60 / 0). Notes:
@@ -190,7 +224,7 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
   `SharpCoreDB.HybridSearch` and `SharpCoreDB.Aspire.Hosting` ship on this line for the first time
 - ✅ **2.1.0 was published from `master`, and `2.1.1` followed as a patch (2026-10-25)** — the publish
   trigger is the `push: branches: [master]` job in `.github/workflows/ci.yml`, which packs and pushes the
-  28 packages; `2.3.6` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
+  28 packages; `2.3.9` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
 - ✅ **Linux/macOS data-integrity defect fixed** — the AES-GCM cipher caches were shared across threads,
   which is only safe on Windows (dotnet/runtime#53320); they are thread-affine now, so concurrent
   encryption cannot corrupt a cipher's native state or repeat a nonce off Windows

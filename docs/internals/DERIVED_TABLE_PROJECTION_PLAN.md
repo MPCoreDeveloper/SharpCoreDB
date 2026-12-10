@@ -7,7 +7,7 @@ follow-up (`ON` literal, `LEFT OUTER` vocabulary, chained placeholders) are pinn
 build before them.
 **Scope:** the engine's SELECT projection paths.
 **Related:** `internals/JOIN_IMPLEMENTATION.md` (the row-shape contract this established), `sharpcoredb-known-issues.md` §13
-(the `no such column` rule, now without a leniency), `docs/CHANGELOG.md` 2.3.8 parts 7, 11 and 13.
+(the `no such column` rule, now without a leniency), `docs/CHANGELOG.md` 2.3.9 parts 7, 11 and 13.
 
 ## 1. The requirement
 
@@ -16,7 +16,7 @@ A row a projection receives has to answer, honestly, for the columns of the sour
 - every column the sources expose must resolve through a bare or a qualified reference;
 - a name no source exposes must be **refused** as SQLite refuses it (`no such column: <name>`), not written out as `NULL`.
 
-2.3.8 got the second half right for the view/table case and had to scope it back (part 11) because the first half is not
+2.3.9 got the second half right for the view/table case and had to scope it back (part 11) because the first half is not
 true everywhere: when the row genuinely lacks a column the engine itself should have produced, refusing it turns an
 engine defect into a user-visible failure in a consumer as central as EF Core.
 
@@ -121,7 +121,7 @@ so far (qualified, because `MergeRows` receives a null left alias on a chained j
 **EF Core stays 116/116** — the rail held because the engine now produces the columns instead of being let off.
 
 **Phase 4 — documentation.** `JOIN_IMPLEMENTATION.md` states the row shape as a contract (§"Row shape"), §13 of
-`sharpcoredb-known-issues.md` drops the leniency note, and the CHANGELOG records the fix as part 13 of 2.3.8.
+`sharpcoredb-known-issues.md` drops the leniency note, and the CHANGELOG records the fix as part 13 of 2.3.9.
 
 ## 5. Tests that pin it
 

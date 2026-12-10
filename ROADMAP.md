@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**Last updated: 2.3.7 · 2026-12-09 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
+**Last updated: 2.3.9 · 2026-12-10 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
 
 </div>
 
@@ -172,6 +172,21 @@
   open — every session-removal path rolls it back, and a reaper now runs the expiry sweep that nothing
   scheduled before.
 
+### v2.3.9 — catalog persistence, vector-index artifacts and honest projections (2026-12-10)
+
+A schema object that only the creating session can see is not schema, and a migration that reports success on an empty
+database is worse than none. Both layouts now persist the whole catalogue — CHECK constraints, views, stored procedures,
+declared index definitions — and the **built vector index itself**: `CREATE VECTOR INDEX` serializes the HNSW graph into an
+artifact carrying a SHA-256 fingerprint of the vector column, restores it at open instead of rebuilding, and discards it when
+the vectors moved. Single-file storage gained `UNIQUE` enforcement, a user store and (for the first time) a vector optimizer.
+A cross-layout migration became a real logical copy that takes both master passwords, and an existing database's password
+can be changed in place. The dependency set moved to the newest stable with no deprecated or vulnerable package, and four
+join shapes that had been answering with **no rows** were fixed (an empty joined side, a join after a derived table, a
+chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule was tightened to qualified names.
+
+> Validated by the core suite **3 516 / 0 / 1**, the server integration suite **408 / 0 / 0** and all 17 test projects
+> (**5 772 tests / 0 failed / 1 skipped**). Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.9]`.
+
 ### v2.3.7 — hardening, studio parity and the Operate surface (2026-12-09)
 
 > The release that made the network surface honest: what the official studio advertises was verified contract by
@@ -266,9 +281,9 @@
   reports the beam, the nodes it visited and the distances it computed.
 - ⬜ A sealed-artifact **store** (the reader verifies; nothing persists the shards yet)
 
-### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.7)
+### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.9)
 >> **Branch model:** **`master` is the net11.0 / C# 15 line** (promoted 2026-10-10 —
->> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.6**. The v2.0 stable packages stay on
+>> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.9**. The v2.0 stable packages stay on
 >> **net10.0 / C# 14**, parked on `release/v2.0` and built by `ci-net10.yml`.
 
 - ✅ Runtime Async enabled on **every** net11.0 project (one definition in `Directory.Build.targets`)

@@ -24,24 +24,30 @@ Use it when you need:
 - Fast embedded storage with **AES-256-GCM encryption** and ACID guarantees
 - A secure network database via **gRPC (HTTP/2 + HTTP/3)**
 - Built-in **vector search**, **advanced analytics**, and **GraphRAG/graph algorithms**
-- A production-focused stack validated by the core suite (**3 353 / 0 failed / 1 skipped**), the server
-  integration suite (**408 / 0 / 0**) and the regression canaries — all measured 2026-12-09 — including the
-  write-path regression gate and the reopen round-trip matrix
+- A production-focused stack validated by the core suite (**3 516 / 0 failed / 1 skipped**), the server
+  integration suite (**408 / 0 / 0**) and all 17 test projects (**5 772 tests / 0 failed**) — all measured
+  2026-12-10 — including the write-path regression gate and the reopen round-trip matrix
 
-> **Current release: v2.3.7 (2026-12-09) — the .NET 11 / C# 15 line, on `master`.** The **hardening and
-> studio-parity release**: a configured tenant scope no longer fails open, `/api/v1/schema` and `/api/v1/databases`
-> run the full authorization of a read, a per-principal login lockout answers `429`, request limits are shared by
-> REST and gRPC, statements are never copied into log lines and one resolver makes every request-derived log value a
-> single printable line (90 `cs/log-forging` findings). Engine side: an unevaluable `WHERE` raises instead of
-> matching every row, `COUNT(*)` keeps the rest of the select list and honours its alias, `VACUUM;` works, the
-> 512-byte `.scdb` header is written deterministically (it read 80 bytes past its struct and could crash the
-> process), and backups are full, incremental and differential with scheduling and retention. Validated by the core
-> suite **3 353 / 0 failed / 1 skipped** and the server integration suite **408 / 0 / 0**.
-> Full notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.7]` · studio contract: [`docs/SCDMS.md`](docs/SCDMS.md).
+> **Current release: v2.3.9 (2026-12-10) — the .NET 11 / C# 15 line, on `master`.** The **catalog-persistence
+> release**: a CHECK constraint, a view, a stored procedure, an index definition — and the **built vector index itself** —
+> now survive a reopen on both storage layouts. Single-file storage enforces CHECK and `UNIQUE` indexes, hosts a user store
+> and owns a vector optimizer for the first time. A cross-layout migration is a real logical copy that takes both master
+> passwords, and an existing database's password can be changed in place. The dependency set is on the newest stable with no
+> deprecated or vulnerable package, and the projection paths are honest: an empty join side, a join after a derived table, a
+> chained `FULL`/`LEFT OUTER` join and a literal in an `ON` predicate all used to answer with **no rows**, and the
+> unknown-column rule now holds for qualified names too. Validated by the core suite **3 516 / 0 failed / 1 skipped**, the
+> server integration suite **408 / 0 / 0** and all 17 test projects (**5 772 tests / 0 failed / 1 skipped**).
+> Full notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.9]` · studio contract: [`docs/SCDMS.md`](docs/SCDMS.md).
 >
 > **What changed between the 2.3.x versions** (per-version detail in
 > [`docs/CHANGELOG.md`](docs/CHANGELOG.md) and the release history in [`ROADMAP.md`](ROADMAP.md)):
 >
+> - **2.3.9 (2026-12-10) — catalog persistence, vector-index artifacts, honest projections.** CHECK constraints, views,
+>   stored procedures and index definitions persist; the built HNSW index is serialized with a fingerprint of the vector
+>   column, restored on open and discarded when the vectors moved; logical migration + in-place password change;
+>   single-file `UNIQUE` enforcement, user store and vector optimizer; newest-stable/never-vulnerable dependency policy; and
+>   four silent zero-row join defects fixed (empty joined side, join after a derived table, chained `FULL`/`LEFT OUTER`,
+>   `ON` literals) with the unknown-column rule tightened to qualified names.
 > - **2.3.7 (2026-12-09) — hardening and studio parity.** Tenant scope, authorization, login lockout, request
 >   limits, log hygiene; `WHERE`/`COUNT(*)`/`VACUUM`/empty-result-set fixes; the `.scdb` header crash fix;
 >   full/incremental/differential backups, the Operate surface, `EXPLAIN` and per-session transactions.
@@ -179,13 +185,13 @@ Use it when you need:
 
 ## Requirements and the two release lines
 
-| | **v2.3.7 — this line (`master`)** | **v2.0.0.3 — parked line (`release/v2.0`)** |
+| | **v2.3.9 — this line (`master`)** | **v2.0.0.3 — parked line (`release/v2.0`)** |
 |---|---|---|
 | Target framework | `net11.0` only (every project under `src`) | `net10.0` |
 | Language | C# 15 (`LangVersion=15.0`, GA) | C# 14 |
 | SDK | .NET 11 GA, pinned in `global.json` (`11.0.100`, `rollForward: latestPatch`) | .NET 10 (`10.0.x`) |
 | Pipeline | `.github/workflows/ci.yml` | `.github/workflows/ci-net10.yml` |
-| Packages | `2.3.7` — the 28 packable projects under `src` | `2.0.0.3` |
+| Packages | `2.3.9` — the 28 packable projects under `src` | `2.0.0.3` |
 | Status | current release, receives new work | servicing only |
 
 - **Pick one line per solution.** The package references are line-specific: a `net10.0` project uses the
@@ -221,7 +227,36 @@ Use it when you need:
 
 ---
 
-## What's new in v2.3.7 (current release)
+## What's new in v2.3.9 (current release)
+
+**The catalog-persistence release.** A schema object that only the creating session could see is not schema: CHECK
+constraints, views, stored procedures and index definitions now survive a reopen on both layouts, single-file storage
+enforces CHECK and `UNIQUE` for the first time, and an unknown column is refused the way SQLite refuses it.
+
+- **The built vector index is data, not just a definition.** `CREATE VECTOR INDEX` serializes the HNSW graph into an
+  artifact (`vec_<table>_<column>.bin` beside a directory database, a `sys:vec:<table>.<column>` block in a `.scdb`) with a
+  SHA-256 fingerprint of the vector column; the next open restores it instead of rebuilding, and a fingerprint that no
+  longer matches (an insert, a delete, an edited embedding) discards it. Single-file storage gets a vector optimizer here
+  for the first time — before, `CREATE VECTOR INDEX` there built nothing and every vector query scanned.
+- **Migration and passwords.** A cross-layout migration is a real logical copy — schema through the metadata contract, rows
+  through SQL — that takes both master passwords, refuses an existing target and carries the user store either way.
+  `DatabaseFactory.ChangePassword` re-wraps a `.scdb`'s data key in O(1) and rewrites a directory database atomically,
+  leaving it untouched on a wrong current password.
+- **Single-file parity.** `CREATE UNIQUE INDEX` and a column `UNIQUE` are enforced through the table's unique-key sets, the
+  user store lives in a `sys:users` block, data-file paths are stored relative, and `QueryPlan.ToJson` is AOT-safe.
+- **Honest projections and joins.** Four shapes answered with **no rows** and are fixed: an outer join whose side has no
+  rows contributed no columns, a JOIN after `FROM (SELECT …)` was dropped entirely, a chained `FULL`/`LEFT OUTER` join lost
+  its second join (the parser did not know `LEFT OUTER` at all), and a literal in an `ON` predicate never matched. A literal
+  in the select list is now projected as a value, and the unknown-column rule covers qualified names too.
+- **Dependencies.** Newest stable only, never deprecated or vulnerable: `Serilog.Sinks.PeriodicBatching` is gone in favour of
+  Serilog 4.x's own batching, `Microsoft.Bcl.Cryptography` 11.0.1 closes CVE-2026-128145 and `Microsoft.Identity.Web` 4.16.1
+  closes CVE-2026-80092.
+
+Validated by the core suite **3 516 / 0 / 1**, the server integration suite **408 / 0 / 0**, all 17 test projects
+(**5 772 tests / 0 failed / 1 skipped**) and the regression canaries (60 / 0). Notes:
+[`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.9]`.
+
+### v2.3.7 — hardening and studio parity
 
 **The hardening and studio-parity release.** Everything the official studio (SCDMS) needs over the network was
 verified contract by contract — see [`docs/SCDMS.md`](docs/SCDMS.md) — and what that check and CI found was fixed in
@@ -570,7 +605,7 @@ Headline changes, grouped by area. Everything below is in the shipped `2.1.0` pa
 ### 1) Embedded mode
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.7
+dotnet add package SharpCoreDB --version 2.3.9
 ```
 
 ```csharp
@@ -607,8 +642,8 @@ gRPC endpoint: `https://localhost:5001`
 Install client/server packages:
 
 ```bash
-dotnet add package SharpCoreDB.Server.Core --version 2.3.7
-dotnet add package SharpCoreDB.Client --version 2.3.7
+dotnet add package SharpCoreDB.Server.Core --version 2.3.9
+dotnet add package SharpCoreDB.Client --version 2.3.9
 ```
 
 > The server host is a standalone executable (`src/SharpCoreDB.Server`), distributed as the
@@ -639,47 +674,47 @@ dotnet add package SharpCoreDB.Client --version 2.3.7
 
 ## Available NuGet packages
 
-### v2.3.7 — current release (`master`, net11.0 / C# 15)
+### v2.3.9 — current release (`master`, net11.0 / C# 15)
 
 ```bash
 # Core
-dotnet add package SharpCoreDB --version 2.3.7
+dotnet add package SharpCoreDB --version 2.3.9
 
 # Server/client
-dotnet add package SharpCoreDB.Server.Core --version 2.3.7
-dotnet add package SharpCoreDB.Server.Protocol --version 2.3.7
-dotnet add package SharpCoreDB.Client --version 2.3.7
-dotnet add package SharpCoreDB.Client.Protocol --version 2.3.7
-dotnet add package SharpCoreDB.Data.Provider --version 2.3.7
+dotnet add package SharpCoreDB.Server.Core --version 2.3.9
+dotnet add package SharpCoreDB.Server.Protocol --version 2.3.9
+dotnet add package SharpCoreDB.Client --version 2.3.9
+dotnet add package SharpCoreDB.Client.Protocol --version 2.3.9
+dotnet add package SharpCoreDB.Data.Provider --version 2.3.9
 
 # Engines and extensions
-dotnet add package SharpCoreDB.Analytics --version 2.3.7
-dotnet add package SharpCoreDB.VectorSearch --version 2.3.7
-dotnet add package SharpCoreDB.Search --version 2.3.7
-dotnet add package SharpCoreDB.HybridSearch --version 2.3.7
-dotnet add package SharpCoreDB.Graph --version 2.3.7
-dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.7
-dotnet add package SharpCoreDB.Distributed --version 2.3.7
-dotnet add package SharpCoreDB.Provider.Sync --version 2.3.7
-dotnet add package SharpCoreDB.Provider.YesSql --version 2.3.7
-dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.7
-dotnet add package SharpCoreDB.Extensions --version 2.3.7
-dotnet add package SharpCoreDB.Identity --version 2.3.7
-dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.7
+dotnet add package SharpCoreDB.Analytics --version 2.3.9
+dotnet add package SharpCoreDB.VectorSearch --version 2.3.9
+dotnet add package SharpCoreDB.Search --version 2.3.9
+dotnet add package SharpCoreDB.HybridSearch --version 2.3.9
+dotnet add package SharpCoreDB.Graph --version 2.3.9
+dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.9
+dotnet add package SharpCoreDB.Distributed --version 2.3.9
+dotnet add package SharpCoreDB.Provider.Sync --version 2.3.9
+dotnet add package SharpCoreDB.Provider.YesSql --version 2.3.9
+dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.9
+dotnet add package SharpCoreDB.Extensions --version 2.3.9
+dotnet add package SharpCoreDB.Identity --version 2.3.9
+dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.9
 
 # Optional architecture packages
-dotnet add package SharpCoreDB.EventSourcing --version 2.3.7
-dotnet add package SharpCoreDB.Projections --version 2.3.7
-dotnet add package SharpCoreDB.CQRS --version 2.3.7
+dotnet add package SharpCoreDB.EventSourcing --version 2.3.9
+dotnet add package SharpCoreDB.Projections --version 2.3.9
+dotnet add package SharpCoreDB.CQRS --version 2.3.9
 
 # Optional functional adapters
-dotnet add package SharpCoreDB.Functional --version 2.3.7
-dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.7
-dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.7
-dotnet add package SharpCoreDB.Functional.Linq2DB --version 2.3.7
+dotnet add package SharpCoreDB.Functional --version 2.3.9
+dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.9
+dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.9
+dotnet add package SharpCoreDB.Functional.Linq2DB --version 2.3.9
 
 # Hosting and tooling
-dotnet add package SharpCoreDB.Aspire.Hosting --version 2.3.7
+dotnet add package SharpCoreDB.Aspire.Hosting --version 2.3.9
 ```
 
 > The 28 commands above are the complete packable set of this line. **`2.3.0` is a stable release**, so

@@ -29,7 +29,7 @@ JoinExecutor.ExecuteCrossJoin(leftRows, rightRows, leftAlias, rightAlias)
 - Evaluates conditions against row pairs
 - Handles qualified column references (table.column)
 
-## Row shape (contract, 2.3.8)
+## Row shape (contract, 2.3.9)
 
 A row produced by a join has to answer for **every** column of **every** side, and both join implementations owe the same
 shape (pinned by `tests/SharpCoreDB.Tests/Query/JoinProjectionColumnTests.cs`, plus `internals/DERIVED_TABLE_PROJECTION_PLAN.md`):

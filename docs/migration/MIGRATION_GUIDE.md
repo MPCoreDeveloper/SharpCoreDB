@@ -159,7 +159,7 @@ one is refused too.
 
 Both layouts can be moved with the filesystem — `Directory.Move`, Explorer, `xcopy`, a restore onto another machine —
 with no handle open. A directory database's table data files belong to the directory that is opened, not to the path
-recorded when the table was created (2.3.8 resolves that at open time; before it, a *copy* resolved to the **original's**
+recorded when the table was created (2.3.9 resolves that at open time; before it, a *copy* resolved to the **original's**
 data file and wrote into the database it had been copied from). Copy the whole folder, `.salt` and `meta.dat` included,
 and `.scdb` is of course a single file.
 

@@ -561,7 +561,7 @@ single-file cases in `PrimaryKeyUniquenessTests`.
 > ✅ **FIXED (2026-12-10, `fix/catalog-persistence`).** Two capabilities the directory layout had and the single-file layout
 > did not:
 >
-> - **`CREATE UNIQUE INDEX`** was refused by `.scdb` (2.3.8's honest answer to "I can record it but never check it"). It is
+> - **`CREATE UNIQUE INDEX`** was refused by `.scdb` (2.3.9's honest answer to "I can record it but never check it"). It is
 >   now accepted and enforced through the table's unique-key sets — canonical, collation-aware tuples maintained on INSERT,
 >   batch INSERT, UPDATE and DELETE and rebuilt on open from the catalog block. `NULL` key parts are distinct, and
 >   `CREATE UNIQUE INDEX` over data that already holds a duplicate is refused instead of registered. `DROP INDEX` stops the
@@ -607,7 +607,7 @@ single-file cases in `PrimaryKeyUniquenessTests`.
 > cases failed before** (both layouts, view and table).
 >
 > The rule's exact scope, so it is not read as more than it is: it refuses a name the row does not carry — bare **or
-> qualified** — which is what "the view does not project it" looks like. 2.3.8 first scoped it to unqualified names only,
+> qualified** — which is what "the view does not project it" looks like. 2.3.9 first scoped it to unqualified names only,
 > because a qualified reference could be unresolvable for a reason that was the engine's fault; that fault is fixed (part 13
 > and `internals/DERIVED_TABLE_PROJECTION_PLAN.md`): an outer join's empty side now contributes its declared columns as
 > `NULL`, and a JOIN after a derived `FROM (SELECT …)` is executed instead of dropped. A SELECT-list literal (`SELECT 1`,

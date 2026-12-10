@@ -1,8 +1,8 @@
-# SharpCoreDB 2.3.7 — Performance-First Database Engine
+# SharpCoreDB 2.3.9 — Performance-First Database Engine
 
 **High-Performance Embedded AND Networked Database for .NET 11 (C# 15)**
 
-> **This is the 2.3.x release line (current: 2.3.7)** — it targets **net11.0 only** with
+> **This is the 2.3.x release line (current: 2.3.9)** — it targets **net11.0 only** with
 > **C# 15** (`LangVersion=15.0`, GA). The net10.0 / C# 14 packages are the v2.0 stable
 > line, parked on `release/v2.0`. See `docs/net11/UPGRADE.md` for what the .NET 11 line adds.
 
@@ -19,6 +19,13 @@ SharpCoreDB is a modern, encrypted, file-based database engine with SQL support,
 The 2.3 line is what a database studio actually needs from the engine. Everything below is released on
 NuGet.org; the per-version notes live in `docs/CHANGELOG.md`.
 
+- **2.3.9 — catalog persistence, vector-index artifacts and honest projections.** CHECK constraints, views, stored
+  procedures and index definitions survive a reopen on both storage layouts, and so does the **built vector index**: the
+  HNSW graph is serialized with a SHA-256 fingerprint of the vector column, restored on open instead of rebuilt, and
+  discarded when the vectors moved. A cross-layout migration is a real logical copy that takes both master passwords, an
+  existing database's password can be changed in place, single-file storage enforces `UNIQUE` and hosts a user store, and
+  four join shapes that used to answer with **no rows** are fixed (empty joined side, join after a derived table, chained
+  `FULL`/`LEFT OUTER`, `ON` literals). The dependency set is on the newest stable with no deprecated or vulnerable package.
 - **2.3.7 — hardening and studio parity.** An unevaluable `WHERE` raises instead of returning every row, `COUNT(*)`
   keeps the rest of the select list and honours its alias, `VACUUM;` is valid, an empty result set reports its
   columns, a table name can no longer escape the database directory, and the 512-byte `.scdb` header is written
@@ -263,7 +270,7 @@ you passed it:
 ✅ **High Performance** - 6.5x faster than SQLite for bulk operations  
 ✅ **Modern C# 15** - Latest language features, NativeAOT ready  
 ✅ **Cross-Platform** - Windows, Linux, macOS, ARM64 native  
-✅ **Production Ready** - 4,886 tests, zero known critical bugs  
+✅ **Production Ready** - 5,772 tests, zero known critical bugs  
 ✅ **Multi-Language** - .NET, Python, JavaScript/TypeScript clients  
 
 ## 📊 Performance
@@ -385,16 +392,16 @@ db.Flush(); // Persist to disk
 ## 📦 Installation
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.7
+dotnet add package SharpCoreDB --version 2.3.9
 ```
 
 **Optional companion packages:**
 
 ```bash
-dotnet add package SharpCoreDB.Functional --version 2.3.7
-dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.7
-dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.7
-dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.7
+dotnet add package SharpCoreDB.Functional --version 2.3.9
+dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.9
+dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.9
+dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.9
 ```
 
 ## 🔄 Upgrading from v1.9
@@ -422,10 +429,10 @@ We welcome contributions! Check the repository for contribution guidelines.
 
 ---
 
-**Latest Version:** 2.2.0 (November 2026)  
-**Target:** .NET 11 / C# 15 (preview)  
-**Tests:** 4,886 across 17 test projects (0 failed, 6 skipped) · core 2,980 · linq2DB 96 · EF Core 116  
-**Status:** ✅ Released — 2.2.0 (net11.0-only performance line)  
+**Latest Version:** 2.3.9 (December 2026)  
+**Target:** .NET 11 GA / C# 15 (GA)  
+**Tests:** 5,772 across 17 test projects (0 failed, 1 skipped) · core 3,516 · server integration 408 · VectorSearch 372 · EF Core 116 · linq2DB 96  
+**Status:** ✅ Released — 2.3.9 (net11.0-only performance line)  
 **Versioning:** SharpCoreDB now uses 4-part versions (`n.n.n.n`).
 
 

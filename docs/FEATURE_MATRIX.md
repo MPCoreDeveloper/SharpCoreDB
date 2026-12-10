@@ -1,11 +1,13 @@
-# SharpCoreDB Feature Matrix (2.3.7)
+# SharpCoreDB Feature Matrix (2.3.9)
 
-> Consolidated feature coverage by package, current for **2.3.5** (`master`, net11.0 / C# 15);
+> Consolidated feature coverage by package, current for **2.3.9** (`master`, net11.0 / C# 15);
 > the v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
-> Status at 2.3.5 (2026-12-05): core suite **3 156 / 0 failed / 1 skipped**, server integration
-> **294 / 0 / 0**, `SharpCoreDB.CI.slnf` **0 errors** · Native AOT smoke verified (exit 0).
-> 2.3.5 carries the **#563** fix (session removal releases an open transaction; the expiry sweep is now
-> scheduled) — see [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.5]`.
+> Status at 2.3.9 (2026-12-10): core suite **3 516 / 0 failed / 1 skipped**, server integration
+> **408 / 0 / 0**, all 17 test projects **5 772 / 0 failed / 1 skipped**, `SharpCoreDB.CI.slnf` **0 errors** ·
+> Native AOT smoke verified (exit 0) · no deprecated, vulnerable or outdated package in `SharpCoreDB.sln`.
+> 2.3.9 carries the catalog persistence (CHECK/views/procedures/index definitions), the persisted vector-index artifact,
+> the logical migration + in-place password change, single-file `UNIQUE`/user-store/vector parity, and the projection/join
+> fixes — see [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.9]`.
 >
 > **What is new since 2.1.0:** schema discovery for clients (issue #546 — key identity, `PRAGMA table_info`,
 > `information_schema` constraint views, gRPC `GetSchema`, REST `/schema`), `CREATE TABLE … DEFAULT` persisted
@@ -135,13 +137,13 @@
 
 ## Quality and compatibility summary
 
-- **3,353 core tests / 0 failures / 1 skipped** on `master` (server integration **408 / 0 / 0**; 17 test projects,
-  **5 609 tests** in total) at 2.3.7
+- **3,516 core tests / 0 failures / 1 skipped** on `master` (server integration **408 / 0 / 0**; 17 test projects,
+  **5 772 tests / 0 failed / 1 skipped** in total) at 2.3.9
 - **Native AOT smoke test** publishes and runs successfully (CREATE/INSERT/query/StructRow/reopen, exit 0)
 - 2.x is **drop-in backward compatible** with 1.9.x — no public API breaking changes; 2.3.x add
   members and proto fields, they remove none
-- **.NET 11 / C# 15 is the `master` line (2.3.6)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
-- **A studio consumes it end to end:** SCDMS pins the 2.3.6 packages and every contract it advertises is verified —
+- **.NET 11 / C# 15 is the `master` line (2.3.9)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
+- **A studio consumes it end to end:** SCDMS pins the 2.3.x packages and every contract it advertises is verified —
   see [`SCDMS.md`](SCDMS.md)
 
 ## Related docs
