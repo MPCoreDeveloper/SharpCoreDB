@@ -746,8 +746,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             {
                 var firstRow = results[0];
                 var firstKey = firstRow.Keys.First();
-                var firstValue = firstRow[firstKey];
-                WriteBatchLog($", first row first value: key={firstKey}, value={firstValue}\n");
+                WriteBatchLog($", first row first column key: {firstKey}, value: [REDACTED]\n");
             }
             else
             {
