@@ -5,13 +5,17 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.3.8] - 2026-12-09
+## [2.3.9] - 2026-12-10
 
 > **The catalog-persistence release.** A CHECK constraint, a view and a stored procedure were schema objects that only
 > the session which created them could see, so the metadata route a client opens per call reported half a database — and
 > a reopened database accepted rows its own CHECK constraints reject. Both storage layouts now persist the whole
 > constraint set and the catalog, single-file storage enforces CHECK for the first time, and the stored-procedure
 > registry is no longer process-wide.
+>
+> **Version note:** the branch carried `2.3.8` while this work was in progress and never published it, so the content ships
+> as **2.3.9** — the version numbers in the text below ("against 2.3.8") name that unpublished intermediate build, not a
+> release.
 
 ### Fixed
 
