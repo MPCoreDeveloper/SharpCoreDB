@@ -304,7 +304,9 @@ tests/SharpCoreDB.Tests/bin/Release/net11.0/SharpCoreDB.Tests.exe -filterVSTest 
 Both layouts implement one interface, `IStorageProvider` (`SingleFileStorageProvider`,
 `DirectoryStorageProvider`), and `Database` picks one from the path it is given
 (`DatabaseExtensions.DetectStorageMode`: a `.scdb` file - or any existing file - means single-file).
-`StorageFormatSwitcher` covers the case where the active provider has to change at runtime.
+`StorageFormatSwitcher` exists for the case where the active provider has to change at runtime, but it **refuses** to
+convert between the two layouts: they are not block-compatible, so the conversion is a logical copy (schema through
+`IMetadataProvider`, rows through SQL) rather than a switch — see `docs/migration/MIGRATION_GUIDE.md`.
 
 ```csharp
 // Nothing to select by hand in the normal case:

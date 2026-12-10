@@ -1,5 +1,21 @@
 # Database Migration Guide - SharpCoreDB
 
+> **⚠️ The block-copy conversion between the two formats is not available.** `ScdbMigrator` and
+> `StorageFormatSwitcher` **refuse** it (they return `Success = false` with an explanation), because the layouts are not
+> block-compatible: directory storage keeps its schema in `meta.dat` and encrypts each record with a key derived from the
+> master password, while a `.scdb` file keeps its schema in `sys:tabledir` with its own key material. The previous
+> implementation copied `*.dat` files as blocks and reported success while producing a `.scdb` that opened with **no
+> tables at all** — see `ScdbMigrator`'s documentation and `DirectoryToSingleFileMigrationTests`.
+>
+> **The supported route is a logical copy**, and it works today through the public API:
+> `IMetadataProvider.GetCreateTableScript(table)` reproduces the table (keys, uniques, foreign keys, `CHECK` constraints,
+> defaults), `GetConstraints`/`GetViews` cover the rest of the catalogue, and the rows are copied with SQL. A first-class
+> migration command is an open feature (it needs the source's master password, which the block-copy API never took); the
+> code examples further down this guide describe that API as it was designed, not as it behaves.
+>
+> Both formats remain fully supported for **use** — you pick one at open time (`DatabaseOptions.StorageMode` or a `.scdb`
+> path). Only converting an existing database between them is unavailable.
+
 ## Overview
 
 SharpCoreDB supports **bidirectional migration** between two storage formats:

@@ -134,6 +134,8 @@ after a reopen. Full syntax and boundaries:
 | `db.Prepare(sql)` / `ExecutePrepared` / `ExecuteCompiledQuery` | Prepared statement lifecycle |
 | `db.ClearQueryCache()` | Drop cached query plans |
 
-> **Backup & repair** are handled by `RepairTool` and `ScdbMigrator` for `.scdb` files
+> **Backup & repair** are handled by `RepairTool` for `.scdb` files
 > ([`docs/scdb/PRODUCTION_GUIDE.md`](../scdb/PRODUCTION_GUIDE.md)), and by the server-mode
-> backup/restore runbook
+> backup/restore runbook. **Converting** a database between the directory and single-file layouts is not available:
+> `ScdbMigrator`/`StorageFormatSwitcher` refuse it because the layouts are not block-compatible — the supported route is a
+> logical copy ([`docs/migration/MIGRATION_GUIDE.md`](../migration/MIGRATION_GUIDE.md)). 

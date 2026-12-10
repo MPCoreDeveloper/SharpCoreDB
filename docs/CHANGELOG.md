@@ -15,6 +15,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A format conversion between the two storage layouts is refused instead of silently producing an empty database.**
+  `ScdbMigrator.MigrateAsync` and `StorageFormatSwitcher.SwitchToScdbAsync`/`SwitchToDirectoryAsync` streamed the source's
+  `*.dat` blocks into the target and reported `Success = true` — but the layouts are not block-compatible: directory
+  storage keeps its schema in `meta.dat` (read through `IStorage`, not as a block) and encrypts every record with a key
+  derived from the master password, while a `.scdb` file keeps its schema in `sys:tabledir` with its own key material,
+  and a target's table directory is only written by the engine's own DDL. Measured before the fix: a directory database
+  with a table, a row and a view migrated "successfully" into a `.scdb` whose `GetTables()` was **empty**. Both entry
+  points now return a failed result with the reason and the supported alternative (a logical copy: schema through
+  `IMetadataProvider.GetCreateTableScript`/`GetConstraints`/`GetViews`, rows through SQL), and leave the source untouched;
+  the dead block-copy machinery is gone. Pinned by `DirectoryToSingleFileMigrationTests` (both directions, nothing
+  exported, source still readable) and by `ScdbMigratorTests`, whose four "migration succeeds" cases were rewritten —
+  they never opened the target, which is exactly how the defect hid. A first-class migration command needs the source's
+  master password and stays an open feature — `docs/migration/MIGRATION_GUIDE.md` now says so at the top.
+
 - **`CREATE MATERIALIZED VIEW` no longer pretends to materialize.** The statement stored the definition **and** ran the
   query once, caching the rows in a member nothing ever read: the query path has always re-executed the definition, so
   the cache paid for a full `SELECT` at CREATE time and bought nothing — and it made the statement execute and validate
