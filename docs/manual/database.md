@@ -92,6 +92,42 @@ using var db = factory.Create(@"C:\data\devdb", masterPassword: "x", config: con
 > comparisons vs SQLite/LiteDB, both sides should run unencrypted (or the encrypted-write delta
 > should be documented explicitly). See the [Performance Guide](performance.md).
 
+### Changing the master password
+
+`DatabaseFactory.ChangePassword(dbPath, currentPassword, newPassword)` re-keys an existing database. The cost depends on
+the layout:
+
+| Layout | What happens | Cost |
+|---|---|---|
+| Directory | every record and `meta.dat` are encrypted with a key derived from the password, so the database is rewritten by a logical copy into a sibling directory and swapped in atomically (rows, CHECKs, indexes, views, procedures and `users.json` all travel) | full rewrite |
+| `.scdb` | the header holds a random DEK wrapped by a password-derived key (`KdfSalt`/`WrappedDek`/`KdfIterations`, with an `EncryptionKeyId` counter); the same DEK is re-wrapped under a fresh salt | **O(1)**, one header write, no data rewritten |
+
+```csharp
+var change = factory.ChangePassword("C:\\data\\db", "old-secret", "new-secret");
+if (!change.Success)
+{
+    Console.WriteLine(change.ErrorMessage);   // e.g. "The current password and the new password are the same."
+}
+```
+
+A wrong current password is refused and the database is left exactly as it was. An **unencrypted** `.scdb` has no key
+material to re-wrap, so the call reports that rather than pretending to change something.
+
+### Single-file passwords need `EnableEncryption` *or* nothing else
+
+`DatabaseOptions.CreateSingleFileDefault()` has `EnableEncryption = false`, so a `.scdb` created through it is not
+encrypted — the `masterPassword` argument does not switch encryption on by itself. To create an encrypted file:
+
+```csharp
+var options = DatabaseOptions.CreateSingleFileDefault(enableEncryption: true);
+options.EncryptionPassword = "master-secret";
+using var db = factory.CreateWithOptions("C:\\data\\db.scdb", "master-secret", options);
+```
+
+Opening an existing **encrypted** file needs only the password: the provider detects the encrypted header and uses the
+password the factory received. (A new file still follows `options.EnableEncryption` exactly, so nothing becomes
+encrypted behind a caller's back.)
+
 ## 3.4 Metadata & catalog
 
 The catalog (tables, columns, indexes, statistics) is versioned and cached in memory:

@@ -99,6 +99,81 @@ public partial class Database
     private void SeedPersistedCatalog(SqlParser parser) => CatalogSnapshot.Restore(this._catalog, parser);
 
     /// <summary>
+    /// Gets the stored procedures this database holds, for the logical copy
+    /// (<see cref="LogicalDatabaseCopy"/>) — the metadata contract exposes views but not procedure bodies.
+    /// </summary>
+    /// <returns>The procedure definitions, in name order.</returns>
+    internal IReadOnlyList<StoredProcedureDefinition> GetRegisteredProcedureDefinitions() =>
+        GetSharedSqlParser().GetRegisteredProcedures();
+
+    /// <summary>
+    /// Reads the user store (<c>users.json</c>) through the database's storage, i.e. decrypted with the current master key.
+    /// </summary>
+    /// <returns>The plaintext JSON, or <see langword="null"/> when the database has no users file.</returns>
+    /// <remarks>
+    /// Used by a password change, which rewrites a directory database under a new key: the user store sits beside the
+    /// tables and is encrypted with the same master key, so it has to travel with them.
+    /// </remarks>
+    internal string? ReadUserStoreJson()
+    {
+        var usersPath = Path.Combine(_dbPath, "users.json");
+        return storage.Read(usersPath);
+    }
+
+    /// <summary>
+    /// Writes the user store (<c>users.json</c>) through the database's storage, i.e. encrypted with the current master key.
+    /// </summary>
+    /// <param name="json">The plaintext JSON to store; <see langword="null"/> is ignored.</param>
+    internal void WriteUserStoreJson(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return;
+        }
+
+        storage.Write(Path.Combine(_dbPath, "users.json"), json);
+    }
+
+    /// <summary>
+    /// Re-points every table's persisted data-file path from one directory root to another.
+    /// </summary>
+    /// <param name="oldRoot">The root the paths were created under.</param>
+    /// <param name="newRoot">The root they should point at.</param>
+    /// <remarks>
+    /// Directory-mode metadata stores an <b>absolute</b> <c>DataFile</c> per table, so a database whose directory is moved
+    /// keeps its schema and loses its rows: the path points at the old location. A password change rewrites the database
+    /// into a sibling directory and swaps it in, which is exactly that move — this is the step that keeps the rows.
+    /// (The same wart means a directory database copied with Explorer breaks; it is tracked separately.)
+    /// </remarks>
+    internal void RebaseDataFiles(string oldRoot, string newRoot)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(oldRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(newRoot);
+
+        var normalizedOldRoot = Path.GetFullPath(oldRoot);
+        var normalizedNewRoot = Path.GetFullPath(newRoot);
+        var changed = false;
+
+        foreach (var table in tables.Values.OfType<Table>())
+        {
+            var dataFile = table.DataFile;
+            if (string.IsNullOrEmpty(dataFile) ||
+                !dataFile.StartsWith(normalizedOldRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            table.DataFile = Path.Combine(normalizedNewRoot, Path.GetRelativePath(normalizedOldRoot, dataFile));
+            changed = true;
+        }
+
+        if (changed)
+        {
+            SaveMetadata();
+        }
+    }
+
+    /// <summary>
     /// Captures the live catalog for persistence. The parser's registries are authoritative when one exists; otherwise
     /// the document as loaded is written back unchanged, so a save never drops objects it did not touch.
     /// </summary>

@@ -265,6 +265,17 @@ var options = DatabaseOptions.CreateSingleFileDefault(enableEncryption: true, en
 options.EncryptionPassword = "correct horse battery staple";
 ```
 
+Two details that are easy to trip over, both handled for you:
+
+- **Opening** an existing encrypted file needs only the master password —
+  `factory.Create("db.scdb", password)`. `CreateSingleFileDefault()` defaults to
+  `EnableEncryption = false`, but the provider detects an encrypted header and uses the password it
+  was given. A *new* file still follows `options.EnableEncryption` exactly, so nothing becomes
+  encrypted behind a caller's back.
+- **Changing** the password is O(1) — `DatabaseFactory.ChangePassword(path, current, next)` re-wraps
+  the same DEK under a fresh `KdfSalt` and bumps `EncryptionKeyId`; no data is rewritten. An
+  unencrypted file has no key bundle to re-wrap and says so.
+
 See **[`ENCRYPTION.md`](./ENCRYPTION.md)** for the complete feature documentation — key model,
 password & key rotation, crash-safety, AOT/Sonar compliance notes and a full worked example.
 

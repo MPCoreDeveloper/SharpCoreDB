@@ -26,8 +26,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `IMetadataProvider.GetCreateTableScript`/`GetConstraints`/`GetViews`, rows through SQL), and leave the source untouched;
   the dead block-copy machinery is gone. Pinned by `DirectoryToSingleFileMigrationTests` (both directions, nothing
   exported, source still readable) and by `ScdbMigratorTests`, whose four "migration succeeds" cases were rewritten —
-  they never opened the target, which is exactly how the defect hid. A first-class migration command needs the source's
-  master password and stays an open feature — `docs/migration/MIGRATION_GUIDE.md` now says so at the top.
+  they never opened the target, which is exactly how the defect hid. `StorageFormatSwitcher` still refuses: it wraps an
+  already-open provider and has no password with which to open a second database — the supported route is `ScdbMigrator`
+  with both master passwords, described under **Added** below.
+
+### Added
+
+- **A migration between the two storage layouts is now a real logical copy, and it takes the source and target master
+  passwords.** `new ScdbMigrator(sourcePath, targetPath, sourcePassword, targetPassword)` opens the source, replays its
+  schema (tables with their CHECK constraints and column extras, then the declared indexes, then the views and the stored
+  procedures) and copies the rows with SQL through `LogicalDatabaseCopy` — the engine's own write path, so every
+  constraint, default and codec behaves exactly as it would in a freshly created database. Both directions work
+  (directory → `.scdb` and `.scdb` → directory), `MigrationResult.TablesCopied`/`RowsCopied` report what was copied, the
+  target must not exist (an existing database is never overwritten), a wrong source password fails with no half-written
+  target left behind, and a target created with a password is **encrypted** — a migration must not hand back less
+  protection than the source had. Two honest limits are reported rather than hidden: `CREATE UNIQUE INDEX` is refused on
+  a `.scdb` target (single-file storage cannot enforce it, and dropping the constraint silently would be worse), and the
+  user store travels only between directory databases, since a `.scdb` file has no user store. Pinned by
+  `DirectoryToSingleFileMigrationTests` (directory → `.scdb`, `.scdb` → directory, target exists, wrong password,
+  unique-index refusal) and `ScdbMigratorTests`.
+
+- **`DatabaseFactory.ChangePassword(dbPath, currentPassword, newPassword)` changes the master password of an existing
+  database.** The two layouts cost very different amounts of work, and both are handled: a `.scdb` file already stores a
+  random data-encryption-key in its header wrapped by a key derived from the password (`KdfSalt` + `WrappedDek` +
+  `KdfIterations`, with an `EncryptionKeyId` rotation counter), so the password change re-wraps **that same DEK** under a
+  fresh salt and bumps the counter — **O(1), no data rewritten**; a directory database has no data-key indirection
+  (every record is encrypted with a key derived from the password), so it is rewritten by the logical copy into a
+  sibling directory with the new password and swapped in atomically, carrying rows, CHECK constraints, indexes, views,
+  procedures and `users.json`. A wrong current password is refused and the database is left exactly as it was (the
+  original directory is restored, the temporary one deleted), and so is a request whose new password equals the old one.
+  Pinned by `PasswordChangeTests` — both layouts, reopening with the new password (row, both CHECK constraints, view and
+  index intact, and the CHECK still refuses a violating row), the old password refused, `users.json` carried, a wrong
+  current password refused with the database untouched.
+
+  Two defects surfaced by making this work are fixed with it: directory metadata stores an **absolute** `DataFile` per
+  table, so a database whose directory moves keeps its schema and loses its rows (`Database.RebaseDataFiles` re-points
+  them — the same wart means a directory database copied with Explorer breaks, which is documented as a limitation), and
+  an **encrypted `.scdb` could not be opened with its password alone** (see Fixed).
 
 - **`CREATE MATERIALIZED VIEW` no longer pretends to materialize.** The statement stored the definition **and** ran the
   query once, caching the rows in a member nothing ever read: the query path has always re-executed the definition, so
@@ -41,6 +76,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (that one failed before).
 
 ### Fixed
+
+- **An encrypted `.scdb` can be opened with its password alone.** `DatabaseFactory.Create("db.scdb", password)` built its
+  options from `DatabaseOptions.CreateSingleFileDefault()`, which has `EnableEncryption = false`, and never put the
+  password into the options — so a file created with encryption could not be reopened through the factory at all: the
+  provider saw an encrypted header with encryption switched off and threw *"This SCDB file is encrypted; open it with
+  EnableEncryption = true and the correct EncryptionKey"*, and the password the caller had just supplied was never even
+  considered. The factory now passes the master password to the provider when the caller supplied no raw key, and the
+  provider treats *encrypted header + supplied key material* as "open it encrypted". This is **detection, not a default
+  change**: a new file still follows `options.EnableEncryption` exactly, so nothing starts being encrypted behind a
+  caller's back, and a raw-key caller keeps its key. Found while making `ChangePassword` work, pinned by
+  `PasswordChangeTests` (the `.scdb` cases reopen with the new password through a plain `Create`).
+
+- **Moving a directory database no longer keeps the schema and loses the rows.** Directory metadata stores an
+  **absolute** `DataFile` per table, so `Directory.Move` on a database folder left every table pointing at the old
+  location: `GetTables()` reported them, `SELECT` returned zero rows, and nothing said why. `Database.RebaseDataFiles`
+  re-points the persisted paths (used by the password change, which rewrites a database into a sibling directory and
+  swaps it in). A directory database copied with Explorer still breaks the same way — that is the underlying wart, now
+  documented in `docs/migration/MIGRATION_GUIDE.md` rather than left to be discovered.
 
 - **A CHECK constraint, a view and a stored procedure now survive a reopen — and single-file storage enforces CHECK at
   all.** Three persistence paths lost half of a database's schema, which is what a client's metadata route (one fresh

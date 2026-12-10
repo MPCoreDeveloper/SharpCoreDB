@@ -6,9 +6,12 @@
 namespace SharpCoreDB.Storage.Scdb;
 
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
+using SharpCoreDB.Interfaces;
 
 /// <summary>
 /// Reports that a database cannot be migrated between the directory (multi-file) and single-file (<c>.scdb</c>) formats
@@ -34,59 +37,252 @@ using System.Threading.Tasks;
 public sealed class ScdbMigrator : IDisposable
 {
     /// <summary>
-    /// The explanation <see cref="MigrateAsync"/> and <see cref="StorageFormatSwitcher.SwitchToDirectoryAsync"/> return,
-    /// so a caller is told what happened, why, and what to do instead.
+    /// The explanation returned when the migration is attempted <b>without</b> the master passwords, which a logical copy
+    /// needs (and which the old block-copy API never took), so a caller is told what to do instead of being handed a file
+    /// that opens with no tables.
     /// </summary>
     internal const string NotSupportedMessage =
-        "Migrating between the directory (multi-file) and single-file (.scdb) formats is not supported: the layouts are not block-compatible, "
-        + "so a block copy produces a file that opens with no tables. The database was left unchanged. Recreate it in the target format instead - "
-        + "read the schema through IMetadataProvider (GetCreateTableScript, GetConstraints, GetViews) and copy the rows with SQL.";
+        "A migration needs the master passwords of the source and the target. Construct ScdbMigrator with both "
+        + "(new ScdbMigrator(sourcePath, targetPath, sourcePassword, targetPassword)): the copy opens the source, replays its "
+        + "schema as DDL and copies the rows with SQL. No file was touched.";
 
-    private readonly DirectoryStorageProvider _source;
+    private readonly DirectoryStorageProvider? _source;
+    private readonly string _sourcePath;
+    private readonly string _targetPath;
+    private readonly string? _sourcePassword;
+    private readonly string? _targetPassword;
+    private readonly DatabaseOptions? _sourceOptions;
+    private readonly DatabaseOptions? _targetOptions;
     private bool _disposed;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="ScdbMigrator"/> class.
+    /// Initializes a new instance of the <see cref="ScdbMigrator"/> class. Without the master passwords the migration
+    /// cannot be performed faithfully, so <see cref="MigrateAsync"/> reports that — construct the instance with both
+    /// passwords to migrate.
     /// </summary>
-    /// <param name="sourceDirectory">Path to the source directory-based database.</param>
-    /// <param name="targetScdbPath">Path for the target SCDB file.</param>
+    /// <param name="sourceDirectory">Path to the source database (either layout).</param>
+    /// <param name="targetScdbPath">Path for the target database (either layout).</param>
     /// <param name="options">Database options for the target.</param>
     public ScdbMigrator(string sourceDirectory, string targetScdbPath, DatabaseOptions? options = null)
+        : this(sourceDirectory, targetScdbPath, sourcePassword: null, targetPassword: null, sourceOptions: null, targetOptions: options)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(sourceDirectory);
-        ArgumentException.ThrowIfNullOrWhiteSpace(targetScdbPath);
-
-        if (!Directory.Exists(sourceDirectory))
-        {
-            throw new DirectoryNotFoundException($"Source directory not found: {sourceDirectory}");
-        }
-
-        _source = DirectoryStorageProvider.Open(
-            sourceDirectory,
-            options ?? new DatabaseOptions { StorageMode = StorageMode.SingleFile });
     }
 
     /// <summary>
-    /// Reports that the requested migration is not supported, and why.
+    /// Initializes a new instance of the <see cref="ScdbMigrator"/> class for a real, <b>logical</b> migration: the
+    /// source is opened with <paramref name="sourcePassword"/>, its schema is replayed as DDL and its rows are copied with
+    /// SQL into the target, which is created with <paramref name="targetPassword"/>.
     /// </summary>
-    /// <param name="migrationOptions">Migration options; only the progress reporter is used, to carry the reason.</param>
+    /// <param name="sourcePath">Path to the source database — a directory or a <c>.scdb</c> file.</param>
+    /// <param name="targetPath">Path for the target database — a directory or a <c>.scdb</c> file; must not exist yet.</param>
+    /// <param name="sourcePassword">The source's master password.</param>
+    /// <param name="targetPassword">The master password for the new database.</param>
+    /// <param name="sourceOptions">Optional source options (for example a non-default page size).</param>
+    /// <param name="targetOptions">Optional target options.</param>
+    public ScdbMigrator(
+        string sourcePath,
+        string targetPath,
+        string sourcePassword,
+        string targetPassword,
+        DatabaseOptions? sourceOptions = null,
+        DatabaseOptions? targetOptions = null)
+        : this(sourcePath, targetPath, sourcePassword, targetPassword, sourceOptions, targetOptions, validateSourceExists: true)
+    {
+    }
+
+    private ScdbMigrator(
+        string sourcePath,
+        string targetPath,
+        string? sourcePassword,
+        string? targetPassword,
+        DatabaseOptions? sourceOptions,
+        DatabaseOptions? targetOptions,
+        bool validateSourceExists)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetPath);
+
+        if (validateSourceExists && !File.Exists(sourcePath) && !Directory.Exists(sourcePath))
+        {
+            throw new DirectoryNotFoundException($"Source database not found: {sourcePath}");
+        }
+
+        _sourcePath = sourcePath;
+        _targetPath = targetPath;
+        _sourcePassword = string.IsNullOrWhiteSpace(sourcePassword) ? null : sourcePassword;
+        _targetPassword = string.IsNullOrWhiteSpace(targetPassword) ? null : targetPassword;
+        _sourceOptions = sourceOptions;
+        _targetOptions = targetOptions;
+
+        // Block-level validation stays available for a directory source; a single-file source is validated by opening it.
+        _source = validateSourceExists && Directory.Exists(sourcePath)
+            ? DirectoryStorageProvider.Open(sourcePath, sourceOptions ?? new DatabaseOptions { StorageMode = StorageMode.SingleFile })
+            : null;
+    }
+
+    /// <summary>
+    /// Migrates the source database into the target.
+    /// </summary>
+    /// <param name="migrationOptions">Migration options; the progress reporter receives the copy's messages.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>A failed <see cref="MigrationResult"/> carrying <see cref="NotSupportedMessage"/>.</returns>
-    public Task<MigrationResult> MigrateAsync(
+    /// <returns>The migration result. A failure carries the reason; the source is never modified.</returns>
+    public async Task<MigrationResult> MigrateAsync(
         MigrationOptions? migrationOptions = null,
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         cancellationToken.ThrowIfCancellationRequested();
 
-        migrationOptions?.Progress?.Report(new MigrationProgress(
-            "Migration refused: the two storage layouts are not block-compatible", 0, 0));
-
-        return Task.FromResult(new MigrationResult
+        if (_sourcePassword is null || _targetPassword is null)
         {
-            Success = false,
-            ErrorMessage = NotSupportedMessage,
-        });
+            migrationOptions?.Progress?.Report(new MigrationProgress(
+                "Migration refused: the master passwords are required for a logical copy", 0, 0));
+
+            return new MigrationResult
+            {
+                Success = false,
+                ErrorMessage = NotSupportedMessage,
+            };
+        }
+
+        if (File.Exists(_targetPath) || Directory.Exists(_targetPath))
+        {
+            return new MigrationResult
+            {
+                Success = false,
+                ErrorMessage = $"The target '{_targetPath}' already exists. A logical copy fills a fresh database, so an existing one is never overwritten.",
+            };
+        }
+
+        var progress = migrationOptions?.Progress;
+        var started = Stopwatch.StartNew();
+        var factory = CreateFactory();
+
+        IDatabase? source = null;
+        IDatabase? target = null;
+        try
+        {
+            progress?.Report(new MigrationProgress("Opening the source database...", 0, 0));
+            source = OpenDatabase(factory, _sourcePath, _sourcePassword, _sourceOptions);
+
+            progress?.Report(new MigrationProgress("Creating the target database...", 0, 0));
+            target = OpenDatabase(factory, _targetPath, _targetPassword, _targetOptions, encrypt: true);
+
+            var statistics = LogicalDatabaseCopy.Copy(
+                source,
+                target,
+                progress is null
+                    ? null
+                    : new Progress<string>(message => progress.Report(new MigrationProgress(message, 0, 0))));
+
+            // Close both handles before reporting success, so the target is fully written to disk.
+            DisposeDatabase(target);
+            target = null;
+            DisposeDatabase(source);
+            source = null;
+
+            started.Stop();
+            progress?.Report(new MigrationProgress("Migration complete.", 0, 0));
+
+            return new MigrationResult
+            {
+                Success = true,
+                TablesCopied = statistics.Tables,
+                RowsCopied = statistics.Rows,
+                Duration = started.Elapsed,
+            };
+        }
+        catch (Exception exception)
+        {
+            DisposeDatabase(target);
+            DisposeDatabase(source);
+            target = null;
+            source = null;
+
+            // The target did not exist before this call, so removing it cannot destroy anyone's data — and a half-written
+            // database is worse than none.
+            DeleteIfCreated(_targetPath);
+
+            return new MigrationResult
+            {
+                Success = false,
+                ErrorMessage = $"Migration failed: {exception.Message}",
+                Duration = started.Elapsed,
+            };
+        }
+        finally
+        {
+            DisposeDatabase(target);
+            DisposeDatabase(source);
+        }
+    }
+
+    /// <summary>Builds the DI container the two <see cref="Database"/> handles need.</summary>
+    private static DatabaseFactory CreateFactory()
+    {
+        var services = new ServiceCollection();
+        services.AddSharpCoreDB();
+        return services.BuildServiceProvider().GetRequiredService<DatabaseFactory>();
+    }
+
+    /// <summary>Opens a database in either layout with its master password.</summary>
+    /// <param name="factory">The factory to create the handle with.</param>
+    /// <param name="path">The database path.</param>
+    /// <param name="password">Its master password.</param>
+    /// <param name="options">Optional options; omitted means the layout's defaults.</param>
+    /// <param name="encrypt">
+    /// Whether a <b>new</b> single-file database must be encrypted. Set for the target: an explicit target password means
+    /// an encrypted target, and a migration must not silently hand back less protection than the source had (directory
+    /// storage is always encrypted). For a source it stays <see langword="false"/> — an existing encrypted file is
+    /// detected from its header.
+    /// </param>
+    private static IDatabase OpenDatabase(
+        DatabaseFactory factory,
+        string path,
+        string password,
+        DatabaseOptions? options,
+        bool encrypt = false)
+    {
+        if (options is not null)
+        {
+            options.EncryptionPassword = password;
+            if (encrypt)
+            {
+                options.EnableEncryption = true;
+            }
+
+            return factory.CreateWithOptions(path, password, options);
+        }
+
+        if (encrypt && path.EndsWith(".scdb", StringComparison.OrdinalIgnoreCase))
+        {
+            var singleFileOptions = DatabaseOptions.CreateSingleFileDefault(enableEncryption: true);
+            singleFileOptions.EncryptionPassword = password;
+            return factory.CreateWithOptions(path, password, singleFileOptions);
+        }
+
+        return factory.Create(path, password);
+    }
+
+    private static void DisposeDatabase(IDatabase? database) => (database as IDisposable)?.Dispose();
+
+    private static void DeleteIfCreated(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+            else if (Directory.Exists(path))
+            {
+                Directory.Delete(path, recursive: true);
+            }
+        }
+        catch
+        {
+            // Best effort: the failure that caused the cleanup is the one the caller needs to see.
+        }
     }
 
     /// <summary>
@@ -97,6 +293,15 @@ public sealed class ScdbMigrator : IDisposable
     public async Task<ValidationResult> ValidateSourceAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (_source is null)
+        {
+            return new ValidationResult
+            {
+                IsValid = false,
+                ErrorMessage = "Block-level validation is only available for a directory source; a single-file source is validated by opening it.",
+            };
+        }
 
         var totalBlocks = 0;
         var totalBytes = 0L;
@@ -137,7 +342,7 @@ public sealed class ScdbMigrator : IDisposable
     {
         if (_disposed) return;
 
-        _source.Dispose();
+        _source?.Dispose();
         _disposed = true;
     }
 }
@@ -198,6 +403,12 @@ public sealed record MigrationResult
     /// <summary>Gets or sets the compression ratio achieved.</summary>
     public double CompressionRatio { get; init; } = 1.0;
 
+    /// <summary>Gets or sets the number of tables created in the target (logical copy).</summary>
+    public int TablesCopied { get; init; }
+
+    /// <summary>Gets or sets the number of rows inserted into the target (logical copy).</summary>
+    public long RowsCopied { get; init; }
+
     /// <summary>Gets or sets the error message if migration failed.</summary>
     public string? ErrorMessage { get; init; }
 
@@ -206,7 +417,7 @@ public sealed record MigrationResult
     {
         if (Success)
         {
-            return $"Migration successful: {BlocksMigrated} blocks, {BytesMigrated:N0} bytes in {Duration.TotalSeconds:F2}s";
+            return $"Migration successful: {TablesCopied} table(s), {RowsCopied:N0} row(s) in {Duration.TotalSeconds:F2}s";
         }
 
         return $"Migration failed: {ErrorMessage}";

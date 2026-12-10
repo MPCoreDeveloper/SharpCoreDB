@@ -555,6 +555,18 @@ public sealed class SingleFileStorageProvider : IStorageProvider
         }
 
         header = LoadHeader(fileStream);
+
+        // An encrypted file cannot be opened with encryption switched off, and for most callers the master password is
+        // the only key material they pass. A header that says "encrypted" plus a supplied password/key therefore means
+        // "open it encrypted" — detection, not a default change: a NEW file still follows options.EnableEncryption
+        // exactly, so nothing starts being encrypted behind a caller's back.
+        if (!options.EnableEncryption &&
+            header.EncryptionMode == ScdbFileHeader.ENCRYPTION_MODE_FULL &&
+            (!string.IsNullOrWhiteSpace(options.EncryptionPassword) || options.EncryptionKey is not null))
+        {
+            options.EnableEncryption = true;
+        }
+
         ValidateHeader(header, options);
 
         // ✅ Issue #345 Phase 2: migrate legacy format-v1 files (fixed-offset metadata) to the

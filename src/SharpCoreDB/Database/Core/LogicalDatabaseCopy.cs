@@ -1,0 +1,255 @@
+// <copyright file="LogicalDatabaseCopy.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+// </copyright>
+
+namespace SharpCoreDB;
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+/// <summary>
+/// Copies a database into another one **logically**: schema through the engine's own DDL, rows through SQL, and the
+/// catalogue (views, declared indexes, stored procedures) replayed as statements.
+/// <para>
+/// This is the only faithful way to move data between the directory (multi-file) and single-file (<c>.scdb</c>) layouts,
+/// and it is also how a directory database gets a new master password (its records are encrypted with a key derived from
+/// the password, so the data has to be rewritten; a <c>.scdb</c> only re-wraps its data key and needs none of this).
+/// </para>
+/// <para>
+/// Why not copy blocks: the layouts are not block-compatible — see <see cref="SharpCoreDB.Storage.Scdb.ScdbMigrator"/>.
+/// Why through DDL instead of a binary format: <c>IMetadataProvider.GetCreateTableScript</c> already reproduces keys,
+/// uniques, foreign keys, <c>CHECK</c> constraints and defaults, so a copy cannot quietly drop a constraint, and the rows
+/// arrive through the same coercion every client uses.
+/// </para>
+/// </summary>
+internal static class LogicalDatabaseCopy
+{
+    /// <summary>What a copy moved.</summary>
+    /// <param name="Tables">Tables created and filled.</param>
+    /// <param name="Rows">Rows inserted.</param>
+    /// <param name="Views">Views recreated.</param>
+    /// <param name="Indexes">Declared indexes recreated.</param>
+    /// <param name="Procedures">Stored procedures recreated.</param>
+    internal sealed record CopyStatistics(int Tables, long Rows, int Views, int Indexes, int Procedures)
+    {
+        /// <inheritdoc/>
+        public override string ToString() =>
+            $"{Tables} table(s), {Rows} row(s), {Views} view(s), {Indexes} index(es), {Procedures} procedure(s)";
+    }
+
+    /// <summary>
+    /// Copies <paramref name="source"/> into the empty <paramref name="target"/>.
+    /// </summary>
+    /// <param name="source">The database to read; opened with whatever password it needs.</param>
+    /// <param name="target">The database to fill; must not already hold tables.</param>
+    /// <param name="progress">Optional progress sink for long copies.</param>
+    /// <returns>What was copied.</returns>
+    internal static CopyStatistics Copy(IDatabase source, IDatabase target, IProgress<string>? progress = null)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(target);
+
+        var sourceMetadata = (IMetadataProvider)source;
+        var targetMetadata = (IMetadataProvider)target;
+
+        if (targetMetadata.GetTables().Count > 0)
+        {
+            throw new InvalidOperationException(
+                "The target database is not empty: a logical copy fills a fresh database, so an existing one is never overwritten.");
+        }
+
+        // Views are catalogued by GetTables with Type = VIEW; they are recreated last, once their base tables exist.
+        var tables = sourceMetadata.GetTables()
+            .Where(static table => !string.Equals(table.Type, "VIEW", StringComparison.OrdinalIgnoreCase))
+            .Select(static table => table.Name)
+            .ToList();
+
+        int indexes = 0;
+        long rows = 0;
+
+        foreach (var tableName in tables)
+        {
+            progress?.Report($"Copying {tableName}: schema");
+
+            var script = sourceMetadata.GetCreateTableScript(tableName)
+                ?? throw new InvalidOperationException($"The source cannot describe table '{tableName}'.");
+
+            target.ExecuteSQL(script);
+
+            rows += CopyRows(source, target, sourceMetadata, tableName, progress);
+
+            if (((IDatabase)source).TryGetTable(tableName, out var sourceTable) &&
+                sourceTable.RegisteredIndexDefinitions.Count > 0)
+            {
+                indexes += RecreateIndexes(target, tableName, sourceTable.RegisteredIndexDefinitions);
+            }
+        }
+
+        var views = 0;
+        foreach (var view in sourceMetadata.GetViews())
+        {
+            progress?.Report($"Copying view {view.Name}");
+            var keyword = view.IsMaterialized ? "CREATE MATERIALIZED VIEW" : "CREATE VIEW";
+            target.ExecuteSQL($"{keyword} {Quote(view.Name)} AS {view.Definition}");
+            views++;
+        }
+
+        var procedures = CopyProcedures(source, target, progress);
+
+        return new CopyStatistics(tables.Count, rows, views, indexes, procedures);
+    }
+
+    /// <summary>
+    /// Copies a table's rows with bound parameters, so every value goes through the target's own coercion instead of
+    /// being re-parsed from SQL text.
+    /// </summary>
+    private static long CopyRows(
+        IDatabase source,
+        IDatabase target,
+        IMetadataProvider sourceMetadata,
+        string tableName,
+        IProgress<string>? progress)
+    {
+        var columns = sourceMetadata.GetColumns(tableName)
+            .Where(static column => !column.IsHidden)
+            .Select(static column => column.Name)
+            .ToList();
+
+        // A keyless table's identity lives in the injected `_rowid`; leaving it out would give every row a new ULID and
+        // break anything that referenced it. It is a hidden column, so it is added back explicitly.
+        var rowIdColumn = sourceMetadata.GetTables()
+            .FirstOrDefault(table => string.Equals(table.Name, tableName, StringComparison.OrdinalIgnoreCase))
+            ?.RowIdColumn;
+        if (!string.IsNullOrWhiteSpace(rowIdColumn) &&
+            !columns.Contains(rowIdColumn, StringComparer.OrdinalIgnoreCase))
+        {
+            columns.Insert(0, rowIdColumn);
+        }
+
+        if (columns.Count == 0)
+        {
+            return 0;
+        }
+
+        var columnList = string.Join(", ", columns.Select(Quote));
+        var sourceRows = source.ExecuteQuery($"SELECT {columnList} FROM {Quote(tableName)}");
+
+        long copied = 0;
+        foreach (var row in sourceRows)
+        {
+            var parameters = new Dictionary<string, object?>(columns.Count, StringComparer.OrdinalIgnoreCase);
+            var placeholders = new List<string>(columns.Count);
+            for (int i = 0; i < columns.Count; i++)
+            {
+                var parameter = "@p" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                placeholders.Add(parameter);
+                var value = row.TryGetValue(columns[i], out var found) ? found : null;
+                parameters[parameter] = value is DBNull ? null : value;
+            }
+
+            target.ExecuteSQL(
+                $"INSERT INTO {Quote(tableName)} ({columnList}) VALUES ({string.Join(", ", placeholders)})",
+                parameters);
+
+            copied++;
+            if (copied % 1_000 == 0)
+            {
+                progress?.Report($"Copying {tableName}: {copied} row(s)");
+            }
+        }
+
+        return copied;
+    }
+
+    /// <summary>Quotes an identifier for the DDL/DML the engine parses.</summary>
+    private static string Quote(string identifier) => SharpCoreDB.DataStructures.TableDdlGenerator.QuoteIdentifier(identifier);
+
+    /// <summary>
+    /// Recreates a table's declared indexes from the persisted definitions.
+    /// </summary>
+    /// <remarks>
+    /// A <c>UNIQUE</c> index into single-file storage fails here on purpose: that layout cannot enforce it, and dropping it
+    /// silently would hand the caller a database whose constraints are weaker than the source's.
+    /// </remarks>
+    private static int RecreateIndexes(
+        IDatabase target,
+        string tableName,
+        IReadOnlyList<PersistedIndexDto> definitions)
+    {
+        int recreated = 0;
+
+        foreach (var definition in definitions)
+        {
+            if (string.IsNullOrWhiteSpace(definition.Name) || definition.Columns is not { Count: > 0 } columns)
+            {
+                continue;
+            }
+
+            try
+            {
+                if (definition.Kind == PersistedIndexDto.VectorKind)
+                {
+                    var algorithm = string.IsNullOrWhiteSpace(definition.Algorithm)
+                        ? string.Empty
+                        : $" USING {definition.Algorithm}";
+                    target.ExecuteSQL(
+                        $"CREATE VECTOR INDEX {definition.Name} ON {tableName}({string.Join(", ", columns.Select(Quote))}){algorithm}");
+                }
+                else
+                {
+                    var unique = definition.IsUnique ? "UNIQUE " : string.Empty;
+                    var usingClause = definition.Kind == PersistedIndexDto.BTreeKind ? " USING BTREE" : string.Empty;
+                    target.ExecuteSQL(
+                        $"CREATE {unique}INDEX {definition.Name} ON {tableName}({string.Join(", ", columns.Select(Quote))}){usingClause}");
+                }
+            }
+            catch (Exception exception)
+            {
+                throw new InvalidOperationException(
+                    $"Copying index '{definition.Name}' on table '{tableName}' failed: {exception.Message}", exception);
+            }
+
+            recreated++;
+        }
+
+        return recreated;
+    }
+
+    /// <summary>
+    /// Recreates the source's stored procedures from its registry.
+    /// </summary>
+    /// <remarks>
+    /// Only the two concrete databases expose their procedure definitions; another <see cref="IDatabase"/> implementation
+    /// carries none, which the statistics report.
+    /// </remarks>
+    private static int CopyProcedures(IDatabase source, IDatabase target, IProgress<string>? progress)
+    {
+        IReadOnlyList<SharpCoreDB.Services.StoredProcedureDefinition> procedures = source switch
+        {
+            Database database => database.GetRegisteredProcedureDefinitions(),
+            SingleFileDatabase singleFileDatabase => singleFileDatabase.GetRegisteredProcedureDefinitions(),
+            _ => [],
+        };
+
+        int copied = 0;
+        foreach (var procedure in procedures)
+        {
+            progress?.Report($"Copying procedure {procedure.Name}");
+
+            var parameters = string.Join(
+                ", ",
+                procedure.Parameters.Select(static parameter => $"{parameter.Name} {parameter.TypeName}"));
+
+            var header = string.IsNullOrWhiteSpace(parameters)
+                ? $"CREATE PROCEDURE {procedure.Name}"
+                : $"CREATE PROCEDURE {procedure.Name} {parameters}";
+
+            target.ExecuteSQL($"{header} BEGIN {procedure.Body} END");
+            copied++;
+        }
+
+        return copied;
+    }
+}

@@ -41,7 +41,7 @@ public static class DatabaseExtensions
 /// Factory for creating Database instances with dependency injection.
 /// Modern C# 15 primary constructor pattern with enhanced storage mode support.
 /// </summary>
-public class DatabaseFactory(IServiceProvider services)
+public partial class DatabaseFactory(IServiceProvider services)
 {
     /// <summary>
     /// Creates a new Database instance (legacy method, backward compatible).
@@ -102,6 +102,16 @@ public class DatabaseFactory(IServiceProvider services)
         }
         options.WalBufferSizePages = options.WalBufferSizePages > 0 ? options.WalBufferSizePages : 2048;
         options.FileShareMode = System.IO.FileShare.ReadWrite;
+
+        // The password the caller handed the factory is the one the file is encrypted with (or will be, when the options
+        // enable encryption). Without this an existing encrypted .scdb could not be opened with its password alone: the
+        // provider would see no key material and refuse. A raw-key caller keeps its key — the password is only filled in
+        // when no key was supplied.
+        if (options.EncryptionKey is null && string.IsNullOrWhiteSpace(options.EncryptionPassword))
+        {
+            options.EncryptionPassword = masterPassword;
+        }
+
         var provider = SingleFileStorageProvider.Open(dbPath, options);
         return new SingleFileDatabase(provider, dbPath, masterPassword, options);
     }
@@ -1565,6 +1575,14 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         _catalog.Save();
     }
+
+    /// <summary>
+    /// Gets the stored procedures this database holds, for the logical copy (<see cref="LogicalDatabaseCopy"/>) — the
+    /// metadata contract exposes views but not procedure bodies.
+    /// </summary>
+    /// <returns>The procedure definitions, in name order.</returns>
+    internal IReadOnlyList<Services.StoredProcedureDefinition> GetRegisteredProcedureDefinitions() =>
+        GetSqlParser().GetRegisteredProcedures();
 
     /// <summary>
     /// Writes the parser's view and procedure registries to the catalog block.

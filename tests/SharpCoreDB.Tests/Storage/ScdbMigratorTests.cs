@@ -81,7 +81,7 @@ public sealed class ScdbMigratorTests : IDisposable
 
         _output.WriteLine(result.ToString());
         Assert.False(result.Success);
-        Assert.Contains("not block-compatible", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("passwords", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(0, result.BlocksMigrated);
         Assert.False(File.Exists(_targetPath), "A refused migration must not leave a target behind");
     }
