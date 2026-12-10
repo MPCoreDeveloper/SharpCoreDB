@@ -68,4 +68,37 @@ public interface IVectorQueryOptimizer
     /// <param name="tableName">The table name.</param>
     /// <param name="columnName">The column name.</param>
     void DropIndex(string tableName, string columnName);
+
+    /// <summary>
+    /// Returns an optimizer bound to one database, so two databases that declare an index on the same table and column do
+    /// not share one registry entry.
+    /// </summary>
+    /// <param name="databaseScope">A stable identity for the database (its path).</param>
+    /// <returns>A scoped optimizer — <see langword="this"/> when the implementation keeps no per-database state.</returns>
+    IVectorQueryOptimizer CreateScoped(string databaseScope) => this;
+
+    /// <summary>
+    /// Serializes the built index for a table and column, so the engine can persist it and restore the acceleration on the
+    /// next open instead of rebuilding from the rows.
+    /// </summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="columnName">The column name.</param>
+    /// <returns>The artifact bytes, or <see langword="null"/> when this implementation has nothing to persist.</returns>
+    byte[]? TrySerializeIndex(string tableName, string columnName) => null;
+
+    /// <summary>
+    /// Restores a persisted index artifact.
+    /// </summary>
+    /// <param name="table">The table the index belongs to.</param>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="columnName">The column name.</param>
+    /// <param name="indexType">The declared index type (<c>FLAT</c> or <c>HNSW</c>).</param>
+    /// <param name="artifact">The bytes a previous <see cref="TrySerializeIndex"/> produced.</param>
+    /// <remarks>
+    /// The default does nothing, and the engine then answers with a full scan — correct, just not accelerated. The artifact
+    /// is opaque to the engine: only the implementation that wrote it knows its format.
+    /// </remarks>
+    void LoadIndex(ITable table, string tableName, string columnName, string indexType, byte[] artifact)
+    {
+    }
 }

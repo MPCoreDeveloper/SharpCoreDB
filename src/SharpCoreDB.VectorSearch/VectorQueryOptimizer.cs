@@ -120,4 +120,20 @@ public sealed class VectorQueryOptimizer(VectorIndexManager indexManager) : IVec
     {
         _indexManager.DropIndex(tableName, columnName);
     }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// A scoped optimizer keys its indexes per database, so two databases that declare an index on the same table and column
+    /// do not share one registry entry (the manager is a DI singleton).
+    /// </remarks>
+    public IVectorQueryOptimizer CreateScoped(string databaseScope) =>
+        new VectorQueryOptimizer(_indexManager.CreateScoped(databaseScope));
+
+    /// <inheritdoc />
+    public byte[]? TrySerializeIndex(string tableName, string columnName) =>
+        _indexManager.TrySerialize(tableName, columnName);
+
+    /// <inheritdoc />
+    public void LoadIndex(ITable table, string tableName, string columnName, string indexType, byte[] artifact) =>
+        _indexManager.LoadSerialized(table, tableName, columnName, indexType, artifact);
 }

@@ -8,6 +8,7 @@ using System.Collections.Concurrent;
 using SharpCoreDB.Interfaces;
 using SharpCoreDB.VectorSearch.Artifacts;
 using SharpCoreDB.VectorSearch.Index;
+using SharpCoreDB.VectorSearch.Storage;
 
 /// <summary>
 /// Manages live <see cref="IVectorIndex"/> instances for all vector-indexed columns.
@@ -22,13 +23,40 @@ public sealed class VectorIndexManager : IDisposable
     private readonly VectorSearchOptions _options;
 
     /// <summary>
+    /// The database this manager's indexes belong to, or <see langword="null"/> for the process-wide manager.
+    /// </summary>
+    /// <remarks>
+    /// Keys used to be <c>table:column</c> only, and the manager is a DI singleton — so two databases that both declared an
+    /// index on <c>docs.embedding</c> shared one entry, and a persisted artifact could be restored into the wrong database's
+    /// context. A scope makes the keys per database without changing the public key shape for the unscoped manager.
+    /// </remarks>
+    private readonly string? _scope;
+
+    /// <summary>
     /// Initializes a new <see cref="VectorIndexManager"/> with the given options.
     /// </summary>
     /// <param name="options">Vector search configuration.</param>
     public VectorIndexManager(VectorSearchOptions options)
+        : this(options, scope: null)
+    {
+    }
+
+    private VectorIndexManager(VectorSearchOptions options, string? scope)
     {
         ArgumentNullException.ThrowIfNull(options);
         _options = options;
+        _scope = string.IsNullOrWhiteSpace(scope) ? null : scope;
+    }
+
+    /// <summary>
+    /// Creates a manager whose indexes are scoped to one database.
+    /// </summary>
+    /// <param name="databaseScope">A stable identity for the database — its path.</param>
+    /// <returns>A manager that keys its indexes per database.</returns>
+    public VectorIndexManager CreateScoped(string databaseScope)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(databaseScope);
+        return new VectorIndexManager(_options, databaseScope);
     }
 
     /// <summary>Gets the number of live indexes.</summary>
@@ -274,6 +302,68 @@ public sealed class VectorIndexManager : IDisposable
         };
     }
 
-    private static string MakeKey(string tableName, string columnName)
-        => $"{tableName}:{columnName}";
+    private string MakeKey(string tableName, string columnName)
+        => _scope is null ? $"{tableName}:{columnName}" : $"{_scope}|{tableName}:{columnName}";
+
+    /// <summary>
+    /// Serializes the live index for a table and column, so the engine can persist it.
+    /// </summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="columnName">The vector column name.</param>
+    /// <returns>
+    /// The artifact, or <see langword="null"/> when there is nothing to persist: no index, or an index type with no stored
+    /// form (a FLAT index is a linear scan and needs none).
+    /// </returns>
+    public byte[]? TrySerialize(string tableName, string columnName)
+    {
+        var key = MakeKey(tableName, columnName);
+        return _indexes.TryGetValue(key, out var index) && index is HnswIndex hnsw
+            ? HnswPersistence.Serialize(hnsw)
+            : null;
+    }
+
+    /// <summary>
+    /// Restores an artifact a previous <see cref="TrySerialize"/> produced.
+    /// </summary>
+    /// <param name="table">The table the index belongs to.</param>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="columnName">The vector column name.</param>
+    /// <param name="indexType">The declared index type.</param>
+    /// <param name="artifact">The bytes from <see cref="TrySerialize"/>.</param>
+    /// <returns><see langword="true"/> when the index is live again.</returns>
+    /// <remarks>
+    /// Only HNSW has a stored form. A corrupt or incompatible artifact returns <see langword="false"/> and leaves no index
+    /// behind, so the caller answers with a full scan instead of trusting a half-read graph.
+    /// </remarks>
+    public bool LoadSerialized(ITable table, string tableName, string columnName, string indexType, byte[] artifact)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+        ArgumentNullException.ThrowIfNull(artifact);
+
+        if (!string.Equals(indexType, "HNSW", StringComparison.OrdinalIgnoreCase) || artifact.Length == 0)
+        {
+            return false;
+        }
+
+        var key = MakeKey(tableName, columnName);
+
+        lock (_buildLock)
+        {
+            try
+            {
+                if (_indexes.TryRemove(key, out var existing))
+                {
+                    existing.Dispose();
+                }
+
+                _indexes[key] = HnswPersistence.Deserialize(artifact);
+                return true;
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or IOException or ArgumentException)
+            {
+                _indexes.TryRemove(key, out _);
+                return false;
+            }
+        }
+    }
 }
