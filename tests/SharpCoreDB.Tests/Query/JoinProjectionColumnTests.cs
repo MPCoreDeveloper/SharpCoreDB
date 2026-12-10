@@ -214,6 +214,75 @@ public sealed class JoinProjectionColumnTests : IDisposable
         }
     }
 
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public void InnerJoin_OnALiteral_Matches(string mode)
+    {
+        var database = NewChainDatabase(mode);
+        try
+        {
+            // A literal on either side of the ON predicate used to be looked up as a column name on both rows, so the
+            // predicate never held and the join silently answered with no rows.
+            var byNumber = Assert.Single(database.ExecuteQuery(
+                "SELECT n.name, c.name AS company FROM notes n INNER JOIN companies c ON c.id = 1"));
+            Assert.Equal("Acme", Convert.ToString(byNumber["company"], System.Globalization.CultureInfo.InvariantCulture));
+
+            var byString = Assert.Single(database.ExecuteQuery(
+                "SELECT n.name, c.name AS company FROM notes n INNER JOIN companies c ON c.name = 'Acme'"));
+            Assert.Equal("Acme", Convert.ToString(byString["company"], System.Globalization.CultureInfo.InvariantCulture));
+        }
+        finally
+        {
+            (database as IDisposable)?.Dispose();
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public void ChainedLeftOuterJoin_IsExecuted(string mode)
+    {
+        var database = NewChainDatabase(mode);
+        try
+        {
+            // `LEFT OUTER JOIN` was not in the join parser's vocabulary at all: as the second join the first ON clause
+            // swallowed it, and as the first join it matched no pattern — both silently.
+            var row = Assert.Single(database.ExecuteQuery(
+                "SELECT n.name, c.name AS company, t.label FROM notes n INNER JOIN companies c ON c.id = 1 LEFT OUTER JOIN tags t ON t.id = n.id"));
+
+            Assert.Equal("N7", Convert.ToString(row["name"], System.Globalization.CultureInfo.InvariantCulture));
+            Assert.Equal("Acme", Convert.ToString(row["company"], System.Globalization.CultureInfo.InvariantCulture));
+            Assert.True(row.ContainsKey("label"));
+            Assert.True(row["label"] is null or DBNull);
+        }
+        finally
+        {
+            (database as IDisposable)?.Dispose();
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public void ChainedFullOuterJoin_ReturnsBothUnmatchedSides(string mode)
+    {
+        var database = NewChainDatabase(mode);
+        try
+        {
+            database.ExecuteSQL("INSERT INTO tags (id, label) VALUES (9, 'T9')");
+
+            // Neither side's row matches `t.id = 999`-style key, so a FULL join owes the left row and the right row.
+            var rows = database.ExecuteQuery(
+                "SELECT n.name, t.label FROM notes n INNER JOIN companies c ON c.id = 1 FULL OUTER JOIN tags t ON t.id = 999");
+
+            Assert.Equal(2, rows.Count);
+            Assert.Contains(rows, r => Convert.ToString(r["name"], System.Globalization.CultureInfo.InvariantCulture) == "N7");
+            Assert.Contains(rows, r => Convert.ToString(r["label"], System.Globalization.CultureInfo.InvariantCulture) == "T9");
+        }
+        finally
+        {
+            (database as IDisposable)?.Dispose();
+        }
+    }
+
     private IDatabase NewChainDatabase(string mode)
     {
         var database = NewDatabase(mode, "chain-" + mode);

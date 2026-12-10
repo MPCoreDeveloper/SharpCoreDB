@@ -40,13 +40,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `JoinProjectionColumnTests` (8 cases × both layouts) and `ViewMissingColumnTests` — **8 of the 20 cases those files first
   held fail against the pre-fix build**, while the EF Core suite stays **116/116** and the core suite **3504 passed / 0
   failed**.
-- **A chained `FULL OUTER JOIN` answered with zero rows.** `… INNER JOIN … FULL OUTER JOIN …` lost the second join entirely:
-  the legacy join parser's look-ahead recognised `FULL` but not `FULL OUTER`, so the first join's `ON` clause swallowed it
-  and no row was ever produced for the unmatched side — silent, and therefore worse than an error. The look-ahead now accepts
-  `FULL(?:\s+OUTER)?`, and a chained outer join takes its left-side NULL placeholders from **every** source merged so far
-  (`LeftKeysForNulls`), which the plan had left as an approximation before measurement showed it was also a live defect.
-  Pinned by `ChainedFullOuterJoin_KeepsTheUnmatchedRightRow` and `ChainedRightJoin_EmptyMergedLeftSide_ProjectsNullForEveryLeftSource`
-  (both layouts) — **2 of the 24 cases in `JoinProjectionColumnTests` fail against the part-13 build**.
+- **Silent zero-row joins: a chained `FULL OUTER JOIN`, `LEFT`/`RIGHT OUTER JOIN`, and a literal in an `ON` predicate.**
+  Asking "is that chained-join note not a future bug?" found three defects in the legacy join path, each silently wrong:
+  `… INNER JOIN … FULL OUTER JOIN …` produced **zero rows** (the look-ahead knew `FULL` but not `FULL OUTER`, so the first
+  join's `ON` swallowed the second join); `LEFT OUTER JOIN`/`RIGHT OUTER JOIN` were **not in the parser's vocabulary at
+  all** (as a second join the first `ON` swallowed them, as a first join nothing matched the pattern); and a **literal in an
+  `ON` predicate never matched** (`ON c.id = 1`, `ON c.name = 'Acme'` — every side was resolved as a column name on both
+  rows). All three are fixed: the pattern accepts `(?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?` in the capture and the
+  look-ahead and the type is compared by prefix, an `ON` side that is a literal is compared as a value, and a chained outer
+  join takes its left-side NULL placeholders from **every** source merged so far (`LeftKeysForNulls`). Pinned by
+  `ChainedFullOuterJoin_KeepsTheUnmatchedRightRow`, `ChainedFullOuterJoin_ReturnsBothUnmatchedSides`,
+  `ChainedLeftOuterJoin_IsExecuted`, `ChainedRightJoin_EmptyMergedLeftSide_ProjectsNullForEveryLeftSource` and
+  `InnerJoin_OnALiteral_Matches` (both layouts) — **6 of the 22 cases in `JoinProjectionColumnTests` fail against the build
+  before these fixes**.
 
 - **Always the newest stable package, and never a vulnerable or deprecated one, is now the repository's rule** (owner
   directive, 2026-12-10): `Directory.Packages.props` carries the newest stable pin, the CI gates

@@ -1,9 +1,10 @@
 # Derived-table and join projection — making a row authoritative for its columns
 
-**Status:** ✅ **done** (2026-12-10) — phases 1–4 complete; pinned by `JoinProjectionColumnTests` (8 cases × 2 layouts) and
+**Status:** ✅ **done** (2026-12-10) — phases 1–4 complete; pinned by `JoinProjectionColumnTests` (11 cases × 2 layouts) and
 `ViewMissingColumnTests` (4 cases × 2 layouts). **8 of the 20 cases that existed before the chained-join work failed against
-the pre-part-13 build**, and the chained `FULL OUTER` case (2 more, both layouts) failed against part 13 itself and is fixed
-in the same commit.
+the pre-part-13 build**, the chained `FULL OUTER` case (2 more) failed against part 13, and the three defects behind that
+follow-up (`ON` literal, `LEFT OUTER` vocabulary, chained placeholders) are pinned by **6 of 22** cases that fail against the
+build before them.
 **Scope:** the engine's SELECT projection paths.
 **Related:** `internals/JOIN_IMPLEMENTATION.md` (the row-shape contract this established), `sharpcoredb-known-issues.md` §13
 (the `no such column` rule, now without a leniency), `docs/CHANGELOG.md` 2.3.8 parts 7, 11 and 13.
@@ -95,14 +96,25 @@ why the plan was written down before any code changed.
 - one membership predicate (`SqlParser.RowHasKey`) answers "does this row carry this column" for both projection paths
   (started in part 11, kept).
 
-**Phase 2b — the chained outer join, found by asking "is that not a future bug?".** The plan had left a chained
-`RIGHT`/`FULL` join (an outer join *after* another join) as an accepted approximation: the placeholder keys came from the
-first FROM source only. Measuring it found something worse than an approximation — `… INNER JOIN … FULL OUTER JOIN …`
-answered with **zero rows** instead of the unmatched right row, because the join regex's look-ahead knew `FULL` but not
-`FULL OUTER`, so the first join's `ON` clause swallowed the second join entirely. Both are fixed: the look-ahead accepts
-`FULL(?:\s+OUTER)?`, and `LeftKeysForNulls()` collects the columns of **every** source merged so far (qualified, because
-`MergeRows` receives a null left alias on a chained join). Pinned by `ChainedFullOuterJoin_KeepsTheUnmatchedRightRow` and
-`ChainedRightJoin_EmptyMergedLeftSide_ProjectsNullForEveryLeftSource` (both layouts).
+**Phase 2b — the chained outer join, and the two defects behind it, found by asking "is that not a future bug?".** The plan
+had left a chained `RIGHT`/`FULL` join (an outer join *after* another join) as an accepted approximation: the placeholder
+keys came from the first FROM source only. Measuring it opened three silent defects in the legacy join path:
+
+- `… INNER JOIN … FULL OUTER JOIN …` answered with **zero rows**: the look-ahead knew `FULL` but not `FULL OUTER`, so the
+  first join's `ON` clause swallowed the second join entirely;
+- **`LEFT OUTER JOIN` / `RIGHT OUTER JOIN` were not in the join parser's vocabulary at all** — as a second join the first
+  `ON` swallowed them, as a first join nothing matched the pattern, and both failed silently (0 rows, or a join that simply
+  never happened);
+- **a literal in an `ON` predicate never matched** (`ON c.id = 1`, `ON c.name = 'Acme'`): every side was resolved as a
+  column name on both rows, so the predicate never held and the join returned no rows.
+
+All three are fixed: the pattern accepts `(?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?` in both the capture and the
+look-ahead and the join type is compared by prefix; an `ON` side that is a literal is compared as a value
+(`IsLiteralProjection` + `ParseLiteralScalarValue`); and `LeftKeysForNulls()` collects the columns of **every** source merged
+so far (qualified, because `MergeRows` receives a null left alias on a chained join). Pinned by
+`ChainedFullOuterJoin_KeepsTheUnmatchedRightRow`, `ChainedFullOuterJoin_ReturnsBothUnmatchedSides`,
+`ChainedRightJoin_EmptyMergedLeftSide_ProjectsNullForEveryLeftSource`, `ChainedLeftOuterJoin_IsExecuted` and
+`InnerJoin_OnALiteral_Matches` (all both layouts) — **6 of the 22 cases fail against the build before these three fixes**.
 
 **Phase 3 — tighten the rule.** Done: `AstExecutor.ApplyProjection` refuses a **qualified** reference the row does not carry
 (`no such column: v.missing`), and `ViewMissingColumnTests.Select_AQualifiedColumnTheRowDoesNotCarry_IsRefused` pins it.
@@ -128,6 +140,8 @@ change stashed**, one for each behaviour that changed:
 | `Join_UnknownQualifiedColumn_IsRefused` | a joined row's unknown qualified name is refused |
 | `ChainedFullOuterJoin_KeepsTheUnmatchedRightRow` | `… INNER JOIN … FULL OUTER JOIN …` keeps the unmatched right row (the ON clause of the first join used to swallow `FULL OUTER`, and the query answered **zero rows**) |
 | `ChainedRightJoin_EmptyMergedLeftSide_ProjectsNullForEveryLeftSource` | a chained outer join takes its placeholder keys from **every** source merged so far, not just the first |
+| `ChainedLeftOuterJoin_IsExecuted` | `LEFT OUTER JOIN` is in the parser's vocabulary (it was not: as a second join the first `ON` swallowed it, as a first join nothing matched) |
+| `InnerJoin_OnALiteral_Matches` | a literal on either side of an `ON` predicate is compared as a value (`ON c.id = 1`, `ON c.name = 'Acme'`) |
 | `Select_ALiteral_ProjectsTheLiteral` | part 11's literal rule still holds inside a derived table |
 
 Rail runs after the change: core suite **3504 passed / 0 failed / 1 skipped**, `SharpCoreDB.EntityFrameworkCore.Tests`

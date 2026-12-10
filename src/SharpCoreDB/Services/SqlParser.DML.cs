@@ -2096,7 +2096,7 @@ public partial class SqlParser
         }
 
         // 2. Parse each JOIN clause
-        var joinPattern = @"(LEFT|RIGHT|INNER|FULL\s+OUTER|CROSS)?\s*JOIN\s+(\w+)(?:\s+(?:AS\s+)?(\w+))?\s+ON\s+(.*?)(?=(?:LEFT|RIGHT|INNER|FULL(?:\s+OUTER)?|CROSS)?\s*JOIN\b|WHERE\b|ORDER\b|LIMIT\b|GROUP\b|$)";
+        var joinPattern = @"((?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?)?\s*JOIN\s+(\w+)(?:\s+(?:AS\s+)?(\w+))?\s+ON\s+(.*?)(?=(?:(?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?)?\s*JOIN\b|WHERE\b|ORDER\b|LIMIT\b|GROUP\b|$)";
         var joinMatches = System.Text.RegularExpressions.Regex.Matches(
             sql, joinPattern,
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline, TimeSpan.FromSeconds(1));
@@ -2122,12 +2122,16 @@ public partial class SqlParser
             // Build condition from ON clause (e.g. "p.order_id = o.id")
             var condition = BuildOnCondition(onClause);
 
-            // Execute the join
+            // Execute the join. The type is compared by prefix: the ON-clause pattern above accepts `LEFT OUTER`,
+            // `RIGHT OUTER` and `FULL OUTER` as well as the bare keywords.
             IEnumerable<Dictionary<string, object>> joined = joinTypeStr switch
             {
-                "LEFT" => JoinExecutor.ExecuteLeftJoin(currentRows, rightRows, currentAlias, joinAlias, condition, joinTable.Columns),
-                "RIGHT" => JoinExecutor.ExecuteRightJoin(currentRows, rightRows, currentAlias, joinAlias, condition, LeftKeysForNulls()),
-                var s when s.StartsWith("FULL") => JoinExecutor.ExecuteFullJoin(currentRows, rightRows, currentAlias, joinAlias, condition, LeftKeysForNulls(), joinTable.Columns),
+                var s when s.StartsWith("LEFT", StringComparison.Ordinal)
+                    => JoinExecutor.ExecuteLeftJoin(currentRows, rightRows, currentAlias, joinAlias, condition, joinTable.Columns),
+                var s when s.StartsWith("RIGHT", StringComparison.Ordinal)
+                    => JoinExecutor.ExecuteRightJoin(currentRows, rightRows, currentAlias, joinAlias, condition, LeftKeysForNulls()),
+                var s when s.StartsWith("FULL", StringComparison.Ordinal)
+                    => JoinExecutor.ExecuteFullJoin(currentRows, rightRows, currentAlias, joinAlias, condition, LeftKeysForNulls(), joinTable.Columns),
                 "CROSS" => JoinExecutor.ExecuteCrossJoin(currentRows, rightRows, currentAlias, joinAlias),
                 _ => JoinExecutor.ExecuteInnerJoin(currentRows, rightRows, currentAlias, joinAlias, condition),
             };
@@ -2382,7 +2386,16 @@ public partial class SqlParser
 
                 var exprA = eqParts[0].Trim();
                 var exprB = eqParts[1].Trim();
-                return (exprA, exprB, colA: ExtractBareColumn(exprA), colB: ExtractBareColumn(exprB));
+                var isLitA = IsLiteralProjection(exprA);
+                var isLitB = IsLiteralProjection(exprB);
+
+                return (exprA, exprB,
+                    colA: ExtractBareColumn(exprA),
+                    colB: ExtractBareColumn(exprB),
+                    isLitA,
+                    litA: isLitA ? ParseLiteralScalarValue(exprA) : null,
+                    isLitB,
+                    litB: isLitB ? ParseLiteralScalarValue(exprB) : null);
             })
             .ToList();
 
@@ -2391,57 +2404,27 @@ public partial class SqlParser
 
         return (leftRow, rightRow) =>
         {
-            foreach (var (exprA, exprB, colA, colB) in predicates)
+            foreach (var (exprA, exprB, colA, colB, isLitA, litA, isLitB, litB) in predicates)
             {
-                bool matched = false;
-
-                // Orientation 1: exprA from left, exprB from right
-                var lVal = FindValue(leftRow, exprA);
-                var rVal = FindValue(rightRow, exprB);
-                if (lVal is not null and not DBNull && rVal is not null and not DBNull &&
-                    string.Equals(lVal.ToString(), rVal.ToString(), StringComparison.Ordinal))
+                // A literal on either side is compared as a value: `ON c.id = 1` and `ON c.name = 'Acme'` used to resolve
+                // `1`/`'Acme'` as a column name on both rows, so the predicate never held and the join silently returned no
+                // rows. Orientation-agnostic, as before: both directions are tried.
+                bool Matches(
+                    string leftExpr, string leftColumn, bool leftIsLiteral, object? leftLiteral,
+                    string rightExpr, string rightColumn, bool rightIsLiteral, object? rightLiteral)
                 {
-                    matched = true;
+                    var lVal = leftIsLiteral ? leftLiteral : FindValue(leftRow, leftExpr) ?? FindValue(leftRow, leftColumn);
+                    var rVal = rightIsLiteral ? rightLiteral : FindValue(rightRow, rightExpr) ?? FindValue(rightRow, rightColumn);
+
+                    return lVal is not null and not DBNull && rVal is not null and not DBNull &&
+                           string.Equals(lVal.ToString(), rVal.ToString(), StringComparison.Ordinal);
                 }
 
-                // Orientation 2: exprB from left, exprA from right
-                if (!matched)
+                if (!Matches(exprA, colA, isLitA, litA, exprB, colB, isLitB, litB) &&
+                    !Matches(exprB, colB, isLitB, litB, exprA, colA, isLitA, litA))
                 {
-                    lVal = FindValue(leftRow, exprB);
-                    rVal = FindValue(rightRow, exprA);
-                    if (lVal is not null and not DBNull && rVal is not null and not DBNull &&
-                        string.Equals(lVal.ToString(), rVal.ToString(), StringComparison.Ordinal))
-                    {
-                        matched = true;
-                    }
-                }
-
-                // Bare-column fallback orientation 1
-                if (!matched)
-                {
-                    lVal = FindValue(leftRow, colA);
-                    rVal = FindValue(rightRow, colB);
-                    if (lVal is not null and not DBNull && rVal is not null and not DBNull &&
-                        string.Equals(lVal.ToString(), rVal.ToString(), StringComparison.Ordinal))
-                    {
-                        matched = true;
-                    }
-                }
-
-                // Bare-column fallback orientation 2
-                if (!matched)
-                {
-                    lVal = FindValue(leftRow, colB);
-                    rVal = FindValue(rightRow, colA);
-                    if (lVal is not null and not DBNull && rVal is not null and not DBNull &&
-                        string.Equals(lVal.ToString(), rVal.ToString(), StringComparison.Ordinal))
-                    {
-                        matched = true;
-                    }
-                }
-
-                if (!matched)
                     return false;
+                }
             }
 
             return true;
