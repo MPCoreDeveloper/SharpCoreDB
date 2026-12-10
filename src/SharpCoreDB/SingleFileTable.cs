@@ -1909,9 +1909,61 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         return ordinals;
     }
 
+    /// <summary>
+    /// The last key value this table handed out or observed, so a copy can continue the sequence instead of restarting it.
+    /// </summary>
+    /// <remarks>
+    /// Single-file storage keeps one generator per table; directory storage keeps one per auto column. This is the
+    /// table-wide value, which is what a table-wide generator means.
+    /// </remarks>
+    internal long AutoIncrementLastUsed => _nextId - 1;
+
+    /// <summary>Raises the key generator so the next value it hands out is above <paramref name="lastUsed"/>.</summary>
+    /// <param name="lastUsed">The last value the sequence has used.</param>
+    internal void ApplyAutoIncrementLastUsed(long lastUsed)
+    {
+        if (lastUsed >= _nextId)
+        {
+            _nextId = lastUsed + 1;
+        }
+    }
+
+    /// <summary>
+    /// Keeps the generator above the keys a row already carries (see <see cref="IndexRow"/>).
+    /// </summary>
+    /// <param name="row">The row entering the table.</param>
+    private void ObserveAutoValues(Dictionary<string, object> row)
+    {
+        for (int i = 0; i < Columns.Count && i < ColumnTypes.Count; i++)
+        {
+            var generated = (IsAuto.Count > i && IsAuto[i]) || i == PrimaryKeyIndex;
+            if (!generated || !row.TryGetValue(Columns[i], out var value) || value is null or DBNull)
+            {
+                continue;
+            }
+
+            var numeric = value switch
+            {
+                int intValue => intValue,
+                long longValue => longValue,
+                _ => (long?)null,
+            };
+
+            if (numeric is { } lastUsed && lastUsed >= _nextId)
+            {
+                _nextId = lastUsed + 1;
+            }
+        }
+    }
+
     /// <summary>Adds a row to the primary-key index (no-op without a PK or null PK).</summary>
     private void IndexRow(Dictionary<string, object> row)
     {
+        // A row that arrives with an explicit key — a SQL INSERT that names the column, a logical copy, a reopened file —
+        // must not be handed out again by the generator. It used to keep counting from 1 in that case, so the next
+        // generated key collided with an existing row ("UNIQUE constraint failed") instead of continuing the sequence.
+        ObserveAutoValues(row);
+
         var key = GetPkKey(row);
         if (key is not null)
         {

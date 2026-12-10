@@ -117,6 +117,28 @@ internal sealed class SingleFileCatalog
         this._document.TableUniques[tableName] = list;
     }
 
+    /// <summary>Gets the last generated key value persisted for a table, if any.</summary>
+    /// <param name="tableName">The table name.</param>
+    internal long? GetTableAutoIncrement(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        return this._document.TableAutoIncrement is { } counters && counters.TryGetValue(tableName, out var lastUsed)
+            ? lastUsed
+            : null;
+    }
+
+    /// <summary>Records the last generated key value for a table.</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="lastUsed">The last value the table's sequence has used.</param>
+    internal void SetTableAutoIncrement(string tableName, long lastUsed)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        this._document.TableAutoIncrement ??= new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        this._document.TableAutoIncrement[tableName] = lastUsed;
+    }
+
     /// <summary>
     /// Gets the table-level CHECK expressions persisted for a table.
     /// </summary>
@@ -171,6 +193,11 @@ internal sealed class SingleFileCatalog
         {
             this._document.TableUniques = null;
         }
+
+        if (this._document.TableAutoIncrement is { } counters && counters.Remove(tableName) && counters.Count == 0)
+        {
+            this._document.TableAutoIncrement = null;
+        }
     }
 
     /// <summary>Re-keys a table's entry, as <c>ALTER TABLE … RENAME TO</c> does.</summary>
@@ -197,6 +224,12 @@ internal sealed class SingleFileCatalog
         {
             uniques.Remove(oldName);
             uniques[newName] = constraints;
+        }
+
+        if (this._document.TableAutoIncrement is { } counters && counters.TryGetValue(oldName, out var lastUsed))
+        {
+            counters.Remove(oldName);
+            counters[newName] = lastUsed;
         }
     }
 
@@ -268,7 +301,8 @@ internal sealed class SingleFileCatalog
             (this._document.Procedures?.Count ?? 0) > 0 ||
             (this._document.TableChecks?.Count ?? 0) > 0 ||
             (this._document.TableIndexes?.Count ?? 0) > 0 ||
-            (this._document.TableUniques?.Count ?? 0) > 0;
+            (this._document.TableUniques?.Count ?? 0) > 0 ||
+            (this._document.TableAutoIncrement?.Count ?? 0) > 0;
 
         if (!hasContent)
         {

@@ -112,6 +112,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An auto-increment sequence no longer restarts, and a logical copy carries it.** Two halves of one thing: single-file
+  storage kept its key generator in memory only — re-derived from the surviving rows on every open — so a key deleted from
+  the top of the range was handed out **again**, and a copy of a table whose keys had come in with explicit ids made the
+  generator produce an already-used key (`UNIQUE constraint failed: notes.id`). The high-water mark is persisted in the
+  catalog block now (`DatabaseCatalogDto.TableAutoIncrement`, written on flush and on close, and only when it changed), the
+  generator also observes the key of any row that arrives with one, and `LogicalDatabaseCopy` carries each table's sequence
+  to the target — both directions, across layouts — so a retired key stays retired. Measured before: `.scdb` after a delete
+  handed out 3 where 4 was due, and a migrated table handed out 3 where 6 was due. Pinned by `AutoIncrementTests` (reopen,
+  delete-then-reopen, both copy directions — **3 of its 6 cases failed before**).
+
 - **An unknown column is refused instead of projected as a blank one.** `SELECT body FROM <view>` where the view projects
   only `id` — and `SELECT missing FROM t` on a plain table — returned a result set whose column was `NULL` in every row: the
   query "succeeded" against a column that does not exist. SQLite answers `no such column: body`, and so does this now, on

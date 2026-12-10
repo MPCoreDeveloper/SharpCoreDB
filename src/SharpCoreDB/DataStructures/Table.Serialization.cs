@@ -1816,6 +1816,28 @@ public partial class Table
         }
     }
 
+    /// <summary>
+    /// The last value the auto-increment generator for a column has used, or <see langword="null"/> when the column has no
+    /// counter (not an auto column, or one whose counter was never needed).
+    /// </summary>
+    /// <param name="columnIndex">The column's ordinal.</param>
+    internal long? GetAutoIncrementLastUsed(int columnIndex) =>
+        this.AutoIncrementCounters.TryGetValue(columnIndex, out var persisted)
+            ? persisted
+            : this._autoIncrementCounters.TryGetValue(columnIndex, out var live) ? live : null;
+
+    /// <summary>
+    /// Sets a column's counter so the next generated value is above <paramref name="lastUsed"/> — how a logical copy
+    /// carries a sequence across (a retired key must not be handed out again).
+    /// </summary>
+    /// <param name="columnIndex">The column's ordinal.</param>
+    /// <param name="lastUsed">The last value the sequence has used.</param>
+    internal void ApplyAutoIncrementLastUsed(int columnIndex, long lastUsed)
+    {
+        this.AutoIncrementCounters[columnIndex] = lastUsed;
+        this._autoIncrementCounters.AddOrUpdate(columnIndex, lastUsed, (_, current) => Math.Max(current, lastUsed));
+    }
+
     private static object? GetDefaultValue(DataType type) => type switch
     {
         DataType.Integer => 0,

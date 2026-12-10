@@ -32,12 +32,13 @@ internal static class LogicalDatabaseCopy
     /// <param name="Views">Views recreated.</param>
     /// <param name="Indexes">Declared indexes recreated.</param>
     /// <param name="Procedures">Stored procedures recreated.</param>
-    internal sealed record CopyStatistics(int Tables, long Rows, int Views, int Indexes, int Procedures, bool Users)
+    internal sealed record CopyStatistics(int Tables, long Rows, int Views, int Indexes, int Procedures, bool Users, int Counters)
     {
         /// <inheritdoc/>
         public override string ToString() =>
             $"{Tables} table(s), {Rows} row(s), {Views} view(s), {Indexes} index(es), {Procedures} procedure(s)"
-            + (Users ? ", user store" : string.Empty);
+            + (Users ? ", user store" : string.Empty)
+            + (Counters > 0 ? $", {Counters} sequence(s)" : string.Empty);
     }
 
     /// <summary>
@@ -69,6 +70,7 @@ internal static class LogicalDatabaseCopy
 
         int indexes = 0;
         long rows = 0;
+        int counters = 0;
 
         foreach (var tableName in tables)
         {
@@ -86,6 +88,10 @@ internal static class LogicalDatabaseCopy
             {
                 indexes += RecreateIndexes(target, tableName, sourceTable.RegisteredIndexDefinitions);
             }
+
+            // The sequence belongs to the data, not only to the rows: a key the source retired must stay retired in the
+            // target, which replaying rows alone cannot reproduce once the retired keys were above the surviving maximum.
+            counters += CopyAutoIncrementCounters(source, target, tableName);
         }
 
         var views = 0;
@@ -100,7 +106,64 @@ internal static class LogicalDatabaseCopy
         var procedures = CopyProcedures(source, target, progress);
         var users = CopyUserStore(source, target, progress);
 
-        return new CopyStatistics(tables.Count, rows, views, indexes, procedures, users);
+        return new CopyStatistics(tables.Count, rows, views, indexes, procedures, users, counters);
+    }
+
+    /// <summary>
+    /// Carries a table's auto-increment sequences from the source to the target — the last value each generated column has
+    /// used — so a key the source retired is not handed out again after the copy.
+    /// </summary>
+    /// <param name="source">The database being read.</param>
+    /// <param name="target">The database being filled.</param>
+    /// <param name="tableName">The table.</param>
+    /// <returns>The number of sequences carried.</returns>
+    private static int CopyAutoIncrementCounters(IDatabase source, IDatabase target, string tableName)
+    {
+        if (!source.TryGetTable(tableName, out var sourceTable) || !target.TryGetTable(tableName, out var targetTable))
+        {
+            return 0;
+        }
+
+        int carried = 0;
+        for (int i = 0; i < sourceTable.Columns.Count && i < sourceTable.ColumnTypes.Count; i++)
+        {
+            var generated = (sourceTable.IsAuto.Count > i && sourceTable.IsAuto[i]) || i == sourceTable.PrimaryKeyIndex;
+            if (!generated)
+            {
+                continue;
+            }
+
+            long? lastUsed = sourceTable switch
+            {
+                Table directoryTable => directoryTable.GetAutoIncrementLastUsed(i),
+
+                // Single-file storage keeps one generator per table; it reports the highest value it has handed out.
+                SingleFileTable singleFileTable => singleFileTable.AutoIncrementLastUsed > 0
+                    ? singleFileTable.AutoIncrementLastUsed
+                    : null,
+                _ => null,
+            };
+
+            if (lastUsed is not { } value)
+            {
+                continue;
+            }
+
+            switch (targetTable)
+            {
+                case Table targetDirectory:
+                    targetDirectory.ApplyAutoIncrementLastUsed(i, value);
+                    carried++;
+                    break;
+
+                case SingleFileTable targetSingleFile:
+                    targetSingleFile.ApplyAutoIncrementLastUsed(value);
+                    carried++;
+                    break;
+            }
+        }
+
+        return carried;
     }
 
     /// <summary>

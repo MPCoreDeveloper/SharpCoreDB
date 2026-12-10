@@ -147,12 +147,13 @@ one is refused too.
 | Vector index definitions | ✅ | definitions only; the index data is rebuilt on demand, as on any reopen |
 | Views, stored procedures | ✅ | catalogue replayed |
 | User store (`users.json` / `sys:users`) | ✅ both directions | the same document travels; every user keeps the password they had |
-| Auto-increment counters, WAL state | ❌ | the copy writes fresh rows; a sequence continues from the migrated maximum |
+| Auto-increment sequences | ✅ | the high-water mark travels, so a key the source retired is not handed out again |
 
 ## Limitations
 
-- **Auto-increment counters and WAL state are not carried.** The copy writes fresh rows; a sequence continues from the
-  migrated maximum.
+- **WAL frames are not carried, and should not be.** A logical copy replays committed rows through the engine, so the target
+  writes its own write-ahead log; there is nothing in the source's log to transfer. What the copy *does* carry is the data,
+  each table's key sequence and the user store (above).
 
 ## Moving or copying a database
 

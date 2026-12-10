@@ -58,6 +58,16 @@ public sealed class DatabaseCatalogDto
     /// </para>
     /// </summary>
     public Dictionary<string, List<List<string>>>? TableUniques { get; set; }
+
+    /// <summary>
+    /// Gets or sets the key-sequence high-water mark per table (its last generated value, keyed by table name).
+    /// <para>
+    /// Single-file storage keeps a table's generator in memory — the table directory has no slot for it — so without this the
+    /// sequence restarted from the surviving rows on the next open: a key deleted from the top of the range was handed out
+    /// again, which <c>AUTOINCREMENT</c> promises never to do.
+    /// </para>
+    /// </summary>
+    public Dictionary<string, long>? TableAutoIncrement { get; set; }
 }
 
 /// <summary>

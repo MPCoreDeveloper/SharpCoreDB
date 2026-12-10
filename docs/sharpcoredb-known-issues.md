@@ -575,7 +575,8 @@ single-file cases in `PrimaryKeyUniquenessTests`.
 
 **Still open in this area, by design or for later work:**
 
-- A logical copy does not carry auto-increment counters or WAL state (a sequence continues from the migrated maximum).
+- A logical copy carries each table's **key sequence** (2026-12-10), so a retired key stays retired; WAL frames are not
+  carried and need not be — the target writes its own log, and only committed rows are replayed.
 - Vector-index **data** is not persisted, only its definition (it is rebuilt on demand) — unchanged by this work.
 - `StorageFormatSwitcher.SwitchToScdbAsync`/`SwitchToDirectoryAsync` **do** convert when given both master passwords; the
   password-less overloads still refuse, because the switcher wraps an already-open provider and holds no password with which

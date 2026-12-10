@@ -183,6 +183,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// <summary>The credential logic, shared with directory storage; only the backing store differs.</summary>
     private readonly Services.UserService _userService;
 
+    /// <summary>
+    /// The key-sequence high-water marks already written to the catalog block, so a flush writes only what changed.
+    /// </summary>
+    private readonly Dictionary<string, long> _persistedAutoIncrement = new(StringComparer.OrdinalIgnoreCase);
+
     private readonly Dictionary<string, CachedQueryPlan> _preparedPlans = new(StringComparer.Ordinal);
     private readonly Lock _batchUpdateLock = new();
     private static readonly Lock _batchLogLock = new();
@@ -777,7 +782,47 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             }
         }
 
+        PersistAutoIncrementCounters();
+
         _storageProvider.FlushAsync().GetAwaiter().GetResult();
+    }
+
+    /// <summary>
+    /// Persists each table's key-sequence high-water mark into the catalog block.
+    /// </summary>
+    /// <remarks>
+    /// Single-file storage keeps a table's generator in memory — the table directory has no slot for it — so without this the
+    /// sequence restarted from the surviving rows on the next open, handing a deleted key out again, which
+    /// <c>AUTOINCREMENT</c> promises never to do. It runs on flush and on close, and writes only when a value changed, so an
+    /// ordinary flush pays nothing.
+    /// </remarks>
+    private void PersistAutoIncrementCounters()
+    {
+        var changed = false;
+
+        foreach (var (tableName, table) in _tables)
+        {
+            if (table is not SingleFileTable singleFileTable)
+            {
+                continue;
+            }
+
+            var lastUsed = singleFileTable.AutoIncrementLastUsed;
+            if (lastUsed <= 0 ||
+                (_persistedAutoIncrement.TryGetValue(tableName, out var known) && known == lastUsed))
+            {
+                continue;
+            }
+
+            _catalog.SetTableAutoIncrement(tableName, lastUsed);
+            _persistedAutoIncrement[tableName] = lastUsed;
+            changed = true;
+        }
+
+        if (changed)
+        {
+            _catalog.Save();
+        }
     }
 
     public void ForceSave()
@@ -992,6 +1037,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             }
         }
 
+        // The key sequence's high-water mark lives in memory only, so it has to be written on the way out.
+        PersistAutoIncrementCounters();
+
         // IStorageProvider always implements IAsyncDisposable, so the sync-dispose fallback was dead code.
         await _storageProvider.DisposeAsync().ConfigureAwait(false);
     }
@@ -1018,6 +1066,14 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 {
                     table.UniqueConstraints = [.. uniqueConstraints];
                     table.InvalidateUniqueKeySets();
+                }
+
+                // The key sequence's high-water mark: without it a key deleted from the top of the range would be handed out
+                // again by the next open (see DatabaseCatalogDto.TableAutoIncrement).
+                if (_catalog.GetTableAutoIncrement(tableName) is { } lastUsed)
+                {
+                    table.ApplyAutoIncrementLastUsed(lastUsed);
+                    _persistedAutoIncrement[tableName] = lastUsed;
                 }
                 // B6: forward the database config's fixed-width flag on reopen too — a legacy JSON
                 // table opened with FixedWidthRecordLayout is auto-migrated on first load. (The
