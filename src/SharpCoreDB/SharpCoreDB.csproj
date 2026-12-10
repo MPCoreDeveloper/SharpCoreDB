@@ -41,8 +41,11 @@
     <!-- NuGet Package Properties -->
     <PackageId>SharpCoreDB</PackageId>
     <Version>2.3.9</Version>
-    <AssemblyVersion>2.2.0.0</AssemblyVersion>
-    <FileVersion>2.3.6.0</FileVersion>
+    <!-- AssemblyVersion is the binding identity: it stays on the major.minor line (2.2.0.0 was the 2.2 line and had gone
+         stale) so a patch release does not change what a consumer's reference resolves to. FileVersion tracks the release
+         itself and is derived, so it cannot drift behind the package version again. -->
+    <AssemblyVersion>2.3.0.0</AssemblyVersion>
+    <FileVersion>$(Version).0</FileVersion>
     <Authors>MPCoreDeveloper</Authors>
     <Company>SharpCoreDB</Company>
     <Product>SharpCoreDB</Product>
