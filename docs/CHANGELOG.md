@@ -53,6 +53,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   central package management for the Aspire SDK) and `SharpCoreDB.Aspire.Hosting`'s `VersionOverride` carried `4.0.0`
   inline, which is why the central pin alone left the old version resolved.
 
+- **`Microsoft.Identity.Web` is pinned at 4.16.1 for CVE-2026-80092** (GHSA-699m-v2jh-245p, Moderate): `<3.16.0`,
+  `4.0.0`–`4.15.0` and `4.16.0` are affected. OrchardCore's sample pulls `4.10.0` transitively. With it, the four packages
+  that solution reached behind `SharpCoreDB.CI.slnf` were taken to their newest stable — `AWSSDK.Core` 4.1.3,
+  `Elastic.Clients.Elasticsearch` 9.6.1, `HtmlSanitizer` 11.0.88 and `MailKit` 5.1.0 — so `SharpCoreDB.sln` (not only the CI
+  filter) reports nothing for `--deprecated`, `--vulnerable --include-transitive` and `--outdated`.
+
 ### Changed
 
 - **Single-file storage runs a vector query through the optimizer for the first time.** `SingleFileDatabase` never attached
