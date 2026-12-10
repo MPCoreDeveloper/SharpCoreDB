@@ -742,17 +742,15 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             var boundSql = BindPreparedSql(sql, parameters);
             var results = ExecuteSelectInternal(boundSql, parameters);
             WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] ExecuteQuery returned {results.Count} rows");
-            if (results.Count > 0 && results[0].Count > 0)
+            if (results.Count > 0)
             {
-                var firstRow = results[0];
-                var firstKey = firstRow.Keys.First();
-                var firstValue = firstRow[firstKey];
-                WriteBatchLog($", first row first value: key={firstKey}, value={firstValue}\n");
+                WriteBatchLog(", result set contains data\n");
             }
             else
             {
-                WriteBatchLog("\n");
+                WriteBatchLog(", result set is empty\n");
             }
+
             return results;
         }
 
