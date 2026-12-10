@@ -13,6 +13,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > constraint set and the catalog, single-file storage enforces CHECK for the first time, and the stored-procedure
 > registry is no longer process-wide.
 
+### Fixed
+
+- **A literal in a `SELECT` list is a value, and a qualified column the row does not carry is no longer refused.** Two
+  shapes the "unknown column is refused" rule rejected even though they are legal: `SELECT 1` (a literal has no column to
+  resolve against a row — EF Core projects `1` for an `EXISTS` check) and `SELECT v.company_id` where the derived row is
+  keyed `c0.Id`/`Id` because the join materialized only the columns its `ON` matched (EF Core's `Include` shape). Both threw
+  `no such column: 1` / `no such column: CompanyId`, which broke **6 of 116** `SharpCoreDB.EntityFrameworkCore.Tests` cases
+  that pass on 2.3.7. A SELECT-list literal is now parsed as a literal by both projection paths (it used to be looked up as
+  a column and projected `NULL`), and the refusal is scoped to what it promised: an **unqualified** name the row does not
+  carry at all — `SELECT body FROM a_view_without_body` and `SELECT missing FROM t` still answer `no such column`, and a
+  qualified reference keeps the `NULL` 2.3.7 returned. Pinned by `ViewMissingColumnTests` (+4 cases, both layouts) and the
+  full EF Core suite — **4 of the 8 cases in that file fail with the `src` change stashed**, while the two refusal cases
+  stay green in both states.
+
 ### Changed
 
 - **Single-file storage runs a vector query through the optimizer for the first time.** `SingleFileDatabase` never attached

@@ -92,4 +92,58 @@ public sealed class ViewMissingColumnTests : IDisposable
             (database as IDisposable)?.Dispose();
         }
     }
+
+    [Theory]
+    [InlineData("directory")]
+    [InlineData("single-file")]
+    public void Select_ALiteral_ProjectsTheLiteral(string mode)
+    {
+        var database = _factory.Create(Path.Combine(_root, mode + "-literal"), "pw");
+        try
+        {
+            database.ExecuteSQL("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)");
+            database.ExecuteSQL("INSERT INTO notes (id, body) VALUES (1, 'first')");
+
+            // A literal is a value, not a column: EF Core projects `1` for an EXISTS check, and treating it as a column
+            // name made the "no such column" rule refuse the query as `no such column: 1`.
+            var constant = Assert.Single(database.ExecuteQuery("SELECT 1 AS one FROM notes"));
+            Assert.Equal(1L, Convert.ToInt64(constant["one"]));
+
+            var nothing = Assert.Single(database.ExecuteQuery("SELECT NULL AS n FROM notes"));
+            Assert.True(nothing["n"] is null or DBNull);
+
+            var text = Assert.Single(database.ExecuteQuery("SELECT 'x' AS t FROM notes"));
+            Assert.Equal("x", Convert.ToString(text["t"], System.Globalization.CultureInfo.InvariantCulture));
+        }
+        finally
+        {
+            (database as IDisposable)?.Dispose();
+        }
+    }
+
+    [Theory]
+    [InlineData("directory")]
+    [InlineData("single-file")]
+    public void Select_AQualifiedColumnTheRowDoesNotCarry_IsNotRefused(string mode)
+    {
+        var database = _factory.Create(Path.Combine(_root, mode + "-qualified"), "pw");
+        try
+        {
+            database.ExecuteSQL("CREATE TABLE companies (id INTEGER PRIMARY KEY, name TEXT)");
+            database.ExecuteSQL("INSERT INTO companies (id, name) VALUES (1, 'Acme')");
+
+            // A qualifier drops out of the row when a join materializes only the columns its ON matched — the shape an EF
+            // Core `Include` produces, where `vacancies.company_id` was absent from a row keyed `c0.Id`/`Id`. The value is
+            // null (as it always was); the query must run instead of failing as "no such column".
+            var rows = database.ExecuteQuery(
+                "SELECT v.company_id FROM (SELECT c.id, c.name FROM companies c) v");
+
+            var row = Assert.Single(rows);
+            Assert.True(row["company_id"] is null or DBNull);
+        }
+        finally
+        {
+            (database as IDisposable)?.Dispose();
+        }
+    }
 }

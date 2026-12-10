@@ -2236,12 +2236,15 @@ public partial class SqlParser
                     explicitAlias,
                     outputNameCounts);
 
-                var val = FindValue(row, sourceExpr);
+                // A literal project is a value, not a column (`SELECT 1`, `'x'`, `NULL`).
+                var literal = IsLiteralProjection(sourceExpr);
+                var val = literal ? ParseLiteralScalarValue(sourceExpr) : FindValue(row, sourceExpr);
 
                 // SQLite refuses a name it cannot resolve ("no such column: b") instead of projecting a blank column, and a
                 // view is where a caller most often asks for the wrong one: it is expanded as a derived table, so its rows
                 // carry only the columns the view projects.
-                if (val is null && row.Count > 0 && IsPlainColumnReference(sourceExpr) && !RowHasKey(row, sourceExpr))
+                if (val is null && row.Count > 0 && !literal &&
+                    IsPlainColumnReference(sourceExpr) && !RowHasKey(row, sourceExpr))
                 {
                     throw new InvalidOperationException($"no such column: {bareName}");
                 }
@@ -2268,6 +2271,13 @@ public partial class SqlParser
             return false;
         }
 
+        // An unquoted identifier starts with a letter or an underscore. A digit-leading token is a literal (`SELECT 1`),
+        // and treating it as a column name refused a legal projection as "no such column: 1".
+        if (!char.IsLetter(text[0]) && text[0] != '_')
+        {
+            return false;
+        }
+
         foreach (var c in text)
         {
             if (!char.IsLetterOrDigit(c) && c is not ('_' or '.' or '"' or '`' or '[' or ']'))
@@ -2280,12 +2290,39 @@ public partial class SqlParser
     }
 
     /// <summary>
+    /// Whether a SELECT-list item's source text is a literal value rather than a column, a call or an expression.
+    /// </summary>
+    /// <param name="sourceExpr">The item's source text.</param>
+    /// <remarks>
+    /// Both projection paths need this: a literal is a value with no column to resolve against a row. <c>SELECT 1</c>
+    /// (EF Core projects it for an <c>EXISTS</c> check) used to be written out as <c>NULL</c> by the simple path and, once
+    /// the "no such column" rule landed, refused outright by the derived-table path.
+    /// </remarks>
+    internal static bool IsLiteralProjection(string sourceExpr)
+    {
+        var text = sourceExpr.Trim();
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        if (char.IsDigit(text[0]) || text[0] is '\'' or '-' or '+')
+        {
+            return true;
+        }
+
+        return text.Equals("NULL", StringComparison.OrdinalIgnoreCase) ||
+               text.Equals("TRUE", StringComparison.OrdinalIgnoreCase) ||
+               text.Equals("FALSE", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Whether a row can resolve <paramref name="key"/> — the same resolution <see cref="FindValue"/> performs, asked as a
     /// membership question so a column whose value is <c>NULL</c> is not mistaken for a column that does not exist.
     /// </summary>
     /// <param name="row">The row.</param>
     /// <param name="key">The bare or qualified column reference.</param>
-    private static bool RowHasKey(Dictionary<string, object> row, string key)
+    internal static bool RowHasKey(Dictionary<string, object> row, string key)
     {
         if (row.ContainsKey(key))
         {
@@ -3452,7 +3489,14 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
                     // A view (or derived table) is expanded from its own projection, so a column it does not expose is the
                     // "no such column" SQLite refuses. It used to be written out as null, so the query "succeeded" with an
                     // empty column that does not exist.
-                    if (SqlParser.IsPlainColumnReference(column.Name) && !RowHasColumn(row, column))
+                    //
+                    // Only an unqualified name is judged against the row: with a qualifier the row shape is not
+                    // authoritative — a join materializes the columns its ON matched — and refusing there broke a legal EF
+                    // Core query (`SELECT v.CompanyId` over a joined derived table) where the engine itself had dropped the
+                    // column. The documented guarantee is the view/table case: `SELECT body FROM a_view_without_body`.
+                    if (string.IsNullOrWhiteSpace(column.TableAlias) &&
+                        SqlParser.IsPlainColumnReference(column.Name) &&
+                        !SqlParser.RowHasKey(row, column.Name))
                     {
                         throw new InvalidOperationException($"no such column: {column.Name}");
                     }
@@ -3479,53 +3523,6 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         }
 
         return projected;
-    }
-
-    /// <summary>
-    /// Whether a row carries the column a projection asks for — the same resolution
-    /// <see cref="GetValue(Dictionary{string, object}, ColumnReferenceNode)"/> performs, asked as membership so a column whose
-    /// value is <c>NULL</c> is not mistaken for one that does not exist.
-    /// </summary>
-    /// <param name="row">The row being projected.</param>
-    /// <param name="column">The projected column.</param>
-    private static bool RowHasColumn(Dictionary<string, object> row, ColumnNode column)
-    {
-        if (row.Count == 0)
-        {
-            return true;    // no row to judge: nothing to refuse
-        }
-
-        if (!string.IsNullOrWhiteSpace(column.TableAlias))
-        {
-            var alias = column.TableAlias.Trim('`', '"', '[', ']');
-            var name = column.Name.Trim('`', '"', '[', ']');
-
-            if (row.ContainsKey($"{alias}.{name}"))
-            {
-                return true;
-            }
-
-            // The qualified fallback GetValue performs: a key whose own alias part matches, normalized.
-            foreach (var key in row.Keys)
-            {
-                var dot = key.LastIndexOf('.');
-                if (dot <= 0 || dot >= key.Length - 1)
-                {
-                    continue;
-                }
-
-                if (key[..dot].Trim('`', '"', '[', ']').Equals(alias, StringComparison.OrdinalIgnoreCase) &&
-                    key[(dot + 1)..].Trim('`', '"', '[', ']').Equals(name, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        return row.ContainsKey(column.Name) ||
-               row.Keys.Any(existing => existing.EndsWith("." + column.Name, StringComparison.OrdinalIgnoreCase));
     }
 
     private object? EvaluateExpression(ExpressionNode expression, Dictionary<string, object> row)
