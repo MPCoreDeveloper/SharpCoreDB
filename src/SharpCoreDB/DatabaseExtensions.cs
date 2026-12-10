@@ -161,7 +161,6 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     private readonly Lock _batchUpdateLock = new();
     private static readonly Lock _batchLogLock = new();
     private bool _isBatchUpdateActive;
-    private readonly Dictionary<string, IndexRegistryEntry> _indexRegistry = new(StringComparer.OrdinalIgnoreCase);
 
     // Shared SqlParser for DML + SELECT in single-file mode.`r`n    // DDL (CREATE / DROP TABLE) is intentionally handled by the regex path in this class because`r`n    // SqlParser.DDL.cs operates on directory-mode Table instances and is not compatible with`r`n    // SingleFileTable.
     private Services.SqlParser? _sqlParser;
@@ -937,6 +936,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 // A table-level CHECK has no slot in the table directory, so it travels in the database catalog: without
                 // this a reopened table kept every other constraint and silently dropped its table checks.
                 table.TableCheckConstraints = [.. _catalog.GetTableChecks(tableName)];
+                // Declared indexes come back the same way, replayed through the DDL's own registration path.
+                table.RestoreIndexDefinitions(_catalog.GetTableIndexes(tableName));
                 // B6: forward the database config's fixed-width flag on reopen too — a legacy JSON
                 // table opened with FixedWidthRecordLayout is auto-migrated on first load. (The
                 // on-disk binary format is still authoritative for reading regardless of config.)
@@ -1304,9 +1305,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         _tableDirectoryManager.CreateTable(table, 0, columnEntries, [], defaultValues, defaultExpressions);
         _tableDirectoryManager.Flush();
 
-        // A table-level CHECK has no slot in the table directory, so it is catalog data in single-file mode.
-        _catalog.SetTableChecks(tableName, table.TableCheckConstraints);
-        _catalog.Save();
+        // A table-level CHECK has no slot in the table directory, so it is catalog data in single-file mode; the same
+        // entry now also carries the declared index definitions.
+        PersistTableCatalog(tableName, table);
     }
 
     /// <summary>
@@ -1375,9 +1376,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         _tableDirectoryManager.Flush();
 
         // The column checks and locale names travel in the column tail (rewritten just above) while a table-level CHECK
-        // lives in the catalog — rewriting one without the other would let an ALTER drop half the constraints.
-        _catalog.SetTableChecks(table.Name, table.TableCheckConstraints);
-        _catalog.Save();
+        // and the index definitions live in the catalog — rewriting one without the other would let an ALTER drop half
+        // the constraints.
+        PersistTableCatalog(table.Name, table);
     }
 
     /// <summary>
@@ -1525,14 +1526,44 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var isProcedure = upperSql.StartsWith("CREATE PROCEDURE", StringComparison.Ordinal)
             || upperSql.StartsWith("DROP PROCEDURE", StringComparison.Ordinal);
 
-        if (!isView && !isProcedure)
+        // A vector index is a catalog object too: the parser registers the definition on the table, and the catalog
+        // block is what makes it survive this handle (single-file storage has no table-directory slot for it).
+        var isVectorIndex = upperSql.StartsWith("CREATE VECTOR", StringComparison.Ordinal)
+            || upperSql.StartsWith("DROP VECTOR", StringComparison.Ordinal);
+
+        if (!isView && !isProcedure && !isVectorIndex)
         {
             return false;
         }
 
         ExecuteDMLInternal(sql, null);
-        PersistCatalog();
+
+        if (isVectorIndex)
+        {
+            PersistAllTableCatalogs();
+        }
+        else
+        {
+            PersistCatalog();
+        }
+
         return true;
+    }
+
+    /// <summary>
+    /// Rewrites every table's catalog entries — table-level CHECK expressions and declared index definitions — and
+    /// flushes the block. Used by the DDL a parser handles without naming its table here (vector index create/drop), so
+    /// the catalogue cannot silently miss a change.
+    /// </summary>
+    private void PersistAllTableCatalogs()
+    {
+        foreach (var (tableName, table) in _tables)
+        {
+            _catalog.SetTableChecks(tableName, table.TableCheckConstraints);
+            _catalog.SetTableIndexes(tableName, table.RegisteredIndexDefinitions);
+        }
+
+        _catalog.Save();
     }
 
     /// <summary>
@@ -1601,7 +1632,34 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var tableName = m.Groups[2].Value;
         var unique = Regex.IsMatch(sql, @"CREATE\s+UNIQUE\s+INDEX", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
-        _indexRegistry[indexName] = new IndexRegistryEntry(indexName, tableName, unique);
+        if (!_tables.TryGetValue(tableName, out var table))
+        {
+            // SQLite refuses to index a table that is not there; recording the name anyway is how this path used to
+            // describe an index over nothing.
+            throw new InvalidOperationException($"Table '{tableName}' does not exist");
+        }
+
+        if (unique)
+        {
+            // Single-file storage has no index engine, so a UNIQUE index could only be recorded and never enforced —
+            // which is the silent integrity lie this release removes everywhere else. Refuse it and say why.
+            throw new NotSupportedException(
+                "CREATE UNIQUE INDEX is not supported on single-file (.scdb) storage: the definition would be recorded but never enforced. " +
+                "Declare the uniqueness through the PRIMARY KEY (which single-file storage enforces) or use directory storage.");
+        }
+
+        var columnName = m.Groups[3].Value.Split(',')[0].Trim().Trim('"', '`', '[', ']', '\'');
+
+        table.RegisterIndexDefinition(new PersistedIndexDto
+        {
+            Name = indexName,
+            Columns = [columnName],
+            Kind = PersistedIndexDto.HashKind,
+            IsUnique = false,
+            Sql = sql,
+        });
+
+        PersistTableCatalog(tableName, table);
     }
 
     private void ExecuteDropIndexInternal(string sql)
@@ -1610,8 +1668,42 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var m = Regex.Match(sql,
             @"DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?[""'`\[]?(\w+)[""'`\]]?",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-        if (m.Success)
-            _indexRegistry.Remove(m.Groups[1].Value);
+        if (!m.Success)
+        {
+            return;
+        }
+
+        var indexName = m.Groups[1].Value;
+        var ifExists = sql.Contains("IF EXISTS", StringComparison.OrdinalIgnoreCase);
+
+        foreach (var (tableName, table) in _tables)
+        {
+            if (!table.RemoveIndexDefinition(indexName))
+            {
+                continue;
+            }
+
+            PersistTableCatalog(tableName, table);
+            return;
+        }
+
+        if (!ifExists)
+        {
+            throw new InvalidOperationException($"{indexName} is not a table index.");
+        }
+    }
+
+    /// <summary>
+    /// Writes a table's catalog entries — its table-level CHECK expressions and its declared index definitions — so a
+    /// second handle sees the same schema, in the same way for every DDL that changes either.
+    /// </summary>
+    /// <param name="tableName">The table whose entries changed.</param>
+    /// <param name="table">The live table.</param>
+    private void PersistTableCatalog(string tableName, ITable table)
+    {
+        _catalog.SetTableChecks(tableName, table.TableCheckConstraints);
+        _catalog.SetTableIndexes(tableName, table.RegisteredIndexDefinitions);
+        _catalog.Save();
     }
 
     private void ExecuteAlterTableInternal(string sql)
@@ -1867,15 +1959,27 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             }
         }
 
-        if (typeFilter is "index" && nameFilter is not null && !nameLike
-            && _indexRegistry.TryGetValue(nameFilter, out var entry))
+        if (typeFilter is "index" && nameFilter is not null && !nameLike)
         {
-            results.Add(new Dictionary<string, object>
+            foreach (var (tableName, table) in _tables)
             {
-                ["name"] = entry.Name,
-                ["tbl_name"] = entry.TableName,
-                ["type"] = "index"
-            });
+                var definition = table.RegisteredIndexDefinitions.FirstOrDefault(candidate =>
+                    candidate.Name is { } declared && declared.Equals(nameFilter, StringComparison.OrdinalIgnoreCase));
+
+                if (definition is null)
+                {
+                    continue;
+                }
+
+                results.Add(new Dictionary<string, object>
+                {
+                    ["name"] = definition.Name!,
+                    ["tbl_name"] = tableName,
+                    ["type"] = "index"
+                });
+
+                break;
+            }
         }
 
         return results;
@@ -2058,7 +2162,3 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     }
 }
 
-/// <summary>
-/// Tracks a created index in the single-file database for IndexExists() queries.
-/// </summary>
-internal sealed record IndexRegistryEntry(string Name, string TableName, bool IsUnique);

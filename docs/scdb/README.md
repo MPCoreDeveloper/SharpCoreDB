@@ -195,7 +195,7 @@ Blocks are namespaced strings; the type travels in the registry entry (`BlockTyp
 | `sys:fsm` | `FreeSpaceMap` | `FreeSpaceManager` |
 | `sys:wal` | `WriteAheadLog` | `WalManager` |
 | `sys:tabledir` | `TableDirectory` | `TableDirectoryManager` |
-| `sys:catalog` | `Unknown` (system namespace) | `SingleFileCatalog` — views, stored procedures and table-level `CHECK` expressions, as one versioned JSON document; written only when there is something to store |
+| `sys:catalog` | `Unknown` (system namespace) | `SingleFileCatalog` — views, stored procedures, table-level `CHECK` expressions and the declared index definitions, as one versioned JSON document; written only when there is something to store |
 | `table:<name>:data` | `TableData` | table writer |
 | `table:<name>:columns` | `TableData` | `TableDirectoryManager` (one 48-byte entry per column plus its variable tail) |
 | `table:<name>:index:<column>` | `IndexData` | index writer |

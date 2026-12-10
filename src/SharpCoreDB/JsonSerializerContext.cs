@@ -39,6 +39,7 @@ using System.Text.Json.Serialization;
 [JsonSerializable(typeof(TableMetadataDto))]
 [JsonSerializable(typeof(List<TableMetadataDto>))]
 [JsonSerializable(typeof(DatabaseCatalogDto))]
+[JsonSerializable(typeof(List<PersistedIndexDto>))]
 public partial class SharpCoreDBJsonContext : JsonSerializerContext
 {
 }

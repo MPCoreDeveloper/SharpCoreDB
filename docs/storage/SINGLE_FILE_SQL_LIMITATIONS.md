@@ -49,8 +49,9 @@ name-keyed blocks, so the change survives a reopen.
 | `CREATE TABLE` | ✅ | ✅ | Quoted identifiers supported |
 | `CREATE TABLE IF NOT EXISTS` | ✅ | ✅ | |
 | `DROP TABLE` / `DROP TABLE IF EXISTS` | ✅ | ✅ | Quoted identifiers supported |
-| `CREATE [UNIQUE] INDEX` | ✅ | ✅ | Tracked for `IndexExists()` probes |
-| `DROP INDEX` | ✅ | ✅ | |
+| `CREATE INDEX` | ✅ | ✅ | Persisted with the schema; single-file storage reports it but builds no physical index |
+| `CREATE UNIQUE INDEX` | ⛔ refused | ✅ | Single-file storage has no index engine, so it would record a constraint it cannot enforce — it raises an explanatory error instead (declare uniqueness through the `PRIMARY KEY`, which is enforced) |
+| `DROP INDEX` | ✅ | ✅ | By declared name; persisted |
 | `ALTER TABLE … RENAME TO` | ✅ | ✅ | Persisted — the name-keyed blocks move |
 | `ALTER TABLE … ADD COLUMN` | ✅ | ✅ | Persisted; reads `NOT NULL`, `UNIQUE`, `AUTO`, `PRIMARY KEY`, `COLLATE`, `DEFAULT`; rejects `NOT NULL` without a default on a non-empty table |
 | `ALTER TABLE … RENAME COLUMN … TO` | ✅ | ✅ | Persisted — schema, rows, unique constraints and foreign keys updated |
@@ -167,7 +168,7 @@ understood only `type = 'index'`) and the alias threw on directory mode. Both ha
 | FluentMigrator operation | `.scdb` | directory | Notes |
 |---|---|---|---|
 | `Create.Table`, `Delete.Table` | ✅ | ✅ | |
-| `Create.Index`, `Delete.Index` | ✅ | ✅ | Single-file records the index for `IndexExists()`; it does not create a physical index |
+| `Create.Index`, `Delete.Index` | ✅ | ✅ | Adds a declared index to the catalogue, which survives a reopen; single-file storage builds no physical index, and `Create.Index` with `IsUnique` is refused there (see the DDL table above) |
 | `Alter.Table(...).AddColumn / AlterColumn` | ✅ | ✅ | |
 | `Rename.Column(...).OnTable(...)` | ✅ | ✅ | |
 | `Insert.IntoTable(...).Row(...)` | ✅ | ✅ | |

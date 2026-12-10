@@ -44,6 +44,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   insert. The `catalog` metadata key is written only when there is a view or a procedure to store, so a database without
   catalog objects keeps its document shape; old files read back unchanged.
 
+- **A declared index now survives a reopen — and a `UNIQUE` index is still enforced.** `CREATE INDEX`,
+  `CREATE UNIQUE INDEX` and `CREATE VECTOR INDEX` registered the index in the engine's in-memory registry only, so
+  `information_schema.indexes`, the gRPC `GetSchema` and REST `/schema` index lists, `CREATE INDEX IF NOT EXISTS`,
+  `DROP INDEX <name>` and the `sqlite_master` index probe all described a different table on the next handle; a
+  `CREATE UNIQUE INDEX` stopped rejecting duplicates after a reopen — the same silent integrity loss as the CHECK
+  defect above — and in `.scdb` it was recorded but **never** enforced. The declared definition
+  (`PersistedIndexDto`: name, columns, kind, vector algorithm, uniqueness, SQL) is now part of the schema — the
+  per-table `Indexes` list for directory storage, the catalog block's `TableIndexes` for single-file — replayed through
+  the same registration path the DDL uses and read by every catalogue surface through one reader (`IndexCatalog`).
+  Vector-index **definitions** persist too; their index data does not (it is rebuilt on demand by the optional
+  optimizer), and the definition is reported as such rather than pretending the acceleration is there. Two deliberate
+  behaviour changes: `information_schema.indexes` lists **declared** indexes only — the automatic per-column hash
+  indexes were an engine detail a reopened handle could never reproduce, so the same table described itself differently
+  on every open — and single-file storage **refuses** `CREATE UNIQUE INDEX` with an explanatory error instead of
+  accepting a constraint it cannot enforce. Pinned by `IndexPersistenceTests` (**all 21 of its cases fail against
+  2.3.8**).
+
 ## [2.3.7] - 2026-12-09
 
 > **The hardening and studio-parity release.** Everything a database studio needs over the network was verified

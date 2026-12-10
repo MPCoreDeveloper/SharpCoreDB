@@ -123,6 +123,11 @@ internal sealed class SingleFileCatalog
         {
             this._document.TableChecks = null;
         }
+
+        if (this._document.TableIndexes is { } indexes && indexes.Remove(tableName) && indexes.Count == 0)
+        {
+            this._document.TableIndexes = null;
+        }
     }
 
     /// <summary>Re-keys a table's entry, as <c>ALTER TABLE … RENAME TO</c> does.</summary>
@@ -133,13 +138,17 @@ internal sealed class SingleFileCatalog
         ArgumentException.ThrowIfNullOrWhiteSpace(oldName);
         ArgumentException.ThrowIfNullOrWhiteSpace(newName);
 
-        if (this._document.TableChecks is not { } checks || !checks.TryGetValue(oldName, out var expressions))
+        if (this._document.TableChecks is { } checks && checks.TryGetValue(oldName, out var expressions))
         {
-            return;
+            checks.Remove(oldName);
+            checks[newName] = expressions;
         }
 
-        checks.Remove(oldName);
-        checks[newName] = expressions;
+        if (this._document.TableIndexes is { } indexes && indexes.TryGetValue(oldName, out var indexDefinitions))
+        {
+            indexes.Remove(oldName);
+            indexes[newName] = indexDefinitions;
+        }
     }
 
     /// <summary>Replaces the persisted views.</summary>
@@ -162,6 +171,44 @@ internal sealed class SingleFileCatalog
         this._document.Procedures = list.Count == 0 ? null : list;
     }
 
+    /// <summary>Gets the declared index definitions persisted for a table.</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <returns>The definitions, in declaration order; empty when the table declares none.</returns>
+    internal IReadOnlyList<PersistedIndexDto> GetTableIndexes(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        return this._document.TableIndexes is { } indexes && indexes.TryGetValue(tableName, out var definitions)
+            ? definitions
+            : [];
+    }
+
+    /// <summary>Replaces a table's declared index definitions.</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="definitions">The definitions, in declaration order; empty removes the entry.</param>
+    internal void SetTableIndexes(string tableName, IEnumerable<PersistedIndexDto> definitions)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+        ArgumentNullException.ThrowIfNull(definitions);
+
+        List<PersistedIndexDto> list = [.. definitions];
+
+        if (list.Count == 0)
+        {
+            if (this._document.TableIndexes is { } existing &&
+                existing.Remove(tableName) &&
+                existing.Count == 0)
+            {
+                this._document.TableIndexes = null;
+            }
+
+            return;
+        }
+
+        this._document.TableIndexes ??= new Dictionary<string, List<PersistedIndexDto>>(StringComparer.OrdinalIgnoreCase);
+        this._document.TableIndexes[tableName] = list;
+    }
+
     /// <summary>
     /// Writes the catalog block and flushes it, or removes the block when nothing is left to store.
     /// </summary>
@@ -170,7 +217,8 @@ internal sealed class SingleFileCatalog
         var hasContent =
             (this._document.Views?.Count ?? 0) > 0 ||
             (this._document.Procedures?.Count ?? 0) > 0 ||
-            (this._document.TableChecks?.Count ?? 0) > 0;
+            (this._document.TableChecks?.Count ?? 0) > 0 ||
+            (this._document.TableIndexes?.Count ?? 0) > 0;
 
         if (!hasContent)
         {

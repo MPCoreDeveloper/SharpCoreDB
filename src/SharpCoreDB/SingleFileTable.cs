@@ -1915,8 +1915,119 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     public void InitializeStorageEngine() { }
 
     /// <inheritdoc />
-    /// <remarks>Single-file tables have no named index registry; always returns false.</remarks>
-    public bool HasIndex(string nameOrColumn) => false;
+    /// <remarks>
+    /// Single-file storage has no physical index engine, but it does keep the <b>declared</b> index definitions (see
+    /// <see cref="RegisteredIndexDefinitions"/>), so <c>CREATE INDEX IF NOT EXISTS</c> and <c>IndexExists()</c> answer
+    /// the same thing in every handle instead of forgetting the index on the next open.
+    /// </remarks>
+    public bool HasIndex(string nameOrColumn)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nameOrColumn);
+
+        lock (this._indexDefinitionLock)
+        {
+            foreach (var definition in this._indexDefinitions)
+            {
+                if (definition.Name is { } name && name.Equals(nameOrColumn, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                foreach (var column in definition.Columns ?? [])
+                {
+                    if (column.Equals(nameOrColumn, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <inheritdoc />
+    public IReadOnlyList<PersistedIndexDto> RegisteredIndexDefinitions
+    {
+        get
+        {
+            lock (this._indexDefinitionLock)
+            {
+                return [.. this._indexDefinitions];
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// No physical index is built here (single-file storage has none), but a <c>VECTOR</c> definition mirrors its three
+    /// <c>vector_index:*</c> keys so the metadata readers and the catalogue agree.
+    /// </remarks>
+    public void RegisterIndexDefinition(PersistedIndexDto definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        ArgumentException.ThrowIfNullOrWhiteSpace(definition.Name);
+
+        lock (this._indexDefinitionLock)
+        {
+            this._indexDefinitions.RemoveAll(existing =>
+                string.Equals(existing.Name, definition.Name, StringComparison.OrdinalIgnoreCase));
+            this._indexDefinitions.Add(definition);
+        }
+
+        if (definition.Kind == PersistedIndexDto.VectorKind && definition.Columns is { Count: > 0 } columns)
+        {
+            var column = columns[0];
+            this.SetMetadata($"vector_index:{column}:name", definition.Name!);
+            this.SetMetadata($"vector_index:{column}:type", definition.Algorithm ?? "FLAT");
+            if (!string.IsNullOrWhiteSpace(definition.Sql))
+            {
+                this.SetMetadata($"vector_index:{column}:sql", definition.Sql!);
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public bool RemoveIndexDefinition(string indexName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(indexName);
+
+        PersistedIndexDto? removed;
+        lock (this._indexDefinitionLock)
+        {
+            removed = this._indexDefinitions.FirstOrDefault(existing =>
+                string.Equals(existing.Name, indexName, StringComparison.OrdinalIgnoreCase));
+
+            if (removed is null)
+            {
+                return false;
+            }
+
+            this._indexDefinitions.Remove(removed);
+        }
+
+        foreach (var column in removed.Columns ?? [])
+        {
+            this.RemoveMetadata($"vector_index:{column}:name");
+            this.RemoveMetadata($"vector_index:{column}:type");
+            this.RemoveMetadata($"vector_index:{column}:sql");
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Registers every persisted definition — the load path — so a reopened single-file database reports the same
+    /// catalogue it had when the index was declared.
+    /// </summary>
+    /// <param name="definitions">The definitions read back from the catalog block.</param>
+    internal void RestoreIndexDefinitions(IEnumerable<PersistedIndexDto>? definitions)
+    {
+        foreach (var definition in definitions ?? [])
+        {
+            this.RegisterIndexDefinition(definition);
+        }
+    }
 
     /// <inheritdoc />
     /// <remarks>
@@ -2191,6 +2302,15 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     }
 
     private readonly Dictionary<string, object> _metadata = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The index definitions this table declared — the persisted half of the index catalogue. Single-file storage builds
+    /// no physical index, so the definition is the whole record; it is what keeps <c>information_schema.indexes</c> and
+    /// <c>IndexExists()</c> stable across a reopen.
+    /// </summary>
+    private readonly List<PersistedIndexDto> _indexDefinitions = [];
+
+    private readonly Lock _indexDefinitionLock = new();
 
     /// <summary>
     /// Resolves the engine type for a declared SQL type name (single-file ALTER TABLE ADD COLUMN).

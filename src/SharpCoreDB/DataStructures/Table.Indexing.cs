@@ -487,40 +487,17 @@ public partial class Table
     
     /// <summary>
     /// Snapshot of the table's registered indexes for catalog introspection
-    /// (<c>information_schema.indexes</c>). One entry per index name; the automatic per-column hash
-    /// indexes created without a name are reported under their column name.
+    /// (<c>information_schema.indexes</c>): one entry per declared index, in declaration order.
+    /// <para>
+    /// Reads the <b>declared definitions</b>, not the engine's live registry. The engine's registry also holds the
+    /// automatic per-column hash indexes created at <c>CREATE TABLE</c> — an implementation detail that made the view
+    /// report rows a reopened handle could not reproduce (an automatic index is never re-created on open), so the two
+    /// formats described the same table differently. A definition is reported only when a statement declared it.
+    /// </para>
     /// </summary>
-    /// <returns>Read-only snapshot: index name, indexed column, index kind ("HASH"/"BTREE"), uniqueness.</returns>
+    /// <returns>Read-only snapshot: index name, indexed column, index kind, uniqueness.</returns>
     public IReadOnlyList<(string IndexName, string ColumnName, string IndexType, bool IsUnique)> GetIndexCatalogSnapshot()
-    {
-        this.rwLock.EnterReadLock();
-        try
-        {
-            var snapshot = new List<(string, string, string, bool)>(this.registeredIndexes.Count + this.indexNameToColumn.Count);
-            var namedColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var (indexName, columnName) in this.indexNameToColumn)
-            {
-                namedColumns.Add(columnName);
-                var isUnique = this.registeredIndexes.TryGetValue(columnName, out var named) && named.IsUnique;
-                snapshot.Add((indexName, columnName, ResolveRegisteredIndexKind(columnName), isUnique));
-            }
-
-            foreach (var (columnName, metadata) in this.registeredIndexes)
-            {
-                if (namedColumns.Contains(columnName))
-                    continue;
-
-                snapshot.Add((columnName, columnName, ResolveRegisteredIndexKind(columnName), metadata.IsUnique));
-            }
-
-            return snapshot;
-        }
-        finally
-        {
-            this.rwLock.ExitReadLock();
-        }
-    }
+        => IndexCatalog.Describe(this);
 
     /// <summary>Reports which index kind is maintained for a column (a B-tree wins when both exist).</summary>
     private string ResolveRegisteredIndexKind(string columnName)

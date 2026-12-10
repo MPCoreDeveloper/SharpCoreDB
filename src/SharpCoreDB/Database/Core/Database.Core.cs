@@ -510,6 +510,10 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
                 {
                     table.ColumnCollations.Add(CollationType.Binary);
                 }
+                // Declared index definitions are replayed here — the same registration path the DDL uses — so the
+                // catalogue and a UNIQUE index's enforcement come back with the table. The DTO carries them; the Table
+                // itself has no settable property for them, so they are read from the metadata dictionary.
+                table.RestoreIndexDefinitions(ReadIndexDefinitions(tableDict));
                 // ✅ Phase 9: Backward compatible — missing locale names default to null
                 while (table.ColumnLocaleNames.Count < table.Columns.Count)
                 {
@@ -597,6 +601,8 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable
             ColumnCheckExpressions = t.ColumnCheckExpressions,  // CHECK constraints: enforced after a reopen too
             TableCheckConstraints = t.TableCheckConstraints,
             ColumnLocaleNames = t.ColumnLocaleNames,  // the culture a LOCALE collation names, not just its type
+            // Declared index definitions: an index — and with it a UNIQUE index's enforcement — survives a reopen.
+            Indexes = t.RegisteredIndexDefinitions.Count > 0 ? [.. t.RegisteredIndexDefinitions] : null,
             UniqueConstraints = t.UniqueConstraints,
             ForeignKeys = t.ForeignKeys,  // Added for Phase 1.2
             ColumnCollations = t.ColumnCollations,  // ✅ COLLATE Phase 1: Persist per-column collation

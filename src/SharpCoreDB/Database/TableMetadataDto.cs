@@ -84,6 +84,12 @@ public sealed class TableMetadataDto
     /// </summary>
     public List<string?>? ColumnLocaleNames { get; set; }
 
+    /// <summary>
+    /// Gets or sets the declared index definitions (hash, B-tree and vector). Persisted so an index — and with it a
+    /// <c>UNIQUE</c> index's enforcement — survives a reopen; single-file storage keeps its copy in the catalog block.
+    /// </summary>
+    public List<PersistedIndexDto>? Indexes { get; set; }
+
     /// <summary>Gets or sets unique constraints.</summary>
     public List<List<string>>? UniqueConstraints { get; set; }
 

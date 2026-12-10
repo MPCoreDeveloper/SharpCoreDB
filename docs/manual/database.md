@@ -105,9 +105,11 @@ shape — `TableInfo.PrimaryKeyColumns` / `UniqueConstraints` / `RowIdColumn` an
 `IsUnique` / `IsAutoIncrement` / `DefaultValue` / `DefaultExpression` — on both storage layouts. The same
 model answers `PRAGMA table_info(name)`, the five `information_schema` constraint views, the gRPC `GetSchema`
 RPC and REST `/api/v1/schema`, so no protocol describes a table differently. The persisted catalog also carries what is
-not a table — views, stored procedures — together with each table's column- and table-level `CHECK` constraints, so a
-handle opened after a restart reports the whole schema; those objects are restored lazily, when the shared parser is
-created, which is why a read-only metadata handle pays nothing for them. Full syntax and boundaries:
+not a table — views, stored procedures, the declared index definitions — together with each table's column- and
+table-level `CHECK` constraints, so a handle opened after a restart reports the whole schema; those objects are restored
+lazily, when the shared parser is created, which is why a read-only metadata handle pays nothing for them. Index
+definitions are replayed through the same registration path the DDL uses, so a `UNIQUE` index keeps rejecting duplicates
+after a reopen. Full syntax and boundaries:
 [`query.md`](query.md) §6.8 and [`server.md`](server.md) §9.7.
 
 ## 3.5 Concurrency & threading model

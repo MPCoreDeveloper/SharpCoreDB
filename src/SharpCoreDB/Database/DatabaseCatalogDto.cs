@@ -40,6 +40,60 @@ public sealed class DatabaseCatalogDto
     /// needs this: its table directory has a per-column slot for a column CHECK but none for a table constraint.
     /// </summary>
     public Dictionary<string, List<string>>? TableChecks { get; set; }
+
+    /// <summary>
+    /// Gets or sets the declared index definitions per table, keyed by table name. Single-file storage has no place for
+    /// them in its table directory; directory storage keeps its own copy in <see cref="TableMetadataDto.Indexes"/>.
+    /// </summary>
+    public Dictionary<string, List<PersistedIndexDto>>? TableIndexes { get; set; }
+}
+
+/// <summary>
+/// One persisted index definition: what <c>CREATE [UNIQUE] INDEX</c> / <c>CREATE VECTOR INDEX</c> declared, so the
+/// index survives a reopen and the metadata contract can report it in every handle.
+/// <para>
+/// Up to 2.3.8 an index lived only in the engine's in-memory registry, so <c>information_schema.indexes</c>, the gRPC
+/// <c>GetSchema</c> RPC, the REST <c>/schema</c> endpoint and <c>IndexExists()</c> all lost it on the next open — and a
+/// <c>CREATE UNIQUE INDEX</c> stopped being enforced, which is the same silent-integrity-loss the CHECK fix closed.
+/// </para>
+/// <para>
+/// The <em>definition</em> is what is persisted, never the index data: a hash/B-tree index is rebuilt from the table
+/// rows and a vector index from its <paramref name="Sql"/> through the optional optimizer. <see cref="Kind"/> of
+/// <see cref="VectorKind"/> therefore reports a definition whose acceleration is rebuilt on demand, which is why the
+/// catalog carries a runtime state beside it.
+/// </para>
+/// </summary>
+public sealed class PersistedIndexDto
+{
+    /// <summary>The <see cref="Kind"/> of a hash index.</summary>
+    public const string HashKind = "HASH";
+
+    /// <summary>The <see cref="Kind"/> of a B-tree index.</summary>
+    public const string BTreeKind = "BTREE";
+
+    /// <summary>The <see cref="Kind"/> of a vector index.</summary>
+    public const string VectorKind = "VECTOR";
+
+    /// <summary>Gets or sets the declared index name.</summary>
+    public string? Name { get; set; }
+
+    /// <summary>Gets or sets the indexed columns, in declaration order.</summary>
+    public List<string>? Columns { get; set; }
+
+    /// <summary>Gets or sets the index kind: <c>HASH</c>, <c>BTREE</c> or <c>VECTOR</c>.</summary>
+    public string? Kind { get; set; }
+
+    /// <summary>
+    /// Gets or sets the algorithm a <c>VECTOR</c> index was declared with (<c>FLAT</c>, <c>HNSW</c>, <c>DISKANN</c>),
+    /// or <see langword="null"/> for a hash/B-tree index.
+    /// </summary>
+    public string? Algorithm { get; set; }
+
+    /// <summary>Gets or sets whether the index was declared <c>UNIQUE</c>.</summary>
+    public bool IsUnique { get; set; }
+
+    /// <summary>Gets or sets the statement that declared it, so a rebuild is exact.</summary>
+    public string? Sql { get; set; }
 }
 
 /// <summary>One persisted view: its name, its defining <c>SELECT</c> and whether it is materialized.</summary>

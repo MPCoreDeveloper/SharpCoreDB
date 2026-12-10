@@ -19,7 +19,7 @@ using Proto = SharpCoreDB.Server.Protocol;
 /// <see cref="ITable"/>): <c>TableInfo.PrimaryKeyColumns</c> / <c>UniqueConstraints</c> / <c>RowIdColumn</c> and
 /// <c>ColumnInfo.IsPrimaryKey</c> / <c>IsUnique</c> / <c>IsNullable</c> decide the key and nullability, and the
 /// index rows come from the same source the <c>information_schema.indexes</c> view reads
-/// (<c>Table.GetIndexCatalogSnapshot()</c>, <c>ITable.HasHashIndex</c> and the <c>vector_index:*</c> metadata).
+/// (<c>IndexCatalog.Describe</c>: the declared hash/B-tree/vector definitions, which survive a reopen).
 /// Nothing is inferred: a table without a declared key reports no PRIMARY_KEY constraint, and no name is invented
 /// for the schema itself — constraint identifiers are the deterministic strings documented on
 /// <see cref="ConstraintDescriptor"/>.
@@ -266,36 +266,11 @@ public static class SchemaCatalog
     {
         var indexes = new List<IndexDescriptor>();
 
-        if (table is Table concrete)
+        // The same reader information_schema.indexes uses, so the two views cannot drift: the declared definitions,
+        // which survive a reopen in both storage layouts.
+        foreach (var (indexName, columnName, indexType, isUnique) in IndexCatalog.Describe(table))
         {
-            // The same locked snapshot information_schema.indexes reads, so the two views cannot drift.
-            foreach (var (indexName, columnName, indexType, isUnique) in concrete.GetIndexCatalogSnapshot())
-            {
-                indexes.Add(new IndexDescriptor(indexName, tableName, columnName, indexType, isUnique));
-            }
-        }
-        else
-        {
-            // Other ITable implementations expose the per-column hash-index probe only.
-            foreach (var columnName in table.Columns)
-            {
-                if (table.HasHashIndex(columnName))
-                {
-                    indexes.Add(new IndexDescriptor(columnName, tableName, columnName, "HASH", false));
-                }
-            }
-        }
-
-        // CREATE VECTOR INDEX stores name/type on the table as metadata (see ExecuteCreateVectorIndex).
-        foreach (var columnName in table.Columns)
-        {
-            if (table.GetMetadata($"vector_index:{columnName}:name") is not string vectorIndexName)
-            {
-                continue;
-            }
-
-            var vectorIndexType = table.GetMetadata($"vector_index:{columnName}:type") as string ?? "FLAT";
-            indexes.Add(new IndexDescriptor(vectorIndexName, tableName, columnName, vectorIndexType, false));
+            indexes.Add(new IndexDescriptor(indexName, tableName, columnName, indexType, isUnique));
         }
 
         return indexes;

@@ -692,14 +692,16 @@ public partial class SqlParser
         }
 
         // Create the appropriate index type with uniqueness constraint
-        if (indexType == IndexType.BTree)
+        // The definition is recorded through one path that also registers the engine index, so the catalogue and the
+        // load-time replay cannot drift from the engine.
+        table.RegisterIndexDefinition(new PersistedIndexDto
         {
-            table.CreateBTreeIndex(indexName, columnName, isUnique);
-        }
-        else
-        {
-            table.CreateHashIndex(indexName, columnName, isUnique);
-        }
+            Name = indexName,
+            Columns = [columnName],
+            Kind = indexType == IndexType.BTree ? PersistedIndexDto.BTreeKind : PersistedIndexDto.HashKind,
+            IsUnique = isUnique,
+            Sql = sql,
+        });
         
         wal?.Log(sql);
     }
@@ -840,7 +842,8 @@ public partial class SqlParser
         
         // 🔥 CRITICAL FIX: Search ALL tables and use RemoveHashIndex which supports index names
         // Previously used HasHashIndex which only checked column names
-        bool found = this.tables.Values.Any(table => table.RemoveHashIndex(indexName));
+        // The declared definitions are the source: dropping by name removes the record and the engine registration.
+        bool found = this.tables.Values.Any(table => table.RemoveIndexDefinition(indexName));
         
         if (!found && !ifExists)
             throw new InvalidOperationException($"{indexName} is not a table index.");
@@ -1339,10 +1342,17 @@ public partial class SqlParser
                 indexType = "DISKANN";
         }
 
-        // Store vector index metadata on the table for the extension module to consume
-        table.SetMetadata($"vector_index:{columnName}:name", indexName);
-        table.SetMetadata($"vector_index:{columnName}:type", indexType);
-        table.SetMetadata($"vector_index:{columnName}:sql", sql);
+        // The vector definition is the persisted record; the definition also mirrors the three vector_index:* keys the
+        // extension module consumes, so a reopened database reports the same index it declared.
+        table.RegisterIndexDefinition(new PersistedIndexDto
+        {
+            Name = indexName,
+            Columns = [columnName],
+            Kind = PersistedIndexDto.VectorKind,
+            Algorithm = indexType,
+            IsUnique = false,
+            Sql = sql,
+        });
 
         // Phase 5.4: Build live in-memory index if optimizer is registered
         // Supports DISKANN via VectorIndexManager / DiskAnnIndex
@@ -1366,29 +1376,30 @@ public partial class SqlParser
 
         var indexName = parts[3];
 
-        // Find which table owns this vector index
+        // Find which table owns this vector index, through the declared definitions rather than the metadata mirror.
         bool found = false;
         foreach (var (tableName, table) in this.tables)
         {
-            foreach (var colName in table.Columns)
+            var definition = table.RegisteredIndexDefinitions.FirstOrDefault(candidate =>
+                candidate.Kind == PersistedIndexDto.VectorKind &&
+                candidate.Name is { } declared &&
+                declared.Equals(indexName, StringComparison.OrdinalIgnoreCase));
+
+            if (definition is null)
             {
-                var storedName = table.GetMetadata($"vector_index:{colName}:name");
-                if (storedName is string name && name.Equals(indexName, StringComparison.OrdinalIgnoreCase))
-                {
-                    table.RemoveMetadata($"vector_index:{colName}:name");
-                    table.RemoveMetadata($"vector_index:{colName}:type");
-                    table.RemoveMetadata($"vector_index:{colName}:sql");
-
-                    // Phase 5.4: Drop live in-memory index if optimizer is registered
-                    this.VectorQueryOptimizer?.DropIndex(tableName, colName);
-
-                    found = true;
-                    break;
-                }
+                continue;
             }
 
-            if (found)
-                break;
+            table.RemoveIndexDefinition(indexName);
+
+            foreach (var colName in definition.Columns ?? [])
+            {
+                // Phase 5.4: Drop live in-memory index if optimizer is registered
+                this.VectorQueryOptimizer?.DropIndex(tableName, colName);
+            }
+
+            found = true;
+            break;
         }
 
         if (!found)

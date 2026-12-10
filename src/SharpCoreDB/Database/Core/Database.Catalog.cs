@@ -6,6 +6,7 @@ namespace SharpCoreDB;
 
 using System.Text.Json;
 using SharpCoreDB.Constants;
+using SharpCoreDB.DataStructures;
 using SharpCoreDB.Services;
 
 /// <summary>
@@ -21,6 +22,41 @@ public partial class Database
 {
     /// <summary>The catalog document as loaded, or as last captured for persistence.</summary>
     private DatabaseCatalogDto _catalog = new();
+
+    /// <summary>
+    /// Reads one table's declared index definitions out of its metadata entry.
+    /// </summary>
+    /// <param name="tableDictionary">The table's entry in the metadata document.</param>
+    /// <returns>The definitions, or <see langword="null"/> when the table declares none.</returns>
+    /// <remarks>
+    /// Read separately from the <see cref="Table"/> round-trip because the definitions are a get-only member on the
+    /// table — the persisted form is the DTO's list, replayed through <c>RestoreIndexDefinitions</c>. A list this build
+    /// cannot parse is dropped rather than making the database unreadable: the rows are still the data.
+    /// </remarks>
+    private static List<PersistedIndexDto>? ReadIndexDefinitions(Dictionary<string, object> tableDictionary)
+    {
+        if (!tableDictionary.TryGetValue(nameof(TableMetadataDto.Indexes), out var indexesObject) || indexesObject is null)
+        {
+            return null;
+        }
+
+        var indexesJson = indexesObject.ToString();
+        if (string.IsNullOrWhiteSpace(indexesJson))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize(
+                indexesJson,
+                MetadataJsonOptions.GetTypeInfo<List<PersistedIndexDto>>());
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// Reads the catalog document out of the metadata dictionary.
