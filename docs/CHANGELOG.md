@@ -27,6 +27,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   full EF Core suite — **4 of the 8 cases in that file fail with the `src` change stashed**, while the two refusal cases
   stay green in both states.
 
+### Dependencies
+
+- **Always the newest stable package, and never a vulnerable or deprecated one, is now the repository's rule** (owner
+  directive, 2026-12-10): `Directory.Packages.props` carries the newest stable pin, the CI gates
+  (`dotnet list package --deprecated` / `--vulnerable` / `--outdated` over `SharpCoreDB.CI.slnf`) must all report nothing,
+  and a project that needs to deviate does it through central package management rather than an inline version. This release
+  is the first measured against that rule, and all three gates report nothing.
+
+- **`Serilog.Sinks.PeriodicBatching` is gone — the sink uses Serilog's own batching.** The package is deprecated for
+  **every** version ("legacy, no longer maintained"), and Serilog 4.x batches natively, so `SharpCoreDB.Serilog.Sinks`
+  implements `Serilog.Core.IBatchedLogEventSink` (note the `IReadOnlyCollection<LogEvent>` batch signature) and configures
+  `LoggerSinkConfiguration.Sink(sink, new BatchingOptions { … }, level)` instead of wrapping a `PeriodicBatchingSink`. The
+  public API is unchanged — the same `batchPostingLimit`/`period` arguments now map to `BatchSizeLimit` /
+  `BufferingTimeLimit`. Verified live: a logger writing through `WriteTo.SharpCoreDB(db)` puts **5 of 5** events in the log
+  table and they read back as `Message`/`Level` rows.
+
+- **`Microsoft.Bcl.Cryptography` is pinned at 11.0.1 for CVE-2026-128145** (GHSA-jhxf-6qff-p2jg, High, CVSS 7.5): every
+  `10.0.0`–`10.0.15` and `11.0.0` is affected, the fixes are `10.0.16`/`11.0.1`. The vulnerable copies arrived
+  **transitively** (via the Sqlite/EF dependencies) in six projects, so the pin is central and
+  `CentralPackageTransitivePinningEnabled` — already on — raises them; `--vulnerable --include-transitive` now reports
+  nothing.
+
+- **`MessagePack` 4.1.1 and `Google.Protobuf` 3.37.0** are the newest stable. `SharpCoreDB.AppHost` (which must opt out of
+  central package management for the Aspire SDK) and `SharpCoreDB.Aspire.Hosting`'s `VersionOverride` carried `4.0.0`
+  inline, which is why the central pin alone left the old version resolved.
+
 ### Changed
 
 - **Single-file storage runs a vector query through the optimizer for the first time.** `SingleFileDatabase` never attached

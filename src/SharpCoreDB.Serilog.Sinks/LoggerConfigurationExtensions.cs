@@ -2,7 +2,6 @@
 using Serilog;
 using Serilog.Configuration;
 using Serilog.Events;
-using Serilog.Sinks.PeriodicBatching;
 using SharpCoreDB.Interfaces;
 using SharpCoreDB.Services;
 using Microsoft.Extensions.DependencyInjection;
@@ -52,17 +51,17 @@ public static class LoggerConfigurationExtensions
             autoCreateTable,
             storageEngine);
 
-        var batchingOptions = new PeriodicBatchingSinkOptions
+        // Serilog 4.x batches natively (Serilog.Core.IBatchedLogEventSink + BatchingOptions), which is why the
+        // Serilog.Sinks.PeriodicBatching package this used to wrap is deprecated. Same options, one less dependency.
+        var batchingOptions = new BatchingOptions
         {
             BatchSizeLimit = batchPostingLimit,
-            Period = actualPeriod,
+            BufferingTimeLimit = actualPeriod,
             EagerlyEmitFirstEvent = true,
             QueueLimit = 10000
         };
 
-        var batchingSink = new PeriodicBatchingSink(sink, batchingOptions);
-
-        return loggerSinkConfiguration.Sink(batchingSink, restrictedToMinimumLevel);
+        return loggerSinkConfiguration.Sink(sink, batchingOptions, restrictedToMinimumLevel);
     }
 
     /// <summary>

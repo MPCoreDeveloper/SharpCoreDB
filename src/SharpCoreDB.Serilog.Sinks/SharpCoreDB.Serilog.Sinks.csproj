@@ -29,7 +29,6 @@
 
   <ItemGroup>
     <PackageReference Include="Serilog" />
-    <PackageReference Include="Serilog.Sinks.PeriodicBatching" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
   </ItemGroup>
 

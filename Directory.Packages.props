@@ -52,7 +52,7 @@
     <PackageVersion Include="FluentMigrator.Runner" Version="8.0.1" />
     <PackageVersion Include="FluentMigrator.Runner.Core" Version="8.0.1" />
     <PackageVersion Include="FluentMigrator.Runner.SQLite" Version="8.0.1" />
-    <PackageVersion Include="Google.Protobuf" Version="3.36.2" />
+    <PackageVersion Include="Google.Protobuf" Version="3.37.0" />
     <PackageVersion Include="Grpc.AspNetCore" Version="2.85.0" />
     <PackageVersion Include="Grpc.AspNetCore.Server.Reflection" Version="2.85.0" />
     <PackageVersion Include="Grpc.Core.Api" Version="2.85.0" />
@@ -64,7 +64,12 @@
     <PackageVersion Include="linq2db" Version="6.6.0" />
     <PackageVersion Include="MailKit" Version="5.0.0" />
     <PackageVersion Include="Markdig" Version="1.6.0" />
-    <PackageVersion Include="MessagePack" Version="4.0.0" />
+    <PackageVersion Include="MessagePack" Version="4.1.1" />
+    <!-- CVE-2026-128145 (GHSA-jhxf-6qff-p2jg, High): fixes are 10.0.16 / 11.0.1; every 10.0.0-10.0.15 and 11.0.0 is
+         affected. Pinned here so the transitive copies an EF/Sqlite dependency brings in cannot stay vulnerable:
+         CentralPackageTransitivePinningEnabled raises them. -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
+
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.Certificate" Version="11.0.1" />
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="11.0.1" />
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="11.0.1" />
@@ -118,7 +123,6 @@
     <PackageVersion Include="Serilog.Extensions.Logging" Version="11.0.1" />
     <PackageVersion Include="Serilog.Sinks.Console" Version="6.1.2" />
     <PackageVersion Include="Serilog.Sinks.File" Version="8.0.0" />
-    <PackageVersion Include="Serilog.Sinks.PeriodicBatching" Version="5.0.0" />
     <PackageVersion Include="SharpDispatch" Version="1.0.2" />
     <!-- See MySqlConnector above: pins the fixed ImageSharp for the OrchardCore example
          (the advisories affect < 3.2.0; 4.x is the current fixed major). -->

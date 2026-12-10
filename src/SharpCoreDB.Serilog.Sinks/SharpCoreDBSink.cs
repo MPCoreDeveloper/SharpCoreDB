@@ -1,5 +1,5 @@
+using Serilog.Core;
 using Serilog.Events;
-using Serilog.Sinks.PeriodicBatching;
 using SharpCoreDB.Interfaces;
 using System.Text;
 
@@ -56,7 +56,7 @@ public sealed class SharpCoreDBSink : IBatchedLogEventSink, IDisposable
     /// </summary>
     /// <param name="batch">The batch of log events to write.</param>
     /// <returns>A task representing the asynchronous operation.</returns>
-    public async Task EmitBatchAsync(IEnumerable<LogEvent> batch)
+    public async Task EmitBatchAsync(IReadOnlyCollection<LogEvent> batch)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
