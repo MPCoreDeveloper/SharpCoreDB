@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Single-file storage runs a vector query through the optimizer for the first time.** `SingleFileDatabase` never attached
+  an `IVectorQueryOptimizer`, so on a `.scdb` file `CREATE VECTOR INDEX` registered a definition and built nothing, and
+  `ORDER BY vec_distance_*(…) LIMIT k` always scanned and sorted every row. The factory now passes a per-database scoped
+  optimizer (the same `CreateScoped` the directory layout uses) and the parser receives it when it is created, so both
+  layouts accelerate the same query and persist the same artifact.
+
 - **A format conversion between the two storage layouts is refused instead of silently producing an empty database.**
   `ScdbMigrator.MigrateAsync` and `StorageFormatSwitcher.SwitchToScdbAsync`/`SwitchToDirectoryAsync` streamed the source's
   `*.dat` blocks into the target and reported `Success = true` — but the layouts are not block-compatible: directory
@@ -31,6 +37,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with both master passwords, described under **Added** below.
 
 ### Added
+
+- **A built vector index survives a restart, on both storage layouts.** `CREATE VECTOR INDEX` built an HNSW graph that
+  lived only in the process: closing the database threw it away, so the next open rebuilt it from the rows (minutes on a
+  large table). The engine now persists the built index as an artifact — `vec_<table>_<column>.bin` beside a directory
+  database, a `sys:vec:<table>.<column>` block inside a `.scdb` file — and restores it at open, so the first query after a
+  restart answers from the stored graph instead of rebuilding it. The artifact carries a SHA-256 **fingerprint of the vector
+  column** plus the row count; on open the fingerprint is recomputed and a mismatch discards the artifact, after which the
+  query scans (correct, just not accelerated). The fingerprint covers the vectors and nothing else, so an update of an
+  unrelated column keeps the index while an insert, a delete or an edited embedding retires it — and a close **after** such a
+  write deletes the artifact rather than re-stamping the stale graph with the new row set's fingerprint, so a later open can
+  never be told the graph is fresher than it is. The payload is opaque to the engine
+  (`IVectorQueryOptimizer.TrySerializeIndex`/`LoadIndex`, both default members, so an optimizer with nothing to persist
+  still compiles and simply scans); a database without a vector index carries no artifact, and `DROP INDEX` leaves nothing
+  to restore. Pinned by `VectorArtifactPersistenceTests` (the engine's own seam, both layouts, recording optimizer) and
+  `VectorIndexPersistenceTests` (the shipped package: same ids and distances before and after the restart, restored without
+  a rebuild, discarded after a vector insert, nothing to restore after `DROP INDEX`) — **4 of the 8 new cases fail with the
+  `src` change stashed**, on both layouts of the two stale-graph cases.
 
 - **The user store can be managed, not only populated.** `GetUsers()`, `UserExists(name)`, `DeleteUser(name)` and
   `ChangeUserPassword(name, current, next)` are now on `IDatabase`/`IUserService` — added as **default interface members**

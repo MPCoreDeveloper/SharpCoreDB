@@ -577,7 +577,14 @@ single-file cases in `PrimaryKeyUniquenessTests`.
 
 - A logical copy carries each table's **key sequence** (2026-12-10), so a retired key stays retired; WAL frames are not
   carried and need not be — the target writes its own log, and only committed rows are replayed.
-- Vector-index **data** is not persisted, only its definition (it is rebuilt on demand) — unchanged by this work.
+- **A built vector index is persisted as data, not only as its definition** (2026-12-10). The graph `CREATE VECTOR INDEX`
+  builds is serialized into an artifact (`vec_<table>_<column>.bin` beside a directory database, a `sys:vec:<table>.<column>`
+  block in a `.scdb` file) together with a SHA-256 fingerprint of the vector column, and restored on the next open — so a
+  restart answers from the stored graph instead of rebuilding it. A fingerprint that no longer matches (an insert, a delete,
+  an edited embedding) discards the artifact and the query scans, and a close after such a write deletes it rather than
+  re-stamping the stale graph. Single-file storage had **no vector optimizer attached at all** before this, so a `.scdb`
+  deployment could not accelerate a vector query even in the session that declared the index. Pinned by
+  `VectorArtifactPersistenceTests` and `VectorIndexPersistenceTests`.
 - `StorageFormatSwitcher.SwitchToScdbAsync`/`SwitchToDirectoryAsync` **do** convert when given both master passwords; the
   password-less overloads still refuse, because the switcher wraps an already-open provider and holds no password with which
   to open a second database. `ScdbMigrator` (also with both passwords) is the direct route.

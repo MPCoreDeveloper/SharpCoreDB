@@ -141,7 +141,7 @@ internal sealed class VectorIndexArtifact
     /// unrelated column does not — which a table-wide counter could not tell apart. Both ends of a round-trip use this same
     /// function, so only its consistency matters.
     /// </remarks>
-    private static byte[] ComputeFingerprint(IReadOnlyList<Dictionary<string, object>> rows, string columnName)
+    internal static byte[] ComputeFingerprint(IReadOnlyList<Dictionary<string, object>> rows, string columnName)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
 

@@ -197,6 +197,12 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     private readonly IVectorQueryOptimizer? _vectorOptimizer;
 
     /// <summary>
+    /// The fingerprint of the vectors each live index was <b>built</b> from, keyed by artifact block name — see
+    /// <c>Database.VectorArtifacts</c> for why a graph may not be re-stamped with the current row set.
+    /// </summary>
+    private readonly Dictionary<string, byte[]> _vectorIndexFingerprints = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
     /// The key-sequence high-water marks already written to the catalog block, so a flush writes only what changed.
     /// </summary>
     private readonly Dictionary<string, long> _persistedAutoIncrement = new(StringComparer.OrdinalIgnoreCase);
@@ -333,6 +339,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             if (_vectorOptimizer is not null)
             {
                 _sqlParser.SetVectorQueryOptimizer(_vectorOptimizer);
+
+                // The parser builds an index; this database persists it, so it records which rows the build consumed.
+                _sqlParser.VectorIndexBuiltCallback = this.OnVectorIndexBuilt;
             }
         }
 
@@ -365,6 +374,18 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 }
 
                 var columnName = columns[0];
+                var blockName = VectorArtifactBlockName(tableName, columnName);
+                var rows = table.Select();
+
+                // Only a graph built from exactly these vectors may be persisted; see Database.VectorArtifacts for the reason.
+                if (!_vectorIndexFingerprints.TryGetValue(blockName, out var builtFrom) ||
+                    !builtFrom.AsSpan().SequenceEqual(VectorIndexArtifact.ComputeFingerprint(rows, columnName)))
+                {
+                    _vectorIndexFingerprints.Remove(blockName);
+                    _storageProvider.DeleteBlockAsync(blockName).GetAwaiter().GetResult();
+                    continue;
+                }
+
                 if (_vectorOptimizer.TrySerializeIndex(tableName, columnName) is not { } payload)
                 {
                     continue;
@@ -373,7 +394,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 var artifact = VectorIndexArtifact.Create(
                     definition.Algorithm ?? "HNSW",
                     columnName,
-                    table.Select(),
+                    rows,
                     payload);
 
                 _storageProvider.WriteBlockAsync(VectorArtifactBlockName(tableName, columnName), artifact.ToBytes())
@@ -427,12 +448,29 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 }
 
                 _vectorOptimizer.LoadIndex(table, tableName, columnName, artifact.IndexType, artifact.Payload);
+
+                // Remember what the restored graph describes, so the close-time pass can tell whether it is still true.
+                _vectorIndexFingerprints[VectorArtifactBlockName(tableName, columnName)] = artifact.Fingerprint;
             }
         }
     }
 
     private static string VectorArtifactBlockName(string tableName, string columnName) =>
         $"sys:vec:{tableName}.{columnName}";
+
+    /// <summary>
+    /// Records which vectors an index was just built from, so a later persistence pass can tell whether it is still true.
+    /// </summary>
+    /// <param name="tableName">The table the index belongs to.</param>
+    /// <param name="columnName">The indexed VECTOR column.</param>
+    private void OnVectorIndexBuilt(string tableName, string columnName)
+    {
+        if (_tables.TryGetValue(tableName, out var table))
+        {
+            _vectorIndexFingerprints[VectorArtifactBlockName(tableName, columnName)] =
+                VectorIndexArtifact.ComputeFingerprint(table.Select(), columnName);
+        }
+    }
 
     /// <inheritdoc />
     public bool TryGetTable(string tableName, out ITable table)

@@ -77,6 +77,10 @@ public partial class Database
         {
             parser.SetVectorQueryOptimizer(_cachedVectorQueryOptimizer);
         }
+
+        // The parser builds an index; this database persists it, so it needs to hear about the build to know which rows the
+        // graph describes (see Database.VectorArtifacts).
+        parser.VectorIndexBuiltCallback = this.OnVectorIndexBuilt;
     }
 
 

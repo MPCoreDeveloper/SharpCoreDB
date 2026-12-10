@@ -1357,6 +1357,7 @@ public partial class SqlParser
         // Phase 5.4: Build live in-memory index if optimizer is registered
         // Supports DISKANN via VectorIndexManager / DiskAnnIndex
         this.VectorQueryOptimizer?.BuildIndex(table, tableName, columnName, indexType);
+        this.VectorIndexBuiltCallback?.Invoke(tableName, columnName);
 
         wal?.Log(sql);
     }

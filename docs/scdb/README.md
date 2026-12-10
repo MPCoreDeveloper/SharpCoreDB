@@ -12,6 +12,10 @@ write-ahead log, the table directory and the data blocks.
   `.scdb`); columnar blocks written through the columnar adapter are Brotli-compressed by default.
 - **Integrity** — a SHA-256 checksum of the file in the header, plus a SHA-256 checksum per block
   registry entry.
+- **Vector indexes** — `CREATE VECTOR INDEX` persists the built HNSW graph in a `sys:vec:<table>.<column>`
+  block, with a SHA-256 fingerprint of the vector column; the next open restores it instead of rebuilding
+  it, and a fingerprint mismatch (rows inserted, deleted or re-embedded) discards it so the query scans
+  instead of answering from a stale graph. See [`../CHANGELOG.md`](../CHANGELOG.md) 2.3.8.
 
 Pass a `.scdb` path to select single-file mode automatically; a directory path selects the classic
 multi-file layout (`DirectoryStorageProvider`). Both are first-class in the 2.1 line.

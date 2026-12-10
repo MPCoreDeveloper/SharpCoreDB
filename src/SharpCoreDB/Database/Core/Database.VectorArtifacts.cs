@@ -28,6 +28,30 @@ public partial class Database
     private const string VectorArtifactExtension = ".bin";
 
     /// <summary>
+    /// The fingerprint of the vectors each live index was <b>built</b> from, keyed by artifact file name.
+    /// </summary>
+    /// <remarks>
+    /// A graph and the rows it was built from have to stay in step. Without this map a close after an insert would re-stamp
+    /// the old graph with the new row set's fingerprint, and the next open would trust a graph that never saw those rows —
+    /// the one failure the fingerprint is supposed to catch.
+    /// </remarks>
+    private readonly Dictionary<string, byte[]> _vectorIndexFingerprints = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Records which vectors an index was just built from, so a later persistence pass can tell whether it is still true.
+    /// </summary>
+    /// <param name="tableName">The table the index belongs to.</param>
+    /// <param name="columnName">The indexed VECTOR column.</param>
+    internal void OnVectorIndexBuilt(string tableName, string columnName)
+    {
+        if (this.tables.TryGetValue(tableName, out var table))
+        {
+            _vectorIndexFingerprints[VectorArtifactFileName(tableName, columnName)] =
+                VectorIndexArtifact.ComputeFingerprint(table.Select(), columnName);
+        }
+    }
+
+    /// <summary>
     /// The vector optimizer, resolved once and scoped to this database — two databases that declare an index on the same
     /// table and column must not share one registry entry.
     /// </summary>
@@ -71,6 +95,21 @@ public partial class Database
                 var fileName = VectorArtifactFileName(tableName, columnName);
                 live.Add(fileName);
 
+                var rows = table.Select();
+                var path = Path.Combine(_dbPath, fileName);
+                var current = VectorIndexArtifact.ComputeFingerprint(rows, columnName);
+
+                // Only a graph built from exactly these vectors may be persisted. Unknown provenance (no build seen by this
+                // handle) or a vector column that changed since the build leaves no artifact at all, so the next open
+                // rebuilds instead of trusting a graph that has fallen behind.
+                if (!_vectorIndexFingerprints.TryGetValue(fileName, out var builtFrom) ||
+                    !builtFrom.AsSpan().SequenceEqual(current))
+                {
+                    _vectorIndexFingerprints.Remove(fileName);
+                    this.storage.WriteBytes(path, []);
+                    continue;
+                }
+
                 if (optimizer.TrySerializeIndex(tableName, columnName) is not { } payload)
                 {
                     continue;
@@ -79,10 +118,10 @@ public partial class Database
                 var artifact = VectorIndexArtifact.Create(
                     definition.Algorithm ?? "HNSW",
                     columnName,
-                    table.Select(),
+                    rows,
                     payload);
 
-                this.storage.WriteBytes(Path.Combine(_dbPath, fileName), artifact.ToBytes());
+                this.storage.WriteBytes(path, artifact.ToBytes());
             }
         }
 
@@ -125,7 +164,8 @@ public partial class Database
                 }
 
                 var columnName = columns[0];
-                var path = Path.Combine(_dbPath, VectorArtifactFileName(tableName, columnName));
+                var fileName = VectorArtifactFileName(tableName, columnName);
+                var path = Path.Combine(_dbPath, fileName);
                 var bytes = this.storage.ReadBytes(path);
                 if (bytes is not { Length: > 0 })
                 {
@@ -140,6 +180,9 @@ public partial class Database
                 }
 
                 optimizer.LoadIndex(table, tableName, columnName, artifact.IndexType, artifact.Payload);
+
+                // Remember what the restored graph describes, so the close-time pass can tell whether it is still true.
+                _vectorIndexFingerprints[fileName] = artifact.Fingerprint;
             }
         }
     }
