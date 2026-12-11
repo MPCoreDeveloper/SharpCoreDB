@@ -15,6 +15,12 @@
   WebSocket, with token-aware binding (`@t` vs `@tid`).
 - **Result metadata is real** — column names *and* types, also for a zero-row result, plus `rowsAffected` on
   non-queries and `GetSchema` for the inspector.
+- **Schema discovery reports procedures** — `GetSchemaAsync(includeProcedures: true)` fills
+  `SchemaResponse.procedures`; the same records `IMetadataProvider.GetProcedures()` answers.
+- **Backup operations are wrapped** — `ListBackupsAsync`, `StartBackupAsync` (full/incremental/differential) and
+  `RestoreBackupAsync` ride the connection's own channel, TLS configuration and bearer token, with typed
+  `BackupKind`/`BackupDescriptor`/`RestoreOutcome`, the differential `baseId` rule checked locally and one documented
+  `BackupPermissionException` for the administrator-only refusal (issue #659).
 
 ## Features
 
@@ -22,6 +28,7 @@
 - Parameterized commands and streaming queries
 - gRPC-first connectivity (`HTTP/2`, `HTTP/3`), TLS 1.2+ enforced by the server
 - Connection-level access token, `CallInvoker` support and caller-owned channels
+- Schema discovery (tables, columns, keys, constraints, indexes, views and procedures) and typed backup operations
 
 ## Installation
 

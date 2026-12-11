@@ -270,6 +270,8 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
     /// <param name="includeIndexes">Whether the response should carry index definitions.</param>
     /// <param name="includeConstraints">Whether the response should carry PK/UNIQUE/CHECK constraints.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="includeCreateTableScript">Whether the response should carry a round-trip <c>CREATE TABLE</c> per table (issue #574).</param>
+    /// <param name="includeProcedures">Whether the response should carry the database's stored procedures (issue #658).</param>
     /// <returns>
     /// The server's <see cref="SchemaResponse"/>: tables with real column types, nullability, ordinals, keys,
     /// constraints and (optionally) indexes, plus the documented <c>row_id_column</c> for keyless tables.
@@ -279,7 +281,8 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
         bool includeIndexes = true,
         bool includeConstraints = true,
         CancellationToken cancellationToken = default,
-        bool includeCreateTableScript = false)
+        bool includeCreateTableScript = false,
+        bool includeProcedures = false)
     {
         if (_state != ConnectionState.Open)
         {
@@ -299,6 +302,8 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
             IncludeConstraints = includeConstraints,
             // Issue #574: ask for the round-trip DDL when the caller wants to script the table.
             IncludeCreateTableScript = includeCreateTableScript,
+            // Issue #658: procedures are opt-in, like the script.
+            IncludeProcedures = includeProcedures,
         };
 
         return await _client.GetSchemaAsync(
@@ -306,6 +311,178 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
             headers: CreateAuthHeaders(),
             cancellationToken: cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Lists the backups the server holds, over the connection's own channel, TLS configuration and bearer token
+    /// (issue #659). The backup RPCs are administrator-only.
+    /// </summary>
+    /// <param name="database">A database name to filter on; <see langword="null"/> or empty means every hosted database.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The backups, newest first — the order the server returns them in.</returns>
+    /// <exception cref="BackupPermissionException">The account is not an administrator.</exception>
+    public async Task<IReadOnlyList<BackupDescriptor>> ListBackupsAsync(
+        string? database = null,
+        CancellationToken cancellationToken = default)
+    {
+        var client = RequireOpenClient();
+        try
+        {
+            var response = await client.ListBackupsAsync(
+                new ListBackupsRequest { Database = database ?? string.Empty },
+                headers: CreateAuthHeaders(),
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            var backups = new List<BackupDescriptor>(response.Backups.Count);
+            foreach (var backup in response.Backups)
+            {
+                backups.Add(ToDescriptor(backup));
+            }
+
+            return backups;
+        }
+        catch (RpcException exception) when (exception.StatusCode == StatusCode.PermissionDenied)
+        {
+            throw new BackupPermissionException(PermissionMessage("list"), exception);
+        }
+    }
+
+    /// <summary>
+    /// Starts a backup and returns it, over the connection's own channel and token (issue #659).
+    /// </summary>
+    /// <param name="kind">Full (default), incremental or differential.</param>
+    /// <param name="baseId">
+    /// For a delta: the backup it is measured against. Empty means "the newest backup" for an incremental; a
+    /// differential requires a full backup and is refused locally when <paramref name="baseId"/> is empty, instead of
+    /// paying a round-trip that is guaranteed to fail.
+    /// </param>
+    /// <param name="database">The database to back up; <see langword="null"/> means the connection's database.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The created backup.</returns>
+    /// <exception cref="ArgumentException">A differential backup was requested without <paramref name="baseId"/>.</exception>
+    /// <exception cref="BackupPermissionException">The account is not an administrator.</exception>
+    public async Task<BackupDescriptor> StartBackupAsync(
+        BackupKind kind = BackupKind.Full,
+        string? baseId = null,
+        string? database = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (kind == BackupKind.Differential && string.IsNullOrWhiteSpace(baseId))
+        {
+            throw new ArgumentException(
+                "A differential backup requires baseId: the full backup it is measured against. An incremental backup "
+                + "may leave it empty, which the server reads as the newest backup.",
+                nameof(baseId));
+        }
+
+        var client = RequireOpenClient();
+        try
+        {
+            var response = await client.StartBackupAsync(
+                new StartBackupRequest
+                {
+                    Database = ResolveDatabaseName(database),
+                    Kind = BackupKindNames.ToWire(kind),
+                    BaseId = baseId?.Trim() ?? string.Empty,
+                },
+                headers: CreateAuthHeaders(),
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            return ToDescriptor(response.Backup
+                ?? throw new InvalidOperationException("The server returned no backup descriptor."));
+        }
+        catch (RpcException exception) when (exception.StatusCode == StatusCode.PermissionDenied)
+        {
+            throw new BackupPermissionException(PermissionMessage("take"), exception);
+        }
+    }
+
+    /// <summary>
+    /// Restores a backup, over the connection's own channel and token (issue #659).
+    /// <para>
+    /// A restore is <b>destructive</b>: it replaces the database's files. The server already makes it safe — it
+    /// validates the restored database and rolls the restore back when validation fails — and this wrapper adds no
+    /// retries and no guesses of its own; it reports the server's <c>validated</c>/<c>rolled_back</c> facts unchanged.
+    /// </para>
+    /// </summary>
+    /// <param name="backupId">The backup to restore.</param>
+    /// <param name="database">The database to restore into; <see langword="null"/> means the connection's database.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>What the server did.</returns>
+    /// <exception cref="BackupPermissionException">The account is not an administrator.</exception>
+    public async Task<RestoreOutcome> RestoreBackupAsync(
+        string backupId,
+        string? database = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(backupId);
+
+        var client = RequireOpenClient();
+        try
+        {
+            var response = await client.RestoreBackupAsync(
+                new RestoreBackupRequest
+                {
+                    Database = ResolveDatabaseName(database),
+                    BackupId = backupId.Trim(),
+                },
+                headers: CreateAuthHeaders(),
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            var result = response.Result
+                ?? throw new InvalidOperationException("The server returned no restore result.");
+
+            return new RestoreOutcome(
+                result.Database,
+                result.BackupId,
+                result.RestoredPath,
+                result.BytesRestored,
+                result.Validated,
+                result.RolledBack);
+        }
+        catch (RpcException exception) when (exception.StatusCode == StatusCode.PermissionDenied)
+        {
+            throw new BackupPermissionException(PermissionMessage("restore"), exception);
+        }
+    }
+
+    /// <summary>The client of an open connection, or the documented "not open" failure.</summary>
+    private DatabaseService.DatabaseServiceClient RequireOpenClient()
+    {
+        if (_state != ConnectionState.Open)
+        {
+            throw new InvalidOperationException("Connection is not open");
+        }
+
+        return _client ?? throw new InvalidOperationException("Client not initialized");
+    }
+
+    /// <summary>The database a backup call targets: the caller's, or the one this connection is bound to.</summary>
+    private string ResolveDatabaseName(string? database) =>
+        string.IsNullOrWhiteSpace(database)
+            ? ConnectionStringParser.Database ?? "master"
+            : database.Trim();
+
+    /// <summary>Projects the protocol's <c>BackupInfo</c> onto the typed descriptor, keeping the raw kind.</summary>
+    private static BackupDescriptor ToDescriptor(BackupInfo backup)
+    {
+        var rawKind = backup.Kind ?? string.Empty;
+        return new BackupDescriptor(
+            backup.Id,
+            backup.Database,
+            BackupKindNames.Parse(rawKind),
+            backup.CreatedUtc?.ToDateTimeOffset() ?? DateTimeOffset.MinValue,
+            backup.SizeBytes,
+            backup.Path,
+            string.IsNullOrWhiteSpace(backup.BaseId) ? null : backup.BaseId)
+        {
+            RawKind = rawKind,
+        };
+    }
+
+    /// <summary>One documented message for the administrator-only refusal the server returns.</summary>
+    private static string PermissionMessage(string action) =>
+        $"The server refused to {action} backups: backup operations are administrator-only. "
+        + "Connect with an account that holds the administrator role.";
 
     /// <summary>
     /// Builds the per-call metadata this connection sends: the bearer token from <see cref="OpenAsync"/>

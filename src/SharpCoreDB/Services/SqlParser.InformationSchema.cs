@@ -36,10 +36,10 @@ using System.Text.RegularExpressions;
 /// views with <c>table_type = 'VIEW'</c>.</item>
 /// <item><c>information_schema.columns</c> covers base tables only: a view's columns are the columns
 /// of an arbitrary SELECT, so they cannot be reported without executing the definition.</item>
-/// <item>the constraint/routine views (<c>table_constraints</c>, <c>key_column_usage</c>,
-/// <c>referential_constraints</c>, <c>constraint_column_usage</c>, <c>check_constraints</c>,
-/// <c>routines</c>, <c>parameters</c>) are recognised and return an empty result set with their
-/// standard column list — the engine keeps no catalog for them. Any other
+/// <item>the constraint views (<c>table_constraints</c>, <c>key_column_usage</c>,
+/// <c>referential_constraints</c>, <c>constraint_column_usage</c>, <c>check_constraints</c>) and the routine views
+/// (<c>routines</c>, <c>parameters</c>) are populated from the engine's own model; before issue #658 the routine
+/// views were recognised but answered an empty result set. Any other
 /// <c>information_schema.&lt;name&gt;</c> fails with <c>information_schema.&lt;name&gt; does not exist</c>.</item>
 /// </list>
 /// </para>
@@ -169,47 +169,45 @@ public partial class SqlParser
         "constraint_catalog", "constraint_schema", "constraint_name", "check_clause"
     ];
 
-    /// <summary>Recognised metadata views the engine keeps no catalog for; they answer empty.</summary>
-    private static readonly Dictionary<string, string[]> InformationSchemaEmptyViews =
-        new(StringComparer.OrdinalIgnoreCase)
-        {
-            ["routines"] =
-            [
-                "specific_catalog", "specific_schema", "specific_name",
-                "routine_catalog", "routine_schema", "routine_name", "routine_type",
-                "module_catalog", "module_schema", "module_name",
-                "udt_catalog", "udt_schema", "udt_name", "data_type",
-                "character_maximum_length", "character_octet_length",
-                "character_set_catalog", "character_set_schema", "character_set_name",
-                "collation_catalog", "collation_schema", "collation_name",
-                "numeric_precision", "numeric_precision_radix", "numeric_scale",
-                "datetime_precision", "interval_type", "interval_precision",
-                "type_udt_catalog", "type_udt_schema", "type_udt_name",
-                "scope_catalog", "scope_schema", "scope_name", "maximum_cardinality",
-                "dtd_identifier", "routine_body", "routine_definition",
-                "external_name", "external_language", "parameter_style",
-                "is_deterministic", "sql_data_access", "is_null_call", "sql_path",
-                "schema_level_routine", "max_dynamic_result_sets",
-                "is_user_defined_cast", "is_implicitly_invocable", "security_type",
-                "to_sql_specific_catalog", "to_sql_specific_schema", "to_sql_specific_name",
-                "as_locator", "created", "last_altered", "new", "defined",
-                "security_definer", "is_udt_dependent"
-            ],
-            ["parameters"] =
-            [
-                "specific_catalog", "specific_schema", "specific_name",
-                "ordinal_position", "parameter_mode", "is_result", "as_locator",
-                "parameter_name", "data_type",
-                "character_maximum_length", "character_octet_length",
-                "character_set_catalog", "character_set_schema", "character_set_name",
-                "collation_catalog", "collation_schema", "collation_name",
-                "numeric_precision", "numeric_precision_radix", "numeric_scale",
-                "datetime_precision", "interval_type", "interval_precision",
-                "udt_catalog", "udt_schema", "udt_name",
-                "scope_catalog", "scope_schema", "scope_name", "maximum_cardinality",
-                "dtd_identifier", "parameter_default"
-            ],
-        };
+    /// <summary>Columns of <c>information_schema.routines</c> (PostgreSQL-compatible).</summary>
+    private static readonly string[] InformationSchemaRoutinesColumns =
+    [
+        "specific_catalog", "specific_schema", "specific_name",
+        "routine_catalog", "routine_schema", "routine_name", "routine_type",
+        "module_catalog", "module_schema", "module_name",
+        "udt_catalog", "udt_schema", "udt_name", "data_type",
+        "character_maximum_length", "character_octet_length",
+        "character_set_catalog", "character_set_schema", "character_set_name",
+        "collation_catalog", "collation_schema", "collation_name",
+        "numeric_precision", "numeric_precision_radix", "numeric_scale",
+        "datetime_precision", "interval_type", "interval_precision",
+        "type_udt_catalog", "type_udt_schema", "type_udt_name",
+        "scope_catalog", "scope_schema", "scope_name", "maximum_cardinality",
+        "dtd_identifier", "routine_body", "routine_definition",
+        "external_name", "external_language", "parameter_style",
+        "is_deterministic", "sql_data_access", "is_null_call", "sql_path",
+        "schema_level_routine", "max_dynamic_result_sets",
+        "is_user_defined_cast", "is_implicitly_invocable", "security_type",
+        "to_sql_specific_catalog", "to_sql_specific_schema", "to_sql_specific_name",
+        "as_locator", "created", "last_altered", "new", "defined",
+        "security_definer", "is_udt_dependent"
+    ];
+
+    /// <summary>Columns of <c>information_schema.parameters</c> (PostgreSQL-compatible).</summary>
+    private static readonly string[] InformationSchemaParametersColumns =
+    [
+        "specific_catalog", "specific_schema", "specific_name",
+        "ordinal_position", "parameter_mode", "is_result", "as_locator",
+        "parameter_name", "data_type",
+        "character_maximum_length", "character_octet_length",
+        "character_set_catalog", "character_set_schema", "character_set_name",
+        "collation_catalog", "collation_schema", "collation_name",
+        "numeric_precision", "numeric_precision_radix", "numeric_scale",
+        "datetime_precision", "interval_type", "interval_precision",
+        "udt_catalog", "udt_schema", "udt_name",
+        "scope_catalog", "scope_schema", "scope_name", "maximum_cardinality",
+        "dtd_identifier", "parameter_default"
+    ];
 
     /// <summary>
     /// Executes a SELECT against one of the <c>information_schema</c> metadata views.
@@ -279,7 +277,8 @@ public partial class SqlParser
             "referential_constraints" => (BuildInformationSchemaReferentialConstraintsRows(catalog), InformationSchemaReferentialConstraintsColumns),
             "constraint_column_usage" => (BuildInformationSchemaConstraintColumnUsageRows(catalog), InformationSchemaConstraintColumnUsageColumns),
             "check_constraints" => (BuildInformationSchemaCheckConstraintsRows(catalog), InformationSchemaCheckConstraintsColumns),
-            _ when InformationSchemaEmptyViews.TryGetValue(viewName, out var emptyColumns) => ([], emptyColumns),
+            "routines" => (BuildInformationSchemaRoutinesRows(catalog), InformationSchemaRoutinesColumns),
+            "parameters" => (BuildInformationSchemaParametersRows(catalog), InformationSchemaParametersColumns),
             _ => throw new InvalidOperationException($"{InformationSchemaSchemaName}.{viewName} does not exist"),
         };
 
@@ -537,6 +536,89 @@ public partial class SqlParser
 
         return rows;
     }
+
+    /// <summary>
+    /// Registered stored procedures (issue #658), one row per procedure. Before this the view answered empty by
+    /// design, so a database that carries procedures reported a catalogue that was complete for tables, views and
+    /// indexes and silently incomplete for procedures.
+    /// </summary>
+    /// <remarks>
+    /// A SharpCoreDB procedure returns no value, so the return-type columns of the SQL standard stay null; the
+    /// identity, the body and the definition come from the registry the catalogue persists.
+    /// </remarks>
+    private List<Dictionary<string, object>> BuildInformationSchemaRoutinesRows(string catalog)
+    {
+        var rows = new List<Dictionary<string, object>>();
+        foreach (var procedure in GetRegisteredProcedures())
+        {
+            var row = NewInformationSchemaRow(InformationSchemaRoutinesColumns);
+            row["specific_catalog"] = catalog;
+            row["specific_schema"] = InformationSchemaDefaultSchema;
+            row["specific_name"] = procedure.Name;
+            row["routine_catalog"] = catalog;
+            row["routine_schema"] = InformationSchemaDefaultSchema;
+            row["routine_name"] = procedure.Name;
+            row["routine_type"] = "PROCEDURE";
+            row["routine_body"] = "SQL";
+            row["routine_definition"] = procedure.Body;
+            row["external_language"] = "SQL";
+            row["parameter_style"] = "GENERAL";
+            row["is_deterministic"] = "NO";
+            row["sql_data_access"] = "MODIFIES";
+            row["is_null_call"] = "NO";
+            row["schema_level_routine"] = "YES";
+            row["security_type"] = "DEFINER";
+            rows.Add(row);
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// One row per declared procedure parameter (issue #658), the shape the SQL standard puts in
+    /// <c>information_schema.parameters</c>.
+    /// </summary>
+    private List<Dictionary<string, object>> BuildInformationSchemaParametersRows(string catalog)
+    {
+        var rows = new List<Dictionary<string, object>>();
+        foreach (var procedure in GetRegisteredProcedures())
+        {
+            for (var index = 0; index < procedure.Parameters.Count; index++)
+            {
+                var parameter = procedure.Parameters[index];
+                var row = NewInformationSchemaRow(InformationSchemaParametersColumns);
+                row["specific_catalog"] = catalog;
+                row["specific_schema"] = InformationSchemaDefaultSchema;
+                row["specific_name"] = procedure.Name;
+                row["ordinal_position"] = index + 1;
+                row["parameter_mode"] = parameter.Mode switch
+                {
+                    ParameterMode.Out => "OUT",
+                    ParameterMode.InOut => "INOUT",
+                    _ => "IN",
+                };
+                row["is_result"] = "NO";
+                row["parameter_name"] = parameter.Name;
+                row["data_type"] = MapInformationSchemaProcedureDataType(parameter.TypeName);
+                row["udt_catalog"] = catalog;
+                row["udt_schema"] = "pg_catalog";
+                row["udt_name"] = parameter.TypeName.ToLowerInvariant();
+                row["dtd_identifier"] = (index + 1).ToString();
+                rows.Add(row);
+            }
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// Maps a procedure parameter's declared SQL type to the <c>data_type</c> spelling the other metadata views use,
+    /// falling back to the declared name (lower-cased) for a type the engine's enum does not carry.
+    /// </summary>
+    private static string MapInformationSchemaProcedureDataType(string typeName) =>
+        Enum.TryParse<DataType>(typeName, ignoreCase: true, out var dataType)
+            ? MapInformationSchemaDataType(dataType)
+            : typeName.ToLowerInvariant();
 
     /// <summary>The schemas this engine exposes: <c>public</c>, <c>information_schema</c> and <c>pg_catalog</c>.</summary>
     private static List<Dictionary<string, object>> BuildInformationSchemaSchemataRows(string catalog)

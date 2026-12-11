@@ -845,7 +845,8 @@ public sealed class DatabaseService(
                 string.IsNullOrWhiteSpace(request.TableName) ? null : request.TableName.Trim(),
                 request.IncludeIndexes,
                 request.IncludeConstraints,
-                request.IncludeCreateTableScript);
+                request.IncludeCreateTableScript,
+                request.IncludeProcedures);
 
             var elapsed = Stopwatch.GetElapsedTime(start);
             _metricsCollector.RecordSuccessfulRequest(

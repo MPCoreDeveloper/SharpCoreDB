@@ -387,11 +387,31 @@ message SchemaRequest {
   bool include_indexes = 4;
   bool include_constraints = 5;
   bool include_create_table_script = 6;  // Fill TableSchema.create_table_script (issue #574)
+  bool include_procedures = 7;  // Fill SchemaResponse.procedures (issue #658)
 }
 
 message SchemaResponse {
   repeated TableSchema tables = 1;
   repeated IndexSchema indexes = 2;
+  // Stored procedures, filled only when SchemaRequest.include_procedures is set (issue #658).
+  repeated ProcedureSchema procedures = 3;
+}
+
+// A stored procedure as the engine catalogs it (issue #658). Both storage layouts persist the same definition, so a
+// client can list and describe procedures without parsing DDL.
+message ProcedureSchema {
+  string name = 1;
+  // The SQL body between BEGIN and END, without either keyword.
+  string body = 2;
+  repeated ProcedureParameterSchema parameters = 3;
+}
+
+message ProcedureParameterSchema {
+  // Includes the leading '@' the DDL declared it with.
+  string name = 1;
+  string type_name = 2;
+  // IN | OUT | INOUT
+  string mode = 3;
 }
 
 message TableSchema {

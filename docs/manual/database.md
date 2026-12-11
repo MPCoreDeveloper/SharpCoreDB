@@ -203,14 +203,49 @@ after a reopen. Full syntax and boundaries:
 | `db.Flush()` / `db.ForceSave()` | Durability: flush buffered writes; force checkpoint |
 | `db.Dispose()` / `DisposeAsync()` | Close deterministically |
 | `db.GetTables()` / `db.GetColumns(table)` | Catalog introspection |
+| `db.GetViews()` / `db.GetProcedures()` | Catalog objects: view definitions and stored procedures (name, parameters, body) |
+| `factory.CreateBackup(...)` | Consistent backup of a directory or `.scdb` database (see below) |
 | `db.GetLastInsertRowId()` | Last inserted row id |
 | `db.VacuumAsync(mode)` | Reclaim space / defragment single-file databases |
 | `db.NeedsLegacyUlidMigration()` / `db.MigrateLegacyUlids()` | Upgrade pre-1.9.5 ULIDs one-time |
 | `db.Prepare(sql)` / `ExecutePrepared` / `ExecuteCompiledQuery` | Prepared statement lifecycle |
 | `db.ClearQueryCache()` | Drop cached query plans |
 
-> **Backup & repair** are handled by `RepairTool` for `.scdb` files
-> ([`docs/scdb/PRODUCTION_GUIDE.md`](../scdb/PRODUCTION_GUIDE.md)), and by the server-mode
-> backup/restore runbook. **Converting** a database between the directory and single-file layouts is not available:
-> `ScdbMigrator`/`StorageFormatSwitcher` refuse it because the layouts are not block-compatible — the supported route is a
-> logical copy ([`docs/migration/MIGRATION_GUIDE.md`](../migration/MIGRATION_GUIDE.md)). 
+> **Backup** has a public API since issue #660 — `DatabaseFactory.CreateBackup` (below) — and repair is still handled
+> by `RepairTool` for `.scdb` files ([`docs/scdb/PRODUCTION_GUIDE.md`](../scdb/PRODUCTION_GUIDE.md)). Server-mode
+> backup/restore (scheduling, retention, delta backups) stays in the server; see
+> [`docs/manual/server.md`](server.md) §9. **Converting** a database between the directory and single-file layouts is
+> available through `ScdbMigrator`/`StorageFormatSwitcher` (both layouts persist the same catalogue, so CHECK
+> constraints, views, procedures and user stores travel with it), and the same logical copy is the default backup
+> mode — see [`docs/migration/MIGRATION_GUIDE.md`](../migration/MIGRATION_GUIDE.md).
+
+### Backups (embedded, issue #660)
+
+```csharp
+var result = factory.CreateBackup(
+    sourcePath: "/data/app",
+    sourcePassword: "pw",
+    targetPath: "/backups/app-2026-12-11.scdb",   // .scdb target = single-file, anything else = directory
+    targetPassword: "pw-backup",
+    mode: BackupMode.LogicalCopy);                 // the default
+
+if (!result.Success)
+{
+    Console.Error.WriteLine(result.ErrorMessage);  // nothing was written; an existing target is never overwritten
+}
+else
+{
+    Console.WriteLine($"{result.TablesCopied} table(s), {result.RowsCopied} row(s) -> {result.TargetPath}");
+}
+```
+
+Two modes, and the mode names the guarantee:
+
+| Mode | What it does | Guarantee |
+|------|--------------|-----------|
+| `BackupMode.LogicalCopy` (default) | Replays the schema as DDL, copies the rows with SQL and replays the catalogue (views, declared indexes, procedures, CHECK constraints, user store, auto-increment counters). Either layout, either direction, a different target password. | A new, portable, constraint-checked database. Cost is O(rows); needs both passwords. Works while the source is open. |
+| `BackupMode.Snapshot` | Copies the `.scdb` file verbatim, under an exclusive handle on the source. | Consistent by construction, and O(file). **Refused** while another handle has the database open, and **refused** for a directory database (there is no whole-database handle to serialize against, so a file copy could capture a write in progress). The refusal names the reason and points at `LogicalCopy`. |
+
+A caller that already holds the database open does not need its path:
+`factory.CreateBackup(db, targetPath, targetPassword)` performs the same logical copy through the live handle.
+The embedded equivalent of a restore is "open the backup"; scheduling, retention and delta backups are server-side.

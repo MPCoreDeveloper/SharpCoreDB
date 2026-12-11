@@ -310,6 +310,7 @@ public sealed class DatabaseController(
     /// </summary>
     /// <param name="database">Database to describe; defaults to <c>master</c>.</param>
     /// <param name="includeScripts">Whether to include a <c>CREATE TABLE</c> script per table (issue #574).</param>
+    /// <param name="includeProcedures">Whether to include the stored procedures of the database (issue #658).</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     [HttpGet("schema")]
     [ProducesResponseType(typeof(SchemaResponse), 200)]
@@ -317,6 +318,7 @@ public sealed class DatabaseController(
     public async Task<IActionResult> GetSchemaAsync(
         [FromQuery] string? database = null,
         [FromQuery] bool includeScripts = false,
+        [FromQuery] bool includeProcedures = false,
         CancellationToken cancellationToken = default)
     {
         var databaseName = database ?? "master";
@@ -367,6 +369,21 @@ public sealed class DatabaseController(
             {
                 Database = databaseName,
                 Tables = tableInfos,
+                // Issue #658: procedures are a catalog object like a view, so the REST payload can carry them too —
+                // opt-in, because the bodies are of no interest to a client that only wants tables.
+                Procedures = includeProcedures
+                    ? [.. SchemaCatalog.ReadProcedures(connection.Database).Select(procedure => new RestProcedureInfo
+                    {
+                        Name = procedure.Name,
+                        Body = procedure.Body,
+                        Parameters = [.. procedure.Parameters.Select(parameter => new RestProcedureParameterInfo
+                        {
+                            Name = parameter.Name,
+                            TypeName = parameter.TypeName,
+                            Mode = SchemaCatalog.ToProtocolParameterMode(parameter.Mode),
+                        })],
+                    })]
+                    : [],
                 LastUpdated = DateTimeOffset.UtcNow,
             });
         }
@@ -1054,6 +1071,12 @@ public sealed record SchemaResponse
     /// <summary>Tables in the database.</summary>
     public required RestTableInfo[] Tables { get; init; }
 
+    /// <summary>
+    /// Stored procedures of the database, filled only when the request asked for them
+    /// (<c>?includeProcedures=true</c>); otherwise an empty array (issue #658).
+    /// </summary>
+    public RestProcedureInfo[] Procedures { get; init; } = [];
+
     /// <summary>Last schema update timestamp.</summary>
     public required DateTimeOffset LastUpdated { get; init; }
 }
@@ -1084,6 +1107,35 @@ public sealed record RestTableInfo
     /// (<c>?includeScripts=true</c>); otherwise <c>null</c> (issue #574).
     /// </summary>
     public string? CreateTableScript { get; init; }
+}
+
+/// <summary>
+/// A stored procedure as REST exposes it (issue #658): the definition the engine executes, with its declared
+/// parameters, so a catalog never has to parse DDL.
+/// </summary>
+public sealed record RestProcedureInfo
+{
+    /// <summary>Procedure name.</summary>
+    public required string Name { get; init; }
+
+    /// <summary>The SQL body between <c>BEGIN</c> and <c>END</c>.</summary>
+    public required string Body { get; init; }
+
+    /// <summary>Declared parameters, in declaration order.</summary>
+    public RestProcedureParameterInfo[] Parameters { get; init; } = [];
+}
+
+/// <summary>One declared parameter of a stored procedure (issue #658).</summary>
+public sealed record RestProcedureParameterInfo
+{
+    /// <summary>Parameter name, including the leading <c>@</c>.</summary>
+    public required string Name { get; init; }
+
+    /// <summary>Declared SQL type name.</summary>
+    public required string TypeName { get; init; }
+
+    /// <summary>Direction: <c>IN</c>, <c>OUT</c> or <c>INOUT</c>.</summary>
+    public required string Mode { get; init; }
 }
 
 /// <summary>One constraint of a table, as REST exposes it (issue #574).</summary>

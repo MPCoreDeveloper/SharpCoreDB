@@ -526,6 +526,15 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         return views;
     }
 
+    /// <summary>
+    /// Gets the stored procedures of this database (issue #658). The registry lives in the <c>sys:catalog</c> block and
+    /// is re-seeded when the parser is created, so a client's per-call metadata handle reports the procedures the
+    /// creating session declared — on this layout as on directory storage.
+    /// </summary>
+    /// <returns>One record per procedure, ordered by name; empty when the database declares none.</returns>
+    public IReadOnlyList<ProcedureInfo> GetProcedures() =>
+        MetadataProjection.DescribeProcedures(GetSqlParser().GetRegisteredProcedures());
+
     private IReadOnlyList<ColumnInfo> ColumnsOfView(string tableName)
     {
         foreach (var view in GetViews())

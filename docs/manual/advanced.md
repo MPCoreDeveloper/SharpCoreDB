@@ -7,33 +7,29 @@
 
 ## 13.1 Stored procedures
 
-Procedures encapsulate business logic in the database, with `IN`/`OUT` parameters,
-`DECLARE`, `IF/ELSE`, and `SET`:
+A procedure is a named SQL body stored in the database's catalogue. The DDL the engine implements is:
 
 ```sql
-CREATE PROCEDURE transfer_funds (
-    IN from_account INT,
-    IN to_account   INT,
-    IN amount       REAL,
-    OUT success     INT
-) AS
+CREATE PROCEDURE proc_name @p1 INTEGER, @p2 TEXT [OUT|INOUT]
 BEGIN
-    DECLARE balance REAL;
-    SELECT balance FROM accounts WHERE id = from_account INTO balance;
-
-    IF balance >= amount THEN
-        UPDATE accounts SET balance = balance - amount WHERE id = from_account;
-        UPDATE accounts SET balance = balance + amount WHERE id = to_account;
-        SET success = 1;
-    ELSE
-        SET success = 0;
-    END IF;
+    UPDATE accounts SET balance = balance - @p1 WHERE id = @p2
 END
 ```
 
+`EXEC proc_name @p1=100, @p2=1` runs the body. The parameters are substituted into the body **textually**, before the
+statements are executed, and the body is split on `;` into individual statements. That is the whole execution model:
+`DECLARE`, `IF/ELSE`, `SET` and `… INTO …` are **not** parsed, and an `OUT`/`INOUT` parameter is a declared direction
+that the metadata reports — the engine substitutes it like an input and returns no output value.
+
+Procedures belong to one database (they are **not** process-wide), they are persisted with the catalogue on both
+storage layouts and re-seeded when the parser is created, so they survive a reopen and an `EXEC` from a later handle
+still works. `DROP PROCEDURE [IF EXISTS] name` removes one. To read them back:
+
 ```csharp
-var result = db.ExecuteSQL("EXEC transfer_funds(1, 2, 100.00)");
-// OUT parameters are accessible via the result dictionary
+var procedures = ((IMetadataProvider)db).GetProcedures();   // name, declared parameters, body
+// or over SQL:
+// SELECT routine_name, routine_type FROM information_schema.routines
+// SELECT parameter_name, parameter_mode FROM information_schema.parameters
 ```
 
 ## 13.2 Views & materialized views
