@@ -50,4 +50,19 @@ public interface IMetadataProvider
     /// </summary>
     /// <returns>One record per view, ordered by name.</returns>
     IReadOnlyList<ViewInfo> GetViews() => [];
+
+    /// <summary>
+    /// Gets the stored procedures of the database — name, declared parameters and body — so a catalog can list an
+    /// object the engine has persisted since 2.3.9 (issue #658). Before this, the engine knew the procedure, the
+    /// catalogue carried it, and every consumer was blind to it: <c>information_schema.routines</c> answered empty
+    /// by design and the gRPC contract had no procedure field.
+    /// <para>
+    /// A procedure is read from the same registry the persistence path writes, so a reopened database reports its
+    /// procedures on both storage layouts. A database without procedures answers an empty list.
+    /// </para>
+    /// Default interface implementation returns an empty list, so an implementation that predates the member keeps
+    /// compiling and simply reports none.
+    /// </summary>
+    /// <returns>One record per procedure, ordered by name.</returns>
+    IReadOnlyList<ProcedureInfo> GetProcedures() => [];
 }

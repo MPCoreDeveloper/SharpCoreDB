@@ -1,6 +1,6 @@
-# SharpCoreDB.EventSourcing 2.3.10
+# SharpCoreDB.EventSourcing 2.3.11
 
-> Current package version **2.3.10**; the release notes below describe the version they name.
+> Current package version **2.3.11**; the release notes below describe the version they name.
 Event store primitives for `SharpCoreDB`.
 
 
@@ -37,6 +37,5 @@ dotnet add package SharpCoreDB.EventSourcing --version 2.2.0
 
 - `docs/INDEX.md`
 - `src/SharpCoreDB.EventSourcing/README.md`
-
 
 

@@ -4,6 +4,7 @@ using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using SharpCoreDB.Interfaces;
 using SharpCoreDB.DataStructures;
+using SharpCoreDB.Services;
 
 namespace SharpCoreDB.Data.Provider;
 
@@ -255,6 +256,9 @@ public sealed class SharpCoreDBConnection : DbConnection
             "FOREIGNKEYS" => GetForeignKeysSchema(null),
             "CHECKCONSTRAINTS" => GetCheckConstraintsSchema(null),
             "TABLESCRIPTS" => GetTableScriptsSchema(null),
+            // Issues #570/#658: views and stored procedures are catalog objects, so the provider reports them too.
+            "VIEWS" => GetViewsSchema(),
+            "PROCEDURES" => GetProceduresSchema(),
             _ => throw new ArgumentException($"The requested collection '{collectionName}' is not defined.", nameof(collectionName))
         };
     }
@@ -305,6 +309,10 @@ public sealed class SharpCoreDBConnection : DbConnection
         table.Rows.Add("ForeignKeys", 1, 1);
         table.Rows.Add("CheckConstraints", 1, 1);
         table.Rows.Add("TableScripts", 1, 1);
+        // Issue #658: a procedure is a catalog object like a table, and a view had the same gap since #570 — a
+        // schema tool walking MetaDataCollections saw neither, so its object tree stopped at tables.
+        table.Rows.Add("Views", 0, 0);
+        table.Rows.Add("Procedures", 0, 0);
 
         return table;
     }
@@ -544,6 +552,107 @@ public sealed class SharpCoreDBConnection : DbConnection
         }
 
         return table;
+    }
+
+    /// <summary>
+    /// Creates the <c>Views</c> collection: one row per view, with its definition and derived columns
+    /// (issues #570/#658 — a schema tool walking <c>MetaDataCollections</c> could not see a view at all).
+    /// </summary>
+    /// <returns>An empty, correctly-shaped table.</returns>
+    private static DataTable CreateViewsTable()
+    {
+        var table = new DataTable("Views");
+        table.Columns.Add("VIEW_NAME", typeof(string));
+        table.Columns.Add("IS_MATERIALIZED", typeof(bool));
+        table.Columns.Add("DEFINITION", typeof(string));
+        table.Columns.Add("COLUMNS", typeof(string));
+        return table;
+    }
+
+    private DataTable GetViewsSchema()
+    {
+        var table = CreateViewsTable();
+        if (_database is not IMetadataProvider metadata)
+        {
+            return table;
+        }
+
+        foreach (var view in metadata.GetViews())
+        {
+            var columns = new string[view.Columns.Count];
+            for (var index = 0; index < view.Columns.Count; index++)
+            {
+                columns[index] = view.Columns[index].Name;
+            }
+
+            table.Rows.Add(view.Name, view.IsMaterialized, view.Definition, string.Join(", ", columns));
+        }
+
+        return table;
+    }
+
+    /// <summary>
+    /// Creates the <c>Procedures</c> collection: one row per stored procedure (issue #658).
+    /// </summary>
+    /// <returns>An empty, correctly-shaped table.</returns>
+    private static DataTable CreateProceduresTable()
+    {
+        var table = new DataTable("Procedures");
+        table.Columns.Add("PROCEDURE_NAME", typeof(string));
+        table.Columns.Add("PARAMETER_COUNT", typeof(int));
+        table.Columns.Add("PARAMETERS", typeof(string));
+        table.Columns.Add("BODY", typeof(string));
+        return table;
+    }
+
+    private DataTable GetProceduresSchema()
+    {
+        var table = CreateProceduresTable();
+        if (_database is not IMetadataProvider metadata)
+        {
+            return table;
+        }
+
+        foreach (var procedure in metadata.GetProcedures())
+        {
+            table.Rows.Add(
+                procedure.Name,
+                procedure.Parameters.Count,
+                FormatProcedureParameters(procedure.Parameters),
+                procedure.Body);
+        }
+
+        return table;
+    }
+
+    /// <summary>
+    /// Formats a procedure's parameters the way <c>CREATE PROCEDURE</c> accepts them
+    /// (<c>@p1 INTEGER IN, @p2 TEXT OUT</c>), so the column is DDL-ready rather than a presentation string.
+    /// </summary>
+    /// <param name="parameters">The declared parameters, in declaration order.</param>
+    /// <returns>The comma-separated declaration, or an empty string when there are none.</returns>
+    private static string FormatProcedureParameters(IReadOnlyList<ProcedureParameterInfo> parameters)
+    {
+        if (parameters.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var parts = new string[parameters.Count];
+        for (var index = 0; index < parameters.Count; index++)
+        {
+            var parameter = parameters[index];
+            var mode = parameter.Mode switch
+            {
+                ParameterMode.Out => "OUT",
+                ParameterMode.InOut => "INOUT",
+                _ => "IN",
+            };
+
+            parts[index] = $"{parameter.Name} {parameter.TypeName} {mode}";
+        }
+
+        return string.Join(", ", parts);
     }
 
     private static IEnumerable<TableInfo> EnumerateTables(IMetadataProvider metadata, string? tableName)

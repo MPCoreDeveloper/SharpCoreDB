@@ -5,6 +5,50 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.11] - 2026-12-11
+
+> **Catalog completeness and backup parity.** Three gaps closed without changing an existing signature: stored
+> procedures now reach every metadata consumer, and the embedded engine and the .NET client each get the backup
+> surface they were missing.
+
+### Added
+
+- **Stored procedures in the metadata contract (issue #658).** `IMetadataProvider.GetProcedures()` is an additive
+  default member (→ `[]`), backed by the public `ProcedureInfo`/`ProcedureParameterInfo` records;
+  `information_schema.routines` and `information_schema.parameters` are populated instead of answering empty by
+  design; gRPC `GetSchema` takes `include_procedures` and fills `SchemaResponse.procedures[]`
+  (`ProcedureSchema`/`ProcedureParameterSchema`); REST `/api/v1/schema?includeProcedures=true` answers
+  `procedures[]`. Both layouts report the same records through `MetadataProjection.DescribeProcedures`, so a
+  reopened database reports its procedures exactly as the creating session did. Pinned by `ProcedureMetadataTests`
+  (18 cases: both layouts, the reopen, the empty database, tenant isolation, both metadata views and the
+  pre-existing-implementation default member).
+- **The ADO.NET provider names the catalog objects it could see (issues #570, #658).** `MetaDataCollections` now
+  declares `Views` and `Procedures`, and `GetSchema("Views")` / `GetSchema("Procedures")` answer from the same
+  `IMetadataProvider` records: `VIEW_NAME`/`IS_MATERIALIZED`/`DEFINITION`/`COLUMNS` per view, and
+  `PROCEDURE_NAME`/`PARAMETER_COUNT`/`PARAMETERS`/`BODY` per procedure, where `PARAMETERS` is spelled the way
+  `CREATE PROCEDURE` accepts it (`@emp_id INTEGER IN, @new_sal INTEGER OUT`). A schema tool that walks the
+  collections used to stop at tables. Pinned by `ProviderSchemaCollectionsTests` (13 cases, both layouts).
+- **An embedded backup API (issue #660).** `DatabaseFactory.CreateBackup(...)` with `BackupMode.LogicalCopy` — the
+  default: schema as DDL, rows as SQL, the catalogue replayed, either layout, either direction, a different target
+  password — and `BackupMode.Snapshot`, a `.scdb` file copy taken under an exclusive handle on the source. A
+  snapshot is **refused with the reason** while another handle has the file open and for a directory database
+  (which has no whole-database handle to serialize against); it never produces a silently torn copy. A
+  `CreateBackup(IDatabase, …)` overload covers a database the caller already holds open. `BackupResult` reports
+  `TablesCopied`/`RowsCopied`, and a wrong password, a missing source or an existing target leaves everything
+  untouched. Pinned by `EmbeddedBackupTests`.
+- **Typed backup operations in the .NET client (issue #659).** `SharpCoreDBConnection.ListBackupsAsync`,
+  `StartBackupAsync` and `RestoreBackupAsync` ride the connection's own channel, TLS configuration and bearer token,
+  with `BackupKind`/`BackupDescriptor`/`RestoreOutcome`, `BackupKindNames` (an unknown wire kind maps to `Full` and
+  stays visible in `RawKind` instead of throwing), the differential `baseId` rule enforced locally, and one
+  documented `BackupPermissionException` for the administrator-only refusal. Pinned by `BackupClientTests`.
+
+### Changed
+
+- `SharpCoreDBConnection.GetSchemaAsync` takes `includeProcedures` and forwards it (issue #658).
+- Docs corrected where they contradicted the code: `manual/server.md` still said a view is not persisted (2.3.9
+  persisted it) and `manual/database.md` still said a layout conversion is unavailable
+  (`ScdbMigrator`/`StorageFormatSwitcher` ship it). Both sections now also point at the embedded backup API.
+
 ## [2.3.10] - 2026-12-10
 
 > **A log-hygiene patch.** Two CodeQL alerts — 156 (*clear-text storage of sensitive information*) and 157 (*exposure of

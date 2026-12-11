@@ -7,6 +7,7 @@ namespace SharpCoreDB.DataStructures;
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using SharpCoreDB.Interfaces;
 
 /// <summary>
@@ -101,6 +102,39 @@ internal static class MetadataProjection
                 IsAutoIncrement = i < isAuto.Count && isAuto[i],
                 DefaultValue = i < defaults.Count ? defaults[i] : null,
                 DefaultExpression = i < defaultExpressions.Count ? defaultExpressions[i] : null,
+            });
+        }
+
+        return list;
+    }
+
+    /// <summary>
+    /// Describes a database's stored procedures (issue #658), so directory and single-file storage cannot report the
+    /// same procedure differently — the same reason <see cref="DescribeTable"/> exists for tables.
+    /// </summary>
+    /// <param name="definitions">The engine's procedure definitions.</param>
+    /// <returns>One record per procedure, ordered by name (case-insensitive).</returns>
+    internal static List<ProcedureInfo> DescribeProcedures(
+        IEnumerable<SharpCoreDB.Services.StoredProcedureDefinition> definitions)
+    {
+        ArgumentNullException.ThrowIfNull(definitions);
+
+        List<ProcedureInfo> list = [];
+        foreach (var definition in definitions.OrderBy(
+            static procedure => procedure.Name,
+            StringComparer.OrdinalIgnoreCase))
+        {
+            List<ProcedureParameterInfo> parameters = new(definition.Parameters.Count);
+            foreach (var parameter in definition.Parameters)
+            {
+                parameters.Add(new ProcedureParameterInfo(parameter.Name, parameter.TypeName, parameter.Mode));
+            }
+
+            list.Add(new ProcedureInfo
+            {
+                Name = definition.Name,
+                Parameters = parameters,
+                Body = definition.Body,
             });
         }
 

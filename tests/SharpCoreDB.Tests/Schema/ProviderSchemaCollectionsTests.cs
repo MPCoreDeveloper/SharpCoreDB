@@ -151,11 +151,107 @@ public sealed class ProviderSchemaCollectionsTests : IDisposable
         Assert.Throws<ArgumentException>(() => connection.GetSchema("NoSuchCollection"));
     }
 
+    [Fact]
+    public void GetSchema_MetaDataCollections_ListsTheViewAndProcedureCollections()
+    {
+        using var connection = Open("meta_catalog");
+
+        var collections = connection.GetSchema("MetaDataCollections")
+            .Rows.Cast<DataRow>()
+            .Select(row => (string)row["CollectionName"])
+            .ToArray();
+
+        // Issue #658: a schema tool walks MetaDataCollections, so a catalog object it does not name is invisible.
+        Assert.Contains("Views", collections);
+        Assert.Contains("Procedures", collections);
+    }
+
+    [Fact]
+    public void GetSchema_Views_ReportsTheDefinitionAndTheDerivedColumns()
+    {
+        using var connection = OpenWithCatalog("views");
+
+        var row = Assert.Single(connection.GetSchema("Views").Rows.Cast<DataRow>());
+
+        Assert.Equal("high_earners", row["VIEW_NAME"]);
+        Assert.False((bool)row["IS_MATERIALIZED"]);
+        Assert.Contains("WHERE salary > 100", (string)row["DEFINITION"], StringComparison.Ordinal);
+        Assert.Equal("id", row["COLUMNS"]);
+    }
+
+    [Fact]
+    public void GetSchema_Procedures_ReportsDdlReadyParameters()
+    {
+        using var connection = OpenWithCatalog("procedures");
+
+        var row = Assert.Single(connection.GetSchema("Procedures").Rows.Cast<DataRow>());
+
+        Assert.Equal("set_salary", row["PROCEDURE_NAME"]);
+        Assert.Equal(2, (int)row["PARAMETER_COUNT"]);
+        // DDL-ready, in the spelling CREATE PROCEDURE accepts — not a presentation string.
+        Assert.Equal("@emp_id INTEGER IN, @new_sal INTEGER OUT", (string)row["PARAMETERS"]);
+        Assert.Contains("UPDATE employees", (string)row["BODY"], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void GetSchema_Procedures_ForADatabaseWithoutProcedures_IsAnEmptyShapedTable()
+    {
+        using var connection = Open("no_procedures");
+
+        var table = connection.GetSchema("Procedures");
+
+        Assert.Empty(table.Rows.Cast<DataRow>());
+        Assert.Equal(
+            new[] { "PROCEDURE_NAME", "PARAMETER_COUNT", "PARAMETERS", "BODY" },
+            table.Columns.Cast<DataColumn>().Select(column => column.ColumnName));
+    }
+
+    [Fact]
+    public void GetSchema_ViewsAndProcedures_OnSingleFileStorage_ReportsTheSameRows()
+    {
+        // The contract has to answer on both layouts: the provider opens a .scdb file as readily as a directory.
+        using var connection = OpenSingleFileWithCatalog("catalog_scdb");
+
+        Assert.Single(connection.GetSchema("Views").Rows.Cast<DataRow>());
+        Assert.Single(connection.GetSchema("Procedures").Rows.Cast<DataRow>());
+    }
+
     private SharpCoreDBConnection Open(string name)
     {
         var connection = new SharpCoreDBConnection($"Path={Path.Combine(this._root, name)};Password=pw");
         connection.Open();
         return connection;
+    }
+
+    private SharpCoreDBConnection OpenWithCatalog(string name)
+    {
+        var connection = Open(name);
+        CreateCatalogObjects(connection);
+        return connection;
+    }
+
+    private SharpCoreDBConnection OpenSingleFileWithCatalog(string name)
+    {
+        var connection = new SharpCoreDBConnection($"Path={Path.Combine(this._root, name + ".scdb")};Password=pw");
+        connection.Open();
+        CreateCatalogObjects(connection);
+        return connection;
+    }
+
+    /// <summary>Declares the view and the procedure both catalog-collection cases read back.</summary>
+    private static void CreateCatalogObjects(SharpCoreDBConnection connection)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "CREATE TABLE employees (id INTEGER PRIMARY KEY, salary INTEGER)";
+        command.ExecuteNonQuery();
+
+        command.CommandText = "CREATE VIEW high_earners AS SELECT id FROM employees WHERE salary > 100";
+        command.ExecuteNonQuery();
+
+        command.CommandText =
+            "CREATE PROCEDURE set_salary @emp_id INTEGER, @new_sal INTEGER OUT " +
+            "BEGIN UPDATE employees SET salary = @new_sal WHERE id = @emp_id END";
+        command.ExecuteNonQuery();
     }
 
     private SharpCoreDBConnection OpenWithOrders()

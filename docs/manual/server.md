@@ -70,6 +70,7 @@ row locator before it stages an edit. The REST endpoint `/api/v1/schema` is buil
 | `include_indexes` | fill `SchemaResponse.indexes` |
 | `include_constraints` | fill `TableSchema.constraints` |
 | `include_create_table_script` | fill `TableSchema.create_table_script` with a round-trip `CREATE TABLE` (issue #574) |
+| `include_procedures` | fill `SchemaResponse.procedures[]` with the database's stored procedures (issue #658) |
 
 | Response field | Meaning |
 |---|---|
@@ -80,6 +81,7 @@ row locator before it stages an edit. The REST endpoint `/api/v1/schema` is buil
 | `TableSchema.constraints[]` | `PRIMARY_KEY`, `UNIQUE`, `FOREIGN_KEY`, `CHECK`, `NOT_NULL` with `columns`, `expression` (check or foreign key), and — for a foreign key — `referenced_table`, `referenced_columns`, `referenced_constraint`, `on_update` and `on_delete` |
 | `TableSchema.create_table_script` | a `CREATE TABLE` that recreates the table from metadata; empty unless `include_create_table_script` is set |
 | `SchemaResponse.indexes[]` | `name`, `table_name`, `columns`, `is_unique`, `type` (`BTREE`, `HASH`, `VECTOR_HNSW`, `FLAT`, `DISKANN`, `FULLTEXT`) |
+| `SchemaResponse.procedures[]` | `name`, `body` and `parameters[]` (`name` with its `@`, `type_name`, `mode` = `IN`/`OUT`/`INOUT`); filled only when `include_procedures` is set (issue #658) |
 
 ### Views (issue #570)
 
@@ -89,8 +91,22 @@ an aliased or computed column is named by its alias, an unaliased expression by 
 empty. The query is **never executed** to describe the view. `create_table_script` stays empty for a view — it has no
 `CREATE TABLE`; read `information_schema.views.view_definition` for its `SELECT`. The same answer is available from
 REST `/api/v1/schema`, the ADO.NET `Tables`/`Columns` collections and `information_schema.columns`, because all of
-them read the same contract. A view is **not persisted yet**: it lives in the database's parser, so it disappears on
-a reopen (changelog › *Known limitations*).
+them read the same contract. A view is **persisted** with the database's catalogue on both storage layouts (the
+`catalog` key in the directory metadata document, the `sys:catalog` block in a `.scdb` file) and re-seeded when the
+parser is created, so a client's per-call metadata handle reports it after a reopen.
+
+### Procedures (issue #658)
+
+A stored procedure is a catalog object too, and it was the last one no consumer could see: the definition was
+persisted since 2.3.9, `information_schema.routines` answered empty by design and the proto had no procedure message.
+`GetSchema(include_procedures: true)` now fills `SchemaResponse.procedures[]` from the engine's own registry — the
+same records `IMetadataProvider.GetProcedures()` returns — with the name, the SQL body between `BEGIN` and `END`,
+and the declared parameters in declaration order. The flag is opt-in for the same reason as
+`include_create_table_script`: a client that only wants tables should not pay for the bodies. REST
+`GET /api/v1/schema?includeProcedures=true` answers the same list, and SQL readers get the same facts from
+`information_schema.routines` (`routine_name`, `routine_type` = `PROCEDURE`, `routine_definition`) and
+`information_schema.parameters` (`ordinal_position`, `parameter_mode`, `parameter_name`, `data_type`). A database
+without procedures answers an empty list and the same column shape.
 
 
 constraint: `PRIMARY_KEY:<table>`, `UNIQUE:<table>:<c1,c2>`, `NOT_NULL:<table>:<col>`, `CHECK:<table>:<n>` and

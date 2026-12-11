@@ -1,6 +1,6 @@
-# SharpCoreDB.Server.Core / SharpCoreDB.Server.Protocol 2.3.10
+# SharpCoreDB.Server.Core / SharpCoreDB.Server.Protocol 2.3.11
 
-> Current package version **2.3.10**; the release notes below describe the version they name.
+> Current package version **2.3.11**; the release notes below describe the version they name.
 Network database server libraries for `SharpCoreDB` — the gRPC-first server that a database studio (SCDMS), an
 application or a service connects to.
 
@@ -42,8 +42,8 @@ application or a service connects to.
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Server.Core --version 2.3.10
-dotnet add package SharpCoreDB.Server.Protocol --version 2.3.10
+dotnet add package SharpCoreDB.Server.Core --version 2.3.11
+dotnet add package SharpCoreDB.Server.Protocol --version 2.3.11
 ```
 
 ## Documentation
@@ -53,6 +53,5 @@ dotnet add package SharpCoreDB.Server.Protocol --version 2.3.10
 - `docs/server/QUICKSTART.md`
 - `docs/server/SECURITY.md` — TLS, JWT, RBAC, login lockout, rate limiting, log hygiene
 - `docs/SCDMS.md` — what a database studio (SCDMS) consumes, verified contract by contract
-
 
 

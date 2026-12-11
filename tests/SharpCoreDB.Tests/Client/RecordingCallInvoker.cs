@@ -14,9 +14,15 @@ namespace SharpCoreDB.Tests.Client;
 /// asserted without a server. <c>Method.FullName</c> keeps the wire form, e.g.
 /// <c>/sharpcoredb.v1.DatabaseService/Connect</c>.
 /// </summary>
-internal sealed class RecordingCallInvoker(string accessToken, bool failDisconnect = false) : CallInvoker
+internal sealed class RecordingCallInvoker(string accessToken, bool failDisconnect = false, bool denyBackups = false) : CallInvoker
 {
     private const string OneRowAndOneValue = "SELECT id FROM t";
+
+    /// <summary>
+    /// The backups the fake server reports: one full backup and one whose kind this client version does not know,
+    /// which is what an older client must tolerate (it maps to <c>Full</c> and keeps the raw value).
+    /// </summary>
+    public static readonly DateTimeOffset BackupCreatedUtc = new(2026, 12, 11, 10, 30, 0, TimeSpan.Zero);
 
     /// <summary>Gets every call the client made, in order.</summary>
     public List<RecordedCall> Calls { get; } = [];
@@ -29,6 +35,11 @@ internal sealed class RecordingCallInvoker(string accessToken, bool failDisconne
         TRequest request)
     {
         Record(method.FullName, options, request);
+
+        if (denyBackups && method.Name is "ListBackups" or "StartBackup" or "RestoreBackup")
+        {
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "Administrator permission required"));
+        }
 
         object response = method.Name switch
         {
@@ -46,6 +57,57 @@ internal sealed class RecordingCallInvoker(string accessToken, bool failDisconne
             "BeginTransaction" => new BeginTxResponse { TransactionId = "tx-1" },
             "CommitTransaction" => new CommitTxResponse { Success = true },
             "RollbackTransaction" => new RollbackTxResponse { Success = true },
+            "GetSchema" => new SchemaResponse(),
+            "ListBackups" => new ListBackupsResponse
+            {
+                Backups =
+                {
+                    new BackupInfo
+                    {
+                        Id = "full-1",
+                        Database = "main",
+                        Kind = "full",
+                        CreatedUtc = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTimeOffset(BackupCreatedUtc),
+                        SizeBytes = 4096,
+                        Path = "/backups/full-1",
+                    },
+                    new BackupInfo
+                    {
+                        Id = "delta-1",
+                        Database = "main",
+                        Kind = "mystery-from-the-future",
+                        CreatedUtc = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTimeOffset(BackupCreatedUtc.AddMinutes(5)),
+                        SizeBytes = 512,
+                        Path = "/backups/delta-1",
+                        BaseId = "full-1",
+                    },
+                },
+            },
+            "StartBackup" => new StartBackupResponse
+            {
+                Backup = new BackupInfo
+                {
+                    Id = "started-1",
+                    Database = ((StartBackupRequest)(object)request!).Database,
+                    Kind = ((StartBackupRequest)(object)request!).Kind,
+                    CreatedUtc = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTimeOffset(BackupCreatedUtc),
+                    SizeBytes = 8192,
+                    Path = "/backups/started-1",
+                    BaseId = ((StartBackupRequest)(object)request!).BaseId,
+                },
+            },
+            "RestoreBackup" => new RestoreBackupResponse
+            {
+                Result = new RestoreInfo
+                {
+                    Database = "main",
+                    BackupId = ((RestoreBackupRequest)(object)request!).BackupId,
+                    RestoredPath = "/data/main",
+                    BytesRestored = 1234,
+                    Validated = true,
+                    RolledBack = false,
+                },
+            },
             _ => throw new NotSupportedException(
                 $"RecordingCallInvoker has no canned response for '{method.FullName}'."),
         };

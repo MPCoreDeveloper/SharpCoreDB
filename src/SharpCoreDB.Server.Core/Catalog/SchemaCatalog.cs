@@ -65,6 +65,15 @@ public static class SchemaCatalog
         string IndexType,
         bool IsUnique);
 
+    /// <summary>A stored procedure with its declared parameters (issue #658).</summary>
+    /// <param name="Name">Procedure name.</param>
+    /// <param name="Body">The SQL body between <c>BEGIN</c> and <c>END</c>.</param>
+    /// <param name="Parameters">Declared parameters, in declaration order.</param>
+    public sealed record ProcedureDescriptor(
+        string Name,
+        string Body,
+        IReadOnlyList<ProcedureParameterInfo> Parameters);
+
     /// <summary>A table with its columns, constraints and indexes.</summary>
     /// <param name="Name">Table name.</param>
     /// <param name="Columns">Columns in storage-ordinal order.</param>
@@ -91,13 +100,18 @@ public static class SchemaCatalog
     /// Whether to fill <c>TableSchema.create_table_script</c> with the round-trip DDL (issue #574). It is opt-in
     /// because the script is built per table and most clients only want the metadata.
     /// </param>
+    /// <param name="includeProcedures">
+    /// Whether to fill <c>SchemaResponse.procedures</c> (issue #658). Opt-in for the same reason as the script: the
+    /// procedure bodies are not needed by a client that only wants tables.
+    /// </param>
     /// <returns>The response; an unknown table yields no tables.</returns>
     public static Proto.SchemaResponse BuildSchemaResponse(
         IDatabase database,
         string? tableName,
         bool includeIndexes,
         bool includeConstraints,
-        bool includeCreateTableScript = false)
+        bool includeCreateTableScript = false,
+        bool includeProcedures = false)
     {
         ArgumentNullException.ThrowIfNull(database);
 
@@ -191,8 +205,67 @@ public static class SchemaCatalog
             }
         }
 
+        if (includeProcedures)
+        {
+            foreach (var procedure in ReadProcedures(database))
+            {
+                var entry = new Proto.ProcedureSchema
+                {
+                    Name = procedure.Name,
+                    Body = procedure.Body,
+                };
+
+                foreach (var parameter in procedure.Parameters)
+                {
+                    entry.Parameters.Add(new Proto.ProcedureParameterSchema
+                    {
+                        Name = parameter.Name,
+                        TypeName = parameter.TypeName,
+                        Mode = ToProtocolParameterMode(parameter.Mode),
+                    });
+                }
+
+                response.Procedures.Add(entry);
+            }
+        }
+
         return response;
     }
+
+    /// <summary>
+    /// Reads the stored procedures of a database (issue #658) from the metadata contract, so gRPC and REST describe
+    /// them from one source. A database that is not an <see cref="IMetadataProvider"/> carries none.
+    /// </summary>
+    /// <param name="database">The live database.</param>
+    /// <returns>One descriptor per procedure, ordered by name.</returns>
+    public static IReadOnlyList<ProcedureDescriptor> ReadProcedures(IDatabase database)
+    {
+        ArgumentNullException.ThrowIfNull(database);
+
+        if (database is not IMetadataProvider metadata)
+        {
+            return [];
+        }
+
+        var procedures = metadata.GetProcedures();
+        var descriptors = new List<ProcedureDescriptor>(procedures.Count);
+        foreach (var procedure in procedures)
+        {
+            descriptors.Add(new ProcedureDescriptor(procedure.Name, procedure.Body, procedure.Parameters));
+        }
+
+        return descriptors;
+    }
+
+    /// <summary>Maps a parameter direction to the wire spelling (<c>IN</c>, <c>OUT</c>, <c>INOUT</c>).</summary>
+    /// <param name="mode">The parameter direction.</param>
+    /// <returns>The wire value.</returns>
+    public static string ToProtocolParameterMode(SharpCoreDB.Services.ParameterMode mode) => mode switch
+    {
+        SharpCoreDB.Services.ParameterMode.Out => "OUT",
+        SharpCoreDB.Services.ParameterMode.InOut => "INOUT",
+        _ => "IN",
+    };
 
     /// <summary>
     /// Reads the schema of a table (or of every table).

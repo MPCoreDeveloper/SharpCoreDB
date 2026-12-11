@@ -99,6 +99,14 @@ public partial class Database : IMetadataProvider
         return [];
     }
 
+    /// <summary>
+    /// Gets the stored procedures of this database (issue #658) — the same registry the catalogue persists, so a
+    /// reopened database reports them and no consumer has to parse DDL to list or describe one.
+    /// </summary>
+    /// <returns>One record per procedure, ordered by name; empty when the database declares none.</returns>
+    public IReadOnlyList<ProcedureInfo> GetProcedures() =>
+        MetadataProjection.DescribeProcedures(GetSharedSqlParser().GetRegisteredProcedures());
+
     private IReadOnlyList<ColumnInfo> ResolveBaseColumns(string tableName) =>
         tables.TryGetValue(tableName, out var baseTable)
             ? MetadataProjection.DescribeColumns(tableName, baseTable, includeHidden: false)

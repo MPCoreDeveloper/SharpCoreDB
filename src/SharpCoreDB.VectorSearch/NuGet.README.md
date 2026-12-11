@@ -1,6 +1,6 @@
-# SharpCoreDB.VectorSearch 2.3.10
+# SharpCoreDB.VectorSearch 2.3.11
 
-> Current package version **2.3.10**; the release notes below describe the version they name.
+> Current package version **2.3.11**; the release notes below describe the version they name.
 **SIMD-Accelerated Vector Similarity Search**
 
 Semantic search and similarity matching **50-100x faster than SQLite** using HNSW indexing and SIMD acceleration.
@@ -64,7 +64,6 @@ dotnet add package SharpCoreDB.VectorSearch --version 2.2.0
 ---
 
 **Version:** 1.9.5 | **Status:** ✅ Production Ready | **Phase:** 8 Complete
-
 
 
 
