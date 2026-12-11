@@ -1,6 +1,6 @@
-# SharpCoreDB.Graph.Advanced 2.3.10
+# SharpCoreDB.Graph.Advanced 2.3.11
 
-> Current package version **2.3.10**; the release notes below describe the version they name.
+> Current package version **2.3.11**; the release notes below describe the version they name.
 Advanced graph analytics and GraphRAG package for `SharpCoreDB`.
 
 
@@ -37,6 +37,5 @@ dotnet add package SharpCoreDB.Graph.Advanced --version 2.2.0
 
 - `docs/INDEX.md`
 - `docs/graphrag/00_START_HERE.md`
-
 
 

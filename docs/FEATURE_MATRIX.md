@@ -1,10 +1,13 @@
-# SharpCoreDB Feature Matrix (2.3.10)
+# SharpCoreDB Feature Matrix (2.3.11)
 
-> Consolidated feature coverage by package, current for **2.3.10** (`master`, net11.0 / C# 15);
+> Consolidated feature coverage by package, current for **2.3.11** (`master`, net11.0 / C# 15);
 > the v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
-> Status at 2.3.10 (2026-12-10): core suite **3 516 / 0 failed / 1 skipped**, server integration
-> **408 / 0 / 0**, all 17 test projects **5 772 / 0 failed / 1 skipped**, `SharpCoreDB.CI.slnf` **0 errors** ·
+> Status at 2.3.11 (2026-12-11): core suite **3 561 / 0 failed / 1 skipped**, server integration
+> **408 / 0 / 0**, `SharpCoreDB.CI.slnf` **0 errors** ·
 > Native AOT smoke verified (exit 0) · no deprecated, vulnerable or outdated package in `SharpCoreDB.sln`.
+> 2.3.11 adds the procedure metadata contract (both SQL views, gRPC, REST and the ADO.NET `Views`/`Procedures`
+> collections), the embedded backup API and the client's typed backup operations — see [`CHANGELOG.md`](CHANGELOG.md) ›
+> `[2.3.11]`.
 > 2.3.9 carries the catalog persistence (CHECK/views/procedures/index definitions), the persisted vector-index artifact,
 > the logical migration + in-place password change, single-file `UNIQUE`/user-store/vector parity, and the projection/join
 > fixes — see [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.9]`.
@@ -109,7 +112,7 @@
 | `information_schema` | `tables`, `columns`, `schemata`, `indexes` plus the constraint views `table_constraints`, `key_column_usage`, `referential_constraints`, `constraint_column_usage`, `check_constraints` and the routine views `routines`/`parameters` (one row per procedure and per declared parameter, issue #658). `indexes` lists the **declared** indexes (hash/B-tree/vector) from one reader (`IndexCatalog`) and they survive a reopen on both layouts; the engine's automatic per-column hash indexes are not reported, because a reopened handle could never reproduce them. Deterministic names: `PRIMARY_KEY:<table>`, `UNIQUE:<table>:<cols>`, `NOT_NULL:<table>:<col>`, `CHECK:<table>:<n>`, `FOREIGN_KEY:<table>:<col>:<ref>`. |
 | gRPC `GetSchema` | Tables, columns (+`ordinal`), `row_id_column`, `type`, constraints (with a foreign key's target, referenced key and `ON UPDATE`/`ON DELETE`), indexes, an optional round-trip `create_table_script` and — with `include_procedures` — the stored procedures with their parameters (issue #658); a session may only read its own database. Additive proto fields only. |
 | REST `/api/v1/schema` | Same reader as the RPC; columns carry `name`, `type`, `nullable`, `isPrimaryKey`, `isUnique`, `isAutoIncrement`, `ordinal`, `defaultValue`, `defaultExpression`; `RestTableInfo.type`/`rowIdColumn`/`constraints`, `procedures` — with `?includeProcedures=true` — and `createTableScript` with `?includeScripts=true`. |
-| ADO.NET `GetSchema` | Collections `Tables`, `Columns` (with the key identity flags), `Constraints`, `ForeignKeys`, `CheckConstraints` and `TableScripts`; each accepts a table-name restriction. |
+| ADO.NET `GetSchema` | Collections `Tables`, `Columns` (with the key identity flags), `Constraints`, `ForeignKeys`, `CheckConstraints`, `TableScripts`, `Views` and `Procedures`; each accepts a table-name restriction where it makes sense, and `MetaDataCollections` names all of them (issues #570, #658). The `Procedures` row carries `PARAMETER_COUNT` and a `PARAMETERS` column spelled the way `CREATE PROCEDURE` accepts it. |
 | Views | A view is listed by `GetTables` with `Type = VIEW`, its columns are derived statically from its projection (never by executing it) and `information_schema.columns` answers the same list; `IMetadataProvider.GetViews()` carries the definition and the `MATERIALIZED` flag. A view **survives a reopen on both layouts**: the registry is persisted with the schema (`catalog` key in the directory metadata document, `sys:catalog` block in `.scdb`) and re-seeded lazily when the parser is created, so a read-only metadata handle pays nothing for it. Same for stored procedures (`CREATE/DROP PROCEDURE`, `EXEC`), which are per-database — they are no longer a process-wide registry. `MATERIALIZED` is a **declared** flag: the definition is re-executed per query, results are not cached and there is no `REFRESH`. Pinned by `ViewPersistenceTests`, `ProcedurePersistenceTests`, `MaterializedViewSemanticsTests` and `ProcedureMetadataTests` (procedures are reported by `IMetadataProvider.GetProcedures()` with their declared parameters, issue #658). |
 | gRPC capability contract | `GrpcCapabilityContract` lists every RPC the proto declares with its state and every optional package with `overGrpc`/`overSql`; `supported_features` is generated from it, so the server cannot advertise a feature whose RPC answers `UNIMPLEMENTED`. Matrix: `docs/server/GRPC_CAPABILITY_MATRIX.md`; pinned by `GrpcCapabilityContractTests`. |
 | Live activity (Operate, #573) | `GET /api/v1/management/activity` (admin) reports the queries in flight (session, database, user, bounded SQL preview, elapsed) and the transaction conflicts — a write that waited on another open transaction until the gate timed out, with the holder named when it can be identified. In-memory and bounded (last 50 conflicts); also exposed over gRPC as `GetActivity` (admin, `Permission.ViewDiagnostics`). Pinned by `ManagementActivityTests`, `GrpcCapabilityContractTests` and `RbacServiceTests`. |
@@ -138,12 +141,11 @@
 
 ## Quality and compatibility summary
 
-- **3,516 core tests / 0 failures / 1 skipped** on `master` (server integration **408 / 0 / 0**; 17 test projects,
-  **5 772 tests / 0 failed / 1 skipped** in total) at 2.3.9
+- **3 561 core tests / 0 failures / 1 skipped** on `master` (server integration **408 / 0 / 0**) at 2.3.11
 - **Native AOT smoke test** publishes and runs successfully (CREATE/INSERT/query/StructRow/reopen, exit 0)
 - 2.x is **drop-in backward compatible** with 1.9.x — no public API breaking changes; 2.3.x add
   members and proto fields, they remove none
-- **.NET 11 / C# 15 is the `master` line (2.3.10)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
+- **.NET 11 / C# 15 is the `master` line (2.3.11)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
 - **A studio consumes it end to end:** SCDMS pins the 2.3.x packages and every contract it advertises is verified —
   see [`SCDMS.md`](SCDMS.md)
 

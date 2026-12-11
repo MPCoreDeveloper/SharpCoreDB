@@ -45,4 +45,3 @@ certificate in the consuming app, or connect over the Aspire network with certif
 validation disabled for the `grpc` endpoint. See
 [docs/server/ASPIRE_INTEGRATION.md](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/server/ASPIRE_INTEGRATION.md)
 for the full guide.
-

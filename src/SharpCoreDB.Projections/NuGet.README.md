@@ -1,6 +1,6 @@
-# SharpCoreDB.Projections 2.3.10
+# SharpCoreDB.Projections 2.3.11
 
-> Current package version **2.3.10**; the release notes below describe the version they name.
+> Current package version **2.3.11**; the release notes below describe the version they name.
 Projection primitives for `SharpCoreDB.EventSourcing`.
 
 
@@ -37,6 +37,5 @@ dotnet add package SharpCoreDB.Projections --version 2.2.0
 
 - `docs/INDEX.md`
 - `src/SharpCoreDB.Projections/README.md`
-
 
 

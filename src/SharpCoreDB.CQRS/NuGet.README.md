@@ -1,6 +1,6 @@
-# SharpCoreDB.CQRS 2.3.10
+# SharpCoreDB.CQRS 2.3.11
 
-> Current package version **2.3.10**; the release notes below describe the version they name.
+> Current package version **2.3.11**; the release notes below describe the version they name.
 CQRS and outbox primitives for `SharpCoreDB`.
 
 
@@ -37,6 +37,5 @@ dotnet add package SharpCoreDB.CQRS --version 2.2.0
 
 - `docs/INDEX.md`
 - `src/SharpCoreDB.CQRS/README.md`
-
 
 

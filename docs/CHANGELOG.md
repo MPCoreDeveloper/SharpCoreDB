@@ -5,7 +5,7 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.3.11] - 2026-12-11
 
 > **Catalog completeness and backup parity.** Three gaps closed without changing an existing signature: stored
 > procedures now reach every metadata consumer, and the embedded engine and the .NET client each get the backup
@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reopened database reports its procedures exactly as the creating session did. Pinned by `ProcedureMetadataTests`
   (18 cases: both layouts, the reopen, the empty database, tenant isolation, both metadata views and the
   pre-existing-implementation default member).
+- **The ADO.NET provider names the catalog objects it could see (issues #570, #658).** `MetaDataCollections` now
+  declares `Views` and `Procedures`, and `GetSchema("Views")` / `GetSchema("Procedures")` answer from the same
+  `IMetadataProvider` records: `VIEW_NAME`/`IS_MATERIALIZED`/`DEFINITION`/`COLUMNS` per view, and
+  `PROCEDURE_NAME`/`PARAMETER_COUNT`/`PARAMETERS`/`BODY` per procedure, where `PARAMETERS` is spelled the way
+  `CREATE PROCEDURE` accepts it (`@emp_id INTEGER IN, @new_sal INTEGER OUT`). A schema tool that walks the
+  collections used to stop at tables. Pinned by `ProviderSchemaCollectionsTests` (13 cases, both layouts).
 - **An embedded backup API (issue #660).** `DatabaseFactory.CreateBackup(...)` with `BackupMode.LogicalCopy` — the
   default: schema as DDL, rows as SQL, the catalogue replayed, either layout, either direction, a different target
   password — and `BackupMode.Snapshot`, a `.scdb` file copy taken under an exclusive handle on the source. A

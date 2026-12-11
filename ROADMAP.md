@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**Last updated: 2.3.10 · 2026-12-10 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
+**Last updated: 2.3.11 · 2026-12-11 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
 
 </div>
 
@@ -172,6 +172,21 @@
   open — every session-removal path rolls it back, and a reaper now runs the expiry sweep that nothing
   scheduled before.
 
+### v2.3.11 — catalog completeness and backup parity (2026-12-11)
+
+Three gaps closed, none of them changing an existing signature. **Stored procedures reach every metadata consumer:**
+`IMetadataProvider.GetProcedures()` (additive default member) with the public `ProcedureInfo` record, populated
+`information_schema.routines`/`parameters` (both answered empty by design), gRPC `GetSchema(include_procedures)`,
+REST `?includeProcedures=true`, and the ADO.NET `Views`/`Procedures` collections — a schema tool that walked
+`MetaDataCollections` used to stop at tables. **The embedded engine gets a backup API:** `DatabaseFactory.CreateBackup`
+with `BackupMode.LogicalCopy` (the default, reusing the logical copy the storage conversion ships) and
+`BackupMode.Snapshot` (a `.scdb` copy under an exclusive handle, refused with its reason while the database is open and
+for the directory layout — never a silently torn copy), plus a live-handle overload. **The .NET client gets typed backup
+operations:** `ListBackupsAsync`/`StartBackupAsync`/`RestoreBackupAsync` over the connection's own channel and token,
+with the differential `baseId` rule enforced locally.
+
+> Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.11]`.
+
 ### v2.3.10 — log hygiene (2026-12-10)
 
 `SingleFileDatabase.ExecuteQuery` wrote the first row's column name **and its value** into the batch log when batch logging
@@ -291,9 +306,9 @@ chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule
   reports the beam, the nodes it visited and the distances it computed.
 - ⬜ A sealed-artifact **store** (the reader verifies; nothing persists the shards yet)
 
-### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.10)
+### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.11)
 >> **Branch model:** **`master` is the net11.0 / C# 15 line** (promoted 2026-10-10 —
->> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.10**. The v2.0 stable packages stay on
+>> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.11**. The v2.0 stable packages stay on
 >> **net10.0 / C# 14**, parked on `release/v2.0` and built by `ci-net10.yml`.
 
 - ✅ Runtime Async enabled on **every** net11.0 project (one definition in `Directory.Build.targets`)

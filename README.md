@@ -24,26 +24,30 @@ Use it when you need:
 - Fast embedded storage with **AES-256-GCM encryption** and ACID guarantees
 - A secure network database via **gRPC (HTTP/2 + HTTP/3)**
 - Built-in **vector search**, **advanced analytics**, and **GraphRAG/graph algorithms**
-- A production-focused stack validated by the core suite (**3 516 / 0 failed / 1 skipped**), the server
-  integration suite (**408 / 0 / 0**) and all 17 test projects (**5 772 tests / 0 failed**) — all measured
-  2026-12-10 — including the write-path regression gate and the reopen round-trip matrix
+- A production-focused stack validated by the core suite (**3 561 / 0 failed / 1 skipped**) and the server
+  integration suite (**408 / 0 / 0**) — measured 2026-12-11 — including the write-path regression gate and the
+  reopen round-trip matrix
 
-> **Current release: v2.3.10 (2026-12-10) — the .NET 11 / C# 15 line, on `master`.** A **log-hygiene patch** on top of
-> 2.3.9: `ExecuteQuery` no longer writes a query result's column value into the batch log, which closes two CodeQL alerts
-> (156 clear-text storage, 157 exposure of private information). The substance of this line is the **catalog-persistence
-> release** described next: a CHECK constraint, a view, a stored procedure, an index definition — and the **built vector
-> index itself** — survive a reopen on both storage layouts; single-file storage enforces CHECK and `UNIQUE` indexes, hosts
-> a user store and owns a vector optimizer for the first time; a cross-layout migration is a real logical copy that takes
-> both master passwords, and an existing database's password can be changed in place; the dependency set is on the newest
-> stable with no deprecated or vulnerable package; and the projection paths are honest (an empty join side, a join after a
-> derived table, a chained `FULL`/`LEFT OUTER` join and an `ON` literal all used to answer with **no rows**). Validated by
-> the core suite **3 516 / 0 failed / 1 skipped**, the server integration suite **408 / 0 / 0** and all 17 test projects
-> (**5 772 tests / 0 failed / 1 skipped**).
-> Full notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.10]` · studio contract: [`docs/SCDMS.md`](docs/SCDMS.md).
+> **Current release: v2.3.11 (2026-12-11) — the .NET 11 / C# 15 line, on `master`.** Three gaps closed without an
+> existing signature changing: **stored procedures reach every metadata consumer** (`IMetadataProvider.GetProcedures()`,
+> `information_schema.routines`/`parameters`, gRPC `GetSchema(include_procedures)`, REST `?includeProcedures=true`, and
+> now the ADO.NET `Views`/`Procedures` collections); the **embedded engine gets a real backup API**
+> (`DatabaseFactory.CreateBackup` with an honest `LogicalCopy`/`Snapshot` split instead of "close the app and copy the
+> folder"); and the **.NET client gets typed backup operations** over the connection's own channel and token. The
+> substance of the line remains the **catalog-persistence release** described below: a CHECK constraint, a view, a
+> stored procedure, an index definition — and the **built vector index itself** — survive a reopen on both storage
+> layouts; single-file storage enforces CHECK and `UNIQUE` indexes, hosts a user store and owns a vector optimizer for
+> the first time; a cross-layout migration is a real logical copy that takes both master passwords, and an existing
+> database's password can be changed in place. Validated by the core suite **3 561 / 0 failed / 1 skipped** and the
+> server integration suite **408 / 0 / 0** (2026-12-11).
+> Full notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.11]` · studio contract: [`docs/SCDMS.md`](docs/SCDMS.md).
 >
 > **What changed between the 2.3.x versions** (per-version detail in
 > [`docs/CHANGELOG.md`](docs/CHANGELOG.md) and the release history in [`ROADMAP.md`](ROADMAP.md)):
 >
+> - **2.3.11 (2026-12-11) — catalog completeness and backup parity.** Procedures in the metadata contract (both
+>   layouts, both SQL views, gRPC + REST + ADO.NET), `DatabaseFactory.CreateBackup` with `LogicalCopy`/`Snapshot`, and
+>   typed backup operations in `SharpCoreDB.Client`.
 > - **2.3.10 (2026-12-10) — log hygiene.** `ExecuteQuery` reports whether a result set carries data, never what it holds;
 >   the first row's column value no longer reaches the batch log (CodeQL alerts 156 / 157).
 > - **2.3.9 (2026-12-10) — catalog persistence, vector-index artifacts, honest projections.** CHECK constraints, views,
@@ -189,13 +193,13 @@ Use it when you need:
 
 ## Requirements and the two release lines
 
-| | **v2.3.10 — this line (`master`)** | **v2.0.0.3 — parked line (`release/v2.0`)** |
+| | **v2.3.11 — this line (`master`)** | **v2.0.0.3 — parked line (`release/v2.0`)** |
 |---|---|---|
 | Target framework | `net11.0` only (every project under `src`) | `net10.0` |
 | Language | C# 15 (`LangVersion=15.0`, GA) | C# 14 |
 | SDK | .NET 11 GA, pinned in `global.json` (`11.0.100`, `rollForward: latestPatch`) | .NET 10 (`10.0.x`) |
 | Pipeline | `.github/workflows/ci.yml` | `.github/workflows/ci-net10.yml` |
-| Packages | `2.3.10` — the 28 packable projects under `src` | `2.0.0.3` |
+| Packages | `2.3.11` — the 28 packable projects under `src` | `2.0.0.3` |
 | Status | current release, receives new work | servicing only |
 
 - **Pick one line per solution.** The package references are line-specific: a `net10.0` project uses the
@@ -231,7 +235,30 @@ Use it when you need:
 
 ---
 
-## What's new in v2.3.10 (current release)
+## What's new in v2.3.11 (current release)
+
+**Catalog completeness and backup parity.** Three gaps closed, none of them changing an existing signature.
+
+- **Stored procedures reach every metadata consumer.** The engine has persisted procedures since 2.3.9 and no client
+  could read them back: `IMetadataProvider.GetProcedures()` (an additive default member) now returns
+  `ProcedureInfo` — name, declared parameters and body — from the registry the catalogue writes, on both storage
+  layouts, so a reopened database reports them. SQL gets the same facts from `information_schema.routines` and
+  `information_schema.parameters` (both used to answer empty by design), gRPC `GetSchema(include_procedures: true)`
+  fills `SchemaResponse.procedures[]`, REST `/api/v1/schema?includeProcedures=true` answers `procedures[]`, and the
+  ADO.NET provider finally names `Views` and `Procedures` in `MetaDataCollections` with a `Parameters` column that is
+  ready-to-use `CREATE PROCEDURE` syntax.
+- **The embedded engine gets a backup API.** `DatabaseFactory.CreateBackup(...)` with two modes that name their
+  guarantee: `LogicalCopy` (the default — schema as DDL, rows as SQL, catalogue replayed; either layout, either
+  direction, a different target password) and `Snapshot` (a `.scdb` file copy under an exclusive handle). A snapshot is
+  refused with the reason while the database is open and for the directory layout — never a silently torn copy — and a
+  failed backup removes its target, so an existing database is never overwritten. `CreateBackup(IDatabase, …)` covers
+  a caller that already holds the database open.
+- **The .NET client gets typed backup operations.** `ListBackupsAsync`/`StartBackupAsync`/`RestoreBackupAsync` ride the
+  connection's own channel, TLS configuration and bearer token, with `BackupKind`/`BackupDescriptor`/`RestoreOutcome`,
+  the differential `baseId` rule enforced locally, an unknown wire kind preserved in `RawKind` instead of throwing, and
+  one documented `BackupPermissionException`. Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.11]`.
+
+### v2.3.10 — log hygiene (2026-12-10)
 
 **A log-hygiene patch.** `SingleFileDatabase.ExecuteQuery` wrote the first row's column name **and its value** into the
 batch log when batch logging was enabled, so any query result could put a caller's data into a log file. It now writes
@@ -617,7 +644,7 @@ Headline changes, grouped by area. Everything below is in the shipped `2.1.0` pa
 ### 1) Embedded mode
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.10
+dotnet add package SharpCoreDB --version 2.3.11
 ```
 
 ```csharp
@@ -654,8 +681,8 @@ gRPC endpoint: `https://localhost:5001`
 Install client/server packages:
 
 ```bash
-dotnet add package SharpCoreDB.Server.Core --version 2.3.10
-dotnet add package SharpCoreDB.Client --version 2.3.10
+dotnet add package SharpCoreDB.Server.Core --version 2.3.11
+dotnet add package SharpCoreDB.Client --version 2.3.11
 ```
 
 > The server host is a standalone executable (`src/SharpCoreDB.Server`), distributed as the
@@ -690,43 +717,43 @@ dotnet add package SharpCoreDB.Client --version 2.3.10
 
 ```bash
 # Core
-dotnet add package SharpCoreDB --version 2.3.10
+dotnet add package SharpCoreDB --version 2.3.11
 
 # Server/client
-dotnet add package SharpCoreDB.Server.Core --version 2.3.10
-dotnet add package SharpCoreDB.Server.Protocol --version 2.3.10
-dotnet add package SharpCoreDB.Client --version 2.3.10
-dotnet add package SharpCoreDB.Client.Protocol --version 2.3.10
-dotnet add package SharpCoreDB.Data.Provider --version 2.3.10
+dotnet add package SharpCoreDB.Server.Core --version 2.3.11
+dotnet add package SharpCoreDB.Server.Protocol --version 2.3.11
+dotnet add package SharpCoreDB.Client --version 2.3.11
+dotnet add package SharpCoreDB.Client.Protocol --version 2.3.11
+dotnet add package SharpCoreDB.Data.Provider --version 2.3.11
 
 # Engines and extensions
-dotnet add package SharpCoreDB.Analytics --version 2.3.10
-dotnet add package SharpCoreDB.VectorSearch --version 2.3.10
-dotnet add package SharpCoreDB.Search --version 2.3.10
-dotnet add package SharpCoreDB.HybridSearch --version 2.3.10
-dotnet add package SharpCoreDB.Graph --version 2.3.10
-dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.10
-dotnet add package SharpCoreDB.Distributed --version 2.3.10
-dotnet add package SharpCoreDB.Provider.Sync --version 2.3.10
-dotnet add package SharpCoreDB.Provider.YesSql --version 2.3.10
-dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.10
-dotnet add package SharpCoreDB.Extensions --version 2.3.10
-dotnet add package SharpCoreDB.Identity --version 2.3.10
-dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.10
+dotnet add package SharpCoreDB.Analytics --version 2.3.11
+dotnet add package SharpCoreDB.VectorSearch --version 2.3.11
+dotnet add package SharpCoreDB.Search --version 2.3.11
+dotnet add package SharpCoreDB.HybridSearch --version 2.3.11
+dotnet add package SharpCoreDB.Graph --version 2.3.11
+dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.11
+dotnet add package SharpCoreDB.Distributed --version 2.3.11
+dotnet add package SharpCoreDB.Provider.Sync --version 2.3.11
+dotnet add package SharpCoreDB.Provider.YesSql --version 2.3.11
+dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.11
+dotnet add package SharpCoreDB.Extensions --version 2.3.11
+dotnet add package SharpCoreDB.Identity --version 2.3.11
+dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.11
 
 # Optional architecture packages
-dotnet add package SharpCoreDB.EventSourcing --version 2.3.10
-dotnet add package SharpCoreDB.Projections --version 2.3.10
-dotnet add package SharpCoreDB.CQRS --version 2.3.10
+dotnet add package SharpCoreDB.EventSourcing --version 2.3.11
+dotnet add package SharpCoreDB.Projections --version 2.3.11
+dotnet add package SharpCoreDB.CQRS --version 2.3.11
 
 # Optional functional adapters
-dotnet add package SharpCoreDB.Functional --version 2.3.10
-dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.10
-dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.10
-dotnet add package SharpCoreDB.Functional.Linq2DB --version 2.3.10
+dotnet add package SharpCoreDB.Functional --version 2.3.11
+dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.11
+dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.11
+dotnet add package SharpCoreDB.Functional.Linq2DB --version 2.3.11
 
 # Hosting and tooling
-dotnet add package SharpCoreDB.Aspire.Hosting --version 2.3.10
+dotnet add package SharpCoreDB.Aspire.Hosting --version 2.3.11
 ```
 
 > The 28 commands above are the complete packable set of this line. **`2.3.0` is a stable release**, so

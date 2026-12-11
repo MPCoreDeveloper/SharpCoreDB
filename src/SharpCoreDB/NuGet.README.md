@@ -1,8 +1,8 @@
-# SharpCoreDB 2.3.10 — Performance-First Database Engine
+# SharpCoreDB 2.3.11 — Performance-First Database Engine
 
 **High-Performance Embedded AND Networked Database for .NET 11 (C# 15)**
 
-> **This is the 2.3.x release line (current: 2.3.10)** — it targets **net11.0 only** with
+> **This is the 2.3.x release line (current: 2.3.11)** — it targets **net11.0 only** with
 > **C# 15** (`LangVersion=15.0`, GA). The net10.0 / C# 14 packages are the v2.0 stable
 > line, parked on `release/v2.0`. See `docs/net11/UPGRADE.md` for what the .NET 11 line adds.
 
@@ -19,6 +19,15 @@ SharpCoreDB is a modern, encrypted, file-based database engine with SQL support,
 The 2.3 line is what a database studio actually needs from the engine. Everything below is released on
 NuGet.org; the per-version notes live in `docs/CHANGELOG.md`.
 
+- **2.3.11 — catalog completeness and backup parity.** Stored procedures reach every metadata consumer:
+  `IMetadataProvider.GetProcedures()` (additive default member) and the public `ProcedureInfo` record, populated
+  `information_schema.routines`/`parameters` (both answered empty by design), gRPC `GetSchema(include_procedures)`,
+  REST `?includeProcedures=true`, and the ADO.NET `Views`/`Procedures` collections (the procedure one carries
+  DDL-ready parameter declarations). The embedded engine gets a real backup API — `DatabaseFactory.CreateBackup` with
+  `BackupMode.LogicalCopy` (the default) and `BackupMode.Snapshot`, the latter refused with its reason while the
+  database is open and for the directory layout, never a silently torn copy — plus a live-handle overload for a
+  database you already have open. `SharpCoreDB.Client` wraps the server's backup RPCs
+  (`ListBackupsAsync`/`StartBackupAsync`/`RestoreBackupAsync`) over the connection's own channel and token.
 - **2.3.10 — log hygiene.** `ExecuteQuery` no longer writes the first row's column value into the batch log: it reports
   `result set contains data` or `result set is empty` instead (CodeQL alerts 156 and 157, both pointing at that line).
 - **2.3.9 — catalog persistence, vector-index artifacts and honest projections.** CHECK constraints, views, stored
@@ -394,16 +403,16 @@ db.Flush(); // Persist to disk
 ## 📦 Installation
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.10
+dotnet add package SharpCoreDB --version 2.3.11
 ```
 
 **Optional companion packages:**
 
 ```bash
-dotnet add package SharpCoreDB.Functional --version 2.3.10
-dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.10
-dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.10
-dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.10
+dotnet add package SharpCoreDB.Functional --version 2.3.11
+dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.11
+dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.11
+dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.11
 ```
 
 ## 🔄 Upgrading from v1.9
@@ -431,12 +440,11 @@ We welcome contributions! Check the repository for contribution guidelines.
 
 ---
 
-**Latest Version:** 2.3.10 (December 2026)  
+**Latest Version:** 2.3.11 (December 2026)  
 **Target:** .NET 11 GA / C# 15 (GA)  
 **Tests:** 5,772 across 17 test projects (0 failed, 1 skipped) · core 3,516 · server integration 408 · VectorSearch 372 · EF Core 116 · linq2DB 96  
-**Status:** ✅ Released — 2.3.10 (net11.0-only performance line)  
+**Status:** ✅ Released — 2.3.11 (net11.0-only performance line)  
 **Versioning:** SharpCoreDB now uses 4-part versions (`n.n.n.n`).
-
 
 
 
