@@ -5,10 +5,12 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.3.12] - 2026-12-12
 
-> **Security hardening, no API change.** Four SonarCloud `VULNERABILITY` findings were real and are fixed at the sink:
-> the engine no longer asks the filesystem whether a path exists before using it.
+> **A patch release: one file-handle defect and four security sinks, no API change.** A directory database now releases
+> every table file when it is disposed asynchronously, so `DatabaseFactory.ChangePassword` can rotate its master password
+> from the very process that opened it; and the engine no longer asks the filesystem whether a path exists before using
+> it — four SonarCloud `VULNERABILITY` findings, fixed at the sink.
 
 ### Fixed
 

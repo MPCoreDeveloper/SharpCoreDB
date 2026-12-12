@@ -323,3 +323,19 @@ service ("moving the sinks removes them").
   `master`; the gate is the evidence, not this paragraph. Read it with the commands in
   `.clinerules/40-definition-of-done.md`.
 
+## State 2026-12-12 (release 2.3.12): the gate is green, and the release that carries it also fixes issue #663
+
+Read of `api/qualitygates/project_status` on `master` before the 2.3.12 release push: **`status = OK`**, every condition
+`OK` — `new_reliability_rating = 1`, `new_security_rating = 1`, `new_maintainability_rating = 1`,
+`new_duplicated_lines_density = 0.7`, `new_security_hotspots_reviewed = 100` — and
+`api/issues/search?resolved=false&types=VULNERABILITY` **total = 0**. That is the state the 2.3.12 packages ship from: the
+four sinks above are in the released code, not only on `master`.
+
+2.3.12 also carries the directory-dispose fix (issue #663): `IDatabase.DisposeAsync()` now closes `Services.Storage`'s
+cached `<table>.dat`/`<table>.ovf` handles, so `DatabaseFactory.ChangePassword` can swap the folder in the process that
+opened the database. Evidence measured in that session: `DirectoryDisposeReleaseTests` **6 cases, 5 red with the handle
+closing removed** (the handle case naming both `welcome.dat` and `welcome.ovf`), `DirectorySwapRetryTests` **6 unit
+cases** (with `DirectorySwapAttempts = 1`, exactly the two retry-dependent cases fail), core suite **3 576 / 0 failed /
+1 skipped**, server integration **408 / 0 / 0**, `SharpCoreDB.CI.slnf` **0 errors**. The change adds no sink: the error
+path names the directory it tried to rename and nothing enumerates or probes a caller-supplied path.
+

@@ -1,6 +1,6 @@
-# SharpCoreDB.EventSourcing 2.3.11
+# SharpCoreDB.EventSourcing 2.3.12
 
-> Current package version **2.3.11**; the release notes below describe the version they name.
+> Current package version **2.3.12**; the release notes below describe the version they name.
 Event store primitives for `SharpCoreDB`.
 
 

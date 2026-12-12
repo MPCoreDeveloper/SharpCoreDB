@@ -1,10 +1,13 @@
-# SharpCoreDB Feature Matrix (2.3.11)
+# SharpCoreDB Feature Matrix (2.3.12)
 
-> Consolidated feature coverage by package, current for **2.3.11** (`master`, net11.0 / C# 15);
+> Consolidated feature coverage by package, current for **2.3.12** (`master`, net11.0 / C# 15);
 > the v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
-> Status at 2.3.11 (2026-12-11): core suite **3 561 / 0 failed / 1 skipped**, server integration
+> Status at 2.3.12 (2026-12-12): core suite **3 576 / 0 failed / 1 skipped**, server integration
 > **408 / 0 / 0**, `SharpCoreDB.CI.slnf` **0 errors** ·
 > Native AOT smoke verified (exit 0) · no deprecated, vulnerable or outdated package in `SharpCoreDB.sln`.
+> 2.3.12 is a patch release: a directory database is fully released on `DisposeAsync`, so the folder swap behind
+> `DatabaseFactory.ChangePassword` works in the process that opened the database (issue #663), and the four SonarCloud
+> sinks are fixed (no path-existence probe anywhere in the engine) — see [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.12]`.
 > 2.3.11 adds the procedure metadata contract (both SQL views, gRPC, REST and the ADO.NET `Views`/`Procedures`
 > collections), the embedded backup API and the client's typed backup operations — see [`CHANGELOG.md`](CHANGELOG.md) ›
 > `[2.3.11]`.
@@ -141,11 +144,11 @@
 
 ## Quality and compatibility summary
 
-- **3 561 core tests / 0 failures / 1 skipped** on `master` (server integration **408 / 0 / 0**) at 2.3.11
+- **3 576 core tests / 0 failures / 1 skipped** on `master` (server integration **408 / 0 / 0**) at 2.3.12
 - **Native AOT smoke test** publishes and runs successfully (CREATE/INSERT/query/StructRow/reopen, exit 0)
 - 2.x is **drop-in backward compatible** with 1.9.x — no public API breaking changes; 2.3.x add
   members and proto fields, they remove none
-- **.NET 11 / C# 15 is the `master` line (2.3.11)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
+- **.NET 11 / C# 15 is the `master` line (2.3.12)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
 - **A studio consumes it end to end:** SCDMS pins the 2.3.x packages and every contract it advertises is verified —
   see [`SCDMS.md`](SCDMS.md)
 
