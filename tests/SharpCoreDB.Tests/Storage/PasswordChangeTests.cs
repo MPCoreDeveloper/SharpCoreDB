@@ -106,7 +106,8 @@ public sealed class PasswordChangeTests : IDisposable
             (seeded as IDisposable)?.Dispose();
         }
 
-        Assert.True(_factory.ChangePassword(path, "old-password", "new-password").Success);
+        var change = _factory.ChangePassword(path, "old-password", "new-password");
+        Assert.True(change.Success, change.ErrorMessage);
 
         var reopened = _factory.Create(path, "new-password");
         try

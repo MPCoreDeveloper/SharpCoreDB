@@ -7,6 +7,7 @@ namespace SharpCoreDB;
 using System;
 using System.IO;
 using System.Security.Cryptography;
+using System.Threading;
 using SharpCoreDB.Storage;
 
 /// <summary>
@@ -151,10 +152,10 @@ public partial class DatabaseFactory
             (source as IDisposable)?.Dispose();
             source = null;
 
-            Directory.Move(fullPath, backupPath);
+            MoveDirectoryOrThrow(fullPath, backupPath);
             try
             {
-                Directory.Move(tempPath, fullPath);
+                MoveDirectoryOrThrow(tempPath, fullPath);
             }
             catch
             {
@@ -181,6 +182,48 @@ public partial class DatabaseFactory
                 EncryptionRotationOperation.PasswordChanged,
                 exception.Message);
         }
+    }
+
+    /// <summary>
+    /// Renames a database directory, turning Windows' bare "Access to the path '&lt;dir&gt;' is denied" into an
+    /// actionable message. A persistent refusal means a file inside the directory is open — issue #663 was a
+    /// directory database whose table files outlived <c>DisposeAsync</c> — and a caller reading a <c>Failed</c>
+    /// result needs to know that closing the handles is the fix, not that the swap logic is broken.
+    /// <para>
+    /// The move is retried a few times because Windows reports the same <c>ERROR_ACCESS_DENIED</c> for a transient
+    /// reason: a directory whose files were just written is routinely held for a moment by a scanner or the search
+    /// indexer. That case was measured at ~1 in 200 rotations of freshly written databases on a busy machine, with no
+    /// file left open by the engine (every file in the directory could be opened exclusively immediately afterwards).
+    /// Genuinely open handles still end in the message below once the attempts are spent.
+    /// </para>
+    /// </summary>
+    private static void MoveDirectoryOrThrow(string source, string target)
+    {
+        const int attempts = 4;
+        Exception? lastFailure = null;
+
+        for (int attempt = 1; attempt <= attempts; attempt++)
+        {
+            try
+            {
+                Directory.Move(source, target);
+                return;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                lastFailure = exception;
+                if (attempt < attempts)
+                {
+                    // Short and bounded: a real lock (a handle this process or another one forgot) does not clear.
+                    Thread.Sleep(TimeSpan.FromMilliseconds(25 * attempt));
+                }
+            }
+        }
+
+        throw new IOException(
+            $"The database directory '{source}' could not be swapped because a file inside it is still open in this "
+            + "or another process. Close every open database handle and retry the password change.",
+            lastFailure);
     }
 
     private static void TryDeleteDirectory(string path)

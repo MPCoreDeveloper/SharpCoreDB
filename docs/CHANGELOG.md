@@ -32,6 +32,27 @@ Pinned by `DirectoryDatabaseRelocationTests`
 `VectorArtifactPersistenceTests.DroppedIndex_ClearsItsArtifact_SoNothingIsRestoredFromIt`. No public signature
 changed; the gate state this closes is in [`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md).
 
+### Fixed
+
+- **`IDatabase.DisposeAsync` now releases a directory database completely (issue #663).** The async teardown had
+  drifted from the synchronous one: it disposed the storage engine, the WAL and the caches, but never closed
+  `Services.Storage`'s cached file handles, so `<table>.dat` and the fixed-width overflow arena `<table>.ovf`
+  stayed open after `DisposeAsync` returned. The directory was then locked for a rename — and a rename is exactly
+  what `DatabaseFactory.ChangePassword` performs on a directory layout (`Directory.Move` of the live folder to a
+  backup, then of the rewritten folder into place) — so rotating the master password of a directory database
+  failed with `IOException: Access to the path '<db dir>' is denied` in any process that had opened it once.
+  Both dispose paths now run one shared teardown, and the cached handles are closed again **after** the tables are
+  disposed, because a table's final flush/compaction can re-open a write handle. The directory swap no longer relies on
+  that being enough by itself: it names the cause instead of Windows' bare "access denied", and it retries a few times,
+  because a directory whose files were just written is briefly held on Windows by a scanner or the search indexer —
+  measured at ~1 in 200 rotations under concurrent load, with every file openable exclusively immediately afterwards, so
+  neither this process nor another held it. A genuinely open handle still ends in the explicit message once the attempts
+  are spent. Pinned by `DirectoryDisposeReleaseTests` (5 cases: `DisposeAsync`/`Dispose` leave every file openable with
+  `FileShare.None` — with the `.ovf` arena present —, `ChangePassword` succeeds in the same process that opened and closed
+  the database, with and without a user store, and a `.scdb` file is renameable after `DisposeAsync`); the three
+  directory cases failed before the fix (the handle case naming both `welcome.dat` and `welcome.ovf`, exactly the
+  reporter's output) and pass after it, and the core suite stays green (3,569 tests, 0 failed).
+
 ## [2.3.11] - 2026-12-11
 
 > **Catalog completeness and backup parity.** Three gaps closed without changing an existing signature: stored

@@ -967,37 +967,14 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
     {
         if (_disposed) return;
 
-        if (!isReadOnly)
-        {
-            try
-            {
-                SaveMetadata();
-            }
-            catch (Exception ex)
-            {
-#if DEBUG
-                System.Diagnostics.Debug.WriteLine($"[SharpCoreDB] Failed to save metadata during DisposeAsync: {ex.Message}");
-#endif
-                _ = ex;
-            }
-        }
+        PersistBeforeDispose();
 
         if (_storageProvider is not null)
         {
             await _storageProvider.DisposeAsync().ConfigureAwait(false);
         }
 
-        storageEngine?.Dispose();
-        groupCommitWal?.Dispose();
-        pageCache?.Clear(false, null);
-        queryCache?.Clear();
-        ClearPlanCache();
-
-        // ✅ B6: flush + release each table's storage engine (see the sync Dispose path).
-        foreach (var table in tables.Values.OfType<Table>())
-        {
-            try { table.Dispose(); } catch { /* best-effort */ }
-        }
+        ReleaseManagedResources();
 
         _disposed = true;
         GC.SuppressFinalize(this);
@@ -1013,48 +990,78 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
 
         if (disposing)
         {
-            if (!isReadOnly)
-            {
-                try
-                {
-                    // The index is complete here and the storage is still open, so the artifact can be written before the
-                    // handles close.
-                    PersistVectorArtifacts();
-                    SaveMetadata();
-                }
-                catch (Exception ex)
-                {
-#if DEBUG
-                    System.Diagnostics.Debug.WriteLine($"[SharpCoreDB] Failed to save metadata during dispose: {ex.Message}");
-#endif
-                    _ = ex;
-                }
-            }
-
-            // ✅ Close cached read handles so temp directories can be deleted on Windows.
-            (storage as Services.Storage)?.CloseReadHandles();
+            PersistBeforeDispose();
 
             // ✅ SCDB Phase 1: Dispose storage provider if using SCDB mode
             _storageProvider?.Dispose();
-            
-            // ✅ UNIFIED: Dispose storage engine if available
-            // This ensures all resources are released properly
-            storageEngine?.Dispose();
-            groupCommitWal?.Dispose();  // ✅ Dispose GroupCommitWAL if it was created
-            pageCache?.Clear(false, null);
-            queryCache?.Clear();
-            ClearPlanCache();  // ✅ Clear query plan cache on disposal
 
-            // ✅ B6: flush + release each table's storage engine so pending page-based writes are
-            // persisted. A single INSERT/UPDATE never flushes the page cache, so without this a
-            // reopened PageBased table returned zero rows (data loss on dispose).
-            foreach (var table in tables.Values.OfType<Table>())
-            {
-                try { table.Dispose(); } catch { /* best-effort */ }
-            }
+            ReleaseManagedResources();
         }
 
         _disposed = true;
+    }
+
+    /// <summary>
+    /// Writes the vector artifacts and the metadata one last time, while the storage is still open.
+    /// </summary>
+    private void PersistBeforeDispose()
+    {
+        if (isReadOnly)
+        {
+            return;
+        }
+
+        try
+        {
+            // The index is complete here and the storage is still open, so the artifact can be written before the
+            // handles close.
+            PersistVectorArtifacts();
+            SaveMetadata();
+        }
+        catch (Exception ex)
+        {
+#if DEBUG
+            System.Diagnostics.Debug.WriteLine($"[SharpCoreDB] Failed to save metadata during dispose: {ex.Message}");
+#endif
+            _ = ex;
+        }
+    }
+
+    /// <summary>
+    /// Releases everything this instance holds open: the cached table-file handles, the storage engine and WAL, the
+    /// caches, and every table's storage engine.
+    /// <para>
+    /// Both <see cref="Dispose(bool)"/> and <see cref="DisposeAsync"/> run this, because issue #663 was exactly the
+    /// two paths having drifted apart: the async path never closed the cached <c>&lt;table&gt;.dat</c> handles, so a
+    /// directory database stayed locked after <c>DisposeAsync</c> and could not be renamed — which is what
+    /// <see cref="DatabaseFactory.ChangePassword"/> does on a directory layout.
+    /// </para>
+    /// </summary>
+    private void ReleaseManagedResources()
+    {
+        // Close the cached read/write handles first so the table flush below starts from a clean slate.
+        (storage as Services.Storage)?.CloseReadHandles();
+
+        // ✅ UNIFIED: Dispose storage engine if available
+        // This ensures all resources are released properly
+        storageEngine?.Dispose();
+        groupCommitWal?.Dispose();  // ✅ Dispose GroupCommitWAL if it was created
+        pageCache?.Clear(false, null);
+        queryCache?.Clear();
+        ClearPlanCache();  // ✅ Clear query plan cache on disposal
+
+        // ✅ B6: flush + release each table's storage engine so pending page-based writes are
+        // persisted. A single INSERT/UPDATE never flushes the page cache, so without this a
+        // reopened PageBased table returned zero rows (data loss on dispose).
+        foreach (var table in tables.Values.OfType<Table>())
+        {
+            try { table.Dispose(); } catch { /* best-effort */ }
+        }
+
+        // ✅ Close the handles again: a table's dispose compacts deferred deletes and flushes its engine, and that
+        // flush goes through the same cached write handles — so a handle can be re-opened during the loop above and
+        // must not outlive the dispose. This is what keeps `<table>.dat`/`<table>.ovf` free for a directory rename.
+        (storage as Services.Storage)?.CloseReadHandles();
     }
 
     /// <summary>
