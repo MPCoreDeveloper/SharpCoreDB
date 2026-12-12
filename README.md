@@ -713,7 +713,7 @@ dotnet add package SharpCoreDB.Client --version 2.3.11
 
 ## Available NuGet packages
 
-### v2.3.9 — current release (`master`, net11.0 / C# 15)
+### v2.3.11 — current release (`master`, net11.0 / C# 15)
 
 ```bash
 # Core
