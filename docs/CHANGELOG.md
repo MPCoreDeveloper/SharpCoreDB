@@ -25,11 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   because a directory whose files were just written is briefly held on Windows by a scanner or the search indexer —
   measured at ~1 in 200 rotations under concurrent load, with every file openable exclusively immediately afterwards, so
   neither this process nor another held it. A genuinely open handle still ends in the explicit message once the attempts
-  are spent. Pinned by `DirectoryDisposeReleaseTests` (5 cases: `DisposeAsync`/`Dispose` leave every file openable with
-  `FileShare.None` — with the `.ovf` arena present —, `ChangePassword` succeeds in the same process that opened and closed
-  the database, with and without a user store, and a `.scdb` file is renameable after `DisposeAsync`); the three
-  directory cases failed before the fix (the handle case naming both `welcome.dat` and `welcome.ovf`, exactly the
-  reporter's output) and pass after it, and the core suite stays green (3,569 tests, 0 failed).
+  are spent. Pinned by `DirectoryDisposeReleaseTests` (6 cases: `DisposeAsync`/`Dispose` leave every file openable with
+  `FileShare.None` — with the `.ovf` arena present —, the folder rename itself, `ChangePassword` succeeds in the same
+  process that opened and closed the database, with and without a user store, and a `.scdb` file is renameable after
+  `DisposeAsync`); the three directory cases failed before the fix (the handle case naming both `welcome.dat` and
+  `welcome.ovf`, exactly the reporter's output) and pass after it. The retry's own contract — attempt count, growing
+  pause, only IO refusals retried, and everything the final message has to name — is unit-tested by
+  `DirectorySwapRetryTests` (6 cases; with the retry disabled, exactly the two retry-dependent cases fail). Core suite
+  stays green (3,576 tests, 0 failed).
 
 ### Security
 

@@ -84,6 +84,30 @@ public sealed class DirectoryDisposeReleaseTests : IDisposable
     }
 
     [Fact]
+    public async Task DisposeAsync_DirectoryDatabase_LeavesTheFolderRenameable()
+    {
+        // The reporter's own step, and the operation ChangePassword's directory swap needs: a rename of the folder.
+        // The probe case above checks every file; this one checks the folder-level operation end to end.
+        var dbPath = Path.Combine(_root, "renamable-db");
+        await OpenInsertAndDisposeAsync(dbPath, "pw");
+
+        var renamed = dbPath + ".renamed";
+        Directory.Move(dbPath, renamed);
+        Directory.Move(renamed, dbPath);
+
+        // ...and the database is still the database it was, not just an unlocked folder.
+        var reopened = _factory.Create(dbPath, "pw");
+        try
+        {
+            Assert.Single(reopened.ExecuteQuery("SELECT id FROM welcome WHERE id = 1"));
+        }
+        finally
+        {
+            (reopened as IDisposable)?.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task ChangePassword_DirectoryDatabaseOpenedEarlierInTheSameProcess_Succeeds()
     {
         var dbPath = Path.Combine(_root, "rotate-db");

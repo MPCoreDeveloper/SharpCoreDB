@@ -197,16 +197,40 @@ public partial class DatabaseFactory
     /// Genuinely open handles still end in the message below once the attempts are spent.
     /// </para>
     /// </summary>
-    private static void MoveDirectoryOrThrow(string source, string target)
+    /// <summary>How many times a directory rename is attempted before the refusal is surfaced.</summary>
+    internal const int DirectorySwapAttempts = 4;
+
+    private static void MoveDirectoryOrThrow(string source, string target) =>
+        MoveWithRetry(Directory.Move, source, target, DirectorySwapAttempts, Thread.Sleep);
+
+    /// <summary>
+    /// Runs <paramref name="move"/> up to <paramref name="attempts"/> times, pausing <paramref name="pause"/>
+    /// milliseconds between attempts, and turns a persistent refusal into the actionable <see cref="IOException"/>
+    /// documented on <see cref="MoveDirectoryOrThrow"/>.
+    /// <para>
+    /// Split from the filesystem call on purpose: the retry contract is the part worth a unit test, and a real scanner
+    /// holding a directory for an unpredictable moment is not something a test can schedule. The engine-level cases in
+    /// <c>DirectoryDisposeReleaseTests</c> cover the real path.
+    /// </para>
+    /// </summary>
+    internal static void MoveWithRetry(
+        Action<string, string> move,
+        string source,
+        string target,
+        int attempts,
+        Action<int> pause)
     {
-        const int attempts = 4;
+        ArgumentNullException.ThrowIfNull(move);
+        ArgumentNullException.ThrowIfNull(pause);
+        ArgumentOutOfRangeException.ThrowIfLessThan(attempts, 1);
+
         Exception? lastFailure = null;
 
         for (int attempt = 1; attempt <= attempts; attempt++)
         {
             try
             {
-                Directory.Move(source, target);
+                move(source, target);
                 return;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -215,7 +239,7 @@ public partial class DatabaseFactory
                 if (attempt < attempts)
                 {
                     // Short and bounded: a real lock (a handle this process or another one forgot) does not clear.
-                    Thread.Sleep(TimeSpan.FromMilliseconds(25 * attempt));
+                    pause(25 * attempt);
                 }
             }
         }
