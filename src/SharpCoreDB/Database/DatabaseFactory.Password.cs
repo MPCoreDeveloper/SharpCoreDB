@@ -7,6 +7,7 @@ namespace SharpCoreDB;
 using System;
 using System.IO;
 using System.Security.Cryptography;
+using System.Threading;
 using SharpCoreDB.Storage;
 
 /// <summary>
@@ -151,10 +152,10 @@ public partial class DatabaseFactory
             (source as IDisposable)?.Dispose();
             source = null;
 
-            Directory.Move(fullPath, backupPath);
+            MoveDirectoryOrThrow(fullPath, backupPath);
             try
             {
-                Directory.Move(tempPath, fullPath);
+                MoveDirectoryOrThrow(tempPath, fullPath);
             }
             catch
             {
@@ -181,6 +182,72 @@ public partial class DatabaseFactory
                 EncryptionRotationOperation.PasswordChanged,
                 exception.Message);
         }
+    }
+
+    /// <summary>
+    /// Renames a database directory, turning Windows' bare "Access to the path '&lt;dir&gt;' is denied" into an
+    /// actionable message. A persistent refusal means a file inside the directory is open — issue #663 was a
+    /// directory database whose table files outlived <c>DisposeAsync</c> — and a caller reading a <c>Failed</c>
+    /// result needs to know that closing the handles is the fix, not that the swap logic is broken.
+    /// <para>
+    /// The move is retried a few times because Windows reports the same <c>ERROR_ACCESS_DENIED</c> for a transient
+    /// reason: a directory whose files were just written is routinely held for a moment by a scanner or the search
+    /// indexer. That case was measured at ~1 in 200 rotations of freshly written databases on a busy machine, with no
+    /// file left open by the engine (every file in the directory could be opened exclusively immediately afterwards).
+    /// Genuinely open handles still end in the message below once the attempts are spent.
+    /// </para>
+    /// </summary>
+    /// <summary>How many times a directory rename is attempted before the refusal is surfaced.</summary>
+    internal const int DirectorySwapAttempts = 4;
+
+    private static void MoveDirectoryOrThrow(string source, string target) =>
+        MoveWithRetry(Directory.Move, source, target, DirectorySwapAttempts, Thread.Sleep);
+
+    /// <summary>
+    /// Runs <paramref name="move"/> up to <paramref name="attempts"/> times, pausing <paramref name="pause"/>
+    /// milliseconds between attempts, and turns a persistent refusal into the actionable <see cref="IOException"/>
+    /// documented on <see cref="MoveDirectoryOrThrow"/>.
+    /// <para>
+    /// Split from the filesystem call on purpose: the retry contract is the part worth a unit test, and a real scanner
+    /// holding a directory for an unpredictable moment is not something a test can schedule. The engine-level cases in
+    /// <c>DirectoryDisposeReleaseTests</c> cover the real path.
+    /// </para>
+    /// </summary>
+    internal static void MoveWithRetry(
+        Action<string, string> move,
+        string source,
+        string target,
+        int attempts,
+        Action<int> pause)
+    {
+        ArgumentNullException.ThrowIfNull(move);
+        ArgumentNullException.ThrowIfNull(pause);
+        ArgumentOutOfRangeException.ThrowIfLessThan(attempts, 1);
+
+        Exception? lastFailure = null;
+
+        for (int attempt = 1; attempt <= attempts; attempt++)
+        {
+            try
+            {
+                move(source, target);
+                return;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                lastFailure = exception;
+                if (attempt < attempts)
+                {
+                    // Short and bounded: a real lock (a handle this process or another one forgot) does not clear.
+                    pause(25 * attempt);
+                }
+            }
+        }
+
+        throw new IOException(
+            $"The database directory '{source}' could not be swapped because a file inside it is still open in this "
+            + "or another process. Close every open database handle and retry the password change.",
+            lastFailure);
     }
 
     private static void TryDeleteDirectory(string path)

@@ -42,7 +42,7 @@ project left in this solution (`SharpCoreDB.sln` / `SharpCoreDB.slnx`).
 
 **Verified 2026-12-10** against SCDMS `1.x` (which pins **`SharpCoreDB` 2.3.6** for the engine, the ADO.NET
 provider, `SharpCoreDB.Client` and `SharpCoreDB.Aspire.Hosting`) and against this repository's `master`
-(`2.3.11`). SCDMS states its requirements in
+(`2.3.12`). SCDMS states its requirements in
 [ADR-0004](https://github.com/MPCoreDeveloper/SCDMS/blob/main/docs/adr/0004-capability-contract.md) and in
 `CapabilityContractBuilder`; this section maps each of them to the contract that serves it here.
 
@@ -83,12 +83,20 @@ Every method SCDMS can reach is implemented — `DatabaseService` overrides all 
    (#566, 2.3.6) and every removal path rolls the storage transaction back, with a 30-minute reaper for a client
    that vanishes (#563, 2.3.5).
 3. **The assembly identity is back on the line.** `AssemblyVersion` is `2.3.0.0` and `FileVersion` derives from the
-   package version (`2.3.11`) since 2.3.9; until then the identity was stale at `2.2.0.0` while `Version`/`FileVersion`
+   package version (`2.3.12`) since 2.3.9; until then the identity was stale at `2.2.0.0` while `Version`/`FileVersion`
    moved, which is why SCDMS resolves the engine version from the informational version first and keeps an embedded
    fallback (ADR-0004). The identity moves with a major.minor line, never with a patch, so a 2.3.x upgrade does not
    change what an already-compiled consumer's reference resolves to.
 
 ### What is in 2.3.10 and later
+
+**2.3.12 removes the studio's one password-rotation limitation.** Disposing a directory database asynchronously used to
+leave `<table>.dat`/`<table>.ovf` open, so `DatabaseFactory.ChangePassword` — which swaps the folder — failed with
+`Access to the path '<db dir>' is denied` in the very process that had opened the database (issue #663). Both dispose
+paths now release every handle, the swap reports the cause instead of a bare "access denied", and a transient Windows
+refusal is retried. A studio that rotates a directory database's master password through the embedded engine no longer
+needs the ADR-0006 known-limitation note; a process that keeps a database **open** still cannot rename its folder, by
+design.
 
 **2.3.11** adds the surface a studio's object explorer needs from the engine: stored procedures are readable everywhere
 (`IMetadataProvider.GetProcedures()`, `information_schema.routines`/`parameters`, gRPC

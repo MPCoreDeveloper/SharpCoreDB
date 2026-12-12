@@ -1,4 +1,4 @@
-# SharpCoreDB.Client 2.3.11
+# SharpCoreDB.Client 2.3.12
 .NET client library for `SharpCoreDB.Server` — the gRPC connection a studio, a service or a test harness uses.
 
 ## What's new in 2.3.x
@@ -33,7 +33,7 @@
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Client --version 2.3.11
+dotnet add package SharpCoreDB.Client --version 2.3.12
 ```
 
 ## Documentation

@@ -24,27 +24,32 @@ Use it when you need:
 - Fast embedded storage with **AES-256-GCM encryption** and ACID guarantees
 - A secure network database via **gRPC (HTTP/2 + HTTP/3)**
 - Built-in **vector search**, **advanced analytics**, and **GraphRAG/graph algorithms**
-- A production-focused stack validated by the core suite (**3 561 / 0 failed / 1 skipped**) and the server
-  integration suite (**408 / 0 / 0**) — measured 2026-12-11 — including the write-path regression gate and the
+- A production-focused stack validated by the core suite (**3 576 / 0 failed / 1 skipped**) and the server
+  integration suite (**408 / 0 / 0**) — measured 2026-12-12 — including the write-path regression gate and the
   reopen round-trip matrix
 
-> **Current release: v2.3.11 (2026-12-11) — the .NET 11 / C# 15 line, on `master`.** Three gaps closed without an
-> existing signature changing: **stored procedures reach every metadata consumer** (`IMetadataProvider.GetProcedures()`,
-> `information_schema.routines`/`parameters`, gRPC `GetSchema(include_procedures)`, REST `?includeProcedures=true`, and
-> now the ADO.NET `Views`/`Procedures` collections); the **embedded engine gets a real backup API**
-> (`DatabaseFactory.CreateBackup` with an honest `LogicalCopy`/`Snapshot` split instead of "close the app and copy the
-> folder"); and the **.NET client gets typed backup operations** over the connection's own channel and token. The
-> substance of the line remains the **catalog-persistence release** described below: a CHECK constraint, a view, a
-> stored procedure, an index definition — and the **built vector index itself** — survive a reopen on both storage
-> layouts; single-file storage enforces CHECK and `UNIQUE` indexes, hosts a user store and owns a vector optimizer for
-> the first time; a cross-layout migration is a real logical copy that takes both master passwords, and an existing
-> database's password can be changed in place. Validated by the core suite **3 561 / 0 failed / 1 skipped** and the
-> server integration suite **408 / 0 / 0** (2026-12-11).
-> Full notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.11]` · studio contract: [`docs/SCDMS.md`](docs/SCDMS.md).
+> **Current release: v2.3.12 (2026-12-12) — the .NET 11 / C# 15 line, on `master`.** A **patch release with one
+> behaviour fix and four security sinks closed**. A **directory** database now releases every table file when it is
+> disposed asynchronously, so `DatabaseFactory.ChangePassword` can rotate its master password from the very process
+> that opened it — the async teardown never closed the cached `<table>.dat`/`<table>.ovf` handles, so the folder swap
+> failed with `Access to the path '<db dir>' is denied` (issue #663). And the engine no longer asks the filesystem
+> whether a path exists before using it: the four SonarCloud `VULNERABILITY` findings (the metadata data-file path
+> oracle, the vector-artifact directory enumeration, `SingleFileStorageProvider.Open` and the four `Storage` read
+> members) are fixed at the sink. The substance of the line remains the **catalog-persistence release** described
+> below: a CHECK constraint, a view, a stored procedure, an index definition — and the **built vector index itself** —
+> survive a reopen on both storage layouts; single-file storage enforces CHECK and `UNIQUE` indexes, hosts a user store
+> and owns a vector optimizer for the first time; a cross-layout migration is a real logical copy that takes both
+> master passwords, and an existing database's password can be changed in place. Validated by the core suite
+> **3 576 / 0 failed / 1 skipped** and the server integration suite **408 / 0 / 0** (2026-12-12).
+> Full notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.12]` · studio contract: [`docs/SCDMS.md`](docs/SCDMS.md).
 >
 > **What changed between the 2.3.x versions** (per-version detail in
 > [`docs/CHANGELOG.md`](docs/CHANGELOG.md) and the release history in [`ROADMAP.md`](ROADMAP.md)):
 >
+> - **2.3.12 (2026-12-12) — the password-rotation fix and the security sinks.** `DisposeAsync` releases a directory
+>   database completely (issue #663), so the folder swap behind `DatabaseFactory.ChangePassword` works in the process
+>   that opened the database; the four SonarCloud vulnerabilities are fixed at the sink — no path-existence probe, no
+>   directory enumeration.
 > - **2.3.11 (2026-12-11) — catalog completeness and backup parity.** Procedures in the metadata contract (both
 >   layouts, both SQL views, gRPC + REST + ADO.NET), `DatabaseFactory.CreateBackup` with `LogicalCopy`/`Snapshot`, and
 >   typed backup operations in `SharpCoreDB.Client`.
@@ -193,13 +198,13 @@ Use it when you need:
 
 ## Requirements and the two release lines
 
-| | **v2.3.11 — this line (`master`)** | **v2.0.0.3 — parked line (`release/v2.0`)** |
+| | **v2.3.12 — this line (`master`)** | **v2.0.0.3 — parked line (`release/v2.0`)** |
 |---|---|---|
 | Target framework | `net11.0` only (every project under `src`) | `net10.0` |
 | Language | C# 15 (`LangVersion=15.0`, GA) | C# 14 |
 | SDK | .NET 11 GA, pinned in `global.json` (`11.0.100`, `rollForward: latestPatch`) | .NET 10 (`10.0.x`) |
 | Pipeline | `.github/workflows/ci.yml` | `.github/workflows/ci-net10.yml` |
-| Packages | `2.3.11` — the 28 packable projects under `src` | `2.0.0.3` |
+| Packages | `2.3.12` — the 28 packable projects under `src` | `2.0.0.3` |
 | Status | current release, receives new work | servicing only |
 
 - **Pick one line per solution.** The package references are line-specific: a `net10.0` project uses the
@@ -235,9 +240,28 @@ Use it when you need:
 
 ---
 
-## What's new in v2.3.11 (current release)
+## What's new in v2.3.12 (current release)
 
-**Catalog completeness and backup parity.** Three gaps closed, none of them changing an existing signature.
+**A patch release: one behaviour fix and four security sinks closed.** No public signature changed.
+
+- **A directory database is fully released on `DisposeAsync` (issue #663).** The asynchronous teardown never closed
+  `Services.Storage`'s cached file handles, so `<table>.dat` and the overflow arena `<table>.ovf` stayed open after
+  `DisposeAsync` returned — and `DatabaseFactory.ChangePassword`, whose directory path ends in `Directory.Move` of the
+  live folder, then failed with `Access to the path '<db dir>' is denied` in any process that had opened the database
+  once. Both dispose paths now run one shared teardown, the handles are closed again after the tables are disposed (a
+  table's final flush can re-open one), and the swap reports the cause — and retries a transient Windows refusal — rather
+  than a bare "access denied". Pinned by `DirectoryDisposeReleaseTests` (6 cases, three of them red before the fix) and
+  the retry's contract by `DirectorySwapRetryTests` (6 unit cases).
+- **Four `VULNERABILITY` findings fixed at the sink.** The engine no longer asks the filesystem whether a path exists
+  before using it: `Database.ResolveDataFilePath` resolves a metadata-supplied path against the directory that was
+  opened (and rewrites absolute paths on the next save), vector-artifact cleanup writes the "nothing here" marker instead
+  of enumerating `vec_*.bin` under the configured root, `SingleFileStorageProvider.Open` attempts `CreateNew`/`OpenOrCreate`
+  instead of `File.Exists`, and the four `Storage` read members return `null` on the missing-file exceptions the probe
+  used to catch. Pinned by `DirectoryDatabaseRelocationTests` and `VectorArtifactPersistenceTests`.
+- Both suites re-run for this release: core **3 576 / 0 failed / 1 skipped**, server integration **408 / 0 / 0**
+  (2026-12-12). Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.12]`.
+
+### v2.3.11 — catalog completeness and backup parity (2026-12-11)
 
 - **Stored procedures reach every metadata consumer.** The engine has persisted procedures since 2.3.9 and no client
   could read them back: `IMetadataProvider.GetProcedures()` (an additive default member) now returns
@@ -644,7 +668,7 @@ Headline changes, grouped by area. Everything below is in the shipped `2.1.0` pa
 ### 1) Embedded mode
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.11
+dotnet add package SharpCoreDB --version 2.3.12
 ```
 
 ```csharp
@@ -681,8 +705,8 @@ gRPC endpoint: `https://localhost:5001`
 Install client/server packages:
 
 ```bash
-dotnet add package SharpCoreDB.Server.Core --version 2.3.11
-dotnet add package SharpCoreDB.Client --version 2.3.11
+dotnet add package SharpCoreDB.Server.Core --version 2.3.12
+dotnet add package SharpCoreDB.Client --version 2.3.12
 ```
 
 > The server host is a standalone executable (`src/SharpCoreDB.Server`), distributed as the
@@ -713,47 +737,47 @@ dotnet add package SharpCoreDB.Client --version 2.3.11
 
 ## Available NuGet packages
 
-### v2.3.11 — current release (`master`, net11.0 / C# 15)
+### v2.3.12 — current release (`master`, net11.0 / C# 15)
 
 ```bash
 # Core
-dotnet add package SharpCoreDB --version 2.3.11
+dotnet add package SharpCoreDB --version 2.3.12
 
 # Server/client
-dotnet add package SharpCoreDB.Server.Core --version 2.3.11
-dotnet add package SharpCoreDB.Server.Protocol --version 2.3.11
-dotnet add package SharpCoreDB.Client --version 2.3.11
-dotnet add package SharpCoreDB.Client.Protocol --version 2.3.11
-dotnet add package SharpCoreDB.Data.Provider --version 2.3.11
+dotnet add package SharpCoreDB.Server.Core --version 2.3.12
+dotnet add package SharpCoreDB.Server.Protocol --version 2.3.12
+dotnet add package SharpCoreDB.Client --version 2.3.12
+dotnet add package SharpCoreDB.Client.Protocol --version 2.3.12
+dotnet add package SharpCoreDB.Data.Provider --version 2.3.12
 
 # Engines and extensions
-dotnet add package SharpCoreDB.Analytics --version 2.3.11
-dotnet add package SharpCoreDB.VectorSearch --version 2.3.11
-dotnet add package SharpCoreDB.Search --version 2.3.11
-dotnet add package SharpCoreDB.HybridSearch --version 2.3.11
-dotnet add package SharpCoreDB.Graph --version 2.3.11
-dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.11
-dotnet add package SharpCoreDB.Distributed --version 2.3.11
-dotnet add package SharpCoreDB.Provider.Sync --version 2.3.11
-dotnet add package SharpCoreDB.Provider.YesSql --version 2.3.11
-dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.11
-dotnet add package SharpCoreDB.Extensions --version 2.3.11
-dotnet add package SharpCoreDB.Identity --version 2.3.11
-dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.11
+dotnet add package SharpCoreDB.Analytics --version 2.3.12
+dotnet add package SharpCoreDB.VectorSearch --version 2.3.12
+dotnet add package SharpCoreDB.Search --version 2.3.12
+dotnet add package SharpCoreDB.HybridSearch --version 2.3.12
+dotnet add package SharpCoreDB.Graph --version 2.3.12
+dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.12
+dotnet add package SharpCoreDB.Distributed --version 2.3.12
+dotnet add package SharpCoreDB.Provider.Sync --version 2.3.12
+dotnet add package SharpCoreDB.Provider.YesSql --version 2.3.12
+dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.12
+dotnet add package SharpCoreDB.Extensions --version 2.3.12
+dotnet add package SharpCoreDB.Identity --version 2.3.12
+dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.12
 
 # Optional architecture packages
-dotnet add package SharpCoreDB.EventSourcing --version 2.3.11
-dotnet add package SharpCoreDB.Projections --version 2.3.11
-dotnet add package SharpCoreDB.CQRS --version 2.3.11
+dotnet add package SharpCoreDB.EventSourcing --version 2.3.12
+dotnet add package SharpCoreDB.Projections --version 2.3.12
+dotnet add package SharpCoreDB.CQRS --version 2.3.12
 
 # Optional functional adapters
-dotnet add package SharpCoreDB.Functional --version 2.3.11
-dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.11
-dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.11
-dotnet add package SharpCoreDB.Functional.Linq2DB --version 2.3.11
+dotnet add package SharpCoreDB.Functional --version 2.3.12
+dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.12
+dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.12
+dotnet add package SharpCoreDB.Functional.Linq2DB --version 2.3.12
 
 # Hosting and tooling
-dotnet add package SharpCoreDB.Aspire.Hosting --version 2.3.11
+dotnet add package SharpCoreDB.Aspire.Hosting --version 2.3.12
 ```
 
 > The 28 commands above are the complete packable set of this line. **`2.3.0` is a stable release**, so
