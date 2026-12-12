@@ -464,11 +464,10 @@ public sealed class SingleFileStorageProvider : IStorageProvider
             filePath += ".scdb";
         }
 
-        // Create or open file
-        var fileMode = options.CreateImmediately && !File.Exists(filePath) 
-            ? FileMode.CreateNew 
-            : FileMode.OpenOrCreate;
-
+        // Create or open the file. `CreateImmediately` means "a fresh file when there is none", which used to be decided
+        // by asking File.Exists first: that both races another process (the file can appear between the check and the
+        // create) and answers a caller who supplies the path whether an arbitrary file exists. The create is attempted
+        // instead, and an existing file falls through to open.
         var fileOptions = FileOptions.RandomAccess;
         if (options.UseUnbufferedIO)
         {
@@ -476,13 +475,41 @@ public sealed class SingleFileStorageProvider : IStorageProvider
             // For now, use RandomAccess which hints to OS
         }
 
-        var fileStream = new FileStream(
-            filePath,
-            fileMode,
-            FileAccess.ReadWrite,
-            options.FileShareMode,
-            bufferSize: 0, // Unbuffered
-            fileOptions);
+        FileStream fileStream;
+        if (options.CreateImmediately)
+        {
+            try
+            {
+                fileStream = new FileStream(
+                    filePath,
+                    FileMode.CreateNew,
+                    FileAccess.ReadWrite,
+                    options.FileShareMode,
+                    bufferSize: 0, // Unbuffered
+                    fileOptions);
+            }
+            catch (IOException)
+            {
+                // The file is already there (or its directory is not, in which case this second attempt reports it).
+                fileStream = new FileStream(
+                    filePath,
+                    FileMode.OpenOrCreate,
+                    FileAccess.ReadWrite,
+                    options.FileShareMode,
+                    bufferSize: 0, // Unbuffered
+                    fileOptions);
+            }
+        }
+        else
+        {
+            fileStream = new FileStream(
+                filePath,
+                FileMode.OpenOrCreate,
+                FileAccess.ReadWrite,
+                options.FileShareMode,
+                bufferSize: 0, // Unbuffered
+                fileOptions);
+        }
 
         ScdbFileHeader header;
         byte[]? dekForNewFile;

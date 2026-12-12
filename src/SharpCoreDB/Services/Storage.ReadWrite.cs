@@ -51,12 +51,27 @@ public partial class Storage
     {
         path = Path.GetFullPath(path);
 
-        if (!File.Exists(path))
+        byte[] data;
+        try
+        {
+            data = File.ReadAllBytes(path);
+        }
+        catch (FileNotFoundException)
         {
             return null;
         }
+        catch (DirectoryNotFoundException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // A directory, or a file this process may not read. The File.Exists probe this replaced answered "not
+            // there" for both, and callers already treat that as a missing file — and it cost a filesystem oracle,
+            // i.e. an existence test on whatever path the caller supplied.
+            return null;
+        }
 
-        var data = File.ReadAllBytes(path);
         try
         {
             if (this.noEncryption)
@@ -84,19 +99,32 @@ public partial class Storage
     /// <inheritdoc />
     public byte[]? ReadBytes(string path, bool noEncrypt)
     {
-        if (!File.Exists(path))
-        {
-            return null;
-        }
-
         byte[] fileData;
         // B7: open with FileShare.ReadWrite so the cached write handle (in-place overwrites) can
         // coexist with full-file reads. File.ReadAllBytes defaults to FileShare.Read, which fails
         // while a write handle is open.
-        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        //
+        // The open is also what decides whether the file is there. A File.Exists probe first (what this used to do)
+        // is a filesystem oracle — it answers an existence question about any path the caller supplies — and it
+        // races a writer that creates or removes the file between the probe and the open.
+        try
         {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             fileData = new byte[fs.Length];
             fs.ReadExactly(fileData);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // A directory, or a file this process may not read: the probe answered "not there" for both.
+            return null;
         }
 
         var effectiveNoEncrypt = noEncrypt || this.noEncryption;
@@ -190,14 +218,9 @@ public partial class Storage
             FlushPendingAppends();
         }
 
-        if (!File.Exists(path))
-        {
-            return null;
-        }
-
-        // Plaintext (and every legacy layout): the buffer IS the file, so the buffer offset is already
-        // the physical offset and the caller needs no map. Gated on the magic header (not on
-        // AreRecordsEncrypted) to stay recursion-free with ReadBytes.
+        // No existence probe here: the plaintext branch answers through ReadBytes (which opens the file and reports a
+        // missing one), and FileHasEncryptedHeader answers "no" for a file that is not there. A probe would be the
+        // filesystem oracle the other read paths just lost.
         if (noEncrypt || this.noEncryption || !FileHasEncryptedHeader(path))
         {
             return ReadBytes(path, noEncrypt);
@@ -240,11 +263,6 @@ public partial class Storage
     /// <inheritdoc />
     public string? ReadMemoryMapped(string path)
     {
-        if (!File.Exists(path))
-        {
-            return null;
-        }
-
         byte[]? pooledBuffer = null;
         try
         {
@@ -267,6 +285,20 @@ public partial class Storage
                 var plain = this.crypto.Decrypt(this.key, dataArray);
                 return Encoding.UTF8.GetString(plain);
             }
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // A directory, or a file this process may not read: the File.Exists probe this replaced answered
+            // "not there" for both.
+            return null;
         }
         finally
         {

@@ -144,15 +144,21 @@ public partial class Database
     /// Resolves a table's persisted data-file path against the directory that was opened.
     /// </summary>
     /// <param name="recorded">The path stored in the metadata document.</param>
-    /// <returns>
-    /// The path to use for this handle: the file inside the opened directory when it is there (or when nothing exists yet).
-    /// </returns>
+    /// <returns>The path to use for this handle: the file of that name inside the opened directory.</returns>
     /// <remarks>
-    /// Directory metadata records an <b>absolute</b> data-file path per table, captured when the table was created. A
-    /// database folder that was copied or moved elsewhere therefore pointed every table at the old location — the copy read
-    /// the original's file, and a write through the copy landed in it. The data file belongs to the directory that was
-    /// opened; the recorded path is only trusted when it is the one file that exists (a database still where it was
-    /// created, opened through a different path spelling).
+    /// <para>
+    /// Directory metadata used to record an <b>absolute</b> data-file path per table, captured when the table was created.
+    /// A database folder that was copied or moved elsewhere therefore pointed every table at the old location — the copy
+    /// read the original's file, and a write through the copy landed in it. The data file belongs to the directory that
+    /// was opened, so only the recorded <b>file name</b> survives this method.
+    /// </para>
+    /// <para>
+    /// It deliberately asks the filesystem nothing. The earlier form chose between the two paths with
+    /// <see cref="File.Exists(string)"/> and fell back to the recorded path when the file was only there, which is a
+    /// filesystem oracle: it lets a recorded value probe for the existence of an arbitrary path, and it is what let a
+    /// copy read a file outside its own folder. A database written by an older build keeps working (its data files sit
+    /// in the folder, under the name recorded), and the next save rewrites the value in its relative form.
+    /// </para>
     /// </remarks>
     internal string ResolveDataFilePath(string recorded)
     {
@@ -167,8 +173,7 @@ public partial class Database
             return recorded;
         }
 
-        var inOpenedDirectory = Path.Combine(_dbPath, fileName);
-        return File.Exists(inOpenedDirectory) || !File.Exists(recorded) ? inOpenedDirectory : recorded;
+        return Path.Combine(_dbPath, fileName);
     }
 
     /// <summary>

@@ -13,6 +13,11 @@ in `docs/` (start at `docs/INDEX.md`); the live performance mission is
 
 - Never force-push, rewrite history, delete the worklog, change `global.json`, modify release/version
   metadata or package versions, or pack/publish.
+- **A project is only finished when Sonar is green.** A green build, suite and smoke test are necessary,
+  not sufficient: the SonarCloud quality gate on the branch/PR must read `OK` with every condition, the
+  three ratings at A, **0 open vulnerabilities** and every hotspot reviewed. A red gate is a defect to
+  fix in the same session — the working and non-working routes are in
+  `.clinerules/40-definition-of-done.md`, never weaken a guarantee to clear a finding.
 - Never disable encryption to win, and never trade durability — WAL semantics, crash-consistency and
   the reopen round-trip matrix stay green (Brief §11).
 - Never flip the fixed-width layout default: it is a measured −24% regression on the PK-less shape
@@ -69,6 +74,12 @@ in `docs/` (start at `docs/INDEX.md`); the live performance mission is
   `--configfile NuGet.Config /p:UseLocalProjectReferences=true`.
 - Coverage floor is 18% (codecov allows up to a 2% project drop; 50% of new lines in a PR must be
   covered). Verify it before calling work ready for commit.
+- **Read the SonarCloud gate before calling anything done** (the rule: `.clinerules/40-definition-of-done.md`):
+  `(Invoke-RestMethod 'https://sonarcloud.io/api/qualitygates/project_status?projectKey=MPCoreDeveloper_SharpCoreDB').projectStatus`
+  for the verdict and its conditions, `api/issues/search?...&resolved=false&types=VULNERABILITY` for the
+  open vulnerabilities, and `...&sinceLeakPeriod=true` for the new-code window a PR is judged by. Add
+  `&pullRequest=<n>` to read a PR before merging — automatic analysis only re-reads `master` after the
+  push, so a green PR is the evidence that ships.
 
 ## Conventions that differ from defaults
 

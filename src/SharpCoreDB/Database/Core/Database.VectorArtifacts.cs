@@ -8,6 +8,7 @@ namespace SharpCoreDB;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using SharpCoreDB.DataStructures;
 using SharpCoreDB.Interfaces;
 using SharpCoreDB.Storage;
@@ -125,14 +126,16 @@ public partial class Database
             }
         }
 
-        foreach (var path in Directory.EnumerateFiles(_dbPath, VectorArtifactPrefix + "*" + VectorArtifactExtension))
+        // The database has no such index any more: an empty file is the "nothing here" marker, because IStorage has no
+        // delete of its own. The names come from what this handle knows — the artifacts it built or restored — and never
+        // from a listing of the database directory. Enumerating that directory was a filesystem oracle on the configured
+        // root, and the file it returned was then written through: the sink, not the sanitizer, is what has to go. An
+        // orphan left behind by a crash (written, then the process died before this pass) is ignored by the restore, which
+        // only walks declared indexes, so it costs a file and never a wrong neighbour.
+        foreach (var stale in _vectorIndexFingerprints.Keys.Where(name => !live.Contains(name)).ToList())
         {
-            if (!live.Contains(Path.GetFileName(path)))
-            {
-                // The database has no such index any more: an empty file is the "nothing here" marker, because IStorage has no
-                // delete of its own.
-                this.storage.WriteBytes(path, []);
-            }
+            this.storage.WriteBytes(Path.Combine(_dbPath, stale), []);
+            _vectorIndexFingerprints.Remove(stale);
         }
     }
 
