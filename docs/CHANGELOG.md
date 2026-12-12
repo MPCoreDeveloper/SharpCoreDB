@@ -5,6 +5,33 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+> **Security hardening, no API change.** Four SonarCloud `VULNERABILITY` findings were real and are fixed at the sink:
+> the engine no longer asks the filesystem whether a path exists before using it.
+
+### Security
+
+- **A recorded data-file path can no longer leave the database directory.** `Database.ResolveDataFilePath` reduced a
+  metadata-supplied path to its file name and resolves it against the directory that was opened; it used to prefer
+  the recorded path whenever that one existed, which let a metadata document point a table at a file outside its
+  folder and let any recorded value probe for the existence of an arbitrary path (`S6549`). A database written by an
+  older build (absolute paths) keeps working and is rewritten in its relative form on the next save.
+- **Vector-artifact cleanup no longer enumerates the database directory** (`S2083`, BLOCKER). The pass writes the
+  "nothing here" marker for the artifacts this handle built or restored; the previous form listed `vec_*.bin` under
+  the configured root and wrote through whatever the listing returned.
+- **`SingleFileStorageProvider.Open` no longer probes the database file with `File.Exists`** (`S6549`). It attempts
+  `FileMode.CreateNew` when `CreateImmediately` is set and falls back to `OpenOrCreate`, which removes both the
+  existence oracle and the race with another process.
+- **The four `Storage` read members open the file instead of testing it** (`S6549`): `Read`, `ReadBytes`,
+  `ReadBytesWithRecordOffsets` and `ReadMemoryMapped` return `null` on `FileNotFoundException` /
+  `DirectoryNotFoundException` / `UnauthorizedAccessException`, the same answer the probe gave, without the oracle.
+
+Pinned by `DirectoryDatabaseRelocationTests`
+(`DirectoryDatabase_RecordedPathOutsideTheOpenedDirectory_IsNotFollowed`) and
+`VectorArtifactPersistenceTests.DroppedIndex_ClearsItsArtifact_SoNothingIsRestoredFromIt`. No public signature
+changed; the gate state this closes is in [`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md).
+
 ## [2.3.11] - 2026-12-11
 
 > **Catalog completeness and backup parity.** Three gaps closed without changing an existing signature: stored

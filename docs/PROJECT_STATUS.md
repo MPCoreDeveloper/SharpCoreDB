@@ -2,9 +2,24 @@
 
 **Version:** 2.3.11 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
 **Status:** ✅ v2.3.11 released on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
-**Last Updated:** December 11, 2026
+**Last Updated:** December 12, 2026
+
+**Definition of done:** this project — like every project in this repository — is finished only when **Sonar is green**:
+the SonarCloud quality gate `OK` on every condition, `security` / `reliability` / `maintainability` all at **A**, **0
+open vulnerabilities** and every security hotspot reviewed. A green build and a green suite are necessary, not
+sufficient. The rule and the commands that read the gate are in
+[`../.clinerules/40-definition-of-done.md`](../.clinerules/40-definition-of-done.md); the running state of the gate is in
+[`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md).
 
 ## Current Status
+
+**The Sonar gate, read on 2026-12-12 (this session's work).** `master` at `333d8b83` reported `status = ERROR` on one
+condition — `new_security_rating = 5` (E), from two vulnerabilities inside the new-code window, with two older ones
+open beside them. All four were real sinks and all four are fixed at the sink (the metadata path oracle in
+`Database.ResolveDataFilePath`, the directory enumeration in `Database.PersistVectorArtifacts`, and the `File.Exists`
+probes in `SingleFileStorageProvider.Open` and the four `Storage` read members). That work also carries the standing
+rule that a project is only finished when Sonar is green — see the *Definition of done* block above and
+[`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md) › *State 2026-12-12*.
 
 The **current release is `2.3.11` (2026-12-11)** — **catalog completeness and backup parity**. Stored procedures are
 now readable by every metadata consumer (`IMetadataProvider.GetProcedures()`, `information_schema.routines` /

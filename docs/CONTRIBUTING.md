@@ -167,6 +167,31 @@ Fixes #123
 - Update CHANGELOG.md for all changes
 - Consider adding examples for new features
 
+## Definition of Done
+
+A change, a milestone or a release is **done** only when all of the following hold — a green build alone is not it:
+
+1. The change is covered by a test that would have failed before it, and the suites around it are green.
+2. `docs/CHANGELOG.md` (and the manual, when behaviour is user-visible) describes what changed.
+3. **The SonarCloud quality gate is green.** Every condition `OK`, `security` / `reliability` /
+   `maintainability` at **A**, **0 open vulnerabilities**, every security hotspot reviewed. A finding that is a
+   genuine false positive is transitioned with its justification and recorded in
+   [`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md).
+
+Read the gate yourself; the project is public, so no token is needed:
+
+```powershell
+(Invoke-RestMethod 'https://sonarcloud.io/api/qualitygates/project_status?projectKey=MPCoreDeveloper_SharpCoreDB').projectStatus |
+  Select-Object status, @{ n = 'conditions'; e = { $_.conditions | ForEach-Object { "$($_.metricKey)=$($_.actualValue) [$($_.status)]" } } }
+
+(Invoke-RestMethod 'https://sonarcloud.io/api/issues/search?componentKeys=MPCoreDeveloper_SharpCoreDB&resolved=false&types=VULNERABILITY&ps=100').issues |
+  Select-Object rule, severity, component, @{ n = 'line'; e = { $_.textRange.startLine } }, message
+```
+
+On a pull request, append `&pullRequest=<number>` — that is the verdict the merge will be judged by, and it is the
+only one you can read before the merge. The mechanics (and the routes that do **not** work under automatic
+analysis) are in `.clinerules/40-definition-of-done.md`.
+
 ## Release Process
 
 Releases are managed by maintainers. A release is **not finished until its container image is published**,

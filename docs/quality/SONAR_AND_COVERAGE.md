@@ -1,9 +1,13 @@
-# Quality: SonarCloud gate and coverage (state 2026-11-13)
+# Quality: SonarCloud gate and coverage (state 2026-12-12)
 
 This file records how the SonarCloud **quality gate** and **coverage** for
 `MPCoreDeveloper_SharpCoreDB` are configured, what each red condition meant when it was fixed, and what is still an
-owner action. It exists so the same investigation is not repeated and so the two suppressions below are not
+owner action. It exists so the same investigation is not repeated and so the exceptions below are not
 "re-litigated" without the reasoning.
+
+**The rule this file serves:** a project is only finished when the gate is green — every condition `OK`, the three
+ratings at A, 0 open vulnerabilities and every hotspot reviewed. It is in force for every session:
+`.clinerules/40-definition-of-done.md`.
 
 ## The gate
 
@@ -34,7 +38,7 @@ already-refactored code. Read a finding against the **current** file before acti
 | Condition | Threshold | Value | Note |
 |---|---|---|---|
 | New reliability rating | A | A | 1.0 |
-| New security rating | A | A | 1.0 — 10 false positives cleared 2026-12-07 (see below) |
+| New security rating | A | A | 1.0 — and **red again on 2026-12-10** (`E`: two new-code vulnerabilities); cleared on 2026-12-12 by removing the sinks — see the last section |
 | New maintainability rating | A | A | 1.0 |
 | New duplicated lines density | ≤ 3% | 1.2% | |
 | New security hotspots reviewed | 100% | 100% | |
@@ -282,3 +286,40 @@ so that entry's "returns to A(0)" describes its own session, not today. The gate
 
 Measured in the fixing session: engine suite **3 266 / 0 failed** (1 skipped), server **366 / 0**, linq2DB **96 / 0**,
 EF Core **116 / 0**, VectorSearch **372 / 0**, build 0 errors.
+
+## State 2026-12-12: the gate went red again on two new-code vulnerabilities — fixed at the sinks
+
+Read of `api/qualitygates/project_status` on `master` (commit `333d8b83`, 2.3.11): **`status = ERROR`**, on one
+condition — `new_security_rating = 5` (E). Every other condition was `OK` (`new_reliability_rating` 1,
+`new_maintainability_rating` 1, `new_duplicated_lines_density` 0.8, `new_security_hotspots_reviewed` 100). Two of the
+four open vulnerabilities sit inside the new-code window; the other two predate it and do not fail the gate, but they
+are the same class and are fixed here too.
+
+| Issue | Rule | Site | What was wrong | Fix |
+|---|---|---|---|---|
+| `AaJguoYz5fUtOMMk24lk` | `S6549` filesystem oracle | `Database.ResolveDataFilePath` | Chose between the opened directory and the **recorded** metadata path with two `File.Exists` calls and preferred the recorded one when only it existed. A recorded value could therefore probe any path on the box, and a metadata document could point a table at a file outside its folder. | The method asks the filesystem nothing: the recorded path is reduced to its **file name** and resolved against the opened directory. A database written by an older build (absolute paths) resolves to the same file it always did; the next save rewrites it relative. |
+| `AaJguoYQ5fUtOMMk24li` | `S2083` path traversal (BLOCKER) | `Database.PersistVectorArtifacts` | The stale-artifact pass enumerated the database directory (`Directory.EnumerateFiles(_dbPath, "vec_*.bin")`) and wrote through whatever it returned. The taint flow is real: an HTTP request's database name reaches `DatabaseRegistry` → `Database` → `_dbPath`. | The enumeration is gone. The pass now writes the "nothing here" marker for the artifact names **this handle knows** (built or restored); an orphan left by a crash is ignored by the restore, which only walks declared indexes — a file, never a wrong neighbour. |
+| `AaJWtPS44G5Jtld5MmpT` | `S6549` filesystem oracle | `SingleFileStorageProvider.Open` | `options.CreateImmediately && !File.Exists(filePath)` picked `CreateNew` vs `OpenOrCreate`: an existence oracle on the connection-string path, and a TOCTOU race with any other process. | `CreateNew` is attempted and an `IOException` falls through to `OpenOrCreate`. Same behaviour, no probe, no race. |
+| `AaJguoVU5fUtOMMk24le` | `S6549` filesystem oracle | `Storage.ReadBytes` (and `Read`, `ReadBytesWithRecordOffsets`, `ReadMemoryMapped`) | `if (!File.Exists(path)) return null;` before the open — an existence test on a caller-supplied path, repeated in four members. | The open is what decides: `FileNotFoundException` / `DirectoryNotFoundException` / `UnauthorizedAccessException` return `null`, which is the answer the probe gave. All four copies were fixed, not just the reported one. |
+
+**Why removing the sink and not the label.** This file already records that the three "quiet" routes do not work under
+automatic analysis: `sonar.issue.ignore.multicriteria` in `sonar-project.properties` is inert, `// NOSONAR:<rule>` is
+ignored, and the server-side security analyzer does not honour Roslyn `[SuppressMessage]` on the taint rules. What
+works is deleting the call site the analyzer named — the same conclusion the 2026-12-06 entry reached for the backup
+service ("moving the sinks removes them").
+
+### Verification, measured in the fixing session (2026-12-12)
+
+- Build `SharpCoreDB` + `SharpCoreDB.Tests` + `SharpCoreDB.Server.IntegrationTests`: **0 errors**.
+- **Proof red, then green.** `git stash push -- src` (tests kept): the two new
+  `DirectoryDatabaseRelocationTests` cases ran **5 of 6 / 1 failed** —
+  `DirectoryDatabase_RecordedPathOutsideTheOpenedDirectory_IsNotFollowed` is exactly what the old fallback did — and
+  the new `DroppedIndex_ClearsItsArtifact_SoNothingIsRestoredFromIt` passed on the old code as well, which is the
+  point: the rewrite of that loop had to keep the behaviour, and the Sonar read is what shows the sink is gone.
+  Restored: **6 / 6** and **5 / 5**.
+- Wider suites: core **3 564 / 0 failed / 1 skipped** (`Category!=Debug&Category!=Manual&Category!=Performance`),
+  server **408 / 0 / 0**, VectorSearch **372 / 0 / 0**.
+- The SonarCloud verdict for the fix is read on the pull request (`&pullRequest=<n>`) and, after the merge, on
+  `master`; the gate is the evidence, not this paragraph. Read it with the commands in
+  `.clinerules/40-definition-of-done.md`.
+

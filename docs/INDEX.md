@@ -218,7 +218,7 @@ and password change, single-file parity, the dependency policy and the projectio
 
 - `../.github/CODING_STANDARDS.md`
 - `../.github/SIMD_STANDARDS.md`
-- `quality/SONAR_AND_COVERAGE.md` — SonarCloud gate and coverage state
+- `quality/SONAR_AND_COVERAGE.md` — SonarCloud gate and coverage state; the "a project is only finished when Sonar is green" rule lives in `.clinerules/40-definition-of-done.md`
 - `quality/MUTATION_TESTING.md` — Stryker.NET setup, calibrated baselines per slice, and the engine-project scope (runnable since 2026-11-13 with a `test-case-filter`)
 
 ## Documentation Governance

@@ -145,6 +145,57 @@ public sealed class VectorArtifactPersistenceTests : IDisposable
         }
     }
 
+    [Fact]
+    public void DroppedIndex_ClearsItsArtifact_SoNothingIsRestoredFromIt()
+    {
+        var path = NewPath("directory");
+
+        var first = _factory.Create(path, "pw");
+        try
+        {
+            Seed(first);
+            first.ExecuteSQL("CREATE VECTOR INDEX vx_docs_embedding ON docs(embedding) USING HNSW");
+        }
+        finally
+        {
+            (first as IDisposable)?.Dispose();
+        }
+
+        var artifactPath = Path.Combine(path, "vec_docs_embedding.bin");
+        Assert.True(File.Exists(artifactPath), "the built index should have been persisted beside the database");
+        var sizeWithIndex = new FileInfo(artifactPath).Length;
+        Assert.True(sizeWithIndex > 0);
+
+        var second = _factory.Create(path, "pw");
+        try
+        {
+            second.ExecuteSQL("DROP INDEX vx_docs_embedding");
+        }
+        finally
+        {
+            (second as IDisposable)?.Dispose();
+        }
+
+        // IStorage has no delete, so "gone" is the empty marker. The cleanup pass now writes the markers of the
+        // artifacts this handle knows about instead of listing the database directory, so the artifact of a dropped
+        // index still has to end up empty — pinned here because that loop was rewritten.
+        Assert.True(
+            new FileInfo(artifactPath).Length < sizeWithIndex,
+            $"expected the dropped index's artifact to be cleared (was {sizeWithIndex} bytes)");
+
+        this._optimizer.Loads.Clear();
+
+        var third = _factory.Create(path, "pw");
+        try
+        {
+            Assert.Empty(this._optimizer.Loads);
+        }
+        finally
+        {
+            (third as IDisposable)?.Dispose();
+        }
+    }
+
     private string NewPath(string mode) =>
         mode == "single-file" ? Path.Combine(_root, mode + ".scdb") : Path.Combine(_root, mode);
 

@@ -124,6 +124,49 @@ public sealed class DirectoryDatabaseRelocationTests : IDisposable
         Assert.Equal(2, CountRows(original));
     }
 
+    [Fact]
+    public void DirectoryDatabase_RecordedPathOutsideTheOpenedDirectory_IsNotFollowed()
+    {
+        // A recorded data-file path is metadata, and metadata can name anything. Before this case the engine chose
+        // between the folder it opened and the recorded path with File.Exists, and preferred the recorded path when
+        // only that one existed: a copy read a file outside its own folder, and the two probes were a filesystem
+        // oracle — a way to ask whether any path on the box exists.
+        var outside = Path.Combine(_root, "outside");
+        Directory.CreateDirectory(outside);
+        var outsideDataFile = Path.Combine(outside, "notes.dat");
+        File.WriteAllText(outsideDataFile, "not a table");
+
+        var path = Path.Combine(_root, "db");
+        var database = (Database)_factory.Create(path, "pw");
+        try
+        {
+            Assert.Equal(Path.Combine(path, "notes.dat"), database.ResolveDataFilePath(outsideDataFile));
+        }
+        finally
+        {
+            (database as IDisposable)?.Dispose();
+        }
+    }
+
+    [Fact]
+    public void DirectoryDatabase_RecordedAbsolutePathInsideTheOpenedDirectory_ResolvesToTheSameFile()
+    {
+        // The form an older build wrote: an absolute path. The file sits in the folder that is opened, so the
+        // resolved path is the same file under the opened directory.
+        var path = Path.Combine(_root, "legacy");
+        var database = (Database)_factory.Create(path, "pw");
+        try
+        {
+            var recorded = Path.Combine(path, "notes.dat");
+
+            Assert.Equal(Path.Combine(path, "notes.dat"), database.ResolveDataFilePath(recorded));
+        }
+        finally
+        {
+            (database as IDisposable)?.Dispose();
+        }
+    }
+
     private static void CopyDirectory(string source, string destination)
     {
         Directory.CreateDirectory(destination);
