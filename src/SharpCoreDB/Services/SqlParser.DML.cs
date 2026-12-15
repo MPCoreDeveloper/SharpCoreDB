@@ -3888,9 +3888,13 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         switch (function)
         {
             case "GROUP_CONCAT" or "STRING_AGG":
-                return string.Join(
-                    column.AggregateSeparator ?? ",",
-                    values.Select(value => Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty));
+                // SQLite answers NULL when a group holds no non-NULL value (CastleSoft's PR #694 pinned it); joining an
+                // empty list returned the empty string instead.
+                return values.Count == 0
+                    ? null
+                    : string.Join(
+                        column.AggregateSeparator ?? ",",
+                        values.Select(value => Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty));
             case "SUM":
                 return values.Count == 0 ? null : SumValues(values);
             case "TOTAL":
@@ -4374,8 +4378,15 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             "NOT GLOB" => !(leftValue?.ToString() is string ngs && rightValue?.ToString() is string ngp && SqlGlob(ngs, ngp)),
             "REGEXP" => leftValue?.ToString() is string rs && rightValue?.ToString() is string rpat && System.Text.RegularExpressions.Regex.IsMatch(rs, rpat, RegexOptions.None, TimeSpan.FromSeconds(1)),
             "NOT REGEXP" => !(leftValue?.ToString() is string nrs && rightValue?.ToString() is string nrpat && System.Text.RegularExpressions.Regex.IsMatch(nrs, nrpat, RegexOptions.None, TimeSpan.FromSeconds(1))),
+            // The parser emits `IS NULL` / `IS NOT NULL` as operators of their own (ParseComparisonExpression), and a
+            // searched-form CASE whose arm is `WHEN x IS NULL THEN …` reached this switch and threw
+            // "Operator 'IS NULL' is not supported in AST WHERE evaluation" — found by CastleSoft's PR #693 tests.
+            "IS NULL" => leftValue is null or DBNull,
+            "IS NOT NULL" => leftValue is not null and not DBNull,
             "IS SOME" => leftValue is not null and not DBNull,
+            "IS NOT SOME" => leftValue is null or DBNull,
             "IS NONE" => leftValue is null or DBNull,
+            "IS NOT NONE" => leftValue is not null and not DBNull,
             "IS" => SqlParser.AreValuesEqual(leftValue, rightValue),
             "IS NOT" => !SqlParser.AreValuesEqual(leftValue, rightValue),
             _ => throw new NotSupportedException($"Operator '{binary.Operator}' is not supported in AST WHERE evaluation.")

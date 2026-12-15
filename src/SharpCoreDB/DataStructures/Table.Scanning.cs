@@ -292,7 +292,7 @@ public partial class Table
         // `NOT col` truth test keep their own paths (TryParseNot only matches the parenthesised whole form).
         if (SqlInPredicate.TryParseNot(where, out var negatedInner))
         {
-            return IsComparisonOnNull(row, negatedInner) ? false : !EvaluateWhere(row, negatedInner);
+            return !SqlInPredicate.IsUnknown(row, negatedInner) && !EvaluateWhere(row, negatedInner);
         }
 
         // Tokenised on top-level whitespace (SqlLiteralScanner): a quoted value keeps its spaces and its doubled
@@ -469,18 +469,6 @@ public partial class Table
         }
     }
 
-    /// <summary>
-    /// True when <paramref name="condition"/> is a simple comparison whose column is NULL for this row, i.e. the
-    /// comparison is UNKNOWN under SQL's three-valued logic. Used to keep <c>NOT (col op literal)</c> from turning
-    /// that UNKNOWN into a match.
-    /// </summary>
-    /// <param name="row">The row.</param>
-    /// <param name="condition">The comparison text.</param>
-    /// <returns><c>true</c> when the comparison meets a NULL column value.</returns>
-    private static bool IsComparisonOnNull(Dictionary<string, object> row, string condition) =>
-        SqlInPredicate.TryGetComparisonColumn(condition, out var column)
-        && row.TryGetValue(column, out var value)
-        && value is null or DBNull;
     
     /// <summary>
     /// Equality for a non-string row value. Numbers are compared NUMERICALLY against an
