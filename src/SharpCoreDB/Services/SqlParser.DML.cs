@@ -1042,7 +1042,8 @@ public partial class SqlParser
                  selectClause.Contains("SUM(", StringComparison.OrdinalIgnoreCase) ||
                  selectClause.Contains("AVG(", StringComparison.OrdinalIgnoreCase) ||
                  selectClause.Contains("MAX(", StringComparison.OrdinalIgnoreCase) ||
-                 selectClause.Contains("MIN(", StringComparison.OrdinalIgnoreCase))
+                 selectClause.Contains("MIN(", StringComparison.OrdinalIgnoreCase) ||
+                 GroupConcatRegex.IsMatch(selectClause))
             return ExecuteAggregateQuery(selectClause, parts);
 
         var fromIdx = IndexOfKeyword(parts, SqlConstants.FROM);
@@ -2932,6 +2933,36 @@ public partial class SqlParser
     /// <summary>
     /// Executes aggregate query (COUNT, SUM, AVG, MAX, MIN).
     /// </summary>
+    /// <summary>
+    /// <c>group_concat(col [, 'separator'])</c> (SQLite; the separator defaults to a comma) and
+    /// <c>string_agg(col, 'separator')</c> (PostgreSQL), with an optional alias.
+    /// </summary>
+    private static readonly Regex GroupConcatRegex = new(
+        @"\b(?<fn>GROUP_CONCAT|STRING_AGG)\s*\(\s*(?<col>[A-Za-z_]\w*)\s*(?:,\s*'(?<sep>(?:[^']|'')*)')?\s*\)(?:\s+(?:AS\s+)?(?<alias>[A-Za-z_]\w*))?",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromSeconds(1));
+
+    /// <summary>
+    /// Issue #685: answers each <c>group_concat</c> / <c>string_agg</c> of the select list over <paramref name="rows"/>:
+    /// the values that are not NULL, in row order, in SQLite's text form, joined by the separator; NULL when there are
+    /// none. Neither was recognised as an aggregate, so the statement answered with the table's raw rows.
+    /// </summary>
+    private static void AddGroupConcats(string selectClause, List<Dictionary<string, object>> rows, Dictionary<string, object> result)
+    {
+        foreach (Match match in GroupConcatRegex.Matches(selectClause))
+        {
+            var column = match.Groups["col"].Value;
+            var separator = match.Groups["sep"].Success ? match.Groups["sep"].Value.Replace("''", "'", StringComparison.Ordinal) : ",";
+            var values = rows
+                .Select(row => row.TryGetValue(column, out var value) ? value : null)
+                .Where(static value => value is not null and not DBNull)
+                .Select(static value => SqlScalarExpression.ToText(value))
+                .ToList();
+            var name = match.Groups["alias"].Success ? match.Groups["alias"].Value : match.Groups["fn"].Value.ToLowerInvariant();
+            result[name] = values.Count > 0 ? string.Join(separator, values) : DBNull.Value;
+        }
+    }
+
     private List<Dictionary<string, object>> ExecuteAggregateQuery(string selectClause, string[] parts)
     {
         var results = new List<Dictionary<string, object>>();
@@ -3013,6 +3044,8 @@ public partial class SqlParser
                     result["min"] = vals.Count > 0 ? vals.Min(r => Convert.ToDecimal(r[columnName])) : 0;
                 }
 
+                AddGroupConcats(selectClause, groupRows, result);
+
                 results.Add(result);
             }
         }
@@ -3064,6 +3097,8 @@ public partial class SqlParser
                 var vals = allRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null && v is not DBNull).ToList();
                 result["min"] = vals.Count > 0 ? vals.Min(r => Convert.ToDecimal(r[columnName])) : 0;
             }
+
+            AddGroupConcats(selectClause, allRows, result);
 
             results.Add(result);
         }
