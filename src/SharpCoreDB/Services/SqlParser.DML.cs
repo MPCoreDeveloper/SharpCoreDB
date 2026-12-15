@@ -2951,6 +2951,8 @@ public partial class SqlParser
             ? parts[groupIdx + 2]
             : null;
 
+        var having = ReadHavingClause(parts);
+
         // Get all rows - use Select() without WHERE to fetch all rows
         var allRows = tables[tableName].Select();
 
@@ -3013,6 +3015,9 @@ public partial class SqlParser
                     result["min"] = vals.Count > 0 ? vals.Min(r => Convert.ToDecimal(r[columnName])) : 0;
                 }
 
+                if (having is not null && !HavingMatches(tables[tableName], having, groupRows, result))
+                    continue;
+
                 results.Add(result);
             }
         }
@@ -3065,10 +3070,101 @@ public partial class SqlParser
                 result["min"] = vals.Count > 0 ? vals.Min(r => Convert.ToDecimal(r[columnName])) : 0;
             }
 
-            results.Add(result);
+            // Without GROUP BY, SQL treats the whole table as one group, so HAVING keeps or drops the single row.
+            if (having is null || HavingMatches(tables[tableName], having, allRows, result))
+                results.Add(result);
         }
 
         return results;
+    }
+
+    /// <summary>An aggregate call inside a HAVING clause: the function, and <c>*</c> or the bare column name.</summary>
+    private static readonly System.Text.RegularExpressions.Regex HavingAggregateRegex = new(
+        @"\b(COUNT|SUM|AVG|MAX|MIN)\s*\(\s*(?:(\*)|(?:[\[`""]?\w+[\]`""]?\s*\.\s*)?[\[`""]?([a-zA-Z_]\w*)[\]`""]?)\s*\)",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    /// <summary>
+    /// The HAVING clause of an aggregate query: the tokens after HAVING up to ORDER or LIMIT, or <c>null</c> when there
+    /// is none.
+    /// </summary>
+    private static string? ReadHavingClause(string[] parts)
+    {
+        var havingIdx = IndexOfKeyword(parts, "HAVING");
+        if (havingIdx < 0)
+            return null;
+
+        var end = parts.Length;
+        for (var i = havingIdx + 1; i < parts.Length; i++)
+        {
+            if (parts[i].Equals(SqlConstants.ORDER, StringComparison.OrdinalIgnoreCase)
+                || parts[i].Equals(SqlConstants.LIMIT, StringComparison.OrdinalIgnoreCase))
+            {
+                end = i;
+                break;
+            }
+        }
+
+        var clause = string.Join(" ", parts, havingIdx + 1, end - havingIdx - 1);
+        return string.IsNullOrWhiteSpace(clause) ? null : clause;
+    }
+
+    /// <summary>
+    /// Whether a group meets the HAVING clause. Each aggregate call in the clause is computed over the group's rows and
+    /// replaced by a placeholder column, and the condition is then evaluated by the table's own WHERE evaluator
+    /// (<see cref="ITable.MatchesPredicate"/>) against the group's result row, so a clause may also compare the grouping
+    /// column (<c>HAVING COUNT(*) > 1 AND body &lt;&gt; 'x'</c>) and a clause it cannot evaluate is refused as in WHERE.
+    /// Up to now HAVING was not applied, and every group was returned.
+    /// </summary>
+    private static bool HavingMatches(ITable table, string having, List<Dictionary<string, object>> groupRows, Dictionary<string, object> result)
+    {
+        var row = new Dictionary<string, object>(result, StringComparer.OrdinalIgnoreCase);
+        if (groupRows.Count > 0)
+        {
+            foreach (var (key, value) in groupRows[0])
+                row.TryAdd(key, value);
+        }
+
+        var index = 0;
+        var condition = HavingAggregateRegex.Replace(having, match =>
+        {
+            var placeholder = $"having_aggregate_{index++}";
+            row[placeholder] = HavingAggregate(
+                match.Groups[1].Value,
+                match.Groups[2].Success ? null : match.Groups[3].Value,
+                groupRows) ?? DBNull.Value;
+            return placeholder;
+        });
+
+        return table.MatchesPredicate(row, condition);
+    }
+
+    /// <summary>One aggregate over a group's rows, with SQL's NULL rules: NULLs are skipped, and SUM, AVG, MAX and MIN
+    /// of no values are NULL.</summary>
+    private static object? HavingAggregate(string function, string? column, List<Dictionary<string, object>> rows)
+    {
+        if (column is null)
+            return (long)rows.Count;
+
+        var values = rows
+            .Select(r => r.TryGetValue(column, out var v) ? v : null)
+            .Where(v => v is not null and not DBNull)
+            .ToList();
+
+        if (function.Equals("COUNT", StringComparison.OrdinalIgnoreCase))
+            return (long)values.Count;
+
+        if (values.Count == 0)
+            return null;
+
+        var numbers = values.Select(v => Convert.ToDecimal(v, System.Globalization.CultureInfo.InvariantCulture)).ToList();
+        return function.ToUpperInvariant() switch
+        {
+            "SUM" => numbers.Sum(),
+            "AVG" => numbers.Average(),
+            "MAX" => numbers.Max(),
+            _ => numbers.Min(),
+        };
     }
 
     /// <summary>
