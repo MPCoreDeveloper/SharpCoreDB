@@ -54,6 +54,8 @@ and password change, single-file parity, the dependency policy and the projectio
 - `FEATURE_MATRIX.md`
 - `DATABASE_FILES.md` — database files for tool authors: the two layouts, the `.scdb` header table,
   `DatabaseProbe.Identify`, the one-writer-per-database lock, the read-only guarantees and the error codes
+- `TOOL_AUTHORS.md` — what a database tool may rely on: quoting, parameters, paging, which statements write, type names,
+  the `EXPLAIN` JSON contract, the supported-version policy, and the sample database
 - `PROJECT_STATUS.md`
 - `CHANGELOG.md`
 - `CONTRIBUTING.md`
