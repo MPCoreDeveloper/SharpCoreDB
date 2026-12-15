@@ -128,6 +128,12 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
             return true;
         }
 
+        if (TryHandleNpgsqlTypeLoading(normalized, out rows, out columns))
+        {
+            logger.LogDebug("Catalog: handled Npgsql type loading for '{Sql}'", TruncateSql(sql));
+            return true;
+        }
+
         // Detect catalog source in FROM clause
         var source = DetectCatalogSource(normalized);
         if (source is null)
@@ -698,24 +704,87 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
                    "typdefaultbin", "typdefault", "typacl"];
 
         // Return the most common base types
-        rows =
-        [
-            PgTypeRow("25",   "text",      "s", "S"),
-            PgTypeRow("23",   "int4",      "b", "N"),
-            PgTypeRow("20",   "int8",      "b", "N"),
-            PgTypeRow("701",  "float8",    "b", "N"),
-            PgTypeRow("16",   "bool",      "b", "B"),
-            PgTypeRow("1114", "timestamp", "b", "D"),
-            PgTypeRow("1184", "timestamptz","b","D"),
-            PgTypeRow("1082", "date",      "b", "D"),
-            PgTypeRow("2950", "uuid",      "b", "U"),
-            PgTypeRow("17",   "bytea",     "b", "U"),
-            PgTypeRow("1700", "numeric",   "b", "N"),
-            PgTypeRow("114",  "json",      "b", "U"),
-            PgTypeRow("3802", "jsonb",     "b", "U"),
-        ];
+        rows = [.. BaseTypes.Select(static t => PgTypeRow(t.Oid, t.Name, "b", t.Category))];
 
         return true;
+    }
+
+    /// <summary>
+    /// The base types the catalog reports: every type a RowDescription names (int4, int8, float8, text, bytea, bool,
+    /// timestamp, uuid) and the other common ones. Each is a base type, <c>typtype = 'b'</c>.
+    /// </summary>
+    private static readonly (string Oid, string Name, string Category)[] BaseTypes =
+    [
+        ("25",   "text",        "S"),
+        ("23",   "int4",        "N"),
+        ("20",   "int8",        "N"),
+        ("701",  "float8",      "N"),
+        ("16",   "bool",        "B"),
+        ("1114", "timestamp",   "D"),
+        ("1184", "timestamptz", "D"),
+        ("1082", "date",        "D"),
+        ("2950", "uuid",        "U"),
+        ("17",   "bytea",       "U"),
+        ("1700", "numeric",     "N"),
+        ("114",  "json",        "U"),
+        ("3802", "jsonb",       "U"),
+    ];
+
+    // Npgsql's type loading on open (PostgresDatabaseInfo): three statements recognised by what they select. Each joins
+    // several catalogs, so the catalog it names longest would otherwise answer it, in columns Npgsql does not read.
+    private static readonly Regex NpgsqlTypesPattern =
+        new(@"\bselect\s+ns\.nspname\s*,\s*t\.oid\s*,\s*t\.typname\s*,\s*t\.typtype\s*,\s*t\.typnotnull\s*,\s*t\.elemtypoid\b",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled, System.TimeSpan.FromSeconds(1));
+
+    private static readonly Regex NpgsqlCompositeFieldsPattern =
+        new(@"\bselect\s+typ\.oid\s*,\s*att\.attname\s*,\s*att\.atttypid\b",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled, System.TimeSpan.FromSeconds(1));
+
+    private static readonly Regex NpgsqlEnumLabelsPattern =
+        new(@"\bselect\s+typ\.oid\s*,\s*enumlabel\b[\s\S]*\bfrom\s+pg_enum\b",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled, System.TimeSpan.FromSeconds(1));
+
+    /// <summary>
+    /// Answers Npgsql's type-loading statements in the columns each selects, which Npgsql reads by position: the base
+    /// types under <c>pg_catalog</c>, and no composite-type fields or enum labels, as the engine has neither.
+    /// </summary>
+    private static bool TryHandleNpgsqlTypeLoading(
+        string normalized,
+        out List<Dictionary<string, object?>> rows,
+        out List<string> columns)
+    {
+        if (NpgsqlTypesPattern.IsMatch(normalized))
+        {
+            columns = ["nspname", "oid", "typname", "typtype", "typnotnull", "elemtypoid"];
+            rows = [.. BaseTypes.Select(static t => new Dictionary<string, object?>
+            {
+                ["nspname"] = "pg_catalog",
+                ["oid"] = t.Oid,
+                ["typname"] = t.Name,
+                ["typtype"] = "b",
+                ["typnotnull"] = "f",
+                ["elemtypoid"] = null,
+            })];
+            return true;
+        }
+
+        if (NpgsqlCompositeFieldsPattern.IsMatch(normalized))
+        {
+            columns = ["oid", "attname", "atttypid"];
+            rows = [];
+            return true;
+        }
+
+        if (NpgsqlEnumLabelsPattern.IsMatch(normalized))
+        {
+            columns = ["oid", "enumlabel"];
+            rows = [];
+            return true;
+        }
+
+        rows = [];
+        columns = [];
+        return false;
     }
 
     private static bool HandlePgRoles(
