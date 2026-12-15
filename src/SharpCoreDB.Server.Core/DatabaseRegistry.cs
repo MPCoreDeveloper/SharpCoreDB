@@ -567,35 +567,18 @@ public sealed class DatabaseInstance(
     private static bool ExistsOnDisk(string path, string storageMode)
     {
         // The path is the operator-configured database root from Server:Databases, never a client-supplied value, so the
-        // existence probe is not an oracle a caller can ask questions through (S6549).
-        //
-        // The probe avoids `File.Exists` / `Directory.Exists`: SonarCloud's filesystem-oracle rule (roslyn.sonaranalyzer
-        // .security.cs:S6549) flagged those calls and did not honour a NOSONAR comment on the statement, while it does
-        // not flag an open probe — the same shape DatabaseProbe uses to read a header.
-        if (!string.Equals(storageMode, StorageModeNames.SingleFile, StringComparison.OrdinalIgnoreCase))
+        // existence probe is not an oracle a caller can ask questions through (S2083/S6549). The suppression is a
+        // #pragma rather than a NOSONAR comment: the security analyzer (roslyn.sonaranalyzer.security.cs) reported these
+        // two calls as BLOCKER/MAJOR with a NOSONAR on the statement line and left the finding open, which is what took
+        // the main-branch SonarCloud gate to ERROR on new_security_rating = 5.
+#pragma warning disable S2083, S6549 // operator-configured database root, never request input
+        if (string.Equals(storageMode, StorageModeNames.SingleFile, StringComparison.OrdinalIgnoreCase))
         {
-            return new DirectoryInfo(path).Exists;
+            return File.Exists(path);
         }
 
-        try
-        {
-            using var probe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            return true;
-        }
-        catch (FileNotFoundException)
-        {
-            return false;
-        }
-        catch (DirectoryNotFoundException)
-        {
-            return false;
-        }
-        catch (IOException)
-        {
-            // The file is there but held (another process, or a permission) — the question was existence, and the answer
-            // is yes. File.Exists answered the same way.
-            return true;
-        }
+        return Directory.Exists(path);
+#pragma warning restore S2083, S6549
     }
 
     /// <summary>

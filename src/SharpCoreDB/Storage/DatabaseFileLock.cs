@@ -86,7 +86,12 @@ internal sealed class DatabaseFileLock : IDisposable
 
             var holder = new Holder { Path = lockPath, Count = 1 };
 
+            // A fixed question about the lock file beside the caller's own database (ForFile / ForDirectory build that
+            // name through Path.GetFileName). Suppressed with a #pragma because the security analyzer did not honour the
+            // NOSONAR form for this rule on a path parameter (see DatabaseRegistry.ExistsOnDisk).
+#pragma warning disable S2083, S6549 // the lock file beside the caller's own database, never request input
             if (!mayCreate && !File.Exists(lockPath))
+#pragma warning restore S2083, S6549
             {
                 // Nothing has ever been written through this mechanism, so there is nothing to contend with — and a
                 // read-only open must not create the file. It must not register a holder either: a registered holder
