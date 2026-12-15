@@ -76,6 +76,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   suite still deletes under live instances, so that lands with the test cleanup as its own change. Tests:
   `DatabaseLockTests` (6).
 
+### Changed
+
+- **A parameter value no longer travels through the SQL text on the read path (#674, step 1).** `ExecuteQuery(sql,
+  parameters)` used to render every value into the statement (`BindParameters`), so the parser read it back out of the
+  text — the round trip behind #672 (a value with a newline, a tab or a double space matched no row, and `'a  b'` shared a
+  cached plan with `'a b'`). A parameterised `SELECT` now keeps its template with the `@name` placeholders and hands the
+  dictionary to the evaluator, which resolves the parameter by name. **What still renders, deliberately:** a statement
+  with a `JOIN` (the legacy join executor is the reference), a positional `?` placeholder, SQLite's `IN (VALUES (…))` form,
+  a statement the parser cannot read in full, and every write statement — binding and `INSERT`/`UPDATE` construction are
+  the next step of the issue. Tests: `ParameterReadPathTests` (8) pin the read path with values holding quotes, tabs,
+  newlines and doubled spaces, a value that looks like SQL, and a parameterised JOIN.
+
 ### Security
 
 - **GHSA-86xv-48fp-47r6 — a single-file database created with a password is now encrypted.** `DatabaseFactory.Create`

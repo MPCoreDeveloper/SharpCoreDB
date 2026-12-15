@@ -16,6 +16,16 @@ using System.Text.RegularExpressions;
 public partial class SqlParser
 {
     /// <summary>
+    /// True when the statement uses SQLite's <c>IN (VALUES (…))</c> list form. The AST evaluator does not read that form
+    /// yet, so such a statement keeps the binder — the documented fallback of issue #674 step 1 — instead of being
+    /// parsed into an empty list, which is how <c>WHERE node_type IN (VALUES (@p0))</c> returned no rows.
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <returns><c>true</c> when the form is present.</returns>
+    private static bool HasValuesInList(string sql) =>
+        Regex.IsMatch(sql, @"\bIN\s*\(\s*VALUES\b", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+
+    /// <summary>
     /// Finds PostgreSQL's cast operator (<c>::</c>) outside string literals and quoted identifiers, so a statement that
     /// uses it is refused instead of having the rest of itself silently dropped (issue #685 row 7).
     /// </summary>
