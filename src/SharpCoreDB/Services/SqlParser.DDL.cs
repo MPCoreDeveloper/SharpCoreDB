@@ -26,7 +26,7 @@ public partial class SqlParser
     {
         if (this.isReadOnly)
         {
-            throw new InvalidOperationException("Cannot create table in readonly mode");
+            throw new ReadOnlyDatabaseException("Cannot create table in readonly mode");
         }
 
         ArgumentNullException.ThrowIfNull(_tableFactory);
@@ -587,7 +587,7 @@ public partial class SqlParser
     {
         if (this.isReadOnly)
         {
-            throw new InvalidOperationException("Cannot create index in readonly mode");
+            throw new ReadOnlyDatabaseException("Cannot create index in readonly mode");
         }
 
         // Parse: CREATE [UNIQUE] INDEX [IF NOT EXISTS] idx_name ON table_name (column_name) [USING BTREE|HASH]
@@ -719,7 +719,7 @@ public partial class SqlParser
     private void ExecuteDropTable(string[] parts, string sql, IWAL? wal)
     {
         if (this.isReadOnly)
-            throw new InvalidOperationException("Cannot drop table in readonly mode");
+            throw new ReadOnlyDatabaseException("Cannot drop table in readonly mode");
         
         bool ifExists = false;
         string tableName;
@@ -1288,7 +1288,7 @@ public partial class SqlParser
     private void ExecuteCreateVectorIndex(string sql, string[] parts, IWAL? wal)
     {
         if (this.isReadOnly)
-            throw new InvalidOperationException("Cannot create vector index in readonly mode");
+            throw new ReadOnlyDatabaseException("Cannot create vector index in readonly mode");
 
         // Expected: CREATE VECTOR INDEX idx_name ON table(column) [USING FLAT|HNSW|DISKANN[(params)]]
         // parts[0]=CREATE, parts[1]=VECTOR, parts[2]=INDEX, parts[3]=idx_name
@@ -1376,7 +1376,7 @@ public partial class SqlParser
     private void ExecuteDropVectorIndex(string sql, string[] parts, IWAL? wal)
     {
         if (this.isReadOnly)
-            throw new InvalidOperationException("Cannot drop vector index in readonly mode");
+            throw new ReadOnlyDatabaseException("Cannot drop vector index in readonly mode");
 
         // Expected: DROP VECTOR INDEX idx_name [ON table]
         if (parts.Length < 4)

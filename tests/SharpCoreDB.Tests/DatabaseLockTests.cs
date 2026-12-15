@@ -58,7 +58,7 @@ public sealed class DatabaseLockTests : IDisposable
         var lockPath = DatabaseFileLock.ForFile(path);
         using var other = HoldLikeAnotherProcess(lockPath);
 
-        var ex = Assert.Throws<InvalidOperationException>(() => _factory.Create(path, "lock-password"));
+        var ex = Assert.Throws<DatabaseInUseException>(() => _factory.Create(path, "lock-password"));
 
         Assert.Contains("already open by another process", ex.Message, StringComparison.Ordinal);
         Assert.Contains("close it there", ex.Message, StringComparison.Ordinal);
@@ -77,7 +77,7 @@ public sealed class DatabaseLockTests : IDisposable
 
         using var other = HoldLikeAnotherProcess(DatabaseFileLock.ForFile(path));
 
-        var ex = Assert.Throws<InvalidOperationException>(() => _factory.Create(path, "lock-password", isReadOnly: true));
+        var ex = Assert.Throws<DatabaseInUseException>(() => _factory.Create(path, "lock-password", isReadOnly: true));
         Assert.Contains("already open by another process", ex.Message, StringComparison.Ordinal);
     }
 

@@ -152,6 +152,27 @@ public sealed class SharpCoreDBConnection : DbConnection
         {
             _state = ConnectionState.Connecting;
 
+            // Issue #676 item 4: a path that exists but is not a SharpCoreDB database used to "open" without an error,
+            // so a tool that listed a folder could not tell a database from a text file. The probe is read-only and
+            // creates nothing; a path that does not exist yet is a database about to be created, and is let through.
+            var identity = SharpCoreDB.Storage.DatabaseProbe.Identify(_dataSource);
+            if (!identity.IsDatabase && !identity.MayCreate)
+            {
+                throw new SharpCoreDBException(
+                    $"'{_dataSource}' is not a SharpCoreDB database. {identity.Detail}",
+                    SharpCoreDBErrorCode.NotADatabase);
+            }
+
+            // A version this build would have to migrate cannot be migrated read-only, and saying so up front beats the
+            // engine's migration refusal (issue #676 item 3's "format version not supported").
+            if (identity.IsDatabase && !identity.IsFormatVersionSupported && _readOnly)
+            {
+                throw new SharpCoreDBException(
+                    $"'{_dataSource}' is format version {identity.FormatVersion}, which a read-only connection cannot " +
+                    $"migrate. {identity.Detail} Open it read-write once, or open it with another build.",
+                    SharpCoreDBErrorCode.UnsupportedFormatVersion);
+            }
+
             // Acquire database instance from pool (or create new one)
             var password = PoolKeyPassword;
 
@@ -176,7 +197,14 @@ public sealed class SharpCoreDBConnection : DbConnection
         catch (Exception ex)
         {
             _state = ConnectionState.Broken;
-            
+
+            // A refusal this provider already knows the cause of (issue #676 items 3 and 4) passes straight through: it
+            // carries the code a tool branches on, and wrapping it would lose nothing but add a second prefix.
+            if (ex is SharpCoreDBException alreadyCoded && alreadyCoded.Code != SharpCoreDBErrorCode.Unknown)
+            {
+                throw;
+            }
+
             // Provide clear error message if sqlite_master is mentioned
             if (ex.Message.Contains("sqlite_master", StringComparison.OrdinalIgnoreCase))
             {
@@ -186,9 +214,58 @@ public sealed class SharpCoreDBConnection : DbConnection
                     "SharpCoreDB uses its own metadata system via IMetadataProvider. " +
                     $"Original error: {ex.Message}", ex);
             }
-            
-            throw new SharpCoreDBException($"Failed to open connection to SharpCoreDB: {ex.Message}", ex);
+
+            throw new SharpCoreDBException(
+                $"Failed to open connection to SharpCoreDB: {ex.Message}",
+                ClassifyOpenFailure(ex),
+                ex);
         }
+    }
+
+    /// <summary>
+    /// Turns an open failure into the code a tool branches on (issue #676 item 3): a typed engine refusal wins, and the
+    /// one case the engine cannot decide — an undecryptable database, which means "needs a password" when none was given
+    /// and "wrong password" when one was — is decided here, because only the provider knows whether a password was
+    /// supplied.
+    /// </summary>
+    /// <param name="exception">The failure raised by the pool or the engine.</param>
+    /// <returns>The error code.</returns>
+    private SharpCoreDBErrorCode ClassifyOpenFailure(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            switch (current)
+            {
+                case DatabaseInUseException:
+                    return SharpCoreDBErrorCode.DatabaseInUse;
+                case ReadOnlyDatabaseException:
+                    return SharpCoreDBErrorCode.ReadOnlyViolation;
+                case DatabasePasswordIncorrectException:
+                    return string.IsNullOrWhiteSpace(_password)
+                        ? SharpCoreDBErrorCode.PasswordRequired
+                        : SharpCoreDBErrorCode.PasswordIncorrect;
+                // The single-file layout decrypts its header and block registry before the metadata is read, so a wrong
+                // password surfaces as a cryptographic failure rather than as the metadata message. Both mean the same
+                // thing to the caller: the key derived from this password does not open this database.
+                case System.Security.Cryptography.CryptographicException:
+                    return string.IsNullOrWhiteSpace(_password)
+                        ? SharpCoreDBErrorCode.PasswordRequired
+                        : SharpCoreDBErrorCode.PasswordIncorrect;
+                case UnsupportedDatabaseFormatException:
+                    return SharpCoreDBErrorCode.UnsupportedFormatVersion;
+                case SharpCoreDBException coded when coded.Code != SharpCoreDBErrorCode.Unknown:
+                    return coded.Code;
+                default:
+                    break;
+            }
+        }
+
+        // The pool refuses a second writer with a message rather than an exception type of its own, and that is the
+        // other half of "another process (or connection) holds this database".
+        return exception.Message.Contains("one writer per", StringComparison.OrdinalIgnoreCase) ||
+               exception.Message.Contains("already open by another process", StringComparison.OrdinalIgnoreCase)
+            ? SharpCoreDBErrorCode.DatabaseInUse
+            : SharpCoreDBErrorCode.Unknown;
     }
 
     /// <summary>

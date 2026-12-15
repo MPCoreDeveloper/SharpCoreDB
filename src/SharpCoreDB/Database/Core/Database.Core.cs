@@ -303,7 +303,9 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         // ✅ CRITICAL: If metadata file exists but cannot be decrypted, abort
         if (metaExists && metaJson is null)  // ✅ C# 15: is null pattern
         {
-            throw new InvalidOperationException(
+            // Typed so the provider can say "this database needs a password" rather than "the password is wrong"
+            // (issue #676 item 3); the engine cannot tell the two apart because it always opens with a password.
+            throw new DatabasePasswordIncorrectException(
                 "Failed to decrypt database metadata. The master password may be incorrect or the database file is corrupted.");
         }
         

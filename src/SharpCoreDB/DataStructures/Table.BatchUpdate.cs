@@ -34,7 +34,7 @@ public partial class Table
         bool deferIndexes = true)
     {
         if (isReadOnly)
-            throw new InvalidOperationException("Cannot update in readonly mode");
+            throw new ReadOnlyDatabaseException("Cannot update in readonly mode");
 
         ArgumentNullException.ThrowIfNull(updates);
         if (updates.Count == 0)
@@ -238,7 +238,7 @@ public partial class Table
         where TValue : notnull
     {
         if (isReadOnly)
-            throw new InvalidOperationException("Cannot update in readonly mode");
+            throw new ReadOnlyDatabaseException("Cannot update in readonly mode");
 
         ArgumentException.ThrowIfNullOrWhiteSpace(columnName);
         ArgumentException.ThrowIfNullOrWhiteSpace(updateColumnName);
@@ -668,7 +668,7 @@ public partial class Table
         where TId : notnull
     {
         if (isReadOnly)
-            throw new InvalidOperationException("Cannot update in readonly mode");
+            throw new ReadOnlyDatabaseException("Cannot update in readonly mode");
 
         ArgumentException.ThrowIfNullOrWhiteSpace(idColumn);
         ArgumentNullException.ThrowIfNull(updates);

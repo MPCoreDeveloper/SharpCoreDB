@@ -85,7 +85,7 @@ internal sealed class DatabaseFileLock : IDisposable
             }
             catch (IOException ex)
             {
-                throw new InvalidOperationException(
+                throw new DatabaseInUseException(
                     $"The database '{databaseLabel}' is already open by another process. SharpCoreDB gives one process " +
                     "exclusive access to a database; close it there before opening it here. The operating system " +
                     "releases the lock when that process exits, so a lock file left behind blocks nobody.", ex);

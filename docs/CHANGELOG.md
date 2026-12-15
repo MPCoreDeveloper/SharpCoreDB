@@ -17,6 +17,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every table and view, and `MetaDataCollections` advertises both new collections so a tool discovers them. Tests:
   `SchemaCollectionsTests` (9).
 
+- **Failures a tool can tell apart (#676 item 3).** Reopening a protected database with no password and with a wrong
+  password both produced `Failed to decrypt database metadata…`. `SharpCoreDBException` now carries
+  `SharpCoreDBErrorCode` — `PasswordRequired`, `PasswordIncorrect`, `DatabaseInUse`, `UnsupportedFormatVersion`,
+  `NotADatabase`, `ReadOnlyViolation` — and the engine gained the typed exceptions behind it
+  (`DatabaseInUseException`, `DatabasePasswordIncorrectException`, `ReadOnlyDatabaseException`,
+  `UnsupportedDatabaseFormatException`). The password case is decided in the provider, which is the only layer that knows
+  whether a password was supplied. Tests: `ProviderDiagnosticsTests`.
+- **`DatabaseProbe.Identify(path)` — recognise a database without opening it (#676 item 4).** A plain text file used to
+  "open" without an error. The probe reports the layout (`SingleFile`/`Directory`), whether the data is encrypted, the
+  single-file format version and whether this build opens it, and explains a negative answer. It is read-only: it creates
+  no file, takes no lock, and works on a read-only volume. The 512-byte header is documented in
+  `docs/DATABASE_FILES.md`, and the provider refuses a path that exists but is not a database with
+  `SharpCoreDBErrorCode.NotADatabase`.
+- **The read-only guarantee and the lock written down (#676 item 5).** `docs/DATABASE_FILES.md` states what a read-only
+  open guarantees (no write, nothing created, refused writes named, a legacy format refused rather than migrated,
+  readers not pooled so `open → read → close` shows current data) and what happens when another process holds the
+  database. A refused write is `ReadOnlyDatabaseException` in the engine and `ReadOnlyViolation` through the provider.
 - **A read-only mode that never writes, and that reads current data.** `DatabaseFactory.Create(path, password,
   isReadOnly: true)` — and `ReadOnly=true` in an ADO.NET connection string — opens a database for reading only: every
   write statement is refused, the directory and the `.salt` are not created, a single-file database is opened with

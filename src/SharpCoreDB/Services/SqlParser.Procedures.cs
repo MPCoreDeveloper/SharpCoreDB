@@ -39,7 +39,7 @@ public partial class SqlParser
     private void ExecuteCreateProcedure(string sql, string[] parts, IWAL? wal)
     {
         if (isReadOnly)
-            throw new InvalidOperationException("Cannot create procedure in readonly mode");
+            throw new ReadOnlyDatabaseException("Cannot create procedure in readonly mode");
 
         if (parts.Length < 3)
             throw new ArgumentException("Procedure name is required");
@@ -72,7 +72,7 @@ public partial class SqlParser
     private void ExecuteDropProcedure(string sql, string[] parts, IWAL? wal)
     {
         if (isReadOnly)
-            throw new InvalidOperationException("Cannot drop procedure in readonly mode");
+            throw new ReadOnlyDatabaseException("Cannot drop procedure in readonly mode");
 
         // ✅ Detect IF EXISTS clause
         bool ifExists = false;

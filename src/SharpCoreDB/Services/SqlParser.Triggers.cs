@@ -36,7 +36,7 @@ public partial class SqlParser
     private void ExecuteCreateTrigger(string sql, string[] parts, IWAL? wal)
     {
         if (isReadOnly)
-            throw new InvalidOperationException("Cannot create trigger in readonly mode");
+            throw new ReadOnlyDatabaseException("Cannot create trigger in readonly mode");
 
         // Minimum: CREATE TRIGGER name BEFORE INSERT ON table BEGIN ... END
         if (parts.Length < 7)
@@ -107,7 +107,7 @@ public partial class SqlParser
     private void ExecuteDropTrigger(string sql, string[] parts, IWAL? wal)
     {
         if (isReadOnly)
-            throw new InvalidOperationException("Cannot drop trigger in readonly mode");
+            throw new ReadOnlyDatabaseException("Cannot drop trigger in readonly mode");
 
         // ✅ Detect IF EXISTS clause
         bool ifExists = false;
