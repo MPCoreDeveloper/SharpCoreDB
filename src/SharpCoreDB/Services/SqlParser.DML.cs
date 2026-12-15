@@ -4376,6 +4376,10 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             "NOT REGEXP" => !(leftValue?.ToString() is string nrs && rightValue?.ToString() is string nrpat && System.Text.RegularExpressions.Regex.IsMatch(nrs, nrpat, RegexOptions.None, TimeSpan.FromSeconds(1))),
             "IS SOME" => leftValue is not null and not DBNull,
             "IS NONE" => leftValue is null or DBNull,
+            // The parser builds `x IS [NOT] NULL` with a NULL literal on the right; they threw "not supported" here, so
+            // a statement on this path (a subquery, a searched CASE) could not test for NULL at all.
+            "IS NULL" => leftValue is null or DBNull,
+            "IS NOT NULL" => leftValue is not null and not DBNull,
             "IS" => SqlParser.AreValuesEqual(leftValue, rightValue),
             "IS NOT" => !SqlParser.AreValuesEqual(leftValue, rightValue),
             _ => throw new NotSupportedException($"Operator '{binary.Operator}' is not supported in AST WHERE evaluation.")
