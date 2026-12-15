@@ -100,6 +100,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Three gaps in #685, found by CastleSoft's follow-up pull requests (#693, #694, #695).** All three were measured on
+  master first, with their test files in place: 12 of the 51 assertions failed before any change here.
+  - **`IS NULL` in an AST condition threw.** A searched-form `CASE WHEN kind IS NULL THEN …` — and any `WHERE` that
+    reaches the AST evaluator with `IS [NOT] NULL` — raised `NotSupportedException: Operator 'IS NULL' is not supported in
+    AST WHERE evaluation`: the parser emits `IS NULL`, `IS NOT NULL`, `IS NOT SOME` and `IS NOT NONE` as operators of
+    their own, and the evaluator knew only `IS SOME` and `IS NONE`. All six are handled now.
+  - **`group_concat` / `string_agg` of a group holding only NULLs returned `''`** instead of SQLite's `NULL`, found by
+    PR #694's `ExecuteQuery_GroupConcatOfOnlyNulls_IsNull`.
+  - **A lone `WHERE NOT` in single-file storage returned no rows, and a nested negation over NULL returned the NULL row**
+    (PR #695, taken as sent): `SingleFileTable`'s simple-condition fast path compiled a lookup of a column named
+    `NOT kind`, and the three-valued check behind `NOT` looked only at the outermost operand, so `NOT NOT kind = 'r'`
+    returned a row whose `kind` is NULL. `SqlInPredicate.IsUnknown` follows the negations through `TryParseNot`,
+    `SqlInPredicate.HasUnquotedWhitespace` keeps a multi-token "column" out of the fast path, and the two identical
+    `IsComparisonOnNull` copies became one.
+  - Their three test files are here as the pins: `SelectCaseExpressionTests` (11, CASE in both storage modes),
+    `GroupConcatTests` (14, `group_concat`/`string_agg`, GROUP BY, the all-NULL group) and `WhereNotTests` (26, bare
+    `NOT`, `NOT ( … )`, `NOT EXISTS`, a parameter, an indexed column and the NULL cases, in both storage modes).
 - **`CREATE VIEW IF NOT EXISTS` registered the view under the name `IF`.** The name was read from a fixed position, so the
   clause shifted it and `SELECT … FROM <view>` then answered `Table <view> does not exist` — a view that existed everywhere
   except under its own name. `IF NOT EXISTS` is now recognised and skipped, and repeating the statement is a no-op.
