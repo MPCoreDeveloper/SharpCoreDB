@@ -3039,8 +3039,30 @@ public partial class SqlParser
             ? ExtractBareColumn(parts[groupIdx + 2])
             : null;
 
-        // Get all rows - use Select() without WHERE to fetch all rows
-        var allRows = tables[tableName].Select();
+        // The rows the WHERE clause selects: from WHERE to the first GROUP, HAVING, ORDER or LIMIT after it. Up to now every
+        // row was fetched, so `SELECT SUM(amount) FROM t WHERE id > 2` or `... WHERE id > 1 GROUP BY grp` aggregated the
+        // whole table.
+        var whereIdx = IndexOfKeyword(parts, SqlConstants.WHERE);
+        string? whereClause = null;
+        if (whereIdx > 0)
+        {
+            var whereEnd = parts.Length;
+            for (var i = whereIdx + 1; i < parts.Length; i++)
+            {
+                if (parts[i].Equals("GROUP", StringComparison.OrdinalIgnoreCase)
+                    || parts[i].Equals("HAVING", StringComparison.OrdinalIgnoreCase)
+                    || parts[i].Equals(SqlConstants.ORDER, StringComparison.OrdinalIgnoreCase)
+                    || parts[i].Equals(SqlConstants.LIMIT, StringComparison.OrdinalIgnoreCase))
+                {
+                    whereEnd = i;
+                    break;
+                }
+            }
+
+            whereClause = string.Join(" ", parts, whereIdx + 1, whereEnd - whereIdx - 1);
+        }
+
+        var allRows = tables[tableName].Select(string.IsNullOrWhiteSpace(whereClause) ? null : whereClause);
 
         if (groupByColumn is not null)
         {
