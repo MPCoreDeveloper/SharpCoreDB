@@ -144,6 +144,13 @@ internal static class BinaryProtocolTestClient
 
     /// <summary>Builds a Bind packet with text parameters (a <see langword="null"/> value is SQL NULL).</summary>
     public static byte[] BindPacket(string portalName, string statementName, params string?[] parameters)
+        => BindPacket(portalName, statementName, [], parameters);
+
+    /// <summary>
+    /// Builds a Bind packet with text parameters and the result format codes to ask for: none (all text), one (for
+    /// every column) or one per column, 0 for text and 1 for binary.
+    /// </summary>
+    public static byte[] BindPacket(string portalName, string statementName, short[] resultFormats, params string?[] parameters)
     {
         List<byte> payload = [.. CString(portalName), .. CString(statementName)];
         AppendInt16(payload, 0); // parameter format codes: all text
@@ -161,8 +168,36 @@ internal static class BinaryProtocolTestClient
             payload.AddRange(bytes);
         }
 
-        AppendInt16(payload, 0); // result format codes: all text
+        AppendInt16(payload, (short)resultFormats.Length);
+        foreach (var format in resultFormats)
+        {
+            AppendInt16(payload, format);
+        }
+
         return Packet('B', [.. payload]);
+    }
+
+    /// <summary>Reads a RowDescription's fields: name, type OID and format code.</summary>
+    public static List<(string Name, int TypeOid, short Format)> RowDescriptionFields(BackendMessage message)
+    {
+        Assert.Equal((byte)'T', message.Type);
+
+        var payload = message.Payload;
+        var count = BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(0, 2));
+        var offset = 2;
+        List<(string, int, short)> fields = new(count);
+        for (var i = 0; i < count; i++)
+        {
+            var end = Array.IndexOf(payload, (byte)0, offset);
+            var name = Encoding.UTF8.GetString(payload, offset, end - offset);
+            offset = end + 1;
+            var typeOid = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(offset + 6, 4));
+            var format = BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(offset + 16, 2));
+            fields.Add((name, typeOid, format));
+            offset += 18; // table oid, column number, type oid, type size, type modifier, format code
+        }
+
+        return fields;
     }
 
     /// <summary>Builds a Describe packet: <c>'S'</c> for a statement, <c>'P'</c> for a portal.</summary>

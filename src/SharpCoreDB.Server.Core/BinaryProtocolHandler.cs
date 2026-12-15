@@ -557,7 +557,7 @@ public sealed class BinaryProtocolHandler(
                 out var catalogRows,
                 out var catalogColumns))
         {
-            await WriteCatalogResultAsync(catalogRows, catalogColumns, writer, withDescription: true, cancellationToken);
+            await WriteCatalogResultAsync(catalogRows, catalogColumns, [], writer, withDescription: true, cancellationToken);
             return StatementOutcome.Completed;
         }
 
@@ -584,28 +584,16 @@ public sealed class BinaryProtocolHandler(
                     }
                 }
 
-                // Send row description
+                // Send row description; a simple query's results are always text
                 if (result.Count > 0)
                 {
-                    var firstRow = result[0];
-                    var fields = firstRow.Select((kvp, idx) => new FieldDescription
-                    {
-                        Name = kvp.Key,
-                        TableId = 0,
-                        ColumnId = (short)idx,
-                        DataTypeId = GetPostgreSqlTypeId(kvp.Value?.GetType() ?? typeof(string)),
-                        DataTypeSize = -1,
-                        TypeModifier = -1,
-                        FormatCode = 0 // Text format
-                    }).ToArray();
-
+                    var fields = ResultFields(result, []);
                     await writer.WriteRowDescriptionAsync(fields, cancellationToken);
 
                     // Send data rows
                     foreach (var row in result)
                     {
-                        var values = row.Values.Select(TextValue).ToArray();
-                        await writer.WriteDataRowAsync(values, cancellationToken);
+                        await writer.WriteDataRowAsync(RowCells(row, fields), cancellationToken);
                     }
                 }
 
@@ -704,11 +692,12 @@ public sealed class BinaryProtocolHandler(
             }
         }
 
-        // Read result format codes (ignored; rows are always written as text).
+        // Read result format codes: the portal's columns are described and sent in these.
         var resultFormatCodeCount = ReadInt16(reader);
+        var resultFormats = new short[resultFormatCodeCount];
         for (var i = 0; i < resultFormatCodeCount; i++)
         {
-            ReadInt16(reader);
+            resultFormats[i] = (short)ReadInt16(reader);
         }
 
         var processId = session.SessionId.GetHashCode();
@@ -717,6 +706,7 @@ public sealed class BinaryProtocolHandler(
         {
             portal.BoundPortalName = portalName;
             portal.Parameters = parameters.Count > 0 ? parameters : null;
+            portal.ResultFormats = resultFormats;
         }
 
         await writer.WriteBindCompleteAsync(cancellationToken);
@@ -780,7 +770,7 @@ public sealed class BinaryProtocolHandler(
                 out var catalogColumns))
         {
             // Execute sends rows only: in the extended protocol the columns are described at Describe.
-            await WriteCatalogResultAsync(catalogRows, catalogColumns, writer, withDescription: false, cancellationToken);
+            await WriteCatalogResultAsync(catalogRows, catalogColumns, portal.ResultFormats, writer, withDescription: false, cancellationToken);
             return;
         }
 
@@ -810,10 +800,11 @@ public sealed class BinaryProtocolHandler(
 
                 if (result.Count > 0)
                 {
+                    // The same types and formats Describe reported for the portal.
+                    var fields = ResultFields(result, portal.ResultFormats);
                     foreach (var row in result)
                     {
-                        var values = row.Values.Select(TextValue).ToArray();
-                        await writer.WriteDataRowAsync(values, cancellationToken);
+                        await writer.WriteDataRowAsync(RowCells(row, fields), cancellationToken);
                     }
                 }
 
@@ -905,6 +896,9 @@ public sealed class BinaryProtocolHandler(
             await writer.WriteParameterDescriptionAsync([], cancellationToken);
         }
 
+        // A portal's columns go in the formats its Bind asked for; a statement's are not known yet, so text.
+        IReadOnlyList<short> formats = kind == 'P' && portal is not null ? portal.ResultFormats : [];
+
         // A catalog query is answered by the catalog service, not the engine, at Execute too; describe its columns from
         // there, as Execute sends its rows without a RowDescription.
         if (portal is not null && _pgCatalogService.TryHandleCatalogQuery(
@@ -917,7 +911,7 @@ public sealed class BinaryProtocolHandler(
         {
             if (catalogColumns.Count > 0)
             {
-                await writer.WriteRowDescriptionAsync(CatalogFields(catalogColumns), cancellationToken);
+                await writer.WriteRowDescriptionAsync(CatalogFields(catalogColumns, formats), cancellationToken);
             }
             else
             {
@@ -936,18 +930,7 @@ public sealed class BinaryProtocolHandler(
                 var result = connection.Database.ExecuteQuery(portal.Sql, portal.Parameters ?? new Dictionary<string, object?>());
                 if (result.Count > 0)
                 {
-                    var firstRow = result[0];
-                    var fields = firstRow.Select((kvp, idx) => new FieldDescription
-                    {
-                        Name = kvp.Key,
-                        TableId = 0,
-                        ColumnId = (short)idx,
-                        DataTypeId = GetPostgreSqlTypeId(kvp.Value?.GetType() ?? typeof(string)),
-                        DataTypeSize = -1,
-                        TypeModifier = -1,
-                        FormatCode = 0
-                    }).ToArray();
-                    await writer.WriteRowDescriptionAsync(fields, cancellationToken);
+                    await writer.WriteRowDescriptionAsync(ResultFields(result, formats), cancellationToken);
                     return;
                 }
             }
@@ -989,6 +972,7 @@ public sealed class BinaryProtocolHandler(
     private static async Task WriteCatalogResultAsync(
         List<Dictionary<string, object?>> rows,
         List<string> columns,
+        IReadOnlyList<short> formats,
         BinaryProtocolWriter writer,
         bool withDescription,
         CancellationToken cancellationToken)
@@ -999,17 +983,15 @@ public sealed class BinaryProtocolHandler(
             return;
         }
 
+        var fields = CatalogFields(columns, formats);
         if (withDescription)
         {
-            await writer.WriteRowDescriptionAsync(CatalogFields(columns), cancellationToken);
+            await writer.WriteRowDescriptionAsync(fields, cancellationToken);
         }
 
         foreach (var row in rows)
         {
-            var values = columns
-                .Select(col => row.TryGetValue(col, out var v) ? TextValue(v) : null)
-                .ToArray();
-            await writer.WriteDataRowAsync(values, cancellationToken);
+            await writer.WriteDataRowAsync(RowCells(row, fields), cancellationToken);
         }
 
         await writer.WriteCommandCompleteAsync($"SELECT {rows.Count}", cancellationToken);
@@ -1023,25 +1005,51 @@ public sealed class BinaryProtocolHandler(
         => statements.Values.FirstOrDefault(p => p.BoundPortalName == portalName)
            ?? statements.Values.FirstOrDefault(p => p.BoundPortalName is null or "");
 
-    /// <summary>The fields of a catalog answer: every column is text.</summary>
-    private static FieldDescription[] CatalogFields(List<string> columns)
-        => [.. columns.Select((col, idx) => new FieldDescription
-        {
-            Name = col,
-            TableId = 0,
-            ColumnId = (short)idx,
-            DataTypeId = 25, // text
-            DataTypeSize = -1,
-            TypeModifier = -1,
-            FormatCode = 0,
-        })];
+    /// <summary>The fields of a catalog answer: every column is text, in the formats Bind asked for.</summary>
+    private static FieldDescription[] CatalogFields(List<string> columns, IReadOnlyList<short> formats)
+        => [.. columns.Select((col, idx) => Field(col, idx, 25, formats))];
 
     /// <summary>
-    /// A value in the text format of a DataRow cell; <see langword="null"/> for SQL NULL, which the writer sends as
-    /// length -1 so a client can tell it from an empty string.
+    /// The fields of a result: each column typed by its first value that is not NULL (text when every value is), in
+    /// the formats Bind asked for. Describe and Execute derive them alike, so rows are sent as they were described.
     /// </summary>
-    private static byte[]? TextValue(object? value)
-        => value is null or DBNull ? null : Encoding.UTF8.GetBytes(value.ToString() ?? string.Empty);
+    private static FieldDescription[] ResultFields(List<Dictionary<string, object>> result, IReadOnlyList<short> formats)
+        => [.. result[0].Keys.Select((column, idx) => Field(column, idx, ColumnTypeOid(result, column), formats))];
+
+    private static int ColumnTypeOid(List<Dictionary<string, object>> result, string column)
+    {
+        foreach (var row in result)
+        {
+            if (row.TryGetValue(column, out var value) && value is not null and not DBNull)
+            {
+                return GetPostgreSqlTypeId(value.GetType());
+            }
+        }
+
+        return 25; // text
+    }
+
+    private static FieldDescription Field(string name, int index, int typeOid, IReadOnlyList<short> formats)
+        => new()
+        {
+            Name = name,
+            TableId = 0,
+            ColumnId = (short)index,
+            DataTypeId = typeOid,
+            DataTypeSize = -1,
+            TypeModifier = -1,
+            FormatCode = PgValueEncoder.FormatOf(formats, index),
+        };
+
+    /// <summary>
+    /// A row's DataRow cells, each its column's value in the column's type and format; <see langword="null"/> for
+    /// SQL NULL, which the writer sends as length -1 so a client can tell it from an empty string.
+    /// </summary>
+    private static byte[]?[] RowCells<TValue>(IReadOnlyDictionary<string, TValue> row, FieldDescription[] fields)
+        => [.. fields.Select(f => PgValueEncoder.Encode(
+            row.TryGetValue(f.Name, out var value) ? value : null,
+            f.DataTypeId,
+            (short)f.FormatCode))];
 
     private static bool IsRowReturningStatement(string sql)
     {
@@ -1659,4 +1667,9 @@ internal sealed class PreparedPortal(string sql)
 
     /// <summary>Parameter values bound during Bind, keyed by '0'..'N-1'. Null until bound.</summary>
     public Dictionary<string, object?>? Parameters { get; set; }
+
+    /// <summary>
+    /// The result format codes Bind asked for: none (every column text), one (every column) or one per column.
+    /// </summary>
+    public IReadOnlyList<short> ResultFormats { get; set; } = [];
 }
