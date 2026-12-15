@@ -611,7 +611,7 @@ public class DatabaseTests : IDisposable
         var dbReadonly = _factory.Create(_testDbPath, "testPassword", isReadOnly: true);
 
         // Act & Assert
-        Assert.Throws<InvalidOperationException>(() =>
+        Assert.Throws<ReadOnlyDatabaseException>(() =>
             dbReadonly.ExecuteSQL("INSERT INTO users VALUES (@0, @1)", new Dictionary<string, object?> { { "0", 1 }, { "1", "Alice" } }));
     }
 
@@ -627,7 +627,7 @@ public class DatabaseTests : IDisposable
         var dbReadonly = _factory.Create(_testDbPath, "testPassword", isReadOnly: true);
 
         // Act & Assert - Update operation on readonly should throw InvalidOperationException
-        Assert.Throws<InvalidOperationException>(() =>
+        Assert.Throws<ReadOnlyDatabaseException>(() =>
             dbReadonly.ExecuteSQL("UPDATE users SET name = @0 WHERE id = @1", new Dictionary<string, object?> { { "0", "Bob" }, { "1", 1 } })
         );
     }
@@ -644,7 +644,7 @@ public class DatabaseTests : IDisposable
         var dbReadonly = _factory.Create(_testDbPath, "testPassword", isReadOnly: true);
 
         // Act & Assert - Delete operation on readonly should throw InvalidOperationException
-        Assert.Throws<InvalidOperationException>(() =>
+        Assert.Throws<ReadOnlyDatabaseException>(() =>
             dbReadonly.ExecuteSQL("DELETE FROM users WHERE id = @0", new Dictionary<string, object?> { { "0", 1 } })
         );
     }

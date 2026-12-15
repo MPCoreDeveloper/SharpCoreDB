@@ -1742,7 +1742,7 @@ public partial class Table
     /// </summary>
     public int UpdateAffectedCount(string? where, Dictionary<string, object> updates)
     {
-        if (this.isReadOnly) throw new InvalidOperationException("Cannot update in readonly mode");
+        if (this.isReadOnly) throw new ReadOnlyDatabaseException("Cannot update in readonly mode");
 
         this.rwLock.EnterWriteLock();
         try
@@ -2516,7 +2516,7 @@ public partial class Table
     private int UpdateMultipleCore(
         IReadOnlyList<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, Dictionary<string, object> Updates)> operations)
     {
-        if (this.isReadOnly) throw new InvalidOperationException("Cannot update in readonly mode");
+        if (this.isReadOnly) throw new ReadOnlyDatabaseException("Cannot update in readonly mode");
         if (operations.Count == 0) return 0;
 
         int updatedRows = 0;
@@ -5470,7 +5470,7 @@ public partial class Table
         ArgumentNullException.ThrowIfNull(updates);
 
         if (this.isReadOnly)
-            throw new InvalidOperationException("Cannot update in readonly mode");
+            throw new ReadOnlyDatabaseException("Cannot update in readonly mode");
 
         if (this.PrimaryKeyIndex < 0)
             return false;

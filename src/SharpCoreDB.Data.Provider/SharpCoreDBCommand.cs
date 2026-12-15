@@ -156,6 +156,13 @@ public sealed class SharpCoreDBCommand : DbCommand
         }
         catch (Exception ex)
         {
+            // A refused write is the one command failure a host branches on (issue #676 item 5): it means the connection
+            // was opened read-only, not that the statement was wrong.
+            if (ex is ReadOnlyDatabaseException readOnly)
+            {
+                throw new SharpCoreDBException(readOnly.Message, SharpCoreDBErrorCode.ReadOnlyViolation, readOnly);
+            }
+
             throw new SharpCoreDBException("Error executing non-query command.", ex);
         }
     }

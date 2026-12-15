@@ -33,7 +33,7 @@ public partial class Table
             return UpdateAffectedCount(where, updates);
         }
 
-        if (this.isReadOnly) throw new InvalidOperationException("Cannot update in readonly mode");
+        if (this.isReadOnly) throw new ReadOnlyDatabaseException("Cannot update in readonly mode");
 
         this.rwLock.EnterWriteLock();
         try

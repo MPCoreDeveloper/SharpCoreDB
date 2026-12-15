@@ -52,6 +52,8 @@ and password change, single-file parity, the dependency policy and the projectio
 - `../Examples/README.md` — runnable end-to-end samples (CQRS, EventSourcing, EF Core, FluentMigrator, multi-tenant server, OrchardCore/CRUD web, GraphRAG AI assistant)
 - `README.md`
 - `FEATURE_MATRIX.md`
+- `DATABASE_FILES.md` — database files for tool authors: the two layouts, the `.scdb` header table,
+  `DatabaseProbe.Identify`, the one-writer-per-database lock, the read-only guarantees and the error codes
 - `PROJECT_STATUS.md`
 - `CHANGELOG.md`
 - `CONTRIBUTING.md`

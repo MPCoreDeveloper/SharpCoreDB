@@ -311,7 +311,7 @@ public partial class SqlParser
     /// </summary>
     private void ExecuteInsert(string sql, IWAL? wal)
     {
-        if (this.isReadOnly) throw new InvalidOperationException("Cannot insert in readonly mode");
+        if (this.isReadOnly) throw new ReadOnlyDatabaseException("Cannot insert in readonly mode");
         _lastChanges = 0;
         var returningColumns = TryExtractReturningColumns(sql, out var sqlWithoutReturning);
 
@@ -2869,7 +2869,7 @@ public partial class SqlParser
     private void ExecuteUpdate(string sql, IWAL? wal)
     {
         if (isReadOnly)
-            throw new InvalidOperationException("Cannot update in readonly mode");
+            throw new ReadOnlyDatabaseException("Cannot update in readonly mode");
 
         _lastChanges = 0;
         var returningColumns = TryExtractReturningColumns(sql, out var sqlWithoutReturning);
@@ -3017,7 +3017,7 @@ public partial class SqlParser
     private void ExecuteDelete(string sql, IWAL? wal)
     {
         if (isReadOnly)
-            throw new InvalidOperationException("Cannot delete in readonly mode");
+            throw new ReadOnlyDatabaseException("Cannot delete in readonly mode");
 
         _lastChanges = 0;
         var returningColumns = TryExtractReturningColumns(sql, out var sqlWithoutReturning);

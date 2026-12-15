@@ -471,7 +471,7 @@ public partial class Database
         ArgumentNullException.ThrowIfNull(batchBuilder);
         
         if (batchBuilder.RowCount == 0) return [];
-        if (isReadOnly) throw new InvalidOperationException("Cannot insert in readonly mode");
+        if (isReadOnly) throw new ReadOnlyDatabaseException("Cannot insert in readonly mode");
         if (!tables.TryGetValue(tableName, out var table))
             throw new InvalidOperationException($"Table '{tableName}' does not exist");
 
@@ -534,7 +534,7 @@ public partial class Database
         ArgumentNullException.ThrowIfNull(rows);
         
         if (rows.Count == 0) return [];
-        if (isReadOnly) throw new InvalidOperationException("Cannot insert in readonly mode");
+        if (isReadOnly) throw new ReadOnlyDatabaseException("Cannot insert in readonly mode");
         if (!tables.TryGetValue(tableName, out var table))
             throw new InvalidOperationException($"Table '{tableName}' does not exist");
 
@@ -574,7 +574,7 @@ public partial class Database
         ArgumentNullException.ThrowIfNull(rows);
         
         if (rows.Count == 0) return [];
-        if (isReadOnly) throw new InvalidOperationException("Cannot insert in readonly mode");
+        if (isReadOnly) throw new ReadOnlyDatabaseException("Cannot insert in readonly mode");
         if (!tables.TryGetValue(tableName, out var table))
             throw new InvalidOperationException($"Table '{tableName}' does not exist");
 
@@ -612,7 +612,7 @@ public partial class Database
         ArgumentNullException.ThrowIfNull(tableName);
         ArgumentNullException.ThrowIfNull(row);
         
-        if (isReadOnly) throw new InvalidOperationException("Cannot insert in readonly mode");
+        if (isReadOnly) throw new ReadOnlyDatabaseException("Cannot insert in readonly mode");
         if (!tables.TryGetValue(tableName, out var table))
             throw new InvalidOperationException($"Table '{tableName}' does not exist");
 
@@ -672,7 +672,7 @@ public partial class Database
         ArgumentNullException.ThrowIfNull(operations);
 
         if (operations.Count == 0) return 0;
-        if (isReadOnly) throw new InvalidOperationException("Cannot update in readonly mode");
+        if (isReadOnly) throw new ReadOnlyDatabaseException("Cannot update in readonly mode");
         if (!tables.TryGetValue(tableName, out var table))
             throw new InvalidOperationException($"Table '{tableName}' does not exist");
         if (table is not DataStructures.Table concreteTable)
@@ -706,7 +706,7 @@ public partial class Database
         ArgumentNullException.ThrowIfNull(keys);
 
         if (keys.Count == 0) return 0;
-        if (isReadOnly) throw new InvalidOperationException("Cannot delete in readonly mode");
+        if (isReadOnly) throw new ReadOnlyDatabaseException("Cannot delete in readonly mode");
         if (!tables.TryGetValue(tableName, out var table))
             throw new InvalidOperationException($"Table '{tableName}' does not exist");
         if (table is not DataStructures.Table concreteTable)
@@ -749,7 +749,7 @@ public partial class Database
         ArgumentNullException.ThrowIfNull(columns);
 
         if (rows.Count == 0) return [];
-        if (isReadOnly) throw new InvalidOperationException("Cannot insert in readonly mode");
+        if (isReadOnly) throw new ReadOnlyDatabaseException("Cannot insert in readonly mode");
         if (!tables.TryGetValue(tableName, out var table))
             throw new InvalidOperationException($"Table '{tableName}' does not exist");
         if (table is not DataStructures.Table concreteTable)
@@ -2263,7 +2263,7 @@ public partial class Database
         ArgumentNullException.ThrowIfNull(rows);
         
         if (rows.Count == 0) return;
-        if (isReadOnly) throw new InvalidOperationException("Cannot insert in readonly mode");
+        if (isReadOnly) throw new ReadOnlyDatabaseException("Cannot insert in readonly mode");
         if (!tables.TryGetValue(tableName, out var table))
             throw new InvalidOperationException($"Table '{tableName}' does not exist");
 

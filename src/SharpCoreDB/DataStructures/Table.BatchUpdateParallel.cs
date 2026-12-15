@@ -38,7 +38,7 @@ public partial class Table
         where TId : notnull
     {
         if (isReadOnly)
-            throw new InvalidOperationException("Cannot update in readonly mode");
+            throw new ReadOnlyDatabaseException("Cannot update in readonly mode");
 
         ArgumentException.ThrowIfNullOrWhiteSpace(idColumn);
         ArgumentNullException.ThrowIfNull(updates);

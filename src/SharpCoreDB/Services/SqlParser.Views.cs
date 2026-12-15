@@ -51,7 +51,7 @@ public partial class SqlParser
     private void ExecuteCreateView(string sql, string[] parts, IWAL? wal)
     {
         if (isReadOnly)
-            throw new InvalidOperationException("Cannot create view in readonly mode");
+            throw new ReadOnlyDatabaseException("Cannot create view in readonly mode");
 
         bool materialized = parts[1].Equals("MATERIALIZED", StringComparison.OrdinalIgnoreCase);
         // CREATE VIEW name AS ... or CREATE MATERIALIZED VIEW name AS ...
@@ -92,7 +92,7 @@ public partial class SqlParser
     private void ExecuteDropView(string sql, string[] parts, IWAL? wal)
     {
         if (isReadOnly)
-            throw new InvalidOperationException("Cannot drop view in readonly mode");
+            throw new ReadOnlyDatabaseException("Cannot drop view in readonly mode");
 
         // ✅ Detect IF EXISTS clause
         bool ifExists = false;

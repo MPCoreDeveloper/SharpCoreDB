@@ -86,7 +86,7 @@ public partial class Database
                 throw new InvalidOperationException("Batch update already active. Call EndBatchUpdate() first.");
 
             if (isReadOnly)
-                throw new InvalidOperationException("Cannot begin batch update in readonly mode");
+                throw new ReadOnlyDatabaseException("Cannot begin batch update in readonly mode");
 
             foreach (var table in tables.Values)
             {
@@ -116,7 +116,7 @@ public partial class Database
                 throw new InvalidOperationException("Batch update already active.");
 
             if (isReadOnly)
-                throw new InvalidOperationException("Cannot begin transaction in readonly mode");
+                throw new ReadOnlyDatabaseException("Cannot begin transaction in readonly mode");
 
             storage.BeginTransaction();
             _batchInsertedRows.Clear();

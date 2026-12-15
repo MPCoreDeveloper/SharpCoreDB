@@ -25,7 +25,7 @@ public static class SqlParserExtensions
     {
         if (isReadOnly)
         {
-            throw new InvalidOperationException("Cannot upsert in readonly mode");
+            throw new ReadOnlyDatabaseException("Cannot upsert in readonly mode");
         }
 
         // Parse INSERT OR REPLACE or INSERT ON CONFLICT
@@ -80,7 +80,7 @@ public static class SqlParserExtensions
     {
         if (isReadOnly)
         {
-            throw new InvalidOperationException("Cannot create index in readonly mode");
+            throw new ReadOnlyDatabaseException("Cannot create index in readonly mode");
         }
 
         // Parse: CREATE INDEX idx_name ON table_name (column_name)
