@@ -471,7 +471,7 @@ public partial class Database
     /// <returns>The query results.</returns>
     public List<Dictionary<string, object>> ExecuteCompiled(CompiledQueryPlan plan, Dictionary<string, object?>? parameters = null)
     {
-        var cached = new CachedQueryPlan(plan.Sql, plan.Sql.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        var cached = new CachedQueryPlan(plan.Sql, SqlLiteralScanner.SplitStatement(plan.Sql));
         var sqlParser = GetSharedSqlParser();
         return sqlParser.ExecuteQuery(cached, parameters);
     }

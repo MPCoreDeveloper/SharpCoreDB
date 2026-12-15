@@ -470,6 +470,12 @@ public sealed class BinaryProtocolHandler(
             _metricsCollector.RecordFailedRequest($"binary/{messageName}", "INTERNAL_ERROR");
             _logger.LogError(ex, "Error processing message type {Type}", (char)message.Type);
             await writer.WriteErrorResponseAsync("XX000", "internal error", cancellationToken);
+
+            // A simple query always ends in ReadyForQuery, an error included; without it the client waits for ever.
+            if (message.Type == (byte)'Q')
+            {
+                await writer.WriteReadyForQueryAsync('I', cancellationToken);
+            }
         }
     }
 
@@ -500,34 +506,80 @@ public sealed class BinaryProtocolHandler(
             }
         }
 
+        // Each statement of the text gets its own result and CommandComplete, as in PostgreSQL; an error ends the
+        // query, the statements after it unrun, and one ReadyForQuery closes it either way.
+        // A simple query may change what a described portal's SELECT would read; its kept rows go.
+        if (_preparedStatements.TryGetValue(session.SessionId.GetHashCode(), out var prepared))
+        {
+            ForgetDescribedRows(prepared);
+        }
+
+        var statements = SqlStatementSplitter.Split(queryText);
+        if (statements.Count == 0)
+        {
+            await writer.WriteEmptyQueryResponseAsync(cancellationToken);
+            await writer.WriteReadyForQueryAsync('I', cancellationToken);
+            return;
+        }
+
+        foreach (var statement in statements)
+        {
+            var outcome = await ExecuteSimpleStatementAsync(statement, session, writer, cancellationToken);
+            if (outcome == StatementOutcome.Disconnected)
+            {
+                return;
+            }
+
+            if (outcome == StatementOutcome.Failed)
+            {
+                break;
+            }
+        }
+
+        await writer.WriteReadyForQueryAsync('I', cancellationToken);
+    }
+
+    /// <summary>How one statement of a simple query ended.</summary>
+    private enum StatementOutcome
+    {
+        Completed,
+        Failed,
+        Disconnected,
+    }
+
+    /// <summary>
+    /// Runs one statement of a simple query and writes its result: RowDescription and DataRows for rows, then
+    /// CommandComplete; or an ErrorResponse. It writes no ReadyForQuery, which ends the whole query.
+    /// </summary>
+    private async Task<StatementOutcome> ExecuteSimpleStatementAsync(
+        string statement, ClientSession session, BinaryProtocolWriter writer, CancellationToken cancellationToken)
+    {
         // Intercept pg_catalog / information_schema queries before reaching the engine
         if (_pgCatalogService.TryHandleCatalogQuery(
-                queryText,
+                statement,
                 session.DatabaseInstance.Database,
                 session.DatabaseInstance.Configuration.Name,
                 session.UserName ?? "anonymous",
                 out var catalogRows,
                 out var catalogColumns))
         {
-            await WriteCatalogResultAsync(catalogRows, catalogColumns, writer, cancellationToken);
-            await writer.WriteReadyForQueryAsync('I', cancellationToken);
-            return;
+            await WriteCatalogResultAsync(catalogRows, catalogColumns, [], writer, withDescription: true, cancellationToken);
+            return StatementOutcome.Completed;
         }
 
         await using var connection = await session.DatabaseInstance.GetConnectionAsync(cancellationToken);
 
         try
         {
-            var normalizedSql = queryText.TrimStart();
-            if (IsRowReturningStatement(normalizedSql))
+            if (IsRowReturningStatement(statement))
             {
                 // Execute query
-                var result = connection.Database.ExecuteQuery(queryText, []);
+                var result = connection.Database.ExecuteQuery(statement, []);
 
                 // Row-level policy: filter results by tenant discriminator
                 if (_rowLevelPolicyEngine is not null && result.Count > 0)
                 {
-                    var queryTable = ExtractSelectTable(normalizedSql);
+                    var queryTable = ExtractSelectTable(statement);
                     if (queryTable is not null)
                     {
                         result = _rowLevelPolicyEngine.FilterRows(
@@ -538,33 +590,21 @@ public sealed class BinaryProtocolHandler(
                     }
                 }
 
-                // Send row description
-                if (result.Count > 0)
+                // Send row description, an empty result's too; a simple query's results are always text
+                var fields = ResultFields(statement, connection.Database, result, []);
+                if (fields.Length > 0)
                 {
-                    var firstRow = result[0];
-                    var fields = firstRow.Select((kvp, idx) => new FieldDescription
-                    {
-                        Name = kvp.Key,
-                        TableId = 0,
-                        ColumnId = (short)idx,
-                        DataTypeId = GetPostgreSqlTypeId(kvp.Value?.GetType() ?? typeof(string)),
-                        DataTypeSize = -1,
-                        TypeModifier = -1,
-                        FormatCode = 0 // Text format
-                    }).ToArray();
-
                     await writer.WriteRowDescriptionAsync(fields, cancellationToken);
 
                     // Send data rows
                     foreach (var row in result)
                     {
-                        var values = row.Values.Select(v => Encoding.UTF8.GetBytes(v?.ToString() ?? "")).ToArray();
-                        await writer.WriteDataRowAsync(values, cancellationToken);
+                        await writer.WriteDataRowAsync(RowCells(row, fields), cancellationToken);
                     }
                 }
 
                 // Send command completion
-                await writer.WriteCommandCompleteAsync(BuildCommandTag(normalizedSql, result.Count), cancellationToken);
+                await writer.WriteCommandCompleteAsync(BuildCommandTag(statement, result.Count), cancellationToken);
             }
             else
             {
@@ -573,19 +613,20 @@ public sealed class BinaryProtocolHandler(
                 {
                     var writeDecision = _rowLevelPolicyEngine.ValidateWriteStatement(
                         session.DatabaseInstance.Configuration.Name,
-                        queryText,
+                        statement,
                         session.TenantId);
 
                     if (!writeDecision.IsAllowed)
                     {
                         await writer.WriteErrorResponseAsync("42501", writeDecision.DenialReason ?? "Row-level policy denied the write.", cancellationToken);
-                        await writer.WriteReadyForQueryAsync('I', cancellationToken);
-                        return;
+                        return StatementOutcome.Failed;
                     }
                 }
 
-                connection.Database.ExecuteSQL(queryText);
-                await writer.WriteCommandCompleteAsync(BuildCommandTag(normalizedSql, 0), cancellationToken);
+                connection.Database.ExecuteSQL(statement);
+
+                // The rows the statement changed, as the gRPC write path and the ADO.NET provider report them.
+                await writer.WriteCommandCompleteAsync(BuildCommandTag(statement, connection.Database.GetLastChanges()), cancellationToken);
             }
         }
         catch (Exception ex) when (IsClientDisconnect(ex))
@@ -593,16 +634,16 @@ public sealed class BinaryProtocolHandler(
             // The peer vanished while the server was producing the response. Writing an error response
             // now would only fail again, so report the disconnect and end the message handling here.
             _logger.LogInformation("Binary protocol client disconnected while executing a query");
-            return;
+            return StatementOutcome.Disconnected;
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Query execution failed: {Query}", queryText);
+            _logger.LogError(ex, "Query execution failed: {Query}", statement);
             await writer.WriteErrorResponseAsync("42601", ex.Message, cancellationToken);
+            return StatementOutcome.Failed;
         }
 
-        // Always send ready for query
-        await writer.WriteReadyForQueryAsync('I', cancellationToken);
+        return StatementOutcome.Completed;
     }
 
     /// <summary>
@@ -659,11 +700,12 @@ public sealed class BinaryProtocolHandler(
             }
         }
 
-        // Read result format codes (ignored; rows are always written as text).
+        // Read result format codes: the portal's columns are described and sent in these.
         var resultFormatCodeCount = ReadInt16(reader);
+        var resultFormats = new short[resultFormatCodeCount];
         for (var i = 0; i < resultFormatCodeCount; i++)
         {
-            ReadInt16(reader);
+            resultFormats[i] = (short)ReadInt16(reader);
         }
 
         var processId = session.SessionId.GetHashCode();
@@ -672,6 +714,8 @@ public sealed class BinaryProtocolHandler(
         {
             portal.BoundPortalName = portalName;
             portal.Parameters = parameters.Count > 0 ? parameters : null;
+            portal.ResultFormats = resultFormats;
+            portal.DescribedRows = null; // read with the previous binding's parameters
         }
 
         await writer.WriteBindCompleteAsync(cancellationToken);
@@ -692,8 +736,7 @@ public sealed class BinaryProtocolHandler(
 
         if (_preparedStatements.TryGetValue(processId, out var statements))
         {
-            portal = statements.Values.FirstOrDefault(p => p.BoundPortalName == portalName)
-                  ?? statements.Values.FirstOrDefault(p => p.BoundPortalName is null or "");
+            portal = FindPortal(statements, portalName);
         }
 
         if (portal is null)
@@ -701,6 +744,10 @@ public sealed class BinaryProtocolHandler(
             await writer.WriteErrorResponseAsync("26000", "prepared statement does not exist", cancellationToken);
             return;
         }
+
+        // The rows Describe read for this portal, used once; this Execute may change what any other portal's would be.
+        var describedRows = portal.DescribedRows;
+        ForgetDescribedRows(statements!);
 
         // Enforce per-tenant request rate/batch and storage quota
         if (_tenantQuotaEnforcementService is not null)
@@ -735,7 +782,8 @@ public sealed class BinaryProtocolHandler(
                 out var catalogRows,
                 out var catalogColumns))
         {
-            await WriteCatalogResultAsync(catalogRows, catalogColumns, writer, cancellationToken);
+            // Execute sends rows only: in the extended protocol the columns are described at Describe.
+            await WriteCatalogResultAsync(catalogRows, catalogColumns, portal.ResultFormats, writer, withDescription: false, cancellationToken);
             return;
         }
 
@@ -747,28 +795,16 @@ public sealed class BinaryProtocolHandler(
             var parameters = portal.Parameters ?? new Dictionary<string, object?>();
             if (IsRowReturningStatement(sql))
             {
-                var result = connection.Database.ExecuteQuery(sql, parameters);
-
-                // Row-level policy: filter results by tenant discriminator
-                if (_rowLevelPolicyEngine is not null && result.Count > 0)
-                {
-                    var queryTable = ExtractSelectTable(sql);
-                    if (queryTable is not null)
-                    {
-                        result = _rowLevelPolicyEngine.FilterRows(
-                            session.DatabaseInstance.Configuration.Name,
-                            queryTable,
-                            session.TenantId,
-                            result);
-                    }
-                }
+                // A SELECT Describe already ran is not run again.
+                var result = describedRows ?? QueryPortal(session, connection.Database, sql, parameters);
 
                 if (result.Count > 0)
                 {
+                    // The same types and formats Describe reported for the portal.
+                    var fields = ResultFields(result, portal.ResultFormats);
                     foreach (var row in result)
                     {
-                        var values = row.Values.Select(v => Encoding.UTF8.GetBytes(v?.ToString() ?? "")).ToArray();
-                        await writer.WriteDataRowAsync(values, cancellationToken);
+                        await writer.WriteDataRowAsync(RowCells(row, fields), cancellationToken);
                     }
                 }
 
@@ -792,7 +828,9 @@ public sealed class BinaryProtocolHandler(
                 }
 
                 connection.Database.ExecuteSQL(sql, parameters);
-                await writer.WriteCommandCompleteAsync(BuildCommandTag(sql, 0), cancellationToken);
+
+                // The rows the statement changed, as the gRPC write path and the ADO.NET provider report them.
+                await writer.WriteCommandCompleteAsync(BuildCommandTag(sql, connection.Database.GetLastChanges()), cancellationToken);
             }
         }
         catch (Exception ex)
@@ -824,7 +862,9 @@ public sealed class BinaryProtocolHandler(
     }
 
     /// <summary>
-    /// Handles a describe message. Returns column metadata for a prepared statement.
+    /// Handles a describe message. A statement (<c>'S'</c>) is answered with ParameterDescription and then
+    /// RowDescription or NoData; a portal (<c>'P'</c>), whose parameters are already bound, with RowDescription or
+    /// NoData alone. Npgsql describes a portal for every command and stops at a message it did not ask for.
     /// </summary>
     private async Task HandleDescribeAsync(
         ProtocolMessage message, ClientSession session, BinaryProtocolWriter writer, CancellationToken cancellationToken)
@@ -836,6 +876,13 @@ public sealed class BinaryProtocolHandler(
             return;
         }
 
+        var kind = (char)message.Payload[0];
+        if (kind is not ('S' or 'P'))
+        {
+            await writer.WriteErrorResponseAsync("08P01", $"invalid DESCRIBE message subtype {(int)kind}", cancellationToken);
+            return;
+        }
+
         var reader = new MemoryStream(message.Payload, 1, message.Payload.Length - 1);
         var name = await ReadNullTerminatedStringAsync(reader);
 
@@ -843,32 +890,56 @@ public sealed class BinaryProtocolHandler(
         PreparedPortal? portal = null;
         if (_preparedStatements.TryGetValue(processId, out var statements))
         {
-            statements.TryGetValue(name, out portal);
+            portal = kind == 'S' ? statements.GetValueOrDefault(name) : FindPortal(statements, name);
         }
 
-        // Always send parameter description (no parameters for now)
-        await writer.WriteParameterDescriptionAsync([], cancellationToken);
+        if (kind == 'S')
+        {
+            await writer.WriteParameterDescriptionAsync([], cancellationToken);
+        }
+
+        // A portal's columns go in the formats its Bind asked for; a statement's are not known yet, so text.
+        IReadOnlyList<short> formats = kind == 'P' && portal is not null ? portal.ResultFormats : [];
+
+        // A catalog query is answered by the catalog service, not the engine, at Execute too; describe its columns from
+        // there, as Execute sends its rows without a RowDescription.
+        if (portal is not null && _pgCatalogService.TryHandleCatalogQuery(
+                portal.Sql,
+                session.DatabaseInstance.Database,
+                session.DatabaseInstance.Configuration.Name,
+                session.UserName ?? "anonymous",
+                out _,
+                out var catalogColumns))
+        {
+            if (catalogColumns.Count > 0)
+            {
+                await writer.WriteRowDescriptionAsync(CatalogFields(catalogColumns, formats), cancellationToken);
+            }
+            else
+            {
+                await writer.WriteNoDataAsync(cancellationToken);
+            }
+
+            return;
+        }
 
         if (portal is not null && portal.Sql.Trim().StartsWith("SELECT", StringComparison.OrdinalIgnoreCase))
         {
-            // Try to describe the result columns by running a dry query
+            // The columns come from running the SELECT; a portal keeps the rows for its Execute, so it runs once. A
+            // statement is not bound yet, so its run only describes it.
             try
             {
                 await using var connection = await session.DatabaseInstance.GetConnectionAsync(cancellationToken);
-                var result = connection.Database.ExecuteQuery(portal.Sql, portal.Parameters ?? new Dictionary<string, object?>());
-                if (result.Count > 0)
+                var result = QueryPortal(session, connection.Database, portal.Sql.Trim(), portal.Parameters ?? new Dictionary<string, object?>());
+                if (kind == 'P')
                 {
-                    var firstRow = result[0];
-                    var fields = firstRow.Select((kvp, idx) => new FieldDescription
-                    {
-                        Name = kvp.Key,
-                        TableId = 0,
-                        ColumnId = (short)idx,
-                        DataTypeId = GetPostgreSqlTypeId(kvp.Value?.GetType() ?? typeof(string)),
-                        DataTypeSize = -1,
-                        TypeModifier = -1,
-                        FormatCode = 0
-                    }).ToArray();
+                    portal.DescribedRows = result;
+                }
+
+                // A SELECT matching no rows is still a result with columns, not NoData.
+                var fields = ResultFields(portal.Sql.Trim(), connection.Database, result, formats);
+                if (fields.Length > 0)
+                {
                     await writer.WriteRowDescriptionAsync(fields, cancellationToken);
                     return;
                 }
@@ -904,13 +975,16 @@ public sealed class BinaryProtocolHandler(
     }
 
     /// <summary>
-    /// Writes a synthetic catalog result set to the client.
-    /// Sends RowDescription, DataRows, and CommandComplete in sequence.
+    /// Writes a synthetic catalog result set to the client: RowDescription when asked (a simple query's answer),
+    /// then the DataRows and CommandComplete. An extended-protocol Execute passes <paramref name="withDescription"/>
+    /// <see langword="false"/>, as its columns were described at Describe.
     /// </summary>
     private static async Task WriteCatalogResultAsync(
         List<Dictionary<string, object?>> rows,
         List<string> columns,
+        IReadOnlyList<short> formats,
         BinaryProtocolWriter writer,
+        bool withDescription,
         CancellationToken cancellationToken)
     {
         if (columns.Count == 0)
@@ -919,31 +993,128 @@ public sealed class BinaryProtocolHandler(
             return;
         }
 
-        var fields = columns.Select((col, idx) => new FieldDescription
+        var fields = CatalogFields(columns, formats);
+        if (withDescription)
         {
-            Name = col,
-            TableId = 0,
-            ColumnId = (short)idx,
-            DataTypeId = 25, // text
-            DataTypeSize = -1,
-            TypeModifier = -1,
-            FormatCode = 0,
-        }).ToArray();
-
-        await writer.WriteRowDescriptionAsync(fields, cancellationToken);
+            await writer.WriteRowDescriptionAsync(fields, cancellationToken);
+        }
 
         foreach (var row in rows)
         {
-            var values = columns
-                .Select(col => row.TryGetValue(col, out var v) && v is not null
-                    ? Encoding.UTF8.GetBytes(v.ToString())
-                    : null)
-                .ToArray();
-            await writer.WriteDataRowAsync(values, cancellationToken);
+            await writer.WriteDataRowAsync(RowCells(row, fields), cancellationToken);
         }
 
         await writer.WriteCommandCompleteAsync($"SELECT {rows.Count}", cancellationToken);
     }
+
+    /// <summary>
+    /// Runs a portal's SELECT and keeps only the rows the session's tenant may see: one path for Describe, which keeps
+    /// the rows for Execute, and Execute, so both see the same rows.
+    /// </summary>
+    private List<Dictionary<string, object>> QueryPortal(
+        ClientSession session, SharpCoreDB.Interfaces.IDatabase database, string sql, Dictionary<string, object?> parameters)
+    {
+        var result = database.ExecuteQuery(sql, parameters);
+
+        // Row-level policy: filter results by tenant discriminator
+        if (_rowLevelPolicyEngine is not null && result.Count > 0)
+        {
+            var queryTable = ExtractSelectTable(sql);
+            if (queryTable is not null)
+            {
+                result = _rowLevelPolicyEngine.FilterRows(
+                    session.DatabaseInstance.Configuration.Name,
+                    queryTable,
+                    session.TenantId,
+                    result);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>Lets go of every portal's described rows: a statement the session runs may change what they would be.</summary>
+    private static void ForgetDescribedRows(Dictionary<string, PreparedPortal> statements)
+    {
+        foreach (var portal in statements.Values)
+        {
+            portal.DescribedRows = null;
+        }
+    }
+
+    /// <summary>
+    /// The portal Bind named, or else the one statement bound with no portal name: the same lookup for Describe and
+    /// Execute, so a portal is described as it then runs.
+    /// </summary>
+    private static PreparedPortal? FindPortal(Dictionary<string, PreparedPortal> statements, string portalName)
+        => statements.Values.FirstOrDefault(p => p.BoundPortalName == portalName)
+           ?? statements.Values.FirstOrDefault(p => p.BoundPortalName is null or "");
+
+    /// <summary>The fields of a catalog answer: every column is text, in the formats Bind asked for.</summary>
+    private static FieldDescription[] CatalogFields(List<string> columns, IReadOnlyList<short> formats)
+        => [.. columns.Select((col, idx) => Field(col, idx, 25, formats))];
+
+    /// <summary>
+    /// The fields of a result: each column typed by its first value that is not NULL (text when every value is), in
+    /// the formats Bind asked for. Describe and Execute derive them alike, so rows are sent as they were described.
+    /// </summary>
+    private static FieldDescription[] ResultFields(List<Dictionary<string, object>> result, IReadOnlyList<short> formats)
+        => [.. result[0].Keys.Select((column, idx) => Field(column, idx, ColumnTypeOid(result, column), formats))];
+
+    /// <summary>
+    /// The fields of a SELECT's result, an empty one included: a result with no rows carries no column names, so they
+    /// are resolved from the statement's projection and the live schema (<see cref="QueryResultColumns"/>, as the gRPC
+    /// and REST surfaces do) and typed as rows of those columns would type them. No fields when none can be resolved.
+    /// </summary>
+    private static FieldDescription[] ResultFields(
+        string sql,
+        SharpCoreDB.Interfaces.IDatabase database,
+        List<Dictionary<string, object>> result,
+        IReadOnlyList<short> formats)
+    {
+        if (result.Count > 0)
+        {
+            return ResultFields(result, formats);
+        }
+
+        return [.. QueryResultColumns.Resolve(sql, database, result).Select((column, idx) =>
+            Field(column.Name, idx, GetPostgreSqlTypeId(Type.GetType("System." + column.ClrType) ?? typeof(string)), formats))];
+    }
+
+    private static int ColumnTypeOid(List<Dictionary<string, object>> result, string column)
+    {
+        foreach (var row in result)
+        {
+            if (row.TryGetValue(column, out var value) && value is not null and not DBNull)
+            {
+                return GetPostgreSqlTypeId(value.GetType());
+            }
+        }
+
+        return 25; // text
+    }
+
+    private static FieldDescription Field(string name, int index, int typeOid, IReadOnlyList<short> formats)
+        => new()
+        {
+            Name = name,
+            TableId = 0,
+            ColumnId = (short)index,
+            DataTypeId = typeOid,
+            DataTypeSize = -1,
+            TypeModifier = -1,
+            FormatCode = PgValueEncoder.FormatOf(formats, index),
+        };
+
+    /// <summary>
+    /// A row's DataRow cells, each its column's value in the column's type and format; <see langword="null"/> for
+    /// SQL NULL, which the writer sends as length -1 so a client can tell it from an empty string.
+    /// </summary>
+    private static byte[]?[] RowCells<TValue>(IReadOnlyDictionary<string, TValue> row, FieldDescription[] fields)
+        => [.. fields.Select(f => PgValueEncoder.Encode(
+            row.TryGetValue(f.Name, out var value) ? value : null,
+            f.DataTypeId,
+            (short)f.FormatCode))];
 
     private static bool IsRowReturningStatement(string sql)
     {
@@ -1350,20 +1521,23 @@ public sealed class BinaryProtocolWriter(Stream stream) : IDisposable
     }
 
     /// <summary>
-    /// Writes a data row message.
+    /// Writes a data row message. A <see langword="null"/> cell is SQL NULL, sent as length -1 with no bytes.
     /// </summary>
-    public async Task WriteDataRowAsync(byte[][] values, CancellationToken cancellationToken = default)
+    public async Task WriteDataRowAsync(IReadOnlyList<byte[]?> values, CancellationToken cancellationToken = default)
     {
         using var memory = new MemoryStream();
         var buffer = new byte[4];
-        BinaryPrimitives.WriteInt16BigEndian(buffer.AsSpan(0, 2), (short)values.Length);
+        BinaryPrimitives.WriteInt16BigEndian(buffer.AsSpan(0, 2), (short)values.Count);
         await memory.WriteAsync(buffer.AsMemory(0, 2), cancellationToken);
 
         foreach (var value in values)
         {
-            BinaryPrimitives.WriteInt32BigEndian(buffer, value.Length);
+            BinaryPrimitives.WriteInt32BigEndian(buffer, value?.Length ?? -1);
             await memory.WriteAsync(buffer.AsMemory(0, 4), cancellationToken);
-            await memory.WriteAsync(value.AsMemory(), cancellationToken);
+            if (value is not null)
+            {
+                await memory.WriteAsync(value.AsMemory(), cancellationToken);
+            }
         }
 
         await WriteMessageAsync((byte)'D', memory.ToArray(), cancellationToken);
@@ -1449,6 +1623,14 @@ public sealed class BinaryProtocolWriter(Stream stream) : IDisposable
     public async Task WriteNoDataAsync(CancellationToken cancellationToken = default)
     {
         await WriteMessageAsync((byte)'n', [], cancellationToken);
+    }
+
+    /// <summary>
+    /// Writes an empty query response: a simple query whose text held no statement.
+    /// </summary>
+    public async Task WriteEmptyQueryResponseAsync(CancellationToken cancellationToken = default)
+    {
+        await WriteMessageAsync((byte)'I', [], cancellationToken);
     }
 
     /// <summary>
@@ -1550,4 +1732,15 @@ internal sealed class PreparedPortal(string sql)
 
     /// <summary>Parameter values bound during Bind, keyed by '0'..'N-1'. Null until bound.</summary>
     public Dictionary<string, object?>? Parameters { get; set; }
+
+    /// <summary>
+    /// The result format codes Bind asked for: none (every column text), one (every column) or one per column.
+    /// </summary>
+    public IReadOnlyList<short> ResultFormats { get; set; } = [];
+
+    /// <summary>
+    /// The rows Describe read to learn the portal's columns, kept for its Execute so the SELECT runs once. Null until
+    /// Describe runs it, and again after a Bind or any other statement of the session.
+    /// </summary>
+    public List<Dictionary<string, object>>? DescribedRows { get; set; }
 }

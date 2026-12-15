@@ -2045,6 +2045,10 @@ public partial class SqlParser
     /// </summary>
     private List<Dictionary<string, object>> ExecuteJoinQueryDirect(string sql)
     {
+        // The patterns below read bare identifiers. linq2db's SQLite dialect quotes every table, alias and column
+        // ([orders] [o] ... ON [p].[order_id] = [o].[id]), so FROM did not match and the join was refused.
+        sql = UnquoteSimpleIdentifiers(sql);
+
         // 1. Parse first table from FROM
         var fromMatch = System.Text.RegularExpressions.Regex.Match(
             sql, @"\bFROM\s+(\w+)(?:\s+(?:AS\s+)?(\w+))?",
@@ -2200,6 +2204,87 @@ public partial class SqlParser
         }
 
         return currentRows;
+    }
+
+    /// <summary>Words the JOIN path searches for, so a quoted identifier spelled like one keeps its quotes.</summary>
+    private static readonly HashSet<string> JoinClauseKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SELECT", "FROM", "WHERE", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "OUTER", "ON", "AS",
+        "AND", "OR", "NOT", "ORDER", "BY", "GROUP", "HAVING", "LIMIT", "OFFSET", "UNION", "DISTINCT",
+    };
+
+    /// <summary>
+    /// Removes the quotes from identifiers that need none: <c>[name]</c> and <c>`name`</c> become
+    /// <c>name</c> when the name is a letter or underscore followed by letters, digits or underscores. String literals
+    /// in single quotes are copied unchanged. A name that needs its quotes stays quoted: one with a space or other
+    /// character, and one that is a keyword this method's caller searches for (<c>[order]</c> would read as
+    /// <c>ORDER BY</c>). A bracketed number such as the vector literal <c>[5]</c> is not an identifier and is
+    /// kept. Double quotes are left alone: this parser reads <c>"text"</c> as a string value elsewhere, so unquoting it
+    /// could turn a value into a column name.
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <returns>The statement with simple identifiers unquoted.</returns>
+    internal static string UnquoteSimpleIdentifiers(string sql)
+    {
+        if (sql.IndexOfAny(['[', '`']) < 0)
+        {
+            return sql;
+        }
+
+        var builder = new System.Text.StringBuilder(sql.Length);
+        int i = 0;
+        while (i < sql.Length)
+        {
+            char c = sql[i];
+            if (c == '\'')
+            {
+                int end = SqlLiteralScanner.SkipLiteral(sql, i);
+                if (end < 0)
+                {
+                    builder.Append(sql, i, sql.Length - i);
+                    break;
+                }
+
+                builder.Append(sql, i, end - i);
+                i = end;
+                continue;
+            }
+
+            char close = c switch { '[' => ']', '`' => '`', _ => '\0' };
+            if (close != '\0')
+            {
+                int end = sql.IndexOf(close, i + 1);
+                if (end > i + 1 && IsSimpleIdentifier(sql.AsSpan(i + 1, end - i - 1)))
+                {
+                    builder.Append(sql, i + 1, end - i - 1);
+                    i = end + 1;
+                    continue;
+                }
+            }
+
+            builder.Append(c);
+            i++;
+        }
+
+        return builder.ToString();
+
+        static bool IsSimpleIdentifier(ReadOnlySpan<char> name)
+        {
+            if (!(char.IsAsciiLetter(name[0]) || name[0] == '_') || JoinClauseKeywords.Contains(name.ToString()))
+            {
+                return false;
+            }
+
+            foreach (char ch in name)
+            {
+                if (!(char.IsAsciiLetterOrDigit(ch) || ch == '_'))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
     }
 
     /// <summary>
@@ -2930,6 +3015,17 @@ public partial class SqlParser
     }
 
     /// <summary>
+    /// The pattern for <c>FUNCTION(column)</c> whose group 1 is the bare column name. The column may be quoted in
+    /// brackets, backticks or double quotes and qualified by a table or alias, as linq2db writes it
+    /// (<c>Sum([t1].[amount])</c>); only a bare name was read before, so <c>SUM([amount])</c> or <c>SUM(x.amount)</c>
+    /// produced no value at all.
+    /// </summary>
+    /// <param name="function">The aggregate function name.</param>
+    /// <returns>The case-insensitive pattern.</returns>
+    private static string AggregateArgumentPattern(string function)
+        => function + @"\(\s*(?:[\[`""]?\w+[\]`""]?\s*\.\s*)?[\[`""]?([a-zA-Z_]\w*)[\]`""]?\s*\)";
+
+    /// <summary>
     /// Executes aggregate query (COUNT, SUM, AVG, MAX, MIN).
     /// </summary>
     private List<Dictionary<string, object>> ExecuteAggregateQuery(string selectClause, string[] parts)
@@ -2940,21 +3036,46 @@ public partial class SqlParser
         // means COUNT(*) is one item among others (SELECT grp, COUNT(*) AS n … GROUP BY grp), so the projection and
         // the grouping below must run instead of collapsing the whole statement into a bare count.
 
+        // The table and the grouping column are read without their quotes or table qualifier: linq2db writes
+        // `FROM [notes] [g_1] ... GROUP BY [g_1].[body]`, and the rows are keyed by the bare column name, so `[notes]`
+        // matched no table (no rows) and `x.body` matched no column (every row in one group).
         var fromIdx = IndexOfKeyword(parts, SqlConstants.FROM);
-        var tableName = fromIdx > 0 && fromIdx + 1 < parts.Length ? parts[fromIdx + 1] : null;
+        var tableName = fromIdx > 0 && fromIdx + 1 < parts.Length ? parts[fromIdx + 1].Trim('`', '"', '[', ']') : null;
 
         if (tableName is null || !tables.ContainsKey(tableName))
             return results;
 
         var groupIdx = IndexOfKeyword(parts, "GROUP");
         var groupByColumn = groupIdx > 0 && groupIdx + 2 < parts.Length && parts[groupIdx + 1].Equals(SqlConstants.BY, StringComparison.OrdinalIgnoreCase)
-            ? parts[groupIdx + 2]
+            ? ExtractBareColumn(parts[groupIdx + 2])
             : null;
 
         var having = ReadHavingClause(parts);
 
-        // Get all rows - use Select() without WHERE to fetch all rows
-        var allRows = tables[tableName].Select();
+        // The rows the WHERE clause selects: from WHERE to the first GROUP, HAVING, ORDER or LIMIT after it. Up to now every
+        // row was fetched, so `SELECT SUM(amount) FROM t WHERE id > 2` or `... WHERE id > 1 GROUP BY grp` aggregated the
+        // whole table.
+        var whereIdx = IndexOfKeyword(parts, SqlConstants.WHERE);
+        string? whereClause = null;
+        if (whereIdx > 0)
+        {
+            var whereEnd = parts.Length;
+            for (var i = whereIdx + 1; i < parts.Length; i++)
+            {
+                if (parts[i].Equals("GROUP", StringComparison.OrdinalIgnoreCase)
+                    || parts[i].Equals("HAVING", StringComparison.OrdinalIgnoreCase)
+                    || parts[i].Equals(SqlConstants.ORDER, StringComparison.OrdinalIgnoreCase)
+                    || parts[i].Equals(SqlConstants.LIMIT, StringComparison.OrdinalIgnoreCase))
+                {
+                    whereEnd = i;
+                    break;
+                }
+            }
+
+            whereClause = string.Join(" ", parts, whereIdx + 1, whereEnd - whereIdx - 1);
+        }
+
+        var allRows = tables[tableName].Select(string.IsNullOrWhiteSpace(whereClause) ? null : whereClause);
 
         if (groupByColumn is not null)
         {
@@ -2976,13 +3097,13 @@ public partial class SqlParser
                     result[CountStarColumnName(selectClause)] = (long)groupRows.Count;
                 }
 
-                var countMatch2 = System.Text.RegularExpressions.Regex.Match(selectClause, @"COUNT\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+                var countMatch2 = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("COUNT"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
                 if (countMatch2.Success)
                 {
                     result["count"] = groupRows.Count(r => r.TryGetValue(countMatch2.Groups[1].Value, out var cv) && cv is not null && cv is not DBNull);
                 }
 
-                var sumMatch = System.Text.RegularExpressions.Regex.Match(selectClause, @"SUM\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+                var sumMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("SUM"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
                 if (sumMatch.Success)
                 {
                     var columnName = sumMatch.Groups[1].Value;
@@ -2990,7 +3111,7 @@ public partial class SqlParser
                         .Sum(r => Convert.ToDecimal(r[columnName]));
                 }
 
-                var avgMatch = System.Text.RegularExpressions.Regex.Match(selectClause, @"AVG\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+                var avgMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("AVG"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
                 if (avgMatch.Success)
                 {
                     var columnName = avgMatch.Groups[1].Value;
@@ -2999,7 +3120,7 @@ public partial class SqlParser
                     result["avg"] = vals.Count > 0 ? vals.Sum() / vals.Count : 0;
                 }
 
-                var maxMatch = System.Text.RegularExpressions.Regex.Match(selectClause, @"MAX\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+                var maxMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("MAX"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
                 if (maxMatch.Success)
                 {
                     var columnName = maxMatch.Groups[1].Value;
@@ -3007,7 +3128,7 @@ public partial class SqlParser
                     result["max"] = vals.Count > 0 ? vals.Max(r => Convert.ToDecimal(r[columnName])) : 0;
                 }
 
-                var minMatch = System.Text.RegularExpressions.Regex.Match(selectClause, @"MIN\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+                var minMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("MIN"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
                 if (minMatch.Success)
                 {
                     var columnName = minMatch.Groups[1].Value;
@@ -3031,13 +3152,13 @@ public partial class SqlParser
                 result[CountStarColumnName(selectClause)] = (long)allRows.Count;
             }
 
-            var countMatch2 = System.Text.RegularExpressions.Regex.Match(selectClause, @"COUNT\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+            var countMatch2 = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("COUNT"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
             if (countMatch2.Success)
             {
                 result["count"] = allRows.Count(r => r.TryGetValue(countMatch2.Groups[1].Value, out var cv) && cv is not null && cv is not DBNull);
             }
 
-            var sumMatch = System.Text.RegularExpressions.Regex.Match(selectClause, @"SUM\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+            var sumMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("SUM"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
             if (sumMatch.Success)
             {
                 var columnName = sumMatch.Groups[1].Value;
@@ -3045,7 +3166,7 @@ public partial class SqlParser
                     .Sum(r => Convert.ToDecimal(r[columnName]));
             }
 
-            var avgMatch = System.Text.RegularExpressions.Regex.Match(selectClause, @"AVG\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+            var avgMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("AVG"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
             if (avgMatch.Success)
             {
                 var columnName = avgMatch.Groups[1].Value;
@@ -3054,7 +3175,7 @@ public partial class SqlParser
                 result["avg"] = vals.Count > 0 ? vals.Sum() / vals.Count : 0;
             }
 
-            var maxMatch = System.Text.RegularExpressions.Regex.Match(selectClause, @"MAX\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+            var maxMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("MAX"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
             if (maxMatch.Success)
             {
                 var columnName = maxMatch.Groups[1].Value;
@@ -3062,7 +3183,7 @@ public partial class SqlParser
                 result["max"] = vals.Count > 0 ? vals.Max(r => Convert.ToDecimal(r[columnName])) : 0;
             }
 
-            var minMatch = System.Text.RegularExpressions.Regex.Match(selectClause, @"MIN\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+            var minMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("MIN"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
             if (minMatch.Success)
             {
                 var columnName = minMatch.Groups[1].Value;

@@ -3,6 +3,7 @@ using System.Globalization;
 using LinqToDB;
 using LinqToDB.Data;
 using LinqToDB.Mapping;
+using LinqToDB.SqlQuery;
 
 namespace SharpCoreDB.Functional.Linq2DB;
 
@@ -73,6 +74,14 @@ public sealed class SharpCoreDBMappingSchema : MappingSchema
         // Boolean <-> integer for SQLite compatibility
         SetConverter<bool, int>(b => b ? 1 : 0);
         SetConverter<int, bool>(i => i != 0);
+
+        // A long column is declared BIGINT. The SQLite dialect declares it INTEGER, which is 64-bit in SQLite but 32-bit
+        // in SharpCoreDB unless DatabaseConfig.UseSqliteIntegerAffinity is set, so a table made by CreateTable<T>()
+        // refused every long beyond the int range. Only the declared type changes: a column that already exists keeps
+        // its type, and the engine-wide setting is left as it is, so no INTEGER column of an existing database is read
+        // differently.
+        SetDataType(typeof(long), new SqlDataType(DataType.Int64, typeof(long), "BIGINT"));
+        SetDataType(typeof(long?), new SqlDataType(DataType.Int64, typeof(long?), "BIGINT"));
 
         // Binary remains as byte[] (BLOB) — handled natively by SQLite provider
 

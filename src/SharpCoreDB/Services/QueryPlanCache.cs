@@ -196,6 +196,20 @@ public sealed class QueryPlanCache
         for (int i = 0; i < sql.Length; i++)
         {
             char c = sql[i];
+            if (c == '\'')
+            {
+                // A literal is data: its whitespace is never collapsed, so it never asks for normalisation either.
+                int end = SqlLiteralScanner.SkipLiteral(sql, i);
+                if (end < 0)
+                {
+                    break;
+                }
+
+                i = end - 1;
+                previousWasSpace = false;
+                continue;
+            }
+
             if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v')
             {
                 if (previousWasSpace || i == 0 || i == sql.Length - 1)
@@ -216,7 +230,9 @@ public sealed class QueryPlanCache
     }
 
     /// <summary>
-    /// Collapses runs of whitespace into a single space with zero regex/LINQ allocations.
+    /// Collapses runs of whitespace into a single space with zero regex/LINQ allocations. A single-quoted literal is
+    /// copied unchanged: the normalised text is the plan cache's key, so collapsing inside a literal made
+    /// <c>'a  b'</c> and <c>'a b'</c> one statement, and the second query was answered with the first one's plan.
     /// </summary>
     private static string CollapseWhitespace(string value)
     {
@@ -230,6 +246,17 @@ public sealed class QueryPlanCache
         for (int i = 0; i < value.Length; i++)
         {
             char c = value[i];
+            if (c == '\'')
+            {
+                int end = SqlLiteralScanner.SkipLiteral(value, i);
+                end = end < 0 ? value.Length : end;
+                value.CopyTo(i, buffer, write, end - i);
+                write += end - i;
+                i = end - 1;
+                previousWasSpace = false;
+                continue;
+            }
+
             if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v')
             {
                 if (!previousWasSpace)

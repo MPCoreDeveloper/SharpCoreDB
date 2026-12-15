@@ -652,7 +652,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         if (!_preparedPlans.TryGetValue(sql, out var plan))
         {
-            plan = new CachedQueryPlan(sql, sql.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries));
+            plan = new CachedQueryPlan(sql, SqlLiteralScanner.SplitStatement(sql));
             _preparedPlans[sql] = plan;
         }
 

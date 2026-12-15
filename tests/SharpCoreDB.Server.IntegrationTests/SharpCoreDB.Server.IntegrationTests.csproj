@@ -37,6 +37,10 @@
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Client queries captured from the wire, read by the tests that replay them -->
+    <None Update="Assets\*.sql" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 
   <ItemGroup>
     
