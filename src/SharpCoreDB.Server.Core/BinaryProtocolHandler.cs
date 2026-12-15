@@ -506,9 +506,51 @@ public sealed class BinaryProtocolHandler(
             }
         }
 
+        // Each statement of the text gets its own result and CommandComplete, as in PostgreSQL; an error ends the
+        // query, the statements after it unrun, and one ReadyForQuery closes it either way.
+        var statements = SqlStatementSplitter.Split(queryText);
+        if (statements.Count == 0)
+        {
+            await writer.WriteEmptyQueryResponseAsync(cancellationToken);
+            await writer.WriteReadyForQueryAsync('I', cancellationToken);
+            return;
+        }
+
+        foreach (var statement in statements)
+        {
+            var outcome = await ExecuteSimpleStatementAsync(statement, session, writer, cancellationToken);
+            if (outcome == StatementOutcome.Disconnected)
+            {
+                return;
+            }
+
+            if (outcome == StatementOutcome.Failed)
+            {
+                break;
+            }
+        }
+
+        await writer.WriteReadyForQueryAsync('I', cancellationToken);
+    }
+
+    /// <summary>How one statement of a simple query ended.</summary>
+    private enum StatementOutcome
+    {
+        Completed,
+        Failed,
+        Disconnected,
+    }
+
+    /// <summary>
+    /// Runs one statement of a simple query and writes its result: RowDescription and DataRows for rows, then
+    /// CommandComplete; or an ErrorResponse. It writes no ReadyForQuery, which ends the whole query.
+    /// </summary>
+    private async Task<StatementOutcome> ExecuteSimpleStatementAsync(
+        string statement, ClientSession session, BinaryProtocolWriter writer, CancellationToken cancellationToken)
+    {
         // Intercept pg_catalog / information_schema queries before reaching the engine
         if (_pgCatalogService.TryHandleCatalogQuery(
-                queryText,
+                statement,
                 session.DatabaseInstance.Database,
                 session.DatabaseInstance.Configuration.Name,
                 session.UserName ?? "anonymous",
@@ -516,24 +558,22 @@ public sealed class BinaryProtocolHandler(
                 out var catalogColumns))
         {
             await WriteCatalogResultAsync(catalogRows, catalogColumns, writer, withDescription: true, cancellationToken);
-            await writer.WriteReadyForQueryAsync('I', cancellationToken);
-            return;
+            return StatementOutcome.Completed;
         }
 
         await using var connection = await session.DatabaseInstance.GetConnectionAsync(cancellationToken);
 
         try
         {
-            var normalizedSql = queryText.TrimStart();
-            if (IsRowReturningStatement(normalizedSql))
+            if (IsRowReturningStatement(statement))
             {
                 // Execute query
-                var result = connection.Database.ExecuteQuery(queryText, []);
+                var result = connection.Database.ExecuteQuery(statement, []);
 
                 // Row-level policy: filter results by tenant discriminator
                 if (_rowLevelPolicyEngine is not null && result.Count > 0)
                 {
-                    var queryTable = ExtractSelectTable(normalizedSql);
+                    var queryTable = ExtractSelectTable(statement);
                     if (queryTable is not null)
                     {
                         result = _rowLevelPolicyEngine.FilterRows(
@@ -570,7 +610,7 @@ public sealed class BinaryProtocolHandler(
                 }
 
                 // Send command completion
-                await writer.WriteCommandCompleteAsync(BuildCommandTag(normalizedSql, result.Count), cancellationToken);
+                await writer.WriteCommandCompleteAsync(BuildCommandTag(statement, result.Count), cancellationToken);
             }
             else
             {
@@ -579,19 +619,18 @@ public sealed class BinaryProtocolHandler(
                 {
                     var writeDecision = _rowLevelPolicyEngine.ValidateWriteStatement(
                         session.DatabaseInstance.Configuration.Name,
-                        queryText,
+                        statement,
                         session.TenantId);
 
                     if (!writeDecision.IsAllowed)
                     {
                         await writer.WriteErrorResponseAsync("42501", writeDecision.DenialReason ?? "Row-level policy denied the write.", cancellationToken);
-                        await writer.WriteReadyForQueryAsync('I', cancellationToken);
-                        return;
+                        return StatementOutcome.Failed;
                     }
                 }
 
-                connection.Database.ExecuteSQL(queryText);
-                await writer.WriteCommandCompleteAsync(BuildCommandTag(normalizedSql, 0), cancellationToken);
+                connection.Database.ExecuteSQL(statement);
+                await writer.WriteCommandCompleteAsync(BuildCommandTag(statement, 0), cancellationToken);
             }
         }
         catch (Exception ex) when (IsClientDisconnect(ex))
@@ -599,16 +638,16 @@ public sealed class BinaryProtocolHandler(
             // The peer vanished while the server was producing the response. Writing an error response
             // now would only fail again, so report the disconnect and end the message handling here.
             _logger.LogInformation("Binary protocol client disconnected while executing a query");
-            return;
+            return StatementOutcome.Disconnected;
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Query execution failed: {Query}", queryText);
+            _logger.LogError(ex, "Query execution failed: {Query}", statement);
             await writer.WriteErrorResponseAsync("42601", ex.Message, cancellationToken);
+            return StatementOutcome.Failed;
         }
 
-        // Always send ready for query
-        await writer.WriteReadyForQueryAsync('I', cancellationToken);
+        return StatementOutcome.Completed;
     }
 
     /// <summary>
@@ -1511,6 +1550,14 @@ public sealed class BinaryProtocolWriter(Stream stream) : IDisposable
     public async Task WriteNoDataAsync(CancellationToken cancellationToken = default)
     {
         await WriteMessageAsync((byte)'n', [], cancellationToken);
+    }
+
+    /// <summary>
+    /// Writes an empty query response: a simple query whose text held no statement.
+    /// </summary>
+    public async Task WriteEmptyQueryResponseAsync(CancellationToken cancellationToken = default)
+    {
+        await WriteMessageAsync((byte)'I', [], cancellationToken);
     }
 
     /// <summary>
