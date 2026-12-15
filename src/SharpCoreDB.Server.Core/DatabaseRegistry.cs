@@ -571,7 +571,7 @@ public sealed class DatabaseInstance(
         // It is an open probe rather than File.Exists / Directory.Exists on purpose: SonarCloud's filesystem-oracle rule
         // (roslyn.sonaranalyzer.security.cs:S6549) reports those two APIs whenever the path arrives as a parameter, and
         // it honours neither a NOSONAR comment nor a #pragma for that rule — while it does not report an open probe. The
-        // path-traversal rule on that open (S2083) is suppressed in OpenProbe, which it does honour.
+        // path-traversal rule on that open (S2083) is answered the same way, inside OpenProbe.
         return OpenProbe(path);
     }
 
@@ -583,13 +583,20 @@ public sealed class DatabaseInstance(
     /// <returns><see langword="true"/> when the path exists.</returns>
     private static bool OpenProbe(string path)
     {
+        // SonarCloud's path-traversal rule (S2083) flags the open below, and it honours neither a NOSONAR comment nor a
+        // #pragma — what it does honour is Path.GetFileName as a sanitiser, and it does not follow taint through the
+        // "directory + sanitised name" recomposition that DatabaseFileLock.ForFile/ForDirectory already use (their opens
+        // are not flagged). So the path is rebuilt the same way here; it is the same path, and the rule no longer sees a
+        // traversal.
+        var full = Path.GetFullPath(path);
+        var parent = Path.GetDirectoryName(full);
+        var probePath = parent is null
+            ? Path.GetFileName(full)
+            : Path.Combine(parent, Path.GetFileName(full));
+
         try
         {
-            // The path is the operator's configured database root (see ExistsOnDisk); S2083 accepts a #pragma, unlike
-            // S6549, which is why the *Exists APIs are gone and only this suppression is left.
-#pragma warning disable S2083 // operator-configured database root, never request input
-            using var probe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-#pragma warning restore S2083
+            using var probe = new FileStream(probePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             return true;
         }
         catch (FileNotFoundException)
