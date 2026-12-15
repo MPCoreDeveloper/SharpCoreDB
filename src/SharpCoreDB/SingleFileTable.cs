@@ -2758,6 +2758,13 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             return null;
         }
 
+        // A column reference holds no whitespace outside its quotes: "NOT kind = 'r'" (issue #685) was compiled as a
+        // lookup of a column named "NOT kind" and matched no row, before the evaluator could negate "kind = 'r'".
+        if (SqlInPredicate.HasUnquotedWhitespace(trimmed.AsSpan(0, opIndex).Trim()))
+        {
+            return null;
+        }
+
         // Unquoted with or without a qualifier: only a qualified name was unquoted here, so `[body] = 'x'` looked for a
         // column literally named "[body]" and matched no row, while `[t].[body] = 'x'` worked.
         var columnName = NormalizeColumnName(trimmed[..opIndex].Trim());
@@ -2914,7 +2921,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         // returned — not the boolean complement of a NULL-as-false comparison.
         if (SqlInPredicate.TryParseNot(trimmedCondition, out var negatedInner))
         {
-            return IsComparisonOnNull(row, negatedInner) ? false : !EvaluateCondition(row, negatedInner);
+            return !SqlInPredicate.IsUnknown(row, negatedInner) && !EvaluateCondition(row, negatedInner);
         }
 
         // A single column reference is SQLite's truth test (`WHERE is_active`), optionally negated
@@ -2960,18 +2967,6 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         return EvaluateSingleCondition(row, trimmedCondition);
     }
 
-    /// <summary>
-    /// True when <paramref name="condition"/> is a simple comparison whose column is NULL for this row, i.e. the
-    /// comparison is UNKNOWN under SQL's three-valued logic. Used to keep <c>NOT (col op literal)</c> from turning
-    /// that UNKNOWN into a match.
-    /// </summary>
-    /// <param name="row">The row.</param>
-    /// <param name="condition">The comparison text.</param>
-    /// <returns><c>true</c> when the comparison meets a NULL column value.</returns>
-    private static bool IsComparisonOnNull(Dictionary<string, object> row, string condition) =>
-        SqlInPredicate.TryGetComparisonColumn(condition, out var column)
-        && row.TryGetValue(column, out var value)
-        && value is null or DBNull;
 
     /// <summary>
     /// Matches a column reference as SQLite allows it to be written: bare, qualified (<c>t.col</c>), or quoted
