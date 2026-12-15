@@ -2045,6 +2045,10 @@ public partial class SqlParser
     /// </summary>
     private List<Dictionary<string, object>> ExecuteJoinQueryDirect(string sql)
     {
+        // The patterns below read bare identifiers. linq2db's SQLite dialect quotes every table, alias and column
+        // ([orders] [o] ... ON [p].[order_id] = [o].[id]), so FROM did not match and the join was refused.
+        sql = UnquoteSimpleIdentifiers(sql);
+
         // 1. Parse first table from FROM
         var fromMatch = System.Text.RegularExpressions.Regex.Match(
             sql, @"\bFROM\s+(\w+)(?:\s+(?:AS\s+)?(\w+))?",
@@ -2200,6 +2204,87 @@ public partial class SqlParser
         }
 
         return currentRows;
+    }
+
+    /// <summary>Words the JOIN path searches for, so a quoted identifier spelled like one keeps its quotes.</summary>
+    private static readonly HashSet<string> JoinClauseKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SELECT", "FROM", "WHERE", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "OUTER", "ON", "AS",
+        "AND", "OR", "NOT", "ORDER", "BY", "GROUP", "HAVING", "LIMIT", "OFFSET", "UNION", "DISTINCT",
+    };
+
+    /// <summary>
+    /// Removes the quotes from identifiers that need none: <c>[name]</c> and <c>`name`</c> become
+    /// <c>name</c> when the name is a letter or underscore followed by letters, digits or underscores. String literals
+    /// in single quotes are copied unchanged. A name that needs its quotes stays quoted: one with a space or other
+    /// character, and one that is a keyword this method's caller searches for (<c>[order]</c> would read as
+    /// <c>ORDER BY</c>). A bracketed number such as the vector literal <c>[5]</c> is not an identifier and is
+    /// kept. Double quotes are left alone: this parser reads <c>"text"</c> as a string value elsewhere, so unquoting it
+    /// could turn a value into a column name.
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <returns>The statement with simple identifiers unquoted.</returns>
+    internal static string UnquoteSimpleIdentifiers(string sql)
+    {
+        if (sql.IndexOfAny(['[', '`']) < 0)
+        {
+            return sql;
+        }
+
+        var builder = new System.Text.StringBuilder(sql.Length);
+        int i = 0;
+        while (i < sql.Length)
+        {
+            char c = sql[i];
+            if (c == '\'')
+            {
+                int end = SqlLiteralScanner.SkipLiteral(sql, i);
+                if (end < 0)
+                {
+                    builder.Append(sql, i, sql.Length - i);
+                    break;
+                }
+
+                builder.Append(sql, i, end - i);
+                i = end;
+                continue;
+            }
+
+            char close = c switch { '[' => ']', '`' => '`', _ => '\0' };
+            if (close != '\0')
+            {
+                int end = sql.IndexOf(close, i + 1);
+                if (end > i + 1 && IsSimpleIdentifier(sql.AsSpan(i + 1, end - i - 1)))
+                {
+                    builder.Append(sql, i + 1, end - i - 1);
+                    i = end + 1;
+                    continue;
+                }
+            }
+
+            builder.Append(c);
+            i++;
+        }
+
+        return builder.ToString();
+
+        static bool IsSimpleIdentifier(ReadOnlySpan<char> name)
+        {
+            if (!(char.IsAsciiLetter(name[0]) || name[0] == '_') || JoinClauseKeywords.Contains(name.ToString()))
+            {
+                return false;
+            }
+
+            foreach (char ch in name)
+            {
+                if (!(char.IsAsciiLetterOrDigit(ch) || ch == '_'))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
     }
 
     /// <summary>

@@ -456,4 +456,55 @@ public sealed class JoinRegressionTests : IDisposable
         // Should have 2 rows
         Assert.True(results.Count >= 1, $"Expected at least 1 row but got {results.Count}");
     }
+
+    /// <summary>
+    /// REGRESSION TEST: a JOIN whose identifiers are quoted must run like its unquoted form.
+    /// linq2db's SQLite dialect writes every table, alias and column as <c>[name]</c>, so
+    /// <c>FROM [orders] [o] INNER JOIN [payments] [p] ON [p].[order_id] = [o].[id]</c> threw
+    /// "Cannot parse FROM clause in JOIN query".
+    /// </summary>
+    [Theory]
+    [InlineData("SELECT [o].[id] AS [order_id], [p].[method] FROM [orders] [o] INNER JOIN [payments] [p] ON [p].[order_id] = [o].[id] WHERE [p].[method] = 'CARD' ORDER BY [o].[id]")]
+    [InlineData("SELECT `o`.`id` AS `order_id`, `p`.`method` FROM `orders` `o` INNER JOIN `payments` `p` ON `p`.`order_id` = `o`.`id` WHERE `p`.`method` = 'CARD' ORDER BY `o`.`id`")]
+    [InlineData("SELECT\n\t[o].[id] AS [order_id],\n\t[p].[method]\nFROM\n\t[orders] [o]\n\t\tINNER JOIN [payments] [p] ON [p].[order_id] = [o].[id]\nWHERE\n\t[p].[method] = 'CARD'\nORDER BY\n\t[o].[id]")]
+    public void Join_QuotedIdentifiers_MatchUnquotedJoin(string sql)
+    {
+        // Arrange
+        var db = _factory.Create(_testDbPath, "test123");
+        db.ExecuteSQL("CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER)");
+        db.ExecuteSQL("CREATE TABLE payments (id INTEGER PRIMARY KEY, order_id INTEGER, method TEXT)");
+        db.ExecuteSQL("INSERT INTO orders VALUES (1, 100), (2, 200), (3, 300)");
+        db.ExecuteSQL("INSERT INTO payments VALUES (1, 1, 'CARD'), (2, 2, '[o].[id]'), (3, 3, 'CARD')");
+
+        // Act
+        var results = db.ExecuteQuery(sql);
+
+        // Assert: orders 1 and 3 paid by card; the bracketed text inside the literal is data and is left alone.
+        Assert.Equal(2, results.Count);
+        Assert.Equal("1", results[0]["order_id"].ToString());
+        Assert.Equal("3", results[1]["order_id"].ToString());
+        Assert.All(results, row => Assert.Equal("CARD", row["method"].ToString()));
+    }
+
+    /// <summary>
+    /// A string literal that looks like a quoted identifier is data: unquoting identifiers must not touch it.
+    /// </summary>
+    [Fact]
+    public void Join_QuotedIdentifiers_LeaveLookalikeLiteralsAlone()
+    {
+        // Arrange
+        var db = _factory.Create(_testDbPath, "test123");
+        db.ExecuteSQL("CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER)");
+        db.ExecuteSQL("CREATE TABLE payments (id INTEGER PRIMARY KEY, order_id INTEGER, method TEXT)");
+        db.ExecuteSQL("INSERT INTO orders VALUES (1, 100), (2, 200)");
+        db.ExecuteSQL("INSERT INTO payments VALUES (1, 1, '[o].[id]'), (2, 2, 'o.id')");
+
+        // Act
+        var results = db.ExecuteQuery(
+            "SELECT [o].[id] AS [order_id] FROM [orders] [o] INNER JOIN [payments] [p] ON [p].[order_id] = [o].[id] WHERE [p].[method] = '[o].[id]'");
+
+        // Assert
+        var row = Assert.Single(results);
+        Assert.Equal("1", row["order_id"].ToString());
+    }
 }
