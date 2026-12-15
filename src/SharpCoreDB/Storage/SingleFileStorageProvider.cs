@@ -478,15 +478,9 @@ public sealed class SingleFileStorageProvider : IStorageProvider
         FileStream fileStream;
         if (options.IsReadOnly)
         {
-            // A read-only open must not create and must not write: the file has to exist, and it is opened for reading
-            // only so no code path can modify it (the engine refuses writes as well; this is the second lock).
-            if (!File.Exists(filePath))
-            {
-                throw new FileNotFoundException(
-                    $"The read-only single-file database '{filePath}' does not exist. A read-only open never creates it.",
-                    filePath);
-            }
-
+            // A read-only open must not create and must not write, so the file has to exist: FileMode.Open reports a
+            // missing one as FileNotFoundException. A File.Exists probe first would be a filesystem oracle (S6549) and
+            // would race a writer that creates or removes the file between the probe and the open.
             fileStream = new FileStream(
                 filePath,
                 FileMode.Open,

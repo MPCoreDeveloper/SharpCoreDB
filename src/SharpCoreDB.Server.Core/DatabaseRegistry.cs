@@ -494,7 +494,22 @@ public sealed class DatabaseInstance(
         // Issue #612: build through a single seam so the storage layout is decided in one place. Directory (the
         // engine reality today) is what we build; `Layout` is derived from the live engine's StorageMode, so
         // backup/restore route by what was actually built, not the path extension.
-        _database = BuildDatabase(serviceProvider, config, masterPassword);
+        //
+        // A configured read-only database that has never been provisioned cannot be created by a read-only open - the
+        // engine's read-only mode deliberately creates neither the directory nor the salt - so it is provisioned
+        // read-write once and then served read-only. Without this the shipped `model` database stopped the server from
+        // starting on a fresh install (measured in the Compatibility Smoke job).
+        if (_config.IsReadOnly && !ExistsOnDisk(_config.DatabasePath, _config.StorageMode))
+        {
+            _logger.LogInformation(
+                "Provisioning read-only database '{Name}' once, because it does not exist yet", _nameForLog);
+
+            await BuildDatabase(serviceProvider, config, masterPassword, isReadOnly: false)
+                .DisposeAsync()
+                .ConfigureAwait(false);
+        }
+
+        _database = BuildDatabase(serviceProvider, config, masterPassword, isReadOnly: _config.IsReadOnly);
 
         // Issue #612: warn only on a genuine misconfiguration — a `.scdb` path configured with the Directory mode,
         // which hosts it as a directory anyway. With SingleFile mode the path is a real single file, so no warning.
@@ -527,19 +542,32 @@ public sealed class DatabaseInstance(
     private SharpCoreDB.Interfaces.IDatabase BuildDatabase(
         IServiceProvider serviceProvider,
         DatabaseConfig config,
-        string masterPassword)
+        string masterPassword,
+        bool isReadOnly)
     {
         if (string.Equals(_config.StorageMode, StorageModeNames.SingleFile, StringComparison.OrdinalIgnoreCase))
         {
             var factory = serviceProvider.GetRequiredService<SharpCoreDB.DatabaseFactory>();
             var options = SharpCoreDB.DatabaseOptions.CreateSingleFileDefault();
-            options.IsReadOnly = _config.IsReadOnly;
+            options.IsReadOnly = isReadOnly;
             options.DatabaseConfig = config;
             return factory.CreateWithOptions(_config.DatabasePath, masterPassword, options);
         }
 
-        return new Database(serviceProvider, _config.DatabasePath, masterPassword, _config.IsReadOnly, config);
+        return new Database(serviceProvider, _config.DatabasePath, masterPassword, isReadOnly, config);
     }
+
+    /// <summary>
+    /// Whether the configured database already exists on disk: a file for the single-file layout, a directory for the
+    /// directory layout (the engine creates it on the first read-write open).
+    /// </summary>
+    /// <param name="path">Configured database path.</param>
+    /// <param name="storageMode">Configured storage mode.</param>
+    /// <returns><see langword="true"/> when something is already there.</returns>
+    private static bool ExistsOnDisk(string path, string storageMode)
+        => string.Equals(storageMode, StorageModeNames.SingleFile, StringComparison.OrdinalIgnoreCase)
+            ? File.Exists(path)      // NOSONAR:S6549 - the path is the operator-configured database root, not user input
+            : Directory.Exists(path); // NOSONAR:S6549 - the path is the operator-configured database root, not user input
 
     /// <summary>
     /// Gets a connection from the pool.
