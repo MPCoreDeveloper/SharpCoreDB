@@ -105,6 +105,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   except under its own name. `IF NOT EXISTS` is now recognised and skipped, and repeating the statement is a no-op.
   Found while building the sample database for issue #676 item 8; pinned by
   `SampleDatabaseTests.CreateView_WithIfNotExists_RegistersUnderItsOwnNameAndRepeatsAsANoOp`.
+- **A directory-layout database is now locked to one process too (#675).** The single-file layout has held a
+  `<file>.lock` since the previous change, but a directory database was still open to two writers — the defect the issue
+  describes: separate block caches and free-space maps over one set of files, so the second process overwrites the first
+  one's rows. The directory lock sits **beside** the directory (`app.lock` for `app/`) rather than inside it, so
+  `Directory.Delete(path, true)` on an open database still works and a backup that copies the directory does not copy the
+  lock. A second process gets `DatabaseInUseException`; a read-only open takes the shared holder when one exists and never
+  creates the file; the lock is released last, after every table and storage engine has flushed.
+- **A read-only open no longer leaves the next read-write open without a lock.** `DatabaseFileLock.Acquire` registered a
+  holder for a read-only open that found no lock file; that holder owned no handle, so the read-write open after it joined
+  it and held **no** operating-system lock at all. Such an open now returns a no-op lock and registers nothing, pinned by
+  `DatabaseLockTests.Directory_WriterAfterALockFreeReadOnlyOpen_ReallyHoldsTheLock`.
+- **`SingleFileWriteTests` reopens after an `await using`, not a sync `Dispose`.** The single-file provider releases its
+  handles (and the lock) in `DisposeAsync`; the sync path leaves the lock behind for the next open in the same process,
+  which made the reopen assertion flake once the lock existed.
 - **SQL the parser could not read is now refused instead of run truncated (#685).** The query paths parsed a statement,
   printed `Unexpected trailing content` to the console and executed the part before it, so a caller received an empty or
   wrong result and no error — indistinguishable from a real answer. The execution paths now parse strictly
