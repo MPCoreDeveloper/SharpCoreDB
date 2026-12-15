@@ -48,6 +48,26 @@ public sealed class TableNamePathSafetyTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Files beside a database directory that are <em>not</em> its lock file: issue #675 gives every directory-layout
+    /// database a <c>&lt;name&gt;.lock</c> sibling by design, so a test that proves "nothing escaped" must not count it.
+    /// </summary>
+    /// <param name="root">The directory the databases live in.</param>
+    /// <returns>The files that have no business being there.</returns>
+    private static string[] StrayFilesBeside(string root)
+    {
+        var files = Directory.GetFiles(root);
+        var stray = new System.Collections.Generic.List<string>(files.Length);
+        foreach (var file in files)
+        {
+            if (!file.EndsWith(".lock", StringComparison.OrdinalIgnoreCase))
+            {
+                stray.Add(file);
+            }
+        }
+
+        return [.. stray];
+    }
     private IDatabase Create(string name)
     {
         var dir = Path.Combine(_root, name);
@@ -70,7 +90,7 @@ public sealed class TableNamePathSafetyTests : IDisposable
         Assert.False(db.TryGetTable(tableName, out _));
 
         // Nothing was written where the traversal pointed: no table file beside the database directory, none in it.
-        var strayFiles = Directory.GetFiles(_root);
+        var strayFiles = StrayFilesBeside(_root);
         Assert.True(strayFiles.Length == 0, "stray files beside the database directory: " + string.Join(", ", strayFiles));
         Assert.Empty(Directory.GetFiles(Path.Combine(_root, name), "*.dat"));
     }
@@ -92,7 +112,7 @@ public sealed class TableNamePathSafetyTests : IDisposable
         Assert.True(db.TryGetTable("notes", out _));
         Assert.Single(db.ExecuteQuery("SELECT id FROM notes"));
         Assert.True(File.Exists(Path.Combine(_root, name, "notes.dat")));
-        Assert.Empty(Directory.GetFiles(_root));
+        Assert.Empty(StrayFilesBeside(_root));
     }
 
     [Fact]
