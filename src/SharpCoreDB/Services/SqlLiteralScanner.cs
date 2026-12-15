@@ -80,6 +80,70 @@ internal static class SqlLiteralScanner
     }
 
     /// <summary>
+    /// Splits a whole statement into words on spaces, tabs and line breaks, keeping each single-quoted literal whole,
+    /// whitespace included. The statement used to be split on every whitespace character, quotes or not, and a clause
+    /// rebuilt from the words joined them with one space, so <c>WHERE body = 'line1⏎line2'</c>, a value with a tab,
+    /// leading spaces or a double space matched no row. Unlike <see cref="SplitTopLevelWhitespace(string)"/> it does
+    /// not keep parenthesised groups together, so every caller of the old split sees the same words outside literals.
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <returns>The words of the statement, in order.</returns>
+    internal static string[] SplitStatement(string sql)
+    {
+        var text = sql.AsSpan().Trim();
+        if (text.IndexOf('\'') < 0)
+        {
+            return text.ToString().Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        }
+
+        var tokens = new List<string>();
+        int start = -1;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == '\'')
+            {
+                if (start < 0)
+                {
+                    start = i;
+                }
+
+                int end = SkipLiteral(text, i);
+                if (end < 0)
+                {
+                    break;   // unterminated: the rest of the text is one word, as the caller's own parser will report
+                }
+
+                i = end - 1;
+                continue;
+            }
+
+            if (c is ' ' or '\t' or '\r' or '\n')
+            {
+                if (start >= 0)
+                {
+                    tokens.Add(text[start..i].ToString());
+                    start = -1;
+                }
+
+                continue;
+            }
+
+            if (start < 0)
+            {
+                start = i;
+            }
+        }
+
+        if (start >= 0)
+        {
+            tokens.Add(text[start..].ToString());
+        }
+
+        return [.. tokens];
+    }
+
+    /// <summary>
     /// Splits a condition on whitespace that is <b>not</b> inside a quoted literal, a parenthesized group or a
     /// bracketed literal, returning the tokens with their text unaltered.
     /// <para>

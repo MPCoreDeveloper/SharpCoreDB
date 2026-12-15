@@ -35,7 +35,7 @@ public partial class Database
         
         if (!_preparedPlans.TryGetValue(sql, out var plan))
         {
-            var parts = sql.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var parts = SqlLiteralScanner.SplitStatement(sql);
             plan = new CachedQueryPlan(sql, parts);
             _preparedPlans[sql] = plan;
         }

@@ -93,7 +93,7 @@ public partial class Database
 
         return cache.GetOrAdd(key, _ =>
         {
-            var parts = normalized.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var parts = SqlLiteralScanner.SplitStatement(normalized);
             var cachedPlan = new CachedQueryPlan(sql, parts);
             
             return new QueryPlanCache.CacheEntry

@@ -1083,7 +1083,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
             return sqlParser.ExecuteQueryStruct(entry.CachedPlan, parameters);
         }
 
-        var parts = sql.Trim().Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        var parts = SqlLiteralScanner.SplitStatement(sql);
         return sqlParser.ExecuteQueryStruct(new CachedQueryPlan(sql, parts), parameters);
     }
 
