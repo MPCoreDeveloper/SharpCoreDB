@@ -590,10 +590,10 @@ public sealed class BinaryProtocolHandler(
                     }
                 }
 
-                // Send row description; a simple query's results are always text
-                if (result.Count > 0)
+                // Send row description, an empty result's too; a simple query's results are always text
+                var fields = ResultFields(statement, connection.Database, result, []);
+                if (fields.Length > 0)
                 {
-                    var fields = ResultFields(result, []);
                     await writer.WriteRowDescriptionAsync(fields, cancellationToken);
 
                     // Send data rows
@@ -936,9 +936,11 @@ public sealed class BinaryProtocolHandler(
                     portal.DescribedRows = result;
                 }
 
-                if (result.Count > 0)
+                // A SELECT matching no rows is still a result with columns, not NoData.
+                var fields = ResultFields(portal.Sql.Trim(), connection.Database, result, formats);
+                if (fields.Length > 0)
                 {
-                    await writer.WriteRowDescriptionAsync(ResultFields(result, formats), cancellationToken);
+                    await writer.WriteRowDescriptionAsync(fields, cancellationToken);
                     return;
                 }
             }
@@ -1058,6 +1060,26 @@ public sealed class BinaryProtocolHandler(
     /// </summary>
     private static FieldDescription[] ResultFields(List<Dictionary<string, object>> result, IReadOnlyList<short> formats)
         => [.. result[0].Keys.Select((column, idx) => Field(column, idx, ColumnTypeOid(result, column), formats))];
+
+    /// <summary>
+    /// The fields of a SELECT's result, an empty one included: a result with no rows carries no column names, so they
+    /// are resolved from the statement's projection and the live schema (<see cref="QueryResultColumns"/>, as the gRPC
+    /// and REST surfaces do) and typed as rows of those columns would type them. No fields when none can be resolved.
+    /// </summary>
+    private static FieldDescription[] ResultFields(
+        string sql,
+        SharpCoreDB.Interfaces.IDatabase database,
+        List<Dictionary<string, object>> result,
+        IReadOnlyList<short> formats)
+    {
+        if (result.Count > 0)
+        {
+            return ResultFields(result, formats);
+        }
+
+        return [.. QueryResultColumns.Resolve(sql, database, result).Select((column, idx) =>
+            Field(column.Name, idx, GetPostgreSqlTypeId(Type.GetType("System." + column.ClrType) ?? typeof(string)), formats))];
+    }
 
     private static int ColumnTypeOid(List<Dictionary<string, object>> result, string column)
     {
