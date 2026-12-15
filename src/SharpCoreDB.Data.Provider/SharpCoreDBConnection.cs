@@ -300,6 +300,10 @@ public sealed class SharpCoreDBConnection : DbConnection
             // Issues #570/#658: views and stored procedures are catalog objects, so the provider reports them too.
             "VIEWS" => GetViewsSchema(),
             "PROCEDURES" => GetProceduresSchema(),
+            // Issue #676: a schema tool asks for these three before it asks for anything else, and all three used to throw
+            // even though the engine could answer.
+            "INDEXES" => GetIndexesSchema(null),
+            "DATATYPES" => GetDataTypesSchema(),
             _ => throw new ArgumentException($"The requested collection '{collectionName}' is not defined.", nameof(collectionName))
         };
     }
@@ -313,12 +317,14 @@ public sealed class SharpCoreDBConnection : DbConnection
             throw new InvalidOperationException("Connection must be open to retrieve schema information.");
 
         var upper = collectionName.ToUpperInvariant();
-        if (upper == "COLUMNS" && restrictionValues.Length > 0 && !string.IsNullOrWhiteSpace(restrictionValues[0]))
+        if (upper == "COLUMNS")
         {
-            return GetColumnsSchema(restrictionValues[0]);
+            // Issue #676: no restriction means every column in the database, not zero rows.
+            var tableName = restrictionValues.Length > 0 ? restrictionValues[0] : null;
+            return GetColumnsSchema(string.IsNullOrWhiteSpace(tableName) ? null : tableName);
         }
 
-        if ((upper is "CONSTRAINTS" or "FOREIGNKEYS" or "CHECKCONSTRAINTS" or "TABLESCRIPTS") &&
+        if ((upper is "CONSTRAINTS" or "FOREIGNKEYS" or "CHECKCONSTRAINTS" or "TABLESCRIPTS" or "INDEXES") &&
             restrictionValues.Length > 0 &&
             !string.IsNullOrWhiteSpace(restrictionValues[0]))
         {
@@ -328,6 +334,7 @@ public sealed class SharpCoreDBConnection : DbConnection
                 "CONSTRAINTS" => GetConstraintsSchema(tableName),
                 "FOREIGNKEYS" => GetForeignKeysSchema(tableName),
                 "CHECKCONSTRAINTS" => GetCheckConstraintsSchema(tableName),
+                "INDEXES" => GetIndexesSchema(tableName),
                 _ => GetTableScriptsSchema(tableName),
             };
         }
@@ -354,6 +361,10 @@ public sealed class SharpCoreDBConnection : DbConnection
         // schema tool walking MetaDataCollections saw neither, so its object tree stopped at tables.
         table.Rows.Add("Views", 0, 0);
         table.Rows.Add("Procedures", 0, 0);
+        // Issue #676: a tool walks this list to discover what it may ask for; Indexes and DataTypes were missing from it,
+        // which is why their absence went unnoticed until a tool asked for them by name.
+        table.Rows.Add("Indexes", 1, 1);
+        table.Rows.Add("DataTypes", 0, 0);
 
         return table;
     }
@@ -382,7 +393,7 @@ public sealed class SharpCoreDBConnection : DbConnection
         return table;
     }
 
-    private static DataTable GetColumnsSchema()
+    private static DataTable CreateColumnsTable()
     {
         var table = new DataTable("Columns");
         table.Columns.Add("TABLE_NAME", typeof(string));
@@ -402,15 +413,24 @@ public sealed class SharpCoreDBConnection : DbConnection
         return table;
     }
 
-    private DataTable GetColumnsSchema(string tableName)
+    /// <summary>
+    /// Columns of one table, or of every table and view when <paramref name="tableName"/> is null (issue #676: with no
+    /// restriction the collection returned zero rows, so a tool had to know every table name up front).
+    /// </summary>
+    private DataTable GetColumnsSchema(string? tableName = null)
     {
-        var table = GetColumnsSchema();
+        var table = CreateColumnsTable();
 
-        if (_database is IMetadataProvider metadata)
+        if (_database is not IMetadataProvider metadata)
+        {
+            return table;
+        }
+
+        foreach (var info in EnumerateTables(metadata, tableName))
         {
             try
             {
-                foreach (var column in metadata.GetColumns(tableName))
+                foreach (var column in metadata.GetColumns(info.Name))
                 {
                     table.Rows.Add(
                         column.Table,
@@ -433,6 +453,99 @@ public sealed class SharpCoreDBConnection : DbConnection
         }
 
         return table;
+    }
+
+    private static DataTable CreateIndexesTable()
+    {
+        var table = new DataTable("Indexes");
+        table.Columns.Add("TABLE_NAME", typeof(string));
+        table.Columns.Add("INDEX_NAME", typeof(string));
+        table.Columns.Add("COLUMN_NAME", typeof(string));
+        table.Columns.Add("INDEX_TYPE", typeof(string));
+        table.Columns.Add("IS_UNIQUE", typeof(bool));
+        table.Columns.Add("IS_PRIMARY_KEY", typeof(bool));
+        return table;
+    }
+
+    /// <summary>
+    /// Indexes of one table, or of every table when <paramref name="tableName"/> is null. The data comes from the same
+    /// catalogue <c>information_schema.indexes</c> answers from, so both surfaces agree.
+    /// </summary>
+    private DataTable GetIndexesSchema(string? tableName)
+    {
+        var table = CreateIndexesTable();
+
+        if (_database is not IMetadataProvider metadata)
+        {
+            return table;
+        }
+
+        foreach (var info in EnumerateTables(metadata, tableName))
+        {
+            try
+            {
+                foreach (var index in metadata.GetIndexes(info.Name))
+                {
+                    table.Rows.Add(info.Name, index.Name, index.Column, index.Kind, index.IsUnique, index.IsPrimaryKey);
+                }
+            }
+            catch
+            {
+                // Ignore errors and return whatever was collected
+            }
+        }
+
+        return table;
+    }
+
+    /// <summary>
+    /// The types the provider accepts in DDL, in the shape ADO.NET tools read (issue #676: the collection used to throw).
+    /// The names are the SQL spellings the parser accepts; <c>DATA_TYPE</c> is the CLR type a reader hands back, and
+    /// <c>COLUMN_SIZE</c> is 0 where the type has no bounded length.
+    /// </summary>
+    private static DataTable GetDataTypesSchema()
+    {
+        var table = new DataTable("DataTypes");
+        table.Columns.Add("TYPE_NAME", typeof(string));
+        table.Columns.Add("PROVIDER_TYPE", typeof(string));
+        table.Columns.Add("DATA_TYPE", typeof(string));
+        table.Columns.Add("COLUMN_SIZE", typeof(int));
+        table.Columns.Add("CREATE_FORMAT", typeof(string));
+        table.Columns.Add("IS_AUTOINCREMENTABLE", typeof(bool));
+        table.Columns.Add("IS_CASE_SENSITIVE", typeof(bool));
+        table.Columns.Add("IS_FIXED_LENGTH", typeof(bool));
+        table.Columns.Add("IS_LONG", typeof(bool));
+        table.Columns.Add("IS_NULLABLE", typeof(bool));
+        table.Columns.Add("IS_UNSIGNED", typeof(bool));
+        table.Columns.Add("LITERAL_PREFIX", typeof(string));
+        table.Columns.Add("LITERAL_SUFFIX", typeof(string));
+        table.Columns.Add("IS_SUPPORTED", typeof(bool));
+
+        Add("INTEGER", "Int32", "System.Int32", "INTEGER", true, false, false, false, false, null);
+        Add("BIGINT", "Int64", "System.Int64", "BIGINT", true, false, false, false, false, null);
+        Add("REAL", "Double", "System.Double", "REAL", false, false, false, false, false, null);
+        Add("DECIMAL", "Decimal", "System.Decimal", "DECIMAL", false, false, false, true, false, null);
+        Add("BOOLEAN", "Boolean", "System.Boolean", "BOOLEAN", false, false, true, false, false, null);
+        Add("TEXT", "String", "System.String", "TEXT", false, true, false, true, false, "'");
+        Add("VARCHAR", "String", "System.String", "VARCHAR({0})", false, true, false, false, false, "'");
+        Add("BLOB", "Blob", "System.Byte[]", "BLOB", false, false, false, true, false, "X'");
+        Add("TIMESTAMP", "DateTime", "System.DateTime", "TIMESTAMP", false, false, false, false, false, "'");
+        Add("UUID", "Guid", "System.Guid", "UUID", false, false, true, false, false, "'");
+        Add("ULID", "String", "System.String", "ULID", false, true, true, false, false, "'");
+        Add("VECTOR", "String", "System.Single[]", "VECTOR({0})", false, false, false, true, false, null);
+
+        return table;
+
+        void Add(
+            string typeName, string providerType, string clrType, string createFormat, bool autoIncrementable,
+            bool caseSensitive, bool fixedLength, bool isLong, bool nullable, string? literalPrefix)
+        {
+            // A literal suffix only exists where a prefix does: 'text', X'00' — nothing wraps an integer or a vector.
+            var suffix = literalPrefix is null ? null : "'";
+            table.Rows.Add(
+                typeName, providerType, clrType, 0, createFormat, autoIncrementable, caseSensitive, fixedLength,
+                isLong, nullable, false, literalPrefix, suffix, true);
+        }
     }
 
     private static DataTable CreateConstraintsTable()

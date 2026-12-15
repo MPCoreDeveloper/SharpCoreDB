@@ -66,6 +66,37 @@ public partial class Database : IMetadataProvider
     }
 
     /// <inheritdoc />
+    public IReadOnlyList<IndexDescriptor> GetIndexes(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        if (!tables.TryGetValue(tableName, out var table))
+        {
+            // A view has no index of its own; the columns it derives from belong to the base table.
+            return [];
+        }
+
+        // The key is reported with IsPrimaryKey set: IndexCatalog already puts it first under its column's name, and a tool
+        // needs to tell the key apart from a UNIQUE index on the same column.
+        var primaryKeyColumn = table.PrimaryKeyIndex >= 0 && table.PrimaryKeyIndex < table.Columns.Count
+            ? table.Columns[table.PrimaryKeyIndex]
+            : null;
+
+        return IndexCatalog.Describe(table)
+            .Select(index => new IndexDescriptor
+            {
+                Table = tableName,
+                Name = index.IndexName,
+                Column = index.ColumnName,
+                Kind = index.IndexType,
+                IsUnique = index.IsUnique,
+                IsPrimaryKey = string.Equals(index.IndexName, primaryKeyColumn, StringComparison.Ordinal) &&
+                               string.Equals(index.ColumnName, primaryKeyColumn, StringComparison.Ordinal),
+            })
+            .ToList();
+    }
+
+    /// <inheritdoc />
     public IReadOnlyList<ViewInfo> GetViews()
     {
         List<ViewInfo> views = [];
