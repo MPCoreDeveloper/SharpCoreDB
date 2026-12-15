@@ -121,6 +121,7 @@ internal static class SqlScalarExpression
         Call or Cast => true,
         Binary binary => ReferencesColumnOrFunction(binary.Left, isColumn) || ReferencesColumnOrFunction(binary.Right, isColumn),
         Negate negate => ReferencesColumnOrFunction(negate.Operand, isColumn),
+        Case => true,   // its WHEN conditions are not walked here, so it is taken to vary by row
         _ => false,
     };
 
@@ -139,6 +140,9 @@ internal static class SqlScalarExpression
         Cast cast => AllColumnRefsAreKnown(cast.Operand, isColumn),
         Binary binary => AllColumnRefsAreKnown(binary.Left, isColumn) && AllColumnRefsAreKnown(binary.Right, isColumn),
         Negate negate => AllColumnRefsAreKnown(negate.Operand, isColumn),
+        Case @case => (@case.Subject is null || AllColumnRefsAreKnown(@case.Subject, isColumn))
+            && @case.Arms.All(arm => (arm.Value is null || AllColumnRefsAreKnown(arm.Value, isColumn)) && AllColumnRefsAreKnown(arm.Then, isColumn))
+            && (@case.Otherwise is null || AllColumnRefsAreKnown(@case.Otherwise, isColumn)),
         _ => true,
     };
 
@@ -210,6 +214,22 @@ internal static class SqlScalarExpression
     {
         public Node Operand { get; } = operand;
     }
+
+    /// <summary>
+    /// <c>CASE [subject] WHEN … THEN … [ELSE …] END</c>. With a subject (the simple form) each arm's
+    /// <see cref="CaseArm.Value"/> is compared to it with <c>=</c>; without one (the searched form) each arm's
+    /// <see cref="CaseArm.When"/> condition is tested. The first arm that matches gives the value; with none, ELSE, or
+    /// NULL without it.
+    /// </summary>
+    private sealed class Case(Node? subject, CaseArm[] arms, Node? otherwise) : Node
+    {
+        public Node? Subject { get; } = subject;
+        public CaseArm[] Arms { get; } = arms;
+        public Node? Otherwise { get; } = otherwise;
+    }
+
+    /// <summary>One WHEN … THEN … arm: a value for the simple form, or a condition for the searched form.</summary>
+    private sealed record CaseArm(Node? Value, Condition? When, Node Then);
 
     // ── Parser ──────────────────────────────────────────────────────────────────────────────────
 
@@ -340,6 +360,8 @@ internal static class SqlScalarExpression
 
                 switch (word.ToUpperInvariant())
                 {
+                    case "CASE":
+                        return ReadCase();
                     case "NULL":
                         return new Literal(null);
                     case "TRUE":
@@ -360,6 +382,115 @@ internal static class SqlScalarExpression
 
             throw new ParseFailure();
         }
+
+        /// <summary>
+        /// Reads the rest of a CASE expression, after its keyword, up to its END. The text between the top-level
+        /// WHEN, THEN, ELSE and END keywords is cut out first (a nested CASE, a parenthesis or a quoted string does not
+        /// end a part), then each part is parsed on its own: a searched WHEN as a condition, the rest as expressions.
+        /// </summary>
+        private Node ReadCase()
+        {
+            List<(string Keyword, string Text)> parts = [];
+            var keyword = "CASE";
+            int partStart = _pos;
+            int nested = 0;
+            int parentheses = 0;
+            int i = _pos;
+            while (i < text.Length)
+            {
+                char ch = text[i];
+                if (ch is '\'' or '"' or '`' or '[')
+                {
+                    int close = text.IndexOf(ch == '[' ? ']' : ch, i + 1);
+                    if (close < 0)
+                    {
+                        throw new ParseFailure();
+                    }
+
+                    i = close + 1;
+                    continue;
+                }
+
+                if (ch == '(' || ch == ')')
+                {
+                    parentheses += ch == '(' ? 1 : -1;
+                    i++;
+                    continue;
+                }
+
+                if (parentheses == 0 && (char.IsLetter(ch) || ch == '_') && (i == 0 || !IsWordChar(text[i - 1])))
+                {
+                    int end = i;
+                    while (end < text.Length && IsWordChar(text[end]))
+                    {
+                        end++;
+                    }
+
+                    var word = text[i..end].ToUpperInvariant();
+                    if (word == "CASE")
+                    {
+                        nested++;
+                    }
+                    else if (word == "END" && nested > 0)
+                    {
+                        nested--;
+                    }
+                    else if (nested == 0 && word is "WHEN" or "THEN" or "ELSE" or "END")
+                    {
+                        parts.Add((keyword, text[partStart..i]));
+                        if (word == "END")
+                        {
+                            _pos = end;
+                            return BuildCase(parts);
+                        }
+
+                        keyword = word;
+                        partStart = end;
+                    }
+
+                    i = end;
+                    continue;
+                }
+
+                i++;
+            }
+
+            throw new ParseFailure();   // no END
+        }
+
+        private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
+
+        private static Case BuildCase(List<(string Keyword, string Text)> parts)
+        {
+            // parts[0] is the subject (empty for the searched form), then WHEN/THEN pairs, then an optional ELSE.
+            var subject = string.IsNullOrWhiteSpace(parts[0].Text) ? null : ParsePart(parts[0].Text);
+            List<CaseArm> arms = [];
+            Node? otherwise = null;
+            int p = 1;
+            while (p + 1 < parts.Count && parts[p].Keyword == "WHEN" && parts[p + 1].Keyword == "THEN")
+            {
+                var then = ParsePart(parts[p + 1].Text);
+                arms.Add(subject is null
+                    ? new CaseArm(null, ConditionCompiler.CompileAny(parts[p].Text) ?? throw new ParseFailure(), then)
+                    : new CaseArm(ParsePart(parts[p].Text), null, then));
+                p += 2;
+            }
+
+            if (p < parts.Count && parts[p].Keyword == "ELSE")
+            {
+                otherwise = ParsePart(parts[p].Text);
+                p++;
+            }
+
+            if (arms.Count == 0 || p != parts.Count)
+            {
+                throw new ParseFailure();   // CASE with no WHEN, or the keywords out of order
+            }
+
+            return new Case(subject, [.. arms], otherwise);
+        }
+
+        private static Node ParsePart(string part) => new Parser(part).ParseWhole() ?? throw new ParseFailure();
 
         private Node ReadCall(string word)
         {
@@ -587,8 +718,27 @@ internal static class SqlScalarExpression
         Cast cast => CastValue(Eval(cast.Operand, row), cast.TypeName),
         Binary binary => EvalBinary(binary.Op, Eval(binary.Left, row), Eval(binary.Right, row)),
         Negate negate => EvalBinary("-", 0L, Eval(negate.Operand, row)),
+        Case @case => EvalCase(@case, row),
         _ => null,
     };
+
+    private static object? EvalCase(Case @case, Dictionary<string, object> row)
+    {
+        var subject = @case.Subject is null ? null : Eval(@case.Subject, row);
+        foreach (var arm in @case.Arms)
+        {
+            // The simple form compares with =, so a NULL subject or arm value matches nothing.
+            bool matched = @case.Subject is null
+                ? arm.When!.Evaluate(row) == true
+                : TryCompare(subject, Eval(arm.Value!, row), out var comparison) && comparison == 0;
+            if (matched)
+            {
+                return Eval(arm.Then, row);
+            }
+        }
+
+        return @case.Otherwise is null ? null : Eval(@case.Otherwise, row);
+    }
 
     private static object? ResolveColumn(Dictionary<string, object> row, Column column)
     {
