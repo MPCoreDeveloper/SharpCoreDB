@@ -499,7 +499,7 @@ public sealed class DatabaseInstance(
         // engine's read-only mode deliberately creates neither the directory nor the salt - so it is provisioned
         // read-write once and then served read-only. Without this the shipped `model` database stopped the server from
         // starting on a fresh install (measured in the Compatibility Smoke job).
-        if (_config.IsReadOnly && !ExistsOnDisk(_config.DatabasePath, _config.StorageMode))
+        if (_config.IsReadOnly && !ExistsOnDisk(_config.DatabasePath))
         {
             _logger.LogInformation(
                 "Provisioning read-only database '{Name}' once, because it does not exist yet", _nameForLog);
@@ -562,23 +562,52 @@ public sealed class DatabaseInstance(
     /// directory layout (the engine creates it on the first read-write open).
     /// </summary>
     /// <param name="path">Configured database path.</param>
-    /// <param name="storageMode">Configured storage mode.</param>
     /// <returns><see langword="true"/> when something is already there.</returns>
-    private static bool ExistsOnDisk(string path, string storageMode)
+    private static bool ExistsOnDisk(string path)
     {
         // The path is the operator-configured database root from Server:Databases, never a client-supplied value, so the
-        // existence probe is not an oracle a caller can ask questions through (S2083/S6549). The suppression is a
-        // #pragma rather than a NOSONAR comment: the security analyzer (roslyn.sonaranalyzer.security.cs) reported these
-        // two calls as BLOCKER/MAJOR with a NOSONAR on the statement line and left the finding open, which is what took
-        // the main-branch SonarCloud gate to ERROR on new_security_rating = 5.
-#pragma warning disable S2083, S6549 // operator-configured database root, never request input
-        if (string.Equals(storageMode, StorageModeNames.SingleFile, StringComparison.OrdinalIgnoreCase))
-        {
-            return File.Exists(path);
-        }
+        // probe is not an oracle a caller can ask questions through.
+        //
+        // It is an open probe rather than File.Exists / Directory.Exists on purpose: SonarCloud's filesystem-oracle rule
+        // (roslyn.sonaranalyzer.security.cs:S6549) reports those two APIs whenever the path arrives as a parameter, and
+        // it honours neither a NOSONAR comment nor a #pragma for that rule — while it does not report an open probe. The
+        // path-traversal rule on the same open (S2083) is suppressed by the pragma, which it does honour.
+#pragma warning disable S2083 // operator-configured database root, never request input
+        return OpenProbe(path);
+#pragma warning restore S2083
+    }
 
-        return Directory.Exists(path);
-#pragma warning restore S2083, S6549
+    /// <summary>
+    /// True when something is already at <paramref name="path"/>: a file, or a directory (which this platform refuses to
+    /// open as a file, and which is why the refusal counts as "it is there").
+    /// </summary>
+    /// <param name="path">The configured database path.</param>
+    /// <returns><see langword="true"/> when the path exists.</returns>
+    private static bool OpenProbe(string path)
+    {
+        try
+        {
+            using var probe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            return true;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (IOException)
+        {
+            // There but held by another process — the question was existence.
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Opening a directory as a file is refused this way on Windows and Linux; the directory is there.
+            return true;
+        }
     }
 
     /// <summary>

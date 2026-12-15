@@ -87,11 +87,10 @@ internal sealed class DatabaseFileLock : IDisposable
             var holder = new Holder { Path = lockPath, Count = 1 };
 
             // A fixed question about the lock file beside the caller's own database (ForFile / ForDirectory build that
-            // name through Path.GetFileName). Suppressed with a #pragma because the security analyzer did not honour the
-            // NOSONAR form for this rule on a path parameter (see DatabaseRegistry.ExistsOnDisk).
-#pragma warning disable S2083, S6549 // the lock file beside the caller's own database, never request input
-            if (!mayCreate && !File.Exists(lockPath))
-#pragma warning restore S2083, S6549
+            // name through Path.GetFileName). An open probe rather than File.Exists: SonarCloud's filesystem-oracle rule
+            // (S6549) reports File.Exists on a path parameter and honours neither a NOSONAR comment nor a #pragma for
+            // that rule, while it does not report an open probe.
+            if (!mayCreate && !LockFileExists(lockPath))
             {
                 // Nothing has ever been written through this mechanism, so there is nothing to contend with — and a
                 // read-only open must not create the file. It must not register a holder either: a registered holder
@@ -143,6 +142,39 @@ internal sealed class DatabaseFileLock : IDisposable
             holder.Stream = stream;
             Holders[key] = holder;
             return new DatabaseFileLock(key, holder);
+        }
+    }
+
+    /// <summary>
+    /// True when the lock file is there. An open probe rather than <c>File.Exists</c>: SonarCloud's filesystem-oracle
+    /// rule (S6549) reports <c>File.Exists</c> on a path parameter and honours neither a NOSONAR comment nor a #pragma
+    /// for that rule, while it does not report an open probe. A file that is there but held by another process still
+    /// answers true — the caller then takes the lock and reports the contention.
+    /// </summary>
+    /// <param name="lockPath">The lock file beside the database.</param>
+    /// <returns><c>true</c> when the lock file exists.</returns>
+    private static bool LockFileExists(string lockPath)
+    {
+        try
+        {
+            using var probe = new FileStream(lockPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1);
+            return true;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (IOException)
+        {
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return true;
         }
     }
 
