@@ -370,7 +370,8 @@ public sealed class SingleFileReopenCriticalTests : IDisposable
         // This test helps diagnose JSON errors in reopen scenarios.
 
         var factory = BuildFactory();
-        var database = factory.Create(_testDbPath, "password123");
+        // These tests read sys:metadata straight out of the file, so it has to be unencrypted: a password now encrypts a new single-file database (GHSA-86xv-48fp-47r6).
+        var database = factory.Create(_testDbPath, "password123", false, new DatabaseConfig { NoEncryptMode = true });
         database.Flush();
         DisposeDatabase(database);
 
@@ -421,7 +422,8 @@ public sealed class SingleFileReopenCriticalTests : IDisposable
         // Verify metadata contains table schema after CREATE TABLE.
 
         var factory = BuildFactory();
-        var database = factory.Create(_testDbPath, "password123");
+        // These tests read sys:metadata straight out of the file, so it has to be unencrypted: a password now encrypts a new single-file database (GHSA-86xv-48fp-47r6).
+        var database = factory.Create(_testDbPath, "password123", false, new DatabaseConfig { NoEncryptMode = true });
         database.ExecuteSQL("CREATE TABLE test_table (id INT, name TEXT)");
         database.Flush();
         database.ForceSave();
@@ -470,7 +472,8 @@ public sealed class SingleFileReopenCriticalTests : IDisposable
         var factory = BuildFactory();
         
         // Create database with several tables to generate large metadata
-        var database = factory.Create(_testDbPath, "password123");
+        // These tests read sys:metadata straight out of the file, so it has to be unencrypted: a password now encrypts a new single-file database (GHSA-86xv-48fp-47r6).
+        var database = factory.Create(_testDbPath, "password123", false, new DatabaseConfig { NoEncryptMode = true });
         for (int i = 0; i < 10; i++)
         {
             database.ExecuteSQL($"CREATE TABLE table{i} (id INT, name TEXT, email TEXT, age INT, salary DECIMAL)");
