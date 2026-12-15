@@ -177,14 +177,14 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
             var entry = this.queryCache.GetOrAdd(sql, static key => new QueryCache.CachedQuery
             {
                 Sql = key,
-                Parts = key.Trim().Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries),
+                Parts = SqlLiteralScanner.SplitStatement(key),
                 CachedAt = DateTime.UtcNow
             });
             parts = entry.Parts;
         }
         else
         {
-            parts = sql.Trim().Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            parts = SqlLiteralScanner.SplitStatement(sql);
         }
 
         SharpCoreDB.Diagnostics.WritePathProfiler.Add(
@@ -225,17 +225,17 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
                 new QueryCache.CachedQuery
                 {
                     Sql = key,
-                    Parts = sql.Trim().Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries),
+                    Parts = SqlLiteralScanner.SplitStatement(sql),
                     CachedAt = DateTime.UtcNow
                 });
 
             parts = originalSql is null
                 ? entry.Parts
-                : sql.Trim().Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+                : SqlLiteralScanner.SplitStatement(sql);
         }
         else
         {
-            parts = sql.Trim().Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            parts = SqlLiteralScanner.SplitStatement(sql);
         }
         SharpCoreDB.Diagnostics.WritePathProfiler.Add(SharpCoreDB.Diagnostics.WritePathProfiler.Stage.StmtSplit, stmtSplitStart);
         
@@ -284,10 +284,10 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
                 new QueryCache.CachedQuery
                 {
                     Sql = key,
-                    Parts = key.Trim().Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries),
+                    Parts = SqlLiteralScanner.SplitStatement(key),
                     CachedAt = DateTime.UtcNow
                 }).Parts
-            : sql.Trim().Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            : SqlLiteralScanner.SplitStatement(sql);
         return this.ExecuteQueryInternal(sql, parts);
     }
 
@@ -314,10 +314,10 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
                 new QueryCache.CachedQuery
                 {
                     Sql = key,
-                    Parts = key.Trim().Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries),
+                    Parts = SqlLiteralScanner.SplitStatement(key),
                     CachedAt = DateTime.UtcNow
                 }).Parts
-            : sql.Trim().Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            : SqlLiteralScanner.SplitStatement(sql);
         return this.ExecuteQueryInternal(sql, parts, noEncrypt);
     }
 
@@ -374,7 +374,7 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
         {
             // Parameters change the SQL text — must recompute parts
             sql = SqlParser.BindParameters(plan.Sql, parameters);
-            parts = sql.Trim().Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            parts = SqlLiteralScanner.SplitStatement(sql);
         }
         else
         {
