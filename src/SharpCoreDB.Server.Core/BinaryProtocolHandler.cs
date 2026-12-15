@@ -618,7 +618,9 @@ public sealed class BinaryProtocolHandler(
                 }
 
                 connection.Database.ExecuteSQL(statement);
-                await writer.WriteCommandCompleteAsync(BuildCommandTag(statement, 0), cancellationToken);
+
+                // The rows the statement changed, as the gRPC write path and the ADO.NET provider report them.
+                await writer.WriteCommandCompleteAsync(BuildCommandTag(statement, connection.Database.GetLastChanges()), cancellationToken);
             }
         }
         catch (Exception ex) when (IsClientDisconnect(ex))
@@ -828,7 +830,9 @@ public sealed class BinaryProtocolHandler(
                 }
 
                 connection.Database.ExecuteSQL(sql, parameters);
-                await writer.WriteCommandCompleteAsync(BuildCommandTag(sql, 0), cancellationToken);
+
+                // The rows the statement changed, as the gRPC write path and the ADO.NET provider report them.
+                await writer.WriteCommandCompleteAsync(BuildCommandTag(sql, connection.Database.GetLastChanges()), cancellationToken);
             }
         }
         catch (Exception ex)
