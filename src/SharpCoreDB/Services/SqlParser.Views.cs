@@ -60,7 +60,25 @@ public partial class SqlParser
         if (parts.Length <= nameIdx)
             throw new ArgumentException("View name is required");
 
+        // `IF NOT EXISTS` was not skipped, so the view was registered under the name `IF` and `SELECT … FROM <view>`
+        // then answered "Table <view> does not exist" — found while building the sample database (issue #676 item 8).
+        bool ifNotExists = false;
+        if (parts.Length > nameIdx + 2 &&
+            parts[nameIdx].Equals("IF", StringComparison.OrdinalIgnoreCase) &&
+            parts[nameIdx + 1].Equals("NOT", StringComparison.OrdinalIgnoreCase) &&
+            parts[nameIdx + 2].Equals("EXISTS", StringComparison.OrdinalIgnoreCase))
+        {
+            ifNotExists = true;
+            nameIdx += 3;
+            if (parts.Length <= nameIdx)
+                throw new ArgumentException("View name is required");
+        }
+
         var viewName = parts[nameIdx];
+        if (ifNotExists && TryGetView(viewName) is not null)
+        {
+            return;
+        }
 
         // Find the AS keyword
         var asIdx = sql.IndexOf(" AS ", StringComparison.OrdinalIgnoreCase);

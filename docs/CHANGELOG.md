@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A page for tool authors (#676 item 7).** `docs/TOOL_AUTHORS.md` collects what a database tool needs in one place:
+  identifier quoting (bare, `"…"`, `[…]`, `` `…` ``), string literals and the doubled-quote escape, `@name` parameters,
+  `LIMIT`/`OFFSET` (with SQLite's refusal of an `OFFSET` without a `LIMIT`), which statements change data so a read-only
+  connection can refuse the rest, the SQL type names with their `DataType` and CLR type, the `EXPLAIN` JSON contract
+  (`version`/`format`/`plan`, the same model the server's `Explain` RPC returns), the supported-version policy, and the
+  two forms this dialect does *not* accept yet (`INSERT OR IGNORE`/`INSERT OR REPLACE`, `MERGE`).
+- **`SampleDatabase.Seed(db)` — one call, one documented database (#676 item 8).** Two tables with keys, a unique index and
+  a plain one, a view, a stored procedure and a `VECTOR(3)` column with unit vectors; idempotent, and pinned in both
+  storage layouts by `SampleDatabaseTests`, so a tool that shows something different is showing a real difference.
 - **Schema collections a tool asks for first (#676, item 1).** `GetSchema("Indexes")` and `GetSchema("DataTypes")` threw
   `ArgumentException`, and `GetSchema("Columns")` without a table restriction returned zero rows, so a tool could not list
   a database it had not opened before. `Indexes` now reports the key and every declared index from the same catalogue
@@ -91,6 +100,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`CREATE VIEW IF NOT EXISTS` registered the view under the name `IF`.** The name was read from a fixed position, so the
+  clause shifted it and `SELECT … FROM <view>` then answered `Table <view> does not exist` — a view that existed everywhere
+  except under its own name. `IF NOT EXISTS` is now recognised and skipped, and repeating the statement is a no-op.
+  Found while building the sample database for issue #676 item 8; pinned by
+  `SampleDatabaseTests.CreateView_WithIfNotExists_RegistersUnderItsOwnNameAndRepeatsAsANoOp`.
 - **SQL the parser could not read is now refused instead of run truncated (#685).** The query paths parsed a statement,
   printed `Unexpected trailing content` to the console and executed the part before it, so a caller received an empty or
   wrong result and no error — indistinguishable from a real answer. The execution paths now parse strictly
