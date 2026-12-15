@@ -15,6 +15,7 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Globalization;
 using System.Text;
 
 namespace SharpCoreDB.Server.Core;
@@ -657,9 +658,21 @@ public sealed class BinaryProtocolHandler(
         var statementName = await ReadNullTerminatedStringAsync(reader);
         var queryText = await ReadNullTerminatedStringAsync(reader);
 
+        // The parameters' type OIDs, 0 where the client leaves one to the server: Bind decodes binary values by them.
+        int typeCount = reader.Position < reader.Length ? ReadInt16(reader) : 0;
+        var parameterTypes = new int[Math.Max(typeCount, 0)];
+        for (var i = 0; i < parameterTypes.Length; i++)
+        {
+            parameterTypes[i] = ReadInt32(reader);
+        }
+
         var processId = session.SessionId.GetHashCode();
         var statements = _preparedStatements.GetOrAdd(processId, _ => new Dictionary<string, PreparedPortal>());
-        statements[statementName] = new PreparedPortal(TranslateDollarParameters(queryText));
+        statements[statementName] = new PreparedPortal(TranslateDollarParameters(queryText, out var parameterCount))
+        {
+            ParameterTypeOids = parameterTypes,
+            ParameterCount = Math.Max(parameterCount, parameterTypes.Length),
+        };
 
         await writer.WriteParseCompleteAsync(cancellationToken);
     }
@@ -675,14 +688,36 @@ public sealed class BinaryProtocolHandler(
         var portalName = await ReadNullTerminatedStringAsync(reader);
         var statementName = await ReadNullTerminatedStringAsync(reader);
 
-        // Read parameter format codes (0 = text, 1 = binary). Values are read as text.
+        // Read parameter format codes (0 = text, 1 = binary): none for all text, one for all, or one each.
         var formatCodeCount = ReadInt16(reader);
-        for (var i = 0; i < formatCodeCount; i++)
+        var parameterFormats = new short[Math.Max((int)formatCodeCount, 0)];
+        for (var i = 0; i < parameterFormats.Length; i++)
         {
-            ReadInt16(reader);
+            parameterFormats[i] = (short)ReadInt16(reader);
         }
 
-        // Read parameter values (positional, in '$1', '$2', ... / '?' order).
+        var processId = session.SessionId.GetHashCode();
+        PreparedPortal? portal = null;
+        if (_preparedStatements.TryGetValue(processId, out var statements))
+        {
+            _ = statements.TryGetValue(statementName, out portal);
+
+            // A Bind replaces the portal of its name, as in PostgreSQL: no other statement keeps it, or an Execute of
+            // the name could run that statement instead (an earlier INSERT, again, rather than the SELECT just bound).
+            foreach (var other in statements.Values)
+            {
+                if (!ReferenceEquals(other, portal) && other.BoundPortalName == portalName)
+                {
+                    other.BoundPortalName = null;
+                    other.Parameters = null;
+                    other.DescribedRows = null;
+                }
+            }
+        }
+
+        // Read parameter values (positional, in '$1', '$2', ... / '?' order): text stays a string, binary is decoded by
+        // the type Parse gave the parameter.
+        var parameterTypes = portal?.ParameterTypeOids ?? [];
         var parameterCount = ReadInt16(reader);
         var parameters = new Dictionary<string, object?>(parameterCount);
         for (var i = 0; i < parameterCount; i++)
@@ -690,13 +725,29 @@ public sealed class BinaryProtocolHandler(
             var valueLength = ReadInt32(reader);
             if (valueLength == -1)
             {
-                parameters[i.ToString()] = null;
+                parameters[i.ToString(CultureInfo.InvariantCulture)] = null;
+                continue;
             }
-            else
+
+            var buffer = new byte[valueLength];
+            reader.ReadExactly(buffer);
+            try
             {
-                var buffer = new byte[valueLength];
-                reader.ReadExactly(buffer);
-                parameters[i.ToString()] = Encoding.UTF8.GetString(buffer);
+                parameters[i.ToString(CultureInfo.InvariantCulture)] = PgParameterDecoder.Decode(
+                    buffer, PgParameterDecoder.FormatOf(parameterFormats, i), i < parameterTypes.Length ? parameterTypes[i] : 0);
+            }
+            catch (PgParameterException ex)
+            {
+                // The portal was not created: an Execute of it must not run with an earlier binding's values.
+                if (portal is not null)
+                {
+                    portal.BoundPortalName = portalName;
+                    portal.Parameters = null;
+                    portal.BindFailed = true;
+                }
+
+                await writer.WriteErrorResponseAsync(ex.SqlState, $"parameter ${i + 1}: {ex.Message}", cancellationToken);
+                return;
             }
         }
 
@@ -708,10 +759,9 @@ public sealed class BinaryProtocolHandler(
             resultFormats[i] = (short)ReadInt16(reader);
         }
 
-        var processId = session.SessionId.GetHashCode();
-        if (_preparedStatements.TryGetValue(processId, out var statements) &&
-            statements.TryGetValue(statementName, out var portal))
+        if (portal is not null)
         {
+            portal.BindFailed = false;
             portal.BoundPortalName = portalName;
             portal.Parameters = parameters.Count > 0 ? parameters : null;
             portal.ResultFormats = resultFormats;
@@ -742,6 +792,12 @@ public sealed class BinaryProtocolHandler(
         if (portal is null)
         {
             await writer.WriteErrorResponseAsync("26000", "prepared statement does not exist", cancellationToken);
+            return;
+        }
+
+        if (portal.BindFailed)
+        {
+            await writer.WriteErrorResponseAsync("34000", $"portal \"{portalName}\" does not exist", cancellationToken);
             return;
         }
 
@@ -895,7 +951,9 @@ public sealed class BinaryProtocolHandler(
 
         if (kind == 'S')
         {
-            await writer.WriteParameterDescriptionAsync([], cancellationToken);
+            // Every parameter, in the type Parse gave it, or text where it left the type to the server: a client binds
+            // as many values as this describes (Npgsql's Prepare reads it).
+            await writer.WriteParameterDescriptionAsync(portal?.DescribedParameterTypes() ?? [], cancellationToken);
         }
 
         // A portal's columns go in the formats its Bind asked for; a statement's are not known yet, so text.
@@ -1282,8 +1340,11 @@ public sealed class BinaryProtocolHandler(
     /// Converts PostgreSQL-style '$1' parameter markers (extended query protocol) to
     /// SharpCoreDB '?' positional placeholders, ignoring '$' inside string literals.
     /// </summary>
-    private static string TranslateDollarParameters(string sql)
+    /// <param name="sql">The statement as the client wrote it.</param>
+    /// <param name="parameterCount">The highest marker's number: how many parameters the statement takes.</param>
+    private static string TranslateDollarParameters(string sql, out int parameterCount)
     {
+        parameterCount = 0;
         if (string.IsNullOrEmpty(sql) || sql.IndexOf('$') < 0)
         {
             return sql;
@@ -1317,10 +1378,14 @@ public sealed class BinaryProtocolHandler(
             {
                 // Skip '$' and all following digits; emit a single '?'.
                 i++;
+                var number = 0;
                 while (i < sql.Length && char.IsDigit(sql[i]))
                 {
+                    number = Math.Min((number * 10) + (sql[i] - '0'), ushort.MaxValue);
                     i++;
                 }
+
+                parameterCount = Math.Max(parameterCount, number);
 
                 i--;  // The for-loop increment will advance past the last digit.
                 sb.Append('?');
@@ -1726,6 +1791,21 @@ internal sealed class PreparedPortal(string sql)
 {
     /// <summary>The original SQL text.</summary>
     public string Sql { get; } = sql;
+
+    /// <summary>The parameters' type OIDs as Parse gave them (0 where it left one to the server).</summary>
+    public int[] ParameterTypeOids { get; init; } = [];
+
+    /// <summary>Whether the last Bind of the statement failed, so its portal does not exist.</summary>
+    public bool BindFailed { get; set; }
+
+    /// <summary>How many parameters the statement takes: its highest <c>$n</c>, or more when Parse typed more.</summary>
+    public int ParameterCount { get; init; }
+
+    /// <summary>
+    /// The parameter types Describe reports: the type Parse gave each, or text (25) where it gave none.
+    /// </summary>
+    public int[] DescribedParameterTypes()
+        => [.. Enumerable.Range(0, ParameterCount).Select(i => i < ParameterTypeOids.Length && ParameterTypeOids[i] != 0 ? ParameterTypeOids[i] : 25)];
 
     /// <summary>Portal name set during Bind. Null until bound.</summary>
     public string? BoundPortalName { get; set; }
