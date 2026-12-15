@@ -264,6 +264,64 @@ internal static class SqlInPredicate
     }
 
     /// <summary>
+    /// True when <paramref name="condition"/> is UNKNOWN for the row under SQL's three-valued logic: a simple
+    /// comparison whose column is NULL, or a negation of one, however deeply nested (<c>NOT NOT a = 1</c>,
+    /// <c>NOT (NOT a = 1)</c>). A NOT over it stays UNKNOWN, so the row is not returned; checking only the outermost
+    /// comparison returned the row for a nested negation.
+    /// </summary>
+    /// <param name="row">The row.</param>
+    /// <param name="condition">The condition text.</param>
+    /// <returns><c>true</c> when the condition is UNKNOWN for the row.</returns>
+    public static bool IsUnknown(Dictionary<string, object> row, string condition)
+    {
+        var text = StripOuterParentheses(condition.Trim());
+        if (TryParseNot(text, out var negated))
+        {
+            return IsUnknown(row, negated);
+        }
+
+        return TryGetComparisonColumn(text, out var column)
+            && row.TryGetValue(column, out var value)
+            && value is null or DBNull;
+    }
+
+    /// <summary>
+    /// True when <paramref name="text"/> has whitespace outside double quotes, brackets and backticks: more than one
+    /// token, so not a column reference. A simple-condition fast path refuses such a "column": <c>NOT kind = 'r'</c>
+    /// (issue #685) was read as a column named <c>NOT kind</c> and matched no row.
+    /// </summary>
+    /// <param name="text">The text before a comparison operator.</param>
+    /// <returns><c>true</c> when the text is more than one token.</returns>
+    public static bool HasUnquotedWhitespace(ReadOnlySpan<char> text)
+    {
+        char closing = '\0';
+        foreach (var c in text)
+        {
+            if (closing != '\0')
+            {
+                if (c == closing)
+                {
+                    closing = '\0';
+                }
+            }
+            else if (c is '"' or '`')
+            {
+                closing = c;
+            }
+            else if (c == '[')
+            {
+                closing = ']';
+            }
+            else if (char.IsWhiteSpace(c))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Legacy scalar matcher: compares a single row value against an already-parsed list.
     /// </summary>
     public static bool IsMatch(object? rowValue, IEnumerable<string> items)
