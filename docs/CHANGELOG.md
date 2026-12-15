@@ -66,6 +66,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **SQL the parser could not read is now refused instead of run truncated (#685).** The query paths parsed a statement,
+  printed `Unexpected trailing content` to the console and executed the part before it, so a caller received an empty or
+  wrong result and no error — indistinguishable from a real answer. The execution paths now parse strictly
+  (`SqlParser.ParseStrictWithEnhancedParser`) and throw `SharpCoreDB.Services.SqlSyntaxException`, which carries the
+  statement, the position and the unread text (`RemainingText`). **This is a behaviour change**: a statement that used to
+  "succeed" with the tail silently dropped now fails. `SqlQueryValidator.WarningSink` receives parser diagnostics instead
+  of the console. PostgreSQL's `::` cast operator is refused by name (write `CAST(value AS type)`), which is the row this
+  bit hardest — it had looked like a `:name` parameter to the router and returned no columns and no rows.
+- **`WHERE NOT <comparison>` now filters instead of returning no rows (#685).** `NOT kind = 'r'` was not recognised by the
+  condition evaluator (only the parenthesised `NOT (…)` form was), so the row set came back empty. Both storage layouts
+  share `SqlInPredicate.TryParseNot`, so both are fixed, with SQL's three-valued reading kept (a NULL comparison stays
+  UNKNOWN, so the row is not returned).
+- **`NOT EXISTS (…)` is parsed and evaluated (#685).** Unary `NOT` had no production, so the parser read `NOT` as a column
+  reference and dropped the whole clause; it now sits where SQL puts it — above a comparison and below `AND`, so
+  `NOT a = 1 AND b = 2` still means `(NOT a = 1) AND b = 2`.
+- **`CASE … WHEN … THEN … END` in a select list is evaluated (#685).** The select list had no `CASE` production, so the
+  statement was answered with *every column of the table* and the `CASE` ignored. Both the simple form
+  (`CASE kind WHEN 'r' THEN …`) and the searched form (`CASE WHEN … THEN …`) work, with `ELSE` and NULL when no branch
+  matches.
+- **`group_concat` / `string_agg` aggregate (#685).** The legacy aggregate path knew five function names, so a select list
+  with `group_concat(label, ', ')` returned the raw rows, one per row. `ColumnNode` now carries the separator and the AST
+  executor evaluates the string aggregates.
+- **A correlated scalar subquery in the select list returns its value (#685).** `(SELECT COUNT(*) FROM child c WHERE
+  c.parent_id = p.id)` was NULL for every row: the projection had no scalar-subquery case. The AST executor evaluates it
+  per outer row, and `COUNT`/`SUM`/`AVG`/`MIN`/`MAX` (`GROUP BY` included) are evaluated by the same new aggregate
+  projection, with SQLite's typing (counts are `long`).
+- **`SELECT *` over a derived table returns each column once (#685).** The derived table's rows carry both the bare and the
+  alias-qualified form of every column, so copying the row produced `t.name, name, t.kind, kind`.
 - **A whole-file database write buffered inside a storage transaction is no longer encrypted twice.** `Storage.Write`
   and `Storage.WriteBytes` encrypted before handing the bytes to `TransactionBuffer`, and the commit drained that
   buffer back through `Storage.WriteBytes`, which encrypted a second time. `meta.dat` therefore landed on disk as

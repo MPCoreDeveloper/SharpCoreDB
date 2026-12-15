@@ -993,6 +993,19 @@ public partial class SqlParser
             }
         }
 
+        // PostgreSQL's cast operator `kind::text`. This engine does not implement it and used to drop everything from
+        // the `::` on and run the prefix — a statement with no columns and no rows, and no error (issue #685 row 7).
+        // Refused explicitly rather than left to the parser: `::` also looks like a `:name` parameter to the detector
+        // below, so the refusal must not depend on that accident.
+        if (FindPostgresCastOperator(sql) is int castIndex)
+        {
+            throw new SqlSyntaxException(
+                $"PostgreSQL's `::` cast operator is not supported (position {castIndex}): " +
+                $"'{sql[castIndex..]}'. Write CAST(value AS type) instead.",
+                sql,
+                sql[castIndex..]);
+        }
+
         // ✅ Option A: EF routing guarded for backwards compatibility.
         // Only activate for true un-bound parameter queries or explicit subqueries.
         // Normal/EF-bound queries stay on legacy path to preserve join/CRUD behavior.
@@ -1001,14 +1014,35 @@ public partial class SqlParser
         bool hasActualParameters = HasActualParameters(sql);
         bool hasSubquery = HasSubqueryStart(sql);
 
-        if (hasActualParameters || hasSubquery)
+        // A select list only the AST path answers: CASE (row 4) and the string aggregates (row 5). The legacy path knows
+        // five aggregate names and nothing else, so it answered `group_concat(...)` with the raw rows and `CASE …` with
+        // every column of the table.
+        bool hasAstOnlySelectItem = parts.Any(static part =>
+            part.Equals("CASE", StringComparison.OrdinalIgnoreCase) ||
+            part.StartsWith("GROUP_CONCAT", StringComparison.OrdinalIgnoreCase) ||
+            part.StartsWith("STRING_AGG", StringComparison.OrdinalIgnoreCase));
+
+        if (hasActualParameters || hasSubquery || hasAstOnlySelectItem)
         {
-            var ast = ParseWithEnhancedParser(sql);
+            // Strict: this path executes the tree the parser returns, so anything the parser could not read in full
+            // must be refused instead of being dropped (issue #685). The lenient overload stays for callers that fall
+            // back to another strategy when the AST is unusable.
+            var ast = ParseStrictWithEnhancedParser(sql);
             if (ast is SelectNode selectNode)
             {
                 var executor = new AstExecutor(this.tables, noEncrypt);
                 return executor.ExecuteSelect(selectNode);
             }
+
+            if (ast is SetOperationNode setOperationNode)
+            {
+                var executor = new AstExecutor(this.tables, noEncrypt);
+                return executor.ExecuteSetOperation(setOperationNode);
+            }
+
+            throw new SqlSyntaxException(
+                $"Parsed statement is a {ast.GetType().Name}, not a query this path can run: {sql}",
+                sql);
         }
 
         // Extract table name
@@ -2010,10 +2044,7 @@ public partial class SqlParser
                 sql = SqlParser.BindParameters(sql, parameters);
             }
 
-            var ast = ParseWithEnhancedParser(sql);
-
-            if (ast is null)
-                throw new InvalidOperationException("Failed to parse query with EnhancedSqlParser");
+            var ast = ParseStrictWithEnhancedParser(sql);
 
             if (ast is SelectNode selectNode)
             {
@@ -2031,6 +2062,12 @@ public partial class SqlParser
         }
         catch (NotImplementedException)
         {
+            throw;
+        }
+        catch (SqlSyntaxException)
+        {
+            // A statement this engine cannot read is reported as such; wrapping it in "Failed to process derived table"
+            // hid the position and the offending text from the caller.
             throw;
         }
         catch (Exception ex)
@@ -3447,10 +3484,22 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
                 .Select(static group => group.First())];
         }
 
+        // Aggregation happens before ORDER BY / LIMIT, and produces one row per group (or one row in total when the
+        // statement has no GROUP BY) — the shapes issue #685 rows 3 and 5 ask for: a correlated COUNT(*) subquery and a
+        // GROUP_CONCAT projection. Without this branch an aggregate column was evaluated per row, so the aggregate was
+        // silently ignored.
+        if (selectNode.Columns.Exists(static column => column.AggregateFunction is not null))
+        {
+            var aggregated = ApplyAggregateProjection(sourceRows, selectNode);
+            aggregated = ApplyOrderBy(aggregated, selectNode.OrderBy);
+            aggregated = ApplyWindowing(aggregated, selectNode.Offset, selectNode.Limit);
+            return aggregated;
+        }
+
         sourceRows = ApplyOrderBy(sourceRows, selectNode.OrderBy);
         sourceRows = ApplyWindowing(sourceRows, selectNode.Offset, selectNode.Limit);
 
-        return ApplyProjection(sourceRows, selectNode.Columns);
+        return ApplyProjection(sourceRows, selectNode.Columns, selectNode.From);
     }
 
     /// <summary>
@@ -3749,10 +3798,177 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         return template;
     }
 
-    private List<Dictionary<string, object>> ApplyProjection(List<Dictionary<string, object>> rows, List<ColumnNode> columns)
+    /// <summary>
+    /// Applies a projection whose select list holds at least one aggregate function: groups the rows (<c>GROUP BY</c>, or
+    /// one group when the statement has none) and produces one output row per group.
+    /// </summary>
+    /// <param name="sourceRows">The filtered source rows.</param>
+    /// <param name="selectNode">The SELECT node, for its select list and GROUP BY.</param>
+    /// <returns>The aggregated rows.</returns>
+    private List<Dictionary<string, object>> ApplyAggregateProjection(
+        List<Dictionary<string, object>> sourceRows,
+        SelectNode selectNode)
+    {
+        var groups = new List<List<Dictionary<string, object>>>();
+        if (selectNode.GroupBy?.Columns is { Count: > 0 } groupColumns)
+        {
+            var byKey = new Dictionary<string, List<Dictionary<string, object>>>(StringComparer.Ordinal);
+            foreach (var row in sourceRows)
+            {
+                var key = string.Join(
+                    '\u0001',
+                    groupColumns.Select(column => Convert.ToString(GetValue(row, column), CultureInfo.InvariantCulture) ?? "\u0000"));
+                if (!byKey.TryGetValue(key, out var rows))
+                {
+                    byKey[key] = rows = [];
+                }
+
+                rows.Add(row);
+            }
+
+            groups.AddRange(byKey.Values);
+        }
+        else
+        {
+            // SQLite answers `SELECT COUNT(*) … WHERE <nothing matches>` with one row holding 0, not with no rows.
+            groups.Add(sourceRows);
+        }
+
+        var projected = new List<Dictionary<string, object>>(groups.Count);
+        foreach (var group in groups)
+        {
+            var output = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            var referenceRow = group.Count > 0 ? group[0] : null;
+            foreach (var column in selectNode.Columns)
+            {
+                var outputName = column.Alias ?? (column.Name.Length > 0 ? column.Name : column.AggregateFunction!);
+                output[outputName] = column.AggregateFunction is not null
+                    ? EvaluateAggregate(column, group)
+                    : referenceRow is null
+                        ? null
+                        : EvaluateExpression(
+                            column.Expression ?? new ColumnReferenceNode
+                            {
+                                TableAlias = column.TableAlias,
+                                ColumnName = column.Name
+                            },
+                            referenceRow);
+            }
+
+            projected.Add(output);
+        }
+
+        return projected;
+    }
+
+    /// <summary>
+    /// Evaluates one aggregate function over one group. Counts are <see cref="long"/> (SQLite's INTEGER) and string
+    /// aggregates join with the statement's separator, defaulting to a comma.
+    /// </summary>
+    /// <param name="column">The aggregate column.</param>
+    /// <param name="group">The rows of the group.</param>
+    /// <returns>The aggregate value.</returns>
+    private object? EvaluateAggregate(ColumnNode column, List<Dictionary<string, object>> group)
+    {
+        var function = column.AggregateFunction!.ToUpperInvariant();
+        var reference = new ColumnReferenceNode { TableAlias = column.TableAlias, ColumnName = column.Name };
+
+        if (function == "COUNT")
+        {
+            return column.Name is "*" or ""
+                ? (long)group.Count
+                : (long)group.Count(row => GetValue(row, reference) is not null and not DBNull);
+        }
+
+        var values = group
+            .Select(row => GetValue(row, reference))
+            .Where(static value => value is not null and not DBNull)
+            .ToList();
+
+        switch (function)
+        {
+            case "GROUP_CONCAT" or "STRING_AGG":
+                return string.Join(
+                    column.AggregateSeparator ?? ",",
+                    values.Select(value => Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty));
+            case "SUM":
+                return values.Count == 0 ? null : SumValues(values);
+            case "TOTAL":
+                return SumValues(values) ?? 0.0;
+            case "AVG":
+                return values.Count == 0
+                    ? null
+                    : values.Average(value => value is double d ? d : Convert.ToDouble(value, CultureInfo.InvariantCulture));
+            case "MIN":
+                return values.Count == 0 ? null : values.Aggregate(static (left, right) => CompareValues(left, right) <= 0 ? left : right);
+            case "MAX":
+                return values.Count == 0 ? null : values.Aggregate(static (left, right) => CompareValues(left, right) >= 0 ? left : right);
+            default:
+                throw new NotSupportedException($"Aggregate function '{column.AggregateFunction}' is not supported.");
+        }
+    }
+
+    /// <summary>
+    /// Sums a group's values, keeping integer input an integer (SQLite's SUM returns INTEGER for integer input).
+    /// </summary>
+    /// <param name="values">The non-null values.</param>
+    /// <returns>The sum, or <see langword="null"/> when nothing in the group is numeric.</returns>
+    private static object? SumValues(List<object?> values)
+    {
+        double total = 0;
+        bool allIntegral = true;
+        foreach (var value in values)
+        {
+            switch (value)
+            {
+                case int i:
+                    total += i;
+                    break;
+                case long l:
+                    total += l;
+                    break;
+                case double d:
+                    total += d;
+                    allIntegral = false;
+                    break;
+                default:
+                    allIntegral = false;
+                    total += Convert.ToDouble(value, CultureInfo.InvariantCulture);
+                    break;
+            }
+        }
+
+        return allIntegral ? (long)total : total;
+    }
+
+    private List<Dictionary<string, object>> ApplyProjection(
+        List<Dictionary<string, object>> rows,
+        List<ColumnNode> columns,
+        FromNode? from)
     {
         if (columns.Count == 0 || columns.Any(static c => c.IsWildcard))
         {
+            // A derived table's rows carry both the bare and the alias-qualified form of every column, so `SELECT *`
+            // over one returned each column twice (`t.name, name, t.kind, kind`) — issue #685 row 6. Project the derived
+            // table's own output columns instead. A derived table with joins keeps the row as-is: `*` there legitimately
+            // spans every joined table.
+            if (from is { Subquery: not null, Joins.Count: 0 }
+                && from.Subquery.Columns.Count > 0
+                && !from.Subquery.Columns.Any(static c => c.IsWildcard))
+            {
+                var derivedNames = from.Subquery.Columns.Select(static c => c.Alias ?? c.Name).ToList();
+                return [.. rows.Select(row =>
+                {
+                    var derived = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var name in derivedNames)
+                    {
+                        derived[name] = GetValue(row, name);
+                    }
+
+                    return derived;
+                })];
+            }
+
             return [.. rows.Select(static row => new Dictionary<string, object>(row, StringComparer.OrdinalIgnoreCase))];
         }
 
@@ -3823,8 +4039,65 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             ColumnReferenceNode column => GetValue(row, column),
             BinaryExpressionNode binary => EvaluateBinaryValueExpression(binary, row),
             ParameterNode parameter => ResolveParameter(parameter.ParameterName),
+            // Issue #685 row 3: a correlated scalar subquery in the select list used to be NULL for every row.
+            SubqueryExpressionNode subquery => EvaluateScalarSubquery(subquery, row),
+            // Issue #685 row 4: CASE in the select list.
+            CaseExpressionNode caseExpression => EvaluateCase(caseExpression, row),
             _ => null
         };
+    }
+
+    /// <summary>
+    /// Evaluates a scalar subquery for one outer row: SQLite takes the first column of the first row and yields NULL when
+    /// the subquery returns no row.
+    /// </summary>
+    /// <param name="subquery">The subquery expression.</param>
+    /// <param name="outerRow">The row of the enclosing query, so correlated references resolve.</param>
+    /// <returns>The first column of the subquery's first row.</returns>
+    private object? EvaluateScalarSubquery(SubqueryExpressionNode subquery, Dictionary<string, object> outerRow)
+    {
+        var rows = ExecuteSelect(subquery.Query, outerRow);
+        if (rows.Count == 0 || rows[0].Count == 0)
+        {
+            return null;
+        }
+
+        return rows[0].Values.FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Evaluates a <c>CASE</c> expression for one row: the simple form compares the operand with each <c>WHEN</c> value,
+    /// the searched form tests each <c>WHEN</c> as a condition, and the first match wins. No match yields <c>ELSE</c>, or
+    /// NULL when the expression has none.
+    /// </summary>
+    /// <param name="node">The case expression.</param>
+    /// <param name="row">The current row.</param>
+    /// <returns>The matching branch's value.</returns>
+    private object? EvaluateCase(CaseExpressionNode node, Dictionary<string, object> row)
+    {
+        if (node.Operand is not null)
+        {
+            var operand = EvaluateExpression(node.Operand, row);
+            foreach (var when in node.Whens)
+            {
+                if (SqlParser.AreValuesEqual(operand, EvaluateExpression(when.Condition, row)))
+                {
+                    return EvaluateExpression(when.Result, row);
+                }
+            }
+        }
+        else
+        {
+            foreach (var when in node.Whens)
+            {
+                if (EvaluateCondition(when.Condition, row))
+                {
+                    return EvaluateExpression(when.Result, row);
+                }
+            }
+        }
+
+        return node.Else is null ? null : EvaluateExpression(node.Else, row);
     }
 
     /// <summary>
@@ -4060,12 +4333,20 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
 
     private bool EvaluateBinaryExpression(BinaryExpressionNode binary, Dictionary<string, object> row)
     {
+        var op = binary.Operator.ToUpperInvariant();
+
+        // Unary NOT (issue #685 row 2): modelled as a one-operand expression, so it is handled before the two-operand
+        // guard below (which would otherwise read it as an unsupported comparison).
+        if (op is "NOT")
+        {
+            return binary.Left is not null && !EvaluateCondition(binary.Left, row);
+        }
+
         if (binary.Left is null || binary.Right is null)
         {
             return false;
         }
 
-        var op = binary.Operator.ToUpperInvariant();
         if (op is "AND")
         {
             return EvaluateCondition(binary.Left, row) && EvaluateCondition(binary.Right, row);

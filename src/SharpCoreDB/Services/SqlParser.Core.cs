@@ -592,6 +592,13 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
 
     /// <summary>
     /// Parses SQL using the enhanced parser with full dialect support and error recovery.
+    /// <para>
+    /// Errors are reported, not thrown, so a caller can decide whether the understood prefix is enough. Nothing is
+    /// written to the console (issue #676 item 6): diagnostics go to <see cref="SqlQueryValidator.WarningSink"/> when a
+    /// host opted in. A caller that is going to <em>execute</em> the returned tree must use
+    /// <see cref="ParseStrictWithEnhancedParser"/> instead — a tree built from a prefix silently drops the rest of the
+    /// statement (issue #685).
+    /// </para>
     /// </summary>
     /// <param name="sql">The SQL statement to parse.</param>
     /// <param name="dialect">The SQL dialect to use (defaults to SharpCoreDB).</param>
@@ -603,14 +610,71 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
 
         if (parser.HasErrors)
         {
-            Console.WriteLine("⚠️  SQL Parser Warnings:");
+            // The sink is the process-wide opt-in the SQL validator already uses, so a host that wants parser
+            // diagnostics has one place to wire them and a host that does not gets no output at all.
             foreach (var error in parser.Errors)
             {
-                Console.WriteLine($"  - {error}");
+                SqlQueryValidator.WarningSink?.Invoke($"SQL Parser: {error}");
             }
         }
 
         return ast;
+    }
+
+    /// <summary>
+    /// Parses SQL and refuses anything the parser could not read in full.
+    /// <para>
+    /// Issue #685: the execution paths call this, because they run what the parser returns. Anything after the first
+    /// unrecognised token used to be dropped and the prefix executed, which produced an empty or wrong result with no
+    /// error — worse than refusing the statement, because the caller cannot tell the difference from a real answer.
+    /// </para>
+    /// </summary>
+    /// <param name="sql">The SQL statement to parse.</param>
+    /// <param name="dialect">The SQL dialect to use (defaults to SharpCoreDB).</param>
+    /// <returns>The parsed AST node; never <see langword="null"/> when it returns.</returns>
+    /// <exception cref="SqlSyntaxException">The statement was not read in full.</exception>
+    public static SqlNode ParseStrictWithEnhancedParser(string sql, ISqlDialect? dialect = null)
+    {
+        var parser = new EnhancedSqlParser(dialect ?? SqlDialectFactory.Default);
+        var ast = parser.Parse(sql);
+
+        if (parser.HasErrors || ast is null)
+        {
+            var details = parser.Errors.Count > 0
+                ? string.Join(" ", parser.Errors)
+                : "the parser produced no statement";
+            throw new SqlSyntaxException(
+                $"Cannot parse SQL statement: {details}",
+                sql,
+                ExtractTrailingContent(parser.Errors));
+        }
+
+        return ast;
+    }
+
+    /// <summary>
+    /// Reads the offending text back out of the parser's "Unexpected trailing content: '…'" error, so a caller can point
+    /// at the token it did not understand without parsing the message again.
+    /// </summary>
+    /// <param name="errors">The parser errors.</param>
+    /// <returns>The trailing text when one of the errors reported it, otherwise <see langword="null"/>.</returns>
+    private static string? ExtractTrailingContent(IReadOnlyList<string> errors)
+    {
+        const string Marker = "Unexpected trailing content: '";
+        foreach (var error in errors)
+        {
+            var start = error.IndexOf(Marker, StringComparison.Ordinal);
+            if (start < 0)
+            {
+                continue;
+            }
+
+            start += Marker.Length;
+            var end = error.LastIndexOf('\'');
+            return end > start ? error[start..end] : error[start..];
+        }
+
+        return null;
     }
 
     /// <summary>

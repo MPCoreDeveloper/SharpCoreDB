@@ -67,6 +67,20 @@ public interface ISqlVisitor<out TResult>
     /// <summary>Visits a function call node.</summary>
     TResult VisitFunctionCall(FunctionCallNode node);
 
+    /// <summary>
+    /// Visits a <c>CASE</c> expression (issue #685 row 4).
+    /// <para>
+    /// A default body is provided so a visitor that predates <c>CASE</c> keeps compiling and says so at the point of use,
+    /// instead of every implementor being forced to add a stub. A visitor that wants to render or evaluate
+    /// <c>CASE</c> overrides it.
+    /// </para>
+    /// </summary>
+    /// <param name="node">The case expression node.</param>
+    /// <returns>The visitor's result.</returns>
+    /// <exception cref="NotSupportedException">This visitor does not handle <c>CASE</c> expressions.</exception>
+    TResult VisitCase(CaseExpressionNode node) =>
+        throw new NotSupportedException($"Visitor '{this.GetType().Name}' does not support CASE expressions.");
+
     /// <summary>Visits a GRAPH_TRAVERSE node.</summary>
     TResult VisitGraphTraverse(GraphTraverseNode node);
 

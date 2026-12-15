@@ -120,6 +120,12 @@ public class ColumnNode : SqlNode
     public double? AggregateArgument { get; set; }
 
     /// <summary>
+    /// Gets or sets the separator for a string aggregate (<c>GROUP_CONCAT(col, 'sep')</c> / <c>STRING_AGG(col, 'sep')</c>),
+    /// or <see langword="null"/> when the statement gives none (SQLite's default is a comma, issue #685 row 5).
+    /// </summary>
+    public string? AggregateSeparator { get; set; }
+
+    /// <summary>
     /// Gets or sets the window function if any (ROW_NUMBER, RANK, etc.).
     /// </summary>
     public string? WindowFunction { get; set; }
@@ -426,6 +432,53 @@ public class HavingNode : SqlNode
 
     /// <inheritdoc/>
     public override TResult Accept<TResult>(ISqlVisitor<TResult> visitor) => visitor.VisitHaving(this);
+}
+
+/// <summary>
+/// Represents a <c>CASE</c> expression in either form: <c>CASE operand WHEN value THEN result … ELSE fallback END</c>
+/// or the searched form without an operand, <c>CASE WHEN condition THEN result … END</c>.
+/// <para>
+/// Issue #685 row 4: the select list had no <c>CASE</c> at all, so the statement was answered with every column of the
+/// table and the <c>CASE</c> ignored — a wrong answer with no error.
+/// </para>
+/// </summary>
+public class CaseExpressionNode : ExpressionNode
+{
+    /// <summary>
+    /// Gets or sets the operand compared against each <c>WHEN</c> value, or <see langword="null"/> for the searched form
+    /// (each <c>WHEN</c> then holds a boolean condition instead of a value to compare).
+    /// </summary>
+    public ExpressionNode? Operand { get; set; }
+
+    /// <summary>
+    /// Gets or sets the <c>WHEN … THEN …</c> branches, in order.
+    /// ✅ C# 15: Collection expression.
+    /// </summary>
+    public List<CaseWhenNode> Whens { get; set; } = [];
+
+    /// <summary>
+    /// Gets or sets the <c>ELSE</c> result, or <see langword="null"/> when the expression has none (which yields NULL).
+    /// </summary>
+    public ExpressionNode? Else { get; set; }
+
+    /// <inheritdoc/>
+    public override TResult Accept<TResult>(ISqlVisitor<TResult> visitor) => visitor.VisitCase(this);
+}
+
+/// <summary>
+/// One <c>WHEN … THEN …</c> branch of a <see cref="CaseExpressionNode"/>.
+/// </summary>
+public class CaseWhenNode
+{
+    /// <summary>
+    /// Gets or sets the value to compare with the operand (simple form) or the condition to test (searched form).
+    /// </summary>
+    public ExpressionNode Condition { get; set; } = new LiteralNode();
+
+    /// <summary>
+    /// Gets or sets the value produced when the branch matches.
+    /// </summary>
+    public ExpressionNode Result { get; set; } = new LiteralNode();
 }
 
 /// <summary>
