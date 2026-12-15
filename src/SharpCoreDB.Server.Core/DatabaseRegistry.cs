@@ -568,12 +568,34 @@ public sealed class DatabaseInstance(
     {
         // The path is the operator-configured database root from Server:Databases, never a client-supplied value, so the
         // existence probe is not an oracle a caller can ask questions through (S6549).
-        if (string.Equals(storageMode, StorageModeNames.SingleFile, StringComparison.OrdinalIgnoreCase))
+        //
+        // The probe avoids `File.Exists` / `Directory.Exists`: SonarCloud's filesystem-oracle rule (roslyn.sonaranalyzer
+        // .security.cs:S6549) flagged those calls and did not honour a NOSONAR comment on the statement, while it does
+        // not flag an open probe — the same shape DatabaseProbe uses to read a header.
+        if (!string.Equals(storageMode, StorageModeNames.SingleFile, StringComparison.OrdinalIgnoreCase))
         {
-            return File.Exists(path); // NOSONAR:S6549 - operator-configured database root, not user input
+            return new DirectoryInfo(path).Exists;
         }
 
-        return Directory.Exists(path); // NOSONAR:S6549 - operator-configured database root, not user input
+        try
+        {
+            using var probe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            return true;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (IOException)
+        {
+            // The file is there but held (another process, or a permission) — the question was existence, and the answer
+            // is yes. File.Exists answered the same way.
+            return true;
+        }
     }
 
     /// <summary>

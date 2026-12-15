@@ -38,7 +38,15 @@ internal sealed class DatabaseFileLock : IDisposable
     }
 
     /// <summary>The lock file that guards the single-file database <paramref name="filePath"/> (beside the file).</summary>
-    internal static string ForFile(string filePath) => filePath + ".lock";
+    internal static string ForFile(string filePath)
+    {
+        // The same shape as ForDirectory, and for a reason beyond tidiness: the name goes through Path.GetFileName, which
+        // strips any directory component, so the lock file can only ever land beside its database and never where a
+        // value in the path points (SonarCloud S2083 records the unqualified `filePath + ".lock"` form as a traversal).
+        var full = Path.GetFullPath(filePath);
+        var parent = Path.GetDirectoryName(full);
+        return Path.Combine(parent ?? full, Path.GetFileName(full) + ".lock");
+    }
 
     /// <summary>
     /// The lock file that guards the database directory <paramref name="directoryPath"/>. It sits <em>beside</em> the
@@ -90,10 +98,18 @@ internal sealed class DatabaseFileLock : IDisposable
             FileStream stream;
             try
             {
-                stream = mayCreate
-                    ? new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1)
+                if (mayCreate)
+                {
+                    // S2083: the lock path is the database's own path with a ".lock" name beside it (ForFile /
+                    // ForDirectory go through Path.GetFileName), never request input and never a name that can point
+                    // elsewhere.
+                    stream = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1); // NOSONAR:S2083 - lock file beside the caller's own database, name sanitised by ForFile/ForDirectory
+                }
+                else
+                {
                     // Read access is enough to deny shareholders, and it proves this open does not touch the file.
-                    : new FileStream(lockPath, FileMode.Open, FileAccess.Read, FileShare.None, 1);
+                    stream = new FileStream(lockPath, FileMode.Open, FileAccess.Read, FileShare.None, 1); // NOSONAR:S2083 - lock file beside the caller's own database, name sanitised by ForFile/ForDirectory
+                }
             }
             catch (IOException ex)
             {
