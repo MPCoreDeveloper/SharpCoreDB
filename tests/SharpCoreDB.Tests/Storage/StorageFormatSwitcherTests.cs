@@ -80,7 +80,11 @@ public sealed class StorageFormatSwitcherTests : IDisposable
         var targetPath = Path.Combine(_root, "export");
         SeedDatabase(() => _factory.Create(sourcePath, "source-pw"));
 
-        using var provider = SingleFileStorageProvider.Open(sourcePath, DatabaseOptions.CreateSingleFileDefault());
+        // The source is encrypted now that Create() honours the password (GHSA-86xv-48fp-47r6), so the provider needs
+        // that password to open it. Its header says "encrypted", which is what turns encryption on here.
+        var sourceOptions = DatabaseOptions.CreateSingleFileDefault();
+        sourceOptions.EncryptionPassword = "source-pw";
+        using var provider = SingleFileStorageProvider.Open(sourcePath, sourceOptions);
         using var switcher = new StorageFormatSwitcher(provider);
 
         var result = await switcher.SwitchToDirectoryAsync(targetPath, "source-pw", "target-pw");

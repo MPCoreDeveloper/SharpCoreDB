@@ -4,6 +4,9 @@
 // </copyright>
 
 using System.Collections.Concurrent;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using SharpCoreDB;
 using SharpCoreDB.Interfaces;
@@ -27,6 +30,10 @@ internal sealed class SharpCoreDBInstancePool
         public required IDatabase Database { get; init; }
         public required string ConnectionString { get; init; }
         public required string Password { get; init; }
+
+        /// <summary>Gets the full, normalised path this instance was opened for.</summary>
+        public required string NormalizedPath { get; init; }
+
         public int ReferenceCount { get; set; } = 1;
         public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
     }
@@ -34,10 +41,21 @@ internal sealed class SharpCoreDBInstancePool
     private static readonly Lazy<SharpCoreDBInstancePool> _instance = 
         new(() => new SharpCoreDBInstancePool());
 
+    // Ordinal, not OrdinalIgnoreCase: the key carries the password, and a password is case-sensitive. The path part is
+    // lower-cased on Windows inside GenerateCacheKey, where the file system ignores case.
     private readonly ConcurrentDictionary<string, PooledInstance> _pool = 
-        new(StringComparer.OrdinalIgnoreCase);
+        new(StringComparer.Ordinal);
 
     private readonly Lock _lockObject = new();
+
+    /// <summary>
+    /// How two database paths are compared in this process: the file systems of Windows and macOS ignore case, the
+    /// Linux ones do not.
+    /// </summary>
+    private static readonly StringComparison PathComparison =
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
 
     /// <summary>
     /// Gets the singleton instance of the pool.
@@ -46,27 +64,42 @@ internal sealed class SharpCoreDBInstancePool
 
     /// <summary>
     /// Acquires a database instance from the pool.
-    /// If an instance exists for the given connection string and password, it is reused
+    /// If an instance exists for the given database path and password, it is reused
     /// and the reference count is incremented. Otherwise, a new instance is created.
     /// </summary>
     /// <param name="dbPath">Path to the database file or directory.</param>
-    /// <param name="password">Database password.</param>
-    /// <param name="connectionString">The full connection string (for cache key).</param>
+    /// <param name="password">Database password, exactly as supplied.</param>
+    /// <param name="connectionString">The full connection string (kept for diagnostics).</param>
     /// <param name="readOnly">Whether the database should be opened in read-only mode.</param>
     /// <returns>A database instance that must be released via ReleaseInstance.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// The path is already open with a password that differs from this one.
+    /// </exception>
     public IDatabase AcquireInstance(string dbPath, string password, string connectionString, bool readOnly = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dbPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(password);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
 
-        // Create a cache key from connection string and password
-        var cacheKey = GenerateCacheKey(connectionString, password);
+        // Keyed by the database path and the password, never by a hash of the connection string: a 32-bit hash let two
+        // different databases share an instance and let a password that differed only in case in (GHSA-64x6-xm68-562m).
+        var cacheKey = GenerateCacheKey(dbPath, password);
+        var normalizedPath = Path.GetFullPath(dbPath);
 
         lock (_lockObject)
         {
             if (_pool.TryGetValue(cacheKey, out var pooled))
             {
+                // Defence in depth: a hit must describe this database and this password. The comparison is
+                // constant-time so a wrong password cannot be probed character by character through timing.
+                if (!PasswordsMatch(pooled.Password, password) ||
+                    !string.Equals(pooled.NormalizedPath, normalizedPath, PathComparison))
+                {
+                    throw new InvalidOperationException(
+                        $"The database '{dbPath}' is already open in this process with a different password. " +
+                        "Close that connection first, or supply the same password.");
+                }
+
                 pooled.ReferenceCount++;
                 return pooled.Database;
             }
@@ -85,7 +118,8 @@ internal sealed class SharpCoreDBInstancePool
                 {
                     Database = database,
                     ConnectionString = connectionString,
-                    Password = password
+                    Password = password,
+                    NormalizedPath = normalizedPath
                 };
 
                 _pool.TryAdd(cacheKey, instance);
@@ -106,16 +140,16 @@ internal sealed class SharpCoreDBInstancePool
     /// Releases a reference to a database instance.
     /// When the reference count reaches zero, the instance is disposed and removed from the pool.
     /// </summary>
-    /// <param name="connectionString">The connection string (for cache key lookup)</param>
-    /// <param name="password">The database password (for cache key lookup)</param>
-    public void ReleaseInstance(string connectionString, string password)
+    /// <param name="dbPath">Path to the database file or directory (for cache key lookup).</param>
+    /// <param name="password">The database password, exactly as supplied when it was acquired.</param>
+    public void ReleaseInstance(string dbPath, string password)
     {
-        if (string.IsNullOrWhiteSpace(connectionString) || string.IsNullOrWhiteSpace(password))
+        if (string.IsNullOrWhiteSpace(dbPath) || string.IsNullOrWhiteSpace(password))
         {
             return;
         }
 
-        var cacheKey = GenerateCacheKey(connectionString, password);
+        var cacheKey = GenerateCacheKey(dbPath, password);
 
         lock (_lockObject)
         {
@@ -193,20 +227,34 @@ internal sealed class SharpCoreDBInstancePool
     /// Generates a cache key from connection string and password.
     /// Uses a hash to normalize the key and hide sensitive information.
     /// </summary>
-    private static string GenerateCacheKey(string connectionString, string password)
+    /// <summary>
+    /// Builds the pool key. It is the full database path plus the password, both verbatim, so it cannot collide with
+    /// another database and a password that differs only in case is a different key (GHSA-64x6-xm68-562m). The path is
+    /// lower-cased on Windows alone, because that is where the file system ignores case; the password never is.
+    /// </summary>
+    /// <param name="dbPath">Path to the database file or directory.</param>
+    /// <param name="password">Database password, exactly as supplied.</param>
+    /// <returns>The pool key.</returns>
+    private static string GenerateCacheKey(string dbPath, string password)
     {
-        // Create a deterministic key from connection string and password
-        var combined = $"{connectionString}|{password}".ToLowerInvariant();
-        
-        // Use a simple hash to create a normalized key
-        unchecked
+        var fullPath = Path.GetFullPath(dbPath);
+        if (OperatingSystem.IsWindows())
         {
-            var hash = 17;
-            foreach (var ch in combined)
-            {
-                hash = hash * 31 + ch.GetHashCode();
-            }
-            return $"pool_{hash:X8}";
+            fullPath = fullPath.ToLowerInvariant();
         }
+
+        // '\n' cannot occur in a path on any supported platform, so no path/password pair can be spelled like another.
+        return fullPath + "\n" + password;
     }
+
+    /// <summary>
+    /// Compares two passwords without leaking where the first difference is.
+    /// </summary>
+    /// <param name="left">First password.</param>
+    /// <param name="right">Second password.</param>
+    /// <returns><see langword="true"/> when they are the same sequence of characters.</returns>
+    private static bool PasswordsMatch(string left, string right)
+        => CryptographicOperations.FixedTimeEquals(
+            Encoding.UTF8.GetBytes(left),
+            Encoding.UTF8.GetBytes(right));
 }

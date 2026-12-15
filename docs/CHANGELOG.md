@@ -5,6 +5,85 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- **GHSA-86xv-48fp-47r6 — a single-file database created with a password is now encrypted.** `DatabaseFactory.Create`
+  turned the caller's password into `options.EncryptionPassword` and left `options.EnableEncryption` at its default
+  `false`, so `factory.Create("app.scdb", password)` wrote the file in plain text and then opened it with *any*
+  password — the password protected nothing. Supplying a password (or a raw key) is the statement of intent, so it now
+  enables encryption; `DatabaseConfig.NoEncryptMode` remains the explicit opt-in to a plaintext file. This also covers
+  `SharpCoreDB.Server` with `StorageMode: SingleFile`, which builds its instance the same way.
+- **GHSA-86xv-48fp-47r6 — a plaintext `.scdb` is refused when a password is supplied.** A plaintext file cannot honour
+  a password, so opening one with a password now throws an `InvalidOperationException` that names the way out (open it
+  once without a password and run `DatabaseFactory.ChangePassword`, or rewrite it with `StorageFormatSwitcher` and
+  `EnableEncryption = true`). `DatabaseOptions.AllowPlaintextFileWithPassword` keeps the old behaviour for a host that
+  must keep serving such a file while it migrates. **Existing `.scdb` files may be plaintext** — check them before
+  upgrading.
+- **GHSA-64x6-xm68-562m — the ADO.NET provider's instance pool is keyed by the database path and the exact password.**
+  `SharpCoreDBInstancePool.GenerateCacheKey` hashed `"{connectionString}|{password}".ToLowerInvariant()` to 32 bits and
+  `AcquireInstance` trusted a hit, so two databases could share one instance (one tenant reading another's rows) and a
+  password that differed only in case was accepted. The key is now the full path plus the password verbatim, a hit is
+  verified with a constant-time password comparison, and the path is lower-cased only on the file systems that ignore
+  case. `ReleaseInstance` takes the database path and uses the same password the acquisition used, so a
+  password-less connection no longer leaks a pooled reference.
+
+### Fixed
+
+- **A whole-file database write buffered inside a storage transaction is no longer encrypted twice.** `Storage.Write`
+  and `Storage.WriteBytes` encrypted before handing the bytes to `TransactionBuffer`, and the commit drained that
+  buffer back through `Storage.WriteBytes`, which encrypted a second time. `meta.dat` therefore landed on disk as
+  ciphertext wrapped in ciphertext: it decrypted once to garbage, so the next open failed with `Failed to parse
+  database metadata JSON (length: N)` — "The master password may be incorrect or the metadata is corrupted" — and the
+  database (and `SharpCoreDB.Server`, whose every write runs inside a session storage transaction) refused to start
+  until the file was deleted. Measured on the 2.3.12 container: `CREATE TABLE` via the REST API, then `docker stop` /
+  `docker start` → `Exited (1)`; decrypting the file twice returned the valid JSON, which pinned the defect.
+  Buffered bytes stay plaintext now and the commit is the single encode point. Regression tests:
+  `tests/SharpCoreDB.Tests/DirectoryMetadataReopenAfterDdlTests.cs` (the `Storage` unit shape plus the server's
+  transaction + DDL + `Flush` + commit sequence, and the plain-dispose, `ForceSave`, server-construction and
+  concurrent-DDL reopen shapes).
+
+- **A table name longer than 17 characters no longer overflows the single-file block name.** A block name is stored
+  in the fixed 32-byte `BlockEntry.Name` field (31 usable characters), and `table:{table}:{suffix}` reached that limit
+  early: the server's own tenant catalog creates `tenant_lifecycle_events`, so `table:tenant_lifecycle_events:columns`
+  is 37 characters and the block registry threw `ArgumentException: Block name too long: 37 > 31` at the first flush —
+  every `StorageMode: SingleFile` database was unstartable, and so was the documented example in
+  `docs/server/CONFIGURATION_SCHEMA.md` §2. All block names now go through `Storage/Scdb/BlockNames.cs`, which returns
+  every name that fits byte-for-byte unchanged and shortens a name that does not to
+  `table:{head}:{sha256-prefix}:{suffix}` — deterministic, at most 31 characters, and distinct per table and per
+  suffix. Vector-index artifacts (`sys:vec:{table}.{column}`) are shortened the same way. No migration is needed:
+  over-long names could never be written. Regression tests: `tests/SharpCoreDB.Tests/SingleFileLongTableNameTests.cs`
+  (the tenant-catalog table hosted and reopened twice, two long names sharing a prefix, a rename, and the naming
+  contract itself).
+
+- **A database left double-encrypted by an earlier release now repairs itself on open.** `Storage.Read` recovers one
+  extra encryption layer when — and only when — the result is valid UTF-8, and rewrites the file with a single
+  encryption so the repair happens once; anything else keeps its previous behaviour. A host that ran 2.3.12 with a
+  storage transaction therefore reopens its data instead of failing with "Failed to parse database metadata JSON".
+  Regression tests: `tests/SharpCoreDB.Tests/DoubleEncryptedMetadataRepairTests.cs` (the `Storage` unit shape, the
+  idempotent rewrite, a binary blob that must not be "repaired", and a database whose `meta.dat` is wrapped in a
+  second layer and is reopened twice).
+
+- **A duplicate `CREATE TABLE` is an error again, the way SQLite answers `table t already exists`.** Both storage
+  paths returned early only for `IF NOT EXISTS` and otherwise fell through, so a second `CREATE TABLE t (…)` replaced
+  the catalog entry while the previous table's data block stayed on disk: the reported columns and the stored rows
+  disagreed (measured in the server: a two-column `CREATE TABLE` over its own catalog table answered with that
+  table's six columns and the new row inside). `IF NOT EXISTS` stays a silent no-op, which the tenant catalog and the
+  EF migrations rely on. Regression tests: `tests/SharpCoreDB.Tests/CreateTableDuplicateTests.cs` (both storage
+  modes, plus the `IF NOT EXISTS` no-op in both).
+
+- **ADO.NET `ServerVersion` reports the released version.** `SharpCoreDBConnection.ServerVersion` answered the literal
+  `SharpCoreDB 1.0.0` on every release, so a database tool that displays the value or branches on it read
+  1.0.0 for 2.3.12 (issue #676 item 2). It now reads the provider assembly's version in three components. Regression
+  test: `tests/SharpCoreDB.Tests/ProviderVersionAndWarningSinkTests.cs`.
+
+- **Lenient SQL validation no longer writes to the host's console.** Every statement with a literal in it printed
+  "SQL Security Validation Warnings" through `Console.WriteLine`, which lands in an IDE's, a service's or a test
+  runner's output as if the application produced it (issue #676 item 6). The warning now goes to
+  `SqlQueryValidator.WarningSink`, which is `null` by default; a host that wants it assigns its own logger. Regression
+  test: `tests/SharpCoreDB.Tests/ProviderVersionAndWarningSinkTests.cs`.
+
 ## [2.3.12] - 2026-12-12
 
 > **A patch release: one file-handle defect and four security sinks, no API change.** A directory database now releases

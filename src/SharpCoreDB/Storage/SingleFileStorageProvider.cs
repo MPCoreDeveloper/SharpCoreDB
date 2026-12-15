@@ -583,6 +583,22 @@ public sealed class SingleFileStorageProvider : IStorageProvider
 
         header = LoadHeader(fileStream);
 
+        // A plaintext file cannot honour a password: nothing in it is encrypted, so any password opens it. That is the
+        // other half of GHSA-86xv-48fp-47r6, and it used to be silent. Say so instead of pretending, and name the way
+        // out; a host that must keep serving such a file can set AllowPlaintextFileWithPassword.
+        if (header.EncryptionMode != ScdbFileHeader.ENCRYPTION_MODE_FULL &&
+            (!string.IsNullOrWhiteSpace(options.EncryptionPassword) || options.EncryptionKey is not null) &&
+            !options.AllowPlaintextFileWithPassword)
+        {
+            fileStream.Dispose();
+            throw new InvalidOperationException(
+                $"The single-file database '{Path.GetFileName(filePath)}' is not encrypted, but a password or key was supplied. " +
+                "A plaintext file cannot honour a password - any password opens it (GHSA-86xv-48fp-47r6). " +
+                "Open the file once without a password and run DatabaseFactory.ChangePassword, or rewrite it with " +
+                "StorageFormatSwitcher and EnableEncryption = true, to encrypt it. Set " +
+                "DatabaseOptions.AllowPlaintextFileWithPassword to keep the old behaviour while you migrate.");
+        }
+
         // An encrypted file cannot be opened with encryption switched off, and for most callers the master password is
         // the only key material they pass. A header that says "encrypted" plus a supplied password/key therefore means
         // "open it encrypted" — detection, not a default change: a NEW file still follows options.EnableEncryption

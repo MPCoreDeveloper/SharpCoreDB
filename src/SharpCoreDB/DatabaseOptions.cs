@@ -74,7 +74,26 @@ public sealed class DatabaseOptions
     /// Gets or sets whether to enable AES-256-GCM encryption for single-file storage.
     /// Default: false (no encryption).
     /// </summary>
+    /// <remarks>
+    /// A supplied <see cref="EncryptionPassword"/> or <see cref="EncryptionKey"/> now turns this on by itself: a
+    /// password that encrypted nothing was the vulnerability behind GHSA-86xv-48fp-47r6, where a password-protected
+    /// <c>.scdb</c> was written in plain text and opened with any password. Callers who deliberately want a plaintext
+    /// file set <c>DatabaseConfig.NoEncryptMode</c>, which stays authoritative.
+    /// </remarks>
     public bool EnableEncryption { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets whether an existing <b>plaintext</b> single-file database may be opened while a password or key is
+    /// supplied. Default: false, which refuses it.
+    /// </summary>
+    /// <remarks>
+    /// A plaintext file cannot honour a password: it is not encrypted, so any password opens it. Refusing says so
+    /// instead of pretending. To migrate, open the file once without a password and run
+    /// <see cref="DatabaseFactory.ChangePassword"/>, or rewrite it with a
+    /// <see cref="StorageFormatSwitcher"/> instance configured with <c>EnableEncryption = true</c>. A host that must
+    /// keep serving such a file can set this to true to keep the old behaviour while it migrates.
+    /// </remarks>
+    public bool AllowPlaintextFileWithPassword { get; set; }
 
     /// <summary>
     /// Gets or sets the encryption key (32 bytes for AES-256).

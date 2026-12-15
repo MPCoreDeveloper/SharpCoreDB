@@ -69,9 +69,26 @@ public sealed class SharpCoreDBConnection : DbConnection
     public override string DataSource => _dataSource ?? string.Empty;
 
     /// <summary>
+    /// Gets the password the pool is keyed by: the caller's password, or the "default" the provider opens with when
+    /// none is given. Release uses the same value, so the reference count cannot leak on a password-less connection.
+    /// </summary>
+    private string PoolKeyPassword => _password ?? "default";
+
+    /// <summary>
     /// Gets the server version.
     /// </summary>
-    public override string ServerVersion => "SharpCoreDB 1.0.0";
+    /// <remarks>
+    /// This is the released version of the provider assembly, three components (<c>2.3.12</c>), not the
+    /// <c>1.0.0</c> literal every release shipped with: a database tool displays the value and decides on it
+    /// (issue #676).
+    /// </remarks>
+    public override string ServerVersion => $"SharpCoreDB {ProductVersion}";
+
+    /// <summary>The released version of this assembly, in three components.</summary>
+    private static readonly string ProductVersion =
+        typeof(SharpCoreDBConnection).Assembly.GetName().Version is { } version
+            ? version.ToString(3)
+            : "0.0.0";
 
     /// <summary>
     /// Gets the current state of the connection.
@@ -130,7 +147,7 @@ public sealed class SharpCoreDBConnection : DbConnection
             _state = ConnectionState.Connecting;
 
             // Acquire database instance from pool (or create new one)
-            var password = _password ?? "default";
+            var password = PoolKeyPassword;
             _database = SharpCoreDBInstancePool.Instance.AcquireInstance(
                 _dataSource,
                 password,
@@ -182,9 +199,9 @@ public sealed class SharpCoreDBConnection : DbConnection
         try
         {
             // Release database reference from pool (decrements ref count)
-            if (_database != null && !string.IsNullOrWhiteSpace(_connectionString) && !string.IsNullOrWhiteSpace(_password))
+            if (_database != null && !string.IsNullOrWhiteSpace(_dataSource))
             {
-                SharpCoreDBInstancePool.Instance.ReleaseInstance(_connectionString, _password);
+                SharpCoreDBInstancePool.Instance.ReleaseInstance(_dataSource, PoolKeyPassword);
             }
             
             _database = null;
