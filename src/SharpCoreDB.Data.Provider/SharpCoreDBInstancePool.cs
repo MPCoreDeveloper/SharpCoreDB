@@ -31,6 +31,9 @@ internal sealed class SharpCoreDBInstancePool
         public required string ConnectionString { get; init; }
         public required string Password { get; init; }
 
+        /// <summary>Gets whether this instance was opened read-only; a reader and a writer are two instances.</summary>
+        public required bool ReadOnly { get; init; }
+
         /// <summary>Gets the full, normalised path this instance was opened for.</summary>
         public required string NormalizedPath { get; init; }
 
@@ -81,23 +84,26 @@ internal sealed class SharpCoreDBInstancePool
         ArgumentException.ThrowIfNullOrWhiteSpace(password);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
 
-        // Keyed by the database path and the password, never by a hash of the connection string: a 32-bit hash let two
-        // different databases share an instance and let a password that differed only in case in (GHSA-64x6-xm68-562m).
-        var cacheKey = GenerateCacheKey(dbPath, password);
+        // Keyed by the database path, the open mode and the password, never by a hash of the connection string: a 32-bit
+        // hash let two different databases share an instance and let a password that differed only in case in
+        // (GHSA-64x6-xm68-562m). The mode is part of the key so a read-only reader and a read-write writer of the same
+        // database are two instances that can live side by side in one process.
+        var cacheKey = GenerateCacheKey(dbPath, password, readOnly);
         var normalizedPath = Path.GetFullPath(dbPath);
 
         lock (_lockObject)
         {
             if (_pool.TryGetValue(cacheKey, out var pooled))
             {
-                // Defence in depth: a hit must describe this database and this password. The comparison is
+                // Defence in depth: a hit must describe this database, this mode and this password. The comparison is
                 // constant-time so a wrong password cannot be probed character by character through timing.
                 if (!PasswordsMatch(pooled.Password, password) ||
+                    pooled.ReadOnly != readOnly ||
                     !string.Equals(pooled.NormalizedPath, normalizedPath, PathComparison))
                 {
                     throw new InvalidOperationException(
-                        $"The database '{dbPath}' is already open in this process with a different password. " +
-                        "Close that connection first, or supply the same password.");
+                        $"The database '{dbPath}' is already open in this process with different credentials or mode. " +
+                        "Close that connection first, or supply the same password and ReadOnly setting.");
                 }
 
                 pooled.ReferenceCount++;
@@ -119,6 +125,7 @@ internal sealed class SharpCoreDBInstancePool
                     Database = database,
                     ConnectionString = connectionString,
                     Password = password,
+                    ReadOnly = readOnly,
                     NormalizedPath = normalizedPath
                 };
 
@@ -142,14 +149,15 @@ internal sealed class SharpCoreDBInstancePool
     /// </summary>
     /// <param name="dbPath">Path to the database file or directory (for cache key lookup).</param>
     /// <param name="password">The database password, exactly as supplied when it was acquired.</param>
-    public void ReleaseInstance(string dbPath, string password)
+    /// <param name="readOnly">The mode it was acquired in; a reader and a writer are separate instances.</param>
+    public void ReleaseInstance(string dbPath, string password, bool readOnly = false)
     {
         if (string.IsNullOrWhiteSpace(dbPath) || string.IsNullOrWhiteSpace(password))
         {
             return;
         }
 
-        var cacheKey = GenerateCacheKey(dbPath, password);
+        var cacheKey = GenerateCacheKey(dbPath, password, readOnly);
 
         lock (_lockObject)
         {
@@ -228,14 +236,16 @@ internal sealed class SharpCoreDBInstancePool
     /// Uses a hash to normalize the key and hide sensitive information.
     /// </summary>
     /// <summary>
-    /// Builds the pool key. It is the full database path plus the password, both verbatim, so it cannot collide with
-    /// another database and a password that differs only in case is a different key (GHSA-64x6-xm68-562m). The path is
-    /// lower-cased on Windows alone, because that is where the file system ignores case; the password never is.
+    /// Builds the pool key. It is the full database path, the open mode and the password, all verbatim, so it cannot
+    /// collide with another database, a password that differs only in case is a different key (GHSA-64x6-xm68-562m),
+    /// and a reader and a writer of one database are two entries. The path is lower-cased on Windows alone, because that
+    /// is where the file system ignores case; the password never is.
     /// </summary>
     /// <param name="dbPath">Path to the database file or directory.</param>
     /// <param name="password">Database password, exactly as supplied.</param>
+    /// <param name="readOnly">Whether the instance is opened read-only.</param>
     /// <returns>The pool key.</returns>
-    private static string GenerateCacheKey(string dbPath, string password)
+    private static string GenerateCacheKey(string dbPath, string password, bool readOnly)
     {
         var fullPath = Path.GetFullPath(dbPath);
         if (OperatingSystem.IsWindows())
@@ -244,7 +254,7 @@ internal sealed class SharpCoreDBInstancePool
         }
 
         // '\n' cannot occur in a path on any supported platform, so no path/password pair can be spelled like another.
-        return fullPath + "\n" + password;
+        return fullPath + "\n" + (readOnly ? "read-only" : "read-write") + "\n" + password;
     }
 
     /// <summary>

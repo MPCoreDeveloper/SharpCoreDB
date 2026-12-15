@@ -201,7 +201,7 @@ public sealed class SharpCoreDBConnection : DbConnection
             // Release database reference from pool (decrements ref count)
             if (_database != null && !string.IsNullOrWhiteSpace(_dataSource))
             {
-                SharpCoreDBInstancePool.Instance.ReleaseInstance(_dataSource, PoolKeyPassword);
+                SharpCoreDBInstancePool.Instance.ReleaseInstance(_dataSource, PoolKeyPassword, _readOnly);
             }
             
             _database = null;

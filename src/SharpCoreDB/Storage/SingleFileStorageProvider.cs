@@ -476,7 +476,26 @@ public sealed class SingleFileStorageProvider : IStorageProvider
         }
 
         FileStream fileStream;
-        if (options.CreateImmediately)
+        if (options.IsReadOnly)
+        {
+            // A read-only open must not create and must not write: the file has to exist, and it is opened for reading
+            // only so no code path can modify it (the engine refuses writes as well; this is the second lock).
+            if (!File.Exists(filePath))
+            {
+                throw new FileNotFoundException(
+                    $"The read-only single-file database '{filePath}' does not exist. A read-only open never creates it.",
+                    filePath);
+            }
+
+            fileStream = new FileStream(
+                filePath,
+                FileMode.Open,
+                FileAccess.Read,
+                options.FileShareMode,
+                bufferSize: 0, // Unbuffered
+                FileOptions.RandomAccess);
+        }
+        else if (options.CreateImmediately)
         {
             try
             {
@@ -617,6 +636,13 @@ public sealed class SingleFileStorageProvider : IStorageProvider
         // swapped in with the original preserved as <path>.backup.
         if (header.FormatVersion == 1)
         {
+            if (options.IsReadOnly)
+            {
+                throw new InvalidOperationException(
+                    "This single-file database still uses the legacy format-v1 layout, which is migrated by rewriting the " +
+                    "file. Open it read-write once to migrate it, then it can be opened read-only.");
+            }
+
             fileStream.Dispose();
             var dek = ResolveDataEncryptionKey(options, header);
             MigrateV1ToV2(filePath, options, ref header, dek);
@@ -886,6 +912,14 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
     public async Task WriteBlockAsync(string blockName, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+
+        // Second lock on the read-only mode, at the storage entry point: the engine refuses a write at the statement and
+        // table level, and this makes the provider itself refuse one as well instead of writing into a read-only handle.
+        if (_options.IsReadOnly)
+        {
+            throw new InvalidOperationException(
+                "This database was opened read-only; a write is refused. Open it read-write to modify it.");
+        }
 
         // ✅ Compression: compress before encrypt (ciphertext is incompressible); only compress
         // above the threshold when compression actually reduces size. Encrypt block data at rest
