@@ -27,6 +27,9 @@
 
     <!-- Issue #615: runtime smoke for the MessagePack 4.0.0 override used by the Aspire/StreamJsonRpc stack -->
     <PackageReference Include="MessagePack" />
+
+    <!-- A real PostgreSQL client, driving the binary protocol endpoint end to end (NpgsqlInteropTests) -->
+    <PackageReference Include="Npgsql" />
   </ItemGroup>
 
   <ItemGroup>

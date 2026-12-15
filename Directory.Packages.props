@@ -65,6 +65,7 @@
     <PackageVersion Include="MailKit" Version="5.1.0" />
     <PackageVersion Include="Markdig" Version="1.6.0" />
     <PackageVersion Include="MessagePack" Version="4.1.1" />
+    <PackageVersion Include="Npgsql" Version="11.0.0" />
     <!-- CVE-2026-128145 (GHSA-jhxf-6qff-p2jg, High): fixes are 10.0.16 / 11.0.1; every 10.0.0-10.0.15 and 11.0.0 is
          affected. Pinned here so the transitive copies an EF/Sqlite dependency brings in cannot stay vulnerable:
          CentralPackageTransitivePinningEnabled raises them. -->
