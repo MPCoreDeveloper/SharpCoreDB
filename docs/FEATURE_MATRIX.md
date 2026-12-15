@@ -1,13 +1,23 @@
-# SharpCoreDB Feature Matrix (2.3.12)
+# SharpCoreDB Feature Matrix (2.3.12 + unreleased)
 
-> Consolidated feature coverage by package, current for **2.3.12** (`master`, net11.0 / C# 15);
+> Consolidated feature coverage by package. The **published** release is **2.3.12** (`master`, net11.0 / C# 15); the
+> `[Unreleased]` section of [`CHANGELOG.md`](CHANGELOG.md) carries what has merged since and is not on NuGet yet.
 > the v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
-> Status at 2.3.12 (2026-12-12): core suite **3 576 / 0 failed / 1 skipped**, server integration
-> **408 / 0 / 0**, `SharpCoreDB.CI.slnf` **0 errors** ·
+> Status measured 2026-12-15 on `master`: core suite **3 783 / 0 failed / 1 skipped**, server integration
+> **467 / 0 / 0**, VectorSearch **372 / 0**, EF Core **116 / 0**, linq2db **99 / 0**, plus 12 further test projects
+> (Analytics, CQRS, EventSourcing, Functional.*, Graph.Advanced, HybridSearch, Identity, Projections, Provider.Sync,
+> Search — **1 264 / 0**): **6 101 tests, 0 failed**; `SharpCoreDB.CI.slnf` **0 errors** ·
 > Native AOT smoke verified (exit 0) · no deprecated, vulnerable or outdated package in `SharpCoreDB.sln`.
 > 2.3.12 is a patch release: a directory database is fully released on `DisposeAsync`, so the folder swap behind
 > `DatabaseFactory.ChangePassword` works in the process that opened the database (issue #663), and the four SonarCloud
 > sinks are fixed (no path-existence probe anywhere in the engine) — see [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.12]`.
+> **Since 2.3.12 (unreleased, `[Unreleased]`):** the two published security advisories (#686 — GHSA-86xv plaintext
+> single file, GHSA-64x6 pool key), the strict parser and the SQL it refused or dropped silently (#685/#688), the
+> tool surface for database tools (#676: `GetSchema("Indexes"|"DataTypes")`, `SharpCoreDBErrorCode`,
+> `DatabaseProbe.Identify`, `docs/DATABASE_FILES.md`, `docs/TOOL_AUTHORS.md`, `SampleDatabase.Seed`, `ServerVersion`),
+> the cross-process lock on both layouts (#675), read-only guarantees with `ReadOnlyViolation` (#676 item 5),
+> parameters no longer rendered into the SQL text on the read path (#674 step 1), set operations that honour their arms
+> (2026-12-15), and compiled queries with parameters.
 > 2.3.11 adds the procedure metadata contract (both SQL views, gRPC, REST and the ADO.NET `Views`/`Procedures`
 > collections), the embedded backup API and the client's typed backup operations — see [`CHANGELOG.md`](CHANGELOG.md) ›
 > `[2.3.11]`.
@@ -21,8 +31,14 @@
 > 2.2.x dependency + SQLite-expression-parity releases. See
 > [`CHANGELOG.md`](CHANGELOG.md) › `[2.2.0]`, `[2.2.1]`, `[2.3.0]`, `[2.3.1]`, `[2.3.2]`, `[2.3.3]`, `[2.3.4]`.
 >
-> ⚠️ **Single-file mode SQL limitations**: `.scdb` single-file mode does **not** support JOIN,
-> GROUP BY, subqueries, aggregates, DELETE without WHERE, and other advanced SQL. Full matrix:
+> **Single-file mode SQL** shares the **same** `SqlParser` for DML and SELECT with the directory layout: `JOIN`
+> (INNER/LEFT/RIGHT/FULL), `GROUP BY`, `HAVING`, subqueries, aggregates (`COUNT`/`SUM`/`AVG`/`MIN`/`MAX`,
+> `GROUP_CONCAT`/`STRING_AGG`), `UNION`/`INTERSECT`/`EXCEPT`, `CASE`, a correlated scalar subquery, `IS [NOT] NULL`,
+> `ORDER BY`, `LIMIT`/`OFFSET`, `ALTER TABLE` and `DELETE`/`UPDATE` without `WHERE` all return the same rows in both
+> layouts — measured row-for-row (re-checked 2026-12-15). What differs: a `.scdb` file holds one storage layout (the
+> `STORAGE = COLUMNAR` hint is accepted and ignored) and builds no physical index (a declared `UNIQUE INDEX` is still
+> enforced). The measured matrix, with the known gaps (`ON CONFLICT`, window functions, `WITH` without `RECURSIVE`,
+> `JOIN` against a view):
 > [`docs/storage/SINGLE_FILE_SQL_LIMITATIONS.md`](storage/SINGLE_FILE_SQL_LIMITATIONS.md).
 
 ## Performance (v2.0 headline — ops/sec, two-run range)
@@ -78,7 +94,7 @@
 
 | Package | Purpose | Key capabilities in v2.0 |
 |---------|---------|--------------------------|
-| `SharpCoreDB.Analytics` | Analytical SQL extension | 100+ aggregates, window functions, statistical analysis (`STDDEV`, `VARIANCE`, `PERCENTILE`, `CORRELATION`) |
+| `SharpCoreDB.Analytics` | Analytics API (C#) — **not SQL functions** | 100+ aggregates, window functions, statistical analysis (`STDDEV`, `VARIANCE`, `PERCENTILE`, `CORRELATION`) through the package's C# API; measured 2026-12-15 the SQL engine does **not** evaluate `STDDEV(…)`/`OVER (…)` in a `SELECT` (see [`docs/analytics/README.md`](analytics/README.md)) |
 | `SharpCoreDB.VectorSearch` | Vector retrieval | HNSW indexing, SIMD distance computations, quantization, sub-ms p50 at 10M+ vectors; a built index is persisted and restored on the next open (both storage layouts), so a restart does not rebuild the graph |
 | `SharpCoreDB.Graph` | Graph traversal engine | BFS/DFS/bidirectional traversal, A* pathfinding, graph query helpers |
 | `SharpCoreDB.Graph.Advanced` | Advanced graph analytics + GraphRAG | Community detection, centrality metrics, subgraph analysis, graph-aware ranking, DI-cached provider |

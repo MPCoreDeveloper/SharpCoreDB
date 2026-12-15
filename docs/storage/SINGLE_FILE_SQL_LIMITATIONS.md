@@ -3,12 +3,15 @@
 **Applies to:** SharpCoreDB 2.3.x — `.scdb` single-file mode (`DatabaseOptions.CreateSingleFileDefault()`) **and**
 directory mode (`DatabaseFactory.Create`), because the two are described together below.
 
-> **How this file is kept honest:** every row in the matrices was **executed** on 2026-12-06 against both storage
-> modes (same DDL, same rows, same statements; a `.scdb` file and a directory database side by side), not read off the
-> parser source. Re-run the matrix before turning a ✅ into a ⛔ or the reverse. The probe found five claims in the
-> previous version of this file that were **wrong**, and four engine defects, all fixed on 2026-12-06 and recorded under
-> **Verified gaps** below (tracked in [#580](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/580)) — that is why the
-> rows carry the observed behaviour and not an intention.
+> **How this file is kept honest:** every row in the matrices was **executed** against both storage modes (same DDL, same
+> rows, same statements; a `.scdb` file and a directory database side by side), not read off the parser source. The
+> matrices were first measured on 2026-12-06 and **re-measured on 2026-12-15** after the #685/#688/#696/#697 work — the
+> rows below carry the 2026-12-15 observation. Re-run the matrix before turning a ✅ into a ⛔ or the reverse. The
+> 2026-12-06 probe found five claims in the previous version of this file that were **wrong**, and four engine defects,
+> all fixed then and recorded under **Verified gaps** below (tracked in
+> [#580](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/580)); the 2026-12-15 probe found three more wrong claims
+> (the `UNION`/window-function/aggregate rows and `information_schema.columns` for a view) and one engine defect (set
+> operations never reached their executor) — all corrected here.
 
 ---
 
@@ -56,7 +59,7 @@ name-keyed blocks, so the change survives a reopen.
 | `ALTER TABLE … ADD COLUMN` | ✅ | ✅ | Persisted; reads `NOT NULL`, `UNIQUE`, `AUTO`, `PRIMARY KEY`, `COLLATE`, `DEFAULT`; rejects `NOT NULL` without a default on a non-empty table |
 | `ALTER TABLE … RENAME COLUMN … TO` | ✅ | ✅ | Persisted — schema, rows, unique constraints and foreign keys updated |
 | `ALTER TABLE … DROP COLUMN` | ✅ | ✅ | Persisted — removes the column and its value from every row |
-| `CREATE VIEW` / `DROP VIEW` | ✅ accepted, queryable | ✅ accepted, queryable | The view is registered (`information_schema.tables` reports `table_type = VIEW`) and `SELECT … FROM <view>` expands it as a derived table (gap 1, fixed) |
+| `CREATE VIEW` / `CREATE VIEW IF NOT EXISTS` / `DROP VIEW` | ✅ accepted, queryable | ✅ accepted, queryable | The view is registered (`information_schema.tables` reports `table_type = VIEW`) and `SELECT … FROM <view>` expands it as a derived table (gap 1, fixed). `CREATE VIEW IF NOT EXISTS` used to register the view under the name `IF` — fixed 2.3.13 (#690) |
 | `CREATE TRIGGER` / `DROP TRIGGER` | ⚠️ accepted, ignored | ⚠️ accepted, ignored | Neither mode runs a trigger; the statement does not throw |
 | `STORAGE = COLUMNAR` | ⚠️ accepted, hint ignored | ✅ accepted | Single-file has one storage layout, so the hint cannot apply; the table is created normally (**verified**: it exists in both modes) |
 | Column types | ✅ | ✅ | INTEGER, TEXT, REAL, DECIMAL, DATETIME, BLOB, BOOLEAN, LONG, GUID/UUID, ULID |
@@ -95,12 +98,17 @@ Identical in both modes (measured row-for-row):
 | `LIMIT` / `OFFSET`, `LIMIT -1 OFFSET n` | ✅ |
 | `INNER JOIN`, `LEFT JOIN`, `RIGHT JOIN`, `FULL OUTER JOIN` | ✅ |
 | `GROUP BY`, `HAVING` | ✅ |
-| Aggregates `COUNT` / `SUM` / `MIN` / `MAX` / `AVG` | ✅ — but see gap 3 for a column that contains `NULL` |
-| Window functions (`ROW_NUMBER() OVER …`) | ✅ |
-| `UNION` | ✅ |
-| `CASE … WHEN … END` | ✅ |
+| Aggregates `COUNT` / `SUM` / `MIN` / `MAX` / `AVG` | ✅ — a column holding `NULL` is skipped and `COUNT(col)` counts the non-`NULL` values (gap 3, fixed); `COUNT(*)` counts every row |
+| `GROUP_CONCAT(col[, sep])` / `STRING_AGG(col, sep)` | ✅ — `NULL` values skipped; a group holding only `NULL`s answers `NULL` (SQLite's rule, 2026-12-15) |
+| `STDDEV`, `VARIANCE`, `MEDIAN`, `PERCENTILE_*`, `CORRELATION` | ⛔ **not SQL** — measured 2026-12-15 the statement answered the table's rows unchanged. These are `SharpCoreDB.Analytics` API functions (`WindowFunctionTests`), as are the window functions below |
+| Window functions (`ROW_NUMBER() OVER …`, `LAG`, `RANK`, …) | ⛔ **not SQL** — measured 2026-12-15 the select list answered the table's columns unchanged. Use the `SharpCoreDB.Analytics` package (`SharpCoreDB.Analytics.WindowFunctions`) |
+| `UNION` / `UNION ALL` / `INTERSECT` / `EXCEPT` | ✅ — each arm's `WHERE`, a parameter inside an arm and a trailing `ORDER BY` are honoured (measured 2026-12-15 in both layouts; see **Set operations** below) |
+| `WHERE NOT <comparison>`, unary `NOT`, `NOT ( … )`, `NOT EXISTS ( … )` | ✅ (#685/#688; `NOT kind = 'r'` used to return no rows) |
+| `CASE … WHEN … END` (simple and searched, including `WHEN x IS NULL`) | ✅ (#685/#688/#696) |
+| Correlated scalar subquery in the select list | ✅ — `SELECT p.id, (SELECT COUNT(*) FROM t c WHERE c.id <= p.id) FROM t p` (#688) |
+| `SELECT *` over a derived table | ✅ — each column once (#688) |
+| `IS NULL` / `IS NOT NULL` | ✅ — also in an AST condition (`CASE WHEN x IS NULL`, `WHERE x IS NOT NULL`, #696) |
 | `DISTINCT`, column aliases (`AS`) | ✅ |
-| `IS NULL` / `IS NOT NULL` | ✅ |
 | `LIKE` / `NOT LIKE` | ✅ — case-insensitive, `%`/`_`, `NULL` never matches (covered by `SingleFileDirectoryParityTests`) |
 | `IN (…)`, `BETWEEN x AND y` | ✅ — `BETWEEN` inclusive; `IN`/`NOT IN` treat a `NULL` subject as UNKNOWN (gap 2, fixed) |
 | Subqueries in `FROM` and in `WHERE` | ✅ |
@@ -124,7 +132,23 @@ outer projection / `WHERE` / `ORDER BY` apply on top. Before, `CREATE VIEW` / `D
 described by `information_schema.tables` (`table_type = VIEW`) with its derived columns, but `SELECT … FROM <view>`
 answered `Table <view> does not exist`. Pinned by `ViewQueryTests` and `ViewPersistenceTests` (directory + single-file,
 including a reopen: the registry is persisted in the `sys:catalog` block and re-seeded when the parser is created). A
-`JOIN` against a view and correlated-subquery readers are not expanded in this slice.
+`JOIN` **against a view** is still not expanded — `SELECT … FROM t JOIN v ON …` answers `Table 'v' does not exist`
+(measured 2026-12-15, both layouts). A **correlated scalar subquery** in the select list is answered since #688
+(2026-12-15): `SELECT p.id, (SELECT COUNT(*) FROM t c WHERE c.id <= p.id) FROM t p`.
+
+### Set operations (measured 2026-12-15)
+
+`UNION`, `UNION ALL`, `INTERSECT` and `EXCEPT` are answered by the set-operation executor in **both** layouts, and each
+arm's `WHERE`, a parameter inside an arm, and a trailing `ORDER BY` are honoured. Where this file said "UNION ✅" that
+was not true until 2026-12-15: the routing in `SqlParser.ExecuteSelectQuery` never sent a set operation to the executor,
+so the legacy single-table path read the second arm as part of the first arm's `WHERE` clause — measured
+`SELECT id FROM t WHERE id = 1 UNION SELECT id FROM t WHERE id = 2` answered one row in directory mode and none in
+single-file mode, `INTERSECT` answered both rows, `EXCEPT` answered the row it should have removed, and only a union of
+two identical arms (the same table scanned twice) looked right. Fixed by routing a top-level `UNION`/`INTERSECT`/`EXCEPT`
+to `AstExecutor.ExecuteSetOperation` (`SqlParser.HasTopLevelSetOperation`) and by re-parsing a parameterised set
+operation from its bound text, because the enhanced parser reads `?` but not a named `@name` inside an expression.
+Pinned by `SetOperationQueryTests` (7 cases × 2 layouts; 11 of the 14 were red on the previous code).
+
 
 **Gap 2 — fixed 2026-12-06, both modes.** A `WHERE` predicate that met a `NULL` disagreed between the modes and both
 departed from SQL's three-valued logic. Rows: `(1, 'Ann', 30)`, `(2, 'Bob', 40)`, `(3, 'Cid', NULL)`:
@@ -185,8 +209,9 @@ understood only `type = 'index'`) and the alias threw on directory mode. Both ha
 Need a portable, encrypted single file?   → SingleFile mode (.scdb)
 Need COLUMNAR/page-based storage hints?   → Directory mode (the hint is accepted and ignored on .scdb)
 Need a trigger to run?                    → neither mode runs one today
-Need to query a view?                     → neither mode can yet (gap 1)
-Need sqlite_master?                       → Directory mode (gap 4); information_schema works on both
+Need to query a view?                     → both modes (gap 1, fixed 2026-12-06); a JOIN against a view is still not expanded
+Need sqlite_master / sqlite_schema?       → both modes (gap 4, fixed 2026-12-06)
+Need UNION / INTERSECT / EXCEPT?          → both modes (set operations, fixed 2026-12-15)
 ```
 
 ```csharp
@@ -216,8 +241,9 @@ it is read per open and is not part of the on-disk format. Pinned by `SingleFile
 | Error | Cause |
 |---|---|
 | `Unsupported SQL statement: BEGIN` (or `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `INSERT OR`, `REPLACE INTO`) | Not part of the SQL surface — use the transaction API, or a plain `INSERT` |
-| `Table '<view>' does not exist` after a successful `CREATE VIEW` | Was gap 1; fixed 2026-12-06 — a view is now queryable |
-| `InvalidCastException: Object cannot be cast from DBNull to other types` from `SUM`/`AVG`/`MIN`/`MAX` | Gap 3 — the aggregated column contains a `NULL` |
+| `Table '<view>' does not exist` from a **JOIN against a view** | Still true (2026-12-15): a view is queryable on its own (`gap 1, fixed`) but not expanded inside a JOIN |
+| `Unsupported WITH syntax (only single CTE supported)` | A plain `WITH c AS (…)` — only `WITH RECURSIVE name[(cols)] AS (anchor UNION ALL step)` is supported; write the rest as a derived table |
+| `Primary key violation` / `UNIQUE constraint failed` on `INSERT … ON CONFLICT DO NOTHING` | The `ON CONFLICT` clause is not honoured yet — the insert still raises the key violation (see `manual/query.md` §6.5) |
 | `InvalidOperationException: Invalid CREATE TABLE syntax` | Malformed DDL (quoted identifiers before v1.7.2 — fixed) |
 | `InvalidOperationException: Table 'X' not found` | Table does not exist in this `.scdb` file |
 | `NotSupportedException: Query not supported in single-file mode` | A non-`SELECT` statement was passed to `ExecuteQuery`; DDL/DML goes through `ExecuteSQL` |
@@ -248,7 +274,7 @@ Database.ExecuteSQL(sql)   [directory mode]
 
 ---
 
-*Last updated: 2.3.6 · 2026-12-06 — the matrices were re-measured by executing every row against both storage modes.*
+*Last updated: 2.3.13 · 2026-12-15 — the matrices were re-measured by executing every row against both storage modes (2026-12-06), then re-checked and extended after the #685/#688/#696/#697/#674 work (2026-12-15).*
 
 
 

@@ -2,6 +2,12 @@
 
 **Version:** 1.7.0
 
+> **Status (2026-12-15): historical tutorial — read the note in [`README.md`](README.md) first.** The aggregate and window
+> functions it demonstrates are the **C# API** of `SharpCoreDB.Analytics`; the `SELECT … STDDEV(…)` / `OVER (…)` SQL it
+> shows is **not** evaluated by the SQL engine (measured 2026-12-15), and the `1.7.0` package versions in its install
+> snippets are superseded by the current line. The SQL aggregates the engine does evaluate are `COUNT`, `SUM`, `AVG`,
+> `MIN`, `MAX`, `GROUP_CONCAT` and `STRING_AGG` — [`../manual/query.md`](../manual/query.md) §6.3.
+
 ## Table of Contents
 
 1. [Setup & Initialization](#setup--initialization)

@@ -64,7 +64,7 @@ var users = await context.Users.Where(u => u.IsActive).ToListAsync();
 ## 📚 Documentation
 
 - [Full Documentation](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/INDEX.md)
-- [Entity Framework Integration](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/architecture/README.md)
+- [Entity Framework Integration](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/manual/providers.md)
 
 ## 📦 Installation
 

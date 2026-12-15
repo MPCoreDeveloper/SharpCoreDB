@@ -50,7 +50,7 @@ Semantic search and similarity matching **50-100x faster than SQLite** using HNS
 ## 📚 Documentation
 
 - [Vector Search Overview](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/vectors/README.md)
-- [Implementation Guide](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/vectors/IMPLEMENTATION.md)
+- [Implementation Guide](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/Vectors/README.md)
 - [Full Documentation](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/INDEX.md)
 
 ## 📦 Installation

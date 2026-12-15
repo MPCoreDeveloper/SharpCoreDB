@@ -28,12 +28,16 @@ See [Data Modeling](data-modeling.md) and [`docs/serialization/README.md`](../se
 
 ## 2.3 Querying (SQL)
 
-- Full DML + DDL: `SELECT`, `INSERT` (multi-row, `INSERT … SELECT`, `ON CONFLICT`), `UPDATE`, `DELETE`, `CREATE/DROP TABLE/INDEX/VIEW/TRIGGER/PROCEDURE`
-- `WHERE` with `=, <>, >, <, >=, <=, IN, NOT IN, BETWEEN, LIKE, GLOB, REGEXP`, `AND/OR`, `IS NULL`
+- Full DML + DDL: `SELECT`, `INSERT` (multi-row, `INSERT … SELECT`), `UPDATE`, `DELETE`, `CREATE/DROP TABLE/INDEX/VIEW/TRIGGER/PROCEDURE`
+  — upserts are **not** in the dialect yet (`INSERT OR IGNORE`/`INSERT OR REPLACE` are refused, `ON CONFLICT` is parsed but
+  not honoured; see [Querying](query.md) §6.5)
+- `WHERE` with `=, <>, >, <, >=, <=, IN, NOT IN, BETWEEN, LIKE, GLOB, REGEXP`, `AND/OR`, `NOT <comparison>`, `IS NULL`
 - **ORDER BY, LIMIT, OFFSET, DISTINCT**, `COLLATE` clauses
-- **100+ aggregate functions** (COUNT, SUM, AVG, STDDEV, VARIANCE, PERCENTILE, CORRELATION, …)
-- **Window functions** (ROW_NUMBER, RANK, DENSE_RANK, LAG, LEAD, …)
-- **Joins** (INNER/LEFT/RIGHT/FULL/CROSS), **subqueries** (derived tables, CTEs with `WITH RECURSIVE`)
+- **SQL aggregates:** `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `GROUP_CONCAT` / `STRING_AGG` with `GROUP BY` / `HAVING`
+  (the 100+ statistical aggregates — `STDDEV`, `VARIANCE`, `PERCENTILE`, `CORRELATION` — and the window functions are
+  the **`SharpCoreDB.Analytics` C# API**, not SQL; see [Querying](query.md) §6.3)
+- **Joins** (INNER/LEFT/RIGHT/FULL/CROSS), **subqueries** (derived tables, a correlated scalar subquery, recursive CTEs
+  with `WITH RECURSIVE`), **set operations** (`UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`)
 - **Parameterized queries** via `@name`, `:name`, or positional `?` placeholders
 
 [`docs/internals/OPTIMIZER_GUIDE.md`](../internals/OPTIMIZER_GUIDE.md).

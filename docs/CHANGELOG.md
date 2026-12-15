@@ -72,9 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of corrupting the file. The OS releases the lock when a process exits, so a lock file left behind blocks
   nobody, and it records the owning pid for diagnosis. Within one process the lock is reference counted per path, so the
   provider's shared instance and a read-only reader beside a writer keep working; a read-only open never creates the lock
-  file. Directory-layout databases are not covered yet — the lock would have to live inside the directory, which the test
-  suite still deletes under live instances, so that lands with the test cleanup as its own change. Tests:
-  `DatabaseLockTests` (6).
+  file. The directory layout got the same lock in the same release (`<dir>.lock` beside the directory — see the Fixed
+  entry below, issue #675 was closed with it). Tests: `DatabaseLockTests` (10).
 
 ### Changed
 
@@ -112,6 +111,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`UNION` / `INTERSECT` / `EXCEPT` now honour their arms — both layouts.** Found by re-measuring the SQL support
+  matrix ([`docs/storage/SINGLE_FILE_SQL_LIMITATIONS.md`](storage/SINGLE_FILE_SQL_LIMITATIONS.md)) on 2026-12-15:
+  `SELECT id FROM t WHERE id = 1 UNION SELECT id FROM t WHERE id = 2` answered **one row in directory mode and none in
+  single-file mode**, `INTERSECT` answered both rows, `EXCEPT` answered the row it should have removed, and a union of
+  two identical arms only looked right because the same table was scanned twice. The routing in
+  `SqlParser.ExecuteSelectQuery` never sent a set operation to `AstExecutor.ExecuteSetOperation` (the helper that named
+  them, `RequiresEnhancedParser`, was never called), so the legacy single-table path read the second arm as part of the
+  first arm's `WHERE` clause. A top-level `UNION`/`UNION ALL`/`INTERSECT`/`EXCEPT` is now detected outside string
+  literals, quoted identifiers and parentheses (`SqlParser.HasTopLevelSetOperation`) and routed to the set-operation
+  executor, and a set operation whose arm carries a named parameter is re-parsed from its bound text (the enhanced
+  parser reads `?` but not `@name` in an expression). Tests: `SetOperationQueryTests` (7 cases × 2 layouts; 11 of the 14
+  were red before the change).
+- **`ExecuteCompiledQuery` with parameters returned no rows in directory mode, and an aggregate compiled to the wrong
+  shape.** Found on the same pass: `Prepare("SELECT id FROM t WHERE id = @id")` + `ExecuteCompiledQuery(stmt, { id = 1 })`
+  answered zero rows on directory storage, because `CompiledQueryExecutor.Execute` ignored its `parameters` argument and
+  filtered with the delegate the plan compiled (it compared the column to the parameter's *name*); single-file already
+  answered the row. `QueryCompiler.Compile` also built a plan for a select list it cannot aggregate, so
+  `Prepare("SELECT COUNT(*) AS c FROM t")` answered one empty row per table row. A plan with parameters, an aggregate, a
+  window function, `DISTINCT`, `GROUP BY`/`HAVING` or a `JOIN` now runs through the parser on its own SQL text — the
+  same rows `ExecuteQuery` returns — and the compiled executor keeps the plain single-table filter/projection. Tests:
+  `CompiledQueryParameterTests` (5 cases × 2 layouts; 4 of the 10 were red before the change).
 - **Three gaps in #685, found by CastleSoft's follow-up pull requests (#693, #694, #695).** All three were measured on
   master first, with their test files in place: 12 of the 51 assertions failed before any change here.
   - **`IS NULL` in an AST condition threw.** A searched-form `CASE WHEN kind IS NULL THEN …` — and any `WHERE` that
@@ -228,6 +248,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runner's output as if the application produced it (issue #676 item 6). The warning now goes to
   `SqlQueryValidator.WarningSink`, which is `null` by default; a host that wants it assigns its own logger. Regression
   test: `tests/SharpCoreDB.Tests/ProviderVersionAndWarningSinkTests.cs`.
+
+### Documentation
+
+- **Every promise in the manual was executed against both storage layouts (2026-12-15) and the wrong ones were
+  corrected.** A probe ran ~110 SQL statements side by side against a `.scdb` file and a directory database; the claims
+  that did not hold are fixed in the docs and the engine defects behind them are in the two Fixed entries above. Also
+  corrected: `README`/`FEATURE_MATRIX` no longer say single-file mode lacks JOIN/GROUP BY/subqueries/aggregates (it
+  shares the parser and was measured row-for-row); `manual/query.md` §6.3 now says the 100+ statistical aggregates and
+  the window functions are the `SharpCoreDB.Analytics` **API** (a SQL `STDDEV(...)`/`ROW_NUMBER() OVER` answers the
+  table's rows unchanged), §6.5 no longer lists `INSERT … ON CONFLICT` as an upsert (not honoured: the key violation is
+  still raised), §6.7 says `information_schema.columns` lists a view's derived columns, §6.6 describes what the compiled
+  executor answers; `SINGLE_FILE_SQL_LIMITATIONS` is re-measured with the new rows (`GROUP_CONCAT`/`STRING_AGG`, `NOT
+  <comparison>`, `CASE`, correlated scalar subquery, derived-table `SELECT *`), the set-operations section, the corrected
+  "choosing the right mode" table and error table; `DATABASE_FILES.md` documents the directory lock (`<dir>.lock` beside
+  the directory); `TOOL_AUTHORS.md` no longer hard-codes a not-yet-released version.
+- **Obsolete documentation removed, broken links fixed.** The four superseded per-release reports (`2.0.0.0`,
+  `2.0.0.2`, `2.0.0.3`, `2.1.0-RC.3` "what changed") and the v1.7.0 `.github/issue-drafts/` folder are gone — the
+  `CHANGELOG.md` sections are the canonical history — and every reference to them was pointed at the changelog. Five
+  dead relative links in `Examples/`, `Examples/EventSourcing/` and the benchmark baselines README were fixed.
 
 ## [2.3.12] - 2026-12-12
 
@@ -1884,7 +1923,8 @@ changed; the gate state this closes is in [`quality/SONAR_AND_COVERAGE.md`](qual
 
 ## [2.1.0-RC.3] - 2026-09-17
 
-> Full release notes: [`docs/2.1.0-RC.3_WHAT_CHANGED.md`](2.1.0-RC.3_WHAT_CHANGED.md).
+> Full release notes: this section is the record (the separate `2.1.0-RC.3_WHAT_CHANGED.md` report was removed
+> on 2026-12-15 and its content lives here).
 > Scope: the net11.0 / C# 15 release candidate line (`release/v2.1.0.0-RC.3`), validated by
 > **2,897 tests across 16 suites (0 failed, 0 errors, 16 skipped)** plus the full benchmark arm set.
 
@@ -1975,8 +2015,8 @@ See `docs/Vectors/MUNARIUM_INSPIRATION_PLAN.md` for details and usage.
 ## [2.0.0.3] - 2026-09-12
 
 > Maintenance release after 2.0.0.2: code-quality refactors and dependency updates **only** — no
-> public-API changes, no storage-format changes, no behavior changes. Full notes:
-> [`docs/2.0.0.3_WHAT_CHANGED.md`](2.0.0.3_WHAT_CHANGED.md).
+> public-API changes, no storage-format changes, no behavior changes. Full notes: this section (the separate
+> `2.0.0.3_WHAT_CHANGED.md` report was removed on 2026-12-15).
 
 ### Maintenance
 
@@ -1994,7 +2034,8 @@ See `docs/Vectors/MUNARIUM_INSPIRATION_PLAN.md` for details and usage.
 
 ## [2.0.0.2] - 2026-09-04
 
-> Full release notes incl. the 2.x-vs-1.9.x major steps: [`docs/2.0.0.2_WHAT_CHANGED.md`](2.0.0.2_WHAT_CHANGED.md).
+> Full release notes incl. the 2.x-vs-1.9.x major steps: this section (the separate `2.0.0.2_WHAT_CHANGED.md`
+> report was removed on 2026-12-15).
 
 ### Hardening
 
@@ -2254,8 +2295,9 @@ See `docs/Vectors/MUNARIUM_INSPIRATION_PLAN.md` for details and usage.
   `BlockRegistrySizePages`, `TableDirectorySizePages`).
 - **4-part versioning** ÔÇö all packages now use `n.n.n.n` (this release: `2.0.0.0`).
 - **Full change/benchmark report** ÔÇö see
-  [`docs/2.0.0.0_WHAT_CHANGED.md`](2.0.0.0_WHAT_CHANGED.md): everything that changed
-  vs the 1.9 line, plus the SharpCoreDB vs SQLite vs LiteDB benchmark tables and graphs.
+  the `[2.0.0.0]` section: everything that changed
+  vs the 1.9 line (the separate `2.0.0.0_WHAT_CHANGED.md` report was removed on 2026-12-15; the benchmark tables live
+  in `docs/benchmarks/`).
 
 ### SingleFile storage ÔÇö critical compression read-path fixes + configurable presets (PR #352)
 

@@ -270,8 +270,8 @@ var options = new SyncOptions
 ## 📚 More Information
 
 - **[Dotmim.Sync Documentation](https://dotmim-sync.readthedocs.io/)**
-- **[SharpCoreDB Sync Guide](docs/sync/README.md)**
-- **[Distributed Features](docs/distributed/README.md)**
+- **[SharpCoreDB Sync Guide](../docs/sync/README.md)**
+- **[Distributed Features](../docs/distributed/README.md)**
 
 ## 🤝 Contributing
 

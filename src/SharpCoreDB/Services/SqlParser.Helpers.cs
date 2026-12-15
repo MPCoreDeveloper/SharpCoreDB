@@ -102,6 +102,86 @@ public partial class SqlParser
     }
 
     /// <summary>
+    /// True when the statement carries a top-level set operation (<c>UNION</c> / <c>UNION ALL</c> / <c>INTERSECT</c> /
+    /// <c>EXCEPT</c>) — the keyword outside string literals, quoted identifiers and parentheses. The routing in
+    /// <c>ExecuteSelectQuery</c> uses it to send the statement to <c>AstExecutor.ExecuteSetOperation</c> instead of letting
+    /// the legacy single-table path treat the second arm as part of the first arm's WHERE clause (measured 2026-12-15:
+    /// <c>SELECT id FROM t WHERE id = 1 UNION SELECT id FROM t WHERE id = 2</c> answered one row in directory mode and
+    /// none in single-file mode).
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <returns><c>true</c> when a set-operation keyword appears at the top level.</returns>
+    private static bool HasTopLevelSetOperation(ReadOnlySpan<char> sql)
+    {
+        int depth = 0;
+        char quote = '\0';
+
+        for (int i = 0; i < sql.Length; i++)
+        {
+            char c = sql[i];
+
+            if (quote != '\0')
+            {
+                if (c == quote)
+                {
+                    // A doubled quote inside a literal/identifier is an escaped quote, not its end.
+                    if (i + 1 < sql.Length && sql[i + 1] == quote)
+                    {
+                        i++;
+                        continue;
+                    }
+
+                    quote = '\0';
+                }
+
+                continue;
+            }
+
+            if (c == '\'' || c == '"' || c == '`' || c == '[')
+            {
+                quote = c == '[' ? ']' : c;
+                continue;
+            }
+
+            if (c == '(')
+            {
+                depth++;
+                continue;
+            }
+
+            if (c == ')')
+            {
+                depth = Math.Max(0, depth - 1);
+                continue;
+            }
+
+            if (depth != 0 || !char.IsLetter(c))
+            {
+                continue;
+            }
+
+            // Keyword start: the previous character must not be part of an identifier.
+            if (i > 0 && (char.IsLetterOrDigit(sql[i - 1]) || sql[i - 1] == '_'))
+            {
+                continue;
+            }
+
+            if (KeywordAt(sql, i, "UNION") || KeywordAt(sql, i, "INTERSECT") || KeywordAt(sql, i, "EXCEPT"))
+            {
+                return true;
+            }
+        }
+
+        return false;
+
+        static bool KeywordAt(ReadOnlySpan<char> text, int start, string keyword) =>
+            start + keyword.Length <= text.Length
+            && text.Slice(start, keyword.Length).Equals(keyword, StringComparison.OrdinalIgnoreCase)
+            && (start + keyword.Length == text.Length
+                || (!char.IsLetterOrDigit(text[start + keyword.Length]) && text[start + keyword.Length] != '_'));
+    }
+
+    /// <summary>
     /// Extracts the main query's table name from the FROM clause, ignoring subqueries.
     /// Handles cases like: SELECT c.name, (SELECT MAX(amount) FROM orders) FROM customers
     /// Returns: "customers" (not "orders" which is inside a subquery).

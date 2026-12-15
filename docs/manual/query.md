@@ -42,22 +42,35 @@ GROUP BY status
 ORDER BY n DESC;
 ```
 
-## 6.3 Aggregates (100+) & window functions
+## 6.3 Aggregates & window functions
 
-- **Scalar aggregates:** COUNT, SUM, AVG, MIN, MAX, STDDEV, VARIANCE, PERCENTILE_CONT/DISC,
-  MEDIAN, CORRELATION, COVAR, first/last, string aggregates (`GROUP_CONCAT`), … 
-- **Window functions:** ROW_NUMBER, RANK, DENSE_RANK, NTILE, LAG, LEAD, FIRST_VALUE,
-  LAST_VALUE, running SUM/AVG, frame clauses (`ROWS BETWEEN …`)
+- **SQL aggregates** (`SELECT … FROM t [GROUP BY …] [HAVING …]`): `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, and the
+  string aggregates `GROUP_CONCAT` / `STRING_AGG` — `GROUP_CONCAT(col[, sep])` skips `NULL`, and a group holding only
+  `NULL`s answers `NULL` (SQLite's rule). They work the same in both storage layouts and with or without `GROUP BY`.
+- **Statistical aggregates and window functions are the `SharpCoreDB.Analytics` package API**, not SQL syntax:
+  `STDDEV`/`VARIANCE`, `MEDIAN`/`PERCENTILE_*`, `CORRELATION`/`COVAR`, `ROW_NUMBER`, `RANK`, `DENSE_RANK`, `NTILE`,
+  `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, running sums and frame clauses live in
+  `SharpCoreDB.Analytics` (`SharpCoreDB.Analytics.Tests/WindowFunctionTests.cs` pins them). Put in a `SELECT` list, a
+  window call or `STDDEV(...)` is **not** evaluated by the SQL engine: measured 2026-12-15 a plain `SELECT STDDEV(n)
+  FROM t` answered the table's rows unchanged in both layouts, and the AST path (`GROUP BY`) throws
+  `NotSupportedException: Aggregate function 'STDDEV' is not supported`. Use the Analytics API for those, or aggregate
+  in SQL with the list above.
 
 ```sql
-SELECT id, status, total,
-       RANK()       OVER (PARTITION BY status ORDER BY total DESC) AS rank_in_status,
-       LAG(total)   OVER (PARTITION BY status ORDER BY created)   AS prev_total,
-       SUM(total)   OVER (PARTITION BY status)                    AS status_total
-FROM orders;
+-- SQL aggregation with GROUP BY
+SELECT status, COUNT(*) AS n, SUM(total) AS sum, AVG(total) AS avg, MAX(total) AS mx
+FROM orders
+GROUP BY status
+ORDER BY n DESC;
 ```
 
-## 6.4 Joins & subqueries
+```csharp
+// Window function through the Analytics package (not SQL)
+using SharpCoreDB.Analytics.WindowFunctions;
+var rank = new RankFunction();
+```
+
+## 6.4 Joins, subqueries and set operations
 
 ```sql
 -- INNER / LEFT / RIGHT / FULL / CROSS
@@ -68,7 +81,24 @@ LEFT JOIN orders o ON o.customer = c.id;
 -- Derived table
 SELECT * FROM (SELECT customer, SUM(total) s FROM orders GROUP BY customer) WHERE s > 100;
 
--- CTE
+-- Correlated scalar subquery in the select list
+SELECT c.name, (SELECT COUNT(*) FROM orders o WHERE o.customer = c.id) AS orders FROM customers c;
+
+-- Set operations (both storage layouts; arms may carry WHERE, parameters and ORDER BY)
+SELECT id FROM orders WHERE status = 'open'
+UNION
+SELECT id FROM orders WHERE total > 100
+ORDER BY id;
+```
+
+**CTE.** The recursive form is the supported one: `WITH RECURSIVE name[(cols)] AS (anchor UNION ALL step) SELECT …`
+(see below). A plain `WITH c AS (SELECT …) SELECT … FROM c` is refused with
+`Unsupported WITH syntax (only single CTE supported)` (measured 2026-12-15) — write the subquery as a derived table
+instead. `UNION`, `UNION ALL`, `INTERSECT` and `EXCEPT` are answered by the set-operation executor; every arm's
+`WHERE`, a parameter inside an arm, and a trailing `ORDER BY` are honoured.
+
+```sql
+-- Recursive CTE
 WITH RECURSIVE org(id, path) AS (
   SELECT id, CAST(id AS TEXT) FROM employees WHERE manager IS NULL
   UNION ALL
@@ -88,7 +118,12 @@ SharpCoreDB adds engine-specific keywords:
 | `RETURNING`-style result helpers | post-write row access |
 | `_rowid`, `PRIMARY KEY AUTO` | hidden ULID row id + monotonic integer auto-increment |
 | `COLLATE` everywhere | per-expression collation |
-| `INSERT … ON CONFLICT DO NOTHING / DO UPDATE` | upsert |
+
+**Upserts are not in the dialect yet.** `INSERT … ON CONFLICT DO NOTHING / DO UPDATE` is parsed but not honoured: the
+insert still raises the key violation (`Primary key violation` in directory mode, `UNIQUE constraint failed` in
+single-file mode), measured 2026-12-15. `INSERT OR IGNORE`, `INSERT OR REPLACE` and `REPLACE INTO` are refused outright
+(`Unsupported SQL statement: INSERT OR`). Run `UPDATE`, then `INSERT` when the update affected no row — see
+[`docs/TOOL_AUTHORS.md`](../TOOL_AUTHORS.md).
 
 
 ## 6.6 Query plan cache & prepared statements
@@ -97,7 +132,11 @@ SharpCoreDB adds engine-specific keywords:
   (parameters replaced). v2.0 added a regex-free normalizer and an allocation short-circuit.
 - `PreparedStatements` — `db.Prepare(sql)` compiles once (returns a `PreparedStatement`);
   `db.ExecutePrepared(stmt, params)` and `db.ExecuteCompiledQuery(stmt, params)` execute it many
-  times. The recommended pattern for hot loops.
+  times. The recommended pattern for hot loops. The compiled executor answers a plain single-table
+  filter/projection (with parameters, `ORDER BY`, `LIMIT`/`OFFSET`); a statement with an aggregate, a window
+  function, `DISTINCT`, `GROUP BY`/`HAVING` or a `JOIN` is run by the parser on its own SQL text — the same rows
+  `ExecuteQuery` returns (before 2026-12-15 a parameterised compiled query answered zero rows in directory mode and
+  `SELECT COUNT(*)` answered one empty row per table row; `CompiledQueryParameterTests` pins both layouts now).
 - v2.0 `SimpleSelectPlan` performs a **zero-reparse SELECT fast path**: simple
   `SELECT * FROM t WHERE key = @p` plans are resolved from the cache without re-lexing.
 
@@ -113,7 +152,7 @@ the same metadata. `sqlite_master` and `PRAGMA` are untouched — this is additi
 | View | Rows | Notes |
 |---|---|---|
 | `information_schema.tables` | base tables and views | views carry `table_type = 'VIEW'`; 12 PostgreSQL-compatible columns |
-| `information_schema.columns` | one row per column of every base table | `ordinal_position`, `column_default`, `is_nullable` and `data_type` are populated; the remaining standard columns are `NULL`; views are not listed (their columns come from an arbitrary SELECT) |
+| `information_schema.columns` | one row per column of every base table **and view** | `ordinal_position`, `column_default`, `is_nullable` and `data_type` are populated; the remaining standard columns are `NULL`; a view's derived columns are listed (issue #570 — measured 2026-12-15, both layouts) |
 | `information_schema.schemata` | `public`, `information_schema`, `pg_catalog` | |
 | `information_schema.views` | registered views | `view_definition` holds the SELECT text |
 | `information_schema.triggers` | registered triggers | timing, event, table and body |

@@ -218,7 +218,7 @@ The **v2.1 line (`2.1.0`)** is validated and packaged, and was promoted to `mast
 (see [`net11/PROMOTION_TO_MAIN.md`](net11/PROMOTION_TO_MAIN.md)): **2,897 tests across 16
 suites — 0 failed, 0 errors, 16 skipped** (core 1,916), the write-path regression gate **passed**, and
 the full benchmark arm set (comparative, fair-PK, pure-default, PageBased, multi-row INSERT) measured
-in the product-default regime. Release notes: [`2.1.0-RC.3_WHAT_CHANGED.md`](2.1.0-RC.3_WHAT_CHANGED.md).
+in the product-default regime. Release notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.1.0-RC.3]`.
 `2.1.1` followed on **2026-10-25** with the SQL vector fixes; `2.1.2` (2026-10-26) with the statement-path
 literal scanner; `2.1.3` added the LINQ to DB adapter fix; `2.1.4` (2026-11-13) was the quoted-identifier patch; `2.2.0` (2026-11-28) was the dependency-majors release; `2.2.1` (2026-11-30) was the quality patch; `2.3.0` (2026-12-03) was the schema-discovery release; `2.3.1` (2026-12-04) was the transaction-and-ALTER patch; `2.3.2` (2026-12-04) was the container-path patch; `2.3.3` (2026-12-04) was the server-mode correctness patch; `2.3.4` (2026-12-05) was the toolchain/tests release; `2.3.5` (2026-12-05) was the abandoned-session fix; `2.3.6` (2026-12-05) is the current release.
 
@@ -280,7 +280,7 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
 
 > Absolutes are from a loaded development machine and are **not** portable — SQLite's own reference
 > columns moved between sessions, so the ratios are the comparable part. Full tables and caveats:
-> [`2.1.0-RC.3_WHAT_CHANGED.md`](2.1.0-RC.3_WHAT_CHANGED.md).
+> [`CHANGELOG.md`](CHANGELOG.md) › `[2.1.0-RC.3]`.
 
 ## v2.0 Release Status
 

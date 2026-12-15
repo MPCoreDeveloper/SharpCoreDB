@@ -16,7 +16,8 @@ This folder contains the maintained documentation set for SharpCoreDB (`v2.3.12`
 ## Maintained documentation areas
 
 - `server/` - Server operation, security, APIs, and protocols.
-- `sql/` - SQL dialect capabilities, extensions, and compatibility guidance.
+- `manual/query.md` - SQL dialect, aggregates, joins, subqueries, set operations (there is no separate `sql/` folder).
+- `storage/` - SQL support matrix (`SINGLE_FILE_SQL_LIMITATIONS.md`) and storage-mode guidance.
 - `scdb/` - Storage engine and SCDB guidance.
 - `serialization/` - Binary format and serialization internals.
 - `analytics/` - Analytics capabilities and usage.

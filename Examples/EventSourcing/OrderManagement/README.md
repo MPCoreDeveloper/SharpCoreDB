@@ -386,10 +386,9 @@ if (envelope.EventType == "OrderCreatedV1")
 
 ## 📚 Related Documentation
 
-- [Event Sourcing RFC](../../../docs/server/EVENT_SOURCING_RFC.md)
 - [Event Stream Model](../../../docs/server/EVENT_STREAM_MODEL_FINAL.md)
 - [SharpCoreDB.EventSourcing README](../../../src/SharpCoreDB.EventSourcing/README.md)
-- [Issue #55 Acceptance Criteria](../../../docs/server/ISSUE_55_ACCEPTANCE_CRITERIA.md)
+- [Ecosystem overview (EventSourcing, CQRS, Projections)](../../../docs/manual/ecosystem.md)
 
 ---
 

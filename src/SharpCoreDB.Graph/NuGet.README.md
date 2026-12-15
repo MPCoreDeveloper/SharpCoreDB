@@ -47,7 +47,7 @@ A* pathfinding and graph algorithms **30-50% faster than alternatives** with pur
 
 ## 📚 Documentation
 
-- [Graph Overview](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/graph/README.md)
+- [Graph Overview](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/manual/simd-vector.md)
 - [Full Documentation](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/INDEX.md)
 
 ## 📦 Installation

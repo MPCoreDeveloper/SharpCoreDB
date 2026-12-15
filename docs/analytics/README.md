@@ -3,6 +3,17 @@
 **Version:** 1.9.6  
 **Status:** Production Ready ✅
 
+> **Read this first — what is API and what is SQL (measured 2026-12-15).** Every aggregate and window function in this
+> file is a **C# API** of the `SharpCoreDB.Analytics` package (`StandardAggregates`, `StatisticalAggregates`,
+> `PercentileAggregates`, `WindowFunction` / `StandardWindowFunctions`, `AnalyticsEngine`) — that is what the 393 tests in
+> `tests/SharpCoreDB.Analytics.Tests` exercise. The `SELECT STDDEV(…)`, `PERCENTILE(…)`, `ROW_NUMBER() OVER (…)`
+> examples below are **not evaluated by the SQL engine** today: executed through `ExecuteQuery` they return the table's
+> rows unchanged (or, on the AST path, `NotSupportedException: Aggregate function 'STDDEV' is not supported`). The SQL
+> functions the engine does evaluate are `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `GROUP_CONCAT` and `STRING_AGG` — see
+> [`docs/manual/query.md`](../manual/query.md) §6.3 and
+> [`docs/storage/SINGLE_FILE_SQL_LIMITATIONS.md`](../storage/SINGLE_FILE_SQL_LIMITATIONS.md). Compute the rest with the
+> C# API.
+
 ## v1.9.6 changes
 
 - Package line synchronized to `v1.9.6`

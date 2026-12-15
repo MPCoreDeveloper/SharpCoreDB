@@ -113,20 +113,30 @@ if (!change.Success)
 A wrong current password is refused and the database is left exactly as it was. An **unencrypted** `.scdb` has no key
 material to re-wrap, so the call reports that rather than pretending to change something.
 
-### Single-file passwords need `EnableEncryption` *or* nothing else
+### Single-file encryption: supplying a password *is* the statement of intent
 
-`DatabaseOptions.CreateSingleFileDefault()` has `EnableEncryption = false`, so a `.scdb` created through it is not
-encrypted — the `masterPassword` argument does not switch encryption on by itself. To create an encrypted file:
+Since 2.3.13 (GHSA-86xv-48fp-47r6), `factory.Create("app.scdb", password)` — or `CreateWithOptions` with a
+`masterPassword`, `options.EncryptionPassword` or a raw `options.EncryptionKey` — **creates an encrypted file**. Before
+this, `CreateSingleFileDefault()` left `EnableEncryption = false` and the password sat unused in `EncryptionPassword`, so
+the file was written in plain text and then opened with *any* password — the password protected nothing.
 
 ```csharp
-var options = DatabaseOptions.CreateSingleFileDefault(enableEncryption: true);
-options.EncryptionPassword = "master-secret";
-using var db = factory.CreateWithOptions("C:\\data\\db.scdb", "master-secret", options);
+// Encrypted: the password (or a raw key) turns encryption on
+using var encrypted = factory.Create("C:\\data\\db.scdb", "master-secret");
+
+// Plaintext on purpose: the explicit opt-out
+var plain = DatabaseOptions.CreateSingleFileDefault();
+plain.DatabaseConfig = new DatabaseConfig { NoEncryptMode = true };
+using var db = factory.CreateWithOptions("C:\\data\\plain.scdb", "unused", plain);
 ```
 
-Opening an existing **encrypted** file needs only the password: the provider detects the encrypted header and uses the
-password the factory received. (A new file still follows `options.EnableEncryption` exactly, so nothing becomes
-encrypted behind a caller's back.)
+- Opening an existing **encrypted** file needs only the password: the provider detects the encrypted header and uses the
+  password the factory received.
+- Opening a **plaintext** `.scdb` *with* a password is refused with an `InvalidOperationException` whose message names
+  the way out: open it once without a password and run `DatabaseFactory.ChangePassword`, or rewrite it with
+  `StorageFormatSwitcher` and `EnableEncryption = true`. `DatabaseOptions.AllowPlaintextFileWithPassword` keeps the old
+  behaviour for a host that must keep serving such a file while it migrates. **Existing `.scdb` files may be plaintext**
+  — check them before upgrading (`DatabaseProbe.Identify` reports `IsEncrypted`).
 
 ### Database users
 

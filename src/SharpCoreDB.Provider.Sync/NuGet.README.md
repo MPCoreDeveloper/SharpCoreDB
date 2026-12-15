@@ -66,8 +66,7 @@ Console.WriteLine($"Synced {result.TotalChangesDownloaded} changes from cloud");
 ## 📚 Documentation
 
 - [Sync Overview](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/sync/README.md)
-- [Sync Tutorial](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/sync/TUTORIAL.md)
-- [Conflict Resolution](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/sync/CONFLICTS.md)
+  (tutorial and conflict resolution are covered there)
 - [Full Documentation](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/INDEX.md)
 
 ## 📦 Installation
