@@ -367,14 +367,6 @@ public partial class Table
         // SqlParser evaluator, which now implements SQL-correct semantics (NULL never matches
         // LIKE, %/_ patterns, BETWEEN as inclusive range). Previously these fell through the
         // switch's default → return true (no filtering) in this directory-mode scan path.
-        if (parts.Count >= 2 &&
-            (parts[1].Equals("LIKE", StringComparison.OrdinalIgnoreCase) ||
-             parts[1].Equals("NOT LIKE", StringComparison.OrdinalIgnoreCase) ||
-             parts[1].Equals("BETWEEN", StringComparison.OrdinalIgnoreCase)))
-        {
-            return SqlParser.EvaluateJoinWhere(row, where);
-        }
-
         var columnName = parts[0].Trim('"', '[', ']', '`');
 
         // ✅ FIX: Strip table alias prefix from column names (e.g., "u"."Username" → Username)
@@ -385,6 +377,16 @@ public partial class Table
         if (dotIdx >= 0 && dotIdx < columnName.Length - 1)
         {
             columnName = columnName[(dotIdx + 1)..].Trim('"', '[', ']', '`');
+        }
+
+        if (parts.Count >= 2 &&
+            (parts[1].Equals("LIKE", StringComparison.OrdinalIgnoreCase) ||
+             parts[1].Equals("NOT LIKE", StringComparison.OrdinalIgnoreCase) ||
+             parts[1].Equals("BETWEEN", StringComparison.OrdinalIgnoreCase)))
+        {
+            // The shared evaluator looks the column up as written, so it is handed the bare name: linq2db's
+            // `[n].[body] LIKE 'two%' ESCAPE '~'` (and `n.body LIKE ...`) matched no row in directory storage.
+            return SqlParser.EvaluateJoinWhere(row, string.Join(' ', parts.Skip(1).Prepend(columnName)));
         }
 
         // Handle IS NOT NULL (4 tokens: column IS NOT NULL)

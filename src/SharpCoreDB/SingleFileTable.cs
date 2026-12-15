@@ -2758,12 +2758,9 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             return null;
         }
 
-        var columnName = trimmed[..opIndex].Trim();
-        var dotIndex = columnName.LastIndexOf('.');
-        if (dotIndex >= 0 && dotIndex < columnName.Length - 1)
-        {
-            columnName = columnName[(dotIndex + 1)..].Trim('"', '[', ']', '`');
-        }
+        // Unquoted with or without a qualifier: only a qualified name was unquoted here, so `[body] = 'x'` looked for a
+        // column literally named "[body]" and matched no row, while `[t].[body] = 'x'` worked.
+        var columnName = NormalizeColumnName(trimmed[..opIndex].Trim());
 
         if (columnName.Length == 0)
         {
@@ -3118,16 +3115,12 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             throw new InvalidOperationException($"WHERE predicate is not supported: {condition}");
         }
 
-        var columnName = condition[..opIndex].Trim();
         var valueStr = condition[(opIndex + op.Length)..].Trim();
 
-        // Normalize alias-qualified identifiers produced by EF Core SQL rewriting
-        // (e.g. b.Url -> Url) so row dictionary lookups succeed.
-        var dotIndex = columnName.LastIndexOf('.');
-        if (dotIndex >= 0 && dotIndex < columnName.Length - 1)
-        {
-            columnName = columnName[(dotIndex + 1)..].Trim('"', '[', ']', '`');
-        }
+        // Normalize alias-qualified identifiers produced by EF Core SQL rewriting (e.g. b.Url -> Url) and quoted ones
+        // (e.g. [id]) so row dictionary lookups succeed. Only a qualified name was unquoted here, so `[id] > 1` after an
+        // AND matched no row.
+        var columnName = NormalizeColumnName(condition[..opIndex].Trim());
 
         if (!row.TryGetValue(columnName, out var rowValue))
         {
