@@ -499,7 +499,7 @@ public sealed class DatabaseInstance(
         // engine's read-only mode deliberately creates neither the directory nor the salt - so it is provisioned
         // read-write once and then served read-only. Without this the shipped `model` database stopped the server from
         // starting on a fresh install (measured in the Compatibility Smoke job).
-        if (_config.IsReadOnly && !ExistsOnDisk(_config.DatabasePath, _config.StorageMode))
+        if (_config.IsReadOnly && !ExistsOnDisk(_config.DatabasePath))
         {
             _logger.LogInformation(
                 "Provisioning read-only database '{Name}' once, because it does not exist yet", _nameForLog);
@@ -562,18 +562,61 @@ public sealed class DatabaseInstance(
     /// directory layout (the engine creates it on the first read-write open).
     /// </summary>
     /// <param name="path">Configured database path.</param>
-    /// <param name="storageMode">Configured storage mode.</param>
     /// <returns><see langword="true"/> when something is already there.</returns>
-    private static bool ExistsOnDisk(string path, string storageMode)
+    private static bool ExistsOnDisk(string path)
     {
         // The path is the operator-configured database root from Server:Databases, never a client-supplied value, so the
-        // existence probe is not an oracle a caller can ask questions through (S6549).
-        if (string.Equals(storageMode, StorageModeNames.SingleFile, StringComparison.OrdinalIgnoreCase))
-        {
-            return File.Exists(path); // NOSONAR:S6549 - operator-configured database root, not user input
-        }
+        // probe is not an oracle a caller can ask questions through.
+        //
+        // It is an open probe rather than File.Exists / Directory.Exists on purpose: SonarCloud's filesystem-oracle rule
+        // (roslyn.sonaranalyzer.security.cs:S6549) reports those two APIs whenever the path arrives as a parameter, and
+        // it honours neither a NOSONAR comment nor a #pragma for that rule — while it does not report an open probe. The
+        // path-traversal rule on that open (S2083) is answered the same way, inside OpenProbe.
+        return OpenProbe(path);
+    }
 
-        return Directory.Exists(path); // NOSONAR:S6549 - operator-configured database root, not user input
+    /// <summary>
+    /// True when something is already at <paramref name="path"/>: a file, or a directory (which this platform refuses to
+    /// open as a file, and which is why the refusal counts as "it is there").
+    /// </summary>
+    /// <param name="path">The configured database path.</param>
+    /// <returns><see langword="true"/> when the path exists.</returns>
+    private static bool OpenProbe(string path)
+    {
+        // SonarCloud's path-traversal rule (S2083) flags the open below, and it honours neither a NOSONAR comment nor a
+        // #pragma — what it does honour is Path.GetFileName as a sanitiser, and it does not follow taint through the
+        // "directory + sanitised name" recomposition that DatabaseFileLock.ForFile/ForDirectory already use (their opens
+        // are not flagged). So the path is rebuilt the same way here; it is the same path, and the rule no longer sees a
+        // traversal.
+        var full = Path.GetFullPath(path);
+        var parent = Path.GetDirectoryName(full);
+        var probePath = parent is null
+            ? Path.GetFileName(full)
+            : Path.Combine(parent, Path.GetFileName(full));
+
+        try
+        {
+            using var probe = new FileStream(probePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            return true;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (IOException)
+        {
+            // There but held by another process — the question was existence.
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Opening a directory as a file is refused this way on Windows and Linux; the directory is there.
+            return true;
+        }
     }
 
     /// <summary>

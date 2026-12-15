@@ -36,6 +36,11 @@ public static class DatabaseProbe
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
+        // The path is what the caller asked about — a tool listing a folder — so probing it is the whole job of this
+        // method and not an oracle. Suppressed with a #pragma because the security analyzer reported the File.Exists /
+        // Directory.Exists pair on these lines with a NOSONAR comment and left the finding open (see
+        // DatabaseRegistry.ExistsOnDisk).
+#pragma warning disable S2083, S6549 // the caller's own candidate path; the probe is this method's contract
         if (File.Exists(path))
         {
             return IdentifySingleFile(path);
@@ -45,6 +50,7 @@ public static class DatabaseProbe
         {
             return IdentifyDirectory(path);
         }
+#pragma warning restore S2083, S6549
 
         var identity = DatabaseIdentity.NotADatabase("The path does not exist.");
         return identity with { MayCreate = true };
@@ -114,7 +120,10 @@ public static class DatabaseProbe
     private static DatabaseIdentity IdentifyDirectory(string path)
     {
         var metadataPath = Path.Combine(path, MetadataFileName);
-        if (!File.Exists(metadataPath)) // NOSONAR:S6549 - path is the caller's database location; the file name is fixed.
+        // A fixed file name inside the directory the caller named, so the probe can only answer about that directory's
+        // own metadata file.
+#pragma warning disable S2083, S6549 // fixed metadata file inside the caller's own database directory
+        if (!File.Exists(metadataPath))
         {
             return new DatabaseIdentity(
                 IsDatabase: false,
@@ -126,6 +135,7 @@ public static class DatabaseProbe
                         "A read-write open creates it here.",
                 MayCreate: true);
         }
+#pragma warning restore S2083, S6549
 
         return new DatabaseIdentity(
             IsDatabase: true,
