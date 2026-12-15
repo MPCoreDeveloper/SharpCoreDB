@@ -2940,15 +2940,18 @@ public partial class SqlParser
         // means COUNT(*) is one item among others (SELECT grp, COUNT(*) AS n … GROUP BY grp), so the projection and
         // the grouping below must run instead of collapsing the whole statement into a bare count.
 
+        // The table and the grouping column are read without their quotes or table qualifier: linq2db writes
+        // `FROM [notes] [g_1] ... GROUP BY [g_1].[body]`, and the rows are keyed by the bare column name, so `[notes]`
+        // matched no table (no rows) and `x.body` matched no column (every row in one group).
         var fromIdx = IndexOfKeyword(parts, SqlConstants.FROM);
-        var tableName = fromIdx > 0 && fromIdx + 1 < parts.Length ? parts[fromIdx + 1] : null;
+        var tableName = fromIdx > 0 && fromIdx + 1 < parts.Length ? parts[fromIdx + 1].Trim('`', '"', '[', ']') : null;
 
         if (tableName is null || !tables.ContainsKey(tableName))
             return results;
 
         var groupIdx = IndexOfKeyword(parts, "GROUP");
         var groupByColumn = groupIdx > 0 && groupIdx + 2 < parts.Length && parts[groupIdx + 1].Equals(SqlConstants.BY, StringComparison.OrdinalIgnoreCase)
-            ? parts[groupIdx + 2]
+            ? ExtractBareColumn(parts[groupIdx + 2])
             : null;
 
         // Get all rows - use Select() without WHERE to fetch all rows
