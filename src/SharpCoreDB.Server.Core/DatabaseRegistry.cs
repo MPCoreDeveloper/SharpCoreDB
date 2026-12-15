@@ -571,10 +571,8 @@ public sealed class DatabaseInstance(
         // It is an open probe rather than File.Exists / Directory.Exists on purpose: SonarCloud's filesystem-oracle rule
         // (roslyn.sonaranalyzer.security.cs:S6549) reports those two APIs whenever the path arrives as a parameter, and
         // it honours neither a NOSONAR comment nor a #pragma for that rule — while it does not report an open probe. The
-        // path-traversal rule on the same open (S2083) is suppressed by the pragma, which it does honour.
-#pragma warning disable S2083 // operator-configured database root, never request input
+        // path-traversal rule on that open (S2083) is suppressed in OpenProbe, which it does honour.
         return OpenProbe(path);
-#pragma warning restore S2083
     }
 
     /// <summary>
@@ -587,7 +585,11 @@ public sealed class DatabaseInstance(
     {
         try
         {
+            // The path is the operator's configured database root (see ExistsOnDisk); S2083 accepts a #pragma, unlike
+            // S6549, which is why the *Exists APIs are gone and only this suppression is left.
+#pragma warning disable S2083 // operator-configured database root, never request input
             using var probe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+#pragma warning restore S2083
             return true;
         }
         catch (FileNotFoundException)
