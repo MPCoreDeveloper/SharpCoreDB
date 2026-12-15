@@ -515,7 +515,7 @@ public sealed class BinaryProtocolHandler(
                 out var catalogRows,
                 out var catalogColumns))
         {
-            await WriteCatalogResultAsync(catalogRows, catalogColumns, writer, cancellationToken);
+            await WriteCatalogResultAsync(catalogRows, catalogColumns, writer, withDescription: true, cancellationToken);
             await writer.WriteReadyForQueryAsync('I', cancellationToken);
             return;
         }
@@ -698,8 +698,7 @@ public sealed class BinaryProtocolHandler(
 
         if (_preparedStatements.TryGetValue(processId, out var statements))
         {
-            portal = statements.Values.FirstOrDefault(p => p.BoundPortalName == portalName)
-                  ?? statements.Values.FirstOrDefault(p => p.BoundPortalName is null or "");
+            portal = FindPortal(statements, portalName);
         }
 
         if (portal is null)
@@ -741,7 +740,8 @@ public sealed class BinaryProtocolHandler(
                 out var catalogRows,
                 out var catalogColumns))
         {
-            await WriteCatalogResultAsync(catalogRows, catalogColumns, writer, cancellationToken);
+            // Execute sends rows only: in the extended protocol the columns are described at Describe.
+            await WriteCatalogResultAsync(catalogRows, catalogColumns, writer, withDescription: false, cancellationToken);
             return;
         }
 
@@ -830,7 +830,9 @@ public sealed class BinaryProtocolHandler(
     }
 
     /// <summary>
-    /// Handles a describe message. Returns column metadata for a prepared statement.
+    /// Handles a describe message. A statement (<c>'S'</c>) is answered with ParameterDescription and then
+    /// RowDescription or NoData; a portal (<c>'P'</c>), whose parameters are already bound, with RowDescription or
+    /// NoData alone. Npgsql describes a portal for every command and stops at a message it did not ask for.
     /// </summary>
     private async Task HandleDescribeAsync(
         ProtocolMessage message, ClientSession session, BinaryProtocolWriter writer, CancellationToken cancellationToken)
@@ -842,6 +844,13 @@ public sealed class BinaryProtocolHandler(
             return;
         }
 
+        var kind = (char)message.Payload[0];
+        if (kind is not ('S' or 'P'))
+        {
+            await writer.WriteErrorResponseAsync("08P01", $"invalid DESCRIBE message subtype {(int)kind}", cancellationToken);
+            return;
+        }
+
         var reader = new MemoryStream(message.Payload, 1, message.Payload.Length - 1);
         var name = await ReadNullTerminatedStringAsync(reader);
 
@@ -849,11 +858,35 @@ public sealed class BinaryProtocolHandler(
         PreparedPortal? portal = null;
         if (_preparedStatements.TryGetValue(processId, out var statements))
         {
-            statements.TryGetValue(name, out portal);
+            portal = kind == 'S' ? statements.GetValueOrDefault(name) : FindPortal(statements, name);
         }
 
-        // Always send parameter description (no parameters for now)
-        await writer.WriteParameterDescriptionAsync([], cancellationToken);
+        if (kind == 'S')
+        {
+            await writer.WriteParameterDescriptionAsync([], cancellationToken);
+        }
+
+        // A catalog query is answered by the catalog service, not the engine, at Execute too; describe its columns from
+        // there, as Execute sends its rows without a RowDescription.
+        if (portal is not null && _pgCatalogService.TryHandleCatalogQuery(
+                portal.Sql,
+                session.DatabaseInstance.Database,
+                session.DatabaseInstance.Configuration.Name,
+                session.UserName ?? "anonymous",
+                out _,
+                out var catalogColumns))
+        {
+            if (catalogColumns.Count > 0)
+            {
+                await writer.WriteRowDescriptionAsync(CatalogFields(catalogColumns), cancellationToken);
+            }
+            else
+            {
+                await writer.WriteNoDataAsync(cancellationToken);
+            }
+
+            return;
+        }
 
         if (portal is not null && portal.Sql.Trim().StartsWith("SELECT", StringComparison.OrdinalIgnoreCase))
         {
@@ -910,13 +943,15 @@ public sealed class BinaryProtocolHandler(
     }
 
     /// <summary>
-    /// Writes a synthetic catalog result set to the client.
-    /// Sends RowDescription, DataRows, and CommandComplete in sequence.
+    /// Writes a synthetic catalog result set to the client: RowDescription when asked (a simple query's answer),
+    /// then the DataRows and CommandComplete. An extended-protocol Execute passes <paramref name="withDescription"/>
+    /// <see langword="false"/>, as its columns were described at Describe.
     /// </summary>
     private static async Task WriteCatalogResultAsync(
         List<Dictionary<string, object?>> rows,
         List<string> columns,
         BinaryProtocolWriter writer,
+        bool withDescription,
         CancellationToken cancellationToken)
     {
         if (columns.Count == 0)
@@ -925,18 +960,10 @@ public sealed class BinaryProtocolHandler(
             return;
         }
 
-        var fields = columns.Select((col, idx) => new FieldDescription
+        if (withDescription)
         {
-            Name = col,
-            TableId = 0,
-            ColumnId = (short)idx,
-            DataTypeId = 25, // text
-            DataTypeSize = -1,
-            TypeModifier = -1,
-            FormatCode = 0,
-        }).ToArray();
-
-        await writer.WriteRowDescriptionAsync(fields, cancellationToken);
+            await writer.WriteRowDescriptionAsync(CatalogFields(columns), cancellationToken);
+        }
 
         foreach (var row in rows)
         {
@@ -948,6 +975,27 @@ public sealed class BinaryProtocolHandler(
 
         await writer.WriteCommandCompleteAsync($"SELECT {rows.Count}", cancellationToken);
     }
+
+    /// <summary>
+    /// The portal Bind named, or else the one statement bound with no portal name: the same lookup for Describe and
+    /// Execute, so a portal is described as it then runs.
+    /// </summary>
+    private static PreparedPortal? FindPortal(Dictionary<string, PreparedPortal> statements, string portalName)
+        => statements.Values.FirstOrDefault(p => p.BoundPortalName == portalName)
+           ?? statements.Values.FirstOrDefault(p => p.BoundPortalName is null or "");
+
+    /// <summary>The fields of a catalog answer: every column is text.</summary>
+    private static FieldDescription[] CatalogFields(List<string> columns)
+        => [.. columns.Select((col, idx) => new FieldDescription
+        {
+            Name = col,
+            TableId = 0,
+            ColumnId = (short)idx,
+            DataTypeId = 25, // text
+            DataTypeSize = -1,
+            TypeModifier = -1,
+            FormatCode = 0,
+        })];
 
     /// <summary>
     /// A value in the text format of a DataRow cell; <see langword="null"/> for SQL NULL, which the writer sends as
