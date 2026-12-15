@@ -565,9 +565,16 @@ public sealed class DatabaseInstance(
     /// <param name="storageMode">Configured storage mode.</param>
     /// <returns><see langword="true"/> when something is already there.</returns>
     private static bool ExistsOnDisk(string path, string storageMode)
-        => string.Equals(storageMode, StorageModeNames.SingleFile, StringComparison.OrdinalIgnoreCase)
-            ? File.Exists(path)      // NOSONAR:S6549 - the path is the operator-configured database root, not user input
-            : Directory.Exists(path); // NOSONAR:S6549 - the path is the operator-configured database root, not user input
+    {
+        // The path is the operator-configured database root from Server:Databases, never a client-supplied value, so the
+        // existence probe is not an oracle a caller can ask questions through (S6549).
+        if (string.Equals(storageMode, StorageModeNames.SingleFile, StringComparison.OrdinalIgnoreCase))
+        {
+            return File.Exists(path); // NOSONAR:S6549 - operator-configured database root, not user input
+        }
+
+        return Directory.Exists(path); // NOSONAR:S6549 - operator-configured database root, not user input
+    }
 
     /// <summary>
     /// Gets a connection from the pool.
