@@ -38,12 +38,14 @@ FROM sales
 GROUP BY region;
 ```
 
-- 100+ aggregate functions: `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `STDDEV`, `VARIANCE`,
-  `PERCENTILE_CONT`, `PERCENTILE_DISC`, `MEDIAN`, `CORRELATION`, `COVAR_POP/SAMP`, …
-- Window functions: `ROW_NUMBER`, `RANK`, `DENSE_RANK`, `NTILE`, `LAG`, `LEAD`,
-  `FIRST_VALUE`, `LAST_VALUE`, frames.
+- SQL aggregates the engine evaluates: `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `GROUP_CONCAT`, `STRING_AGG`
+  (the query above works in both storage layouts).
+- The 100+ statistical aggregates (`STDDEV`, `VARIANCE`, `PERCENTILE_CONT`, `PERCENTILE_DISC`, `MEDIAN`,
+  `CORRELATION`, `COVAR_POP/SAMP`, …) and the window functions (`ROW_NUMBER`, `RANK`, `DENSE_RANK`, `NTILE`, `LAG`,
+  `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, frames) are the **`SharpCoreDB.Analytics` C# API** — measured 2026-12-15 the
+  SQL engine does **not** evaluate them in a `SELECT`; see [`docs/analytics/README.md`](../analytics/README.md).
 - Aggregates over 10M rows in ~2 ms (`GROUP BY` SUM — **~682x faster than SQLite**).
-- Tutorial: [`docs/analytics/TUTORIAL.md`](../analytics/TUTORIAL.md)
+- Historical tutorial (C# API): [`docs/analytics/TUTORIAL.md`](../analytics/TUTORIAL.md)
 
 ## 8.3 Vector search
 
