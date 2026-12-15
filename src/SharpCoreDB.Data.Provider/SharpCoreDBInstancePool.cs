@@ -110,6 +110,25 @@ internal sealed class SharpCoreDBInstancePool
                 return pooled.Database;
             }
 
+            // A second read-write connection with a different password would open a second writer on the same file: two
+            // caches that cannot see each other, two WAL writers, one database. That is not a freshness question but a
+            // corruption one, so it is refused rather than pooled. (A read-write connection with the *same* password took
+            // the hit above and shares the instance, which is why two writers in one process do see each other's data.)
+            if (!readOnly)
+            {
+                foreach (var existing in _pool)
+                {
+                    if (!existing.Value.ReadOnly &&
+                        string.Equals(existing.Value.NormalizedPath, normalizedPath, PathComparison))
+                    {
+                        throw new InvalidOperationException(
+                            $"The database '{dbPath}' is already open read-write in this process with a different " +
+                            "password. A database has one writer per process: close that connection first, or use the " +
+                            "same password.");
+                    }
+                }
+            }
+
             // Create new instance
             var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
             services.AddSharpCoreDB();

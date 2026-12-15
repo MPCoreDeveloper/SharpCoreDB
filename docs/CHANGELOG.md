@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rather than created, a read-only connection reopened after a write seeing the new row, and two open readers with their
   own instance).
 
+- **One writer per database per process.** A read-write connection with the same path and password shares one instance
+  with every other such connection — that is why two writers in one process see each other's data without reopening
+  anything — and a second read-write connection to the same database with a *different* password is now refused instead
+  of opening a second writer with its own caches and WAL on one file. Read-only connections never share (see above), and
+  cross-process access is the separate lock work tracked in #675. Tests: `ReadOnlyModeTests`
+  (`Provider_TwoReadWriteConnections_WithTheSamePassword_ShareOneInstanceAndSeeEachOther`,
+  `Provider_TwoReadWriteConnections_WithDifferentPasswords_IsRefused`).
+
 ### Security
 
 - **GHSA-86xv-48fp-47r6 — a single-file database created with a password is now encrypted.** `DatabaseFactory.Create`

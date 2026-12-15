@@ -266,6 +266,50 @@ public sealed class ReadOnlyModeTests : IDisposable
     }
 
     [Fact]
+    public void Provider_TwoReadWriteConnections_WithTheSamePassword_ShareOneInstanceAndSeeEachOther()
+    {
+        var path = Seed("provider-rw-pair", singleFile: false, out var password);
+
+        using var first = new SharpCoreDBConnection($"Path={path};Password={password}");
+        first.Open();
+        using var second = new SharpCoreDBConnection($"Path={path};Password={password}");
+        second.Open();
+
+        // One writer instance per database: the second connection is a second handle on it, which is exactly why a write
+        // through one is visible through the other without reopening anything.
+        Assert.Same(first.DbInstance, second.DbInstance);
+
+        using var insert = first.CreateCommand();
+        insert.CommandText = "INSERT INTO notes (id, body) VALUES (2, 'seen by both')";
+        insert.ExecuteNonQuery();
+
+        using var read = second.CreateCommand();
+        read.CommandText = "SELECT COUNT(*) FROM notes";
+        Assert.Equal(2L, Convert.ToInt64(read.ExecuteScalar()));
+
+        second.Close();
+        first.Close();
+    }
+
+    [Fact]
+    public void Provider_TwoReadWriteConnections_WithDifferentPasswords_IsRefused()
+    {
+        var path = Seed("provider-two-writers", singleFile: false, out var password);
+
+        using var first = new SharpCoreDBConnection($"Path={path};Password={password}");
+        first.Open();
+
+        // A second writer on the same file is refused before it is created. The password differs only in case here, which
+        // used to be accepted outright (GHSA-64x6-xm68-562m); a genuinely different password could not decrypt anyway,
+        // and this guard is what makes "one writer per database per process" the rule rather than a side effect.
+        using var second = new SharpCoreDBConnection($"Path={path};Password={password.ToUpperInvariant()}");
+        var ex = Assert.ThrowsAny<Exception>(() => second.Open());
+        Assert.Contains("one writer", ex.Message, StringComparison.OrdinalIgnoreCase);
+
+        first.Close();
+    }
+
+    [Fact]
     public void ReadOnly_OpenWithoutSaltFile_IsRefusedInsteadOfWritingOne()
     {
         var path = Seed("no-salt", singleFile: false, out var password);
