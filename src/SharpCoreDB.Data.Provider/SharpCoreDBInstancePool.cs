@@ -236,6 +236,36 @@ internal sealed class SharpCoreDBInstancePool
     /// Uses a hash to normalize the key and hide sensitive information.
     /// </summary>
     /// <summary>
+    /// Creates a database instance that is not kept in the pool, for a read-only connection.
+    /// </summary>
+    /// <remarks>
+    /// A pooled instance answers from the state it opened, so a reader that borrowed one would keep showing an older
+    /// snapshot after another instance wrote. A read-only instance is cheap (no storage engine, no WAL, no flush), so one
+    /// per open is the honest trade: <c>Open</c> reads the current data, <c>Close</c> disposes it.
+    /// </remarks>
+    /// <param name="dbPath">Path to the database file or directory.</param>
+    /// <param name="password">Database password, exactly as supplied.</param>
+    /// <param name="readOnly">Whether the instance is opened read-only (this helper exists for the read-only case).</param>
+    /// <returns>The instance and the service provider that owns it, both of which the caller disposes.</returns>
+    internal static (IDatabase Database, IDisposable Services) CreateUnpooled(string dbPath, string password, bool readOnly)
+    {
+        var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+        services.AddSharpCoreDB();
+        var provider = services.BuildServiceProvider();
+
+        try
+        {
+            var factory = provider.GetRequiredService<DatabaseFactory>();
+            return (factory.Create(dbPath, password, readOnly), provider);
+        }
+        catch
+        {
+            provider.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
     /// Builds the pool key. It is the full database path, the open mode and the password, all verbatim, so it cannot
     /// collide with another database, a password that differs only in case is a different key (GHSA-64x6-xm68-562m),
     /// and a reader and a writer of one database are two entries. The path is lower-cased on Windows alone, because that

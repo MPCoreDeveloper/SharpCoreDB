@@ -210,6 +210,62 @@ public sealed class ReadOnlyModeTests : IDisposable
     }
 
     [Fact]
+    public void Provider_ReadOnlyConnectionReopened_SeesRowsWrittenInBetween()
+    {
+        var path = Seed("provider-fresh", singleFile: false, out var password);
+
+        using var writer = new SharpCoreDBConnection($"Path={path};Password={password}");
+        writer.Open();
+
+        using (var reader = new SharpCoreDBConnection($"Path={path};Password={password};ReadOnly=true"))
+        {
+            reader.Open();
+            using var first = reader.CreateCommand();
+            first.CommandText = "SELECT COUNT(*) FROM notes";
+            Assert.Equal(1L, Convert.ToInt64(first.ExecuteScalar()));
+        }
+
+        using (var insert = writer.CreateCommand())
+        {
+            insert.CommandText = "INSERT INTO notes (id, body) VALUES (2, 'later')";
+            insert.ExecuteNonQuery();
+        }
+
+        // Read-only connections are not pooled: this open reads the data as it is now, not the snapshot the previous
+        // read-only connection opened.
+        using (var reader = new SharpCoreDBConnection($"Path={path};Password={password};ReadOnly=true"))
+        {
+            reader.Open();
+            using var second = reader.CreateCommand();
+            second.CommandText = "SELECT COUNT(*) FROM notes";
+            Assert.Equal(2L, Convert.ToInt64(second.ExecuteScalar()));
+        }
+
+        writer.Close();
+    }
+
+    [Fact]
+    public void Provider_TwoOpenReadOnlyConnections_HaveTheirOwnInstance()
+    {
+        var path = Seed("provider-two", singleFile: false, out var password);
+
+        using var first = new SharpCoreDBConnection($"Path={path};Password={password};ReadOnly=true");
+        first.Open();
+        using var second = new SharpCoreDBConnection($"Path={path};Password={password};ReadOnly=true");
+        second.Open();
+
+        Assert.NotSame(first.DbInstance, second.DbInstance);
+
+        // Closing one must not disturb the other.
+        second.Close();
+        using var command = first.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM notes";
+        Assert.Equal(1L, Convert.ToInt64(command.ExecuteScalar()));
+
+        first.Close();
+    }
+
+    [Fact]
     public void ReadOnly_OpenWithoutSaltFile_IsRefusedInsteadOfWritingOne()
     {
         var path = Seed("no-salt", singleFile: false, out var password);

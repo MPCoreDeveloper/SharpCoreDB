@@ -9,17 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **A read-only mode that never writes, and that lives beside a writer in one process.** `DatabaseFactory.Create(path,
-  password, isReadOnly: true)` — and `ReadOnly=true` in an ADO.NET connection string — opens a database for reading
-  only: every write statement is refused, the directory and the `.salt` are not created, a single-file database is
-  opened with `FileAccess.Read` (so no code path can modify it) and a legacy format-v1 file is refused instead of being
-  migrated. The provider's instance pool now keys its entries by the open mode as well, so one program can hold a
-  read-write connection and a read-only one to the same database at the same time; before this the second connection was
-  handed the first one's instance, whatever mode it asked for. **A read-only instance is a snapshot at open**: the engine
-  caches per instance, so writes another instance makes afterwards only appear after the reader is reopened. Read-write
-  stays the default. Tests: `tests/SharpCoreDB.Tests/ReadOnlyModeTests.cs` (both storage modes, side by side with a
+- **A read-only mode that never writes, and that reads current data.** `DatabaseFactory.Create(path, password,
+  isReadOnly: true)` — and `ReadOnly=true` in an ADO.NET connection string — opens a database for reading only: every
+  write statement is refused, the directory and the `.salt` are not created, a single-file database is opened with
+  `FileAccess.Read` (so no code path can modify it) and a legacy format-v1 file is refused instead of being migrated.
+  **A read-only connection is deliberately not pooled**: the provider builds a fresh instance per `Open` and disposes it
+  on `Close`, so reopening a reader — the normal `open / read / close` shape — always shows what another instance has
+  written since. Before this, a second connection was handed the first one's instance whatever mode it asked for. A
+  single, long-lived read-only *instance* is still a snapshot at open (the engine caches per instance); reopen it, or
+  use a read-write instance, to see later writes. Read-write stays the default and remains pooled, which is correct for
+  writers in one process. Tests: `tests/SharpCoreDB.Tests/ReadOnlyModeTests.cs` (both storage modes, side by side with a
   writer, every write statement refused, the file content hash unchanged, a missing file and a missing salt refused
-  rather than created).
+  rather than created, a read-only connection reopened after a write seeing the new row, and two open readers with their
+  own instance).
 
 ### Security
 
