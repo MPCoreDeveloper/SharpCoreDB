@@ -242,6 +242,82 @@ internal static class SqlInPredicate
     }
 
     /// <summary>
+    /// Recognises a condition that begins with a bare <c>NOT</c> — <c>NOT a = 1</c>, <c>NOT NOT a = 1</c> — and returns
+    /// the condition it negates. An evaluator applies it to one operand of AND and OR, after splitting on them, as
+    /// NOT binds tighter than both. The parenthesised whole form is <see cref="TryParseNot"/>'s.
+    /// </summary>
+    /// <param name="condition">One operand of AND / OR, or the whole condition.</param>
+    /// <param name="inner">The negated condition when the form matches.</param>
+    /// <returns>True when the condition is <c>NOT inner</c>.</returns>
+    public static bool TryParseLeadingNot(string condition, out string inner)
+    {
+        inner = string.Empty;
+        var text = condition.Trim();
+        if (!text.StartsWith("NOT", StringComparison.OrdinalIgnoreCase) ||
+            text.Length <= 3 || !char.IsWhiteSpace(text[3]))
+        {
+            return false;
+        }
+
+        inner = text[3..].Trim();
+        return inner.Length > 0;
+    }
+
+    /// <summary>
+    /// True when <paramref name="condition"/> is UNKNOWN for the row under SQL's three-valued logic: a simple
+    /// comparison whose column is NULL, or a negation (bare or parenthesised) of one. A NOT over it stays UNKNOWN,
+    /// so the row is not returned, where a plain boolean complement would return it.
+    /// </summary>
+    /// <param name="row">The row.</param>
+    /// <param name="condition">The condition text.</param>
+    /// <returns><c>true</c> when the condition is UNKNOWN for the row.</returns>
+    public static bool IsUnknown(Dictionary<string, object> row, string condition)
+    {
+        var text = StripOuterParentheses(condition.Trim());
+        if (TryParseNot(text, out var negated) || TryParseLeadingNot(text, out negated))
+        {
+            return IsUnknown(row, negated);
+        }
+
+        return TryGetComparisonColumn(text, out var column)
+            && row.TryGetValue(column, out var value)
+            && value is null or DBNull;
+    }
+
+    /// <summary>
+    /// True when <paramref name="text"/> has whitespace outside double quotes, brackets and backticks: more than one
+    /// token, so not a column reference. The simple-condition fast paths refuse such a "column": <c>NOT kind = 'r'</c> (issue #685) was read as a column named <c>NOT kind</c> and matched no row.
+    /// </summary>
+    public static bool HasUnquotedWhitespace(ReadOnlySpan<char> text)
+    {
+        char closing = '\0';
+        foreach (var c in text)
+        {
+            if (closing != '\0')
+            {
+                if (c == closing)
+                {
+                    closing = '\0';
+                }
+            }
+            else if (c is '"' or '`')
+            {
+                closing = c;
+            }
+            else if (c == '[')
+            {
+                closing = ']';
+            }
+            else if (char.IsWhiteSpace(c))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Legacy scalar matcher: compares a single row value against an already-parsed list.
     /// </summary>
     public static bool IsMatch(object? rowValue, IEnumerable<string> items)

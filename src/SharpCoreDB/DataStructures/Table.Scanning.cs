@@ -292,7 +292,7 @@ public partial class Table
         // `NOT col` truth test keep their own paths (TryParseNot only matches the parenthesised whole form).
         if (SqlInPredicate.TryParseNot(where, out var negatedInner))
         {
-            return IsComparisonOnNull(row, negatedInner) ? false : !EvaluateWhere(row, negatedInner);
+            return !SqlInPredicate.IsUnknown(row, negatedInner) && !EvaluateWhere(row, negatedInner);
         }
 
         // Tokenised on top-level whitespace (SqlLiteralScanner): a quoted value keeps its spaces and its doubled
@@ -342,6 +342,13 @@ public partial class Table
             {
                 return andParts.All(part => EvaluateWhere(row, part));
             }
+        }
+
+        // Issue #685: a bare NOT negates the condition after it — split from AND and OR above, as it binds tighter.
+        // Its NOT was read as a column name, so the condition matched no row. NOT over UNKNOWN stays UNKNOWN.
+        if (SqlInPredicate.TryParseLeadingNot(where, out var bareNegated))
+        {
+            return !SqlInPredicate.IsUnknown(row, bareNegated) && !EvaluateWhere(row, bareNegated);
         }
 
         // A computed operand — strftime('%Y', at) = '2026', length(name) > 3, CAST(… AS INTEGER) = 5 — is evaluated
@@ -467,19 +474,6 @@ public partial class Table
         }
     }
 
-    /// <summary>
-    /// True when <paramref name="condition"/> is a simple comparison whose column is NULL for this row, i.e. the
-    /// comparison is UNKNOWN under SQL's three-valued logic. Used to keep <c>NOT (col op literal)</c> from turning
-    /// that UNKNOWN into a match.
-    /// </summary>
-    /// <param name="row">The row.</param>
-    /// <param name="condition">The comparison text.</param>
-    /// <returns><c>true</c> when the comparison meets a NULL column value.</returns>
-    private static bool IsComparisonOnNull(Dictionary<string, object> row, string condition) =>
-        SqlInPredicate.TryGetComparisonColumn(condition, out var column)
-        && row.TryGetValue(column, out var value)
-        && value is null or DBNull;
-    
     /// <summary>
     /// Equality for a non-string row value. Numbers are compared NUMERICALLY against an
     /// invariant-culture parse of the literal; comparing textual forms made <c>score = 5.0</c> miss a

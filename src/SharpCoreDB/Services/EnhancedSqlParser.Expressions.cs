@@ -42,11 +42,11 @@ public partial class EnhancedSqlParser
 
     private ExpressionNode ParseAndExpression()
     {
-        var left = ParseComparisonExpression();
+        var left = ParseNotExpression();
 
         while (MatchKeyword("AND"))
         {
-            var right = ParseComparisonExpression();
+            var right = ParseNotExpression();
             left = new BinaryExpressionNode
             {
                 Position = _position,
@@ -57,6 +57,24 @@ public partial class EnhancedSqlParser
         }
 
         return left;
+    }
+
+    /// <summary>
+    /// Parses <c>NOT condition</c>, which binds tighter than AND and OR, or else a comparison. A NOT here starts a
+    /// condition: <c>NOT IN</c>, <c>NOT LIKE</c> and the like follow their operand and are read by the comparison.
+    /// </summary>
+    private ExpressionNode ParseNotExpression()
+    {
+        if (MatchKeyword("NOT"))
+        {
+            return new NotExpressionNode
+            {
+                Position = _position,
+                Operand = ParseNotExpression(),
+            };
+        }
+
+        return ParseComparisonExpression();
     }
 
     private ExpressionNode ParseComparisonExpression()

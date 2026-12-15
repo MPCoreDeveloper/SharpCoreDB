@@ -2758,6 +2758,13 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             return null;
         }
 
+        // A column reference holds no whitespace outside its quotes: "NOT kind = 'r'" (issue #685) was compiled as a
+        // lookup of a column named "NOT kind" and matched no row, where the full evaluator negates "kind = 'r'".
+        if (SqlInPredicate.HasUnquotedWhitespace(trimmed.AsSpan(0, opIndex).Trim()))
+        {
+            return null;
+        }
+
         var columnName = trimmed[..opIndex].Trim();
         var dotIndex = columnName.LastIndexOf('.');
         if (dotIndex >= 0 && dotIndex < columnName.Length - 1)
@@ -2917,7 +2924,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         // returned — not the boolean complement of a NULL-as-false comparison.
         if (SqlInPredicate.TryParseNot(trimmedCondition, out var negatedInner))
         {
-            return IsComparisonOnNull(row, negatedInner) ? false : !EvaluateCondition(row, negatedInner);
+            return !SqlInPredicate.IsUnknown(row, negatedInner) && !EvaluateCondition(row, negatedInner);
         }
 
         // A single column reference is SQLite's truth test (`WHERE is_active`), optionally negated
@@ -2960,21 +2967,15 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             return parts.All(part => EvaluateCondition(row, part));
         }
 
+        // Issue #685: a bare NOT negates the condition after it — split from AND and OR above, as it binds tighter.
+        // Its NOT was read as a column name, so the condition matched no row. NOT over UNKNOWN stays UNKNOWN.
+        if (SqlInPredicate.TryParseLeadingNot(trimmedCondition, out var bareNegated))
+        {
+            return !SqlInPredicate.IsUnknown(row, bareNegated) && !EvaluateCondition(row, bareNegated);
+        }
+
         return EvaluateSingleCondition(row, trimmedCondition);
     }
-
-    /// <summary>
-    /// True when <paramref name="condition"/> is a simple comparison whose column is NULL for this row, i.e. the
-    /// comparison is UNKNOWN under SQL's three-valued logic. Used to keep <c>NOT (col op literal)</c> from turning
-    /// that UNKNOWN into a match.
-    /// </summary>
-    /// <param name="row">The row.</param>
-    /// <param name="condition">The comparison text.</param>
-    /// <returns><c>true</c> when the comparison meets a NULL column value.</returns>
-    private static bool IsComparisonOnNull(Dictionary<string, object> row, string condition) =>
-        SqlInPredicate.TryGetComparisonColumn(condition, out var column)
-        && row.TryGetValue(column, out var value)
-        && value is null or DBNull;
 
     /// <summary>
     /// Matches a column reference as SQLite allows it to be written: bare, qualified (<c>t.col</c>), or quoted

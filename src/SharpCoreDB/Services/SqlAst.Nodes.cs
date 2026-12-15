@@ -287,6 +287,24 @@ public class BinaryExpressionNode : ExpressionNode
 }
 
 /// <summary>
+/// Represents the logical negation of a condition (<c>NOT condition</c>), such as <c>NOT a = 1</c> or
+/// <c>NOT EXISTS (SELECT …)</c>. It binds tighter than AND and OR, and follows SQL's three-valued logic: the negation
+/// of an unknown condition (a comparison with NULL) is unknown, so the row is not returned.
+/// </summary>
+public class NotExpressionNode : ExpressionNode
+{
+    /// <summary>
+    /// Gets or sets the negated condition.
+    /// </summary>
+    public required ExpressionNode Operand { get; set; }
+
+    /// <inheritdoc/>
+    /// <remarks>Visited as its operand, as a subquery node is visited as its query: the visitors walk the columns a
+    /// condition reads, which NOT does not change.</remarks>
+    public override TResult Accept<TResult>(ISqlVisitor<TResult> visitor) => Operand.Accept(visitor);
+}
+
+/// <summary>
 /// Represents a literal value.
 /// </summary>
 public class LiteralNode : ExpressionNode

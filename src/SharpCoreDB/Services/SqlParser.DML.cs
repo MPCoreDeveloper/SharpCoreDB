@@ -3827,10 +3827,54 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             BinaryExpressionNode binary => EvaluateBinaryExpression(binary, row),
             InExpressionNode inExpression => EvaluateInExpression(inExpression, row),
             SubqueryExpressionNode subqueryExpression => EvaluateSubqueryExpression(subqueryExpression, row),
+            NotExpressionNode not => Truth(not, row) == true,
             ColumnReferenceNode column => IsTruthy(GetValue(row, column)),
             LiteralNode literal => IsTruthy(literal.Value),
             _ => throw new NotSupportedException($"Expression type '{condition.GetType().Name}' is not supported in AST WHERE evaluation.")
         };
+    }
+
+    /// <summary>
+    /// A condition's truth value in SQL's three-valued logic: <see langword="null"/> for unknown, as a comparison with
+    /// NULL is. NOT needs it, as the negation of unknown is unknown, not true: <c>NOT a = 'r'</c> does not return a row
+    /// whose <c>a</c> is NULL. AND and OR combine unknowns as SQL does; any other condition is evaluated as before.
+    /// </summary>
+    private bool? Truth(ExpressionNode condition, Dictionary<string, object> row)
+    {
+        switch (condition)
+        {
+            case NotExpressionNode not:
+                return Truth(not.Operand, row) is bool operand ? !operand : null;
+
+            case BinaryExpressionNode { Left: not null, Right: not null } binary
+                when binary.Operator.Equals("AND", StringComparison.OrdinalIgnoreCase):
+            {
+                var left = Truth(binary.Left, row);
+                var right = Truth(binary.Right, row);
+                return left == false || right == false ? false : left is null || right is null ? null : true;
+            }
+
+            case BinaryExpressionNode { Left: not null, Right: not null } binary
+                when binary.Operator.Equals("OR", StringComparison.OrdinalIgnoreCase):
+            {
+                var left = Truth(binary.Left, row);
+                var right = Truth(binary.Right, row);
+                return left == true || right == true ? true : left is null || right is null ? null : false;
+            }
+
+            case BinaryExpressionNode { Left: not null, Right: not null } comparison
+                when !comparison.Operator.StartsWith("IS", StringComparison.OrdinalIgnoreCase)
+                     && (EvaluateValue(comparison.Left, row) is null or DBNull
+                         || EvaluateValue(comparison.Right, row) is null or DBNull):
+                return null;
+
+            case InExpressionNode { Expression: not null } inExpression
+                when EvaluateValue(inExpression.Expression, row) is null or DBNull:
+                return null;
+
+            default:
+                return EvaluateCondition(condition, row);
+        }
     }
 
     private bool EvaluateSubqueryExpression(SubqueryExpressionNode subqueryExpression, Dictionary<string, object> outerRow)
