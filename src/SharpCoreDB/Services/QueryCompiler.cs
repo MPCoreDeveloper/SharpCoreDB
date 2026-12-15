@@ -68,6 +68,21 @@ public static class QueryCompiler
                 return null; // Must have a FROM clause
             }
 
+            // Only a plain single-table row filter/projection is compiled: CompiledQueryExecutor has no aggregate,
+            // window, DISTINCT, GROUP BY / HAVING, JOIN or GRAPH_RAG machinery. It answered `SELECT COUNT(*) AS c FROM t`
+            // with one empty row per table row and dropped a JOIN's columns (measured 2026-12-15 against a three-row
+            // table). Those statements return null here and stay on the parser, which reads the same SQL for
+            // ExecuteCompiledQuery and ExecuteQuery alike.
+            if (selectNode.Columns.Any(static c => c.AggregateFunction is not null || c.WindowFunction is not null)
+                || selectNode.GroupBy is not null
+                || selectNode.Having is not null
+                || selectNode.IsDistinct
+                || selectNode.GraphRag is not null
+                || selectNode.From.Joins.Count > 0)
+            {
+                return null;
+            }
+
             // Extract SELECT columns
             var selectColumns = new List<string>();
             var isSelectAll = selectNode.Columns.Any(c => c.IsWildcard);

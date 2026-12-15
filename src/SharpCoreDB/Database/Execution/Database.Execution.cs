@@ -501,11 +501,24 @@ public partial class Database
             Flush();
         }
         
-        // ✅ Use CompiledQueryExecutor if available for maximum performance
-        if (stmt.CompiledPlan is not null)
+        // ✅ Use CompiledQueryExecutor if available for maximum performance — but only when the plan takes no
+        // parameters. CompiledQueryExecutor.Execute ignores its parameters argument: it filters with the delegate the
+        // plan compiled, which tests the parameter's NAME as a column, so a parameterised compiled query answered zero
+        // rows in directory mode (measured 2026-12-15: `Prepare("SELECT id FROM t WHERE id = @id")` +
+        // `ExecuteCompiledQuery(stmt, { id = 1 })` on a table holding id 1 → 0 rows, while the single-file path
+        // answered the row). A plan with parameters runs through the parser on its own SQL text with the dictionary,
+        // which is what DatabaseExtensions.ExecuteCompiledQuery already does for the single-file layout.
+        if (stmt.CompiledPlan is not null &&
+            (parameters is null || parameters.Count == 0) &&
+            stmt.CompiledPlan.ParameterNames.Count == 0)
         {
             var executor = new Services.CompiledQueryExecutor(tables);
-            return executor.Execute(stmt.CompiledPlan, parameters);
+            return executor.Execute(stmt.CompiledPlan);
+        }
+
+        if (stmt.CompiledPlan is not null)
+        {
+            return ExecuteCompiled(stmt.CompiledPlan, parameters);
         }
         
         // ✅ Fallback: the shared parser created by GetSharedSqlParser() (which also attaches the

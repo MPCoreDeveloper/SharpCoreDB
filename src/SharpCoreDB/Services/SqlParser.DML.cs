@@ -1037,6 +1037,15 @@ public partial class SqlParser
         bool hasActualParameters = HasActualParameters(sql);
         bool hasSubquery = HasSubqueryStart(sql);
 
+        // A set operation (UNION / UNION ALL / INTERSECT / EXCEPT) has its own AST executor, ExecuteSetOperation, and the
+        // legacy single-table path below must not see it: it read the whole statement as one SELECT over the first table
+        // it named and handed "id = 1 UNION SELECT id FROM t WHERE id = 2" to the table as a WHERE clause. Measured
+        // 2026-12-15 against a three-row table, `SELECT id FROM t WHERE id = 1 UNION SELECT id FROM t WHERE id = 2`
+        // returned one row in directory mode and zero rows in single-file mode, and INTERSECT/EXCEPT did the same — the
+        // statements the SQL support matrix listed as supported. (RequiresEnhancedParser names set operations too, but
+        // nothing called it.)
+        bool hasSetOperation = HasTopLevelSetOperation(sql);
+
         // A select list only the AST path answers: CASE (row 4) and the string aggregates (row 5). The legacy path knows
         // five aggregate names and nothing else, so it answered `group_concat(...)` with the raw rows and `CASE …` with
         // every column of the table.
@@ -1064,7 +1073,7 @@ public partial class SqlParser
                                  !templateSql.Contains('?', StringComparison.Ordinal) &&
                                  !HasValuesInList(templateSql);
 
-        if (hasActualParameters || hasSubquery || hasAstOnlySelectItem || typedByParameters)
+        if (hasActualParameters || hasSubquery || hasAstOnlySelectItem || typedByParameters || hasSetOperation)
         {
             var parseText = typedByParameters ? templateSql : sql;
             SqlNode? ast = null;
@@ -1079,6 +1088,18 @@ public partial class SqlParser
             catch (SqlSyntaxException) when (typedByParameters)
             {
                 typedParseFailed = true;
+            }
+
+            // The enhanced parser reads a positional `?` but not a named `@name` in an expression, so a typed parse of a
+            // template that holds one always fails. For a set operation the fall-through reached the legacy single-table
+            // path, which ignores everything after the first arm's WHERE clause — measured 2026-12-15:
+            // `SELECT id FROM t WHERE grp = @g UNION SELECT id FROM t WHERE id = 3` answered the first arm's row only.
+            // The bound statement is a literal string and holds no syntax, so it is parsed and executed as the set
+            // operation it is.
+            if (typedParseFailed && hasSetOperation)
+            {
+                ast = ParseStrictWithEnhancedParser(sql);
+                typedParseFailed = false;
             }
 
             if (!typedParseFailed && ast is not null)
