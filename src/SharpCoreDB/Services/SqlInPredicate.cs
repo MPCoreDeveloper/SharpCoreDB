@@ -206,14 +206,20 @@ internal static class SqlInPredicate
     }
 
     /// <summary>
-    /// Recognises a whole condition of the form <c>NOT ( &lt;inner&gt; )</c> and returns the inner condition, so an
-    /// evaluator can apply SQL's three-valued <c>NOT</c> (UNKNOWN stays UNKNOWN) instead of a plain boolean
-    /// complement. A bare <c>NOT col</c> truth test and the <c>NOT LIKE</c> / <c>NOT IN</c> operators are left to
-    /// their own paths, so this only fires on the parenthesised whole-condition form.
+    /// Recognises a whole condition of the form <c>NOT ( &lt;inner&gt; )</c> or <c>NOT &lt;comparison&gt;</c> and returns
+    /// the inner condition, so an evaluator can apply SQL's three-valued <c>NOT</c> (UNKNOWN stays UNKNOWN) instead of a
+    /// plain boolean complement. A bare <c>NOT col</c> truth test and the <c>NOT LIKE</c> / <c>NOT IN</c> operators are
+    /// left to their own paths.
+    /// <para>
+    /// Issue #685: the unparenthesised form of a single comparison — <c>WHERE NOT kind = 'r'</c>, which SQLite answers —
+    /// was not recognised, and the statement returned no rows with no error. It is recognised here only when the
+    /// remainder holds no top-level <c>AND</c>/<c>OR</c>, because <c>NOT</c> binds tighter than both: in
+    /// <c>NOT a = 1 AND b = 2</c> the caller's top-level split must happen first, and this method must not swallow it.
+    /// </para>
     /// </summary>
     /// <param name="condition">The whole condition.</param>
     /// <param name="inner">The inner condition when the form matches.</param>
-    /// <returns>True when the condition is <c>NOT ( inner )</c>.</returns>
+    /// <returns>True when the condition is <c>NOT ( inner )</c> or <c>NOT comparison</c>.</returns>
     public static bool TryParseNot(string condition, out string inner)
     {
         inner = string.Empty;
@@ -225,19 +231,35 @@ internal static class SqlInPredicate
         }
 
         var rest = text[3..].Trim();
-        if (rest.Length < 2 || rest[0] != '(' || rest[^1] != ')')
+        if (rest.Length == 0)
         {
             return false;
         }
 
-        var stripped = StripOuterParentheses(rest);
-        if (string.Equals(stripped, rest, StringComparison.Ordinal) || stripped.Length == 0)
+        if (rest[0] == '(' && rest[^1] == ')')
         {
-            // The parentheses do not wrap the whole remainder ((a) OR (b), a function call, …).
+            var stripped = StripOuterParentheses(rest);
+            if (string.Equals(stripped, rest, StringComparison.Ordinal) || stripped.Length == 0)
+            {
+                // The parentheses do not wrap the whole remainder ((a) OR (b), a function call, …).
+                return false;
+            }
+
+            inner = stripped;
+            return true;
+        }
+
+        // Bare `NOT <comparison>`: only when the remainder is one predicate, so the caller's top-level AND/OR split —
+        // which must run first, since NOT binds tighter — is never pre-empted here.
+        if (SplitTopLevelLogical(rest, "OR").Count > 1 ||
+            SplitTopLevelLogical(rest, "AND").Count > 1 ||
+            rest.Contains("BETWEEN", StringComparison.OrdinalIgnoreCase) ||
+            rest.StartsWith("EXISTS", StringComparison.OrdinalIgnoreCase))
+        {
             return false;
         }
 
-        inner = stripped;
+        inner = rest;
         return true;
     }
 

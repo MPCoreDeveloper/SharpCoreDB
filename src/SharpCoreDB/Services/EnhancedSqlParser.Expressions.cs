@@ -42,11 +42,11 @@ public partial class EnhancedSqlParser
 
     private ExpressionNode ParseAndExpression()
     {
-        var left = ParseComparisonExpression();
+        var left = ParseNotExpression();
 
         while (MatchKeyword("AND"))
         {
-            var right = ParseComparisonExpression();
+            var right = ParseNotExpression();
             left = new BinaryExpressionNode
             {
                 Position = _position,
@@ -57,6 +57,31 @@ public partial class EnhancedSqlParser
         }
 
         return left;
+    }
+
+    /// <summary>
+    /// Parses a unary <c>NOT</c> above a comparison and below <c>AND</c>, which is SQL's precedence: in
+    /// <c>NOT a = 1 AND b = 2</c> the <c>NOT</c> applies to <c>a = 1</c> only.
+    /// <para>
+    /// Issue #685 row 2: <c>WHERE NOT EXISTS (…)</c> used to stop the parser at <c>NOT</c> — it read that token as a
+    /// column reference — and the statement ran with the whole clause dropped.
+    /// </para>
+    /// </summary>
+    /// <returns>The parsed expression.</returns>
+    private ExpressionNode ParseNotExpression()
+    {
+        if (!MatchKeyword("NOT"))
+        {
+            return ParseComparisonExpression();
+        }
+
+        var operand = ParseComparisonExpression();
+        return new BinaryExpressionNode
+        {
+            Position = _position,
+            Operator = "NOT",
+            Left = operand
+        };
     }
 
     private ExpressionNode ParseComparisonExpression()
@@ -149,6 +174,51 @@ public partial class EnhancedSqlParser
         return null;
     }
 
+    /// <summary>
+    /// Parses a <c>CASE</c> expression, having consumed the <c>CASE</c> keyword: either the simple form
+    /// (<c>CASE operand WHEN value THEN result …</c>) or the searched form (<c>CASE WHEN condition THEN result …</c>),
+    /// with an optional <c>ELSE</c> and a required <c>END</c> (issue #685 row 4).
+    /// </summary>
+    /// <returns>The parsed case expression.</returns>
+    private CaseExpressionNode ParseCaseExpression()
+    {
+        var node = new CaseExpressionNode { Position = _position };
+
+        if (PeekKeyword()?.ToUpperInvariant() is not "WHEN")
+        {
+            node.Operand = ParseExpression();
+        }
+
+        while (MatchKeyword("WHEN"))
+        {
+            var when = new CaseWhenNode { Condition = ParseExpression() };
+            if (!MatchKeyword("THEN"))
+            {
+                RecordError("Expected THEN in CASE expression");
+            }
+
+            when.Result = ParseExpression();
+            node.Whens.Add(when);
+        }
+
+        if (MatchKeyword("ELSE"))
+        {
+            node.Else = ParseExpression();
+        }
+
+        if (!MatchKeyword("END"))
+        {
+            RecordError("Expected END for CASE expression");
+        }
+
+        if (node.Whens.Count == 0)
+        {
+            RecordError("CASE expression has no WHEN branch");
+        }
+
+        return node;
+    }
+
     private InExpressionNode ParseInExpression(ExpressionNode expression, bool isNot = false)
     {
         var node = new InExpressionNode
@@ -187,6 +257,12 @@ public partial class EnhancedSqlParser
 
     private ExpressionNode ParsePrimaryExpression()
     {
+        // ✅ Issue #685 row 4: CASE … WHEN … THEN … [ELSE …] END, both the simple and the searched form.
+        if (MatchKeyword("CASE"))
+        {
+            return ParseCaseExpression();
+        }
+
         // ✅ NEW: Check for subquery: ( SELECT ...
         if (MatchToken("("))
         {

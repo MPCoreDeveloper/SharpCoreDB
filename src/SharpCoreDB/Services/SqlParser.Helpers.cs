@@ -16,6 +16,51 @@ using System.Text.RegularExpressions;
 public partial class SqlParser
 {
     /// <summary>
+    /// Finds PostgreSQL's cast operator (<c>::</c>) outside string literals and quoted identifiers, so a statement that
+    /// uses it is refused instead of having the rest of itself silently dropped (issue #685 row 7).
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <returns>The index of the operator, or <see langword="null"/> when the statement does not use it.</returns>
+    private static int? FindPostgresCastOperator(string sql)
+    {
+        char quote = '\0';
+        for (int i = 0; i < sql.Length - 1; i++)
+        {
+            char c = sql[i];
+            if (quote != '\0')
+            {
+                if (c != quote)
+                {
+                    continue;
+                }
+
+                // A doubled quote is an escaped quote, not the end of the literal.
+                if (i + 1 < sql.Length && sql[i + 1] == quote)
+                {
+                    i++;
+                    continue;
+                }
+
+                quote = '\0';
+                continue;
+            }
+
+            if (c is '\'' or '"' or '`' or '[')
+            {
+                quote = c == '[' ? ']' : c;
+                continue;
+            }
+
+            if (c == ':' && sql[i + 1] == ':' && (i == 0 || sql[i - 1] != ':') && i + 2 < sql.Length && char.IsLetter(sql[i + 2]))
+            {
+                return i;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Detects the "( SELECT" subquery-start pattern without allocating a Regex Match.
     /// Span scan replicating SubqueryStartRegex: "\(\s*SELECT\b" (IgnoreCase, CultureInvariant).
     /// </summary>

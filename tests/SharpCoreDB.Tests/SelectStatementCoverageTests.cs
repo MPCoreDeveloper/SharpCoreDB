@@ -53,7 +53,7 @@ public sealed class SelectStatementCoverageTests : IDisposable
         finally { db.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
     }
 
-    [Fact(Skip = "issue #685: the parser drops this clause and runs the rest - reproduced, not fixed yet")]
+    [Fact]
     public void Select_WhereNotEquals_ReturnsTheNonMatchingRow()
     {
         var rows = Query("SELECT name FROM parent WHERE NOT kind = 'r'");
@@ -61,7 +61,7 @@ public sealed class SelectStatementCoverageTests : IDisposable
         Assert.Equal(new[] { "b" }, rows.Select(r => Convert.ToString(r["name"])).ToArray());
     }
 
-    [Fact(Skip = "issue #685: the parser drops this clause and runs the rest - reproduced, not fixed yet")]
+    [Fact]
     public void Select_NotExists_ReturnsTheRowWithoutChildren()
     {
         var rows = Query(
@@ -70,7 +70,7 @@ public sealed class SelectStatementCoverageTests : IDisposable
         Assert.Equal(new[] { "b" }, rows.Select(r => Convert.ToString(r["name"])).ToArray());
     }
 
-    [Fact(Skip = "issue #685: the parser drops this clause and runs the rest - reproduced, not fixed yet")]
+    [Fact]
     public void Select_CorrelatedScalarSubquery_ReturnsTheChildCount()
     {
         var rows = Query(
@@ -83,7 +83,7 @@ public sealed class SelectStatementCoverageTests : IDisposable
         Assert.Equal(0L, Convert.ToInt64(rows[1]["n"]));
     }
 
-    [Fact(Skip = "issue #685: the parser drops this clause and runs the rest - reproduced, not fixed yet")]
+    [Fact]
     public void Select_CaseInSelectList_ProjectsTheCaseValue()
     {
         var rows = Query("SELECT name, CASE kind WHEN 'r' THEN 'table' ELSE 'view' END AS what FROM parent ORDER BY name");
@@ -93,7 +93,7 @@ public sealed class SelectStatementCoverageTests : IDisposable
         Assert.Equal("view", Convert.ToString(rows[1]["what"]));
     }
 
-    [Fact(Skip = "issue #685: the parser drops this clause and runs the rest - reproduced, not fixed yet")]
+    [Fact]
     public void Select_GroupConcat_ReturnsOneAggregatedRow()
     {
         var rows = Query("SELECT group_concat(label, ', ') AS labels FROM child");
@@ -102,7 +102,7 @@ public sealed class SelectStatementCoverageTests : IDisposable
         Assert.Equal("x, y", Convert.ToString(rows[0]["labels"]));
     }
 
-    [Fact(Skip = "issue #685: the parser drops this clause and runs the rest - reproduced, not fixed yet")]
+    [Fact]
     public void Select_DerivedTable_ReturnsEachColumnOnce()
     {
         var rows = Query("SELECT * FROM (SELECT name, kind FROM parent) AS t WHERE kind = 'r'");
@@ -113,7 +113,7 @@ public sealed class SelectStatementCoverageTests : IDisposable
         Assert.Equal("r", Convert.ToString(rows[0]["kind"]));
     }
 
-    [Fact(Skip = "issue #685: the parser drops this clause and runs the rest - reproduced, not fixed yet")]
+    [Fact]
     public void Select_PostgresCastOperator_ThrowsInsteadOfReturningWrongRows()
     {
         Assert.ThrowsAny<Exception>(() => Query("SELECT name, kind::text AS k FROM parent ORDER BY name"));

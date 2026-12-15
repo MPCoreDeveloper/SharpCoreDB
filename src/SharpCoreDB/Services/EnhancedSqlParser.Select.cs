@@ -455,6 +455,20 @@ public partial class EnhancedSqlParser
                 return column;
             }
 
+            // ✅ Issue #685 row 4: a CASE expression in the select list. Before this it reached the column path below,
+            // which read `CASE` as a column name.
+            if (MatchKeyword("CASE"))
+            {
+                var caseExpression = ParseCaseExpression();
+                column.Expression = caseExpression;
+                column.Name = "(case)";
+
+                if (MatchKeyword("AS"))
+                    column.Alias = ConsumeIdentifier();
+
+                return column;
+            }
+
             // Scalar MIN/MAX with 2+ arguments — parse as function expression before aggregate check
             var scalarMinMaxCheck = Regex.Match(
                 _sql.Substring(_position),
@@ -475,7 +489,7 @@ public partial class EnhancedSqlParser
             // Check for aggregate function
             var funcMatch = Regex.Match(
                 _sql.Substring(_position),
-                @"^\s*(COUNT|SUM|AVG|MIN|MAX|STDDEV|STDDEV_SAMP|STDDEV_POP|VAR|VARIANCE|VAR_SAMP|VAR_POP|MEDIAN|PERCENTILE|MODE|CORR|CORRELATION|COVAR|COVARIANCE|COVAR_SAMP|COVAR_POP)\s*\(",
+                @"^\s*(COUNT|SUM|AVG|MIN|MAX|STDDEV|STDDEV_SAMP|STDDEV_POP|VAR|VARIANCE|VAR_SAMP|VAR_POP|MEDIAN|PERCENTILE|MODE|CORR|CORRELATION|COVAR|COVARIANCE|COVAR_SAMP|COVAR_POP|GROUP_CONCAT|STRING_AGG)\s*\(",
                 RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
             if (funcMatch.Success)
@@ -516,8 +530,15 @@ public partial class EnhancedSqlParser
 
                 if (MatchToken(","))
                 {
+                    // The second argument is a number for the percentile / bucket aggregates and a string for the
+                    // string aggregates: `group_concat(label, ', ')` (issue #685 row 5) used to be reported as a parse
+                    // error, so the whole statement was refused once parsing became strict.
                     var literal = ParseLiteral();
-                    if (literal?.Value is double doubleValue)
+                    if (literal?.Value is string separator)
+                    {
+                        column.AggregateSeparator = separator;
+                    }
+                    else if (literal?.Value is double doubleValue)
                     {
                         column.AggregateArgument = doubleValue;
                     }
@@ -527,7 +548,7 @@ public partial class EnhancedSqlParser
                     }
                     else
                     {
-                        RecordError("Expected numeric literal for aggregate argument");
+                        RecordError("Expected a literal argument for the aggregate function");
                     }
                 }
 
