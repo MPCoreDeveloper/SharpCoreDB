@@ -107,9 +107,8 @@ await distributedDb.ExecuteAsync(
 
 ## Documentation
 
-- [Distributed Architecture Guide](https://github.com/MPCoreDeveloper/SharpCoreDB/docs/distributed/)
-- [Sharding Best Practices](https://github.com/MPCoreDeveloper/SharpCoreDB/docs/distributed/sharding.md)
-- [Replication Setup](https://github.com/MPCoreDeveloper/SharpCoreDB/docs/distributed/replication.md)
+- [Distributed Architecture Guide](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/distributed/README.md)
+  (sharding, replication and transactions are covered there)
 
 ## Requirements
 
@@ -160,8 +159,7 @@ Multi-master replication, distributed transactions, and automatic sharding - Pha
 ## 📚 Documentation
 
 - [Distributed Overview](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/distributed/README.md)
-- [Replication Guide](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/distributed/REPLICATION.md)
-- [Transactions](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/distributed/TRANSACTIONS.md)
+  (replication and transactions are covered there)
 - [Full Documentation](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/INDEX.md)
 
 ## 📦 Installation
