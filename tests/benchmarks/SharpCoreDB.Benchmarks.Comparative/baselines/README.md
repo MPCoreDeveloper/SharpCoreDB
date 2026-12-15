@@ -1,7 +1,7 @@
 # Benchmark baselines
 
 `dual-mode-baseline.json` is the reference the `--gate` mode compares against — the §2.4 regression
-gate, run by [`.github/workflows/benchmarks.yml`](../../../.github/workflows/benchmarks.yml).
+gate, run by [`.github/workflows/benchmarks.yml`](../../../../.github/workflows/benchmarks.yml).
 
 ```bash
 # Compare against the committed baseline (exit 0 = ok, 1 = regressed, 2 = too noisy to conclude)

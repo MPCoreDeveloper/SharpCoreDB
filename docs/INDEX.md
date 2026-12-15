@@ -1,6 +1,6 @@
 # SharpCoreDB Documentation Index
 
-**Status:** Active documentation set (`2.3.12` — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
+**Status:** Active documentation set (`2.3.12` published — net11.0 / C# 15 on `master`; what has merged since is the `[Unreleased]` section of `CHANGELOG.md`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
 
 ## 0. Manual (start here)
 
@@ -13,7 +13,7 @@ guide explaining when SharpCoreDB is fastest.
 - `manual/database.md` — storage, transactions & WAL, encryption
 - `manual/data-modeling.md` — types, ULID/rowid keys, constraints, collation
 - `manual/indexing.md` — hash, B-tree, expression, partial indexes
-- `manual/query.md` — SQL dialect, aggregates, window functions, joins, subqueries
+- `manual/query.md` — SQL dialect, aggregates, set operations, joins, subqueries
 - `manual/performance.md` — ⭐ **Performance Guide** (measured v2.1 numbers, API ladder, examples)
 - `manual/simd-vector.md` — SIMD analytics, vector search, GraphRAG, time-series
 - `manual/server.md` — gRPC/REST server, security, multitenancy, observability
@@ -36,14 +36,8 @@ and password change, single-file parity, the dependency policy and the projectio
 - `SCDMS.md` — **what the official studio consumes**, verified contract by contract (gRPC surface, capability ids,
   standing limits)
 - `../ROADMAP.md` — **what shipped** (v1.x → 2.3.12) and what is planned (v2.4 / v2.5)
-- `2.1.0-RC.3_WHAT_CHANGED.md` — **what's new in 2.1.0-RC.3** (net11.0 / C# 15 RC: the
-  inline-capacity default, the overflow-arena write path, the fair-PK UPDATE/DELETE position, plus
-  the full validation table and the honest remaining gaps)
-- `2.0.0.3_WHAT_CHANGED.md` — **what's new in 2.0.0.3** (maintenance: cognitive-complexity
-  refactors + NuGet dependency updates, no API/format changes)
-- `2.0.0.2_WHAT_CHANGED.md` — **what's new in 2.0.0.2** (2.x-vs-1.9.x major steps + the hardening
-  and data-integrity batch)
-- `2.0.0.0_WHAT_CHANGED.md` — **what's new in v2.0 vs v1.9** (features + benchmarks vs SQLite/LiteDB)
+- Per-release reports: the `CHANGELOG.md` sections are the canonical history (`[2.3.x]`, `[2.1.0]`, `[2.0.0.x]`); the
+  four superseded `*_WHAT_CHANGED.md` reports were removed on 2026-12-15
 
 ## 1. Project Entry Points
 
@@ -198,12 +192,7 @@ and password change, single-file parity, the dependency policy and the projectio
 
 ## 10. Benchmarks & Performance
 
-- `2.1.0-RC.3_WHAT_CHANGED.md` — ⭐ **release notes (2.1.0-RC.3)**: the validation table (2,897 tests /
-  16 suites), the comparative / fair-PK / pure-default / PageBased / multi-row arms measured
-  2026-09-17, and the remaining gaps
-- `2.0.0.2_WHAT_CHANGED.md` — ⭐ **release notes (2.0.0.2)**: the 2.x-vs-1.9.x major steps + the
-  2.0.0.2 hardening/perf batch
-- `CHANGELOG.md` — full per-version change log (`[2.1.0]`, new `[Unreleased]` on top)
+- `CHANGELOG.md` — full per-version change log (`[Unreleased]` on top; `[2.1.0]` and `[2.0.0.x]` for the older lines)
 - `manual/upgrade-and-downgrade.md` — compatibility matrix & downgrade policy
 - `benchmarks/default-config-pk.md` — default-config fair-PK benchmark + NoEncryptMode root cause
 - `manual/performance.md` — ⭐ **Performance Guide**: when SharpCoreDB is fastest + v2.1 results

@@ -36,7 +36,7 @@
 - ✅ **Schema Discovery** - GetSchema() support
 - ✅ **AES-256-GCM Encryption** - At rest
 - ✅ **SIMD Acceleration** - Analytics queries
-- ✅ **Phase 9 Analytics** - COUNT, AVG, STDDEV, PERCENTILE, window functions
+- ✅ **SQL aggregates** - COUNT, SUM, AVG, MIN, MAX, GROUP_CONCAT / STRING_AGG (`STDDEV`, `PERCENTILE` and window functions are the `SharpCoreDB.Analytics` C# API, not SQL — see `docs/manual/query.md` §6.3)
 - ✅ **Cross-Platform** - Windows, Linux, macOS
 
 ---

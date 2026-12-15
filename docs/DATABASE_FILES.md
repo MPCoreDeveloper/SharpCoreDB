@@ -56,9 +56,12 @@ Opening a path that exists but is not a database fails with `SharpCoreDBExceptio
 
 SharpCoreDB gives **one process at a time** exclusive write access to a database:
 
-- A single-file database is guarded by `<file>.lock` beside it, held open with `FileShare.None` for the lifetime of the
-  instance and released by the operating system when the process dies — a lock file left behind blocks nobody. The lock
-  file names the holding pid and path.
+- Both layouts are guarded by a lock file **beside** the database, held open with `FileShare.None` for the lifetime of
+  the instance and released by the operating system when the process dies — a lock file left behind blocks nobody. The
+  lock file names the holding pid and path. For a single-file database it is `<file>.lock` (`app.scdb.lock`); for a
+  directory database it is `<dir>.lock` (`app.lock` for `app/`). The directory lock sits beside the directory rather
+  than inside it, so `Directory.Delete(path, true)` on a database a caller has open still works and a backup that copies
+  the directory does not copy the lock.
 - A second process that tries to open it gets `DatabaseInUseException`, which the provider reports as
   `SharpCoreDBErrorCode.DatabaseInUse`. Inside one process, connections to the same database share one instance, and a
   second **read-write** connection with a different password is refused: two writers over one file lose data.

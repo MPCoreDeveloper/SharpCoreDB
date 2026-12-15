@@ -168,7 +168,7 @@ Use it when you need:
 > *SQLite* arm allocating a command and two parameters per row — SQLite's own PK UPDATE/DELETE
 > references rose **3,05×** (288.108 → 878.557 / 385.116 → 1.172.704) once the comparator held one
 > prepared command, so that band is superseded, not better. Full notes:
-> [`docs/2.1.0-RC.3_WHAT_CHANGED.md`](docs/2.1.0-RC.3_WHAT_CHANGED.md) — the RC.3 validation record
+> [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.1.0-RC.3]` / `[2.1.0]` — the RC.3 validation record
 > (its own install snippets pin the RC.3 packages; the shipped line is `2.1.0`);
 > the promotion itself re-verified the core suite at **1995 / 0 failed** and is documented in
 > [`docs/net11/PROMOTION_TO_MAIN.md`](docs/net11/PROMOTION_TO_MAIN.md).
@@ -185,7 +185,7 @@ Use it when you need:
 > AES work while per-record at-rest encryption is off (`NoEncryptMode` root cause, P3d). Full
 > note: the SQLite references in this block are the pre-comparator-correction ones described above,
 > so read them as that line's history rather than as today's reference. Full report:
-> [`docs/2.0.0.2_WHAT_CHANGED.md`](docs/2.0.0.2_WHAT_CHANGED.md) and
+> [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.0.0.2]` and
 > [`docs/benchmarks/default-config-pk.md`](docs/benchmarks/default-config-pk.md).
 
 > Full documentation: **`docs/INDEX.md`** · Manual: **`docs/manual/README.md`** · Performance: **`docs/manual/performance.md`**

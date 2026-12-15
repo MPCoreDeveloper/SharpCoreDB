@@ -17,7 +17,7 @@
 - [3. Database Core](database.md) — storage modes, transactions & WAL, AES-256-GCM, metadata
 - [4. Data Modeling](data-modeling.md) — data types, ULID, auto-rowid, collation, constraints
 - [5. Indexing](indexing.md) — hash indexes, B-tree indexes, adaptive/expression/partial indexes
-- [6. Querying](query.md) — SQL dialect, aggregates, window functions, joins, subqueries
+- [6. Querying](query.md) — SQL dialect, aggregates, set operations, joins, subqueries
 
 ### Performance
 - [7. **Performance Guide**](performance.md) — **when SharpCoreDB is fastest and how to get there** ⭐

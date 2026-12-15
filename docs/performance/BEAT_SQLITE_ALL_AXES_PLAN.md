@@ -109,7 +109,7 @@ settled for the fair arm. See also the **cross-arm DELETE stall** named in workl
 |---:|---:|---:|---:|
 | 2,00× ahead | **0,17×** | ~0,80× | ~1,00× |
 
-`docs/2.1.0-RC.3_WHAT_CHANGED.md` records the same shape: "UPDATE remains the open PageBased column
+`docs/CHANGELOG.md` (`[2.1.0-RC.3]`) records the same shape: "UPDATE remains the open PageBased column
 (legacy 11,0×, fixed-width 4,9× behind)". `StorageEngineType.Auto` deliberately never selects PageBased
 (`DatabaseConfig.GetOptimalStorageEngine`) — a correct guard, and it means arm D never contaminates B.
 

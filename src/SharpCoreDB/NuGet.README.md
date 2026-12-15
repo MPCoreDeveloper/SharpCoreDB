@@ -220,7 +220,7 @@ you passed it:
   multi-row harness arms and the write-path regression gate (PASSED). Re-verified on the 2.1.0 tree:
   build 0 errors and **2,383 tests / 0 failed** across the four CI suites (core 1,995 · VectorSearch 248 ·
   EF Core 116 · linq2db 24).
-- Full report: `docs/CHANGELOG.md`; RC.3 validation record: `docs/2.1.0-RC.3_WHAT_CHANGED.md`.
+- Full report: `docs/CHANGELOG.md` (`[2.1.0-RC.3]` / `[2.1.0]` for the RC.3 validation record).
 
 ## What's New in 2.0.0.2
 
@@ -244,7 +244,7 @@ you passed it:
   DELETE **~106–172K ops/s**, INSERT **~125–152K ops/s**, READ **~72–110K ops/s**. Honest
   default-config caveat: the pure default config runs ~1.3–1.6x slower (file-level wrapper still
   pays AES work while per-record at-rest encryption is off — `NoEncryptMode` root cause, P3d).
-- Full report (incl. the 2.x-vs-1.9.x major steps): `docs/2.0.0.2_WHAT_CHANGED.md`.
+- Full report (incl. the 2.x-vs-1.9.x major steps): `docs/CHANGELOG.md` › `[2.0.0.2]`.
 
 ## What's New in 2.0.0.1
 
@@ -315,7 +315,7 @@ This package installs the core database engine. Extensions available:
 - **SharpCoreDB.Client** - .NET client library (ADO.NET-style)
 
 **Analytics & Search:**
-- **SharpCoreDB.Analytics** - 100+ aggregate & window functions (150-680x faster)
+- **SharpCoreDB.Analytics** - 100+ aggregate & window functions (C# API; not SQL functions) (150-680x faster)
 - **SharpCoreDB.VectorSearch** - SIMD-accelerated semantic search (50-100x faster)
 - **SharpCoreDB.Graph** - Lightweight graph traversal (30-50% faster)
 
