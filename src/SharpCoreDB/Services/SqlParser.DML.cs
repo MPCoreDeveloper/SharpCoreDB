@@ -2930,6 +2930,17 @@ public partial class SqlParser
     }
 
     /// <summary>
+    /// The pattern for <c>FUNCTION(column)</c> whose group 1 is the bare column name. The column may be quoted in
+    /// brackets, backticks or double quotes and qualified by a table or alias, as linq2db writes it
+    /// (<c>Sum([t1].[amount])</c>); only a bare name was read before, so <c>SUM([amount])</c> or <c>SUM(x.amount)</c>
+    /// produced no value at all.
+    /// </summary>
+    /// <param name="function">The aggregate function name.</param>
+    /// <returns>The case-insensitive pattern.</returns>
+    private static string AggregateArgumentPattern(string function)
+        => function + @"\(\s*(?:[\[`""]?\w+[\]`""]?\s*\.\s*)?[\[`""]?([a-zA-Z_]\w*)[\]`""]?\s*\)";
+
+    /// <summary>
     /// Executes aggregate query (COUNT, SUM, AVG, MAX, MIN).
     /// </summary>
     private List<Dictionary<string, object>> ExecuteAggregateQuery(string selectClause, string[] parts)
@@ -2974,13 +2985,13 @@ public partial class SqlParser
                     result[CountStarColumnName(selectClause)] = (long)groupRows.Count;
                 }
 
-                var countMatch2 = System.Text.RegularExpressions.Regex.Match(selectClause, @"COUNT\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+                var countMatch2 = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("COUNT"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
                 if (countMatch2.Success)
                 {
                     result["count"] = groupRows.Count(r => r.TryGetValue(countMatch2.Groups[1].Value, out var cv) && cv is not null && cv is not DBNull);
                 }
 
-                var sumMatch = System.Text.RegularExpressions.Regex.Match(selectClause, @"SUM\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+                var sumMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("SUM"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
                 if (sumMatch.Success)
                 {
                     var columnName = sumMatch.Groups[1].Value;
@@ -2988,7 +2999,7 @@ public partial class SqlParser
                         .Sum(r => Convert.ToDecimal(r[columnName]));
                 }
 
-                var avgMatch = System.Text.RegularExpressions.Regex.Match(selectClause, @"AVG\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+                var avgMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("AVG"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
                 if (avgMatch.Success)
                 {
                     var columnName = avgMatch.Groups[1].Value;
@@ -2997,7 +3008,7 @@ public partial class SqlParser
                     result["avg"] = vals.Count > 0 ? vals.Sum() / vals.Count : 0;
                 }
 
-                var maxMatch = System.Text.RegularExpressions.Regex.Match(selectClause, @"MAX\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+                var maxMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("MAX"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
                 if (maxMatch.Success)
                 {
                     var columnName = maxMatch.Groups[1].Value;
@@ -3005,7 +3016,7 @@ public partial class SqlParser
                     result["max"] = vals.Count > 0 ? vals.Max(r => Convert.ToDecimal(r[columnName])) : 0;
                 }
 
-                var minMatch = System.Text.RegularExpressions.Regex.Match(selectClause, @"MIN\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+                var minMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("MIN"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
                 if (minMatch.Success)
                 {
                     var columnName = minMatch.Groups[1].Value;
@@ -3026,13 +3037,13 @@ public partial class SqlParser
                 result[CountStarColumnName(selectClause)] = (long)allRows.Count;
             }
 
-            var countMatch2 = System.Text.RegularExpressions.Regex.Match(selectClause, @"COUNT\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+            var countMatch2 = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("COUNT"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
             if (countMatch2.Success)
             {
                 result["count"] = allRows.Count(r => r.TryGetValue(countMatch2.Groups[1].Value, out var cv) && cv is not null && cv is not DBNull);
             }
 
-            var sumMatch = System.Text.RegularExpressions.Regex.Match(selectClause, @"SUM\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+            var sumMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("SUM"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
             if (sumMatch.Success)
             {
                 var columnName = sumMatch.Groups[1].Value;
@@ -3040,7 +3051,7 @@ public partial class SqlParser
                     .Sum(r => Convert.ToDecimal(r[columnName]));
             }
 
-            var avgMatch = System.Text.RegularExpressions.Regex.Match(selectClause, @"AVG\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+            var avgMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("AVG"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
             if (avgMatch.Success)
             {
                 var columnName = avgMatch.Groups[1].Value;
@@ -3049,7 +3060,7 @@ public partial class SqlParser
                 result["avg"] = vals.Count > 0 ? vals.Sum() / vals.Count : 0;
             }
 
-            var maxMatch = System.Text.RegularExpressions.Regex.Match(selectClause, @"MAX\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+            var maxMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("MAX"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
             if (maxMatch.Success)
             {
                 var columnName = maxMatch.Groups[1].Value;
@@ -3057,7 +3068,7 @@ public partial class SqlParser
                 result["max"] = vals.Count > 0 ? vals.Max(r => Convert.ToDecimal(r[columnName])) : 0;
             }
 
-            var minMatch = System.Text.RegularExpressions.Regex.Match(selectClause, @"MIN\(([a-zA-Z_]\w*)\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+            var minMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("MIN"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
             if (minMatch.Success)
             {
                 var columnName = minMatch.Groups[1].Value;
