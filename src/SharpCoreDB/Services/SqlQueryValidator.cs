@@ -48,6 +48,18 @@ public static class SqlQueryValidator
         @"@(\w+)", RegexOptions.Compiled | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
     /// <summary>
+    /// Gets or sets the sink that receives lenient-mode warnings.
+    /// </summary>
+    /// <remarks>
+    /// A library must not write to the host's console: an IDE, a service or a test runner shows that text as if
+    /// the application produced it, which is what issue #676 reported (every statement with a literal printed
+    /// "SQL Security Validation Warnings"). The default is <see langword="null"/> — no output at all. A host that
+    /// wants the warnings assigns a sink, typically its own logger:
+    /// <c>SqlQueryValidator.WarningSink = message =&gt; logger.LogWarning("{Message}", message);</c>.
+    /// </remarks>
+    public static Action<string>? WarningSink { get; set; }
+
+    /// <summary>
     /// Validation modes for SQL queries.
     /// </summary>
     public enum ValidationMode
@@ -194,15 +206,9 @@ public static class SqlQueryValidator
             }
             else // Lenient
             {
-                // ✅ FIX: Skip console output in CI environments to prevent log overflow
-                // GitHub Actions sets CI=true, Azure DevOps sets TF_BUILD=true
-                if (Environment.GetEnvironmentVariable("CI") is null &&
-                    Environment.GetEnvironmentVariable("TF_BUILD") is null &&
-                    Environment.GetEnvironmentVariable("GITHUB_ACTIONS") is null)
-                {
-                    Console.WriteLine($"⚠️  {message}");
-                    Console.WriteLine($"   Query: {TruncateQuery(sql)}");
-                }
+                // No console output: the warning goes to the configured sink, and nowhere when none is set. A
+                // host application decides where this text belongs (issue #676).
+                WarningSink?.Invoke($"{message}{Environment.NewLine}   Query: {TruncateQuery(sql)}");
             }
         }
     }

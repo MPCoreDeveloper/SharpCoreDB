@@ -114,7 +114,6 @@ public class DdlProcedureViewTriggerTests : IDisposable
     [Fact]
     public void ExecProcedure_WithParams_ShouldExecuteBody()
     {
-        db.ExecuteSQL("CREATE TABLE audit_log (id INTEGER PRIMARY KEY, msg TEXT)");
 
         db.ExecuteSQL(
             "CREATE PROCEDURE set_salary @emp_id INTEGER, @new_sal INTEGER BEGIN UPDATE employees SET salary = @new_sal WHERE id = @emp_id END");
@@ -224,7 +223,6 @@ public class DdlProcedureViewTriggerTests : IDisposable
     [Fact]
     public void CreateTrigger_AfterInsert_ShouldRegister()
     {
-        db.ExecuteSQL("CREATE TABLE audit_log (id INTEGER PRIMARY KEY, msg TEXT)");
 
         db.ExecuteSQL(
             "CREATE TRIGGER log_insert AFTER INSERT ON employees BEGIN INSERT INTO audit_log VALUES (99, 'inserted') END");
@@ -233,7 +231,6 @@ public class DdlProcedureViewTriggerTests : IDisposable
     [Fact]
     public void CreateTrigger_BeforeDelete_ShouldRegister()
     {
-        db.ExecuteSQL("CREATE TABLE audit_log (id INTEGER PRIMARY KEY, msg TEXT)");
 
         db.ExecuteSQL(
             "CREATE TRIGGER log_delete BEFORE DELETE ON employees BEGIN INSERT INTO audit_log VALUES (99, 'deleting') END");

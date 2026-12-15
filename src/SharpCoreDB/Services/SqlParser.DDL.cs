@@ -47,10 +47,17 @@ public partial class SqlParser
             tableName = ReadCreateTableName(parts[2]);
         }
 
-        // IF NOT EXISTS: skip creation when table already exists
-        if (ifNotExists && this.tables.ContainsKey(tableName))
+        // IF NOT EXISTS: skip creation when table already exists; without it a duplicate CREATE TABLE is an
+        // error, the way SQLite answers "table t already exists". Silently replacing the catalog entry left the
+        // old table's data block in place, so the new column metadata and the stored rows disagreed.
+        if (this.tables.ContainsKey(tableName))
         {
-            return;
+            if (ifNotExists)
+            {
+                return;
+            }
+
+            throw new InvalidOperationException($"Table '{tableName}' already exists.");
         }
 
         var colsStart = sql.IndexOf('(');

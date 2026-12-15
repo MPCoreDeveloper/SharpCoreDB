@@ -449,4 +449,7 @@ tests/CompatibilitySmoke/appsettings.smoke.patched.json
 tests/CompatibilitySmoke/appsettings.smoke.ci.json
 Examples/**/*.scdb
 Examples/**/*.scdb/
+# Issue #675: the lock file that guards an open single-file database. It is harmless when left behind (the OS holds the
+# real lock), but it belongs to a running process, not to the repository.
+*.scdb.lock
 src/SharpCoreDB.Server/data/

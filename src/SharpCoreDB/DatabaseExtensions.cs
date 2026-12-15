@@ -122,6 +122,18 @@ public partial class DatabaseFactory(IServiceProvider services)
             options.EncryptionPassword = masterPassword;
         }
 
+        // A password that encrypts nothing is the defect behind GHSA-86xv-48fp-47r6: `factory.Create("app.scdb",
+        // password)` wrote the file in plain text and then opened it with any password, because EnableEncryption stayed
+        // at its default false while the password only sat in EncryptionPassword. Supplying key material is the
+        // statement of intent, so it enables encryption; DatabaseConfig.NoEncryptMode stays the explicit opt-out.
+        var wantsPlaintext = options.DatabaseConfig?.NoEncryptMode == true;
+        if (!wantsPlaintext &&
+            !options.AllowPlaintextFileWithPassword &&
+            (options.EncryptionKey is not null || !string.IsNullOrWhiteSpace(options.EncryptionPassword)))
+        {
+            options.EnableEncryption = true;
+        }
+
         var provider = SingleFileStorageProvider.Open(dbPath, options);
         return new SingleFileDatabase(
             provider,
@@ -456,7 +468,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     }
 
     private static string VectorArtifactBlockName(string tableName, string columnName) =>
-        $"sys:vec:{tableName}.{columnName}";
+        BlockNames.VectorArtifact(tableName, columnName);
 
     /// <summary>
     /// Records which vectors an index was just built from, so a later persistence pass can tell whether it is still true.
@@ -1405,10 +1417,17 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         var tableName = match.Groups[1].Value.Trim();
 
-        // IF NOT EXISTS: skip when table already exists
-        if (sql.Contains("IF NOT EXISTS", StringComparison.OrdinalIgnoreCase) && _tables.ContainsKey(tableName))
+        // IF NOT EXISTS: skip when the table already exists; without it a duplicate CREATE TABLE is an error,
+        // the way SQLite answers "table t already exists". Replacing the catalog entry silently left the old
+        // table's data block in place, so the new column metadata and the stored rows disagreed.
+        if (_tables.ContainsKey(tableName))
         {
-            return;
+            if (sql.Contains("IF NOT EXISTS", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            throw new InvalidOperationException($"Table '{tableName}' already exists.");
         }
 
         var columnDefs = match.Groups[2].Value.Trim();
@@ -2185,7 +2204,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // Only the renamed table should remain: drop the old name's blocks.
         foreach (var suffix in new[] { "data", "overflow", "columns", "indexes" })
         {
-            var oldBlock = $"table:{oldName}:{suffix}";
+            var oldBlock = BlockNames.Table(oldName, suffix);
             if (_storageProvider.BlockExists(oldBlock))
             {
                 _storageProvider.DeleteBlockAsync(oldBlock).GetAwaiter().GetResult();
@@ -2198,14 +2217,14 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     private void CopyBlock(string oldTableName, string newTableName, string suffix)
     {
-        var oldBlock = $"table:{oldTableName}:{suffix}";
+        var oldBlock = BlockNames.Table(oldTableName, suffix);
         if (!_storageProvider.BlockExists(oldBlock))
         {
             return;
         }
 
         var bytes = _storageProvider.ReadBlockAsync(oldBlock).GetAwaiter().GetResult() ?? [];
-        _storageProvider.WriteBlockAsync($"table:{newTableName}:{suffix}", bytes).GetAwaiter().GetResult();
+        _storageProvider.WriteBlockAsync(BlockNames.Table(newTableName, suffix), bytes).GetAwaiter().GetResult();
     }
 
     private List<Dictionary<string, object>> ExecuteSqliteMasterQuery(string sql)

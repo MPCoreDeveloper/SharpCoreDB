@@ -178,7 +178,13 @@ public partial class Database
                 var artifact = VectorIndexArtifact.TryParse(bytes);
                 if (artifact is null || !artifact.Matches(table.Select(), columnName))
                 {
-                    this.storage.WriteBytes(path, []);
+                    // A read-only instance leaves the stale artifact where it is: the graph is simply not loaded, and the
+                    // next read-write open clears it.
+                    if (!isReadOnly)
+                    {
+                        this.storage.WriteBytes(path, []);
+                    }
+
                     continue;
                 }
 

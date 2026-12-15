@@ -52,8 +52,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     private readonly IStorageProvider _storageProvider = storageProvider ?? throw new ArgumentNullException(nameof(storageProvider));
     private readonly DatabaseConfig? _config;
     private readonly Lock _tableLock = new();
-    private readonly string _dataBlockName = $"table:{tableName}:data";
-    private readonly string _overflowBlockName = $"table:{tableName}:overflow";
+    private readonly string _dataBlockName = BlockNames.Table(tableName, "data");
+    private readonly string _overflowBlockName = BlockNames.Table(tableName, "overflow");
     private List<Dictionary<string, object>> _rowCache = [];
     private bool _cacheLoaded;
 

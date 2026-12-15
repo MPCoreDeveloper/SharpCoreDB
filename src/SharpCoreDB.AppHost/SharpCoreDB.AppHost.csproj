@@ -7,7 +7,7 @@
 
   <!-- Aspire SDK and the hosting package move together: the SDK supplies the orchestration/dashboard targets that
        Aspire.Hosting.AppHost compiles against, so a mismatched patch pair is a supported-version mismatch. -->
-  <Sdk Name="Aspire.AppHost.Sdk" Version="13.6.5" />
+  <Sdk Name="Aspire.AppHost.Sdk" Version="17.0.1" />
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>

@@ -22,6 +22,12 @@ public sealed class SharpCoreDBConnection : DbConnection
     private bool _readOnly;
 
     /// <summary>
+    /// Set when this connection owns its database instance instead of borrowing a pooled one — a read-only connection
+    /// does, so that every open reads the current data.
+    /// </summary>
+    private System.IDisposable? _ownedServices;
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="SharpCoreDBConnection"/> class.
     /// </summary>
     public SharpCoreDBConnection()
@@ -69,9 +75,26 @@ public sealed class SharpCoreDBConnection : DbConnection
     public override string DataSource => _dataSource ?? string.Empty;
 
     /// <summary>
+    /// Gets the password the pool is keyed by: the caller's password, or the "default" the provider opens with when
+    /// none is given. Release uses the same value, so the reference count cannot leak on a password-less connection.
+    /// </summary>
+    private string PoolKeyPassword => _password ?? "default";
+
+    /// <summary>
     /// Gets the server version.
     /// </summary>
-    public override string ServerVersion => "SharpCoreDB 1.0.0";
+    /// <remarks>
+    /// This is the released version of the provider assembly, three components (<c>2.3.12</c>), not the
+    /// <c>1.0.0</c> literal every release shipped with: a database tool displays the value and decides on it
+    /// (issue #676).
+    /// </remarks>
+    public override string ServerVersion => $"SharpCoreDB {ProductVersion}";
+
+    /// <summary>The released version of this assembly, in three components.</summary>
+    private static readonly string ProductVersion =
+        typeof(SharpCoreDBConnection).Assembly.GetName().Version is { } version
+            ? version.ToString(3)
+            : "0.0.0";
 
     /// <summary>
     /// Gets the current state of the connection.
@@ -130,12 +153,23 @@ public sealed class SharpCoreDBConnection : DbConnection
             _state = ConnectionState.Connecting;
 
             // Acquire database instance from pool (or create new one)
-            var password = _password ?? "default";
-            _database = SharpCoreDBInstancePool.Instance.AcquireInstance(
-                _dataSource,
-                password,
-                _connectionString,
-                _readOnly);
+            var password = PoolKeyPassword;
+
+            if (_readOnly)
+            {
+                // A read-only connection is deliberately not pooled. A pooled instance answers from the state it opened,
+                // so a second open would hand back a stale snapshot once another instance has written. One fresh
+                // instance per open costs a schema read and always shows the data as it is now.
+                (_database, _ownedServices) = SharpCoreDBInstancePool.CreateUnpooled(_dataSource, password, readOnly: true);
+            }
+            else
+            {
+                _database = SharpCoreDBInstancePool.Instance.AcquireInstance(
+                    _dataSource,
+                    password,
+                    _connectionString,
+                    _readOnly);
+            }
 
             _state = ConnectionState.Open;
         }
@@ -181,10 +215,17 @@ public sealed class SharpCoreDBConnection : DbConnection
 
         try
         {
-            // Release database reference from pool (decrements ref count)
-            if (_database != null && !string.IsNullOrWhiteSpace(_connectionString) && !string.IsNullOrWhiteSpace(_password))
+            // Release the instance this connection holds: a read-only one owns its instance and disposes it here, so the
+            // next open reads the data as it is then; a read-write one returns to the pool.
+            if (_ownedServices is not null)
             {
-                SharpCoreDBInstancePool.Instance.ReleaseInstance(_connectionString, _password);
+                _database?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                _ownedServices.Dispose();
+                _ownedServices = null;
+            }
+            else if (_database != null && !string.IsNullOrWhiteSpace(_dataSource))
+            {
+                SharpCoreDBInstancePool.Instance.ReleaseInstance(_dataSource, PoolKeyPassword, _readOnly);
             }
             
             _database = null;

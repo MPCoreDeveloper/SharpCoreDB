@@ -9,6 +9,7 @@ using System;
 using System.Buffers.Binary;
 using System.IO;
 using System.Text;
+using System.Text.Unicode;
 using System.Runtime.CompilerServices;
 
 /// <summary>
@@ -24,11 +25,15 @@ public partial class Storage
         var plain = Encoding.UTF8.GetBytes(data);
         
         // ✅ CRITICAL FIX: Check if in transaction - if so, buffer the write!
+        // The buffer stores the *plaintext*: TransactionBuffer.Flush writes every pending write through
+        // WriteBytes below, which is the single place a buffered file is encoded. Encrypting here first put
+        // ciphertext into the buffer, and the commit encrypted it a second time — a whole-file write inside a
+        // transaction (meta.dat, the users store) then decrypted once to ciphertext, so the next open failed
+        // with "Failed to parse database metadata JSON".
         if (IsInTransaction)
         {
-            var dataToWrite = this.noEncryption ? plain : this.crypto.Encrypt(this.key, plain);
             InvalidateReadEncryption(path);
-            this.transactionBuffer.BufferWrite(path, dataToWrite);
+            this.transactionBuffer.BufferWrite(path, plain);
             return;
         }
         
@@ -78,15 +83,74 @@ public partial class Storage
             {
                 return Encoding.UTF8.GetString(data);
             }
-            else
+
+            var plain = this.crypto.Decrypt(this.key, data);
+            if (Utf8.IsValid(plain))
             {
-                var plain = this.crypto.Decrypt(this.key, data);
                 return Encoding.UTF8.GetString(plain);
             }
+
+            // A whole-file write buffered inside a storage transaction was encrypted before it was buffered and
+            // again when the commit drained the buffer (2.3.12 and earlier), so this file decrypts once to
+            // ciphertext. One more pass recovers it; the plaintext then has to be valid UTF-8, which is what every
+            // text blob written here is, so a second layer is accepted only when it really is one. The repaired
+            // bytes are written back so the next open needs no repair at all.
+            if (TryRecoverDoubleEncrypted(plain) is { } recovered)
+            {
+                RewriteRecovered(path, recovered);
+                return Encoding.UTF8.GetString(recovered);
+            }
+
+            return Encoding.UTF8.GetString(plain);
         }
         catch
         {
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Decrypts <paramref name="onceDecrypted"/> a second time, returning the plaintext only when it is valid
+    /// UTF-8 — the shape a text blob has, and the signature of a file that was encrypted twice.
+    /// </summary>
+    /// <param name="onceDecrypted">Bytes that came out of one decrypt pass and are not valid UTF-8.</param>
+    /// <returns>The recovered plaintext, or <see langword="null"/> when there is no second layer.</returns>
+    private byte[]? TryRecoverDoubleEncrypted(byte[] onceDecrypted)
+    {
+        try
+        {
+            var recovered = this.crypto.Decrypt(this.key, onceDecrypted);
+            return Utf8.IsValid(recovered) ? recovered : null;
+        }
+        catch
+        {
+            // Not a second layer: a wrong key, a torn write or genuine binary content. The caller keeps the
+            // single-decrypt result, exactly as before.
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Writes the recovered plaintext back with a single encryption, so the repair happens once.
+    /// </summary>
+    /// <param name="path">Path of the file that was just read.</param>
+    /// <param name="recovered">Recovered plaintext.</param>
+    private void RewriteRecovered(string path, byte[] recovered)
+    {
+        // Never write while a transaction is open: the repair would land outside the buffer the commit owns.
+        if (IsInTransaction)
+        {
+            return;
+        }
+
+        try
+        {
+            File.WriteAllBytes(path, this.crypto.Encrypt(this.key, recovered));
+            InvalidateReadEncryption(path);
+        }
+        catch
+        {
+            // Read-only media (or a file another process holds): the caller still gets the recovered content.
         }
     }
 
@@ -233,11 +297,13 @@ public partial class Storage
     public void WriteBytes(string path, byte[] data)
     {
         // ✅ CRITICAL FIX: Check if in transaction - if so, buffer the write!
+        // Buffered bytes stay plaintext on purpose: the commit drains them back through this method with
+        // the transaction closed, so the file is encoded exactly once. Encoding before buffering made the
+        // commit encode a second time (see the note in Write(string, string)).
         if (IsInTransaction)
         {
-            var dataToWrite = this.noEncryption ? data : this.crypto.Encrypt(this.key, data);
             InvalidateReadEncryption(path);
-            this.transactionBuffer.BufferWrite(path, dataToWrite);
+            this.transactionBuffer.BufferWrite(path, data);
             return;
         }
         

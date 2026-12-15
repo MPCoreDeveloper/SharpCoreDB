@@ -502,7 +502,7 @@ internal sealed class TableDirectoryManager : IDisposable
             }
 
             // Store in block
-            var blockName = $"table:{tableName}:columns";
+            var blockName = BlockNames.Table(tableName, "columns");
             _provider.WriteBlockAsync(blockName, span.ToArray()).GetAwaiter().GetResult();
 
             var metadata = _provider.GetBlockMetadata(blockName);
@@ -539,7 +539,7 @@ internal sealed class TableDirectoryManager : IDisposable
             }
             
             // Store in block
-            var blockName = $"table:{tableName}:indexes";
+            var blockName = BlockNames.Table(tableName, "indexes");
             _provider.WriteBlockAsync(blockName, span.ToArray()).GetAwaiter().GetResult();
 
             var metadata = _provider.GetBlockMetadata(blockName);
@@ -566,7 +566,7 @@ internal sealed class TableDirectoryManager : IDisposable
         try
         {
             // Read column definitions from storage block
-            var blockName = $"table:{tableName}:columns";
+            var blockName = BlockNames.Table(tableName, "columns");
             var blockData = _provider.ReadBlockAsync(blockName).GetAwaiter().GetResult();
 
             if (blockData == null || blockData.Length == 0)
@@ -621,7 +621,7 @@ internal sealed class TableDirectoryManager : IDisposable
         try
         {
             // Read index definitions from storage block
-            var blockName = $"table:{tableName}:indexes";
+            var blockName = BlockNames.Table(tableName, "indexes");
             var blockData = _provider.ReadBlockAsync(blockName).GetAwaiter().GetResult();
             
             if (blockData == null || blockData.Length == 0)

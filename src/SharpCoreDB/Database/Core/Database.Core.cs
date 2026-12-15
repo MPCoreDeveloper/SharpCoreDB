@@ -169,12 +169,18 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         this.config = config ?? DatabaseConfig.Default;
         _storageProvider = storageProvider;  // ✅ SCDB Phase 1: Store storage provider
 
-        Directory.CreateDirectory(_dbPath);
+        // A read-only open must not touch the file system: it creates neither the directory nor the salt below. That is
+        // what makes the mode safe to point at a read-only volume, and what lets a second, reader instance live beside a
+        // writer in the same process.
+        if (!isReadOnly)
+        {
+            Directory.CreateDirectory(_dbPath);
+        }
 
         var crypto = services.GetRequiredService<ICryptoService>();
         
         // SECURITY: Database-specific salt prevents rainbow table attacks
-        var dbSalt = GetOrCreateDatabaseSalt(_dbPath);
+        var dbSalt = GetDatabaseSalt(_dbPath, allowCreate: !isReadOnly);
         var masterKey = crypto.DeriveKey(masterPassword, dbSalt);
         
         // Initialize PageCache if enabled
@@ -579,7 +585,9 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
 
         // B5: persist the new record-format flags (and rebuilt indexes) when auto-migration
         // converted any legacy table during this load.
-        if (migratedAnyTable)
+        // A read-only instance cannot persist a migration: the in-memory layout is upgraded so reads are correct, and the
+        // next read-write open records it.
+        if (!isReadOnly && migratedAnyTable)
         {
             SaveMetadata();
         }
@@ -762,8 +770,18 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
     /// Gets or creates the database-specific salt for key derivation.
     /// </summary>
     /// <param name="dbPath">The database path.</param>
+    /// <summary>
+    /// Reads the database's salt, creating it when <paramref name="allowCreate"/> permits.
+    /// </summary>
+    /// <remarks>
+    /// A read-only open passes <paramref name="allowCreate"/> = false: it never writes, so a database whose salt is
+    /// missing is reported instead of being given a new one — a fresh salt derives a different key and would make the
+    /// data unreadable rather than readable.
+    /// </remarks>
+    /// <param name="dbPath">The database directory.</param>
+    /// <param name="allowCreate">Whether a missing salt may be created.</param>
     /// <returns>Base64-encoded salt string.</returns>
-    private static string GetOrCreateDatabaseSalt(string dbPath)
+    private static string GetDatabaseSalt(string dbPath, bool allowCreate)
     {
         var saltFilePath = Path.Combine(Path.GetFullPath(dbPath), ".salt");
         
@@ -776,6 +794,14 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
                 if (saltBytes.Length == CryptoConstants.DATABASE_SALT_SIZE)
                     return Convert.ToBase64String(saltBytes);
             }
+
+            if (!allowCreate)
+            {
+                throw new InvalidOperationException(
+                    $"The database at '{dbPath}' has no valid .salt file, so its key cannot be derived. Open it " +
+                    "read-write once (the salt is created on the first open), or restore .salt from a backup. " +
+                    "A read-only open never writes.");
+            }
             
             var newSalt = new byte[CryptoConstants.DATABASE_SALT_SIZE];
             RandomNumberGenerator.Fill(newSalt);
@@ -784,6 +810,10 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
             File.SetAttributes(saltFilePath, FileAttributes.Hidden);
             
             return Convert.ToBase64String(newSalt);
+        }
+        catch (InvalidOperationException)
+        {
+            throw;
         }
         catch (Exception ex)
         {

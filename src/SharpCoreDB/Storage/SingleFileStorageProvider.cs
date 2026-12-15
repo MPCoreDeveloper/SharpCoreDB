@@ -111,6 +111,9 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     private bool _disposed;
     private ScdbFileHeader _header;
 
+    // Issue #675: exclusive, cross-process access to this file, held for as long as the provider is open.
+    private readonly DatabaseFileLock _fileLock;
+
     // AES-256-GCM encryption for the whole single-file database at rest. With the v2 key
     // model, a random per-file data-encryption-key (DEK) encrypts block data AND the metadata
     // regions including the block registry, the free space map, and the WAL when full encryption
@@ -135,13 +138,14 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     /// <param name="mmf">Optional memory-mapped file</param>
     /// <param name="header">File header structure</param>
     private SingleFileStorageProvider(string filePath, DatabaseOptions options, FileStream fileStream, 
-        MemoryMappedFile? mmf, ScdbFileHeader header)
+        MemoryMappedFile? mmf, ScdbFileHeader header, DatabaseFileLock fileLock)
     {
         _filePath = filePath;
         _options = options;
         _fileStream = fileStream;
         _memoryMappedFile = mmf;
         _header = header;
+        _fileLock = fileLock;
         _blockCache = new ConcurrentDictionary<string, BlockMetadata>();
 
         // Resolve the data-encryption-key (raw caller key or password-derived wrapped DEK) and
@@ -455,7 +459,7 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
         ArgumentNullException.ThrowIfNull(options);
-        
+
         options.Validate();
 
         // Ensure .scdb extension
@@ -464,6 +468,32 @@ public sealed class SingleFileStorageProvider : IStorageProvider
             filePath += ".scdb";
         }
 
+        // Issue #675: two processes writing one file silently lose each other's rows (separate block caches, separate
+        // free-space maps, one file), so a database belongs to one process at a time. The lock is taken before the file
+        // is touched; a read-only open passes mayCreate: false because it must not create anything.
+        var fileLock = DatabaseFileLock.Acquire(
+            DatabaseFileLock.ForFile(filePath),
+            filePath,
+            mayCreate: !options.IsReadOnly);
+
+        try
+        {
+            return OpenLocked(filePath, options, fileLock);
+        }
+        catch
+        {
+            // Nothing was opened, so the lock must not be left behind by this attempt.
+            fileLock.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Opens the provider for a caller that already holds the database lock; the returned provider owns it.
+    /// </summary>
+    private static SingleFileStorageProvider OpenLocked(
+        string filePath, DatabaseOptions options, DatabaseFileLock fileLock)
+    {
         // Create or open the file. `CreateImmediately` means "a fresh file when there is none", which used to be decided
         // by asking File.Exists first: that both races another process (the file can appear between the check and the
         // create) and answers a caller who supplies the path whether an arbitrary file exists. The create is attempted
@@ -476,7 +506,20 @@ public sealed class SingleFileStorageProvider : IStorageProvider
         }
 
         FileStream fileStream;
-        if (options.CreateImmediately)
+        if (options.IsReadOnly)
+        {
+            // A read-only open must not create and must not write, so the file has to exist: FileMode.Open reports a
+            // missing one as FileNotFoundException. A File.Exists probe first would be a filesystem oracle (S6549) and
+            // would race a writer that creates or removes the file between the probe and the open.
+            fileStream = new FileStream(
+                filePath,
+                FileMode.Open,
+                FileAccess.Read,
+                options.FileShareMode,
+                bufferSize: 0, // Unbuffered
+                FileOptions.RandomAccess);
+        }
+        else if (options.CreateImmediately)
         {
             try
             {
@@ -535,7 +578,7 @@ public sealed class SingleFileStorageProvider : IStorageProvider
             }
         }
 
-        return new SingleFileStorageProvider(filePath, options, fileStream, mmf, header);
+        return new SingleFileStorageProvider(filePath, options, fileStream, mmf, header, fileLock);
     }
 
     /// <summary>
@@ -583,6 +626,22 @@ public sealed class SingleFileStorageProvider : IStorageProvider
 
         header = LoadHeader(fileStream);
 
+        // A plaintext file cannot honour a password: nothing in it is encrypted, so any password opens it. That is the
+        // other half of GHSA-86xv-48fp-47r6, and it used to be silent. Say so instead of pretending, and name the way
+        // out; a host that must keep serving such a file can set AllowPlaintextFileWithPassword.
+        if (header.EncryptionMode != ScdbFileHeader.ENCRYPTION_MODE_FULL &&
+            (!string.IsNullOrWhiteSpace(options.EncryptionPassword) || options.EncryptionKey is not null) &&
+            !options.AllowPlaintextFileWithPassword)
+        {
+            fileStream.Dispose();
+            throw new InvalidOperationException(
+                $"The single-file database '{Path.GetFileName(filePath)}' is not encrypted, but a password or key was supplied. " +
+                "A plaintext file cannot honour a password - any password opens it (GHSA-86xv-48fp-47r6). " +
+                "Open the file once without a password and run DatabaseFactory.ChangePassword, or rewrite it with " +
+                "StorageFormatSwitcher and EnableEncryption = true, to encrypt it. Set " +
+                "DatabaseOptions.AllowPlaintextFileWithPassword to keep the old behaviour while you migrate.");
+        }
+
         // An encrypted file cannot be opened with encryption switched off, and for most callers the master password is
         // the only key material they pass. A header that says "encrypted" plus a supplied password/key therefore means
         // "open it encrypted" — detection, not a default change: a NEW file still follows options.EnableEncryption
@@ -601,6 +660,13 @@ public sealed class SingleFileStorageProvider : IStorageProvider
         // swapped in with the original preserved as <path>.backup.
         if (header.FormatVersion == 1)
         {
+            if (options.IsReadOnly)
+            {
+                throw new InvalidOperationException(
+                    "This single-file database still uses the legacy format-v1 layout, which is migrated by rewriting the " +
+                    "file. Open it read-write once to migrate it, then it can be opened read-only.");
+            }
+
             fileStream.Dispose();
             var dek = ResolveDataEncryptionKey(options, header);
             MigrateV1ToV2(filePath, options, ref header, dek);
@@ -870,6 +936,14 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
     public async Task WriteBlockAsync(string blockName, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+
+        // Second lock on the read-only mode, at the storage entry point: the engine refuses a write at the statement and
+        // table level, and this makes the provider itself refuse one as well instead of writing into a read-only handle.
+        if (_options.IsReadOnly)
+        {
+            throw new InvalidOperationException(
+                "This database was opened read-only; a write is refused. Open it read-write to modify it.");
+        }
 
         // ✅ Compression: compress before encrypt (ciphertext is incompressible); only compress
         // above the threshold when compression actually reduces size. Encrypt block data at rest
@@ -1982,6 +2056,10 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
 
             try { _writeCts?.Dispose(); } catch { /* best effort */ }
             try { _flushSignal?.Dispose(); } catch { /* best effort */ }
+
+            // Issue #675: release the cross-process lock last, once no handle to the file is left. The lock file stays on
+            // disk on purpose (see DatabaseFileLock) — a stale one blocks nobody.
+            try { _fileLock?.Dispose(); } catch { /* best effort */ }
         }
         catch
         {
