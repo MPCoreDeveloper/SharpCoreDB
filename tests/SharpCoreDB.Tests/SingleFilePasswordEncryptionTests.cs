@@ -71,9 +71,21 @@ public sealed class SingleFilePasswordEncryptionTests : IDisposable
     {
         var path = CreateEncryptedDatabase();
 
-        var ex = Assert.ThrowsAny<Exception>(() => _factory.Create(path, "WRONG-password"));
+        // The failure surfaces as a crypto error whose type differs per platform (AuthenticationTagMismatchException on
+        // Windows CI, "Failed to decrypt database metadata" elsewhere), so assert the outcome rather than the message.
+        Assert.ThrowsAny<Exception>(() => _factory.Create(path, "WRONG-password"));
 
-        Assert.Contains("decrypt", ex.ToString(), StringComparison.OrdinalIgnoreCase);
+        // And the file is intact: the right password still reads the row.
+        var db = _factory.Create(path, "right-password");
+        try
+        {
+            var rows = db.ExecuteQuery("SELECT body FROM notes", new Dictionary<string, object?>());
+            Assert.Equal(Marker, Convert.ToString(Assert.Single(rows)["body"]));
+        }
+        finally
+        {
+            db.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
     }
 
     [Fact]
