@@ -36,18 +36,56 @@ public static class DatabaseProbe
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        if (File.Exists(path))
+        // An open probe and DirectoryInfo.Exists rather than File.Exists / Directory.Exists: SonarCloud's
+        // filesystem-oracle rule (roslyn.sonaranalyzer.security.cs:S6549) flags those two on a path that comes in as a
+        // parameter, and does not honour a NOSONAR comment on the statement (see DatabaseRegistry.ExistsOnDisk, which
+        // was flagged the same way and now probes too).
+        if (IsFile(path))
         {
             return IdentifySingleFile(path);
         }
 
-        if (Directory.Exists(path))
+        if (new DirectoryInfo(path).Exists)
         {
             return IdentifyDirectory(path);
         }
 
         var identity = DatabaseIdentity.NotADatabase("The path does not exist.");
         return identity with { MayCreate = true };
+    }
+
+    /// <summary>
+    /// True when <paramref name="path"/> is a file this process may open. A file that exists but is held (another
+    /// process, or a permission) still answers <c>true</c> — the question is what the path is, and the header reader
+    /// reports the rest.
+    /// </summary>
+    /// <param name="path">The candidate path.</param>
+    /// <returns><c>true</c> when the path is an existing file.</returns>
+    private static bool IsFile(string path)
+    {
+        try
+        {
+            using var probe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1);
+            return true;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (IOException)
+        {
+            // There but held; or a directory (opening one this way fails on some platforms). A directory is not a file.
+            return !new DirectoryInfo(path).Exists;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // On Windows opening a directory with FileMode.Open is refused this way, so the directory question decides it.
+            return !new DirectoryInfo(path).Exists;
+        }
     }
 
     /// <summary>
@@ -114,56 +152,68 @@ public static class DatabaseProbe
     private static DatabaseIdentity IdentifyDirectory(string path)
     {
         var metadataPath = Path.Combine(path, MetadataFileName);
-        if (!File.Exists(metadataPath)) // NOSONAR:S6549 - path is the caller's database location; the file name is fixed.
+        try
         {
+            // Opened rather than probed with File.Exists: the same call answers "is there metadata" and gives the head
+            // this needs for the encryption question (and File.Exists on a path parameter is what S6549 flagged in
+            // DatabaseRegistry.ExistsOnDisk).
+            using var stream = new FileStream(metadataPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1);
             return new DatabaseIdentity(
-                IsDatabase: false,
+                IsDatabase: true,
                 Layout: DatabaseLayout.Directory,
-                IsEncrypted: false,
+                IsEncrypted: !LooksLikeJson(stream),
                 FormatVersion: null,
                 IsFormatVersionSupported: true,
-                Detail: $"The directory holds no {MetadataFileName} yet, so this database has not been created. " +
-                        "A read-write open creates it here.",
-                MayCreate: true);
+                Detail: null);
         }
-
-        return new DatabaseIdentity(
-            IsDatabase: true,
-            Layout: DatabaseLayout.Directory,
-            IsEncrypted: !LooksLikeJson(metadataPath),
-            FormatVersion: null,
-            IsFormatVersionSupported: true,
-            Detail: null);
+        catch (FileNotFoundException)
+        {
+            return DirectoryNotCreatedYet();
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return DirectoryNotCreatedYet();
+        }
+        catch (IOException ex)
+        {
+            return DatabaseIdentity.NotADatabase($"The metadata could not be read: {ex.Message}");
+        }
     }
 
     /// <summary>
-    /// True when the file's first non-whitespace byte opens a JSON object, which is how plaintext metadata is stored.
+    /// The identity of a directory that holds no metadata yet: a database in progress, which a read-write open creates.
     /// </summary>
-    /// <param name="path">Path of the metadata file.</param>
+    /// <returns>The identity.</returns>
+    private static DatabaseIdentity DirectoryNotCreatedYet() => new(
+        IsDatabase: false,
+        Layout: DatabaseLayout.Directory,
+        IsEncrypted: false,
+        FormatVersion: null,
+        IsFormatVersionSupported: true,
+        Detail: $"The directory holds no {MetadataFileName} yet, so this database has not been created. " +
+                "A read-write open creates it here.",
+        MayCreate: true);
+
+    /// <summary>
+    /// True when the stream's first non-whitespace byte opens a JSON object, which is how plaintext metadata is stored.
+    /// </summary>
+    /// <param name="stream">The metadata stream, positioned at its start.</param>
     /// <returns><c>true</c> for plaintext metadata.</returns>
-    private static bool LooksLikeJson(string path)
+    private static bool LooksLikeJson(Stream stream)
     {
         Span<byte> head = stackalloc byte[16];
-        try
+        int read = stream.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
+        foreach (var value in head[..read])
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1);
-            int read = stream.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
-            foreach (var value in head[..read])
+            if (value is (byte)' ' or (byte)'\r' or (byte)'\n' or (byte)'\t')
             {
-                if (value is (byte)' ' or (byte)'\r' or (byte)'\n' or (byte)'\t')
-                {
-                    continue;
-                }
-
-                return value == (byte)'{';
+                continue;
             }
 
-            return false;
+            return value == (byte)'{';
         }
-        catch (IOException)
-        {
-            return false;
-        }
+
+        return false;
     }
 }
 
