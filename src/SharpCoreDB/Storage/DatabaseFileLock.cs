@@ -1,0 +1,156 @@
+using System.Text;
+
+namespace SharpCoreDB.Storage;
+
+/// <summary>
+/// Exclusive, cross-process access to one database, held for the lifetime of an open instance (issue #675).
+/// <para>
+/// Two processes writing one database silently lose data: each keeps its own block cache, free-space map and WAL state,
+/// so the second process writes over the first one's blocks and the first one's committed rows disappear. The operating
+/// system is the arbiter — a lock file opened with <see cref="FileShare.None"/> can only be held once — and the lock is
+/// released by the OS when the process dies, so a lock file left behind afterwards blocks nobody.
+/// </para>
+/// <para>
+/// Within one process the lock is reference counted and keyed by path, so several connections to one database (which the
+/// provider already shares through its pool) and a read-only reader beside a writer keep working.
+/// </para>
+/// </summary>
+internal sealed class DatabaseFileLock : IDisposable
+{
+    private const string DirectoryLockFileName = ".sharpcoredb.lock";
+
+    private static readonly Dictionary<string, Holder> Holders = new(StringComparer.Ordinal);
+    private static readonly Lock Gate = new();
+
+    private sealed class Holder
+    {
+        public FileStream? Stream;
+        public string Path = string.Empty;
+        public int Count;
+    }
+
+    private readonly string _key;
+    private readonly Holder _holder;
+    private bool _released;
+
+    private DatabaseFileLock(string key, Holder holder)
+    {
+        _key = key;
+        _holder = holder;
+    }
+
+    /// <summary>The lock file that guards the single-file database <paramref name="filePath"/> (beside the file).</summary>
+    internal static string ForFile(string filePath) => filePath + ".lock";
+
+    /// <summary>The lock file that guards the database directory <paramref name="directoryPath"/> (inside it).</summary>
+    internal static string ForDirectory(string directoryPath) =>
+        Path.Combine(directoryPath, DirectoryLockFileName);
+    /// <summary>
+    /// Takes the lock on <paramref name="lockPath"/>, or throws when another process holds it.
+    /// </summary>
+    /// <param name="lockPath">Path of the lock file.</param>
+    /// <param name="databaseLabel">Path of the database, used in error messages.</param>
+    /// <param name="mayCreate">
+    /// True for a read-write open, which is allowed to create the lock file. A read-only open passes false: it never
+    /// creates a file, and when no lock file exists nothing has ever been written through this mechanism, so there is
+    /// nothing to contend with either.
+    /// </param>
+    internal static DatabaseFileLock Acquire(string lockPath, string databaseLabel, bool mayCreate)
+    {
+        var key = Normalize(lockPath);
+
+        lock (Gate)
+        {
+            if (Holders.TryGetValue(key, out var existing))
+            {
+                existing.Count++;
+                return new DatabaseFileLock(key, existing);
+            }
+
+            var holder = new Holder { Path = lockPath, Count = 1 };
+
+            if (!mayCreate && !File.Exists(lockPath))
+            {
+                Holders[key] = holder;
+                return new DatabaseFileLock(key, holder);
+            }
+
+            FileStream stream;
+            try
+            {
+                stream = mayCreate
+                    ? new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1)
+                    // Read access is enough to deny shareholders, and it proves this open does not touch the file.
+                    : new FileStream(lockPath, FileMode.Open, FileAccess.Read, FileShare.None, 1);
+            }
+            catch (IOException ex)
+            {
+                throw new InvalidOperationException(
+                    $"The database '{databaseLabel}' is already open by another process. SharpCoreDB gives one process " +
+                    "exclusive access to a database; close it there before opening it here. The operating system " +
+                    "releases the lock when that process exits, so a lock file left behind blocks nobody.", ex);
+            }
+
+            if (mayCreate)
+            {
+                // Diagnostics only: whoever looks at a locked database can see which process holds it.
+                try
+                {
+                    var info = Encoding.UTF8.GetBytes($"pid {Environment.ProcessId} {Environment.ProcessPath}\n");
+                    stream.SetLength(0);
+                    stream.Write(info, 0, info.Length);
+                    stream.Flush();
+                }
+                catch
+                {
+                    // A lock that cannot carry its diagnostics is still a lock.
+                }
+            }
+
+            holder.Stream = stream;
+            Holders[key] = holder;
+            return new DatabaseFileLock(key, holder);
+        }
+    }
+
+    private static string Normalize(string path)
+    {
+        var full = Path.GetFullPath(path);
+        // The same database spelled with different casing is the same database on the default Windows and macOS file
+        // systems; on Linux it is genuinely a different path.
+        return OperatingSystem.IsLinux() ? full : full.ToLowerInvariant();
+    }
+
+    public void Dispose()
+    {
+        if (_released)
+        {
+            return;
+        }
+
+        _released = true;
+
+        lock (Gate)
+        {
+            if (--_holder.Count > 0)
+            {
+                return;
+            }
+
+            Holders.Remove(_key);
+            try
+            {
+                _holder.Stream?.Dispose();
+            }
+            catch
+            {
+                // The lock is released by closing the handle; a failure here cannot keep it held for another process.
+            }
+
+            // The lock file itself is left in place on purpose: deleting it would open a window in which a third
+            // process creates a fresh file and believes it is alone while a second one still holds the old handle.
+        }
+    }
+}
+
+

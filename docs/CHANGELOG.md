@@ -31,6 +31,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`Provider_TwoReadWriteConnections_WithTheSamePassword_ShareOneInstanceAndSeeEachOther`,
   `Provider_TwoReadWriteConnections_WithDifferentPasswords_IsRefused`).
 
+- **One process at a time on a single-file database (#675).** Two processes wrote one `.scdb` file with their own block
+  caches, free-space maps and WAL state, so the second overwrote the first one's blocks and committed rows vanished
+  silently. A `.scdb` file is now guarded by `<file>.lock`, opened with `FileShare.None` for the lifetime of the instance:
+  the second process gets `InvalidOperationException` — *"already open by another process … close it there first"* —
+  instead of corrupting the file. The OS releases the lock when a process exits, so a lock file left behind blocks
+  nobody, and it records the owning pid for diagnosis. Within one process the lock is reference counted per path, so the
+  provider's shared instance and a read-only reader beside a writer keep working; a read-only open never creates the lock
+  file. Directory-layout databases are not covered yet — the lock would have to live inside the directory, which the test
+  suite still deletes under live instances, so that lands with the test cleanup as its own change. Tests:
+  `DatabaseLockTests` (6).
+
 ### Security
 
 - **GHSA-86xv-48fp-47r6 — a single-file database created with a password is now encrypted.** `DatabaseFactory.Create`

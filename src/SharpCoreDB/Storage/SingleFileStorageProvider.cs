@@ -111,6 +111,9 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     private bool _disposed;
     private ScdbFileHeader _header;
 
+    // Issue #675: exclusive, cross-process access to this file, held for as long as the provider is open.
+    private readonly DatabaseFileLock _fileLock;
+
     // AES-256-GCM encryption for the whole single-file database at rest. With the v2 key
     // model, a random per-file data-encryption-key (DEK) encrypts block data AND the metadata
     // regions including the block registry, the free space map, and the WAL when full encryption
@@ -135,13 +138,14 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     /// <param name="mmf">Optional memory-mapped file</param>
     /// <param name="header">File header structure</param>
     private SingleFileStorageProvider(string filePath, DatabaseOptions options, FileStream fileStream, 
-        MemoryMappedFile? mmf, ScdbFileHeader header)
+        MemoryMappedFile? mmf, ScdbFileHeader header, DatabaseFileLock fileLock)
     {
         _filePath = filePath;
         _options = options;
         _fileStream = fileStream;
         _memoryMappedFile = mmf;
         _header = header;
+        _fileLock = fileLock;
         _blockCache = new ConcurrentDictionary<string, BlockMetadata>();
 
         // Resolve the data-encryption-key (raw caller key or password-derived wrapped DEK) and
@@ -455,7 +459,7 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
         ArgumentNullException.ThrowIfNull(options);
-        
+
         options.Validate();
 
         // Ensure .scdb extension
@@ -464,6 +468,32 @@ public sealed class SingleFileStorageProvider : IStorageProvider
             filePath += ".scdb";
         }
 
+        // Issue #675: two processes writing one file silently lose each other's rows (separate block caches, separate
+        // free-space maps, one file), so a database belongs to one process at a time. The lock is taken before the file
+        // is touched; a read-only open passes mayCreate: false because it must not create anything.
+        var fileLock = DatabaseFileLock.Acquire(
+            DatabaseFileLock.ForFile(filePath),
+            filePath,
+            mayCreate: !options.IsReadOnly);
+
+        try
+        {
+            return OpenLocked(filePath, options, fileLock);
+        }
+        catch
+        {
+            // Nothing was opened, so the lock must not be left behind by this attempt.
+            fileLock.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Opens the provider for a caller that already holds the database lock; the returned provider owns it.
+    /// </summary>
+    private static SingleFileStorageProvider OpenLocked(
+        string filePath, DatabaseOptions options, DatabaseFileLock fileLock)
+    {
         // Create or open the file. `CreateImmediately` means "a fresh file when there is none", which used to be decided
         // by asking File.Exists first: that both races another process (the file can appear between the check and the
         // create) and answers a caller who supplies the path whether an arbitrary file exists. The create is attempted
@@ -548,7 +578,7 @@ public sealed class SingleFileStorageProvider : IStorageProvider
             }
         }
 
-        return new SingleFileStorageProvider(filePath, options, fileStream, mmf, header);
+        return new SingleFileStorageProvider(filePath, options, fileStream, mmf, header, fileLock);
     }
 
     /// <summary>
@@ -2026,6 +2056,10 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
 
             try { _writeCts?.Dispose(); } catch { /* best effort */ }
             try { _flushSignal?.Dispose(); } catch { /* best effort */ }
+
+            // Issue #675: release the cross-process lock last, once no handle to the file is left. The lock file stays on
+            // disk on purpose (see DatabaseFileLock) — a stale one blocks nobody.
+            try { _fileLock?.Dispose(); } catch { /* best effort */ }
         }
         catch
         {
