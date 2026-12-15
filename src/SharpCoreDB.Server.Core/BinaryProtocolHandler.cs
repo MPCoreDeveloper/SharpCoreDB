@@ -470,6 +470,12 @@ public sealed class BinaryProtocolHandler(
             _metricsCollector.RecordFailedRequest($"binary/{messageName}", "INTERNAL_ERROR");
             _logger.LogError(ex, "Error processing message type {Type}", (char)message.Type);
             await writer.WriteErrorResponseAsync("XX000", "internal error", cancellationToken);
+
+            // A simple query always ends in ReadyForQuery, an error included; without it the client waits for ever.
+            if (message.Type == (byte)'Q')
+            {
+                await writer.WriteReadyForQueryAsync('I', cancellationToken);
+            }
         }
     }
 
@@ -558,7 +564,7 @@ public sealed class BinaryProtocolHandler(
                     // Send data rows
                     foreach (var row in result)
                     {
-                        var values = row.Values.Select(v => Encoding.UTF8.GetBytes(v?.ToString() ?? "")).ToArray();
+                        var values = row.Values.Select(TextValue).ToArray();
                         await writer.WriteDataRowAsync(values, cancellationToken);
                     }
                 }
@@ -767,7 +773,7 @@ public sealed class BinaryProtocolHandler(
                 {
                     foreach (var row in result)
                     {
-                        var values = row.Values.Select(v => Encoding.UTF8.GetBytes(v?.ToString() ?? "")).ToArray();
+                        var values = row.Values.Select(TextValue).ToArray();
                         await writer.WriteDataRowAsync(values, cancellationToken);
                     }
                 }
@@ -935,15 +941,20 @@ public sealed class BinaryProtocolHandler(
         foreach (var row in rows)
         {
             var values = columns
-                .Select(col => row.TryGetValue(col, out var v) && v is not null
-                    ? Encoding.UTF8.GetBytes(v.ToString())
-                    : null)
+                .Select(col => row.TryGetValue(col, out var v) ? TextValue(v) : null)
                 .ToArray();
             await writer.WriteDataRowAsync(values, cancellationToken);
         }
 
         await writer.WriteCommandCompleteAsync($"SELECT {rows.Count}", cancellationToken);
     }
+
+    /// <summary>
+    /// A value in the text format of a DataRow cell; <see langword="null"/> for SQL NULL, which the writer sends as
+    /// length -1 so a client can tell it from an empty string.
+    /// </summary>
+    private static byte[]? TextValue(object? value)
+        => value is null or DBNull ? null : Encoding.UTF8.GetBytes(value.ToString() ?? string.Empty);
 
     private static bool IsRowReturningStatement(string sql)
     {
@@ -1350,9 +1361,9 @@ public sealed class BinaryProtocolWriter(Stream stream) : IDisposable
     }
 
     /// <summary>
-    /// Writes a data row message.
+    /// Writes a data row message. A <see langword="null"/> cell is SQL NULL, sent as length -1 with no bytes.
     /// </summary>
-    public async Task WriteDataRowAsync(byte[][] values, CancellationToken cancellationToken = default)
+    public async Task WriteDataRowAsync(byte[]?[] values, CancellationToken cancellationToken = default)
     {
         using var memory = new MemoryStream();
         var buffer = new byte[4];
@@ -1361,9 +1372,12 @@ public sealed class BinaryProtocolWriter(Stream stream) : IDisposable
 
         foreach (var value in values)
         {
-            BinaryPrimitives.WriteInt32BigEndian(buffer, value.Length);
+            BinaryPrimitives.WriteInt32BigEndian(buffer, value?.Length ?? -1);
             await memory.WriteAsync(buffer.AsMemory(0, 4), cancellationToken);
-            await memory.WriteAsync(value.AsMemory(), cancellationToken);
+            if (value is not null)
+            {
+                await memory.WriteAsync(value.AsMemory(), cancellationToken);
+            }
         }
 
         await WriteMessageAsync((byte)'D', memory.ToArray(), cancellationToken);
