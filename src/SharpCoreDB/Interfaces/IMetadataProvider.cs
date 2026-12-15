@@ -19,6 +19,16 @@ public interface IMetadataProvider
     IReadOnlyList<ColumnInfo> GetColumns(string tableName) => [];
 
     /// <summary>
+    /// Gets a table's indexes — the primary key and every declared index, one record per indexed column, read from the
+    /// <b>persisted</b> catalogue so a handle opened after a restart answers the same thing (issue #676: the ADO.NET
+    /// <c>Indexes</c> collection used to throw while <c>information_schema.indexes</c> answered).
+    /// Default interface implementation returns an empty list.
+    /// </summary>
+    /// <param name="tableName">The table name.</param>
+    /// <returns>One record per indexed column, the key first.</returns>
+    IReadOnlyList<IndexDescriptor> GetIndexes(string tableName) => [];
+
+    /// <summary>
     /// Gets a table's constraints — primary key, unique, NOT NULL, CHECK and FOREIGN KEY, with the referenced
     /// table/column and the referential actions (issue #574: the ADO.NET provider and the network protocols could
     /// not describe a foreign key or a CHECK constraint at all, so a schema tool had to mark its DDL "approximate").

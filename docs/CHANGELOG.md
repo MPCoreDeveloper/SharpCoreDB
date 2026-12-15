@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Schema collections a tool asks for first (#676, item 1).** `GetSchema("Indexes")` and `GetSchema("DataTypes")` threw
+  `ArgumentException`, and `GetSchema("Columns")` without a table restriction returned zero rows, so a tool could not list
+  a database it had not opened before. `Indexes` now reports the key and every declared index from the same catalogue
+  `information_schema.indexes` answers from — so both surfaces agree, and a handle opened after a restart reports the same
+  indexes — `DataTypes` lists the DDL types with their CLR type and create format, `Columns` without a restriction covers
+  every table and view, and `MetaDataCollections` advertises both new collections so a tool discovers them. Tests:
+  `SchemaCollectionsTests` (9).
+
 - **A read-only mode that never writes, and that reads current data.** `DatabaseFactory.Create(path, password,
   isReadOnly: true)` — and `ReadOnly=true` in an ADO.NET connection string — opens a database for reading only: every
   write statement is refused, the directory and the `.salt` are not created, a single-file database is opened with
