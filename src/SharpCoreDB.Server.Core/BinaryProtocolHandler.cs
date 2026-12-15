@@ -508,6 +508,12 @@ public sealed class BinaryProtocolHandler(
 
         // Each statement of the text gets its own result and CommandComplete, as in PostgreSQL; an error ends the
         // query, the statements after it unrun, and one ReadyForQuery closes it either way.
+        // A simple query may change what a described portal's SELECT would read; its kept rows go.
+        if (_preparedStatements.TryGetValue(session.SessionId.GetHashCode(), out var prepared))
+        {
+            ForgetDescribedRows(prepared);
+        }
+
         var statements = SqlStatementSplitter.Split(queryText);
         if (statements.Count == 0)
         {
@@ -709,6 +715,7 @@ public sealed class BinaryProtocolHandler(
             portal.BoundPortalName = portalName;
             portal.Parameters = parameters.Count > 0 ? parameters : null;
             portal.ResultFormats = resultFormats;
+            portal.DescribedRows = null; // read with the previous binding's parameters
         }
 
         await writer.WriteBindCompleteAsync(cancellationToken);
@@ -737,6 +744,10 @@ public sealed class BinaryProtocolHandler(
             await writer.WriteErrorResponseAsync("26000", "prepared statement does not exist", cancellationToken);
             return;
         }
+
+        // The rows Describe read for this portal, used once; this Execute may change what any other portal's would be.
+        var describedRows = portal.DescribedRows;
+        ForgetDescribedRows(statements!);
 
         // Enforce per-tenant request rate/batch and storage quota
         if (_tenantQuotaEnforcementService is not null)
@@ -784,21 +795,8 @@ public sealed class BinaryProtocolHandler(
             var parameters = portal.Parameters ?? new Dictionary<string, object?>();
             if (IsRowReturningStatement(sql))
             {
-                var result = connection.Database.ExecuteQuery(sql, parameters);
-
-                // Row-level policy: filter results by tenant discriminator
-                if (_rowLevelPolicyEngine is not null && result.Count > 0)
-                {
-                    var queryTable = ExtractSelectTable(sql);
-                    if (queryTable is not null)
-                    {
-                        result = _rowLevelPolicyEngine.FilterRows(
-                            session.DatabaseInstance.Configuration.Name,
-                            queryTable,
-                            session.TenantId,
-                            result);
-                    }
-                }
+                // A SELECT Describe already ran is not run again.
+                var result = describedRows ?? QueryPortal(session, connection.Database, sql, parameters);
 
                 if (result.Count > 0)
                 {
@@ -927,11 +925,17 @@ public sealed class BinaryProtocolHandler(
 
         if (portal is not null && portal.Sql.Trim().StartsWith("SELECT", StringComparison.OrdinalIgnoreCase))
         {
-            // Try to describe the result columns by running a dry query
+            // The columns come from running the SELECT; a portal keeps the rows for its Execute, so it runs once. A
+            // statement is not bound yet, so its run only describes it.
             try
             {
                 await using var connection = await session.DatabaseInstance.GetConnectionAsync(cancellationToken);
-                var result = connection.Database.ExecuteQuery(portal.Sql, portal.Parameters ?? new Dictionary<string, object?>());
+                var result = QueryPortal(session, connection.Database, portal.Sql.Trim(), portal.Parameters ?? new Dictionary<string, object?>());
+                if (kind == 'P')
+                {
+                    portal.DescribedRows = result;
+                }
+
                 if (result.Count > 0)
                 {
                     await writer.WriteRowDescriptionAsync(ResultFields(result, formats), cancellationToken);
@@ -999,6 +1003,41 @@ public sealed class BinaryProtocolHandler(
         }
 
         await writer.WriteCommandCompleteAsync($"SELECT {rows.Count}", cancellationToken);
+    }
+
+    /// <summary>
+    /// Runs a portal's SELECT and keeps only the rows the session's tenant may see: one path for Describe, which keeps
+    /// the rows for Execute, and Execute, so both see the same rows.
+    /// </summary>
+    private List<Dictionary<string, object>> QueryPortal(
+        ClientSession session, SharpCoreDB.Interfaces.IDatabase database, string sql, Dictionary<string, object?> parameters)
+    {
+        var result = database.ExecuteQuery(sql, parameters);
+
+        // Row-level policy: filter results by tenant discriminator
+        if (_rowLevelPolicyEngine is not null && result.Count > 0)
+        {
+            var queryTable = ExtractSelectTable(sql);
+            if (queryTable is not null)
+            {
+                result = _rowLevelPolicyEngine.FilterRows(
+                    session.DatabaseInstance.Configuration.Name,
+                    queryTable,
+                    session.TenantId,
+                    result);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>Lets go of every portal's described rows: a statement the session runs may change what they would be.</summary>
+    private static void ForgetDescribedRows(Dictionary<string, PreparedPortal> statements)
+    {
+        foreach (var portal in statements.Values)
+        {
+            portal.DescribedRows = null;
+        }
     }
 
     /// <summary>
@@ -1676,4 +1715,10 @@ internal sealed class PreparedPortal(string sql)
     /// The result format codes Bind asked for: none (every column text), one (every column) or one per column.
     /// </summary>
     public IReadOnlyList<short> ResultFormats { get; set; } = [];
+
+    /// <summary>
+    /// The rows Describe read to learn the portal's columns, kept for its Execute so the SELECT runs once. Null until
+    /// Describe runs it, and again after a Bind or any other statement of the session.
+    /// </summary>
+    public List<Dictionary<string, object>>? DescribedRows { get; set; }
 }
