@@ -132,7 +132,10 @@ services:
         $tcp.Connect('localhost', 5001)
         $connected = $tcp.Connected
         $tcp.Dispose()
-        Add-Result -Check 'gRPC port 5001 reachable' -Passed $connected -Details ($connected ? 'TCP connect ok' : 'TCP connect failed')
+        # if/else rather than the PowerShell 7 ternary: this script is also run from Windows PowerShell 5.1, where the
+        # ternary is a parse error that stops the whole file before a single check runs.
+        $connectDetails = if ($connected) { 'TCP connect ok' } else { 'TCP connect failed' }
+        Add-Result -Check 'gRPC port 5001 reachable' -Passed $connected -Details $connectDetails
     }
     catch {
         Add-Result -Check 'gRPC port 5001 reachable' -Passed $false -Details $_.Exception.Message
@@ -150,7 +153,8 @@ services:
     $logs = & docker logs sharpcoredb-server --tail 300 2>&1 | Out-String
     $dbNames = @('master', 'model', 'msdb', 'tempdb', 'appdb')
     $missing = @($dbNames | Where-Object { $logs -notmatch [Regex]::Escape($_) })
-    Add-Result -Check 'Configured databases initialized' -Passed ($missing.Count -eq 0) -Details (($missing.Count -eq 0) ? 'all found' : ("missing: $($missing -join ', ')"))
+    $missingDetails = if ($missing.Count -eq 0) { 'all found' } else { "missing: $($missing -join ', ')" }
+    Add-Result -Check 'Configured databases initialized' -Passed ($missing.Count -eq 0) -Details $missingDetails
 
     Write-Step 'Test summary'
     $results | Format-Table -AutoSize
