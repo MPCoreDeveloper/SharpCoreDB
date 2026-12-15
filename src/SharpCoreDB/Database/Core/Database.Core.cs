@@ -72,6 +72,10 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
     // Null when using legacy directory-based storage (IStorage)
     // Non-null when using modern SCDB single-file storage
     private readonly IStorageProvider? _storageProvider;
+
+    // Issue #675: the process-level lock of a directory-layout database, so two processes cannot write one database.
+    // Null for the single-file layout (its provider holds the lock) and for a lock-free read-only open.
+    private DatabaseFileLock? _databaseFileLock;
     
     // ✅ UNIFIED: Replace GroupCommitWAL with IStorageEngine
     // This single abstraction handles all data persistence including WAL
@@ -175,6 +179,18 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         if (!isReadOnly)
         {
             Directory.CreateDirectory(_dbPath);
+        }
+
+        // Issue #675, directory layout: the same one-writer-per-database guarantee the single-file layout gets from its
+        // lock. The lock file sits beside the directory (see DatabaseFileLock.ForDirectory), so it cannot make
+        // Directory.Delete on an open database fail; a read-only open takes the shared holder when one exists and never
+        // creates the file.
+        if (storageProvider is null)
+        {
+            _databaseFileLock = DatabaseFileLock.Acquire(
+                DatabaseFileLock.ForDirectory(_dbPath),
+                _dbPath,
+                mayCreate: !isReadOnly);
         }
 
         var crypto = services.GetRequiredService<ICryptoService>();
@@ -1094,6 +1110,11 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         // flush goes through the same cached write handles — so a handle can be re-opened during the loop above and
         // must not outlive the dispose. This is what keeps `<table>.dat`/`<table>.ovf` free for a directory rename.
         (storage as Services.Storage)?.CloseReadHandles();
+
+        // Issue #675: the database is closed, so the process-level lock goes with it. Released last, after every table
+        // and storage engine above, so another process cannot take the database while this one is still flushing.
+        _databaseFileLock?.Dispose();
+        _databaseFileLock = null;
     }
 
     /// <summary>

@@ -17,8 +17,6 @@ namespace SharpCoreDB.Storage;
 /// </summary>
 internal sealed class DatabaseFileLock : IDisposable
 {
-    private const string DirectoryLockFileName = ".sharpcoredb.lock";
-
     private static readonly Dictionary<string, Holder> Holders = new(StringComparer.Ordinal);
     private static readonly Lock Gate = new();
 
@@ -30,10 +28,10 @@ internal sealed class DatabaseFileLock : IDisposable
     }
 
     private readonly string _key;
-    private readonly Holder _holder;
+    private readonly Holder? _holder;
     private bool _released;
 
-    private DatabaseFileLock(string key, Holder holder)
+    private DatabaseFileLock(string key, Holder? holder)
     {
         _key = key;
         _holder = holder;
@@ -42,9 +40,20 @@ internal sealed class DatabaseFileLock : IDisposable
     /// <summary>The lock file that guards the single-file database <paramref name="filePath"/> (beside the file).</summary>
     internal static string ForFile(string filePath) => filePath + ".lock";
 
-    /// <summary>The lock file that guards the database directory <paramref name="directoryPath"/> (inside it).</summary>
-    internal static string ForDirectory(string directoryPath) =>
-        Path.Combine(directoryPath, DirectoryLockFileName);
+    /// <summary>
+    /// The lock file that guards the database directory <paramref name="directoryPath"/>. It sits <em>beside</em> the
+    /// directory (<c>app.lock</c> for <c>app/</c>) rather than inside it: a lock inside would make
+    /// <c>Directory.Delete(path, true)</c> fail for every caller that removes a database it has open — this repository's
+    /// own tests among them — and a backup that copies the directory would copy the lock too.
+    /// </summary>
+    internal static string ForDirectory(string directoryPath)
+    {
+        var full = Path.GetFullPath(directoryPath)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var parent = Path.GetDirectoryName(full);
+        return Path.Combine(parent ?? full, Path.GetFileName(full) + ".lock");
+    }
+
     /// <summary>
     /// Takes the lock on <paramref name="lockPath"/>, or throws when another process holds it.
     /// </summary>
@@ -71,8 +80,11 @@ internal sealed class DatabaseFileLock : IDisposable
 
             if (!mayCreate && !File.Exists(lockPath))
             {
-                Holders[key] = holder;
-                return new DatabaseFileLock(key, holder);
+                // Nothing has ever been written through this mechanism, so there is nothing to contend with — and a
+                // read-only open must not create the file. It must not register a holder either: a registered holder
+                // that owns no handle made a later read-write open in the same process join it, so the writer held no
+                // operating-system lock at all (found while extending the lock to the directory layout).
+                return new DatabaseFileLock(key, holder: null);
             }
 
             FileStream stream;
@@ -129,6 +141,11 @@ internal sealed class DatabaseFileLock : IDisposable
         }
 
         _released = true;
+
+        if (_holder is null)
+        {
+            return;
+        }
 
         lock (Gate)
         {

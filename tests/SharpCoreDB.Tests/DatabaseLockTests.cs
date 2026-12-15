@@ -163,4 +163,75 @@ public sealed class DatabaseLockTests : IDisposable
         var content = File.ReadAllText(lockPath);
         Assert.Contains($"pid {Environment.ProcessId} ", content, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task Directory_TakesALockBesideTheDirectory()
+    {
+        var path = Path.Combine(_root, "directory-db");
+        var db = _factory.Create(path, "lock-password");
+        await db.DisposeAsync();
+
+        // Beside, not inside: a lock file inside the directory would make `Directory.Delete(path, true)` fail on a
+        // database that is open, and a backup that copies the directory would copy the lock with it.
+        Assert.True(File.Exists(path + ".lock"));
+        Assert.True(Directory.Exists(path));
+        Assert.False(File.Exists(Path.Combine(path, ".sharpcoredb.lock")));
+    }
+
+    [Fact]
+    public async Task Directory_HeldByAnotherProcess_IsRefused()
+    {
+        var path = Path.Combine(_root, "directory-held");
+        var db = _factory.Create(path, "lock-password");
+        await db.DisposeAsync();
+
+        using var holder = HoldLikeAnotherProcess(path + ".lock");
+
+        var ex = Assert.ThrowsAny<InvalidOperationException>(() => _factory.Create(path, "lock-password"));
+        Assert.Contains("already open by another process", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Directory_ReadOnlyOpen_DoesNotCreateALockFile()
+    {
+        var path = Path.Combine(_root, "directory-readonly");
+        var db = _factory.Create(path, "lock-password");
+        db.ExecuteSQL("CREATE TABLE notes (id INTEGER PRIMARY KEY)");
+        await db.DisposeAsync();
+        File.Delete(path + ".lock");
+
+        var reader = _factory.Create(path, "lock-password", isReadOnly: true);
+        await reader.DisposeAsync();
+
+        Assert.False(File.Exists(path + ".lock"), "a read-only open must not create a lock file");
+    }
+
+    [Fact]
+    public async Task Directory_WriterAfterALockFreeReadOnlyOpen_ReallyHoldsTheLock()
+    {
+        // Found while adding this lock: a read-only open that found no lock file registered a holder owning no handle, so
+        // the read-write open after it joined that holder and held no operating-system lock at all.
+        var path = Path.Combine(_root, "directory-late-writer");
+        var db = _factory.Create(path, "lock-password");
+        await db.DisposeAsync();
+        File.Delete(path + ".lock");
+
+        var reader = _factory.Create(path, "lock-password", isReadOnly: true);
+        await reader.DisposeAsync();
+
+        var writer = _factory.Create(path, "lock-password");
+        try
+        {
+            using var rival = new FileStream(path + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            Assert.Fail("the writer holds no lock: another handle could take the lock file");
+        }
+        catch (IOException)
+        {
+            // Expected: the writer holds the file with FileShare.None.
+        }
+        finally
+        {
+            await writer.DisposeAsync();
+        }
+    }
 }

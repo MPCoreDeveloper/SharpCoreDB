@@ -40,62 +40,47 @@ public sealed class SingleFileWriteTests : IDisposable
     private long FileSize => new FileInfo(_scdbPath).Length;
 
     [Fact]
-    public void SameLengthUpdate_OverwritesInPlace_FileDoesNotGrow()
+    public async Task SameLengthUpdate_OverwritesInPlace_FileDoesNotGrow()
     {
-        var db = CreateScdb();
-        try
+        // `await using`, not the sync Dispose: the single-file provider releases its file handles (and the database
+        // lock, issue #675) in DisposeAsync, so a sync Dispose can leave the lock behind for the next open in this
+        // process. The test only passed because the Batched runner usually gave it a fresh process.
+        await using var db = CreateScdb();
+
+        // Single-digit integer column: every update serializes to the same JSON byte length,
+        // so the block is overwritten at its existing offset (no relocation / no growth).
+        db.ExecuteSQL("CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)");
+        db.ExecuteSQL("INSERT INTO t VALUES (1, 0)");
+        db.ExecuteSQL("INSERT INTO t VALUES (2, 0)");
+
+        long sizeAfterInsert = FileSize;
+        Assert.True(sizeAfterInsert > 0);
+
+        for (int i = 0; i <= 9; i++)
         {
-            // Single-digit integer column: every update serializes to the same JSON byte length,
-            // so the block is overwritten at its existing offset (no relocation / no growth).
-            db.ExecuteSQL("CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)");
-            db.ExecuteSQL("INSERT INTO t VALUES (1, 0)");
-            db.ExecuteSQL("INSERT INTO t VALUES (2, 0)");
-
-            long sizeAfterInsert = FileSize;
-            Assert.True(sizeAfterInsert > 0);
-
-            for (int i = 0; i <= 9; i++)
-            {
-                db.ExecuteSQL($"UPDATE t SET val = {i} WHERE id = 1");
-            }
-
-            Assert.Equal(sizeAfterInsert, FileSize);
-
-            var row = db.ExecuteQuery("SELECT * FROM t WHERE id = 1");
-            Assert.Single(row);
-            Assert.Equal(9, Convert.ToInt32(row[0]["val"]));
+            db.ExecuteSQL($"UPDATE t SET val = {i} WHERE id = 1");
         }
-        finally
-        {
-            (db as IDisposable)?.Dispose();
-        }
+
+        Assert.Equal(sizeAfterInsert, FileSize);
+
+        var row = db.ExecuteQuery("SELECT * FROM t WHERE id = 1");
+        Assert.Single(row);
+        Assert.Equal(9, Convert.ToInt32(row[0]["val"]));
     }
 
     [Fact]
-    public void Update_ValueSurvivesReopen()
+    public async Task Update_ValueSurvivesReopen()
     {
-        var db = CreateScdb();
-        try
+        await using (var db = CreateScdb())
         {
             db.ExecuteSQL("CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)");
             db.ExecuteSQL("INSERT INTO t VALUES (1, 0)");
             db.ExecuteSQL("UPDATE t SET val = 42 WHERE id = 1");
         }
-        finally
-        {
-            (db as IDisposable)?.Dispose();
-        }
 
-        var db2 = CreateScdb();
-        try
-        {
-            var row = db2.ExecuteQuery("SELECT * FROM t WHERE id = 1");
-            Assert.Single(row);
-            Assert.Equal(42, Convert.ToInt32(row[0]["val"]));
-        }
-        finally
-        {
-            (db2 as IDisposable)?.Dispose();
-        }
+        await using var db2 = CreateScdb();
+        var row = db2.ExecuteQuery("SELECT * FROM t WHERE id = 1");
+        Assert.Single(row);
+        Assert.Equal(42, Convert.ToInt32(row[0]["val"]));
     }
 }
