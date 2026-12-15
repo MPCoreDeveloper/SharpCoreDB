@@ -277,9 +277,20 @@ public partial class SqlParser
     /// <param name="parts">The parsed SQL parts.</param>
     /// <param name="noEncrypt">If true, bypasses encryption for this query.</param>
     /// <returns>A list of dictionaries representing the query results.</returns>
-    private List<Dictionary<string, object>> ExecuteQueryInternal(string sql, string[] parts, bool noEncrypt = false)
+    private List<Dictionary<string, object>> ExecuteQueryInternal(
+        string sql, string[] parts, bool noEncrypt = false, Dictionary<string, object?>? parameters = null)
     {
         if (parts.Length == 0) return [];
+
+        // Issue #674 step 1 covers the SELECT path only: every other statement keeps the behaviour it had, with the
+        // values rendered into the text (writes are the next step of that issue).
+        if (parameters is { Count: > 0 } &&
+            !string.Equals(parts[0], SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
+        {
+            sql = SqlParser.BindParameters(sql, parameters);
+            parts = SqlLiteralScanner.SplitStatement(sql);
+            parameters = null;
+        }
 
         // ─── PRAGMA table_info(name) ──────────────────────────────────────
         // SQLite's schema probe (and FluentMigrator's ColumnExists / DefaultValueExists). Issue #546: directory
@@ -297,7 +308,7 @@ public partial class SqlParser
         }
 
         if (string.Equals(parts[0], SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
-            return ExecuteSelectQuery(sql, parts, noEncrypt);
+            return ExecuteSelectQuery(sql, parts, noEncrypt, parameters);
         _pendingQueryResults = [];
         ExecuteInternal(sql, parts, wal: null, noEncrypt: noEncrypt);
         return _pendingQueryResults is { Count: > 0 } ? [.. _pendingQueryResults] : [];
@@ -947,9 +958,21 @@ public partial class SqlParser
     /// ✅ MODERNIZED: Uses modern C# 15 patterns.
     /// </summary>
 #pragma warning disable S1172 // Remove unused method parameter
-    private List<Dictionary<string, object>> ExecuteSelectQuery(string sql, string[] parts, bool noEncrypt)
+    private List<Dictionary<string, object>> ExecuteSelectQuery(
+        string sql, string[] parts, bool noEncrypt, Dictionary<string, object?>? parameters = null)
 #pragma warning restore S1172
     {
+        // Issue #674 step 1: keep the template (with its `@name` placeholders) and the dictionary, and bind the values
+        // into the text only for the paths that still need them (everything below and the documented fallback). The
+        // typed route uses the template, so a value is never parser input.
+        var templateSql = sql;
+        var typedParameters = parameters is { Count: > 0 } ? parameters : null;
+        if (typedParameters is not null)
+        {
+            sql = SqlParser.BindParameters(sql, typedParameters);
+            parts = SqlLiteralScanner.SplitStatement(sql);
+        }
+
         // SQLite has no OFFSET without LIMIT. Returning the first page instead of failing made a paged read
         // silently repeat page 1 (issue #546): a client asked for rows after the first page and got the first one.
         if (OffsetWithoutLimitRegex.IsMatch(sql) && !HasLimitKeyword(parts))
@@ -1022,34 +1045,8 @@ public partial class SqlParser
             part.StartsWith("GROUP_CONCAT", StringComparison.OrdinalIgnoreCase) ||
             part.StartsWith("STRING_AGG", StringComparison.OrdinalIgnoreCase));
 
-        if (hasActualParameters || hasSubquery || hasAstOnlySelectItem)
-        {
-            // Strict: this path executes the tree the parser returns, so anything the parser could not read in full
-            // must be refused instead of being dropped (issue #685). The lenient overload stays for callers that fall
-            // back to another strategy when the AST is unusable.
-            var ast = ParseStrictWithEnhancedParser(sql);
-            if (ast is SelectNode selectNode)
-            {
-                var executor = new AstExecutor(this.tables, noEncrypt);
-                return executor.ExecuteSelect(selectNode);
-            }
-
-            if (ast is SetOperationNode setOperationNode)
-            {
-                var executor = new AstExecutor(this.tables, noEncrypt);
-                return executor.ExecuteSetOperation(setOperationNode);
-            }
-
-            throw new SqlSyntaxException(
-                $"Parsed statement is a {ast.GetType().Name}, not a query this path can run: {sql}",
-                sql);
-        }
-
-        // Extract table name
-        var tableName = ExtractMainTableNameFromSql(sql, 0);
-
-        // ✅ Backwards-compatible routing:
-        // JOIN queries stay on legacy path for full backwards compatibility with existing tests/users.
+        // ✅ Backwards-compatible routing: JOIN queries stay on the legacy path (the join executor is the reference
+        // implementation for aliases, outer-join null templates and expression ON clauses).
         var hasJoin = parts.Any(p =>
             p.Equals("JOIN", StringComparison.OrdinalIgnoreCase) ||
             p.Equals("LEFT", StringComparison.OrdinalIgnoreCase) ||
@@ -1057,6 +1054,55 @@ public partial class SqlParser
             p.Equals("INNER", StringComparison.OrdinalIgnoreCase) ||
             p.Equals("FULL", StringComparison.OrdinalIgnoreCase) ||
             p.Equals("CROSS", StringComparison.OrdinalIgnoreCase));
+
+        // Issue #674 step 1: a parameterised SELECT that is not a JOIN is evaluated from the TEMPLATE with the
+        // dictionary, so no value ever becomes parser input. A statement the parser cannot read falls back to the
+        // rendered text below (the documented fallback), and a JOIN keeps the legacy path. A positional `?` also keeps
+        // the binder: the evaluator resolves parameters by name, and the binder is what numbers the placeholders.
+        bool typedByParameters = typedParameters is not null &&
+                                 !hasJoin && !hasSubquery && !hasAstOnlySelectItem &&
+                                 !templateSql.Contains('?', StringComparison.Ordinal) &&
+                                 !HasValuesInList(templateSql);
+
+        if (hasActualParameters || hasSubquery || hasAstOnlySelectItem || typedByParameters)
+        {
+            var parseText = typedByParameters ? templateSql : sql;
+            SqlNode? ast = null;
+            var typedParseFailed = false;
+            try
+            {
+                // Strict: this path executes the tree the parser returns, so anything the parser could not read in
+                // full must be refused instead of being dropped (issue #685). The lenient overload stays for callers
+                // that fall back to another strategy when the AST is unusable.
+                ast = ParseStrictWithEnhancedParser(parseText);
+            }
+            catch (SqlSyntaxException) when (typedByParameters)
+            {
+                typedParseFailed = true;
+            }
+
+            if (!typedParseFailed && ast is not null)
+            {
+                if (ast is SelectNode selectNode)
+                {
+                    var executor = new AstExecutor(this.tables, noEncrypt, typedByParameters ? typedParameters : null);
+                    return executor.ExecuteSelect(selectNode);
+                }
+
+                if (ast is SetOperationNode setOperationNode)
+                {
+                    var executor = new AstExecutor(this.tables, noEncrypt, typedByParameters ? typedParameters : null);
+                    return executor.ExecuteSetOperation(setOperationNode);
+                }
+
+                throw new SqlSyntaxException(
+                    $"Parsed statement is a {ast.GetType().Name}, not a query this path can run: {parseText}",
+                    parseText);
+            }
+        }
+
+        // Extract table name
+        var tableName = ExtractMainTableNameFromSql(sql, 0);
 
         // Preserve backward-compatible JOIN behavior via legacy JoinExecutor path.
         if (hasJoin)

@@ -21,8 +21,10 @@ statement here is pinned by a test; the file names are given so you can check.
 
 - **Named**: `@name` — `cmd.Parameters.Add(new SharpCoreDBParameter("@name", value))`, and the same shape for
   `ExecuteSQL(sql, Dictionary<string, object?>)`. A key may be given with or without its `@`.
-- The engine's binder renders a bound value as a SQL literal internally, which is why a value containing a quote or a line
-  break is safe but cannot be the *only* thing you rely on for assurance — see issue #674 for that work.
+- On a `SELECT` the value is not rendered into the statement any more (issue #674, step 1): the template keeps the
+  `@name` placeholder and the evaluator resolves it by name. A `JOIN`, a positional `?`, `IN (VALUES (…))`, a write
+  statement and a statement the parser cannot read still go through the binder, so treat binding as the correct API for
+  every case rather than as an assurance for all of them yet.
 
 Reader tips: `PRAGMA table_info(t)` and `SELECT * FROM information_schema.columns` both answer, and
 `GetSchema("Columns" | "Indexes" | "DataTypes")` answers without a catalog query at all.

@@ -270,14 +270,15 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     /// <returns>The query results.</returns>
     public List<Dictionary<string, object>> ExecuteQuery(string sql, Dictionary<string, object?>? parameters = null)
     {
+        // Issue #674 step 1: the values are NOT rendered into the statement here. The template keeps its `@name`
+        // placeholders and the dictionary travels with it to the SELECT path, which hands the dictionary to the
+        // statement evaluator (the AST path) instead of the parser reading the value back out of the text. A statement
+        // that path cannot read falls back to rendering inside ExecuteSelectQuery, so the values still never reach it
+        // by accident.
         bool hasParams = parameters is { Count: > 0 };
-        if (hasParams)
-        {
-            sql = SqlParser.BindParameters(sql, parameters);
-        }
         // ✅ CRITICAL FIX: Split on ALL whitespace (space, tab, newline, CR, etc.) to handle multi-line SQL correctly.
         // PERF: reuse the cache's tokenized Parts for non-parameterized queries (the cache key
-        // is the SQL text itself); parameterized queries re-tokenize the bound text per call.
+        // is the SQL text itself); a parameterized call tokenizes its template per call.
         // (Static factory reading `key`: same reasoning as Execute(sql, wal) — the key is the SQL text here.)
         string[] parts = this.queryCache is not null && !hasParams
             ? this.queryCache.GetOrAdd(sql, static key =>
@@ -288,7 +289,7 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
                     CachedAt = DateTime.UtcNow
                 }).Parts
             : SqlLiteralScanner.SplitStatement(sql);
-        return this.ExecuteQueryInternal(sql, parts);
+        return this.ExecuteQueryInternal(sql, parts, noEncrypt: false, parameters);
     }
 
     /// <summary>
@@ -300,11 +301,8 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     /// <returns>The query results.</returns>
     public List<Dictionary<string, object>> ExecuteQuery(string sql, Dictionary<string, object?> parameters, bool noEncrypt)
     {
+        // Issue #674 step 1: the template travels with its dictionary; see the overload above.
         bool hasParams = parameters is { Count: > 0 };
-        if (hasParams)
-        {
-            sql = SqlParser.BindParameters(sql, parameters);
-        }
         // ✅ CRITICAL FIX: Split on ALL whitespace (space, tab, newline, CR, etc.) to handle multi-line SQL correctly.
         // EF Core and other callers may pass SQL with newlines, which must be tokenized properly.
         // PERF: reuse the cache's tokenized Parts for non-parameterized queries (see ExecuteQuery above).
@@ -318,7 +316,7 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
                     CachedAt = DateTime.UtcNow
                 }).Parts
             : SqlLiteralScanner.SplitStatement(sql);
-        return this.ExecuteQueryInternal(sql, parts, noEncrypt);
+        return this.ExecuteQueryInternal(sql, parts, noEncrypt, parameters);
     }
 
     /// <summary>
@@ -369,12 +367,16 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
 
         string sql;
         string[] parts;
+        Dictionary<string, object?>? boundParameters = null;
 
         if (parameters != null && parameters.Count > 0)
         {
-            // Parameters change the SQL text — must recompute parts
-            sql = SqlParser.BindParameters(plan.Sql, parameters);
-            parts = SqlLiteralScanner.SplitStatement(sql);
+            // Issue #674 step 1: the cached plan holds the TEMPLATE, so hand the template and its dictionary to the
+            // SELECT path instead of rendering the values into the text here. The path binds only when it has to
+            // (a statement it cannot read, or a JOIN, which the legacy join executor answers).
+            sql = plan.Sql;
+            parts = plan.Parts.Length > 0 ? plan.Parts : SqlLiteralScanner.SplitStatement(sql);
+            boundParameters = parameters;
         }
         else
         {
@@ -384,7 +386,7 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
             parts = plan.Parts;
         }
 
-        return this.ExecuteQueryInternal(sql, parts);
+        return this.ExecuteQueryInternal(sql, parts, noEncrypt: false, boundParameters);
     }
 
     /// <summary>
