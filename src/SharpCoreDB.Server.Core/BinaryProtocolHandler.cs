@@ -1523,11 +1523,11 @@ public sealed class BinaryProtocolWriter(Stream stream) : IDisposable
     /// <summary>
     /// Writes a data row message. A <see langword="null"/> cell is SQL NULL, sent as length -1 with no bytes.
     /// </summary>
-    public async Task WriteDataRowAsync(byte[]?[] values, CancellationToken cancellationToken = default)
+    public async Task WriteDataRowAsync(IReadOnlyList<byte[]?> values, CancellationToken cancellationToken = default)
     {
         using var memory = new MemoryStream();
         var buffer = new byte[4];
-        BinaryPrimitives.WriteInt16BigEndian(buffer.AsSpan(0, 2), (short)values.Length);
+        BinaryPrimitives.WriteInt16BigEndian(buffer.AsSpan(0, 2), (short)values.Count);
         await memory.WriteAsync(buffer.AsMemory(0, 2), cancellationToken);
 
         foreach (var value in values)
