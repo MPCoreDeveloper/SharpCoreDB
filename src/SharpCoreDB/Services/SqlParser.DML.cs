@@ -4718,10 +4718,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             }
 
             case InExpressionNode inExpression:
-            {
-                var testValue = inExpression.Expression is null ? null : EvaluateValue(inExpression.Expression, row);
-                return testValue is null or DBNull ? null : EvaluateInExpression(inExpression, row);
-            }
+                return EvaluateInExpressionTernary(inExpression, row);
 
             default:
                 return EvaluateCondition(condition, row);
@@ -4798,8 +4795,23 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     }
 
     private bool EvaluateInExpression(InExpressionNode inExpr, Dictionary<string, object> row)
+        => EvaluateInExpressionTernary(inExpr, row) == true;
+
+    /// <summary>
+    /// <c>x [NOT] IN (…)</c> with SQL's three-valued logic, as SQLite answers it: true when an item equals <c>x</c>;
+    /// otherwise UNKNOWN when <c>x</c> is NULL or the list (or the subquery's column) holds a NULL; otherwise false.
+    /// NOT IN negates that, and UNKNOWN stays UNKNOWN. It was two-valued: a NULL <c>x</c> was "no match", so
+    /// <c>name NOT IN ('ab')</c> kept the row whose name is NULL, and <c>id NOT IN (1, NULL)</c> or
+    /// <c>id NOT IN (SELECT tid …)</c> over a NULL tid kept the rows SQLite leaves out.
+    /// </summary>
+    private bool? EvaluateInExpressionTernary(InExpressionNode inExpr, Dictionary<string, object> row)
     {
         var testValue = inExpr.Expression is null ? null : EvaluateValue(inExpr.Expression, row);
+        if (testValue is null or DBNull)
+        {
+            return null;
+        }
+
         var values = new List<object?>();
 
         if (inExpr.Subquery is not null)
@@ -4820,7 +4832,20 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             values.AddRange(inExpr.Values.Select(valueNode => EvaluateValue(valueNode, row)));
         }
 
-        var matched = values.Any(value => SqlParser.AreValuesEqual(testValue, value));
+        bool? matched = false;
+        foreach (var value in values)
+        {
+            if (value is null or DBNull)
+            {
+                matched = null;   // no match yet; unknown unless another item matches
+            }
+            else if (SqlParser.AreValuesEqual(testValue, value))
+            {
+                matched = true;
+                break;
+            }
+        }
+
         return inExpr.IsNot ? !matched : matched;
     }
 
