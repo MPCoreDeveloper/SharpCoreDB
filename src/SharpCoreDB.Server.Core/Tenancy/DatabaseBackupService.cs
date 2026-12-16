@@ -176,7 +176,7 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
         var info = new DatabaseBackupInfo(
             id, databaseName, FullKind, DateTimeOffset.UtcNow, sizeBytes, targetPath, ContentSha256: contentSha256);
         await File
-            .WriteAllTextAsync(Path.Combine(target, "manifest.json"), JsonSerializer.Serialize(info, ManifestOptions), cancellationToken)
+            .WriteAllTextAsync(Path.Combine(target, ManifestFileName), JsonSerializer.Serialize(info, ManifestOptions), cancellationToken)
             .ConfigureAwait(false);
 
         return info;
@@ -270,7 +270,7 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
         var info = new DatabaseBackupInfo(
             id, databaseName, kind, DateTimeOffset.UtcNow, sizeBytes, target, BaseId: baseBackup.Id, ContentSha256: contentSha256);
         await File
-            .WriteAllTextAsync(Path.Combine(target, "manifest.json"), JsonSerializer.Serialize(info, ManifestOptions), cancellationToken)
+            .WriteAllTextAsync(Path.Combine(target, ManifestFileName), JsonSerializer.Serialize(info, ManifestOptions), cancellationToken)
             .ConfigureAwait(false);
 
         return info;
@@ -574,7 +574,7 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
     /// <returns>The backup's own directory, or <c>null</c> when the path has no parent.</returns>
     private static string? BackupDirectory(DatabaseBackupInfo backup)
     {
-        if (File.Exists(Path.Combine(backup.Path, "manifest.json")))
+        if (File.Exists(Path.Combine(backup.Path, ManifestFileName)))
         {
             return backup.Path;
         }
@@ -961,7 +961,7 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
     /// <param name="backups">The list to add to.</param>
     private static void ReadManifests(string root, string? databaseName, List<DatabaseBackupInfo> backups)
     {
-        foreach (var manifestPath in Directory.EnumerateFiles(root, "manifest.json", SearchOption.AllDirectories))
+        foreach (var manifestPath in Directory.EnumerateFiles(root, ManifestFileName, SearchOption.AllDirectories))
         {
             DatabaseBackupInfo? info;
             try
