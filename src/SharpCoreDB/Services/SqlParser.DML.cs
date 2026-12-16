@@ -282,11 +282,17 @@ public partial class SqlParser
     {
         if (parts.Length == 0) return [];
 
-        // Issue #674 step 1 covers the SELECT path only: every other statement keeps the behaviour it had, with the
-        // values rendered into the text (writes are the next step of that issue).
+        // Issue #674: a non-SELECT statement that carries parameters goes through the parameter-object path when it is
+        // an INSERT / UPDATE the AST reads completely (step 2); everything else keeps the behaviour it had, with the
+        // values rendered into the text (the documented fallback).
         if (parameters is { Count: > 0 } &&
             !string.Equals(parts[0], SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
         {
+            if (TryExecuteDmlWithParameters(sql, parameters, wal: null))
+            {
+                return _pendingQueryResults is { Count: > 0 } ? [.. _pendingQueryResults] : [];
+            }
+
             sql = SqlParser.BindParameters(sql, parameters);
             parts = SqlLiteralScanner.SplitStatement(sql);
             parameters = null;
@@ -958,15 +964,109 @@ public partial class SqlParser
     /// ✅ MODERNIZED: Uses modern C# 15 patterns.
     /// </summary>
 #pragma warning disable S1172 // Remove unused method parameter
+    /// <summary>
+    /// Executes a parameterised <c>SELECT</c> from its TEMPLATE and the parameter dictionary — issue #674, step 1.
+    /// Returns <see langword="false"/> for every statement that keeps the binder: the dedicated handlers (sqlite_master,
+    /// information_schema, the EXISTS projection, GRAPH_RAG, the PostgreSQL <c>::</c> refusal), a JOIN (the legacy join
+    /// executor is the reference), a subquery, a CASE or string-aggregate select item, a positional <c>?</c>,
+    /// <c>IN (VALUES (…))</c>, and a statement the strict parser cannot read in full.
+    /// </summary>
+    /// <param name="templateSql">The statement with its <c>@name</c> / <c>:name</c> placeholders.</param>
+    /// <param name="templateParts">The whitespace tokens of <paramref name="templateSql"/>.</param>
+    /// <param name="noEncrypt">Whether encryption is bypassed for this read.</param>
+    /// <param name="parameters">The parameter dictionary the caller passed.</param>
+    /// <param name="rows">The result when this method returns <see langword="true"/>.</param>
+    /// <returns><see langword="true"/> when the statement was executed from the template.</returns>
+    private bool TryExecuteTypedSelect(
+        string templateSql, string[] templateParts, bool noEncrypt,
+        Dictionary<string, object?> parameters, out List<Dictionary<string, object>> rows)
+    {
+        rows = [];
+
+        // The fallbacks that stay on the binder. `?` is the binder's (it numbers the placeholders); IN (VALUES …) and the
+        // CASE / string-aggregate select items have their own routing below; a JOIN is the legacy join executor's; a
+        // subquery keeps binding (it was excluded when the typed route was introduced).
+        if (templateSql.Contains('?', StringComparison.Ordinal)
+            || HasValuesInList(templateSql)
+            || HasSubqueryStart(templateSql)
+            || templateParts.Any(static part =>
+                part.Equals("CASE", StringComparison.OrdinalIgnoreCase) ||
+                part.StartsWith("GROUP_CONCAT", StringComparison.OrdinalIgnoreCase) ||
+                part.StartsWith("STRING_AGG", StringComparison.OrdinalIgnoreCase) ||
+                part.Equals("JOIN", StringComparison.OrdinalIgnoreCase) ||
+                part.Equals("LEFT", StringComparison.OrdinalIgnoreCase) ||
+                part.Equals("RIGHT", StringComparison.OrdinalIgnoreCase) ||
+                part.Equals("INNER", StringComparison.OrdinalIgnoreCase) ||
+                part.Equals("FULL", StringComparison.OrdinalIgnoreCase) ||
+                part.Equals("CROSS", StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        // The dedicated handlers below own these statements and read the statement text.
+        if (templateSql.Contains("sqlite_master", StringComparison.OrdinalIgnoreCase)
+            || templateSql.Contains("sqlite_schema", StringComparison.OrdinalIgnoreCase)
+            || templateSql.Contains(InformationSchemaSchemaName, StringComparison.OrdinalIgnoreCase)
+            || templateSql.Contains("GRAPH_RAG", StringComparison.OrdinalIgnoreCase)
+            || FindPostgresCastOperator(templateSql) is not null)
+        {
+            return false;
+        }
+
+        // SQLite has no OFFSET without LIMIT — refused here the same way the bound path refuses it.
+        if (OffsetWithoutLimitRegex.IsMatch(templateSql) && !HasLimitKeyword(templateParts))
+        {
+            throw new ArgumentException(
+                "Invalid OFFSET clause: OFFSET requires a LIMIT (SQLite: 'near \"OFFSET\": syntax error'). " +
+                "Use 'LIMIT -1 OFFSET n' to skip rows without a row count.");
+        }
+
+        SqlNode ast;
+        try
+        {
+            ast = ParseStrictWithEnhancedParser(templateSql);
+        }
+        catch (SqlSyntaxException)
+        {
+            // Documented fallback: the parser could not read the template in full, so the statement is bound and the
+            // legacy path answers it.
+            return false;
+        }
+
+        var executor = new AstExecutor(this.tables, noEncrypt, parameters);
+        switch (ast)
+        {
+            case SelectNode selectNode:
+                rows = executor.ExecuteSelect(selectNode);
+                return true;
+            case SetOperationNode setOperationNode:
+                rows = executor.ExecuteSetOperation(setOperationNode);
+                return true;
+            default:
+                return false;
+        }
+    }
+
     private List<Dictionary<string, object>> ExecuteSelectQuery(
         string sql, string[] parts, bool noEncrypt, Dictionary<string, object?>? parameters = null)
 #pragma warning restore S1172
     {
-        // Issue #674 step 1: keep the template (with its `@name` placeholders) and the dictionary, and bind the values
-        // into the text only for the paths that still need them (everything below and the documented fallback). The
-        // typed route uses the template, so a value is never parser input.
+        // Issue #674: keep the template (with its `@name` placeholders) and the dictionary, and bind the values into the
+        // text only for the paths that still need them (everything below and the documented fallback).
         var templateSql = sql;
         var typedParameters = parameters is { Count: > 0 } ? parameters : null;
+
+        // Issue #674 step 1, completed: a parameterised SELECT this path can read in full executes from the TEMPLATE with
+        // the dictionary, so the value never becomes statement text at all and no bound copy of the statement is built.
+        // The special handlers below (sqlite_master, information_schema, the EXISTS projection, GRAPH_RAG, the `::`
+        // refusal), a JOIN, a subquery, a CASE / string-aggregate select item, a positional `?` and `IN (VALUES (…))`
+        // still bind first — those are the documented fallbacks.
+        if (typedParameters is not null &&
+            TryExecuteTypedSelect(templateSql, parts, noEncrypt, typedParameters, out var typedRows))
+        {
+            return typedRows;
+        }
+
         if (typedParameters is not null)
         {
             sql = SqlParser.BindParameters(sql, typedParameters);
@@ -3497,12 +3597,22 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     private readonly Dictionary<string, ITable> _tables;
     private readonly bool _noEncrypt;
     private readonly Dictionary<string, object?> _parameters;
+    private readonly Dictionary<string, object?> _normalizedParameters;
 
     public AstExecutor(Dictionary<string, ITable> tables, bool noEncrypt, Dictionary<string, object?>? parameters = null)
     {
         _tables = tables ?? throw new ArgumentNullException(nameof(tables));
         _noEncrypt = noEncrypt;
         _parameters = parameters ?? new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+
+        // Parameter keys may be written '@name', ':name' or 'name' — ParameterBinder.Bind strips the marker before it
+        // resolves a placeholder, so the AST route does the same (issue #674). Without this a node named `p` never found
+        // a dictionary keyed `@p`, which is how a parenthesised OR or an IN list with parameters answered no rows.
+        _normalizedParameters = new Dictionary<string, object?>(_parameters.Count, StringComparer.Ordinal);
+        foreach (var (key, value) in _parameters)
+        {
+            _normalizedParameters[key.TrimStart('@', ':')] = value;
+        }
     }
 
     // Backward-compatible constructor used by reflection-based tests.
@@ -3519,6 +3629,17 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     {
         return ExecuteSelect(selectNode, outerRow: null);
     }
+
+    /// <summary>
+    /// Evaluates a WHERE node against one row with this executor's parameter dictionary — the predicate evaluation a
+    /// parameterised <c>SELECT</c> uses, exposed for a parameterised <c>UPDATE</c> whose WHERE names parameters
+    /// (issue #674, step 2). A statement without a WHERE matches every row.
+    /// </summary>
+    /// <param name="where">The WHERE node, or <see langword="null"/>.</param>
+    /// <param name="row">The row to test.</param>
+    /// <returns><see langword="true"/> when the row satisfies the WHERE.</returns>
+    internal bool MatchesWhere(WhereNode? where, Dictionary<string, object> row) =>
+        where?.Condition is null || EvaluateCondition(where.Condition, row);
 
     private List<Dictionary<string, object>> ExecuteSelect(SelectNode selectNode, Dictionary<string, object>? outerRow)
     {
@@ -4179,12 +4300,14 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         if (_parameters.TryGetValue(parameterName, out var value))
             return value;
 
-        // Also try without leading @ or :
+        // Also try without leading @ or : — and with it stripped from the dictionary side, the way ParameterBinder.Bind
+        // normalises its keys (issue #674).
         var cleanName = parameterName.TrimStart('@', ':');
-        if (_parameters.TryGetValue(cleanName, out value))
+        if (_normalizedParameters.TryGetValue(cleanName, out value))
             return value;
 
-        return null;
+        // A placeholder without a value is an error, as the binder reports it — never a silent NULL.
+        throw new ArgumentException($"Missing required parameter: @{cleanName}");
     }
 
     private object? EvaluateFunctionCallInRow(FunctionCallNode func, Dictionary<string, object> row)
@@ -4394,6 +4517,87 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         };
     }
 
+    /// <summary>
+    /// Three-valued evaluation of a WHERE condition (<see langword="true"/>, <see langword="false"/>, or
+    /// <see langword="null"/> for SQL's UNKNOWN). Only <c>NOT</c> needs it: its operand may be a predicate over a
+    /// NULL — <c>NOT kind = 'r'</c> on a NULL row is UNKNOWN, so the row must not be returned, which negating the
+    /// two-valued result would have done. <c>AND</c>/<c>OR</c>/comparisons/<c>IN</c> keep the two-valued rules the
+    /// rest of the evaluator already applies.
+    /// </summary>
+    /// <param name="condition">The condition to evaluate.</param>
+    /// <param name="row">The row to evaluate it against.</param>
+    /// <returns><see langword="null"/> for UNKNOWN, otherwise the condition's truth value.</returns>
+    private bool? EvaluateConditionTernary(ExpressionNode condition, Dictionary<string, object> row)
+    {
+        switch (condition)
+        {
+            case BinaryExpressionNode binary:
+            {
+                var op = binary.Operator.ToUpperInvariant();
+                if (op is "NOT")
+                {
+                    return binary.Left is null ? null : !EvaluateConditionTernary(binary.Left, row);
+                }
+
+                if (binary.Left is null || binary.Right is null)
+                {
+                    return null;
+                }
+
+                if (op is "AND")
+                {
+                    var left = EvaluateConditionTernary(binary.Left, row);
+                    var right = EvaluateConditionTernary(binary.Right, row);
+                    if (left == false || right == false)
+                    {
+                        return false;
+                    }
+
+                    return left is null || right is null ? null : true;
+                }
+
+                if (op is "OR")
+                {
+                    var left = EvaluateConditionTernary(binary.Left, row);
+                    var right = EvaluateConditionTernary(binary.Right, row);
+                    if (left == true || right == true)
+                    {
+                        return true;
+                    }
+
+                    return left is null || right is null ? null : false;
+                }
+
+                // The IS-predicates are never unknown: they are the way a statement tests for NULL.
+                if (op is "IS NULL" or "IS NOT NULL" or "IS SOME" or "IS NOT SOME" or "IS NONE" or "IS NOT NONE")
+                {
+                    return EvaluateBinaryExpression(binary, row);
+                }
+
+                if (op is not ("IS" or "IS NOT"))
+                {
+                    var leftValue = EvaluateValue(binary.Left, row);
+                    var rightValue = EvaluateValue(binary.Right, row);
+                    if (leftValue is null or DBNull || rightValue is null or DBNull)
+                    {
+                        return null;
+                    }
+                }
+
+                return EvaluateBinaryExpression(binary, row);
+            }
+
+            case InExpressionNode inExpression:
+            {
+                var testValue = inExpression.Expression is null ? null : EvaluateValue(inExpression.Expression, row);
+                return testValue is null or DBNull ? null : EvaluateInExpression(inExpression, row);
+            }
+
+            default:
+                return EvaluateCondition(condition, row);
+        }
+    }
+
     private bool EvaluateSubqueryExpression(SubqueryExpressionNode subqueryExpression, Dictionary<string, object> outerRow)
     {
         // EXISTS(subquery) semantics: true when subquery yields at least one row.
@@ -4407,10 +4611,13 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         var op = binary.Operator.ToUpperInvariant();
 
         // Unary NOT (issue #685 row 2): modelled as a one-operand expression, so it is handled before the two-operand
-        // guard below (which would otherwise read it as an unsupported comparison).
+        // guard below (which would otherwise read it as an unsupported comparison). SQL's three-valued logic applies:
+        // NOT over UNKNOWN stays UNKNOWN and the row is not returned — the rule the legacy evaluator applies too
+        // (issue #696: `WHERE NOT kind = @kind` used to keep the row whose `kind` is NULL).
         if (op is "NOT")
         {
-            return binary.Left is not null && !EvaluateCondition(binary.Left, row);
+            // NOT is true only when the operand is definitely false — unknown stays unknown, so the row is not returned.
+            return binary.Left is not null && EvaluateConditionTernary(binary.Left, row) == false;
         }
 
         if (binary.Left is null || binary.Right is null)
