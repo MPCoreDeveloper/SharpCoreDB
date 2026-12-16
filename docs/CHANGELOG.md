@@ -90,9 +90,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     with the dictionary — no bound copy of the statement is built. `NOT` over a comparison follows SQL's three-valued
     logic, so `WHERE NOT kind = @kind` no longer keeps a row whose `kind` is NULL.
   - **Writes (step 2).** `INSERT … VALUES` and `UPDATE … SET … [WHERE …]` whose values are parameters or literals build the
-    row / the SET values from the parameter objects and convert them to the column's storage type — the value never
-    becomes statement text. An UPDATE's WHERE is evaluated per row by the same AST evaluator with the same dictionary; a
-    table without a primary key keeps the binder, because the only text-free update route is by key.
+    row / the SET values from the parameter objects and convert them to the column's storage type (`float[]` for a
+    VECTOR, `byte[]` for a BLOB, `Guid`, `DateTime` pass straight through; anything else converts through the computed-SET
+    converter) — the value never becomes statement text. An UPDATE's WHERE is evaluated by the same AST evaluator with the
+    same dictionary and handed to a new `ITable.UpdateAffectedCount(Func<Dictionary<string, object>, bool>, updates)`
+    overload, under which `Table` and `SingleFileTable` run their usual position-aware (in-place), constraint-checking
+    update path.
   - **What still renders, deliberately:** a statement with a `JOIN` (the legacy join executor is the reference), a
     positional `?` placeholder, SQLite's `IN (VALUES (…))` form, a subquery, a `CASE` / `GROUP_CONCAT` / `STRING_AGG`
     select item, a `sqlite_master` / `information_schema` / `GRAPH_RAG` query, a statement the parser cannot read in full,
