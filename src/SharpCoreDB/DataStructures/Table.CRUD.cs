@@ -2602,6 +2602,7 @@ public partial class Table
         int updatedRows = 0;
 
         this.rwLock.EnterWriteLock();
+        byte[]? pooledSnapshot = null;
         try
         {
             var engine = GetOrCreateStorageEngine();
@@ -2621,7 +2622,7 @@ public partial class Table
             // §5.5 instrumentation (2026-09-21): this one call allocates the whole data file and was
             // invisible, so it read as per-operation cost spread over the batch below it.
             long snapshotStart = Diagnostics.WritePathProfiler.Stamp();
-            var (wholeFile, wholeFileEncrypted) = TryLoadWholeFileForUpdatePatch();
+            var (wholeFile, wholeFileLength, wholeFileEncrypted) = TryLoadWholeFileForUpdatePatch(operations.Count, out pooledSnapshot);
             Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.RowSnapshot, snapshotStart);
 
             // B8: single-pass contiguous UPDATE — when every operation is a `pk = <literal>` match on a
@@ -2751,7 +2752,7 @@ public partial class Table
                         if (fastPatch && wholeFile != null &&
                             (this.storage is null || !this.storage.HasBufferedOverwriteAt(DataFile, fastSearch.Value)))
                         {
-                            fastData = TrySlicePayloadFromFile(wholeFile, fastSearch.Value, wholeFileEncrypted);
+                            fastData = TrySlicePayloadFromFile(wholeFile, wholeFileLength, fastSearch.Value, wholeFileEncrypted);
                             if (fastData is null && wholeFileEncrypted)
                             {
                                 // A storage implementation without DecryptRecordPayload, or a frame that will
@@ -2800,7 +2801,7 @@ public partial class Table
                                     if (fastPatch && wholeFile != null &&
                                         (this.storage is null || !this.storage.HasBufferedOverwriteAt(DataFile, pos)))
                                     {
-                                        data = TrySlicePayloadFromFile(wholeFile, pos, wholeFileEncrypted);
+                                        data = TrySlicePayloadFromFile(wholeFile, wholeFileLength, pos, wholeFileEncrypted);
                                         if (data is null && wholeFileEncrypted)
                                         {
                                             data = engine.Read(Name, pos);
@@ -3236,6 +3237,7 @@ public partial class Table
         }
         finally
         {
+            ReturnWholeFileSnapshot(pooledSnapshot);
             this.rwLock.ExitWriteLock();
         }
     }
@@ -4236,6 +4238,7 @@ public partial class Table
         if (conditions.Count == 0) return;
 
         this.rwLock.EnterWriteLock();
+        byte[]? pooledSnapshot = null;
         try
         {
             var engine = GetOrCreateStorageEngine();
@@ -4260,15 +4263,16 @@ public partial class Table
             // B1: decode only the columns the delete core touches (PK + loaded hash-index columns).
             int[] deleteKeyColumns = BuildDeleteKeyColumns();
 
-            // A1: when the (plaintext, legacy variable-length) data file is small enough, read it
-            // ONCE and resolve every target from memory instead of one pread pair per deleted row.
-            byte[]? wholeFile = TryLoadWholeFileForRowAccess();
+            // A1/U5: when the (plaintext, legacy variable-length) data file is small enough AND the batch is
+            // large enough to amortise the copy, read it ONCE from a pooled buffer and resolve every target
+            // from memory instead of one pread pair per deleted row.
+            var (wholeFile, wholeFileLength) = TryLoadWholeFileForRowAccess(conditions.Count, out pooledSnapshot);
 
             var recordsToDelete = new List<(long storagePosition, Dictionary<string, object> row)>();
 
             // Sequential ascending-INTEGER-PK batch resolution (legacy variable-length layout): one
             // decode pass with an early exit instead of one B-tree search + row decode per target.
-            if (TryResolvePkBatchSequentially(conditions, wholeFile, deleteKeyColumns, out var sequentialRecords))
+            if (TryResolvePkBatchSequentially(conditions, wholeFile, wholeFileLength, deleteKeyColumns, out var sequentialRecords))
             {
                 recordsToDelete = sequentialRecords;
             }
@@ -4289,7 +4293,7 @@ public partial class Table
                         Dictionary<string, object>? fastRow = null;
                         if (wholeFile != null)
                         {
-                            fastRow = DeserializeDeleteKeyRowFromFile(wholeFile, fastSearch.Value, deleteKeyColumns);
+                            fastRow = DeserializeDeleteKeyRowFromFile(wholeFile, wholeFileLength, fastSearch.Value, deleteKeyColumns);
                         }
                         else
                         {
@@ -4349,7 +4353,7 @@ public partial class Table
                                     Dictionary<string, object>? row = null;
                                     if (wholeFile != null)
                                     {
-                                        row = DeserializeDeleteKeyRowFromFile(wholeFile, pos, deleteKeyColumns);
+                                        row = DeserializeDeleteKeyRowFromFile(wholeFile, wholeFileLength, pos, deleteKeyColumns);
                                     }
                                     else
                                     {
@@ -4404,6 +4408,7 @@ public partial class Table
         }
         finally
         {
+            ReturnWholeFileSnapshot(pooledSnapshot);
             this.rwLock.ExitWriteLock();
         }
     }
@@ -4415,14 +4420,14 @@ public partial class Table
     /// forward-only main pass skip the rows before the first target — an unordered file could
     /// otherwise place a later target before the first target's position.
     /// </summary>
-    private bool IsFilePkOrderedUpTo(byte[] wholeFile, string pkCol, long firstSearch)
+    private bool IsFilePkOrderedUpTo(byte[] wholeFile, int wholeFileLength, string pkCol, long firstSearch)
     {
         var pkWantedPre = new[] { this.PrimaryKeyIndex };
         long walk = 0;
         long prev = long.MinValue;
-        while (walk + 4 <= wholeFile.Length && walk < firstSearch)
+        while (walk + 4 <= wholeFileLength && walk < firstSearch)
         {
-            if (!TryAdvancePkOrderedWalk(wholeFile, pkWantedPre, pkCol, ref walk, ref prev))
+            if (!TryAdvancePkOrderedWalk(wholeFile, wholeFileLength, pkWantedPre, pkCol, ref walk, ref prev))
             {
                 return false; // physically unordered or malformed file -> per-row resolution
             }
@@ -4436,10 +4441,10 @@ public partial class Table
     /// variable-length file, verifying the decoded PK keeps ascending order. Returns false when
     /// the file is malformed (a zero length) or proves physically unordered.
     /// </summary>
-    private bool TryAdvancePkOrderedWalk(byte[] wholeFile, int[] pkWanted, string pkCol, ref long walk, ref long prev)
+    private bool TryAdvancePkOrderedWalk(byte[] wholeFile, int wholeFileLength, int[] pkWanted, string pkCol, ref long walk, ref long prev)
     {
         int len = BinaryPrimitives.ReadInt32LittleEndian(wholeFile.AsSpan((int)walk, 4));
-        if (len > 0 && walk + 4 + len <= wholeFile.Length)
+        if (len > 0 && walk + 4 + len <= wholeFileLength)
         {
             var r = DeserializeDeleteKeyRow(wholeFile.AsSpan((int)walk + 4, len), pkWanted);
             if (r != null && r.TryGetValue(pkCol, out var v) && v is not null && v is not DBNull)
@@ -4484,6 +4489,7 @@ public partial class Table
     private bool TryResolvePkBatchSequentially(
         List<(string Column, string Literal)> conditions,
         byte[]? wholeFile,
+        int wholeFileLength,
         int[] deleteKeyColumns,
         out List<(long storagePosition, Dictionary<string, object> row)> records)
     {
@@ -4540,7 +4546,7 @@ public partial class Table
         // target's position. Only then may the main pass skip those leading rows — an unordered
         // file could otherwise place a later target *before* the first target's position, which a
         // forward-only scan would never see. Any disorder falls back to the per-row path.
-        if (!IsFilePkOrderedUpTo(wholeFile, pkCol, firstSearch.Value))
+        if (!IsFilePkOrderedUpTo(wholeFile, wholeFileLength, pkCol, firstSearch.Value))
         {
             return false;
         }
@@ -4552,11 +4558,11 @@ public partial class Table
         var pkWanted = new[] { this.PrimaryKeyIndex };
 
         long position = firstSearch.Value;
-        while (position + 4 <= wholeFile.Length)
+        while (position + 4 <= wholeFileLength)
         {
             int recordLength = BinaryPrimitives.ReadInt32LittleEndian(wholeFile.AsSpan((int)position, 4));
             int advance;
-            if (recordLength > 0 && position + 4 + recordLength <= wholeFile.Length)
+            if (recordLength > 0 && position + 4 + recordLength <= wholeFileLength)
             {
                 advance = 4 + recordLength;
 
@@ -4574,7 +4580,7 @@ public partial class Table
                     if (remaining.Remove(pk))
                     {
                         matchedCount++;
-                        var row = DeserializeDeleteKeyRowFromFile(wholeFile, position, deleteKeyColumns);
+                        var row = DeserializeDeleteKeyRowFromFile(wholeFile, wholeFileLength, position, deleteKeyColumns);
                         if (row != null)
                         {
                             records.Add((position, row));
@@ -4739,33 +4745,86 @@ public partial class Table
     // per deleted row. Guarded to plaintext legacy variable-length files below this size.
     private const long WholeFileDeleteResolutionLimitBytes = 32 * 1024 * 1024;
 
-    private byte[]? TryLoadWholeFileForRowAccess()
+    /// <summary>
+    /// Smallest batch for which a whole-file snapshot is taken regardless of file size (U5/D1, 2026-12-16).
+    /// The snapshot copies the data file once and replaces one storage read per updated/deleted row; below
+    /// the break-even count the copy costs more than the reads it saves.
+    /// </summary>
+    private const int WholeFileSnapshotMinOperations = 64;
+
+    /// <summary>
+    /// Bytes of file per operation the batch must touch for a snapshot to break even (U5/D1, 2026-12-16).
+    /// Measured on the 100k-row default job: a 12.6 MB snapshot costs ~2–5 ms while a per-record storage read
+    /// costs ~2–5 µs, so break-even is roughly one operation per 4 096 bytes of file. The threshold is
+    /// <c>max(64, fileLength / 4096)</c>: a one-row UPDATE/DELETE on a big table stays on per-record reads
+    /// (no multi-megabyte copy for one record), while a 10 000-row batch on the same table keeps its snapshot.
+    /// </summary>
+    private const int WholeFileSnapshotBytesPerOperation = 4096;
+
+    /// <summary>The minimum batch size for a whole-file snapshot of a file of <paramref name="fileLength"/> bytes.</summary>
+    private static int WholeFileSnapshotMinOperationsFor(long fileLength) =>
+        (int)Math.Max(WholeFileSnapshotMinOperations, fileLength / WholeFileSnapshotBytesPerOperation);
+
+    /// <summary>
+    /// Loads the whole data file into a pooled buffer when the snapshot can pay off, returning
+    /// <c>(null, 0)</c> otherwise (fixed-width layout, encrypted where the caller cannot use it, too large, too
+    /// small a batch, or the pooled range read failed). <paramref name="pooledSnapshot"/> carries the buffer
+    /// the caller must return with <see cref="ReturnWholeFileSnapshot"/>.
+    /// </summary>
+    private (byte[]? Buffer, int Length) TryLoadWholeFileForRowAccess(int operationCount, out byte[]? pooledSnapshot)
     {
+        pooledSnapshot = null;
         if (_fixedWidthRecords ||
             this.storage is null ||
             this.storage.AreRecordsEncrypted(DataFile))
         {
-            return null;
+            return (null, 0);
         }
 
         var fi = new System.IO.FileInfo(DataFile);
         if (!fi.Exists || fi.Length <= 0 || fi.Length > WholeFileDeleteResolutionLimitBytes)
         {
-            return null;
+            return (null, 0);
         }
 
-        return this.storage.ReadBytesRange(DataFile, 0, (int)fi.Length);
+        int fileLength = (int)fi.Length;
+        if (operationCount < WholeFileSnapshotMinOperationsFor(fileLength))
+        {
+            return (null, 0);
+        }
+
+        byte[] rented = ArrayPool<byte>.Shared.Rent(fileLength);
+        if (this.storage.ReadBytesRange(DataFile, 0, fileLength, rented))
+        {
+            pooledSnapshot = rented;
+            return (rented, fileLength);
+        }
+
+        ArrayPool<byte>.Shared.Return(rented);
+
+        // A storage without the caller-buffer overload (or a failed range read) keeps the allocating path.
+        var bytes = this.storage.ReadBytesRange(DataFile, 0, fileLength);
+        return bytes is null ? (null, 0) : (bytes, fileLength);
     }
 
-    private Dictionary<string, object>? DeserializeDeleteKeyRowFromFile(byte[] wholeFile, long position, int[] wanted)
+    /// <summary>Returns a pooled whole-file snapshot to <see cref="ArrayPool{T}.Shared"/> (U5/D1).</summary>
+    private static void ReturnWholeFileSnapshot(byte[]? pooledSnapshot)
     {
-        if (position < 0 || position + 4 > wholeFile.Length)
+        if (pooledSnapshot is not null)
+        {
+            ArrayPool<byte>.Shared.Return(pooledSnapshot);
+        }
+    }
+
+    private Dictionary<string, object>? DeserializeDeleteKeyRowFromFile(byte[] wholeFile, int wholeFileLength, long position, int[] wanted)
+    {
+        if (position < 0 || position + 4 > wholeFileLength)
         {
             return null;
         }
 
         int recordLength = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(wholeFile.AsSpan((int)position, 4));
-        if (recordLength <= 0 || position + 4 + recordLength > wholeFile.Length)
+        if (recordLength <= 0 || position + 4 + recordLength > wholeFileLength)
         {
             return null;
         }
@@ -4788,15 +4847,15 @@ public partial class Table
     /// (<c>TryReadContiguousFixedWidthRecords</c>).
     /// </para>
     /// </summary>
-    private byte[]? TrySlicePayloadFromFile(byte[] wholeFile, long position, bool encrypted)
+    private byte[]? TrySlicePayloadFromFile(byte[] wholeFile, int wholeFileLength, long position, bool encrypted)
     {
-        if (position < 0 || position + 4 > wholeFile.Length)
+        if (position < 0 || position + 4 > wholeFileLength)
         {
             return null;
         }
 
         int recordLength = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(wholeFile.AsSpan((int)position, 4));
-        if (recordLength <= 0 || position + 4 + recordLength > wholeFile.Length)
+        if (recordLength <= 0 || position + 4 + recordLength > wholeFileLength)
         {
             return null;
         }
@@ -4848,22 +4907,39 @@ public partial class Table
     /// the size limit keeps the snapshot bounded, falling back to the per-record read beyond it.
     /// </para>
     /// </summary>
-    private (byte[]? Snapshot, bool Encrypted) TryLoadWholeFileForUpdatePatch()
+    private (byte[]? Snapshot, int Length, bool Encrypted) TryLoadWholeFileForUpdatePatch(int operationCount, out byte[]? pooledSnapshot)
     {
+        pooledSnapshot = null;
         if (_fixedWidthRecords || this.storage is null)
         {
-            return (null, false);
+            return (null, 0, false);
         }
 
         var fi = new System.IO.FileInfo(DataFile);
         if (!fi.Exists || fi.Length <= 0 || fi.Length > WholeFileDeleteResolutionLimitBytes)
         {
-            return (null, false);
+            return (null, 0, false);
+        }
+
+        int fileLength = (int)fi.Length;
+        if (operationCount < WholeFileSnapshotMinOperationsFor(fileLength))
+        {
+            return (null, 0, false);
         }
 
         bool encrypted = this.storage.AreRecordsEncrypted(DataFile);
-        var bytes = this.storage.ReadBytesRange(DataFile, 0, (int)fi.Length);
-        return bytes is null ? (null, false) : (bytes, encrypted);
+        byte[] rented = ArrayPool<byte>.Shared.Rent(fileLength);
+        if (this.storage.ReadBytesRange(DataFile, 0, fileLength, rented))
+        {
+            pooledSnapshot = rented;
+            return (rented, fileLength, encrypted);
+        }
+
+        ArrayPool<byte>.Shared.Return(rented);
+
+        // A storage without the caller-buffer overload (or a failed range read) keeps the allocating path.
+        var bytes = this.storage.ReadBytesRange(DataFile, 0, fileLength);
+        return bytes is null ? (null, 0, false) : (bytes, fileLength, encrypted);
     }
 
     /// <summary>

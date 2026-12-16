@@ -175,6 +175,11 @@ plus the 12.6 MB whole-file snapshot.
   pooled buffer (or a range-read-into-destination overload) so the large-array allocation is not per batch.
 - **Expected:** removes the small-batch cliff and the per-batch LOH churn; canary: allocation per 1-op batch.
 - **Risk:** low–medium; a threshold changes only which read path runs, not the result.
+- **Status (2026-12-16, session 101):** implemented. Snapshot threshold `max(64, fileLength / 4096)` operations
+  plus `ArrayPool<byte>`-backed `IStorage.ReadBytesRange(path, offset, length, destination)`; probe on the
+  1.2 MB legacy docs fixture: one-op UPDATE 1,201,936 B → 2,184 B (100,2 % → 0,2 % of the file), a 342-op batch
+  1,556,584 B → 356,776 B (129,7 % → 29,7 %); profiled `row-snapshot` stage 16 MB (first rent) then 0,0 MB /
+  96 B per batch; gate PASSED 8/8 capability `ok` (`default UPDATE` 1.00×, `default DELETE` 0.99×).
 
 ### Smaller observations (not separately ranked)
 - `Database.Batch.cs:1197` calls `SqlParser.IsComputedSetValue` per statement (added after 2.1.3); it

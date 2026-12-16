@@ -6458,3 +6458,40 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   1.44× `watch` · default INSERT 1.09× · default READ 1.06× · default UPDATE **1.03×** (322,445) · default
   DELETE 0.95× (166,777).
 - NEXT: U1/U3 (classifier dictionary/strings + locate set-up), then U5/D1 (snapshot threshold + pooled buffer).
+### 2026-12-16 (session 101) — U5/D1 implemented: snapshot threshold plus pooled whole-file buffer
+
+- Session: 101 — owner instruction: "merge eerst alles naar main en ga dan verder". Merge state at session start:
+  master == origin/master at 1ef7b97a (no `main` in this repo — master is the mainline), no open PRs, PRs
+  #728–#731 merged; the merged local branches were pruned.
+- Changed:
+  - `src/SharpCoreDB/Interfaces/IStorage.cs`: new default-false overload
+    `ReadBytesRange(string path, long offset, int length, byte[] destination)`.
+  - `src/SharpCoreDB/Services/Storage.PageCache.cs`: `ReadBytesRange` factors a shared `ReadBytesRangeInto`
+    helper and implements the caller-buffer overload.
+  - `src/SharpCoreDB/DataStructures/Table.CRUD.cs`: whole-file snapshots now require the batch to clear
+    `max(64, fileLength / 4096)` operations (`WholeFileSnapshotMinOperations`, `WholeFileSnapshotBytesPerOperation`)
+    and read into an `ArrayPool<byte>.Shared` buffer (`TryLoadWholeFileForUpdatePatch(operationCount, out pooled)`,
+    `TryLoadWholeFileForRowAccess(operationCount, out pooled)`, `ReturnWholeFileSnapshot` in each caller's
+    existing finally). `wholeFileLength` is threaded through the helpers (`TrySlicePayloadFromFile`,
+    `DeserializeDeleteKeyRowFromFile`, `TryResolvePkBatchSequentially`, `IsFilePkOrderedUpTo`,
+    `TryAdvancePkOrderedWalk`) so a rented buffer larger than the file keeps exact bounds.
+  - `src/SharpCoreDB/DataStructures/Table.StructuredDml.cs`: `DeleteBatchStructured` uses the same snapshot
+    threshold/pool and passes the explicit length to `DeserializeDeleteKeyRowFromFile`.
+  - Tests: new `tests/SharpCoreDB.Tests/Net11/WholeFileSnapshotTests.cs` — single-row UPDATE on a 1.2 MB table
+    allocates < fileLength/2 (pre-U5 it allocated the whole file); large-batch UPDATE reuses the pooled snapshot
+    (allocated < fileLength after a warm batch); large-batch structured DELETE resolves through the snapshot and
+    deletes the right rows.
+- Measurement (`%TEMP%\scdb-snapprobe`, 2,000-row legacy variable-length docs fixture, 1,199,780 B file; before =
+  worktree at master `1ef7b97a`):
+  - one-op UPDATE: **1,201,936 B (100.2 % of file) → 2,184 B (0.2 %)**.
+  - 342-op UPDATE (≥ threshold 342): **1,556,584 B (129.7 %) → 356,776 B (29.7 %)** (the snapshot is no longer
+    charged; only per-op allocations remain).
+  - Profiled dual-mode (`SHARPCOREDB_MAIN_PROFILE_UPDATE=1`): `row-snapshot` stage first pass 16.0 MB (first
+    pool rent) then **0.0 MB / 96 B per batch** on the following passes (was 9.9–12.6 MB per batch).
+- Verification: build 0 errors; targeted suites 81/0 (WholeFileSnapshotTests 3, SqlInPlaceUpdateTests 11,
+  InPlaceUpdateTests 17, StructuredBatchDmlTests 18, BatchUpdateRelocationTests 4, FixedWidthBulkUpdateTests 6,
+  FixedWidthBulkDeleteTests 11, BatchCanonicalParseTests 10, InPlaceUpdateAllocationTests 1); full core suite
+  **4335 / 0 failed / 0 errors / 17 skipped**; gate **GATE PASSED** on the first run, 8/8 capability `ok` — raw
+  INSERT 1.05× · raw READ 1.05× · raw UPDATE 1.03× · raw DELETE 1.00× · default INSERT 0.97× · default READ
+  1.01× · default UPDATE 1.00× (333,067) · default DELETE 0.99×.
+- NEXT: U1/U3 (classifier dictionary/strings + locate set-up), then audit #9/#10/#11.
