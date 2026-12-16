@@ -46,9 +46,61 @@ internal static class SqlScalarExpression
         "COALESCE", "IFNULL", "NULLIF", "IIF", "TYPEOF", "ABS", "ROUND", "SIGN", "MIN", "MAX", "QUOTE", "CONCAT",
         "DATE", "TIME", "DATETIME", "JULIANDAY", "UNIXEPOCH", "STRFTIME",
         "CEIL", "CEILING", "FLOOR", "MOD", "POW", "POWER", "SQRT", "CHAR", "UNICODE", "UNHEX",
+        "CHANGES", "TOTAL_CHANGES", "LAST_INSERT_ROWID",
     };
 
+    /// <summary>
+    /// The parser a statement runs on, for <c>changes()</c>, <c>total_changes()</c> and <c>last_insert_rowid()</c>.
+    /// Those answer from the connection, not from the row, and the evaluators that meet them (a select list, a WHERE
+    /// scanned in the table, the AST executor) reach no parser otherwise. Set by <see cref="UseConnection"/> only
+    /// around a statement that names one of them; outside one they answer NULL.
+    /// </summary>
+    private static readonly AsyncLocal<SqlParser?> Connection = new();
+
     // ── Public surface ──────────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Lets <c>changes()</c>, <c>total_changes()</c> and <c>last_insert_rowid()</c> in <paramref name="sql"/> answer
+    /// from <paramref name="parser"/> until the returned scope is disposed. A statement that names none of them is
+    /// left alone, so the common statement pays only the text check.
+    /// </summary>
+    /// <param name="parser">The parser running the statement.</param>
+    /// <param name="sql">The statement text.</param>
+    /// <returns>The scope, which restores the enclosing statement's parser when disposed.</returns>
+    internal static ConnectionScope UseConnection(SqlParser parser, string sql)
+    {
+        if (!sql.Contains("CHANGES", StringComparison.OrdinalIgnoreCase) &&
+            !sql.Contains("LAST_INSERT_ROWID", StringComparison.OrdinalIgnoreCase))
+        {
+            return default;
+        }
+
+        var scope = new ConnectionScope(Connection.Value);
+        Connection.Value = parser;
+        return scope;
+    }
+
+    /// <summary>Restores the parser of the enclosing statement, if <see cref="UseConnection"/> replaced it.</summary>
+    internal readonly struct ConnectionScope : IDisposable
+    {
+        private readonly SqlParser? previous;
+        private readonly bool active;
+
+        internal ConnectionScope(SqlParser? previous)
+        {
+            this.previous = previous;
+            this.active = true;
+        }
+
+        /// <inheritdoc />
+        public void Dispose()
+        {
+            if (this.active)
+            {
+                Connection.Value = this.previous;
+            }
+        }
+    }
 
     /// <summary>Parses <paramref name="text"/> as one complete scalar expression (cached).</summary>
     internal static bool TryParse(string text, out Node node)
@@ -857,6 +909,12 @@ internal static class SqlScalarExpression
                     : Unhex(ToText(Arg(0)), a.Length > 1 ? ToText(Arg(1)) : string.Empty);
             case "QUOTE":
                 return SqlFunctions.Quote(Arg(0));
+            case "CHANGES":
+                return a.Length == 0 && Connection.Value is { } changed ? (long)changed.LastChanges : null;
+            case "TOTAL_CHANGES":
+                return a.Length == 0 && Connection.Value is { } total ? (long)total.TotalChanges : null;
+            case "LAST_INSERT_ROWID":
+                return a.Length == 0 && Connection.Value is { } inserted ? inserted.LastInsertRowId : null;
             case "CONCAT":
             {
                 var sb = new StringBuilder();

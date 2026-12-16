@@ -108,9 +108,19 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     private int _totalChanges;
 
     /// <summary>
+    /// Gets the number of rows changed since the connection was opened (for TOTAL_CHANGES()).
+    /// </summary>
+    internal int TotalChanges => _totalChanges;
+
+    /// <summary>
     /// Row ID of the last inserted row (for LAST_INSERT_ROWID() function).
     /// </summary>
     private long _lastInsertRowId;
+
+    /// <summary>
+    /// Gets the row ID of the last inserted row (for LAST_INSERT_ROWID()).
+    /// </summary>
+    internal long LastInsertRowId => _lastInsertRowId;
 
     /// <summary>
     /// Temporary query buffer for statements that return rows from non-SELECT operations (e.g., DML RETURNING).
@@ -361,6 +371,8 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     /// <returns>The query results.</returns>
     public List<Dictionary<string, object>> ExecuteQuery(CachedQueryPlan plan, Dictionary<string, object?>? parameters = null)
     {
+        using var connection = SqlScalarExpression.UseConnection(this, plan.Sql);
+
         // v2 fast path: pre-parsed simple point-lookup plans skip parameter binding,
         // tokenization, and SQL re-parsing entirely on repeat executions.
         if (plan.SimpleSelect is null)

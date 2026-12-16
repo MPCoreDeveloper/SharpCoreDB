@@ -10,16 +10,15 @@ using System.Text;
 using System.Text.RegularExpressions;
 
 /// <summary>
-/// SqlParser partial — scalar SELECT support: literal expressions, aliases,
-/// and change-counter functions (CHANGES, TOTAL_CHANGES, LAST_INSERT_ROWID). Scalar and date/time functions are
-/// evaluated by <see cref="SqlScalarExpression"/>, the evaluator rows use too.
+/// SqlParser partial — scalar SELECT support: literal expressions and aliases. Scalar, date/time and change-counter
+/// functions (CHANGES, TOTAL_CHANGES, LAST_INSERT_ROWID) are evaluated by <see cref="SqlScalarExpression"/>, the
+/// evaluator rows use too.
 /// </summary>
 public partial class SqlParser
 {
     /// <summary>
     /// Executes a SELECT with no FROM clause, evaluating each expression as a literal
-    /// or scalar function call.  Supports AS aliases and CHANGES() / TOTAL_CHANGES() /
-    /// LAST_INSERT_ROWID().
+    /// or scalar function call. Supports AS aliases.
     /// </summary>
     private List<Dictionary<string, object>> ExecuteSelectLiteralQuery(string selectClause)
     {
@@ -59,23 +58,7 @@ public partial class SqlParser
             throw SqlFunctionNames.NoSuchFunction(unknown);
         }
 
-        var functionMatch = Regex.Match(
-            expression,
-            @"^(?<name>[A-Za-z_][A-Za-z0-9_]*)\((?<args>.*)\)$",
-            RegexOptions.Singleline, TimeSpan.FromSeconds(1));
-
-        if (!functionMatch.Success)
-        {
-            return ParseLiteralScalarValue(expression);
-        }
-
-        return functionMatch.Groups["name"].Value.ToUpperInvariant() switch
-        {
-            "CHANGES" => _lastChanges,
-            "TOTAL_CHANGES" => _totalChanges,
-            "LAST_INSERT_ROWID" => _lastInsertRowId,
-            _ => ParseLiteralScalarValue(expression),
-        };
+        return ParseLiteralScalarValue(expression);
     }
 
     /// <summary>
