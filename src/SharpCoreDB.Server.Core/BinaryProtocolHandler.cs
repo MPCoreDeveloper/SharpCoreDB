@@ -69,6 +69,7 @@ public sealed class BinaryProtocolHandler(
         var clientAddress = client.Client.RemoteEndPoint?.ToString() ?? "unknown";
         _logger.LogInformation("Binary protocol connection from {ClientAddress}", clientAddress);
         _metricsCollector.RecordConnectionOpened("binary");
+        PgWireTransaction? transaction = null;
 
         try
         {
@@ -90,6 +91,8 @@ public sealed class BinaryProtocolHandler(
                 return; // Authentication failed
             }
 
+            transaction = new PgWireTransaction(session);
+
             // Send ready for query
             await writer.WriteReadyForQueryAsync('I', cancellationToken); // 'I' = idle
 
@@ -102,7 +105,7 @@ public sealed class BinaryProtocolHandler(
                     break; // Connection closed
                 }
 
-                await ProcessMessageAsync(message, session, writer, cancellationToken);
+                await ProcessMessageAsync(message, session, transaction, writer, cancellationToken);
             }
         }
         catch (Exception ex) when (IsConnectionLost(ex))
@@ -120,6 +123,7 @@ public sealed class BinaryProtocolHandler(
         }
         finally
         {
+            await EndTransactionOnCloseAsync(transaction);
             _metricsCollector.RecordConnectionClosed("binary");
             client.Close();
             _logger.LogInformation("Binary protocol connection closed for {ClientAddress}", clientAddress);
@@ -417,17 +421,29 @@ public sealed class BinaryProtocolHandler(
     /// Processes a protocol message.
     /// </summary>
     private async Task ProcessMessageAsync(
-        ProtocolMessage message, ClientSession session, BinaryProtocolWriter writer, CancellationToken cancellationToken)
+        ProtocolMessage message,
+        ClientSession session,
+        PgWireTransaction transaction,
+        BinaryProtocolWriter writer,
+        CancellationToken cancellationToken)
     {
         var messageName = GetMessageName((char)message.Type);
         _metricsCollector.RecordProtocolMessage("binary", messageName);
 
+        // After an error in the extended protocol, PostgreSQL discards the messages up to Sync.
+        var extended = message.Type is (byte)'P' or (byte)'B' or (byte)'E' or (byte)'C' or (byte)'D';
+        if (extended && transaction.DiscardUntilSync)
+        {
+            return;
+        }
+
+        writer.ErrorSent = false;
         try
         {
             switch (message.Type)
             {
                 case (byte)'Q': // Query
-                    await HandleQueryAsync(message, session, writer, cancellationToken);
+                    await HandleQueryAsync(message, session, transaction, writer, cancellationToken);
                     break;
 
                 case (byte)'P': // Parse
@@ -439,7 +455,7 @@ public sealed class BinaryProtocolHandler(
                     break;
 
                 case (byte)'E': // Execute
-                    await HandleExecuteAsync(message, session, writer, cancellationToken);
+                    await HandleExecuteAsync(message, session, transaction, writer, cancellationToken);
                     break;
 
                 case (byte)'C': // Close
@@ -447,11 +463,11 @@ public sealed class BinaryProtocolHandler(
                     break;
 
                 case (byte)'D': // Describe
-                    await HandleDescribeAsync(message, session, writer, cancellationToken);
+                    await HandleDescribeAsync(message, session, transaction, writer, cancellationToken);
                     break;
 
                 case (byte)'S': // Sync
-                    await writer.WriteReadyForQueryAsync('I', cancellationToken);
+                    await HandleSyncAsync(transaction, writer, cancellationToken);
                     break;
 
                 case (byte)'X': // Terminate
@@ -475,16 +491,117 @@ public sealed class BinaryProtocolHandler(
             // A simple query always ends in ReadyForQuery, an error included; without it the client waits for ever.
             if (message.Type == (byte)'Q')
             {
-                await writer.WriteReadyForQueryAsync('I', cancellationToken);
+                transaction.MarkFailed();
+                await EndImplicitTransactionAsync(transaction, writer, cancellationToken);
+                await writer.WriteReadyForQueryAsync(transaction.Status, cancellationToken);
             }
         }
+
+        if (extended && writer.ErrorSent)
+        {
+            transaction.DiscardUntilSync = true;
+            transaction.MarkFailed();
+        }
     }
+
+    /// <summary>
+    /// Handles Sync: ends the implicit transaction of the Executes before it (committing it, or rolling it back when
+    /// one failed), stops discarding messages after an error, and reports the transaction status.
+    /// </summary>
+    private async Task HandleSyncAsync(PgWireTransaction transaction, BinaryProtocolWriter writer, CancellationToken cancellationToken)
+    {
+        transaction.DiscardUntilSync = false;
+        await EndImplicitTransactionAsync(transaction, writer, cancellationToken);
+        await writer.WriteReadyForQueryAsync(transaction.Status, cancellationToken);
+    }
+
+    /// <summary>Ends an implicit transaction, writing an error when its commit fails.</summary>
+    private async Task EndImplicitTransactionAsync(PgWireTransaction transaction, BinaryProtocolWriter writer, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await transaction.EndImplicitAsync(cancellationToken);
+        }
+        catch (Exception ex) when (!IsClientDisconnect(ex))
+        {
+            _logger.LogError(ex, "Ending the implicit transaction failed");
+            await writer.WriteErrorResponseAsync("40000", ex.Message, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Rolls back the transaction a closing connection leaves open, releasing the database for other sessions. Only
+    /// what this connection's session owns is rolled back.
+    /// </summary>
+    private async Task EndTransactionOnCloseAsync(PgWireTransaction? transaction)
+    {
+        if (transaction is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _ = await transaction.EndAsync(commit: false, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Rolling back the open transaction of a closed binary protocol connection failed");
+        }
+    }
+
+    /// <summary>
+    /// Runs a transaction-control statement (BEGIN, COMMIT, ROLLBACK) for the connection and writes its
+    /// CommandComplete, or the error for one the server does not support or a failed transaction refuses.
+    /// </summary>
+    /// <returns><c>true</c> when the statement completed.</returns>
+    private static async Task<bool> RunTransactionCommandAsync(
+        PgTransactionCommand command, PgWireTransaction transaction, BinaryProtocolWriter writer, CancellationToken cancellationToken)
+    {
+        switch (command)
+        {
+            case PgTransactionCommand.Begin when transaction.Failed:
+                await writer.WriteErrorResponseAsync("25P02", AbortedTransactionMessage, cancellationToken);
+                return false;
+
+            case PgTransactionCommand.Begin:
+                transaction.BeginExplicit();
+                await writer.WriteCommandCompleteAsync("BEGIN", cancellationToken);
+                return true;
+
+            case PgTransactionCommand.Commit:
+                // A failed transaction is rolled back, and says so.
+                var failed = transaction.Failed;
+                _ = await transaction.EndAsync(commit: true, cancellationToken);
+                await writer.WriteCommandCompleteAsync(failed ? "ROLLBACK" : "COMMIT", cancellationToken);
+                return true;
+
+            case PgTransactionCommand.Rollback:
+                _ = await transaction.EndAsync(commit: false, cancellationToken);
+                await writer.WriteCommandCompleteAsync("ROLLBACK", cancellationToken);
+                return true;
+
+            default:
+                await writer.WriteErrorResponseAsync("0A000", "savepoints are not supported", cancellationToken);
+                return false;
+        }
+    }
+
+    private const string AbortedTransactionMessage =
+        "current transaction is aborted, commands ignored until end of transaction block";
+
+    /// <summary>The SQLSTATE for a statement's failure: 55P03 when another transaction held the database too long.</summary>
+    private static string ErrorCode(Exception exception) => exception is PgTransactionBusyException ? "55P03" : "42601";
 
     /// <summary>
     /// Handles a simple query message.
     /// </summary>
     private async Task HandleQueryAsync(
-        ProtocolMessage message, ClientSession session, BinaryProtocolWriter writer, CancellationToken cancellationToken)
+        ProtocolMessage message,
+        ClientSession session,
+        PgWireTransaction transaction,
+        BinaryProtocolWriter writer,
+        CancellationToken cancellationToken)
     {
         var queryText = Encoding.UTF8.GetString(message.Payload).TrimEnd('\0');
 
@@ -502,7 +619,8 @@ public sealed class BinaryProtocolHandler(
             catch (TenantQuotaExceededException ex)
             {
                 await writer.WriteErrorResponseAsync("53400", ex.Message, cancellationToken);
-                await writer.WriteReadyForQueryAsync('I', cancellationToken);
+                transaction.MarkFailed();
+                await writer.WriteReadyForQueryAsync(transaction.Status, cancellationToken);
                 return;
             }
         }
@@ -519,13 +637,19 @@ public sealed class BinaryProtocolHandler(
         if (statements.Count == 0)
         {
             await writer.WriteEmptyQueryResponseAsync(cancellationToken);
-            await writer.WriteReadyForQueryAsync('I', cancellationToken);
+            await writer.WriteReadyForQueryAsync(transaction.Status, cancellationToken);
             return;
         }
 
+        // Several statements run in one implicit transaction, as in PostgreSQL: an error rolls back the ones before it.
         foreach (var statement in statements)
         {
-            var outcome = await ExecuteSimpleStatementAsync(statement, session, writer, cancellationToken);
+            if (statements.Count > 1)
+            {
+                transaction.BeginImplicit();
+            }
+
+            var outcome = await ExecuteSimpleStatementAsync(statement, session, transaction, writer, cancellationToken);
             if (outcome == StatementOutcome.Disconnected)
             {
                 return;
@@ -533,11 +657,13 @@ public sealed class BinaryProtocolHandler(
 
             if (outcome == StatementOutcome.Failed)
             {
+                transaction.MarkFailed();
                 break;
             }
         }
 
-        await writer.WriteReadyForQueryAsync('I', cancellationToken);
+        await EndImplicitTransactionAsync(transaction, writer, cancellationToken);
+        await writer.WriteReadyForQueryAsync(transaction.Status, cancellationToken);
     }
 
     /// <summary>How one statement of a simple query ended.</summary>
@@ -553,8 +679,26 @@ public sealed class BinaryProtocolHandler(
     /// CommandComplete; or an ErrorResponse. It writes no ReadyForQuery, which ends the whole query.
     /// </summary>
     private async Task<StatementOutcome> ExecuteSimpleStatementAsync(
-        string statement, ClientSession session, BinaryProtocolWriter writer, CancellationToken cancellationToken)
+        string statement,
+        ClientSession session,
+        PgWireTransaction transaction,
+        BinaryProtocolWriter writer,
+        CancellationToken cancellationToken)
     {
+        var command = PgWireTransaction.Classify(statement);
+        if (command != PgTransactionCommand.None)
+        {
+            return await RunTransactionCommandAsync(command, transaction, writer, cancellationToken)
+                ? StatementOutcome.Completed
+                : StatementOutcome.Failed;
+        }
+
+        if (transaction.Failed)
+        {
+            await writer.WriteErrorResponseAsync("25P02", AbortedTransactionMessage, cancellationToken);
+            return StatementOutcome.Failed;
+        }
+
         // Intercept pg_catalog / information_schema queries before reaching the engine
         if (_pgCatalogService.TryHandleCatalogQuery(
                 statement,
@@ -574,8 +718,8 @@ public sealed class BinaryProtocolHandler(
         {
             if (IsRowReturningStatement(statement))
             {
-                // Execute query
-                var result = connection.Database.ExecuteQuery(statement, []);
+                // Execute query, under the database's transaction gate
+                var result = await transaction.RunAsync(connection, write: false, () => connection.Database.ExecuteQuery(statement, []), cancellationToken);
 
                 // Row-level policy: filter results by tenant discriminator
                 if (_rowLevelPolicyEngine is not null && result.Count > 0)
@@ -624,10 +768,13 @@ public sealed class BinaryProtocolHandler(
                     }
                 }
 
-                connection.Database.ExecuteSQL(statement);
-
                 // The rows the statement changed, as the gRPC write path and the ADO.NET provider report them.
-                await writer.WriteCommandCompleteAsync(BuildCommandTag(statement, connection.Database.GetLastChanges()), cancellationToken);
+                var changed = await transaction.RunAsync(connection, write: true, () =>
+                {
+                    connection.Database.ExecuteSQL(statement);
+                    return connection.Database.GetLastChanges();
+                }, cancellationToken);
+                await writer.WriteCommandCompleteAsync(BuildCommandTag(statement, changed), cancellationToken);
             }
         }
         catch (Exception ex) when (IsClientDisconnect(ex))
@@ -640,7 +787,7 @@ public sealed class BinaryProtocolHandler(
         catch (Exception ex)
         {
             _logger.LogError(ex, "Query execution failed: {Query}", statement);
-            await writer.WriteErrorResponseAsync("42601", ex.Message, cancellationToken);
+            await writer.WriteErrorResponseAsync(ErrorCode(ex), ex.Message, cancellationToken);
             return StatementOutcome.Failed;
         }
 
@@ -776,7 +923,11 @@ public sealed class BinaryProtocolHandler(
     /// Runs the query that was previously parsed and bound.
     /// </summary>
     private async Task HandleExecuteAsync(
-        ProtocolMessage message, ClientSession session, BinaryProtocolWriter writer, CancellationToken cancellationToken)
+        ProtocolMessage message,
+        ClientSession session,
+        PgWireTransaction transaction,
+        BinaryProtocolWriter writer,
+        CancellationToken cancellationToken)
     {
         var reader = new MemoryStream(message.Payload);
         var portalName = await ReadNullTerminatedStringAsync(reader);
@@ -804,6 +955,23 @@ public sealed class BinaryProtocolHandler(
         // The rows Describe read for this portal, used once; this Execute may change what any other portal's would be.
         var describedRows = portal.DescribedRows;
         ForgetDescribedRows(statements!);
+
+        // The Executes up to Sync run in one implicit transaction, unless one is open; BEGIN, COMMIT and ROLLBACK
+        // control it.
+        var command = PgWireTransaction.Classify(portal.Sql);
+        if (command != PgTransactionCommand.None)
+        {
+            _ = await RunTransactionCommandAsync(command, transaction, writer, cancellationToken);
+            return;
+        }
+
+        if (transaction.Failed)
+        {
+            await writer.WriteErrorResponseAsync("25P02", AbortedTransactionMessage, cancellationToken);
+            return;
+        }
+
+        transaction.BeginImplicit();
 
         // Enforce per-tenant request rate/batch and storage quota
         if (_tenantQuotaEnforcementService is not null)
@@ -852,7 +1020,8 @@ public sealed class BinaryProtocolHandler(
             if (IsRowReturningStatement(sql))
             {
                 // A SELECT Describe already ran is not run again.
-                var result = describedRows ?? QueryPortal(session, connection.Database, sql, parameters);
+                var result = describedRows
+                    ?? await transaction.RunAsync(connection, write: false, () => QueryPortal(session, connection.Database, sql, parameters), cancellationToken);
 
                 if (result.Count > 0)
                 {
@@ -883,16 +1052,19 @@ public sealed class BinaryProtocolHandler(
                     }
                 }
 
-                connection.Database.ExecuteSQL(sql, parameters);
-
                 // The rows the statement changed, as the gRPC write path and the ADO.NET provider report them.
-                await writer.WriteCommandCompleteAsync(BuildCommandTag(sql, connection.Database.GetLastChanges()), cancellationToken);
+                var changed = await transaction.RunAsync(connection, write: true, () =>
+                {
+                    connection.Database.ExecuteSQL(sql, parameters);
+                    return connection.Database.GetLastChanges();
+                }, cancellationToken);
+                await writer.WriteCommandCompleteAsync(BuildCommandTag(sql, changed), cancellationToken);
             }
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Execute failed for prepared statement");
-            await writer.WriteErrorResponseAsync("42601", ex.Message, cancellationToken);
+            await writer.WriteErrorResponseAsync(ErrorCode(ex), ex.Message, cancellationToken);
         }
     }
 
@@ -923,7 +1095,11 @@ public sealed class BinaryProtocolHandler(
     /// NoData alone. Npgsql describes a portal for every command and stops at a message it did not ask for.
     /// </summary>
     private async Task HandleDescribeAsync(
-        ProtocolMessage message, ClientSession session, BinaryProtocolWriter writer, CancellationToken cancellationToken)
+        ProtocolMessage message,
+        ClientSession session,
+        PgWireTransaction transaction,
+        BinaryProtocolWriter writer,
+        CancellationToken cancellationToken)
     {
         if (message.Payload.Length == 0)
         {
@@ -992,7 +1168,16 @@ public sealed class BinaryProtocolHandler(
                 List<Dictionary<string, object>> result = [];
                 if (kind == 'P')
                 {
-                    result = QueryPortal(session, connection.Database, portal.Sql.Trim(), portal.Parameters ?? new Dictionary<string, object?>());
+                    // A portal is described by running its SELECT once and keeps the rows for its Execute (#683). The run
+                    // goes through the connection's transaction, so it waits for (or sees) an open transaction like every
+                    // other statement does (#706); a statement is not bound yet and is described from the schema (#704).
+                    result = transaction.Failed
+                        ? []
+                        : await transaction.RunAsync(
+                            connection,
+                            write: false,
+                            () => QueryPortal(session, connection.Database, portal.Sql.Trim(), portal.Parameters ?? new Dictionary<string, object?>()),
+                            cancellationToken);
                     portal.DescribedRows = result;
                 }
 
@@ -1705,6 +1890,12 @@ public sealed class BinaryProtocolWriter(Stream stream) : IDisposable
     }
 
     /// <summary>
+    /// Gets or sets a value indicating whether an ErrorResponse was written since it was last cleared; the handler
+    /// reads it after each extended-protocol message.
+    /// </summary>
+    public bool ErrorSent { get; set; }
+
+    /// <summary>
     /// Writes an error response message with ERROR severity.
     /// </summary>
     public async Task WriteErrorResponseAsync(string code, string message, CancellationToken cancellationToken = default)
@@ -1725,6 +1916,7 @@ public sealed class BinaryProtocolWriter(Stream stream) : IDisposable
     /// </summary>
     private async Task WriteErrorResponseCoreAsync(string severity, string code, string message, CancellationToken cancellationToken)
     {
+        ErrorSent = true;
         var payload = new[] { (byte)'S' }
             .Concat(Encoding.UTF8.GetBytes(severity + '\0'))
             .Concat([(byte)'C'])
