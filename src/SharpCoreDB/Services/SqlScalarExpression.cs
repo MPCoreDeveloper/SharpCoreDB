@@ -56,6 +56,9 @@ internal static class SqlScalarExpression
         return node is not null;
     }
 
+    /// <summary>Returns <c>true</c> when this evaluator answers a function of the (uppercase) name.</summary>
+    internal static bool IsScalarFunction(string upperName) => ScalarFunctions.Contains(upperName);
+
     /// <summary>Returns <c>true</c> when the node is computed — a function, CAST, operator — not a literal or column.</summary>
     internal static bool IsComputed(Node node) => node is not (Literal or Column);
 
@@ -90,7 +93,11 @@ internal static class SqlScalarExpression
         var compiled = GetOrAdd(ConditionCache, condition, static c => ConditionCompiler.Compile(c));
         if (compiled is null)
         {
-            return false;
+            // The caller reads what it cannot compute as a column, so a call to a function the engine has nowhere
+            // matched no row; it is refused instead, as SQLite does.
+            return SqlFunctionNames.FindUnknownCall(condition) is { } unknown
+                ? throw SqlFunctionNames.NoSuchFunction(unknown)
+                : false;
         }
 
         result = compiled.Evaluate(row) == true;
