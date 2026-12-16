@@ -167,12 +167,7 @@ internal static class SqlScalarExpression
             return false;
         }
 
-        var compiled = ConcurrentCacheGate.GetOrAdd(
-            ConditionCache,
-            ref ConditionCacheCount,
-            CacheCapacity,
-            condition,
-            static c => ConditionCompiler.Compile(c));
+        var compiled = CompiledCondition(condition);
         if (compiled is null)
         {
             // The caller reads what it cannot compute as a column, so a call to a function the engine has nowhere
@@ -209,7 +204,15 @@ internal static class SqlScalarExpression
     /// fast path must leave it alone: <c>id + 1 = 2</c> read there looked up a column named "id + 1".
     /// </summary>
     internal static bool IsComputedCondition(string condition) =>
-        MayBeComputedCondition(condition) && GetOrAdd(ConditionCache, condition, static c => ConditionCompiler.Compile(c)) is not null;
+        MayBeComputedCondition(condition) && CompiledCondition(condition) is not null;
+
+    /// <summary>The condition compiled by <see cref="ConditionCompiler.Compile"/>, through the gated cache.</summary>
+    private static Condition? CompiledCondition(string condition) => ConcurrentCacheGate.GetOrAdd(
+        ConditionCache,
+        ref ConditionCacheCount,
+        CacheCapacity,
+        condition,
+        static c => ConditionCompiler.Compile(c));
 
     /// <summary>
     /// A cheap test, outside quotes, for what a computed condition needs: a parenthesis (a call or CAST), an arithmetic
