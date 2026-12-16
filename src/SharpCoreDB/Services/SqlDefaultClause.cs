@@ -6,6 +6,7 @@
 namespace SharpCoreDB.Services;
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 
@@ -27,17 +28,17 @@ using System.Globalization;
 internal static class SqlDefaultClause
 {
     /// <summary>Words that end the default value inside a column definition.</summary>
-    private static readonly HashSet<string> StopWords = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenSet<string> StopWords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "NOT", "NULL", "PRIMARY", "KEY", "UNIQUE", "CHECK", "COLLATE",
         "REFERENCES", "AUTO", "AUTOINCREMENT", "GENERATED", "CONSTRAINT", "DEFAULT",
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Expressions the engine evaluates per row (<see cref="TypeConverter.EvaluateDefaultExpression"/>).</summary>
-    private static readonly HashSet<string> EvaluatedExpressions = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenSet<string> EvaluatedExpressions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "CURRENT_TIMESTAMP", "GETDATE", "GETUTCDATE", "NEWID", "NEWSEQUENTIALID",
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Reads a column definition's <c>DEFAULT</c> clause.
@@ -179,7 +180,8 @@ internal static class SqlDefaultClause
                     wordEnd++;
                 }
 
-                if (wordEnd > wordStart && StopWords.Contains(text[wordStart..wordEnd].ToString()))
+                if (wordEnd > wordStart &&
+                    StopWords.GetAlternateLookup<ReadOnlySpan<char>>().Contains(text[wordStart..wordEnd]))
                 {
                     end = i;
                     break;

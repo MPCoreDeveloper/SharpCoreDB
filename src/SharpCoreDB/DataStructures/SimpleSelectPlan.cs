@@ -4,6 +4,7 @@
 // </copyright>
 namespace SharpCoreDB.DataStructures;
 
+using System.Buffers;
 using System.Globalization;
 
 /// <summary>
@@ -17,6 +18,13 @@ using System.Globalization;
 /// </summary>
 internal sealed class SimpleSelectPlan
 {
+    /// <summary>
+    /// The characters that make a SELECT token non-simple (a call, a parenthesised expression or a comma list),
+    /// as a static <see cref="SearchValues{T}"/> (audit #9, 2026-12-16). The previous collection expression
+    /// <c>['(', ')', ',']</c> allocated a fresh <c>char[3]</c> per token per call — ~450 B per plan parse.
+    /// </summary>
+    private static readonly SearchValues<char> ComplexPartChars = SearchValues.Create("(),".AsSpan());
+
     /// <summary>Gets the main table name.</summary>
     public required string TableName { get; init; }
 
@@ -136,7 +144,7 @@ internal sealed class SimpleSelectPlan
             if (part.Length == 0)
                 return false;
 
-            if (part.IndexOfAny(['(', ')', ',']) >= 0)
+            if (part.AsSpan().IndexOfAny(ComplexPartChars) >= 0)
                 return false;
 
             if (part.Equals("JOIN", StringComparison.OrdinalIgnoreCase) ||
@@ -212,7 +220,7 @@ internal sealed class SimpleSelectPlan
             return false;
 
         string value = parts[pos + 3];
-        if (value.Length == 0 || value.IndexOfAny(['(', ')', ',']) >= 0)
+        if (value.Length == 0 || value.AsSpan().IndexOfAny(ComplexPartChars) >= 0)
             return false;
 
         // Positional '?' placeholders require the parameter binder (legacy path).

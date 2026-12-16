@@ -426,8 +426,8 @@ tests/SharpCoreDB.Tests/bin/Release/net11.0/SharpCoreDB.Tests.exe -filterVSTest 
 
 ## 8. Implementation status (2026-12-16, same session)
 
-Quick hits 1–8 from §6.2 are implemented — 1–5 and 7–8 in the session that wrote this audit, and 6 (the
-GZip/Brotli span encoders) in the follow-up:
+Quick hits 1–8 from §6.2 are implemented — 1–5 and 7–8 in the session that wrote this audit, 6 (the
+GZip/Brotli span encoders) in the follow-up, and 9 in session 103 (§8.1):
 
 | # | Item | Status | Evidence |
 |---|---|---|---|
@@ -439,9 +439,58 @@ GZip/Brotli span encoders) in the follow-up:
 | 6 | GZip/Brotli span encoders | ✅ done | `BlockCompressor.cs` (`TryCompressGZip`/`GetGZipEncoder`/`TryCompressBrotli`); tests `BlockCompressor_{GZip,Brotli}_*` in `CompressionLevelTests` (85/0); probe GZip 9 632→3 144 B/op (4 KB), 148 040→49 392 (64 KB); Brotli 9 488→3 112, 147 732→49 192, 332→171 µs (4 KB); decompress stays stream-based |
 | 7 | `System.Threading.Lock` for `_engineLock` | ✅ done | `Table.cs:262` |
 | 8 | Build hygiene (props import, no-op properties, stackalloc) | ✅ done | `src/SharpCoreDB/Directory.Build.props:6`; `SharpCoreDB.csproj:38-41`; `Storage.Append.cs:1352-1353`; engine warnings 274 → 48 |
-| 9 | `SearchValues` / `FrozenSet` candidates | ⬜ open | must be measured (P1/P2) |
+| 9 | `SearchValues` / `FrozenSet` candidates | ✅ done (session 103) | §8.1 — static `SearchValues<char>` sets, `FrozenSet<string>` with span alternate lookups; probe: `IsKnown` 36 → 0 B/call, `TryCreate` 1,600 → 144 B/call, plain unquote 32 → 0 B/call |
 | 10 | Backup integrity | ⬜ open | roadmap v2.4 |
 | 11 | Sealed-artifact store | ⬜ open | roadmap `⬜` |
 
 Not touched on purpose: the parser `ToUpperInvariant` copies (P2, structural), `Aes.EncryptKeyWrap` (format change),
 SIMD lane APIs / VNNI (no target), memory safety preview (needs `LangVersion preview`).
+
+### 8.1 Audit #9 — parser char-set scans and static keyword/function sets (2026-12-16, session 103)
+
+Implemented on the measured hot paths; the `FrozenSet` conversion was measured before adopting it (its first
+`SearchValues`/`FrozenSet` usage in `src/`).
+
+- **Static `SearchValues<char>`** replaces the per-call collection-expression needle arrays:
+  `SimpleSelectPlan.ComplexPartChars` (`(),`), `SqlParser.UnquoteTriggerChars` (``[` ``),
+  `SqlParser.RealLiteralMarkerChars` (`.Ee`, scalar literal formatting), `Database.Batch` `BareColumnStopChars`,
+  `DatabaseExtensions.CollationNameStopChars` (the collation scan also reads the definition as a span instead of
+  slicing it), `SingleFileDatabaseBatchExtension.InsertTableNameStopChars` — the INSERT parser also lost its
+  `sql.ToUpperInvariant()` full-statement copy (`IndexOf("INTO", StringComparison.OrdinalIgnoreCase)` reads the
+  statement directly).
+- **`FrozenSet<string>`** built with the same comparer: `SqlScalarExpression.ScalarFunctions` (now
+  `OrdinalIgnoreCase`, exposing `IsScalarFunction(ReadOnlySpan<char>)`), `SqlFunctionNames.AnsweredElsewhere` and
+  `.Keywords`, `SqlParser.JoinClauseKeywords`, `TableDdlGenerator.LeadingKeywords`, `SqlDefaultClause.StopWords`
+  and `.EvaluatedExpressions`, `SqlScalarExpression.SingleRowAggregates`, `VectorFunctionProvider.FunctionLookup`,
+  `VectorQueryOptimizer.DistanceFunctions`.
+- **`SqlFunctionNames.IsKnown(ReadOnlySpan<char>)`** reads the frozen sets through
+  `GetAlternateLookup<ReadOnlySpan<char>>()` so no `ToUpperInvariant` copy is made; `Scan` reads the statement as
+  a span, tracks the previous word by offsets (the `AS` test compares a span), keeps the Unicode `char.Is*`
+  classification behind ASCII fast paths, and only materialises a word when it is the unknown call it reports.
+  `SqlDefaultClause.ReadValueText` and `UnquoteSimpleIdentifiers` use the same span lookups (no `ToString` per
+  identifier word).
+
+Measured with `%TEMP%\scdb-a9probe` (before = worktree at `b1b2c434`; allocations deterministic, timings are one
+machine, 2 runs each):
+
+| subject | before | after |
+|---|---|---|
+| `SqlFunctionNames.IsKnown("abs"/"coalesce")` | 36.0 B/call, 96–103 ns/call | **0.0 B/call**, 68–72 ns/call (−~30 %) |
+| `FindUnknownCall` (4,096 unique expressions) | 568–570 B/call | **258 B/call** (−54.5 %) |
+| `SimpleSelectPlan.TryCreate` (13 tokens) | 1,600 B/call, 2.79–2.83 µs/call | **144 B/call** (−91 %), 1.15–1.21 µs/call |
+| `SqlParser.UnquoteSimpleIdentifiers` plain | 32 B/call | **0 B/call** |
+| `SqlParser.UnquoteSimpleIdentifiers` bracketed | 408 B/call | **272 B/call** |
+
+`FrozenSet` vs `HashSet` on the 48-keyword `OrdinalIgnoreCase` set (median of 5 alternating rounds, 3 runs):
+string `Contains` HashSet 14.9–15.2 vs FrozenSet 16.6–17.7 ns (FrozenSet ~2 ns slower on this small set); span
+alternate `Contains` HashSet 17.1–17.4 vs FrozenSet 14.9–15.0 ns (FrozenSet ~2 ns faster). The parser hot paths
+use the span lookup, which is where the conversion pays; the small sets that keep string lookups lose <2.5 ns per
+lookup and gain an immutable set. `FindUnknownCall`'s wall time is unchanged (~27–32 µs/call) — it is dominated by
+the existing `UnknownCallCache` `Count`/clear, not by the scan.
+
+Tests: new `ParserAudit9Tests` (5: case-insensitive membership, scanner rules, unquote rules, simple-SELECT shape)
+and `Net11/ParserAllocationTests` (4 canaries: `IsKnown` ≤ 1 B/call, `SimpleSelectPlan.TryCreate` ≤ 400 B/call,
+plain unquote ≤ 1 B/call, bracketed unquote ≤ 340 B/call — all above the pre-change figures); core suite
+**4,251 / 0 failed / 0 errors / 1 skipped**; `SharpCoreDB.VectorSearch.Tests` **372 / 0**; gate **PASSED on the
+first run**, 8/8 capability `ok` — raw INSERT 1.02× · raw READ 1.05× · raw UPDATE 0.63× · raw DELETE 0.77× ·
+default INSERT 1.03× · default READ 1.13× · default UPDATE 0.70× · default DELETE 0.98×.

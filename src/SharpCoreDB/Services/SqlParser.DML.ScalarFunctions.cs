@@ -4,6 +4,7 @@
 // </copyright>
 namespace SharpCoreDB.Services;
 
+using System.Buffers;
 using System.Globalization;
 using System.Linq;
 using System.Text;
@@ -16,6 +17,13 @@ using System.Text.RegularExpressions;
 /// </summary>
 public partial class SqlParser
 {
+    /// <summary>
+    /// Characters that mark a round-trip double string as already a real literal (a decimal point or an exponent
+    /// marker), as a static <see cref="SearchValues{T}"/> (audit #9, 2026-12-16): the collection expression it
+    /// replaces allocated a fresh <c>char[3]</c> per formatted double in a scalar SELECT list.
+    /// </summary>
+    private static readonly SearchValues<char> RealLiteralMarkerChars = SearchValues.Create(".Ee".AsSpan());
+
     /// <summary>
     /// Executes a SELECT with no FROM clause, evaluating each expression as a literal
     /// or scalar function call. Supports AS aliases.
@@ -186,7 +194,7 @@ public partial class SqlParser
         null => "NULL",
         long l => l.ToString(CultureInfo.InvariantCulture),
         double d when double.IsFinite(d) => d.ToString("R", CultureInfo.InvariantCulture) is var r &&
-            r.IndexOfAny(['.', 'E', 'e']) < 0 ? r + ".0" : d.ToString("R", CultureInfo.InvariantCulture),
+            r.AsSpan().IndexOfAny(RealLiteralMarkerChars) < 0 ? r + ".0" : d.ToString("R", CultureInfo.InvariantCulture),
         byte[] bytes => "X'" + Convert.ToHexString(bytes) + "'",
         _ => "'" + SqlScalarExpression.ToText(value).Replace("'", "''", StringComparison.Ordinal) + "'",
     };
