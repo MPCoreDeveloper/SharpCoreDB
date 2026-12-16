@@ -21,9 +21,18 @@ using System.Runtime.Intrinsics.Arm;
 public static partial class SimdHelper
 {
     /// <summary>
-    /// Computes a hash code for a byte span using SIMD acceleration.
-    /// Uses AVX2 (256-bit) if available, falls back to SSE2 (128-bit), then scalar.
+    /// Computes the FNV-1a hash code of a byte span.
     /// </summary>
+    /// <remarks>
+    /// Deliberately scalar: FNV-1a multiplies the running hash by the prime once per byte, so every
+    /// iteration depends on the previous one and no vector instruction can shorten the chain. The
+    /// former "AVX2/SSE2/NEON" bodies loaded a vector and then read it back element by element
+    /// (<c>Vector256.GetElement(j)</c>), doing the same scalar work plus a vector load and an
+    /// extraction per byte; the bytes are now read straight from the span with no bounds check.
+    /// The output is bit-identical to those bodies and to <see cref="ComputeHashCodeScalar"/>,
+    /// which is what keeps persisted page checksums valid (<c>PageSerializer</c>,
+    /// <c>Storage.Advanced</c>, <c>HashIndex</c>).
+    /// </remarks>
     /// <param name="data">The data to hash.</param>
     /// <returns>A 32-bit hash code.</returns>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -32,156 +41,15 @@ public static partial class SimdHelper
         if (data.IsEmpty)
             return 0;
 
-        // Try AVX2 first (256-bit vectors, 32 bytes at a time)
-        if (Avx2.IsSupported && data.Length >= 32)
-        {
-            return ComputeHashCodeAvx2(data);
-        }
-
-        // Fall back to SSE2 (128-bit vectors, 16 bytes at a time)
-        if (Sse2.IsSupported && data.Length >= 16)
-        {
-            return ComputeHashCodeSse2(data);
-        }
-
-        // ARM NEON fallback (128-bit vectors)
-        if (AdvSimd.IsSupported && data.Length >= 16)
-        {
-            return ComputeHashCodeNeon(data);
-        }
-
-        // Scalar fallback
-        return ComputeHashCodeScalar(data);
-    }
-
-    /// <summary>
-    /// AVX2-accelerated hash code computation (256-bit vectors).
-    /// Processes 32 bytes per iteration using AVX2 instructions.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static unsafe int ComputeHashCodeAvx2(ReadOnlySpan<byte> data)
-    {
         const uint FnvPrime = 16777619;
         const uint FnvOffsetBasis = 2166136261;
 
         uint hash = FnvOffsetBasis;
-        
-        fixed (byte* ptr = data)
+        ref byte start = ref System.Runtime.InteropServices.MemoryMarshal.GetReference(data);
+        for (int i = 0; i < data.Length; i++)
         {
-            int i = 0;
-            int vectorizedLength = data.Length & ~31; // Round down to multiple of 32
-
-            // Process 32 bytes at a time with AVX2
-            uint hashAccumulator = hash;
-
-            for (; i < vectorizedLength; i += 32)
-            {
-                // Load 32 bytes
-                Vector256<byte> dataVec = Avx.LoadVector256(ptr + i);
-                
-                // Process each byte (simplified approach for correctness)
-                for (int j = 0; j < 32; j++)
-                {
-                    hashAccumulator ^= dataVec.GetElement(j);
-                    hashAccumulator *= FnvPrime;
-                }
-            }
-
-            hash = hashAccumulator;
-
-            // Process remaining bytes
-            for (; i < data.Length; i++)
-            {
-                hash ^= ptr[i];
-                hash *= FnvPrime;
-            }
-        }
-
-        return (int)hash;
-    }
-
-    /// <summary>
-    /// SSE2-accelerated hash code computation (128-bit vectors).
-    /// Processes 16 bytes per iteration using SSE2 instructions.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static unsafe int ComputeHashCodeSse2(ReadOnlySpan<byte> data)
-    {
-        const uint FnvPrime = 16777619;
-        const uint FnvOffsetBasis = 2166136261;
-
-        uint hash = FnvOffsetBasis;
-        
-        fixed (byte* ptr = data)
-        {
-            int i = 0;
-            int vectorizedLength = data.Length & ~15; // Round down to multiple of 16
-
-            uint hashAccumulator = hash;
-
-            for (; i < vectorizedLength; i += 16)
-            {
-                // Load 16 bytes
-                Vector128<byte> dataVec = Sse2.LoadVector128(ptr + i);
-                
-                // Process each byte
-                for (int j = 0; j < 16; j++)
-                {
-                    hashAccumulator ^= dataVec.GetElement(j);
-                    hashAccumulator *= FnvPrime;
-                }
-            }
-
-            hash = hashAccumulator;
-
-            // Process remaining bytes
-            for (; i < data.Length; i++)
-            {
-                hash ^= ptr[i];
-                hash *= FnvPrime;
-            }
-        }
-
-        return (int)hash;
-    }
-
-    /// <summary>
-    /// ARM NEON-accelerated hash code computation (128-bit vectors).
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static unsafe int ComputeHashCodeNeon(ReadOnlySpan<byte> data)
-    {
-        const uint FnvPrime = 16777619;
-        const uint FnvOffsetBasis = 2166136261;
-
-        uint hash = FnvOffsetBasis;
-        
-        fixed (byte* ptr = data)
-        {
-            int i = 0;
-            int vectorizedLength = data.Length & ~15;
-
-            uint hashAccumulator = hash;
-
-            for (; i < vectorizedLength; i += 16)
-            {
-                Vector128<byte> dataVec = AdvSimd.LoadVector128(ptr + i);
-                
-                // Process each byte
-                for (int j = 0; j < 16; j++)
-                {
-                    hashAccumulator ^= dataVec.GetElement(j);
-                    hashAccumulator *= FnvPrime;
-                }
-            }
-
-            hash = hashAccumulator;
-
-            for (; i < data.Length; i++)
-            {
-                hash ^= ptr[i];
-                hash *= FnvPrime;
-            }
+            hash ^= Unsafe.Add(ref start, i);
+            hash *= FnvPrime;
         }
 
         return (int)hash;

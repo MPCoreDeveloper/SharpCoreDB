@@ -1,4 +1,10 @@
 <Project>
+  <!-- Import the repository-root Directory.Build.props. MSBuild only loads the nearest
+       Directory.Build.props walking up from the project, so without this import the root NoWarn list and
+       package pins never reached the engine project (verified with dotnet msbuild -getProperty:NoWarn;
+       see docs/net11/NET11_C15_AUDIT.md §4.6). -->
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+
   <PropertyGroup>
     <Nullable>enable</Nullable>
     <LangVersion>15.0</LangVersion>

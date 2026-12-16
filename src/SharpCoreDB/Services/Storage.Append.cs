@@ -1349,6 +1349,8 @@ public partial class Storage
     /// </summary>
     private void FlushBufferedOverwrites()
     {
+        // Hoisted out of the loop (CA2014): a stackalloc inside a loop grows the stack on every pass.
+        Span<byte> lengthPrefix = stackalloc byte[4];
         foreach (var (path, overwrites) in bufferedOverwrites)
         {
             if (overwrites.Count == 0)
@@ -1360,7 +1362,6 @@ public partial class Storage
             {
                 if (!TryFlushBufferedOverwritesBatched(path, overwrites))
                 {
-                    Span<byte> lengthPrefix = stackalloc byte[4];
                     foreach (var (offset, record) in overwrites)
                     {
                         BinaryPrimitives.WriteInt32LittleEndian(lengthPrefix, record.Length);

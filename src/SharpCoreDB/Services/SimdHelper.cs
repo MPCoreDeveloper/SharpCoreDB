@@ -16,7 +16,7 @@ namespace SharpCoreDB.Services;
 /// - SimdHelper.cs (this file): Main documentation and class declaration
 /// 
 /// USAGE:
-/// - ComputeHashCode(): SIMD-accelerated FNV-1a hashing
+/// - ComputeHashCode(): FNV-1a hashing (serial by design — see the method remarks)
 /// - SequenceEqual(): SIMD-accelerated byte comparison
 /// - ZeroBuffer(): Fast buffer clearing (faster than Array.Clear)
 /// - IndexOf(): SIMD-accelerated pattern search

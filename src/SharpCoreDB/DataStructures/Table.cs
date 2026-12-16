@@ -259,7 +259,7 @@ public partial class Table : ITable, IDisposable
 
     // ✅ NEW: Storage engine routing for hybrid architecture
     private IStorageEngine? _storageEngine;
-    private readonly object _engineLock = new object();
+    private readonly Lock _engineLock = new();
 
     // ✅ NEW: DatabaseConfig for passing optimizations through to storage engines
     private readonly DatabaseConfig? _config;

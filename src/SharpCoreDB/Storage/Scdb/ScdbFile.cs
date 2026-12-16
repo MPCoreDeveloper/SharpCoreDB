@@ -17,6 +17,13 @@ using System.Security.Cryptography;
 /// Provides zero-copy, SSD-optimized, memory-mappable storage.
 /// C# 15: Uses primary constructors, field keyword, and modern patterns.
 /// </summary>
+/// <remarks>
+/// Unfinished prototype (see <c>ROADMAP.md</c> › In Progress › Legacy <c>ScdbFile</c> prototype):
+/// <see cref="ReadBlock"/> always returns an empty span, <see cref="WriteBlock"/> registers neither a
+/// block nor a WAL entry, and <see cref="VacuumIncremental"/>/<see cref="VacuumFull"/> are no-ops.
+/// The supported single-file path is <c>SingleFileStorageProvider</c>.
+/// </remarks>
+[Obsolete("Unfinished prototype: block registration, free-space reuse and WAL logging are not implemented. Use SingleFileStorageProvider for .scdb storage.")] // NOSONAR:S1133 - intentional: public API retained for binary compatibility (same convention as DatabaseOptions.cs)
 public sealed class ScdbFile : IDisposable
 {
     private readonly string _filePath;

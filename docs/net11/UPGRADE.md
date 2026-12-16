@@ -19,7 +19,7 @@ The 2.1.0 line is **net11.0-only**, built with **C# 15**:
 
 ```xml
 <TargetFramework>net11.0</TargetFramework>
-<LangVersion>preview</LangVersion>
+<LangVersion>15.0</LangVersion>
 ```
 
 - The **net10.0 / C# 14** line is the **v2.0 stable packages**, parked on `release/v2.0` (e.g.
