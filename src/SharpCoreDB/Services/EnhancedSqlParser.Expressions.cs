@@ -314,6 +314,11 @@ public partial class EnhancedSqlParser
             };
         }
 
+        // Check for a named parameter placeholder (@name / :name) — issue #674
+        var parameter = ParseParameterPlaceholder();
+        if (parameter is not null)
+            return parameter;
+
         // Check for literal
         var literal = ParseLiteral();
         if (literal is not null)
@@ -355,6 +360,23 @@ public partial class EnhancedSqlParser
 
         RecordError("Expected expression");
         return new LiteralNode { Position = _position, Value = null };
+    }
+
+    /// <summary>
+    /// Parses a named parameter placeholder (<c>@name</c> or <c>:name</c>) into a <see cref="ParameterNode"/>, or returns
+    /// <see langword="null"/> when the next token is not one. Issue #674: the AST carries the parameter's name and
+    /// <c>AstExecutor.ResolveParameter</c> resolves it from the dictionary the caller passed, so a parameterised
+    /// statement executes from its template and the value never becomes parser input. A PostgreSQL <c>::</c> cast is not
+    /// a parameter (the pattern needs a letter right after the marker) and is refused by name on the query paths anyway.
+    /// </summary>
+    private ParameterNode? ParseParameterPlaceholder()
+    {
+        var namedMatch = Regex.Match(_sql.Substring(_position), @"^\s*[@:]([A-Za-z_][A-Za-z0-9_]*)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        if (!namedMatch.Success)
+            return null;
+
+        _position += namedMatch.Length;
+        return new ParameterNode { Position = _position, ParameterName = namedMatch.Groups[1].Value };
     }
 
     private LiteralNode? ParseLiteral()

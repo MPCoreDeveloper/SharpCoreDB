@@ -287,6 +287,43 @@ public interface ITable
     }
 
     /// <summary>
+    /// Updates the rows for which <paramref name="rowPredicate"/> is true and returns the number of affected rows.
+    /// The predicate form exists for a parameterised UPDATE (issue #674, step 2): the AST evaluator resolves the
+    /// parameters by name, so no value has to be rendered into a WHERE clause. <see cref="DataStructures.Table"/> and
+    /// <see cref="SingleFileTable"/> run the same path as the WHERE-text overload (in-place update, constraints); the
+    /// default implementation is a scan plus <see cref="UpdateByPrimaryKey"/>, so a third-party implementation keeps
+    /// working.
+    /// </summary>
+    /// <param name="rowPredicate">The predicate a row must satisfy.</param>
+    /// <param name="updates">The column updates to apply.</param>
+    /// <returns>The number of affected rows.</returns>
+    int UpdateAffectedCount(Func<Dictionary<string, object>, bool> rowPredicate, Dictionary<string, object> updates)
+    {
+        ArgumentNullException.ThrowIfNull(rowPredicate);
+        ArgumentNullException.ThrowIfNull(updates);
+        if (PrimaryKeyIndex < 0)
+        {
+            throw new NotSupportedException(
+                $"{GetType().Name} does not support an UPDATE through a row predicate without a primary key.");
+        }
+
+        var keyColumn = Columns[PrimaryKeyIndex];
+        var affected = 0;
+        foreach (var row in Select(null, null, true, false))
+        {
+            if (rowPredicate(row) &&
+                row.TryGetValue(keyColumn, out var key) &&
+                key is not null and not DBNull &&
+                UpdateByPrimaryKey(key, updates))
+            {
+                affected++;
+            }
+        }
+
+        return affected;
+    }
+
+    /// <summary>
     /// Updates rows matching <paramref name="where"/> with SET values that are computed per row
     /// (<c>SET n = n + 1</c>) and returns the number of affected rows. Every function reads the row as it was before
     /// the statement, and every value is computed before the first row is written. The default implementation throws

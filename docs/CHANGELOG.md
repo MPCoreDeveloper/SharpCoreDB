@@ -77,15 +77,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **A parameter value no longer travels through the SQL text on the read path (#674, step 1).** `ExecuteQuery(sql,
-  parameters)` used to render every value into the statement (`BindParameters`), so the parser read it back out of the
-  text — the round trip behind #672 (a value with a newline, a tab or a double space matched no row, and `'a  b'` shared a
-  cached plan with `'a b'`). A parameterised `SELECT` now keeps its template with the `@name` placeholders and hands the
-  dictionary to the evaluator, which resolves the parameter by name. **What still renders, deliberately:** a statement
-  with a `JOIN` (the legacy join executor is the reference), a positional `?` placeholder, SQLite's `IN (VALUES (…))` form,
-  a statement the parser cannot read in full, and every write statement — binding and `INSERT`/`UPDATE` construction are
-  the next step of the issue. Tests: `ParameterReadPathTests` (8) pin the read path with values holding quotes, tabs,
-  newlines and doubled spaces, a value that looks like SQL, and a parameterised JOIN.
+- **A parameter value no longer travels through the SQL text — reads, and INSERT / UPDATE writes (#674, steps 1 and 2,
+  closes the issue).** `ExecuteQuery(sql, parameters)` and `ExecuteSQL(sql, parameters)` used to render every value into
+  the statement (`BindParameters`), so the parser read it back out of the text — the round trip behind #672 (a value with
+  a newline, a tab or a double space matched no row, and `'a  b'` shared a cached plan with `'a b'`). #697 stopped
+  rendering early on the read path, but the typed route it wired could not actually run: `EnhancedSqlParser` had no
+  production for `@name` (only `?`) and nothing in `src` constructed a `ParameterNode`, so
+  `ParseStrictWithEnhancedParser(template)` threw and the statement was bound after all. Now:
+  - **Reads.** The parser reads `@name` / `:name` into a `ParameterNode`; the executor normalises the dictionary keys the
+    way `ParameterBinder` does (`@p`, `:p` and `p` all resolve, and a missing parameter is the binder's "Missing required
+    parameter" error instead of a NULL); and a parameterised `SELECT` this path can read in full runs from its template
+    with the dictionary — no bound copy of the statement is built. `NOT` over a comparison follows SQL's three-valued
+    logic, so `WHERE NOT kind = @kind` no longer keeps a row whose `kind` is NULL.
+  - **Writes (step 2).** `INSERT … VALUES` and `UPDATE … SET … [WHERE …]` whose values are parameters or literals build the
+    row / the SET values from the parameter objects and convert them to the column's storage type (`float[]` for a
+    VECTOR, `byte[]` for a BLOB, `Guid`, `DateTime` pass straight through; anything else converts through the computed-SET
+    converter) — the value never becomes statement text. An UPDATE's WHERE is evaluated by the same AST evaluator with the
+    same dictionary (a qualified column, `[Table].[id] = @id` as linq2db writes it, is resolved against the statement's
+    table) and handed to a new `ITable.UpdateAffectedCount(Func<Dictionary<string, object>, bool>, updates)`
+    overload, under which `Table` and `SingleFileTable` run their usual position-aware (in-place), constraint-checking
+    update path.
+  - **What still renders, deliberately:** a statement with a `JOIN` (the legacy join executor is the reference), a
+    positional `?` placeholder, SQLite's `IN (VALUES (…))` form, a subquery, a `CASE` / `GROUP_CONCAT` / `STRING_AGG`
+    select item, a `sqlite_master` / `information_schema` / `GRAPH_RAG` query, a statement the parser cannot read in full,
+    `INSERT … SELECT` / `ON CONFLICT` / `INSERT OR …` / `RETURNING`, a computed SET value (`SET n = n + 1`), and `DELETE`.
+  - Tests: `ParameterReadPathTests` (8), `ParameterTypedReadTests` (8: the `ParameterNode` the parser produces, a
+    parenthesised OR, an OR chain, an IN list, `NOT` over NULL, a missing parameter — both layouts) and
+    `ParameterWritePathTests` (7 × 2 layouts: values with `=`, quotes, line breaks, tabs and NULL through INSERT and
+    UPDATE, a multi-row UPDATE, a no-match UPDATE, an update without a WHERE, and a value that looks like a SET clause).
 
 ### Security
 

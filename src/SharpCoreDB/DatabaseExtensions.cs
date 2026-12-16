@@ -759,9 +759,15 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         if (sqlSpan.Contains("SELECT", StringComparison.OrdinalIgnoreCase))
         {
-            // Bind parameters before executing SELECT to support parameterized queries
-            var boundSql = BindPreparedSql(sql, parameters);
-            var results = ExecuteSelectInternal(boundSql, parameters);
+            // Issue #674: a named-parameter SELECT travels as its TEMPLATE plus the dictionary — the parser resolves the
+            // parameters by name and binds only for the shapes that still need it (a JOIN, a subquery, `?`,
+            // IN (VALUES (…)), an unparseable statement, or a WITH CTE, which the parser answers from the text). A
+            // positional `?` keeps the binder: it numbers the placeholders.
+            var useTemplate = parameters is { Count: > 0 }
+                && !sql.Contains('?', StringComparison.Ordinal)
+                && !StartsWithWithKeyword(sql);
+            var selectSql = useTemplate ? sql : BindPreparedSql(sql, parameters);
+            var results = ExecuteSelectInternal(selectSql, parameters);
             WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] ExecuteQuery returned {results.Count} rows");
             if (results.Count > 0)
             {
@@ -2488,6 +2494,23 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             return decVal;
         
         return valueStr;
+    }
+
+    /// <summary>
+    /// True when the statement starts with the <c>WITH</c> keyword (a CTE). The parser's CTE handler reads the statement
+    /// text, so a parameterised CTE keeps the binder.
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <returns><c>true</c> when the first keyword is <c>WITH</c>.</returns>
+    private static bool StartsWithWithKeyword(string sql)
+    {
+        var span = sql.AsSpan().TrimStart();
+        if (span.Length < 4 || !span[..4].Equals("WITH", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return span.Length == 4 || !char.IsLetterOrDigit(span[4]) && span[4] != '_';
     }
 
     private static string BindPreparedSql(string sql, Dictionary<string, object?>? parameters)
