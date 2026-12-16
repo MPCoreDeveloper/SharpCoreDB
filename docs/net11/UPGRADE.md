@@ -13,6 +13,28 @@
 - `sdk:11.0` / `aspnet:11.0` in `src/SharpCoreDB.Server/Dockerfile` now resolve to the GA images, which
   carry the runtime that Runtime Async compiles against.
 
+## Unreleased hardening — 2026-12-16
+
+Quick hits from the .NET 11 / C# 15 audit ([`NET11_C15_AUDIT.md`](./NET11_C15_AUDIT.md), §8 has the evidence table):
+
+- **AOT/trim analyzers are enforced in the build.** `src/SharpCoreDB/SharpCoreDB.csproj` sets
+  `IsAotCompatible=true` (the engine reports 0 `IL2026`/`IL3050` warnings), and the two properties that never
+  existed in the .NET 11 SDK (`TieredPGOOptimize`, `PublishTieredAot`) are removed. The nested
+  `src/SharpCoreDB/Directory.Build.props` now imports the repository-root one, so the root `NoWarn` list and
+  package pins reach the engine project (its Release build: 274 → 48 warnings, no code change behind the gap).
+- **`SimdHelper.ComputeHashCode` is a scalar FNV-1a loop again.** The "AVX2/SSE2/NEON" bodies loaded a vector and
+  then read it back per byte with `GetElement`; the output is bit-identical (persisted page checksums stay valid),
+  pinned by `SimdHelperTests.ComputeHashCode_MatchesThePinnedFnv1aReferenceValues`, and a standalone probe measured
+  0–8 % faster (equal at 512 B). `BufferConstants.SIMD_HASH_THRESHOLD`'s comment no longer claims AVX2.
+- **`ScdbFile` (unfinished prototype) is `[Obsolete]`**, pointing at `SingleFileStorageProvider`. Single-file
+  `.scdb` storage itself is unaffected and stays a first-class mode — see [`../scdb/README.md`](../scdb/README.md).
+- **Internals:** `Table._engineLock` is a `System.Threading.Lock`; the `CA2014` stackalloc in
+  `Storage.Append.FlushBufferedOverwrites` is hoisted out of its loop; the dead `RequiresEnhancedParser` helper is
+  removed.
+- **Still open:** GZip/Brotli span codecs (awaiting the empty-payload compatibility test and a measured comparison),
+  the parser P2 work (`ToUpperInvariant` copies / deferred-span representation), and the `SearchValues`/`FrozenSet`
+  candidates (measure first).
+
 ## What this is
 
 The 2.1.0 line is **net11.0-only**, built with **C# 15**:

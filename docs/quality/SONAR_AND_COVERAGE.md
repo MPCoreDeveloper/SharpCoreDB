@@ -1,4 +1,4 @@
-# Quality: SonarCloud gate and coverage (state 2026-12-12)
+# Quality: SonarCloud gate and coverage (state 2026-12-16)
 
 This file records how the SonarCloud **quality gate** and **coverage** for
 `MPCoreDeveloper_SharpCoreDB` are configured, what each red condition meant when it was fixed, and what is still an
@@ -338,4 +338,18 @@ closing removed** (the handle case naming both `welcome.dat` and `welcome.ovf`),
 cases** (with `DirectorySwapAttempts = 1`, exactly the two retry-dependent cases fail), core suite **3 576 / 0 failed /
 1 skipped**, server integration **408 / 0 / 0**, `SharpCoreDB.CI.slnf` **0 errors**. The change adds no sink: the error
 path names the directory it tried to rename and nothing enumerates or probes a caller-supplied path.
+
+## State 2026-12-16 — a new `[Obsolete]` tripped `S1133` on PR #725; cleared at source, gate OK
+
+PR #725 (the .NET 11 / C# 15 audit quick hits) marked the unfinished `ScdbFile` prototype `[Obsolete]`
+(`src/SharpCoreDB/Storage/Scdb/ScdbFile.cs`). SonarCloud automatic analysis raised **`csharpsquid:S1133`**
+("Do not forget to remove this deprecated code someday") on the new attribute, which dropped the PR gate to
+`ERROR` on `new_maintainability_rating = 2` (the other four conditions stayed `OK`; 1 issue in the PR).
+
+Cleared at source with the convention the repository already uses for retained public API:
+`// NOSONAR:S1133 - intentional: public API retained for binary compatibility` on the attribute line — the same
+comment as `DatabaseOptions.cs:157`, which has no `S1133` finding open or triaged. No exclusion, transition or
+workflow change was needed. Re-analysis of the PR head (`597451c5`): gate **`OK`**, every condition `OK`,
+`new_maintainability_rating = 1`, 0 open issues; the PR's checks were green (3-OS Build and Test, Coverage,
+CodeQL, smoke) and the merge commit is `8c78da34`.
 

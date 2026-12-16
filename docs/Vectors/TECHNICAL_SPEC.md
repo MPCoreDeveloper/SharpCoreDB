@@ -647,9 +647,12 @@ public sealed class HnswIndex
 
 ```xml
 <TieredPGO>true</TieredPGO>
-<TieredPGOOptimize>true</TieredPGOOptimize>
-<PublishTieredAot>true</PublishTieredAot>
+<IsAotCompatible>true</IsAotCompatible>
 ```
+
+`IsAotCompatible` turns the AOT/trim analyzers on for every build (the engine reports 0 `IL2026`/`IL3050`
+warnings). The two properties that used to be listed here (`TieredPGOOptimize`, `PublishTieredAot`) do not exist
+in the .NET 11 SDK and were removed on 2026-12-16 — see `../net11/NET11_C15_AUDIT.md` §4.6.
 
 ### Compliance Checklist
 

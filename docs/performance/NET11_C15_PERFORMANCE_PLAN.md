@@ -110,3 +110,14 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   891 B/row**, 3 B of noise — because an insert never names the hidden AUTO column `_rowid`, so the normalized array
   is required. Reverted (dead code is not a win) and recorded on the refuted list above. Remaining INSERT/UPDATE cuts
   are structural (P2), not per-row scratch.
+- 2026-12-16: **audit quick hits shipped** (`docs/net11/NET11_C15_AUDIT.md`, §8 has the table). `IsAotCompatible`
+  is now in `SharpCoreDB.csproj` (0 IL2026/IL3050 warnings on every build), and the nested
+  `Directory.Build.props` imports the repository root (engine Release warnings 274 → 48). `SimdHelper.ComputeHashCode`
+  is one bounds-check-free scalar FNV-1a loop instead of the vector load read back with `GetElement` — output
+  bit-identical (pinned in `SimdHelperTests`), standalone probe 64 B 84,5 → 78,5 ns, 512 B 662 → 663 ns,
+  4 KB 5 508 → 5 058 ns. `Table._engineLock` is a `System.Threading.Lock`; the `CA2014` stackalloc in
+  `Storage.Append.FlushBufferedOverwrites` is hoisted; the dead `RequiresEnhancedParser` helper is deleted;
+  `ScdbFile` is `[Obsolete]`. **Still open:** GZip/Brotli span encoders (needs the empty-payload compat test and a
+  reader/writer-shaped probe first), the `SearchValues`/`FrozenSet` candidates, and **P2** (the parser
+  `ToUpperInvariant` copies / deferred-span representation) — unchanged. No gate run in that session: the hash
+  probe is a standalone A/B, not a gate verdict.
