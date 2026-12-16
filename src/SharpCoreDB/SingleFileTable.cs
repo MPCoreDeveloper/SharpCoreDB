@@ -2762,11 +2762,10 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             trimmed.Contains("BETWEEN", StringComparison.OrdinalIgnoreCase) ||
             trimmed.Contains(" IS ", StringComparison.OrdinalIgnoreCase) ||
             trimmed.Contains('(') ||
-            trimmed.Contains("CURRENT_", StringComparison.OrdinalIgnoreCase))
+            SqlScalarExpression.IsComputedCondition(trimmed))
         {
-            // A parenthesis means a function or other computed operand (strftime('%Y', at) = '2026'): compiled here it
-            // became a lookup of a column literally named "strftime('%Y', at)" and matched no row. CURRENT_DATE and its
-            // kin are computed operands without one.
+            // A computed operand (strftime('%Y', at) = '2026', id + 1 = 2, CURRENT_DATE) or ==: compiled here it became
+            // a lookup of a column literally named "strftime('%Y', at)" or "id + 1" and matched no row.
             return null;
         }
 

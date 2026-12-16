@@ -254,21 +254,50 @@ public partial class SqlParser
     }
 
     /// <summary>
-    /// Calculates the end index for WHERE clause parsing based on the presence of ORDER BY and LIMIT clauses.
+    /// The WHERE clause of a tokenised statement: the tokens after WHERE up to the first GROUP, HAVING, ORDER or LIMIT
+    /// outside parentheses; <see langword="null"/> without a WHERE.
     /// </summary>
-    private static int CalculateWhereClauseEndIndex(int orderIdx, int limitIdx, int partsLength)
+    /// <remarks>
+    /// The clause used to run to ORDER or LIMIT only (and to the end for COUNT(*)), so <c>WHERE id * 2 &gt; 5 GROUP BY
+    /// name</c> reached the evaluators with its GROUP BY attached. The expression evaluator could not read that, and the
+    /// column-name readers took <c>id</c> as the column and <c>*</c> as the operator: every row matched.
+    /// </remarks>
+    private static string? ExtractWhereClause(string[] parts, int whereIdx)
     {
-        if (orderIdx > 0)
+        if (whereIdx <= 0)
         {
-            return orderIdx;
+            return null;
         }
-        
-        if (limitIdx > 0)
+
+        int end = parts.Length;
+        int depth = 0;
+        for (int i = whereIdx + 1; i < parts.Length && end == parts.Length; i++)
         {
-            return limitIdx;
+            var part = parts[i];
+            if (depth == 0 &&
+                (part.Equals("GROUP", StringComparison.OrdinalIgnoreCase) ||
+                 part.Equals("HAVING", StringComparison.OrdinalIgnoreCase) ||
+                 part.Equals(SqlConstants.ORDER, StringComparison.OrdinalIgnoreCase) ||
+                 part.Equals(SqlConstants.LIMIT, StringComparison.OrdinalIgnoreCase)))
+            {
+                end = i;
+            }
+
+            bool quoted = false;
+            foreach (char c in part)
+            {
+                if (c == '\'')
+                {
+                    quoted = !quoted;
+                }
+                else if (!quoted)
+                {
+                    depth += c switch { '(' => 1, ')' => -1, _ => 0 };
+                }
+            }
         }
-        
-        return partsLength;
+
+        return string.Join(" ", parts, whereIdx + 1, end - whereIdx - 1);
     }
 
     /// <summary>
