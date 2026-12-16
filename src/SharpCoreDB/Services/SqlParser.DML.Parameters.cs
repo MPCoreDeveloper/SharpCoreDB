@@ -201,7 +201,8 @@ public partial class SqlParser
             // The predicate form: the table runs its usual two-phase update (position-aware, in-place when the record
             // fits, the same constraint checks) and only the row match comes from the AST with the parameter dictionary.
             var executor = new AstExecutor(this.tables, noEncrypt: false, parameters);
-            affected = table.UpdateAffectedCount(row => executor.MatchesWhere(node.Where, row), updates);
+            affected = table.UpdateAffectedCount(
+                row => executor.MatchesWhere(node.Where, row, node.TableName), updates);
         }
 
         _lastChanges = affected;

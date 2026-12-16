@@ -3637,9 +3637,32 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     /// </summary>
     /// <param name="where">The WHERE node, or <see langword="null"/>.</param>
     /// <param name="row">The row to test.</param>
+    /// <param name="tableAlias">
+    /// The table the statement names, when the WHERE writes a qualified column (<c>[TestEntities].[id] = @id</c>, as
+    /// linq2db emits): a table row carries bare keys, so the row is evaluated with both forms.
+    /// </param>
     /// <returns><see langword="true"/> when the row satisfies the WHERE.</returns>
-    internal bool MatchesWhere(WhereNode? where, Dictionary<string, object> row) =>
-        where?.Condition is null || EvaluateCondition(where.Condition, row);
+    internal bool MatchesWhere(WhereNode? where, Dictionary<string, object> row, string? tableAlias = null)
+    {
+        if (where?.Condition is null)
+        {
+            return true;
+        }
+
+        if (string.IsNullOrEmpty(tableAlias))
+        {
+            return EvaluateCondition(where.Condition, row);
+        }
+
+        var qualified = new Dictionary<string, object>(row.Count * 2, StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in row)
+        {
+            qualified[key] = value;
+            qualified[$"{tableAlias}.{key}"] = value;
+        }
+
+        return EvaluateCondition(where.Condition, qualified);
+    }
 
     private List<Dictionary<string, object>> ExecuteSelect(SelectNode selectNode, Dictionary<string, object>? outerRow)
     {

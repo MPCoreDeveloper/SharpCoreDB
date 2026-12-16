@@ -93,7 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     row / the SET values from the parameter objects and convert them to the column's storage type (`float[]` for a
     VECTOR, `byte[]` for a BLOB, `Guid`, `DateTime` pass straight through; anything else converts through the computed-SET
     converter) — the value never becomes statement text. An UPDATE's WHERE is evaluated by the same AST evaluator with the
-    same dictionary and handed to a new `ITable.UpdateAffectedCount(Func<Dictionary<string, object>, bool>, updates)`
+    same dictionary (a qualified column, `[Table].[id] = @id` as linq2db writes it, is resolved against the statement's
+    table) and handed to a new `ITable.UpdateAffectedCount(Func<Dictionary<string, object>, bool>, updates)`
     overload, under which `Table` and `SingleFileTable` run their usual position-aware (in-place), constraint-checking
     update path.
   - **What still renders, deliberately:** a statement with a `JOIN` (the legacy join executor is the reference), a

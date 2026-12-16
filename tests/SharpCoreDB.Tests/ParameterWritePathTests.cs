@@ -194,6 +194,26 @@ public sealed class ParameterWritePathTests : IDisposable
     [Theory]
     [InlineData("dir")]
     [InlineData("scdb")]
+    public void Update_WithQualifiedColumnInWhere_MatchesTheRow(string layout)
+    {
+        var db = Create(layout, "updatequalified");
+        Insert(db, 1, "first", 1);
+        Insert(db, 2, "second", 2);
+
+        // linq2db's SQLite dialect writes the table name in front of the WHERE column:
+        // UPDATE [notes] SET [body] = @Name WHERE [notes].[id] = @Id
+        db.ExecuteSQL(
+            "UPDATE [notes] SET [body] = @body WHERE [notes].[id] = @id",
+            new Dictionary<string, object?> { ["@body"] = "qualified", ["@id"] = 2 });
+
+        var rows = Rows(db);
+        Assert.Equal("first", rows[0]["body"]);
+        Assert.Equal("qualified", rows[1]["body"]);
+    }
+
+    [Theory]
+    [InlineData("dir")]
+    [InlineData("scdb")]
     public void Update_WithParameterValuesThatLookLikeSql_AreValuesNotText(string layout)
     {
         var db = Create(layout, "updateinject");
