@@ -13,6 +13,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 /// <summary>
@@ -95,6 +96,15 @@ public partial class Storage
     // repeated File.Exists + header-read stat on every AppendBytes call — the hot path.
     private readonly ConcurrentDictionary<string, bool> _encryptModeCache = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// PERF (U4, 2026-12-16): last path decided by <see cref="ShouldEncryptWrites"/>. The write loops hit one
+    /// table file repeatedly (the append-only UPDATE/DELETE path calls this once per record), so a
+    /// single-entry check skips the <see cref="ConcurrentDictionary{TKey, TValue}"/> lookup. A concurrent
+    /// writer can only replace it with another path's decision — the pair is immutable and the answer for a
+    /// path never changes (the dictionary owns the real value), so the race is benign.
+    /// </summary>
+    private EncryptDecision? _lastEncryptDecision;
+
     private readonly Lock appendLock = new();
 
     /// <summary>
@@ -122,7 +132,29 @@ public partial class Storage
             return false;
         }
 
-        return _encryptModeCache.GetOrAdd(path, static (p, self) => self.DecideEncryptWrites(p), this);
+        var last = Volatile.Read(ref _lastEncryptDecision);
+        if (last is not null && string.Equals(last.Path, path, StringComparison.OrdinalIgnoreCase))
+        {
+            return last.Encrypt;
+        }
+
+        bool decision = _encryptModeCache.GetOrAdd(path, static (p, self) => self.DecideEncryptWrites(p), this);
+        Volatile.Write(ref _lastEncryptDecision, new EncryptDecision(path, decision));
+        return decision;
+    }
+
+    /// <summary>Immutable (path, decision) pair for the <see cref="_lastEncryptDecision"/> fast path.</summary>
+    private sealed class EncryptDecision
+    {
+        internal EncryptDecision(string path, bool encrypt)
+        {
+            Path = path;
+            Encrypt = encrypt;
+        }
+
+        internal string Path { get; }
+
+        internal bool Encrypt { get; }
     }
 
     /// <summary>

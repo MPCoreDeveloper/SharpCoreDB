@@ -165,4 +165,78 @@ public sealed class CryptoServiceNonceTests
 
         Assert.NotEqual(Convert.ToHexString(a), Convert.ToHexString(b));
     }
+
+    /// <summary>
+    /// The thread-static cipher fast path (U4) must compare the key BYTES, not the array reference: a caller
+    /// that mutates its key array in place is using a different key and must get a cipher built from the new
+    /// bytes — the contract the structural dictionary always documented.
+    /// </summary>
+    [Fact]
+    public void Encrypt_MutatedKeyArray_DoesNotReuseTheCipherBuiltFromTheOldBytes()
+    {
+        using var crypto = new CryptoService();
+        var key = Key(21);
+        var original = Key(21);
+        var payload = System.Text.Encoding.UTF8.GetBytes("mutation-sensitive payload");
+
+        var before = crypto.Encrypt(key, payload);
+
+        key[0] ^= 0xFF; // same array reference, different key bytes
+
+        var after = crypto.Encrypt(key, payload);
+
+        Assert.Equal(payload, crypto.Decrypt(key, after));
+        Assert.ThrowsAny<System.Security.Cryptography.CryptographicException>(
+            () => crypto.Decrypt(key, before));
+        Assert.Equal(payload, crypto.Decrypt(original, before));
+    }
+
+    /// <summary>
+    /// The fast path is keyed by service instance as well as key: two services used alternately on one thread
+    /// must never hand each other a cipher built from the wrong service's key material.
+    /// </summary>
+    [Fact]
+    public void TwoServices_AlternatingOnOneThread_KeepTheirOwnCiphers()
+    {
+        using var first = new CryptoService();
+        using var second = new CryptoService();
+        var keyFirst = Key(31);
+        var keySecond = Key(97);
+        var payload = System.Text.Encoding.UTF8.GetBytes("which service is this");
+
+        var firstCipher = first.Encrypt(keyFirst, payload);
+        var secondCipher = second.Encrypt(keySecond, payload);
+        var firstAgain = first.Encrypt(keyFirst, payload);
+
+        Assert.Equal(payload, first.Decrypt(keyFirst, firstCipher));
+        Assert.Equal(payload, second.Decrypt(keySecond, secondCipher));
+        Assert.Equal(payload, first.Decrypt(keyFirst, firstAgain));
+        Assert.ThrowsAny<System.Security.Cryptography.CryptographicException>(
+            () => first.Decrypt(keyFirst, secondCipher));
+    }
+
+    /// <summary>
+    /// <see cref="CryptoService.Dispose"/> disposes every cached cipher, including the one the thread-static
+    /// fast path holds. The fast path must notice (generation check) and build a fresh cipher instead of
+    /// returning a disposed handle.
+    /// </summary>
+    [Fact]
+    public void Dispose_ThenEncryptOnTheSameThread_RebuildsTheCipherInsteadOfUsingADisposedOne()
+    {
+        var crypto = new CryptoService();
+        var key = Key(43);
+        var payload = System.Text.Encoding.UTF8.GetBytes("cipher survives dispose");
+
+        var beforeDispose = crypto.Encrypt(key, payload);
+        crypto.Dispose();
+
+        var afterDispose = crypto.Encrypt(key, payload);
+        Assert.Equal(payload, crypto.Decrypt(key, afterDispose));
+
+        // The pre-dispose ciphertext is data, not state: a fresh service decrypts it.
+        using var fresh = new CryptoService();
+        Assert.Equal(payload, fresh.Decrypt(key, beforeDispose));
+
+        crypto.Dispose();
+    }
 }
