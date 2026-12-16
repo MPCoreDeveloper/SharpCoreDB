@@ -34,6 +34,17 @@ internal static class SqlScalarExpression
     private static readonly ConcurrentDictionary<string, Node?> ExpressionCache = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, Condition?> ConditionCache = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, Condition?> CheckCache = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Approximate entry counts of the three caches above for the O(1) capacity gate in
+    /// <see cref="ConcurrentCacheGate"/> (audit #9 follow-up, 2026-12-16). The old gate read
+    /// <c>cache.Count</c> on every miss — <see cref="ConcurrentDictionary{TKey, TValue}.Count"/> takes every
+    /// bucket lock and counts the entries — and the probe measured <c>TryParse</c> at 24–38 µs per unique
+    /// expression once the expression cache was warm.
+    /// </summary>
+    private static int ExpressionCacheCount;
+    private static int ConditionCacheCount;
+    private static int CheckCacheCount;
     private static readonly Dictionary<string, object> EmptyRow = new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly Regex NumericPrefix = new(
@@ -106,7 +117,12 @@ internal static class SqlScalarExpression
     /// <summary>Parses <paramref name="text"/> as one complete scalar expression (cached).</summary>
     internal static bool TryParse(string text, out Node node)
     {
-        node = GetOrAdd(ExpressionCache, text, static t => new Parser(t).ParseWhole())!;
+        node = ConcurrentCacheGate.GetOrAdd(
+            ExpressionCache,
+            ref ExpressionCacheCount,
+            CacheCapacity,
+            text,
+            static t => new Parser(t).ParseWhole())!;
         return node is not null;
     }
 
@@ -152,7 +168,12 @@ internal static class SqlScalarExpression
             return false;   // every computed operand this evaluator handles contains a parenthesis, or is a CURRENT_* keyword
         }
 
-        var compiled = GetOrAdd(ConditionCache, condition, static c => ConditionCompiler.Compile(c));
+        var compiled = ConcurrentCacheGate.GetOrAdd(
+            ConditionCache,
+            ref ConditionCacheCount,
+            CacheCapacity,
+            condition,
+            static c => ConditionCompiler.Compile(c));
         if (compiled is null)
         {
             // The caller reads what it cannot compute as a column, so a call to a function the engine has nowhere
@@ -174,7 +195,12 @@ internal static class SqlScalarExpression
     /// </summary>
     internal static bool TryEvaluateCheck(string expression, Dictionary<string, object> row, out bool passes)
     {
-        var compiled = GetOrAdd(CheckCache, expression, static c => ConditionCompiler.CompileAny(c));
+        var compiled = ConcurrentCacheGate.GetOrAdd(
+            CheckCache,
+            ref CheckCacheCount,
+            CacheCapacity,
+            expression,
+            static c => ConditionCompiler.CompileAny(c));
         passes = compiled is null || compiled.Evaluate(row) != false;
         return compiled is not null;
     }
@@ -1404,24 +1430,6 @@ internal static class SqlScalarExpression
         // SQLite prints a real with a decimal point: 5.0, not 5.
         var text = value.ToString("R", CultureInfo.InvariantCulture);
         return double.IsFinite(value) && !text.Contains('.') && !text.Contains('E') ? text + ".0" : text;
-    }
-
-    private static TValue? GetOrAdd<TValue>(ConcurrentDictionary<string, TValue?> cache, string key, Func<string, TValue?> factory)
-        where TValue : class
-    {
-        if (cache.TryGetValue(key, out var cached))
-        {
-            return cached;
-        }
-
-        if (cache.Count >= CacheCapacity)
-        {
-            cache.Clear();   // the statements a process uses are few; a full clear keeps the bound trivially
-        }
-
-        var value = factory(key);
-        cache[key] = value;
-        return value;
     }
 
     // ── Conditions ──────────────────────────────────────────────────────────────────────────────
