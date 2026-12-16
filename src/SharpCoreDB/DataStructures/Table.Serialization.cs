@@ -329,6 +329,28 @@ public partial class Table
     public long TotalInPlacePatches => Interlocked.Read(ref _inPlacePatchCount);
 
     /// <summary>
+    /// Scratch buffer for <see cref="ComputeActualColumnOffsets"/> (U2, 2026-12-16): the offsets array used
+    /// to be allocated on every update. The returned array is reused per thread and valid only until the next
+    /// call on that thread; both callers consume it immediately and never retain it. Static so the field write
+    /// stays out of instance methods (Sonar S2696).
+    /// </summary>
+    [ThreadStatic]
+    private static int[]? _actualColumnOffsetsScratch;
+
+    /// <summary>Returns this thread's offsets scratch, grown to <paramref name="count"/> entries when needed.</summary>
+    private static int[] GetActualColumnOffsetsScratch(int count)
+    {
+        var scratch = _actualColumnOffsetsScratch;
+        if (scratch is null || scratch.Length < count)
+        {
+            scratch = new int[count];
+            _actualColumnOffsetsScratch = scratch;
+        }
+
+        return scratch;
+    }
+
+    /// <summary>
     /// Fixed-width layout step 1: computes the actual per-column byte offsets in an existing
     /// serialized row by walking the length-prefixed record (fixed-size columns contribute their
     /// fixed encoded size; variable-length columns contribute 1 null flag + 4-byte length +
@@ -336,15 +358,17 @@ public partial class Table
     /// variable-length column, so e.g. <c>score</c> in <c>(name TEXT, email TEXT, age INT, score REAL)</c>
     /// can be patched in place even though its schema-level offset is "unstable". Returns null
     /// when the record is corrupt / out of bounds — callers must fall back to full serialization.
+    /// The returned array is the thread's scratch buffer: valid until the next call on this thread.
     /// </summary>
     private int[]? ComputeActualColumnOffsets(byte[] row)
     {
         if (row is not { Length: > 0 })
             return null;
 
-        var offsets = new int[Columns.Count];
+        int columnCount = Columns.Count;
+        var offsets = GetActualColumnOffsetsScratch(columnCount);
         int offset = 0;
-        for (int i = 0; i < Columns.Count; i++)
+        for (int i = 0; i < columnCount; i++)
         {
             if (offset >= row.Length)
                 return null;
@@ -384,8 +408,24 @@ public partial class Table
     /// so fields after a variable-length column can also be patched in place. Returns null when any
     /// updated field would change the record length (or the record is corrupt) — callers then fall
     /// back to full serialization.
+    /// Leaves <paramref name="existingRow"/> untouched: the single-row path still needs the old bytes for its
+    /// append fallback.
     /// </summary>
     private byte[]? TryOverwriteFieldsInPlaceActual(byte[] existingRow, Dictionary<string, object> updates)
+        => TryOverwriteFieldsInPlaceActualCore(existingRow, updates, mutateSource: false);
+
+    /// <summary>
+    /// The owned-buffer variant of <see cref="TryOverwriteFieldsInPlaceActual"/> (U2, 2026-12-16): patches the
+    /// updated fields into <paramref name="ownedRow"/> itself and returns the same array, so the batch
+    /// fast-patch path drops the per-update full-record copy. The caller must own the buffer — the UPDATE
+    /// locate hands out a fresh per-operation array (from <c>TrySlicePayloadFromFile</c> or the storage read,
+    /// whose contract is a caller-owned copy). Validation runs before the first write, so a null return leaves
+    /// the buffer unchanged and the caller's fallback can still read the old row.
+    /// </summary>
+    private byte[]? TryOverwriteFieldsInPlaceActualInPlace(byte[] ownedRow, Dictionary<string, object> updates)
+        => TryOverwriteFieldsInPlaceActualCore(ownedRow, updates, mutateSource: true);
+
+    private byte[]? TryOverwriteFieldsInPlaceActualCore(byte[] existingRow, Dictionary<string, object> updates, bool mutateSource)
     {
         if (existingRow is not { Length: > 0 } || updates.Count == 0)
             return null;
@@ -398,7 +438,7 @@ public partial class Table
         // Pass 1: every updated column must have a valid offset and fit in its existing slot.
         foreach (var (column, value) in updates)
         {
-            if (!columnIndexCache.TryGetValue(column, out int colIdx) || colIdx < 0 || colIdx >= offsets.Length)
+            if (!columnIndexCache.TryGetValue(column, out int colIdx) || colIdx < 0 || colIdx >= Columns.Count)
                 return null;
 
             int offset = offsets[colIdx];
@@ -418,15 +458,25 @@ public partial class Table
                 return null;
         }
 
-        // Pass 2: copy the row and overwrite only the updated fields.
-        var result = new byte[existingRow.Length];
-        existingRow.CopyTo(result, 0);
+        // Pass 2: overwrite only the updated fields. The non-mutating variant copies the row first; the
+        // owned variant writes into the caller's buffer (no second allocation, no memcpy).
+        byte[] result;
+        if (mutateSource)
+        {
+            result = existingRow;
+        }
+        else
+        {
+            result = new byte[existingRow.Length];
+            existingRow.CopyTo(result, 0);
+        }
+
         var span = result.AsSpan();
 
         foreach (var (column, value) in updates)
         {
             if (!columnIndexCache.TryGetValue(column, out int colIdx))
-                return null;
+                return null; // pass 1 validated every key; unreachable unless the column cache changed mid-call
 
             _ = WriteTypedValueToSpan(span.Slice(offsets[colIdx]), value, ColumnTypes[colIdx]);
         }
@@ -637,7 +687,7 @@ public partial class Table
             }
             else
             {
-                if (colIdx >= offsets!.Length)
+                if (colIdx >= Columns.Count)
                 {
                     continue;
                 }

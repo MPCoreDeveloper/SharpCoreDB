@@ -2928,9 +2928,12 @@ public partial class Table
                         }
 
                         long patchStart = Diagnostics.WritePathProfiler.Stamp();
+                        // U2 (2026-12-16): the non-fixed-width record patches the per-operation buffer in
+                        // place — the locate hands out a fresh array (TrySlicePayloadFromFile / the storage
+                        // read both return a caller-owned copy), so the full-record copy is dropped.
                         byte[]? patched = _fixedWidthRecords
                             ? TryOverwriteFixedWidthInPlace(rawData, updates)
-                            : TryOverwriteFieldsInPlaceActual(rawData, updates);
+                            : TryOverwriteFieldsInPlaceActualInPlace(rawData, updates);
                         Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.InPlacePatch, patchStart);
 
                         long writeStart = Diagnostics.WritePathProfiler.Stamp();
@@ -2948,9 +2951,13 @@ public partial class Table
                             // record (an unusual/corrupt layout) the whole-row decode is kept as the fallback, so
                             // index maintenance is never silently skipped — and only for an operation that does
                             // touch a hash-indexed column, exactly as before this change.
-                            if (touchesHashIndexedColumn)
+                            if (touchesHashIndexedColumn && indexedOldValues is null && !ReferenceEquals(patched, rawData))
                             {
-                                indexedOldValues ??= TryDecodeIndexedOldValues(DeserializeRow(rawData), updates);
+                                // The pre-patch capture cannot come back empty for the in-place-buffer variant:
+                                // pass 1 of the patch validated the same layout and column map the capture
+                                // walks, and rawData now carries the new values. The whole-row fallback
+                                // therefore only serves the non-mutating (fixed-width) patch.
+                                indexedOldValues = TryDecodeIndexedOldValues(DeserializeRow(rawData), updates);
                             }
 
                             if (indexedOldValues is not null)
@@ -2989,8 +2996,15 @@ public partial class Table
                             continue;
                         }
 
-                        // The patch did not fit (variable-length growth) → full-row fallback below.
-                        row = DeserializeRow(rawData);
+                        // The patch did not fit (variable-length growth) or the engine refused the in-place
+                        // write → full-row fallback below. When the patch already mutated the per-op buffer
+                        // (U2), the pre-patch bytes come back from storage: the refused overwrite was neither
+                        // written nor buffered, and the storage read returns a caller-owned copy. The
+                        // non-mutating patch leaves rawData as the old record, so it needs no re-read.
+                        var fallbackData = ReferenceEquals(patched, rawData)
+                            ? engine.Read(Name, rowPosition) ?? rawData
+                            : rawData;
+                        row = DeserializeRow(fallbackData);
                         if (row is null) continue;
                     }
 

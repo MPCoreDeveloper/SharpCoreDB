@@ -431,4 +431,88 @@ public sealed class SqlInPlaceUpdateTests : IDisposable
             (db as IDisposable)?.Dispose();
         }
     }
+
+    [Fact]
+    public void BatchUpdate_BufferedAppend_InPlaceRefused_FallsBackAndReindexesFromOldValues()
+    {
+        // U2 (2026-12-16): the non-fixed-width fast patch now patches its per-operation record buffer
+        // in place. A record that is still a buffered append (EnableBufferedAppends, not flushed yet) is
+        // above the transaction's base file length, so TryUpdateInPlaceSameLength refuses the overwrite
+        // and the full-row fallback runs. That fallback needs the PRE-patch row (old PK / old hash-index
+        // keys), so the mutated buffer must not be deserialized as the old record — the stale tag hash
+        // entry is the proof: with a wrong old tag the lookup below would still find the superseded row.
+        var config = new DatabaseConfig
+        {
+            NoEncryptMode = true,
+            EnableBufferedAppends = true,
+            AppendBufferFlushThresholdBytes = 1024 * 1024,
+            AppendBufferFlushIntervalMs = 0,
+            AutoFixedWidthRecords = false,
+            FixedWidthRecordLayout = false,
+        };
+        var db = (SharpCoreDB.Database)_factory.Create(_dirPath, "pw", isReadOnly: false, config: config);
+        try
+        {
+            db.ExecuteSQL("CREATE TABLE t (id INTEGER PRIMARY KEY, tag TEXT, score REAL)");
+            db.ExecuteSQL("CREATE INDEX idx_t_tag ON t(tag)");
+
+            // Load the tag hash index before the transaction: inserts then maintain it without marking it
+            // stale, so the pre-update entries the fallback must remove really exist.
+            _ = db.ExecuteQuery("SELECT * FROM t WHERE tag = @t",
+                new Dictionary<string, object?> { ["@t"] = "none" });
+
+            // BeginStorageTransactionOnly first: appends made inside the transaction are buffered at
+            // offsets that sit above the file length captured at the first overwrite, which is exactly
+            // the state that makes TryUpdateInPlaceSameLength refuse the patch (BeginTransaction itself
+            // flushes pre-transaction buffers, so the inserts must come after the begin).
+            db.BeginStorageTransactionOnly();
+            try
+            {
+                for (int i = 0; i < 50; i++)
+                {
+                    db.ExecuteSQL(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                        "INSERT INTO t VALUES ({0}, 'tag{0:D3}', {0}.0)", i));
+                }
+
+                var ops = new List<(string KeyColumn, object? KeyValue, Dictionary<string, object> Values)>
+                {
+                    ("id", 42, new Dictionary<string, object>
+                    {
+                        ["tag"] = "new042", // same length as "tag042": the variable-length field stays patchable
+                        ["score"] = 999.5,
+                    }),
+                };
+
+                Assert.Equal(1, db.UpdateBatch("t", ops));
+
+                var updated = db.ExecuteQuery("SELECT * FROM t WHERE id = @i",
+                    new Dictionary<string, object?> { ["@i"] = 42 });
+                Assert.Single(updated);
+                Assert.Equal("new042", updated[0]["tag"]);
+                Assert.Equal(999.5, (double)updated[0]["score"], precision: 6);
+
+                // Old hash entry gone, new one resolves. The old tag entry is the proof that the fallback
+                // read the pre-patch row: with the mutated buffer as "old", the superseded entry stays —
+                // and a second fast-patch update on the old tag would then resolve (and touch) the row.
+                Assert.Empty(db.ExecuteQuery("SELECT * FROM t WHERE tag = @t",
+                    new Dictionary<string, object?> { ["@t"] = "tag042" }));
+                Assert.Single(db.ExecuteQuery("SELECT * FROM t WHERE tag = @t",
+                    new Dictionary<string, object?> { ["@t"] = "new042" }));
+
+                var staleKeyOp = new List<(string KeyColumn, object? KeyValue, Dictionary<string, object> Values)>
+                {
+                    ("tag", "tag042", new Dictionary<string, object>(1) { ["score"] = 1.25 }),
+                };
+                Assert.Equal(0, db.UpdateBatch("t", staleKeyOp));
+            }
+            finally
+            {
+                db.RollbackStorageTransaction();
+            }
+        }
+        finally
+        {
+            (db as IDisposable)?.Dispose();
+        }
+    }
 }
