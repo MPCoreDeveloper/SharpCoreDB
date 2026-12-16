@@ -26,14 +26,21 @@ Quick hits from the .NET 11 / C# 15 audit ([`NET11_C15_AUDIT.md`](./NET11_C15_AU
   then read it back per byte with `GetElement`; the output is bit-identical (persisted page checksums stay valid),
   pinned by `SimdHelperTests.ComputeHashCode_MatchesThePinnedFnv1aReferenceValues`, and a standalone probe measured
   0–8 % faster (equal at 512 B). `BufferConstants.SIMD_HASH_THRESHOLD`'s comment no longer claims AVX2.
+- **GZip and Brotli blocks compress through the .NET 11 span encoders.** `BlockCompressor.Compress` reuses a
+  thread-static `GZipEncoder` (`Reset()`, quality 1/6/9) and calls the one-shot `BrotliEncoder.TryCompress`
+  (quality 1/4/11, window 22) into an `ArrayPool` destination sized by `GetMaxCompressedLength`; 4 KB / 64 KB
+  blocks allocate 9 632 → 3 144 B / 148 040 → 49 392 B (GZip) and 9 488 → 3 112 B / 147 732 → 49 192 B (Brotli),
+  with Brotli ~1,9× faster on 4 KB and ~9 % on 64 KB. Frames stay readable by `GZipStream` / `BrotliStream` and
+  the stream decoder; an empty payload round-trips as a valid frame. Decompression stays stream-based, as with
+  Zstd.
 - **`ScdbFile` (unfinished prototype) is `[Obsolete]`**, pointing at `SingleFileStorageProvider`. Single-file
   `.scdb` storage itself is unaffected and stays a first-class mode — see [`../scdb/README.md`](../scdb/README.md).
 - **Internals:** `Table._engineLock` is a `System.Threading.Lock`; the `CA2014` stackalloc in
   `Storage.Append.FlushBufferedOverwrites` is hoisted out of its loop; the dead `RequiresEnhancedParser` helper is
   removed.
-- **Still open:** GZip/Brotli span codecs (awaiting the empty-payload compatibility test and a measured comparison),
-  the parser P2 work (`ToUpperInvariant` copies / deferred-span representation), and the `SearchValues`/`FrozenSet`
-  candidates (measure first).
+- **Still open:** the parser P2 work (`ToUpperInvariant` copies / deferred-span representation), the
+  `SearchValues`/`FrozenSet` candidates (measure first), and the roadmap's backup-integrity / sealed-artifact
+  items.
 
 ## What this is
 

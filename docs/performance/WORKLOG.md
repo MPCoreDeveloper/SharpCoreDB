@@ -6217,3 +6217,62 @@ still applies to the parse/compression items.
 (2) Backup integrity: SHA-256 per backup payload in the manifest + verify-before-restore + test-restore (audit §6.2
 #10, roadmap v2.4). (3) Owner-only: merge/publish (a merge to `master` is the publish trigger), and the `ScdbFile`
 finish-or-remove decision. (4) Sonar gate on the pushed branch must read OK before "done" (`.clinerules/40-definition-of-done.md`).
+### 2026-12-16 (session 96) — next phase of the audit plan: GZip/Brotli span encoders (quick hit #6, audit §4.2)
+
+- Session: 96 — owner instruction: "ga dan verder met de volgende fase van het plan". Scope: quick hit #6 of
+  `docs/net11/NET11_C15_AUDIT.md` §6.2 (the first open item after 1–5/7–8): GZip and Brotli `Compress` through
+  the .NET 11 span encoders, with the empty-payload compat test and a measured A/B as the audit requires.
+- Command(s): reflection + behaviour probes in `%TEMP%\scdb-apiprobe` (`dotnet run -c Release api.cs /
+  apibehavior.cs / bounds.cs / spanprobe.cs`); `dotnet build tests/SharpCoreDB.Tests/SharpCoreDB.Tests.csproj
+  -c Release -f net11.0 --no-restore` (0 errors); `SharpCoreDB.Tests.exe -filterVSTest
+  'FullyQualifiedName~CompressionLevelTests'` (**85 / 0**), `'FullyQualifiedName~SingleFileCompressionTests'`
+  (**20 / 0**), `'FullyQualifiedName~DocumentationConsistencyTests'` (**9 / 0**), the CI filter
+  `Category!=Debug&Category!=Manual&Category!=Performance` (**4 222 / 0 failed / 1 skipped**, 328,347 s);
+  `dotnet build src/SharpCoreDB/SharpCoreDB.csproj -c Release -f net11.0 -t:Rebuild --no-restore` (**48 warnings,
+  0 errors, 0 IL**).
+- Regime: GA SDK 11.0.101 / runtime 11.0.1, Release/JIT, Windows. Not a gate session: no `--gate`, no baseline;
+  the numbers below are a standalone probe (min of 5 rounds after warm-up).
+- Verdict: **shipped.** Core suite 4 222 / 0 / 1 (37 new tests), compression suites green, engine 48 warnings /
+  0 errors / 0 IL.
+
+**What changed.** `src/SharpCoreDB/Services/BlockCompressor.cs`: `Compress` now takes a span path for GZip and
+Brotli, the exact shape the Zstd path already used. GZip: `TryCompressGZip` + a thread-static `GZipEncoder`
+rebuilt per level, `Reset()` per frame, quality 1/6/9 for Fastest/Optimal/SmallestSize. Brotli:
+`TryCompressBrotli` + the one-shot `BrotliEncoder.TryCompress` (quality 1/4/11, window 22) — the reflection
+probe showed `BrotliEncoder` has no `Reset()`, so there is no reusable instance and the lever is the pooled
+destination plus the removed MemoryStream/stream pair. Both rent the destination from `ArrayPool<byte>.Shared`
+sized by `GetMaxCompressedLength` and fall back to the stream path when the encoder is not `Done` / does not
+consume the whole input (GZip) or refuses the buffer (Brotli). The quality mappings were verified against the
+BCL streams: GZip quality 6 and 9 produce the same byte counts as `GZipStream(Optimal)` / `(SmallestSize)` and
+quality 1 is one byte off (4 116 vs 4 117 on the 4 KB probe payload); Brotli quality 1/4/11 match
+`BrotliStream(Fastest/Optimal/SmallestSize)` exactly. `GetMaxCompressedLength(0)` is 25 (GZip) / 2 (Brotli) and
+fits the empty frames the encoders produce (20 B / 1 B — the same sizes the .NET 11 `GZipStream`/`BrotliStream`
+write), so unlike Zstd a zero-length block takes the span path too. `Decompress` stays stream-based for all three
+modes, as its remark states (a span decoder needs a destination bound and reading is not this plan's write
+path).
+
+**Measured (spanprobe, 4 KB / 64 KB payloads, min of 5 rounds, allocations = B/op, times = us/op).** GZip old
+9 632 / 148 040 → new 3 144 / 49 392 (76,8 / 1 376,7 → 71,0 / 1 354,7). Brotli old 9 488 / 147 732 → new
+3 112 / 49 192 (332,0 / 548,6 → 171,3 / 498,7 — ~1,9× faster on 4 KB, ~9 % on 64 KB). The remaining allocation is
+essentially the returned frame, the same claim the Zstd canary pins.
+
+**Tests added (37, in `tests/SharpCoreDB.Tests/Storage/CompressionLevelTests.cs`, all `#if NET11_0_OR_GREATER`).**
+`BlockCompressor_{GZip,Brotli}_BlockSizesAroundThreshold_RoundTrip` (9 sizes each, 0 included);
+`BlockCompressor_EmptyPayload_ProducesValidFrameThatRoundTrips` (GZip + Brotli);
+`BlockCompressor_GZip_ReusedEncoderAcrossCallsAndLevels_ProducesStableFrames` and
+`BlockCompressor_Brotli_OneShotEncoderAcrossCallsAndLevels_ProducesStableFrames` (3 levels each);
+`BlockCompressor_{GZip,Brotli}_Compress_AllocatesOnlyTheReturnedFrame` (≤ 4 096 B, min of 3 calls after warm-up);
+`BlockCompressor_{GZip,Brotli}_Frames_StayReadableByAPlain{GZip,Brotli}Stream` (3 levels each);
+`BlockCompressor_Decompress_ReadsGZipAndBrotliFramesWrittenByTheStreamWriter` (3 levels). Red evidence: the old
+shape allocated 9 632 B on the 4 KB probe and the payload size (~130 KB) per call on the test payload in the
+probe; the allocation canary fails hard on that shape. The round-trip/cross-reader tests are regression pins.
+
+**Docs.** `docs/CHANGELOG.md` (`[Unreleased]` › Changed), `docs/net11/UPGRADE.md` (bullet + "Still open"
+updated), `docs/net11/NET11_C15_AUDIT.md` (§4.2 resolved note, §8 row 6 → done), this worklog, and the
+`NET11_C15_PERFORMANCE_PLAN.md` status log (follow-up entry; next open phase **P2**).
+
+- NEXT: (1) the plan's **P2** — the parser `ToUpperInvariant` copies / deferred-span representation — or audit
+  #9 (`SearchValues`/`FrozenSet`, measure first); (2) GZip/Brotli span *decoders* only behind a reader-shaped
+  measurement (their destination bound is unknown, same reason Zstd stays stream-based); (3) audit #10 backup
+  integrity / #11 sealed-artifact store (roadmap v2.4); (4) owner-side: merge/publish. No gate run in this
+  session — the probe is an A/B, not a gate verdict.

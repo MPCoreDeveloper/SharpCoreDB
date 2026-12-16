@@ -558,6 +558,252 @@ public class CompressionLevelTests
 
 
     // ==========================================================
+    // GZip / Brotli span paths (audit §4.2, 2026-12-16)
+    // ==========================================================
+    // BlockCompressor.Compress used to wrap every GZip and Brotli block in a MemoryStream + stream pair.
+    // It now uses the .NET 11 span encoders (GZipEncoder reset per thread, BrotliEncoder's one-shot
+    // TryCompress) with a destination rented from ArrayPool<byte>.Shared and sized by
+    // GetMaxCompressedLength — the same lever the Zstd path uses. These tests pin the round trip at
+    // every block size (zero included: the .NET 11 GZip stream writes a valid empty frame too), the
+    // encoder reuse stability, and the per-block allocation the change exists to remove.
+
+#if NET11_0_OR_GREATER
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(16)]
+    [InlineData(255)]
+    [InlineData(256)]
+    [InlineData(1024)]
+    [InlineData(4096)]
+    [InlineData(65536)]
+    public void BlockCompressor_GZip_BlockSizesAroundThreshold_RoundTrip(int size)
+    {
+        var data = ThresholdPayload(size);
+
+        var compressed = BlockCompressor.Compress(data, BlockCompressionMode.GZip, OptionalCompressionLevel.Optimal);
+        var restored = BlockCompressor.Decompress(compressed, BlockCompressionMode.GZip);
+
+        Assert.Equal(data, restored);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(16)]
+    [InlineData(255)]
+    [InlineData(256)]
+    [InlineData(1024)]
+    [InlineData(4096)]
+    [InlineData(65536)]
+    public void BlockCompressor_Brotli_BlockSizesAroundThreshold_RoundTrip(int size)
+    {
+        var data = ThresholdPayload(size);
+
+        var compressed = BlockCompressor.Compress(data, BlockCompressionMode.Brotli, OptionalCompressionLevel.Optimal);
+        var restored = BlockCompressor.Decompress(compressed, BlockCompressionMode.Brotli);
+
+        Assert.Equal(data, restored);
+    }
+
+    [Theory]
+    [InlineData(BlockCompressionMode.GZip)]
+    [InlineData(BlockCompressionMode.Brotli)]
+    public void BlockCompressor_EmptyPayload_ProducesValidFrameThatRoundTrips(BlockCompressionMode mode)
+    {
+        // .NET 11's DeflateStream/GZipStream writes header+footer for a zero-byte payload (before .NET 11
+        // the write produced nothing); the span encoder does the same. Either way an empty block must
+        // come back empty and its frame must not be zero bytes.
+        var compressed = BlockCompressor.Compress([], mode, OptionalCompressionLevel.Optimal);
+
+        Assert.NotEmpty(compressed);
+        Assert.Empty(BlockCompressor.Decompress(compressed, mode));
+    }
+
+    private static byte[] ThresholdPayload(int size)
+    {
+        var data = new byte[size];
+        for (var i = 0; i < size; i++)
+        {
+            data[i] = (byte)((i / 32) % 7);
+        }
+
+        return data;
+    }
+#endif
+
+#if NET11_0_OR_GREATER
+    [Theory]
+    [InlineData(OptionalCompressionLevel.Fastest)]
+    [InlineData(OptionalCompressionLevel.Optimal)]
+    [InlineData(OptionalCompressionLevel.SmallestSize)]
+    public void BlockCompressor_GZip_ReusedEncoderAcrossCallsAndLevels_ProducesStableFrames(OptionalCompressionLevel level)
+    {
+        var data = RealisticCompressiblePayload();
+
+        var first = BlockCompressor.Compress(data, BlockCompressionMode.GZip, level);
+
+        // A different level rebuilds the thread-static encoder; returning to the first level must reset
+        // the reused instance rather than carry the previous frame's state into this one.
+        foreach (var other in new[] { OptionalCompressionLevel.Fastest, OptionalCompressionLevel.Optimal, OptionalCompressionLevel.SmallestSize })
+        {
+            _ = BlockCompressor.Compress(data, BlockCompressionMode.GZip, other);
+        }
+
+        var again = BlockCompressor.Compress(data, BlockCompressionMode.GZip, level);
+
+        Assert.Equal(first, again);
+        Assert.True(again.Length < data.Length, "The payload is compressible; a frame that is not smaller means the encoder emitted garbage.");
+        Assert.Equal(data, BlockCompressor.Decompress(again, BlockCompressionMode.GZip));
+    }
+
+    [Theory]
+    [InlineData(OptionalCompressionLevel.Fastest)]
+    [InlineData(OptionalCompressionLevel.Optimal)]
+    [InlineData(OptionalCompressionLevel.SmallestSize)]
+    public void BlockCompressor_Brotli_OneShotEncoderAcrossCallsAndLevels_ProducesStableFrames(OptionalCompressionLevel level)
+    {
+        var data = RealisticCompressiblePayload();
+
+        var first = BlockCompressor.Compress(data, BlockCompressionMode.Brotli, level);
+        foreach (var other in new[] { OptionalCompressionLevel.Fastest, OptionalCompressionLevel.Optimal, OptionalCompressionLevel.SmallestSize })
+        {
+            _ = BlockCompressor.Compress(data, BlockCompressionMode.Brotli, other);
+        }
+
+        var again = BlockCompressor.Compress(data, BlockCompressionMode.Brotli, level);
+
+        Assert.Equal(first, again);
+        Assert.True(again.Length < data.Length, "The payload is compressible; a frame that is not smaller means the encoder emitted garbage.");
+        Assert.Equal(data, BlockCompressor.Decompress(again, BlockCompressionMode.Brotli));
+    }
+
+    [Fact]
+    public void BlockCompressor_GZip_Compress_AllocatesOnlyTheReturnedFrame()
+    {
+        // Same lever as the Zstd canary: the stream shape allocated the payload size (~130 KB) per call;
+        // the encoder shape fills a pooled destination, so only the returned frame is left. Steady state
+        // is measured after a warm-up (thread-static encoder + pool), min of 3 calls.
+        var data = RealisticCompressiblePayload();
+        _ = BlockCompressor.Compress(data, BlockCompressionMode.GZip, OptionalCompressionLevel.Optimal);
+
+        var allocated = long.MaxValue;
+        var compressedLength = 0;
+        for (var i = 0; i < 3; i++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var compressed = BlockCompressor.Compress(data, BlockCompressionMode.GZip, OptionalCompressionLevel.Optimal);
+            var thisCall = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            compressedLength = compressed.Length;
+            allocated = Math.Min(allocated, thisCall);
+        }
+
+        Assert.True(compressedLength < data.Length, $"Expected a smaller frame, got {compressedLength} from {data.Length} bytes.");
+        Assert.True(
+            allocated <= 4096,
+            $"Compressing a {data.Length:N0}-byte GZip block allocated {allocated:N0} bytes in its cheapest of 3 calls; at most 4.096 was expected (the returned frame).");
+    }
+
+    [Fact]
+    public void BlockCompressor_Brotli_Compress_AllocatesOnlyTheReturnedFrame()
+    {
+        var data = RealisticCompressiblePayload();
+        _ = BlockCompressor.Compress(data, BlockCompressionMode.Brotli, OptionalCompressionLevel.Optimal);
+
+        var allocated = long.MaxValue;
+        var compressedLength = 0;
+        for (var i = 0; i < 3; i++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var compressed = BlockCompressor.Compress(data, BlockCompressionMode.Brotli, OptionalCompressionLevel.Optimal);
+            var thisCall = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            compressedLength = compressed.Length;
+            allocated = Math.Min(allocated, thisCall);
+        }
+
+        Assert.True(compressedLength < data.Length, $"Expected a smaller frame, got {compressedLength} from {data.Length} bytes.");
+        Assert.True(
+            allocated <= 4096,
+            $"Compressing a {data.Length:N0}-byte Brotli block allocated {allocated:N0} bytes in its cheapest of 3 calls; at most 4.096 was expected (the returned frame).");
+    }
+#endif
+
+#if NET11_0_OR_GREATER
+    [Theory]
+    [InlineData(OptionalCompressionLevel.Fastest)]
+    [InlineData(OptionalCompressionLevel.Optimal)]
+    [InlineData(OptionalCompressionLevel.SmallestSize)]
+    public void BlockCompressor_GZip_Frames_StayReadableByAPlainGZipStream(OptionalCompressionLevel level)
+    {
+        var data = RealisticCompressiblePayload();
+
+        var frame = BlockCompressor.Compress(data, BlockCompressionMode.GZip, level);
+
+        using var input = new MemoryStream(frame);
+        using var decoder = new GZipStream(input, CompressionMode.Decompress);
+        using var restored = new MemoryStream();
+        decoder.CopyTo(restored);
+
+        Assert.Equal(data, restored.ToArray());
+    }
+
+    [Theory]
+    [InlineData(OptionalCompressionLevel.Fastest)]
+    [InlineData(OptionalCompressionLevel.Optimal)]
+    [InlineData(OptionalCompressionLevel.SmallestSize)]
+    public void BlockCompressor_Brotli_Frames_StayReadableByAPlainBrotliStream(OptionalCompressionLevel level)
+    {
+        var data = RealisticCompressiblePayload();
+
+        var frame = BlockCompressor.Compress(data, BlockCompressionMode.Brotli, level);
+
+        using var input = new MemoryStream(frame);
+        using var decoder = new BrotliStream(input, CompressionMode.Decompress);
+        using var restored = new MemoryStream();
+        decoder.CopyTo(restored);
+
+        Assert.Equal(data, restored.ToArray());
+    }
+
+    [Theory]
+    [InlineData(OptionalCompressionLevel.Fastest)]
+    [InlineData(OptionalCompressionLevel.Optimal)]
+    [InlineData(OptionalCompressionLevel.SmallestSize)]
+    public void BlockCompressor_Decompress_ReadsGZipAndBrotliFramesWrittenByTheStreamWriter(OptionalCompressionLevel level)
+    {
+        // The pre-2026-12-16 writer shape for both modes: reproduce it with the BCL streams and let
+        // BlockCompressor.Decompress read the frame back, so blocks already on disk keep reading.
+        var data = RealisticCompressiblePayload();
+        var bclLevel = level switch
+        {
+            OptionalCompressionLevel.Fastest => CompressionLevel.Fastest,
+            OptionalCompressionLevel.SmallestSize => CompressionLevel.SmallestSize,
+            _ => CompressionLevel.Optimal,
+        };
+
+        using var gzipOutput = new MemoryStream();
+        using (var writer = new GZipStream(gzipOutput, bclLevel, leaveOpen: true))
+        {
+            writer.Write(data);
+        }
+
+        Assert.Equal(data, BlockCompressor.Decompress(gzipOutput.ToArray(), BlockCompressionMode.GZip));
+
+        using var brotliOutput = new MemoryStream();
+        using (var writer = new BrotliStream(brotliOutput, bclLevel, leaveOpen: true))
+        {
+            writer.Write(data);
+        }
+
+        Assert.Equal(data, BlockCompressor.Decompress(brotliOutput.ToArray(), BlockCompressionMode.Brotli));
+    }
+#endif
+
+    // ==========================================================
     // Zstd frames across the writer change (rec 8 compatibility)
     // ==========================================================
     // Blocks written by an earlier build — or by any other Zstandard writer — must keep reading, and

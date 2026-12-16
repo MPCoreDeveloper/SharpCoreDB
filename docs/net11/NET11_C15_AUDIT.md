@@ -128,6 +128,14 @@ empty-payload case in `CompressionLevelTests.cs` today (grep for `empty` only hi
 before touching this path. **Rails:** round-trip tests for both modes around the threshold sizes, the
 empty-payload test, storage suite, write-path gate.
 
+**Resolved 2026-12-16 (PR #727):** the span path is in `BlockCompressor.Compress` for GZip (`GZipEncoder` +
+`Reset()`, thread-static, quality 1/6/9) and Brotli (`BrotliEncoder.TryCompress`, quality 1/4/11, window 22)
+into the pooled destination; decompression stays stream-based as the Zstd precedent requires. The empty-payload
+test (`BlockCompressor_EmptyPayload_ProducesValidFrameThatRoundTrips`), the per-block-size round-trip theories,
+the cross-reader tests (`GZipStream`/`BrotliStream` both directions) and two allocation canaries (≤ 4 096 B per
+call) pin it; probe: GZip 9 632 → 3 144 B/op (4 KB) and 148 040 → 49 392 B/op (64 KB), Brotli 9 488 → 3 112 B/op
+and 147 732 → 49 192 B/op with 332 → 171 µs (4 KB). See §8.
+
 ### 4.3 Parser: a dead method that allocates a full uppercase copy, and the live copies P2 must remove
 
 - **Dead code + allocation:** `RequiresEnhancedParser` (`Services/SqlParser.DML.cs:113-136`) has **no callers**
@@ -418,7 +426,8 @@ tests/SharpCoreDB.Tests/bin/Release/net11.0/SharpCoreDB.Tests.exe -filterVSTest 
 
 ## 8. Implementation status (2026-12-16, same session)
 
-Quick hits 1–8 from §6.2 were implemented in the session that wrote this audit:
+Quick hits 1–8 from §6.2 are implemented — 1–5 and 7–8 in the session that wrote this audit, and 6 (the
+GZip/Brotli span encoders) in the follow-up:
 
 | # | Item | Status | Evidence |
 |---|---|---|---|
@@ -427,7 +436,7 @@ Quick hits 1–8 from §6.2 were implemented in the session that wrote this audi
 | 3 | `[Obsolete]` on `ScdbFile` | ✅ done | `ScdbFile.cs:26`; test `ScdbFileDeprecationTests` (1/1) |
 | 4 | Delete dead `RequiresEnhancedParser` | ✅ done | `SqlParser.DML.cs` (removed); core suite |
 | 5 | `ComputeHashCode` scalar loop | ✅ done | `SimdHelper.Operations.cs:39-57`; pinned hashes in `SimdHelperTests` (26/26); standalone probe: 64 B 84.5→78.5 ns, 512 B 662→663 ns, 4 KB 5508→5058 ns (min of 3, warm-up 50 000) |
-| 6 | GZip/Brotli span encoders | ⬜ open | needs the empty-payload test + a measured write-path comparison first |
+| 6 | GZip/Brotli span encoders | ✅ done | `BlockCompressor.cs` (`TryCompressGZip`/`GetGZipEncoder`/`TryCompressBrotli`); tests `BlockCompressor_{GZip,Brotli}_*` in `CompressionLevelTests` (85/0); probe GZip 9 632→3 144 B/op (4 KB), 148 040→49 392 (64 KB); Brotli 9 488→3 112, 147 732→49 192, 332→171 µs (4 KB); decompress stays stream-based |
 | 7 | `System.Threading.Lock` for `_engineLock` | ✅ done | `Table.cs:262` |
 | 8 | Build hygiene (props import, no-op properties, stackalloc) | ✅ done | `src/SharpCoreDB/Directory.Build.props:6`; `SharpCoreDB.csproj:38-41`; `Storage.Append.cs:1352-1353`; engine warnings 274 → 48 |
 | 9 | `SearchValues` / `FrozenSet` candidates | ⬜ open | must be measured (P1/P2) |
