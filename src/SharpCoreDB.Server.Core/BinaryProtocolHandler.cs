@@ -801,7 +801,7 @@ public sealed class BinaryProtocolHandler(
                 if (result.Count > 0)
                 {
                     // The same types and formats Describe reported for the portal.
-                    var fields = ResultFields(result, portal.ResultFormats);
+                    var fields = WithStatementTypes(ResultFields(result, portal.ResultFormats), portal);
                     foreach (var row in result)
                     {
                         await writer.WriteDataRowAsync(RowCells(row, fields), cancellationToken);
@@ -925,19 +925,25 @@ public sealed class BinaryProtocolHandler(
 
         if (portal is not null && portal.Sql.Trim().StartsWith("SELECT", StringComparison.OrdinalIgnoreCase))
         {
-            // The columns come from running the SELECT; a portal keeps the rows for its Execute, so it runs once. A
-            // statement is not bound yet, so its run only describes it.
+            // A portal's columns come from running its SELECT, and it keeps the rows for its Execute, so it runs once. A
+            // statement is not bound yet: run, it read every $n as NULL (a LIMIT $1 failed and answered NoData), so its
+            // columns come from its projection and the schema instead, and their types are kept for its Executes.
             try
             {
                 await using var connection = await session.DatabaseInstance.GetConnectionAsync(cancellationToken);
-                var result = QueryPortal(session, connection.Database, portal.Sql.Trim(), portal.Parameters ?? new Dictionary<string, object?>());
+                List<Dictionary<string, object>> result = [];
                 if (kind == 'P')
                 {
+                    result = QueryPortal(session, connection.Database, portal.Sql.Trim(), portal.Parameters ?? new Dictionary<string, object?>());
                     portal.DescribedRows = result;
                 }
 
                 // A SELECT matching no rows is still a result with columns, not NoData.
-                var fields = ResultFields(portal.Sql.Trim(), connection.Database, result, formats);
+                var fields = WithStatementTypes(ResultFields(portal.Sql.Trim(), connection.Database, result, formats), portal);
+                if (kind == 'S')
+                {
+                    portal.StatementTypeOids = [.. fields.Select(static f => f.DataTypeId)];
+                }
                 if (fields.Length > 0)
                 {
                     await writer.WriteRowDescriptionAsync(fields, cancellationToken);
@@ -1092,6 +1098,30 @@ public sealed class BinaryProtocolHandler(
         }
 
         return 25; // text
+    }
+
+    /// <summary>
+    /// The fields with the column types the statement's Describe reported, when it was described and has the same
+    /// number of columns: the client decodes every Execute of the statement with those types, so the values are sent
+    /// in them (a COUNT typed text there is sent as text, not as int8).
+    /// </summary>
+    private static FieldDescription[] WithStatementTypes(FieldDescription[] fields, PreparedPortal portal)
+    {
+        if (portal.StatementTypeOids is not { } types || types.Length != fields.Length)
+        {
+            return fields;
+        }
+
+        return [.. fields.Select((field, i) => new FieldDescription
+        {
+            Name = field.Name,
+            TableId = field.TableId,
+            ColumnId = field.ColumnId,
+            DataTypeId = types[i],
+            DataTypeSize = field.DataTypeSize,
+            TypeModifier = field.TypeModifier,
+            FormatCode = field.FormatCode,
+        })];
     }
 
     private static FieldDescription Field(string name, int index, int typeOid, IReadOnlyList<short> formats)
@@ -1792,4 +1822,10 @@ internal sealed class PreparedPortal(string sql)
     /// Describe runs it, and again after a Bind or any other statement of the session.
     /// </summary>
     public List<Dictionary<string, object>>? DescribedRows { get; set; }
+
+    /// <summary>
+    /// The column types Describe of the statement (<c>'S'</c>) reported, which a client decodes every later Execute of
+    /// the statement with. Null until the statement is described.
+    /// </summary>
+    public int[]? StatementTypeOids { get; set; }
 }
