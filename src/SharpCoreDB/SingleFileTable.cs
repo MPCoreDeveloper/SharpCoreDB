@@ -3131,10 +3131,11 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             // is the shape a studio's keyword filter produces — silently matched no row, so a filter the engine cannot
             // answer looked like "no data". SQLite reports "no such function: MATCH"; do the same, and keep the two
             // table implementations (directory and single file) answering alike.
+            // A computed value is SQLite's truth test: glob('a*', name) is 1 or 0, not a bool.
             if (SqlScalarExpression.TryParse(condition, out var predicate)
-                && SqlScalarExpression.Evaluate(predicate, row) is bool predicateValue)
+                && (SqlScalarExpression.IsComputed(predicate) || SqlScalarExpression.Evaluate(predicate, row) is bool))
             {
-                return predicateValue;
+                return SqlBooleanValue.IsTrue(SqlScalarExpression.Evaluate(predicate, row));
             }
 
             throw new InvalidOperationException($"WHERE predicate is not supported: {condition}");

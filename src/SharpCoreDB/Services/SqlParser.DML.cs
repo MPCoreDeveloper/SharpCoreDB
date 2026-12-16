@@ -1168,6 +1168,11 @@ public partial class SqlParser
             p.Equals("FULL", StringComparison.OrdinalIgnoreCase) ||
             p.Equals("CROSS", StringComparison.OrdinalIgnoreCase));
 
+        // total() is an aggregate only the AST path knows: the legacy aggregate path reads five names, so a select list
+        // holding total(x) came back as the scanned rows. Without a FROM there is no table for that path to read.
+        hasAstOnlySelectItem |= IndexOfKeyword(parts, SqlConstants.FROM) >= 0 &&
+            parts.Any(static part => part.StartsWith("TOTAL(", StringComparison.OrdinalIgnoreCase));
+
         // Issue #674 step 1: a parameterised SELECT that is not a JOIN is evaluated from the TEMPLATE with the
         // dictionary, so no value ever becomes parser input. A statement the parser cannot read falls back to the
         // rendered text below (the documented fallback), and a JOIN keeps the legacy path. A positional `?` also keeps
@@ -4962,13 +4967,8 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
 
     private static bool SqlGlob(string value, string pattern)
     {
-        // SQLite GLOB is case-sensitive and uses * and ? wildcards
-        var regexPattern = "^" + System.Text.RegularExpressions.Regex.Escape(pattern)
-            .Replace("\\*", ".*")
-            .Replace("\\?", ".")
-            .Replace("\\[", "[")
-            .Replace("\\]", "]") + "$";
-        return System.Text.RegularExpressions.Regex.IsMatch(value, regexPattern, RegexOptions.None, TimeSpan.FromSeconds(1));
+        // One definition of GLOB, shared with the glob() function.
+        return SqlGlobPattern.IsMatch(value, pattern);
     }
 
     private static bool SqlLike(string value, string pattern)

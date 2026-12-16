@@ -313,10 +313,11 @@ public partial class Table
             // through to `return true` and match every row, so a filter the engine cannot answer returned the whole
             // table: a wrong answer, not a missing feature. Evaluate it as a boolean expression and refuse anything
             // else, the way SQLite reports "no such function" instead of ignoring the clause.
+            // A computed value is SQLite's truth test: glob('a*', name) is 1 or 0, not a bool.
             if (SqlScalarExpression.TryParse(where, out var predicate)
-                && SqlScalarExpression.Evaluate(predicate, row) is bool predicateValue)
+                && (SqlScalarExpression.IsComputed(predicate) || SqlScalarExpression.Evaluate(predicate, row) is bool))
             {
-                return predicateValue;
+                return SqlBooleanValue.IsTrue(SqlScalarExpression.Evaluate(predicate, row));
             }
 
             throw new InvalidOperationException($"WHERE predicate is not supported: {where}");

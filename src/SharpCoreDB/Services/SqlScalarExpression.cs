@@ -45,7 +45,7 @@ internal static class SqlScalarExpression
         "UPPER", "LOWER", "LENGTH", "SUBSTR", "SUBSTRING", "TRIM", "LTRIM", "RTRIM", "REPLACE", "INSTR",
         "COALESCE", "IFNULL", "NULLIF", "IIF", "TYPEOF", "ABS", "ROUND", "SIGN", "MIN", "MAX", "QUOTE", "CONCAT",
         "DATE", "TIME", "DATETIME", "JULIANDAY", "UNIXEPOCH", "STRFTIME",
-        "CEIL", "CEILING", "FLOOR", "MOD", "POW", "POWER", "SQRT", "CHAR", "UNICODE", "UNHEX",
+        "CEIL", "CEILING", "FLOOR", "MOD", "POW", "POWER", "SQRT", "CHAR", "UNICODE", "UNHEX", "GLOB", "LIKE",
         "CHANGES", "TOTAL_CHANGES", "LAST_INSERT_ROWID",
     };
 
@@ -975,6 +975,13 @@ internal static class SqlScalarExpression
                     : Unhex(ToText(Arg(0)), a.Length > 1 ? ToText(Arg(1)) : string.Empty);
             case "QUOTE":
                 return SqlFunctions.Quote(Arg(0));
+            case "GLOB":
+                // glob(pattern, value) is value GLOB pattern: 1 or 0, NULL when either is NULL.
+                return a.Length != 2 || Arg(0) is null || Arg(1) is null
+                    ? null
+                    : SqlGlobPattern.IsMatch(ToText(Arg(1)), ToText(Arg(0))) ? 1L : 0L;
+            case "LIKE":
+                return Like(a);
             case "CHANGES":
                 return a.Length == 0 && Connection.Value is { } changed ? (long)changed.LastChanges : null;
             case "TOTAL_CHANGES":
@@ -1317,6 +1324,33 @@ internal static class SqlScalarExpression
         string text => IsWholeNumber(text) ? ToNumber(text.Trim()) : null,
         _ => ToNumber(value),
     };
+
+    /// <summary>
+    /// <c>like(pattern, value)</c> is <c>value LIKE pattern</c>, and <c>like(pattern, value, escape)</c> adds
+    /// <c>ESCAPE escape</c>: 1 or 0, NULL when an argument is NULL. An escape that is not one character is refused, as
+    /// in SQLite.
+    /// </summary>
+    private static object? Like(object?[] a)
+    {
+        if (a.Length is < 2 or > 3 || a.Any(static v => v is null))
+        {
+            return null;
+        }
+
+        char? escape = null;
+        if (a.Length == 3)
+        {
+            var text = ToText(a[2]);
+            if (text.Length != 1)
+            {
+                throw new InvalidOperationException("ESCAPE expression must be a single character");
+            }
+
+            escape = text[0];
+        }
+
+        return SqlLikePattern.IsMatch(ToText(a[1]), ToText(a[0]), escape) ? 1L : 0L;
+    }
 
     /// <summary>NaN, which has no SQL value, is NULL (sqrt(-1), mod(x, 0)); infinity stays a real, as in SQLite.</summary>
     private static object? RealOrNull(double value) => double.IsNaN(value) ? null : value;
@@ -1694,7 +1728,8 @@ internal static class SqlScalarExpression
                          (i == 0 || !IsWordChar(text[i - 1])) &&
                          i + keyword.Length <= text.Length &&
                          text.AsSpan(i, keyword.Length).Equals(keyword, StringComparison.OrdinalIgnoreCase) &&
-                         (i + keyword.Length == text.Length || !IsWordChar(text[i + keyword.Length])))
+                         (i + keyword.Length == text.Length || !IsWordChar(text[i + keyword.Length])) &&
+                         !IsFunctionCallAt(text, i, keyword))
                 {
                     return i;
                 }
@@ -1745,5 +1780,33 @@ internal static class SqlScalarExpression
             !IsWordChar(text[^(keyword.Length + 1)]);
 
         private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c is '_' or '$';
+
+        /// <summary>
+        /// Whether <c>LIKE</c> or <c>GLOB</c> at <paramref name="at"/> is the function (<c>like('a%', name)</c>) rather
+        /// than the operator: a parenthesis follows it and no operand precedes it. Read as the operator, the condition
+        /// was declined, and <c>WHERE glob('a*', name)</c> was refused or matched no row.
+        /// </summary>
+        private static bool IsFunctionCallAt(string text, int at, string keyword)
+        {
+            if (keyword is not ("LIKE" or "GLOB"))
+            {
+                return false;
+            }
+
+            int next = at + keyword.Length;
+            while (next < text.Length && char.IsWhiteSpace(text[next]))
+            {
+                next++;
+            }
+
+            int previous = at - 1;
+            while (previous >= 0 && char.IsWhiteSpace(text[previous]))
+            {
+                previous--;
+            }
+
+            return next < text.Length && text[next] == '(' &&
+                   (previous < 0 || text[previous] is '(' or ',' or '=' or '<' or '>' or '!' or '+' or '-' or '*' or '/' or '%' or '|');
+        }
     }
 }
