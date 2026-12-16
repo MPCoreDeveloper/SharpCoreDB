@@ -970,6 +970,13 @@ internal static class SqlScalarExpression
         };
     }
 
+    /// <summary>
+    /// A binary operator over evaluated operands, as SQLite answers it: <c>+ - * / % ||</c> and the comparisons (1, 0
+    /// or NULL). Shared with the AST executor so both paths agree.
+    /// </summary>
+    internal static object? EvaluateBinary(string op, object? left, object? right)
+        => EvalBinary(op, Normalize(left), Normalize(right));
+
     private static object? EvalBinary(string op, object? left, object? right)
     {
         if (left is null || right is null)
