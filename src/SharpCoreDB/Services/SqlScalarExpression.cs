@@ -45,6 +45,7 @@ internal static class SqlScalarExpression
         "UPPER", "LOWER", "LENGTH", "SUBSTR", "SUBSTRING", "TRIM", "LTRIM", "RTRIM", "REPLACE", "INSTR",
         "COALESCE", "IFNULL", "NULLIF", "IIF", "TYPEOF", "ABS", "ROUND", "SIGN", "MIN", "MAX", "QUOTE", "CONCAT",
         "DATE", "TIME", "DATETIME", "JULIANDAY", "UNIXEPOCH", "STRFTIME",
+        "CEIL", "CEILING", "FLOOR", "MOD", "POW", "POWER", "SQRT", "CHAR", "UNICODE", "UNHEX",
     };
 
     // ── Public surface ──────────────────────────────────────────────────────────────────────────
@@ -792,6 +793,56 @@ internal static class SqlScalarExpression
                 return best;
             }
 
+            case "CEIL" or "CEILING" or "FLOOR":
+                // An integer stays that integer; a real is rounded to a whole real (ceil(2) is 2, ceil(1.5) is 2.0).
+                return ToMathArgument(Arg(0)) switch
+                {
+                    long l => l,
+                    double d => name == "FLOOR" ? Math.Floor(d) : Math.Ceiling(d),
+                    _ => null,
+                };
+            case "MOD" or "POW" or "POWER":
+            {
+                if (ToMathArgument(Arg(0)) is not { } x || ToMathArgument(Arg(1)) is not { } y)
+                {
+                    return null;
+                }
+
+                double left = Convert.ToDouble(x, CultureInfo.InvariantCulture);
+                double right = Convert.ToDouble(y, CultureInfo.InvariantCulture);
+                return RealOrNull(name == "MOD" ? left % right : Math.Pow(left, right));
+            }
+
+            case "SQRT":
+                return ToMathArgument(Arg(0)) is { } radicand
+                    ? RealOrNull(Math.Sqrt(Convert.ToDouble(radicand, CultureInfo.InvariantCulture)))
+                    : null;
+            case "CHAR":
+            {
+                // NULL is code point 0 and an argument converts as an integer ('66' is B, 'x' is 0); a value that is
+                // no code point gives U+FFFD, as in SQLite.
+                var sb = new StringBuilder(a.Length);
+                foreach (var v in a)
+                {
+                    long cp = v is null ? 0 : ToInteger(v);
+                    sb.Append(cp is >= 0 and <= 0x10FFFF and not (>= 0xD800 and <= 0xDFFF)
+                        ? char.ConvertFromUtf32((int)cp)
+                        : "\uFFFD");
+                }
+
+                return sb.ToString();
+            }
+
+            case "UNICODE":
+            {
+                var text = Arg(0) is null ? string.Empty : ToText(Arg(0));
+                return text.Length == 0 ? null : (long)char.ConvertToUtf32(text, 0);
+            }
+
+            case "UNHEX":
+                return Arg(0) is null || (a.Length > 1 && Arg(1) is null)
+                    ? null
+                    : Unhex(ToText(Arg(0)), a.Length > 1 ? ToText(Arg(1)) : string.Empty);
             case "QUOTE":
                 return SqlFunctions.Quote(Arg(0));
             case "CONCAT":
@@ -1091,6 +1142,48 @@ internal static class SqlScalarExpression
         }
 
         return value is byte[] ? 2 : 1;
+    }
+
+    /// <summary>
+    /// A math function's argument as SQLite reads it: a number as it is, text only when all of it is a number
+    /// ('2.5' is 2.5, '12abc' and 'abc' are not numbers), and NULL for anything else, a blob included.
+    /// </summary>
+    private static object? ToMathArgument(object? value) => value switch
+    {
+        null or byte[] => null,
+        string text => IsWholeNumber(text) ? ToNumber(text.Trim()) : null,
+        _ => ToNumber(value),
+    };
+
+    /// <summary>NaN, which has no SQL value, is NULL (sqrt(-1), mod(x, 0)); infinity stays a real, as in SQLite.</summary>
+    private static object? RealOrNull(double value) => double.IsNaN(value) ? null : value;
+
+    /// <summary>
+    /// SQLite's unhex: the bytes the hexadecimal digits spell, or NULL when a digit is not hex or a pair is broken.
+    /// Characters listed in <paramref name="ignore"/> may stand between pairs, not inside one.
+    /// </summary>
+    private static byte[]? Unhex(string text, string ignore)
+    {
+        var bytes = new List<byte>(text.Length / 2);
+        int i = 0;
+        while (i < text.Length)
+        {
+            if (ignore.Contains(text[i], StringComparison.Ordinal))
+            {
+                i++;
+                continue;
+            }
+
+            if (i + 1 >= text.Length || !char.IsAsciiHexDigit(text[i]) || !char.IsAsciiHexDigit(text[i + 1]))
+            {
+                return null;
+            }
+
+            bytes.Add((byte)((Convert.ToInt32(text[i].ToString(), 16) << 4) | Convert.ToInt32(text[i + 1].ToString(), 16)));
+            i += 2;
+        }
+
+        return [.. bytes];
     }
 
     private static bool IsWholeNumber(string text)

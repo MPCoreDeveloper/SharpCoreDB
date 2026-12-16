@@ -4368,8 +4368,6 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
                 _ => null
             }) : null,
             "ROUND" => args.Length >= 1 && args.Length <= 2 ? EvalRound(args) : null,
-            "CEIL" or "CEILING" => args.Length == 1 && ToDouble(args[0]) is double cd ? (object?)Math.Ceiling(cd) : null,
-            "FLOOR" => args.Length == 1 && ToDouble(args[0]) is double fd ? (object?)Math.Floor(fd) : null,
             "UPPER" => args.Length == 1 ? (object?)args[0]?.ToString()?.ToUpperInvariant() : null,
             "LOWER" => args.Length == 1 ? (object?)args[0]?.ToString()?.ToLowerInvariant() : null,
             "LENGTH" => args.Length == 1 ? (object?)(args[0]?.ToString()?.Length ?? 0) : null,
@@ -4388,9 +4386,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             }) : null,
             "MIN" => args.Length == 2 ? EvalMinMax(args, isMin: true) : null,
             "MAX" => args.Length == 2 ? EvalMinMax(args, isMin: false) : null,
-            "MOD" => args.Length == 2 ? EvalMod(args) : null,
-            "POW" or "POWER" => args.Length == 2 && ToDouble(args[0]) is double pa && ToDouble(args[1]) is double pb ? (object?)Math.Pow(pa, pb) : null,
-            "SQRT" => args.Length == 1 && ToDouble(args[0]) is double sd && sd >= 0 ? (object?)Math.Sqrt(sd) : null,
+            // CEIL, FLOOR, MOD, POW, SQRT, CHAR, UNICODE and UNHEX are the shared evaluator's, below, so both paths agree.
             "RANDOM" => (object?)Random.Shared.NextInt64(),
             // NULL for a function another path answers (an aggregate here is the caller's); refused when none does.
             _ => SqlScalarExpression.TryInvokeScalarFunction(name, args, out var shared) ? shared
@@ -4462,15 +4458,6 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         if (a is not null && b is not null)
             return (object?)(isMin ? Math.Min(a.Value, b.Value) : Math.Max(a.Value, b.Value));
         return args[0];
-    }
-
-    private static object? EvalMod(object?[] args)
-    {
-        var a = ToDouble(args[0]);
-        var b = ToDouble(args[1]);
-        if (a is not null && b is not null && b.Value != 0)
-            return (object?)(a.Value % b.Value);
-        return null;
     }
 
     private static object? EvaluateBinaryValueExpression(BinaryExpressionNode binary, Dictionary<string, object> row)
