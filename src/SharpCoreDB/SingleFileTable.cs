@@ -582,6 +582,34 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             condition = condition[6..].Trim();
         }
 
+        return UpdateMatching(
+            string.IsNullOrWhiteSpace(condition) ? static _ => true : row => EvaluateCondition(row, condition),
+            updates);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Issue #674, step 2: the predicate form a parameterised UPDATE uses (the AST evaluator resolves the parameters, so
+    /// no WHERE text exists). The same two-phase match/apply path as the WHERE-text overload.
+    /// </remarks>
+    public int UpdateAffectedCount(Func<Dictionary<string, object>, bool> rowPredicate, Dictionary<string, object> updates)
+    {
+        ArgumentNullException.ThrowIfNull(rowPredicate);
+        ArgumentNullException.ThrowIfNull(updates);
+        EnsureCacheLoaded();
+
+        return UpdateMatching(rowPredicate, updates);
+    }
+
+    /// <summary>
+    /// Matches the cached rows with a predicate and applies <paramref name="updates"/> to them in two phases — every
+    /// NOT NULL and key-move check runs before the first row is written, as SQLite's statement atomicity requires.
+    /// </summary>
+    /// <param name="rowPredicate">The predicate a row must satisfy.</param>
+    /// <param name="updates">The column updates to apply.</param>
+    /// <returns>The number of affected rows.</returns>
+    private int UpdateMatching(Func<Dictionary<string, object>, bool> rowPredicate, Dictionary<string, object> updates)
+    {
         bool updatesTouchPk = UpdatesTouchKeyColumn(updates);
 
         // SQLite raises NOT NULL only for a row the UPDATE actually changes, so it is checked at the first match,
@@ -596,7 +624,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             var matched = new List<(Dictionary<string, object> Row, Dictionary<string, object> Values)>();
             foreach (var row in _rowCache)
             {
-                if (string.IsNullOrWhiteSpace(condition) || EvaluateCondition(row, condition))
+                if (rowPredicate(row))
                 {
                     if (notNullViolation is not null)
                     {

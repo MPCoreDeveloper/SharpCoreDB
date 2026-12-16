@@ -15,6 +15,7 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Globalization;
 using System.Text;
 
 namespace SharpCoreDB.Server.Core;
@@ -804,9 +805,21 @@ public sealed class BinaryProtocolHandler(
         var statementName = await ReadNullTerminatedStringAsync(reader);
         var queryText = await ReadNullTerminatedStringAsync(reader);
 
+        // The parameters' type OIDs, 0 where the client leaves one to the server: Bind decodes binary values by them.
+        int typeCount = reader.Position < reader.Length ? ReadInt16(reader) : 0;
+        var parameterTypes = new int[Math.Max(typeCount, 0)];
+        for (var i = 0; i < parameterTypes.Length; i++)
+        {
+            parameterTypes[i] = ReadInt32(reader);
+        }
+
         var processId = session.SessionId.GetHashCode();
         var statements = _preparedStatements.GetOrAdd(processId, _ => new Dictionary<string, PreparedPortal>());
-        statements[statementName] = new PreparedPortal(TranslateDollarParameters(queryText));
+        statements[statementName] = new PreparedPortal(TranslateDollarParameters(queryText, out var parameterCount))
+        {
+            ParameterTypeOids = parameterTypes,
+            ParameterCount = Math.Max(parameterCount, parameterTypes.Length),
+        };
 
         await writer.WriteParseCompleteAsync(cancellationToken);
     }
@@ -822,14 +835,36 @@ public sealed class BinaryProtocolHandler(
         var portalName = await ReadNullTerminatedStringAsync(reader);
         var statementName = await ReadNullTerminatedStringAsync(reader);
 
-        // Read parameter format codes (0 = text, 1 = binary). Values are read as text.
+        // Read parameter format codes (0 = text, 1 = binary): none for all text, one for all, or one each.
         var formatCodeCount = ReadInt16(reader);
-        for (var i = 0; i < formatCodeCount; i++)
+        var parameterFormats = new short[Math.Max((int)formatCodeCount, 0)];
+        for (var i = 0; i < parameterFormats.Length; i++)
         {
-            ReadInt16(reader);
+            parameterFormats[i] = (short)ReadInt16(reader);
         }
 
-        // Read parameter values (positional, in '$1', '$2', ... / '?' order).
+        var processId = session.SessionId.GetHashCode();
+        PreparedPortal? portal = null;
+        if (_preparedStatements.TryGetValue(processId, out var statements))
+        {
+            _ = statements.TryGetValue(statementName, out portal);
+
+            // A Bind replaces the portal of its name, as in PostgreSQL: no other statement keeps it, or an Execute of
+            // the name could run that statement instead (an earlier INSERT, again, rather than the SELECT just bound).
+            foreach (var other in statements.Values)
+            {
+                if (!ReferenceEquals(other, portal) && other.BoundPortalName == portalName)
+                {
+                    other.BoundPortalName = null;
+                    other.Parameters = null;
+                    other.DescribedRows = null;
+                }
+            }
+        }
+
+        // Read parameter values (positional, in '$1', '$2', ... / '?' order): text stays a string, binary is decoded by
+        // the type Parse gave the parameter.
+        var parameterTypes = portal?.ParameterTypeOids ?? [];
         var parameterCount = ReadInt16(reader);
         var parameters = new Dictionary<string, object?>(parameterCount);
         for (var i = 0; i < parameterCount; i++)
@@ -837,13 +872,29 @@ public sealed class BinaryProtocolHandler(
             var valueLength = ReadInt32(reader);
             if (valueLength == -1)
             {
-                parameters[i.ToString()] = null;
+                parameters[i.ToString(CultureInfo.InvariantCulture)] = null;
+                continue;
             }
-            else
+
+            var buffer = new byte[valueLength];
+            reader.ReadExactly(buffer);
+            try
             {
-                var buffer = new byte[valueLength];
-                reader.ReadExactly(buffer);
-                parameters[i.ToString()] = Encoding.UTF8.GetString(buffer);
+                parameters[i.ToString(CultureInfo.InvariantCulture)] = PgParameterDecoder.Decode(
+                    buffer, PgParameterDecoder.FormatOf(parameterFormats, i), i < parameterTypes.Length ? parameterTypes[i] : 0);
+            }
+            catch (PgParameterException ex)
+            {
+                // The portal was not created: an Execute of it must not run with an earlier binding's values.
+                if (portal is not null)
+                {
+                    portal.BoundPortalName = portalName;
+                    portal.Parameters = null;
+                    portal.BindFailed = true;
+                }
+
+                await writer.WriteErrorResponseAsync(ex.SqlState, $"parameter ${i + 1}: {ex.Message}", cancellationToken);
+                return;
             }
         }
 
@@ -855,10 +906,9 @@ public sealed class BinaryProtocolHandler(
             resultFormats[i] = (short)ReadInt16(reader);
         }
 
-        var processId = session.SessionId.GetHashCode();
-        if (_preparedStatements.TryGetValue(processId, out var statements) &&
-            statements.TryGetValue(statementName, out var portal))
+        if (portal is not null)
         {
+            portal.BindFailed = false;
             portal.BoundPortalName = portalName;
             portal.Parameters = parameters.Count > 0 ? parameters : null;
             portal.ResultFormats = resultFormats;
@@ -893,6 +943,12 @@ public sealed class BinaryProtocolHandler(
         if (portal is null)
         {
             await writer.WriteErrorResponseAsync("26000", "prepared statement does not exist", cancellationToken);
+            return;
+        }
+
+        if (portal.BindFailed)
+        {
+            await writer.WriteErrorResponseAsync("34000", $"portal \"{portalName}\" does not exist", cancellationToken);
             return;
         }
 
@@ -970,7 +1026,7 @@ public sealed class BinaryProtocolHandler(
                 if (result.Count > 0)
                 {
                     // The same types and formats Describe reported for the portal.
-                    var fields = ResultFields(result, portal.ResultFormats);
+                    var fields = WithStatementTypes(ResultFields(result, portal.ResultFormats), portal);
                     foreach (var row in result)
                     {
                         await writer.WriteDataRowAsync(RowCells(row, fields), cancellationToken);
@@ -1071,7 +1127,9 @@ public sealed class BinaryProtocolHandler(
 
         if (kind == 'S')
         {
-            await writer.WriteParameterDescriptionAsync([], cancellationToken);
+            // Every parameter, in the type Parse gave it, or text where it left the type to the server: a client binds
+            // as many values as this describes (Npgsql's Prepare reads it).
+            await writer.WriteParameterDescriptionAsync(portal?.DescribedParameterTypes() ?? [], cancellationToken);
         }
 
         // A portal's columns go in the formats its Bind asked for; a statement's are not known yet, so text.
@@ -1101,25 +1159,34 @@ public sealed class BinaryProtocolHandler(
 
         if (portal is not null && portal.Sql.Trim().StartsWith("SELECT", StringComparison.OrdinalIgnoreCase))
         {
-            // The columns come from running the SELECT; a portal keeps the rows for its Execute, so it runs once. A
-            // statement is not bound yet, so its run only describes it.
+            // A portal's columns come from running its SELECT, and it keeps the rows for its Execute, so it runs once. A
+            // statement is not bound yet: run, it read every $n as NULL (a LIMIT $1 failed and answered NoData), so its
+            // columns come from its projection and the schema instead, and their types are kept for its Executes.
             try
             {
                 await using var connection = await session.DatabaseInstance.GetConnectionAsync(cancellationToken);
-                var result = transaction.Failed
-                    ? []
-                    : await transaction.RunAsync(
-                        connection,
-                        write: false,
-                        () => QueryPortal(session, connection.Database, portal.Sql.Trim(), portal.Parameters ?? new Dictionary<string, object?>()),
-                        cancellationToken);
+                List<Dictionary<string, object>> result = [];
                 if (kind == 'P')
                 {
+                    // A portal is described by running its SELECT once and keeps the rows for its Execute (#683). The run
+                    // goes through the connection's transaction, so it waits for (or sees) an open transaction like every
+                    // other statement does (#706); a statement is not bound yet and is described from the schema (#704).
+                    result = transaction.Failed
+                        ? []
+                        : await transaction.RunAsync(
+                            connection,
+                            write: false,
+                            () => QueryPortal(session, connection.Database, portal.Sql.Trim(), portal.Parameters ?? new Dictionary<string, object?>()),
+                            cancellationToken);
                     portal.DescribedRows = result;
                 }
 
                 // A SELECT matching no rows is still a result with columns, not NoData.
-                var fields = ResultFields(portal.Sql.Trim(), connection.Database, result, formats);
+                var fields = WithStatementTypes(ResultFields(portal.Sql.Trim(), connection.Database, result, formats), portal);
+                if (kind == 'S')
+                {
+                    portal.StatementTypeOids = [.. fields.Select(static f => f.DataTypeId)];
+                }
                 if (fields.Length > 0)
                 {
                     await writer.WriteRowDescriptionAsync(fields, cancellationToken);
@@ -1274,6 +1341,30 @@ public sealed class BinaryProtocolHandler(
         }
 
         return 25; // text
+    }
+
+    /// <summary>
+    /// The fields with the column types the statement's Describe reported, when it was described and has the same
+    /// number of columns: the client decodes every Execute of the statement with those types, so the values are sent
+    /// in them (a COUNT typed text there is sent as text, not as int8).
+    /// </summary>
+    private static FieldDescription[] WithStatementTypes(FieldDescription[] fields, PreparedPortal portal)
+    {
+        if (portal.StatementTypeOids is not { } types || types.Length != fields.Length)
+        {
+            return fields;
+        }
+
+        return [.. fields.Select((field, i) => new FieldDescription
+        {
+            Name = field.Name,
+            TableId = field.TableId,
+            ColumnId = field.ColumnId,
+            DataTypeId = types[i],
+            DataTypeSize = field.DataTypeSize,
+            TypeModifier = field.TypeModifier,
+            FormatCode = field.FormatCode,
+        })];
     }
 
     private static FieldDescription Field(string name, int index, int typeOid, IReadOnlyList<short> formats)
@@ -1464,8 +1555,11 @@ public sealed class BinaryProtocolHandler(
     /// Converts PostgreSQL-style '$1' parameter markers (extended query protocol) to
     /// SharpCoreDB '?' positional placeholders, ignoring '$' inside string literals.
     /// </summary>
-    private static string TranslateDollarParameters(string sql)
+    /// <param name="sql">The statement as the client wrote it.</param>
+    /// <param name="parameterCount">The highest marker's number: how many parameters the statement takes.</param>
+    private static string TranslateDollarParameters(string sql, out int parameterCount)
     {
+        parameterCount = 0;
         if (string.IsNullOrEmpty(sql) || sql.IndexOf('$') < 0)
         {
             return sql;
@@ -1499,10 +1593,14 @@ public sealed class BinaryProtocolHandler(
             {
                 // Skip '$' and all following digits; emit a single '?'.
                 i++;
+                var number = 0;
                 while (i < sql.Length && char.IsDigit(sql[i]))
                 {
+                    number = Math.Min((number * 10) + (sql[i] - '0'), ushort.MaxValue);
                     i++;
                 }
+
+                parameterCount = Math.Max(parameterCount, number);
 
                 i--;  // The for-loop increment will advance past the last digit.
                 sb.Append('?');
@@ -1594,7 +1692,7 @@ public sealed class BinaryProtocolReader(Stream stream) : IDisposable
     {
         // Read message type (1 byte)
         var typeBuffer = new byte[1];
-        var bytesRead = await _stream.ReadAsync(typeBuffer, cancellationToken);
+        var bytesRead = await ReadFromSocketAsync(typeBuffer, cancellationToken);
         if (bytesRead == 0)
         {
             return null; // Connection closed
@@ -1602,14 +1700,14 @@ public sealed class BinaryProtocolReader(Stream stream) : IDisposable
 
         // Read message length (4 bytes, big-endian)
         var lengthBuffer = new byte[4];
-        await _stream.ReadExactlyAsync(lengthBuffer, cancellationToken);
+        await ReadExactlyFromSocketAsync(lengthBuffer, cancellationToken);
         var length = BinaryPrimitives.ReadInt32BigEndian(lengthBuffer) - 4; // Length includes itself
 
         // Read payload
         var payload = new byte[length];
         if (length > 0)
         {
-            await _stream.ReadExactlyAsync(payload, cancellationToken);
+            await ReadExactlyFromSocketAsync(payload, cancellationToken);
         }
 
         return new ProtocolMessage
@@ -1618,6 +1716,55 @@ public sealed class BinaryProtocolReader(Stream stream) : IDisposable
             Length = length + 4,
             Payload = payload
         };
+    }
+
+    /// <summary>
+    /// Reads from the socket, reporting a socket that was closed under the read as the disconnect it is.
+    /// <para>
+    /// On Windows a <see cref="NetworkStream"/> whose socket is closed while a read is pending reports a
+    /// <see cref="NullReferenceException"/> — its internal socket field is cleared by <c>Dispose</c> — instead of the
+    /// <see cref="ObjectDisposedException"/> the platform documents (issue #701: the handler logged
+    /// "Binary protocol error … NullReferenceException" at the resume point of this read, and counted a failed request,
+    /// for an ordinary client that went away). A socket read has no other way to produce a
+    /// <see cref="NullReferenceException"/>, so it is mapped to <see cref="ObjectDisposedException"/>, which
+    /// <see cref="IsClientDisconnect"/> already treats as a disconnect.
+    /// </para>
+    /// </summary>
+    /// <param name="buffer">The destination buffer.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The number of bytes read; 0 when the peer closed the connection.</returns>
+    private async ValueTask<int> ReadFromSocketAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _stream.ReadAsync(buffer, cancellationToken);
+        }
+        catch (NullReferenceException ex)
+        {
+            throw new ObjectDisposedException(nameof(BinaryProtocolReader), ex);
+        }
+    }
+
+    /// <summary>
+    /// Reads <paramref name="buffer"/> in full through <see cref="ReadFromSocketAsync"/>, with the semantics of
+    /// <see cref="Stream.ReadExactlyAsync(Memory{byte}, CancellationToken)"/>: a peer that closes mid-message raises
+    /// <see cref="EndOfStreamException"/>.
+    /// </summary>
+    /// <param name="buffer">The destination buffer.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    private async ValueTask ReadExactlyFromSocketAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+    {
+        var offset = 0;
+        while (offset < buffer.Length)
+        {
+            var read = await ReadFromSocketAsync(buffer[offset..], cancellationToken);
+            if (read == 0)
+            {
+                throw new EndOfStreamException("The connection closed in the middle of a protocol message.");
+            }
+
+            offset += read;
+        }
     }
 
     /// <inheritdoc />
@@ -1916,6 +2063,21 @@ internal sealed class PreparedPortal(string sql)
     /// <summary>The original SQL text.</summary>
     public string Sql { get; } = sql;
 
+    /// <summary>The parameters' type OIDs as Parse gave them (0 where it left one to the server).</summary>
+    public int[] ParameterTypeOids { get; init; } = [];
+
+    /// <summary>Whether the last Bind of the statement failed, so its portal does not exist.</summary>
+    public bool BindFailed { get; set; }
+
+    /// <summary>How many parameters the statement takes: its highest <c>$n</c>, or more when Parse typed more.</summary>
+    public int ParameterCount { get; init; }
+
+    /// <summary>
+    /// The parameter types Describe reports: the type Parse gave each, or text (25) where it gave none.
+    /// </summary>
+    public int[] DescribedParameterTypes()
+        => [.. Enumerable.Range(0, ParameterCount).Select(i => i < ParameterTypeOids.Length && ParameterTypeOids[i] != 0 ? ParameterTypeOids[i] : 25)];
+
     /// <summary>Portal name set during Bind. Null until bound.</summary>
     public string? BoundPortalName { get; set; }
 
@@ -1932,4 +2094,10 @@ internal sealed class PreparedPortal(string sql)
     /// Describe runs it, and again after a Bind or any other statement of the session.
     /// </summary>
     public List<Dictionary<string, object>>? DescribedRows { get; set; }
+
+    /// <summary>
+    /// The column types Describe of the statement (<c>'S'</c>) reported, which a client decodes every later Execute of
+    /// the statement with. Null until the statement is described.
+    /// </summary>
+    public int[]? StatementTypeOids { get; set; }
 }

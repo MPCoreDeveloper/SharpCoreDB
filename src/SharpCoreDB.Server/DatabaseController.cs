@@ -198,13 +198,16 @@ public sealed class DatabaseController(
                 request.Sql);
 
             connection.Database.ExecuteSQL(request.Sql);
+
+            // The rows the statement changed, as the gRPC ExecuteNonQuery and the ADO.NET provider report them.
+            var rowsAffected = connection.Database.GetLastChanges();
             var elapsed = Stopwatch.GetElapsedTime(start);
 
             metricsCollector.RecordSuccessfulRequest("REST/execute", elapsed.TotalMilliseconds, request.Sql.Length, 0);
 
             return Ok(new ExecuteResponse
             {
-                RowsAffected = 0,
+                RowsAffected = rowsAffected,
                 ExecutionTimeMs = elapsed.TotalMilliseconds,
             });
         }

@@ -9,6 +9,7 @@ using System.Net.Sockets;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using SharpCoreDB.Server.Core;
+using static SharpCoreDB.Server.IntegrationTests.BinaryProtocolTestClient;
 
 namespace SharpCoreDB.Server.IntegrationTests;
 
@@ -81,6 +82,25 @@ public sealed class BinaryProtocolDisconnectTests : IAsyncLifetime
         // Assert
         AssertDisconnectWasNotReportedAsFailure(logger);
         Assert.Equal(failedRequestsBefore, metrics.GetSnapshot().FailedRequests);
+    }
+
+    [Fact]
+    public async Task ConverseAsync_WhenTheConversationThrows_PropagatesItAndLeavesNoLiveHandlerBehind()
+    {
+        // Issue #701: a conversation that threw used to skip client.Close() and `await serverTask`, leaving the handler
+        // reading a socket that was then disposed underneath it — one fault could turn into a cluster of failures.
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            ConverseAsync<int>(_fixture, (_, _) => throw new InvalidOperationException("conversation failed")));
+        Assert.Equal("conversation failed", ex.Message);
+
+        // The failed conversation closed its client and awaited its handler: the fixture still serves a fresh one.
+        var completed = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
+        {
+            await StartAsync(stream, cancellationToken);
+            return 42;
+        });
+
+        Assert.Equal(42, completed);
     }
 
     private static void AssertDisconnectWasNotReportedAsFailure(CapturingLogger logger)

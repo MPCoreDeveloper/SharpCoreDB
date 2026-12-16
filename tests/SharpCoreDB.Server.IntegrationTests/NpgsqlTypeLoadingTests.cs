@@ -93,6 +93,32 @@ public sealed class NpgsqlTypeLoadingTests : IAsyncLifetime
         Assert.Equal((byte)'Z', messages[^1].Type);
     }
 
+    /// <summary>
+    /// Npgsql 6, 7 and 8 load enum labels with <c>SELECT pg_type.oid, enumlabel …</c> rather than 9's
+    /// <c>SELECT typ.oid, enumlabel …</c>; the statement was answered by the catalog named longest in it, in columns
+    /// those versions do not read. Npgsql 9.0.5 and 10.0.4 send the same text as 11.0.0 (the asset above).
+    /// </summary>
+    [Theory]
+    [InlineData("NpgsqlTypeLoading-7.sql")]
+    [InlineData("NpgsqlTypeLoading-8.sql")]
+    public async Task HandleQueryAsync_OlderNpgsqlTypeLoadingQuery_ShouldAnswerFourResultsInTheirColumns(string asset)
+    {
+        var sql = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Assets", asset), TestContext.Current.CancellationToken);
+        var messages = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
+        {
+            await StartAsync(stream, cancellationToken);
+            return await QueryAsync(stream, sql, cancellationToken);
+        });
+
+        var descriptions = messages.Where(static m => m.Type == (byte)'T').Select(RowDescriptionNames).ToList();
+        Assert.Equal(4, descriptions.Count);
+        Assert.Equal(["version"], descriptions[0]);
+        Assert.Equal(["nspname", "oid", "typname", "typtype", "typnotnull", "elemtypoid"], descriptions[1]);
+        Assert.Equal(["oid", "attname", "atttypid"], descriptions[2]);
+        Assert.Equal(["oid", "enumlabel"], descriptions[3]);
+        Assert.DoesNotContain(messages, static m => m.Type == (byte)'E');
+    }
+
     private static string AssetPath => Path.Combine(AppContext.BaseDirectory, "Assets", "NpgsqlTypeLoading.sql");
 
     private static List<string> Statements()

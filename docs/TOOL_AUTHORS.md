@@ -21,10 +21,13 @@ statement here is pinned by a test; the file names are given so you can check.
 
 - **Named**: `@name` — `cmd.Parameters.Add(new SharpCoreDBParameter("@name", value))`, and the same shape for
   `ExecuteSQL(sql, Dictionary<string, object?>)`. A key may be given with or without its `@`.
-- On a `SELECT` the value is not rendered into the statement any more (issue #674, step 1): the template keeps the
-  `@name` placeholder and the evaluator resolves it by name. A `JOIN`, a positional `?`, `IN (VALUES (…))`, a write
-  statement and a statement the parser cannot read still go through the binder, so treat binding as the correct API for
-  every case rather than as an assurance for all of them yet.
+- On a `SELECT` the value is not rendered into the statement (issue #674, steps 1 and 2): the template keeps the
+  `@name` placeholder and the evaluator resolves it by name, and `INSERT … VALUES` / `UPDATE … SET … [WHERE …]` build
+  their row / SET values from the parameter objects. What still goes through the binder: a `JOIN`, a positional `?`,
+  `IN (VALUES (…))`, a subquery, a `CASE` / string-aggregate select item, a `sqlite_master` / `information_schema` /
+  `GRAPH_RAG` query, a statement the parser cannot read in full, `INSERT … SELECT` / `ON CONFLICT` / `INSERT OR …` /
+  `RETURNING`, a computed SET value (`SET n = n + 1`), and `DELETE`. Treat binding as the correct API for every case — it
+  is the fallback for all of the above and it applies the same values.
 
 Reader tips: `PRAGMA table_info(t)` and `SELECT * FROM information_schema.columns` both answer, and
 `GetSchema("Columns" | "Indexes" | "DataTypes")` answers without a catalog query at all.

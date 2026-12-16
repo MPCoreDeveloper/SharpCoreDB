@@ -50,10 +50,33 @@ internal static class BinaryProtocolTestClient
             var serverTask = handler.HandleConnectionAsync(serverClient, cancellationToken);
             await using var stream = client.GetStream();
 
-            var result = await conversationAsync(stream, cancellationToken);
-            client.Close();
-            await serverTask;
-            return result;
+            var conversationFailed = false;
+            try
+            {
+                return await conversationAsync(stream, cancellationToken);
+            }
+            catch (Exception)
+            {
+                conversationFailed = true;
+                throw;
+            }
+            finally
+            {
+                // Close the client and await the handler task on EVERY outcome (issue #701). A conversation that threw
+                // used to skip both: the handler stayed in its read loop while the client socket and the handler were
+                // disposed underneath it, so the server side failed on a socket that had been torn down — one fault
+                // turned into a cluster of failures and a live reader was left behind for the rest of the run.
+                client.Close();
+                try
+                {
+                    await serverTask;
+                }
+                catch (Exception) when (conversationFailed || cancellationToken.IsCancellationRequested)
+                {
+                    // The conversation already failed or timed out; the handler seeing the peer go away is its
+                    // consequence, not a second failure to report.
+                }
+            }
         }
         finally
         {
