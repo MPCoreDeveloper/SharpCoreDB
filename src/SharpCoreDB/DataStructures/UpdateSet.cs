@@ -71,7 +71,18 @@ internal readonly struct UpdateSet
     internal string? SingleColumn => _column;
 
     /// <summary>Gets the number of assignments.</summary>
-    public int Count => _map is not null ? _map.Count : (_column is null ? 0 : 1);
+    public int Count
+    {
+        get
+        {
+            if (_map is not null)
+            {
+                return _map.Count;
+            }
+
+            return _column is null ? 0 : 1;
+        }
+    }
 
     /// <summary>
     /// Returns <c>true</c> when <paramref name="key"/> is one of the assigned columns. The single form
