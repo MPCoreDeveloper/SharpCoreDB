@@ -851,17 +851,20 @@ public partial class Database
     /// </summary>
     private static bool TryScanCanonicalDml( // NOSONAR:S3776 - defensive canonical-shape scanner; each guard rejects a deviation to the regex fallback and must stay sequential to stay allocation-free
         string sql,
-        out string table,
-        out string setCol,
-        out string setValRaw,
-        out string whereCol,
-        out string whereValRaw)
+        out ReadOnlySpan<char> table,
+        out ReadOnlySpan<char> setCol,
+        out ReadOnlySpan<char> setValRaw,
+        out ReadOnlySpan<char> whereCol,
+        out ReadOnlySpan<char> whereValRaw)
     {
-        table = string.Empty;
-        setCol = string.Empty;
-        setValRaw = string.Empty;
-        whereCol = string.Empty;
-        whereValRaw = string.Empty;
+        // U1 (2026-12-16): the scanner returns spans into `sql` instead of five materialised strings; the
+        // callers resolve the table/column names against the registry's own strings (no copy) and only
+        // materialise a literal or an unmatched spelling when they actually need it.
+        table = default;
+        setCol = default;
+        setValRaw = default;
+        whereCol = default;
+        whereValRaw = default;
 
         var s = sql.AsSpan().Trim();
         if (s.Length == 0)
@@ -900,12 +903,13 @@ public partial class Database
         }
 
         // table name: simple identifier up to the next whitespace
+        int tableStart = i;
         if (!TryReadSimpleIdent(s, ref i, out var tableSpan) || tableSpan.IsEmpty)
         {
             return false;
         }
 
-        table = tableSpan.ToString();
+        table = s[tableStart..i];
 
         if (isUpdate)
         {
@@ -915,12 +919,13 @@ public partial class Database
             }
 
             // single SET column: <ident> = <literal>
+            int setColStart = i;
             if (!TryReadSimpleIdent(s, ref i, out var setColSpan) || setColSpan.IsEmpty)
             {
                 return false;
             }
 
-            setCol = setColSpan.ToString();
+            setCol = s[setColStart..i];
 
             if (!TrySkipWsAndEquals(s, ref i))
             {
@@ -928,12 +933,13 @@ public partial class Database
             }
 
             // set literal: read quotes-aware up to a top-level WHERE keyword
+            int setValStart = i;
             if (!TryReadLiteralUntilWhere(s, ref i, out var setValSpan))
             {
                 return false;
             }
 
-            setValRaw = setValSpan.ToString();
+            setValRaw = s[setValStart..(setValStart + setValSpan.Length)];
 
             // TryReadLiteralUntilWhere advanced i to just after "WHERE"; skip the whitespace
             // before the WHERE column.
@@ -956,12 +962,13 @@ public partial class Database
         }
 
         // WHERE <col> = <literal> (to end of statement)
+        int whereColStart = i;
         if (!TryReadSimpleIdent(s, ref i, out var whereColSpan) || whereColSpan.IsEmpty)
         {
             return false;
         }
 
-        whereCol = whereColSpan.ToString();
+        whereCol = s[whereColStart..i];
 
         if (!TrySkipWsAndEquals(s, ref i))
         {
@@ -993,14 +1000,47 @@ public partial class Database
             i++;
         }
 
-        var whereVal = s[v0..].Trim();
-        if (whereVal.IsEmpty)
+        whereValRaw = s[v0..].Trim();
+        if (whereValRaw.IsEmpty)
         {
             return false;
         }
 
-        whereValRaw = whereVal.ToString();
         return true;
+    }
+
+    /// <summary>
+    /// Finds the ordinal-equal column in <paramref name="columns"/> without materialising the scanned span
+    /// (the same match <c>List&lt;string&gt;.IndexOf</c> performs on the string it used to allocate).
+    /// </summary>
+    /// <param name="columns">The table's column names.</param>
+    /// <param name="name">The scanned column identifier.</param>
+    /// <returns>The column index, or <c>-1</c> when no column matches.</returns>
+    private static int IndexOfColumnOrdinal(List<string> columns, ReadOnlySpan<char> name)
+    {
+        for (int i = 0; i < columns.Count; i++)
+        {
+            if (columns[i].AsSpan().Equals(name, StringComparison.Ordinal))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// Resolves a scanned column identifier to the table's own column string when the spelling matches
+    /// ordinally (the common case — the registry string is reused, no allocation), otherwise materialises
+    /// the scanned spelling so the downstream resolver sees exactly what it always saw.
+    /// </summary>
+    /// <param name="columns">The table's column names.</param>
+    /// <param name="name">The scanned column identifier.</param>
+    /// <returns>The column name string.</returns>
+    private static string ResolveColumnName(List<string> columns, ReadOnlySpan<char> name)
+    {
+        int index = IndexOfColumnOrdinal(columns, name);
+        return index >= 0 ? columns[index] : name.ToString();
     }
 
     private static bool TryConsumeWhitespace(ReadOnlySpan<char> s, ref int i)
@@ -1177,10 +1217,10 @@ public partial class Database
     private bool TryParseUpdateForBatch(
         string sql,
         out string tableName,
-        out (string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, Dictionary<string, object> Updates) operation)
+        out (string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, DataStructures.UpdateSet Updates) operation)
     {
         tableName = string.Empty;
-        operation = (string.Empty, null, null, null, null!);
+        operation = (string.Empty, null, null, null, default);
 
         // Phase-2 fast path: canonical single-column shape
         // `UPDATE <table> SET <col> = <literal> WHERE <col> = <literal>` — regex-free. A canonical DELETE has no SET
@@ -1188,21 +1228,33 @@ public partial class Database
         if (TryScanCanonicalDml(sql, out var fastTable, out var setCol, out var setValRaw, out var whereCol, out var whereValRaw) &&
             setCol.Length > 0)
         {
-            if (!tables.TryGetValue(fastTable, out var fastTableMeta))
+            // U1 (2026-12-16): the table and column lookups run on the scanned spans and the operation
+            // carries the registry's own name strings, so neither the table name nor the SET/WHERE column
+            // names are materialised per statement (≈78 B of the parse stage's remaining string copies).
+            if (!tables.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(fastTable, out var fastTableMeta))
             {
                 return false;
             }
 
-            int colIdx = fastTableMeta.Columns.IndexOf(setCol);
-            if (colIdx < 0 || SqlParser.IsComputedSetValue(setValRaw, fastTableMeta.Columns, out _))
+            int colIdx = IndexOfColumnOrdinal(fastTableMeta.Columns, setCol);
+            if (colIdx < 0)
+            {
+                return false;
+            }
+
+            string setValText = setValRaw.ToString();
+            if (SqlParser.IsComputedSetValue(setValText, fastTableMeta.Columns, out _))
             {
                 // A computed SET value (`SET n = n + 1`) is evaluated per row by the shared parser's UPDATE path.
                 return false;
             }
 
-            var parsed = SqlParser.ParseValue(setValRaw, fastTableMeta.ColumnTypes[colIdx]);
-            var updates = new Dictionary<string, object> { [setCol] = parsed ?? DBNull.Value };
-            tableName = fastTable;
+            var parsed = SqlParser.ParseValue(setValText, fastTableMeta.ColumnTypes[colIdx]);
+            // U1 (2026-12-16, plan §5): a canonical statement has exactly one assignment, so it is carried
+            // inline in UpdateSet instead of a per-statement Dictionary — the profiled `parse` stage measured
+            // that dictionary at ≈220 B of the 487 B per statement, the largest piece of the stage.
+            var updates = new DataStructures.UpdateSet(fastTableMeta.Columns[colIdx], parsed ?? DBNull.Value);
+            tableName = fastTableMeta.Name;
 
             // The WHERE key is resolved HERE, while the statement is still spans (session 76, plan §5 item 2):
             // the text route built `col = literal` and the UPDATE core split that string back into its two
@@ -1213,6 +1265,8 @@ public partial class Database
             // normalizes quoted/bracketed/alias-qualified ones) and a value half it accepts
             // (Table.IsSimpleWhereValueSpan — the shared definition, not a copy of it). Anything else keeps
             // the predicate text and the text route's exact behaviour.
+            string whereColName = ResolveColumnName(fastTableMeta.Columns, whereCol);
+            string whereValText = whereValRaw.ToString();
             if (IsBareColumnIdent(whereCol) && DataStructures.Table.IsSimpleWhereValueSpan(whereValRaw))
             {
                 // Raw literal kept as the predicate's text half so the core's SelectInternal fallback gets
@@ -1220,9 +1274,9 @@ public partial class Database
                 // normalization (Table.UnquoteSqlLiteral) the core would have computed out of it.
                 operation = (
                     string.Empty,
-                    whereCol,
-                    DataStructures.Table.UnquoteSqlLiteral(whereValRaw),
-                    whereValRaw,
+                    whereColName,
+                    DataStructures.Table.UnquoteSqlLiteral(whereValText),
+                    whereValText,
                     updates);
                 return true;
             }
@@ -1230,7 +1284,7 @@ public partial class Database
             // Not a key the text resolver would have taken (empty value, an '=' or a compound token inside the
             // literal, a quoted or qualified column name): the predicate text is built and the core resolves
             // it exactly as it always has.
-            operation = (whereCol + " = " + whereValRaw, null, null, null, updates);
+            operation = (whereColName + " = " + whereValText, null, null, null, updates);
             return true;
         }
 
@@ -1276,7 +1330,7 @@ public partial class Database
             return false;
         }
 
-        operation = (where, null, null, null, fallbackUpdates);
+        operation = (where, null, null, null, new DataStructures.UpdateSet(fallbackUpdates));
         return true;
     }
 
@@ -1313,14 +1367,14 @@ public partial class Database
         if (TryScanCanonicalDml(sql, out var fastTable, out var scannedSetColumn, out _, out var whereCol, out var whereValRaw) &&
             scannedSetColumn.Length == 0)
         {
-            if (!tables.ContainsKey(fastTable))
+            if (!tables.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(fastTable, out var fastTableMeta))
             {
                 return false;
             }
 
-            tableName = fastTable;
-            whereColumn = whereCol;
-            whereLiteral = whereValRaw;
+            tableName = fastTableMeta.Name;
+            whereColumn = ResolveColumnName(fastTableMeta.Columns, whereCol);
+            whereLiteral = whereValRaw.ToString();
             // Where stays empty for canonical statements — the table layer reconstructs it only
             // when a fallback actually needs it (B3: no per-statement string allocation).
             System.Threading.Interlocked.Increment(ref _canonicalDeleteStatements);
@@ -1367,29 +1421,36 @@ public partial class Database
 
         // Classify the SHAPE once — TryScanCanonicalDml reads `@score` / `@id` as the value halves.
         // Both canonical verbs are accepted: UPDATE leaves a SET half, DELETE leaves it empty.
-        if (!TryScanCanonicalDml(sqlTemplate, out var tableName, out var setCol, out var setValRaw, out var whereCol, out var whereValRaw))
+        if (!TryScanCanonicalDml(sqlTemplate, out var tableSpan, out var setColSpan, out var setValSpan, out var whereColSpan, out var whereValSpan))
         {
             throw new ArgumentException(
                 "The template must be a canonical UPDATE <t> SET <col> = <lit> WHERE <key> = <lit> " +
                 "or DELETE FROM <t> WHERE <key> = <lit>.", nameof(sqlTemplate));
         }
 
-        var whereParam = whereValRaw; // e.g. "@id"
+        var whereParam = whereValSpan.ToString(); // e.g. "@id"
         if (whereParam.Length < 2 || whereParam[0] != '@')
         {
             throw new ArgumentException("The WHERE value must be a parameter (@name).", nameof(sqlTemplate));
         }
 
-        bool isDelete = setCol.Length == 0;
-        if (!isDelete && (setValRaw.Length < 2 || setValRaw[0] != '@'))
+        bool isDelete = setColSpan.Length == 0;
+        var setParam = isDelete ? string.Empty : setValSpan.ToString(); // e.g. "@score"
+        if (!isDelete && (setParam.Length < 2 || setParam[0] != '@'))
         {
             throw new ArgumentException("The SET value must be a parameter (@name).", nameof(sqlTemplate));
         }
 
-        if (!tables.TryGetValue(tableName, out var table) || table is not DataStructures.Table concrete)
+        if (!tables.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(tableSpan, out var table) ||
+            table is not DataStructures.Table concrete)
         {
-            throw new InvalidOperationException($"Table '{tableName}' does not exist.");
+            throw new InvalidOperationException($"Table '{tableSpan.ToString()}' does not exist.");
         }
+
+        // U1: the column names are the table's own strings when the template spells them exactly (no copy);
+        // an unmatched spelling keeps the template's text so the core resolves it as it always did.
+        string setCol = isDelete ? string.Empty : ResolveColumnName(concrete.Columns, setColSpan);
+        string whereCol = ResolveColumnName(concrete.Columns, whereColSpan);
 
         // DELETE FROM <t> WHERE <key> = @whereParam — the DELETE twin of the UPDATE prepared path. The
         // canonical scanner leaves setCol/setValRaw empty for a DELETE, so the verb is unambiguous here.
@@ -1413,9 +1474,7 @@ public partial class Database
             return RunInBatchTransaction(() => concrete.DeleteBatchStructured(keys));
         }
 
-        var setParam = setValRaw; // e.g. "@score"
-
-        var ops = new List<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, Dictionary<string, object> Updates)>(parameterSets.Count);
+        var ops = new List<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, DataStructures.UpdateSet Updates)>(parameterSets.Count);
         foreach (var parameters in parameterSets)
         {
             ArgumentNullException.ThrowIfNull(parameters);
@@ -1425,7 +1484,8 @@ public partial class Database
                 throw new ArgumentException($"A parameter set is missing '{setParam}' or '{whereParam}'.", nameof(parameterSets));
             }
 
-            var updates = new Dictionary<string, object>(1) { [setCol] = setValue ?? DBNull.Value };
+            // U1: one prepared UPDATE sets one column, so the assignment is carried inline (no dictionary).
+            var updates = new DataStructures.UpdateSet(setCol, setValue ?? DBNull.Value);
             ops.Add((string.Empty, whereCol, whereValue, null, updates));
         }
 
@@ -1570,7 +1630,7 @@ public partial class Database
         /// has always taken (non-empty <c>Where</c>, key fields null).
         /// </para>
         /// </summary>
-        public Dictionary<string, BatchOperationList<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, Dictionary<string, object> Updates)>> UpdatesByTable { get; } = [];
+        public Dictionary<string, BatchOperationList<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, DataStructures.UpdateSet Updates)>> UpdatesByTable { get; } = [];
 
         /// <summary>
         /// Gets the DELETE operations, grouped per table. Canonical statements carry the pre-parsed column
@@ -1658,7 +1718,7 @@ public partial class Database
                 {
                     // Capacity hint = the batch's statement count: this table's bucket can never hold more,
                     // and on a homogeneous batch it is exactly what the bucket ends up needing (session 79).
-                    updList = new BatchOperationList<(string, string?, object?, string?, Dictionary<string, object>)>(statements.Length);
+                    updList = new BatchOperationList<(string, string?, object?, string?, DataStructures.UpdateSet)>(statements.Length);
                     batch.UpdatesByTable[updTableName] = updList;
                 }
 
