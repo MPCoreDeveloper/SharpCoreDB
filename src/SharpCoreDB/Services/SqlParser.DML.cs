@@ -4438,7 +4438,10 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         var args = new object?[func.Arguments.Count];
         for (int i = 0; i < func.Arguments.Count; i++)
         {
-            args[i] = EvaluateExpression(func.Arguments[i], row);
+            // A stored NULL is DBNull: as an argument it is SQL NULL, or upper(name) of a NULL name was '' (and
+            // upper(name) || '-' was '-' where SQLite answers NULL).
+            var value = EvaluateExpression(func.Arguments[i], row);
+            args[i] = value is DBNull ? null : value;
         }
 
         var name = func.FunctionName.ToUpperInvariant();
@@ -4573,6 +4576,16 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
                 _ => c >= 0,
             };
             return holds ? 1L : 0L;
+        }
+
+        // Arithmetic and concatenation, by the shared evaluator's rules: an integer stays an integer, / between two
+        // integers truncates, and NULL in either operand is NULL.
+        if (binary.Operator is "+" or "-" or "*" or "/" or "%" or "||")
+        {
+            return SqlScalarExpression.EvaluateBinary(
+                binary.Operator,
+                binary.Left is null ? null : EvaluateExpression(binary.Left, row),
+                binary.Right is null ? null : EvaluateExpression(binary.Right, row));
         }
 
         return EvaluateCondition(binary, row) ? 1L : 0L;
@@ -4832,6 +4845,8 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             // A function operand is evaluated like a SELECT-list function; it used to be NULL, so
             // strftime('%Y', at) = '2026' matched no row on this path either.
             FunctionCallNode func => EvaluateFunctionCallInRow(func, row),
+            // Arithmetic and concatenation in a comparison: id + 1 = 2, (id * 2) > 5.
+            BinaryExpressionNode binary => EvaluateBinaryValueExpression(binary, row),
             _ => throw new NotSupportedException($"Expression type '{expression.GetType().Name}' is not supported for value extraction.")
         };
     }
