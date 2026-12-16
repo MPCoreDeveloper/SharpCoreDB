@@ -133,6 +133,9 @@ plus the 12.6 MB whole-file snapshot.
 - **Expected:** the 175 B/op of `in-place-patch` drops to the result array only, or to zero for the owned
   variant, plus the memcpy; pinned with an allocation canary.
 - **Risk:** buffer ownership must be explicit; tests: `SqlInPlaceUpdateTests`, `FixedWidthPatchTests`.
+- **Status (2026-12-16, session 100):** implemented. Update-probe A/B against a `master` worktree
+  (`b3504015`): 1072.6 → 900.6 B/op (−172 B/op); profiled dual-mode `in-place-patch` stage 175 → 0 B/call;
+  core suite green; gate PASSED with 8/8 capability `ok` (`default UPDATE` 1.03×, `default DELETE` 0.95×).
 
 ### U1 — Update batch classifier: kill the per-statement dictionary + span→string copies (MEDIUM risk, biggest raw-arm lever)
 - **Where:** `Database.Batch.cs:852-1004` (`TryScanCanonicalDml` — five `.ToString()` at `:908,923,936,964,1002`),

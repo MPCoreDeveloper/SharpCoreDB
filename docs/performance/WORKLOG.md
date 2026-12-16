@@ -6416,3 +6416,45 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   (classifier dictionary/strings + locate set-up) and U5/D1 (snapshot threshold + pooled buffer).
   `AesGcmEncryption.Cipher` has the same per-call thread-dictionary lookup on the page-based/SingleFile path
   and is a candidate for the same treatment if that path needs it.
+### 2026-12-16 (session 100) — U2 implemented: in-place patch drops the per-update int[] offsets and the record copy
+
+- Session: 100 — owner instruction: "doe U2" (second-ranked work item of the session-98 investigation).
+- Changed:
+  - `src/SharpCoreDB/DataStructures/Table.Serialization.cs`: `ComputeActualColumnOffsets` fills a `[ThreadStatic]`
+    scratch buffer (`_actualColumnOffsetsScratch` via static `GetActualColumnOffsetsScratch`, Sonar S2696-safe)
+    instead of allocating `new int[Columns.Count]` per update; bounds checks use `Columns.Count` so a scratch
+    larger than the current schema cannot widen the bound. The patch core is shared by the non-mutating
+    `TryOverwriteFieldsInPlaceActual` (single-row path; leaves `existingRow` untouched) and the owned-buffer
+    `TryOverwriteFieldsInPlaceActualInPlace` (batch fast-patch path; writes into the per-op record array and
+    returns the same instance; validation before the first write so a null return leaves the buffer unchanged).
+  - `src/SharpCoreDB/DataStructures/Table.CRUD.cs`: the batch fast-patch branch calls the owned-buffer variant
+    for non-fixed-width records. When the engine refuses the in-place write after the buffer was patched
+    (`ReferenceEquals(patched, rawData)`), the full-row fallback re-reads the pre-patch bytes from storage
+    (`engine.Read` returns a caller-owned copy, and the refused overwrite was neither written nor buffered);
+    the fixed-width / `patched is null` paths keep using rawData. The pre-patch index capture cannot come back
+    empty for the mutating variant (pass 1 validated the same layout/column map), so the whole-row decode
+    fallback is gated on `!ReferenceEquals(patched, rawData)`.
+  - Tests: `SqlInPlaceUpdateTests.BatchUpdate_BufferedAppend_InPlaceRefused_FallsBackAndReindexesFromOldValues`
+    (PK table, tag hash index pre-loaded, inserts + update inside one `BeginStorageTransactionOnly` transaction
+    so the record sits above the base length and `TryUpdateInPlaceSameLength` refuses; asserts the old tag entry
+    is gone and a second fast-patch update on the old tag matches 0 rows — verified to FAIL against a temporary
+    `fallbackData = rawData` mutation). New `tests/SharpCoreDB.Tests/Net11/InPlaceUpdateAllocationTests.cs`
+    canary (ceiling 960 B/op; measured 900.6 B/op after U2, 1072.6 B/op before).
+- Measurement:
+  - Update probe (`%TEMP%\scdb-updprobe`, 2,000-row legacy variable-length docs shape, `UpdateBatch` of 1,000
+    ops after a 200-op warm-up; before = `git worktree` at `master` `b3504015`): allocation **1072.6 → 900.6
+    B/op (−172 B/op)** (deterministic across runs); time 2593–4270 ns/op (median 3521) before vs 2108–2701
+    (median 2139) after (noisy).
+  - Profiled dual-mode (`SHARPCOREDB_MAIN_PROFILE_UPDATE=1`, 1 warm-up + 1 rep): the `in-place-patch` stage is
+    now **0 B/call** (was 175 B/call in session 98's profile) on both arms; stage time down (raw 4.1 → 3.9–6.1 ms,
+    default 7.5 → 1.1–5.3 ms across passes; profiler runs are noisy).
+- Verification: build 0 errors; targeted classes 72/0 (InPlaceUpdateTests 16, SqlInPlaceUpdateTests 11,
+  FixedWidthPatchTests 5, FixedWidthUpdateIndexMaintenanceTests 2, StructuredBatchDmlTests 18,
+  BatchUpdateRelocationTests 4, FixedWidthBulkUpdateTests 6, BatchCanonicalParseTests 10) +
+  InPlaceUpdateAllocationTests 1/0; full core suite **4332 / 0 failed / 0 errors / 17 skipped**. Gate: run 1
+  FAILED on the documented per-rep `default UPDATE` mode (capability 1.53×, spread > 2.5×; `raw DELETE`
+  median 1.66× while its capability was 1.11× ok); build servers shut down, quiet check (WSearch only), run 2
+  **GATE PASSED**, 8/8 capability `ok` — raw INSERT 1.08× · raw READ 1.10× · raw UPDATE 1.18× · raw DELETE
+  1.44× `watch` · default INSERT 1.09× · default READ 1.06× · default UPDATE **1.03×** (322,445) · default
+  DELETE 0.95× (166,777).
+- NEXT: U1/U3 (classifier dictionary/strings + locate set-up), then U5/D1 (snapshot threshold + pooled buffer).
