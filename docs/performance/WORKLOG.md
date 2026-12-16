@@ -6592,3 +6592,36 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
 - Docs: `docs/net11/NET11_C15_AUDIT.md` §8 row 9 → done + new §8.1.
 - NEXT: audit #10 backup integrity (SHA-256 per backup payload + verify before restore), audit #11 sealed-artifact
   store; INSERT/READ stage profiling remains open; owner-only items unchanged.
+### 2026-12-16 (session 104) — audit #9 follow-up: parser cache capacity gates replaced with an Interlocked counter (O(1) instead of ConcurrentDictionary.Count)
+
+- Session: 104 — owner instruction "Controleer op verbeteringen". A check of the audit #9 probe's own numbers
+  found the next bottleneck: `ConcurrentDictionary.Count` is O(entries) under every bucket lock (documented in
+  `QueryCache.cs` on 2026-09-16 at 25.3 µs/statement), and both parser caches used `cache.Count >= Capacity` as
+  their eviction gate on every miss.
+- Measured before (`%TEMP%\scdb-a9micro`, master `09d30e10`): `ConcurrentDictionary.Count` 2.0 µs at 200 entries,
+  **40.3 µs at 4,000 entries** (try-get 52 ns); `SqlFunctionNames.FindUnknownCall` over 4,096 unique expressions
+  **42.6 µs/call** (paren-only text 30.0 µs — the scan is nanoseconds); `SqlScalarExpression.TryParse` over 4,096
+  unique expressions **23.7 µs/call** first batch, **37.9 µs/call** with a warm cache.
+- Changed:
+  - new `src/SharpCoreDB/Services/ConcurrentCacheGate.cs` (`internal static`): generic `GetOrAdd` with an
+    `Interlocked` approximate entry counter — `Volatile.Read` gate, `Clear()` + `Interlocked.Exchange` reset at
+    capacity, `TryAdd` + `Interlocked.Increment` on add (the `QueryCache.GetOrAdd` pattern, with a ref counter per
+    cache). Keeps the clear-on-capacity policy and the cached-null semantics.
+  - `Services/SqlFunctionNames.cs`: `UnknownCallCacheCount` + `ConcurrentCacheGate.GetOrAdd(...)` in
+    `FindUnknownCall` (no `Count` read).
+  - `Services/SqlScalarExpression.cs`: per-cache counters `ExpressionCacheCount` / `ConditionCacheCount` /
+    `CheckCacheCount`; all three `GetOrAdd` call sites go through the gate; the old local `GetOrAdd` helper with
+    the `cache.Count` guard is gone.
+  - Tests: new `ConcurrentCacheGateTests` (2: hit/miss/null caching; clear-at-capacity + counter reset) and two
+    boundary tests in `ParserAudit9Tests` (1,100 distinct `FindUnknownCall` texts cross the 1,024-entry clear;
+    4,200 distinct `TryParse` expressions cross the 4,096-entry clear).
+- Measurement after: `FindUnknownCall` unique expressions **42.6 → 1.77 µs/call (−95.8 %)** (paren-only
+  30.0 → 0.62 µs/call); cache hit 133 → 109 ns; early no-paren 6 → 3 ns. `TryParse` unique expressions
+  **23.7 → 1.31 µs/call (−94.5 %)**; second batch against the warm cache **37.9 → 0.95 µs/call (−97.5 %)**.
+  Allocations unchanged (526.8 / 429.4 B/call — the parse nodes and cache entries; the guard never allocated).
+- Verification: build 0 errors; new classes 13 / 0; core suite **4,255 / 0 failed / 0 errors / 1 skipped**; quiet
+  check: WSearch only; gate **PASSED on the first run**, 8/8 capability `ok` — raw I 0.95× · raw R 1.03× ·
+  raw U 0.77× · raw D 0.72× · default I 1.02× · default R 1.16× · default U 0.73× · default D 0.94×.
+- Docs: `docs/net11/NET11_C15_AUDIT.md` §8.2 + §8 row 9 evidence.
+- NEXT: audit #10 backup integrity (SHA-256 per backup payload + verify before restore), audit #11 sealed-artifact
+  store; INSERT/READ stage profiling remains open; owner-only items unchanged.

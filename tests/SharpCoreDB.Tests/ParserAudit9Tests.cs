@@ -71,6 +71,41 @@ public sealed class ParserAudit9Tests
     }
 
     [Fact]
+    public void FindUnknownCall_SurvivesTheCacheClearBoundary()
+    {
+        // 1,100 distinct texts crosses the 1,024-entry cache boundary, so the clear-and-reset gate runs and
+        // the cache is rebuilt; results must stay identical before, across and after the clear.
+        for (int i = 0; i < 1_100; i++)
+        {
+            Assert.Null(SqlFunctionNames.FindUnknownCall($"SELECT ABS(col_{i}) FROM t_{i}"));
+        }
+
+        Assert.Null(SqlFunctionNames.FindUnknownCall("SELECT ABS(col_0) FROM t_0"));
+        Assert.Equal("bogus_after_clear", SqlFunctionNames.FindUnknownCall("SELECT bogus_after_clear(x) FROM t"));
+        Assert.Equal("bogus_after_clear", SqlFunctionNames.FindUnknownCall("SELECT bogus_after_clear(x) FROM t"));
+        Assert.Null(SqlFunctionNames.FindUnknownCall("SELECT LOWER(name) FROM t"));
+    }
+
+    [Fact]
+    public void TryParse_SurvivesTheExpressionCacheClearBoundary()
+    {
+        // 4,200 distinct expressions crosses the 4,096-entry expression-cache boundary: the gate clears the
+        // cache and the counter resets, and every parse still yields a computed node.
+        int parsed = 0;
+        for (int i = 0; i < 4_200; i++)
+        {
+            if (SqlScalarExpression.TryParse($"col_{i} + {i}", out var node) && node is not null)
+            {
+                parsed++;
+            }
+        }
+
+        Assert.Equal(4_200, parsed);
+        Assert.True(SqlScalarExpression.TryParse("col_0 + 0", out var again));
+        Assert.True(SqlScalarExpression.IsComputed(again));
+    }
+
+    [Fact]
     public void SimpleSelectPlan_DetectsSimpleShapesAndRejectsComplexTokens()
     {
         var parts = "SELECT * FROM docs WHERE name = @n ORDER BY age LIMIT 5".Split(' ', StringSplitOptions.RemoveEmptyEntries);

@@ -439,7 +439,7 @@ GZip/Brotli span encoders) in the follow-up, and 9 in session 103 (§8.1):
 | 6 | GZip/Brotli span encoders | ✅ done | `BlockCompressor.cs` (`TryCompressGZip`/`GetGZipEncoder`/`TryCompressBrotli`); tests `BlockCompressor_{GZip,Brotli}_*` in `CompressionLevelTests` (85/0); probe GZip 9 632→3 144 B/op (4 KB), 148 040→49 392 (64 KB); Brotli 9 488→3 112, 147 732→49 192, 332→171 µs (4 KB); decompress stays stream-based |
 | 7 | `System.Threading.Lock` for `_engineLock` | ✅ done | `Table.cs:262` |
 | 8 | Build hygiene (props import, no-op properties, stackalloc) | ✅ done | `src/SharpCoreDB/Directory.Build.props:6`; `SharpCoreDB.csproj:38-41`; `Storage.Append.cs:1352-1353`; engine warnings 274 → 48 |
-| 9 | `SearchValues` / `FrozenSet` candidates | ✅ done (session 103) | §8.1 — static `SearchValues<char>` sets, `FrozenSet<string>` with span alternate lookups; probe: `IsKnown` 36 → 0 B/call, `TryCreate` 1,600 → 144 B/call, plain unquote 32 → 0 B/call |
+| 9 | `SearchValues` / `FrozenSet` candidates | ✅ done (session 103) | §8.1 — static `SearchValues<char>` sets, `FrozenSet<string>` with span alternate lookups; probe: `IsKnown` 36 → 0 B/call, `TryCreate` 1,600 → 144 B/call, plain unquote 32 → 0 B/call; follow-up §8.2 — parser cache capacity gates (O(1) Interlocked counter): `FindUnknownCall` 42.6 → 1.77 µs, `TryParse` 23.7 → 1.31 µs |
 | 10 | Backup integrity | ⬜ open | roadmap v2.4 |
 | 11 | Sealed-artifact store | ⬜ open | roadmap `⬜` |
 
@@ -494,3 +494,37 @@ plain unquote ≤ 1 B/call, bracketed unquote ≤ 340 B/call — all above the p
 **4,251 / 0 failed / 0 errors / 1 skipped**; `SharpCoreDB.VectorSearch.Tests` **372 / 0**; gate **PASSED on the
 first run**, 8/8 capability `ok` — raw INSERT 1.02× · raw READ 1.05× · raw UPDATE 0.63× · raw DELETE 0.77× ·
 default INSERT 1.03× · default READ 1.13× · default UPDATE 0.70× · default DELETE 0.98×.
+
+### 8.2 Audit #9 follow-up — the parser cache capacity gate (2026-12-16, session 104)
+
+The audit #9 probe surfaced the next bottleneck in the same files: `SqlFunctionNames.FindUnknownCall` and
+`SqlScalarExpression.GetOrAdd` gated their `ConcurrentDictionary` caches with `cache.Count >= CacheCapacity`.
+`ConcurrentDictionary.Count` is **O(entries) under every bucket lock** — the codebase already documented this in
+`Services/QueryCache.cs` on 2026-09-16 (25.3 µs/statement there). Here the guard ran on every cache miss:
+
+| operation (before) | unique texts | time per call |
+|---|---|---|
+| `SqlFunctionNames.FindUnknownCall` (paren-only text) | 4,096 | 30.0 µs (the scan of `"("` is nanoseconds) |
+| `SqlFunctionNames.FindUnknownCall` (50-char SELECT expression) | 4,096 | 42.6 µs |
+| `SqlScalarExpression.TryParse` (expression cache warm) | 4,096 | 23.7 µs first batch / 37.9 µs at capacity |
+
+`ConcurrentDictionary.Count` measured 2.0 µs at 200 entries and **40.3 µs at 4,000 entries**; `TryGetValue` is 52 ns.
+
+Both caches now go through the new `Services/ConcurrentCacheGate.cs`: an `Interlocked`-maintained approximate
+entry counter (read with `Volatile.Read`), clear + `Interlocked.Exchange` reset at capacity, `TryAdd` +
+`Interlocked.Increment` on add — the same pattern `QueryCache.GetOrAdd` uses. The three scalar-expression caches
+(Expression / Condition / Check) each carry their own counter.
+
+Measured after (`%TEMP%\scdb-a9micro`, same box; allocations unchanged — the guard never allocated):
+- `FindUnknownCall` over 4,096 unique expressions: **42.6 → 1.77 µs/call (−95.8 %)**; paren-only **30.0 → 0.62 µs/call**;
+  cache hit 133 → 109 ns (same path); no-parenthesis early return 6 → 3 ns.
+- `SqlScalarExpression.TryParse` over 4,096 unique expressions: **23.7 → 1.31 µs/call (−94.5 %)**; second batch
+  against a warm cache **37.9 → 0.95 µs/call (−97.5 %)**. Allocations unchanged (526.8 / 429.4 B/call — the parse
+  nodes and the cache entries).
+
+Tests: new `ConcurrentCacheGateTests` (2: hit/miss/null caching; clear-at-capacity + counter reset) and two
+boundary tests in `ParserAudit9Tests` (1,100 distinct `FindUnknownCall` texts cross the 1,024-entry clear; 4,200
+distinct `TryParse` expressions cross the 4,096-entry clear); core suite **4,255 / 0 failed / 0 errors /
+1 skipped**; gate **PASSED on the first run**, 8/8 capability `ok` — raw INSERT 0.95× · raw READ 1.03× ·
+raw UPDATE 0.77× · raw DELETE 0.72× · default INSERT 1.02× · default READ 1.16× · default UPDATE 0.73× ·
+default DELETE 0.94×.
