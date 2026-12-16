@@ -89,27 +89,8 @@ public sealed class ScalarMathFunctionTests : IDisposable
         AssertAnswer(expected, Single(Open(singleFile: true), $"SELECT {expression} AS v FROM t WHERE id = 1"));
     }
 
-    /// <summary>
-    /// The same answers on the AST path, less the expressions with a negative literal: that parser does not read
-    /// <c>-1.5</c> as a number yet (a syntax error, not a wrong answer), which is a separate fault.
-    /// </summary>
-    public static TheoryData<string, object?> SqliteAnswersWithoutNegativeLiterals()
-    {
-        var data = new TheoryData<string, object?>();
-        foreach (var row in SqliteAnswers)
-        {
-            var (expression, expected) = row.Data;
-            if (!expression.Contains('-', StringComparison.Ordinal))
-            {
-                data.Add(expression, expected);
-            }
-        }
-
-        return data;
-    }
-
     [Theory]
-    [MemberData(nameof(SqliteAnswersWithoutNegativeLiterals))]
+    [MemberData(nameof(SqliteAnswers))]
     public void ExecuteQuery_AstPath_AnswersAsSqlite(string expression, object? expected)
         => AssertAnswer(expected, Single(Open(singleFile: false), $"SELECT {expression} AS v FROM t WHERE id = 1 AND EXISTS (SELECT 1 FROM t)"));
 
