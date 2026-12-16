@@ -23,7 +23,7 @@ using System.Security.Cryptography;
 /// block nor a WAL entry, and <see cref="VacuumIncremental"/>/<see cref="VacuumFull"/> are no-ops.
 /// The supported single-file path is <c>SingleFileStorageProvider</c>.
 /// </remarks>
-[Obsolete("Unfinished prototype: block registration, free-space reuse and WAL logging are not implemented. Use SingleFileStorageProvider for .scdb storage.")]
+[Obsolete("Unfinished prototype: block registration, free-space reuse and WAL logging are not implemented. Use SingleFileStorageProvider for .scdb storage.")] // NOSONAR:S1133 - intentional: public API retained for binary compatibility (same convention as DatabaseOptions.cs)
 public sealed class ScdbFile : IDisposable
 {
     private readonly string _filePath;
