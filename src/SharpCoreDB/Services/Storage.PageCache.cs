@@ -68,6 +68,28 @@ public partial class Storage
             return null;
         }
 
+        var buffer = new byte[length];
+        return ReadBytesRangeInto(path, offset, length, buffer) ? buffer : null;
+    }
+
+    /// <inheritdoc />
+    public bool ReadBytesRange(string path, long offset, int length, byte[] destination)
+    {
+        if (length <= 0 || length > 512 * 1024 * 1024 || destination is null || destination.Length < length)
+        {
+            return false;
+        }
+
+        return ReadBytesRangeInto(path, offset, length, destination);
+    }
+
+    /// <summary>
+    /// Reads <paramref name="length"/> bytes at <paramref name="offset"/> into the start of
+    /// <paramref name="destination"/> through the cached read handle, retrying once when the handle was
+    /// closed concurrently. Shared by both <c>ReadBytesRange</c> overloads.
+    /// </summary>
+    private bool ReadBytesRangeInto(string path, long offset, int length, byte[] destination)
+    {
         SafeFileHandle handle;
         try
         {
@@ -82,24 +104,23 @@ public partial class Storage
             }
             catch
             {
-                return null;
+                return false;
             }
         }
 
-        var buffer = new byte[length];
         int total = 0;
         while (total < length)
         {
-            int read = RandomAccess.Read(handle, buffer.AsSpan(total), offset + total);
+            int read = RandomAccess.Read(handle, destination.AsSpan(total, length - total), offset + total);
             if (read <= 0)
             {
-                return null;
+                return false;
             }
 
             total += read;
         }
 
-        return buffer;
+        return true;
     }
 
     /// <summary>
