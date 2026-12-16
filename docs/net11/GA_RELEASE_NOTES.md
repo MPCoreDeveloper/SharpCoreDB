@@ -65,6 +65,8 @@ Owner actions (policy: version metadata, packing and publishing are the owner's)
       is affected by the same advisory). The package lives in `Directory.Packages.props` and is used by
       `src/SharpCoreDB.Aspire.Hosting`. Bumping it is a **package-version change, which the standing rail keeps with
       the owner** — hence it is recorded here instead of patched. It is not caused by this release's changes.
+      *(Resolved on `master` afterwards: `Directory.Packages.props` now pins `Aspire.Hosting` / `Aspire.Hosting.AppHost`
+      17.0.1 on the 2.2+ line — the blocker applied to the 2.1 GA preparation only.)*
 
 - [ ] **Version bump** in the `src/**/*.csproj` files (`Version`, `AssemblyVersion`, `FileVersion`) plus
       `<PackageReleaseNotes>` / description / tags — the rail keeps the agent out of release metadata.

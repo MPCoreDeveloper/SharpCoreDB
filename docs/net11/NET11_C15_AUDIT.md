@@ -1,0 +1,438 @@
+# .NET 11 / C# 15 audit — performance and API-stability opportunities
+
+> Date: 2026-12-16 · Branch: `master` @ `f35576c6` (2.3.12 line) · SDK: 11.0.101 (pin 11.0.100, `rollForward: latestPatch`)
+> Status: **audit only, nothing changed in code.** Every claim below names the file and line it was read from,
+> or the command that produced the number.
+
+## 1. Scope and method
+
+- **Pattern sweep over the whole source tree** (880 `.cs` files, ~210 000 lines under `src/`) with `git grep` for
+  .NET 11 / C# 15 feature usage: `SearchValues`, `Frozen*`, `System.Threading.Lock`, `params`, `Zstandard*`,
+  `NET11_0_OR_GREATER`, `extension(`, `[with(`, `union`, `closed`, `field`, `required`, `ArrayPool`, `stackalloc`,
+  `Vector256/512/128`, `Avx512`, `Vnni`, `Sve2`, `JsonSerializer`, `GeneratedRegex`, `Dictionary<string, object`,
+  `ReadOnlySpan`, `SHA256.HashData`, `Convert.ToHexString`, `Parallel.For`, `new MemoryStream`, `IndexOfAny`.
+- **Targeted review** of the hot paths that matter for this request: the parser/classifier (`SqlParser.DML.cs`,
+  `SqlFunctionNames.cs`, `SqlScalarExpression.cs`, `SimpleSelectPlan.cs`), compression (`BlockCompressor.cs`),
+  SIMD (`SimdHelper.*`, `DistanceMetrics.cs`), JSON/AOT (`AotJsonSerializer.cs`, the two source-gen contexts,
+  `VectorBinaryCodec.cs`, `SingleFileCatalog.cs`, `BTreeIndexManager.cs`), locks (`Table.cs`, `Table.StorageEngine.cs`)
+  and the legacy `ScdbFile`.
+- **Runtime checks on this machine**:
+  - `dotnet build src/SharpCoreDB/SharpCoreDB.csproj -c Release -f net11.0 -p:IsAotCompatible=true --no-restore`
+    → **0 errors, 274 warnings, 0 `IL2026`/`IL3050`/other IL warnings**; `EnableAotAnalyzer=true`,
+    `EnableTrimAnalyzer=true`, `Features=;runtime-async=on`, `LangVersion=15.0` confirmed with
+    `dotnet msbuild -getProperty:...`.
+  - `tests/SharpCoreDB.Tests/bin/Release/net11.0/SharpCoreDB.Tests.exe -filterVSTest 'FullyQualifiedName~Net11'`
+    → **9 tests, 0 failed** (RuntimeAsyncCodegen, UnionOutcome, Net11Additions, InsertBatchAllocation).
+- **Official feature lists** used as the checklist: *What's new in C# 15* and *What's new in .NET 11*
+  (runtime + libraries, GA docs updated 2026-11-10/12), plus the repository's own
+  `docs/performance/NET11_C15_PERFORMANCE_PLAN.md`, `ROADMAP.md` and `.github/CODING_STANDARDS.md`.
+
+## 2. Verdict at a glance
+
+| Area | State today | Action suggested |
+|---|---|---|
+| TFM / language | **Done.** All 29 `src` projects `net11.0`, `LangVersion 15.0` repo-wide | none |
+| Runtime Async | **Done.** One definition in `Directory.Build.targets:13-15`, canary test green | none |
+| C# 15 surface | **Done (opt-in).** `SharpCoreDB.Unions` (`union`), `SharpCoreDB.Net11` (`extension` indexer, `[with(capacity:)]`, `closed`) | keep additive; no retrofits |
+| .NET 11 Zstd | **Done.** Span `ZstandardEncoder` + `Reset()` + pool (`BlockCompressor.cs:150-203`) | reuse the same shape for GZip/Brotli (§4.2) |
+| Native AOT / trim | **Already clean.** 0 IL warnings with `IsAotCompatible=true`; contexts + `AotJsonSerializer` cover the old gaps | put `IsAotCompatible` in the csproj + update the stale roadmap item (§4.6, §6) |
+| SIMD | **Intrinsics only, standards respected** (no `System.Numerics.Vector<T>`) — but `ComputeHashCode` is not actually vectorised | fix `ComputeHashCode` (§4.1); lane APIs / VNNI have no target yet (§4.10) |
+| Parser allocations (plan P2) | **Open.** `ToUpperInvariant` copies, one dead method that does one | delete dead method now; `TryParsePartial`/span compares as part of P2 (§4.3, §4.7) |
+| API stability tooling | **Missing.** No PublicApiAnalyzers / ApiCompat / PackageValidation | add a public-API gate (§5.1) |
+| Legacy `ScdbFile` | **Public but non-functional** (roadmap §"In Progress") | `[Obsolete]` now; owner decides finish/remove (§5.2) |
+| Roadmap accuracy | **Stale in 3 places** (AOT warnings, Aspire blocker, `LangVersion preview`) | doc sync is the cheapest quick hit (§6) |
+
+## 3. Already in place — do not redo
+
+These are the items a "C# 15 / .NET 11 improvement pass" usually proposes; in this repository they are already
+done and measured, so they must not be re-proposed or re-done:
+
+1. **`net11.0` only, C# 15 only** — every `src/**/*.csproj` has `<TargetFramework>net11.0</TargetFramework>`;
+   `Directory.Build.props:36` and every csproj set `<LangVersion>15.0</LangVersion>`. `global.json` pins 11.0.100.
+2. **Runtime Async on every net11.0 project** — `Directory.Build.targets:13-15`
+   (`Features=runtime-async=on`, per-project opt-out `UseRuntimeAsync=false`); effect and limits documented in
+   `docs/net11/UPGRADE.md:39-61`; canary `tests/SharpCoreDB.Tests/Net11/RuntimeAsyncCodegenTests.cs` (green: 9/9
+   Net11 tests pass).
+3. **C# 15 language features are exposed as an additive, opt-in surface**:
+   - `union` keyword, exhaustive switch: `src/SharpCoreDB/Net11/Unions/UnionOutcomes.cs:64-76`.
+   - extension indexer `db["name"]`, collection-expression argument `[with(capacity: …)]`, `closed class`:
+     `src/SharpCoreDB/Net11/Net11Additions.cs:26-64`.
+   - Nothing shipped was retrofitted (`QueryResult`, `ExecuteResult`, `BuildResult` unchanged) — that is the right
+     call for a stable API and should stay that way.
+4. **.NET 11 native Zstandard, span path** — `BlockCompressor.cs:31-54,124-224`: `ZstandardEncoder` + `Reset()` +
+   `ArrayPool<byte>` destination, thread-static reuse, checksum on; fallback to the stream path on any premise
+   failure; round-trip pinned in `tests/SharpCoreDB.Tests/Storage/CompressionLevelTests.cs`.
+5. **AOT-safe JSON** — `AotJsonSerializer.cs:43-57` chooses the framework reflection resolver on JIT
+   (`IsReflectionEnabledByDefault`) and `JsonTypeInfoResolver.Combine(SharpCoreDBJsonContext.Default,
+   SharpCoreDBAotJsonContext.Default)` under AOT/trim. `VectorBinaryCodec.TryParse` uses
+   `AotJsonSerializer.Deserialize<float[]>` (`VectorBinaryCodec.cs:256`) and `float[]` is declared on
+   `SharpCoreDBAotJsonContext.cs:24`; `SingleFileCatalog.cs:70-72` uses `DatabaseCatalogDto` from
+   `JsonSerializerContext.cs:44`. The former AOT gaps called out in the roadmap (B-tree reflection,
+   `.scdb` JSON, `ParseVectorValue`) are **already closed in code** — see §6.
+6. **SIMD standards respected** — grep for `System.Numerics.Vector<` in `src/` returns only three *comments*
+   stating it is banned (`Table.StructScanning.cs:13`, `PlatformOptimizations.cs:2`, `SimdFilter.cs:9`).
+   Everything else is `System.Runtime.Intrinsics` with AVX-512 → AVX2 → SSE / AdvSimd tiers, FMA where useful
+   (e.g. `DistanceMetrics.cs:22-140`).
+7. **Dependencies on .NET 11 majors** — EF Core / Extensions / ASP.NET Core `11.0.1`, Aspire.Hosting `17.0.1`,
+   Microsoft.Data.Sqlite `11.0.1`, xunit.v3 `4.0.4`, Grpc `2.85.0` (`Directory.Packages.props`), with the
+   CVE pins commented in place (`Microsoft.Bcl.Cryptography`, `Microsoft.Identity.Web`, ImageSharp/MySqlConnector).
+8. **Compiler features already in use**: 15 `[GeneratedRegex]` declarations, `required` (982 sites), `ArrayPool`
+   (157), `stackalloc` (92), `ReadOnlySpan<T>` (593), `SHA256.HashData` (18), `Convert.ToHexString` (16) — the
+   "modern C# patterns" baseline is present. C# 14's `field` keyword is only used twice, which is fine (the
+   standards prefer auto-properties where no logic is needed).
+
+## 4. Findings — C# 15 / .NET 11 opportunities, ranked
+
+### 4.1 `SimdHelper.ComputeHashCode*` is not vectorised (hot path, output-compatible fix)
+
+**Where:** `src/SharpCoreDB/Services/SimdHelper.Operations.cs:62-106` (AVX2), `:108-150` (SSE2), `:152-195` (NEON).
+**Callers (hot):** `Core/File/PageSerializer.cs:198` (per-page checksum), `DataStructures/HashIndex.cs:1024`
+(byte-key hash), `Services/Storage.Advanced.cs:76` (page checksum verification).
+
+The AVX2 path loads 32 bytes into a `Vector256<byte>` and then walks it **element by element** with
+`dataVec.GetElement(j)` inside an FNV-1a scalar chain:
+
+```csharp
+Vector256<byte> dataVec = Avx.LoadVector256(ptr + i);
+for (int j = 0; j < 32; j++) { hashAccumulator ^= dataVec.GetElement(j); hashAccumulator *= FnvPrime; }
+```
+
+FNV-1a is inherently serial per byte, so the vector load buys nothing and `GetElement` on a runtime-variable
+index is not a cheap instruction — this is very likely *slower* than a plain pointer loop, and it runs once per
+storage page and per byte-key hash. The fix that cannot change any stored value: drop the vector load and read
+`ptr[i]` directly (`Unsafe.Add`/`MemoryMarshal.GetReference` loop); the hash output stays bit-identical, so
+persisted page checksums stay valid. **Rails:** a test that pins the checksum for a few known buffers
+before/after, the storage suite, and the write-path gate (page checksum is on the write path). A different hash
+(a multi-lane FNV or `System.IO.Hashing.XxHash32` — mentioned at `Storage/HybridWalEntry.cs:127`) would change
+stored checksums and therefore needs a format decision, not this fix.
+
+### 4.2 Brotli/GZip still take the stream + `MemoryStream` path — .NET 11 has span encoders for both
+
+**Where:** `BlockCompressor.cs:56-61` (`Compress`: `new MemoryStream(...)`, `CreateCompressor`, `output.ToArray()`)
+and `:76-85` (`Decompress`: `new MemoryStream(data.ToArray())`, `CopyTo`, `ToArray()`). Only Zstd got the span
+path (§3.4); the comment at `:32-49` records the measured win there (2 480 B → ~77 B per 4 KB block,
+33 896 B → ~785 B per 64 KB block).
+
+.NET 11 adds span-based `DeflateEncoder`/`DeflateDecoder`, `ZLibEncoder`/`ZLibDecoder`, `GZipEncoder`/
+`GZipDecoder` (with `Reset()`, the same shape as `ZstandardEncoder`); `BrotliEncoder`/`BrotliDecoder` have
+existed since .NET 8. So GZip and Brotli can follow the exact Zstd pattern already in this file: thread-static
+encoder + `Reset()` + `ArrayPool` destination for `Compress`, and a decoder the caller sizes from the known
+block bound for `Decompress` (the Zstd comment at `:69-75` explains why decompress stayed stream-based — the
+destination size must be known; for blocks the caller does know the bound, so this can be revisited only with a
+reader-shaped measurement, as the comment requires).
+
+**Compatibility note that must be tested:** .NET 11 changes `DeflateStream`/`GZipStream` to always write
+header+footer, even for an empty payload (previously a 0-byte write produced a 0-byte stream). `Compress` with
+`data.IsEmpty` and `GZip` therefore produces a different byte sequence on .NET 11 than on .NET 10. There is no
+empty-payload case in `CompressionLevelTests.cs` today (grep for `empty` only hits `span.IsEmpty`); add one
+before touching this path. **Rails:** round-trip tests for both modes around the threshold sizes, the
+empty-payload test, storage suite, write-path gate.
+
+### 4.3 Parser: a dead method that allocates a full uppercase copy, and the live copies P2 must remove
+
+- **Dead code + allocation:** `RequiresEnhancedParser` (`Services/SqlParser.DML.cs:113-136`) has **no callers**
+  (`git grep RequiresEnhancedParser` → the definition plus one comment at `:1147`) and its body starts with
+  `var upper = sql.ToUpperInvariant();`. Deleting it is zero-risk and removes a trap.
+- **Live per-statement copies:** `ExecuteInternal` at `SqlParser.DML.cs:159-160` does
+  `parts[0].ToUpperInvariant().TrimEnd(';')` and `parts[1].ToUpperInvariant()` for every statement. The
+  performance plan already names these (`docs/performance/NET11_C15_PERFORMANCE_PLAN.md` §2/§4 P2) and records
+  that allocation is ~12 % of UPDATE cost, so this is a **P2 structural item, not a micro-fix**: the plan requires
+  a deferred-span representation or a specialised single-assignment struct, default-off behind a flag, and a
+  measured timing win before shipping.
+- **What .NET 11 / C# adds to P2:**
+  - `INumberBase<T>.TryParsePartial` (new in .NET 11) reports consumed input — parse numeric literals/CSV fields
+    straight from the statement span instead of slicing a substring first (`SqlParser.Helpers.cs:327-345`
+    `ParseValue` and `OptimizedRowParser.ParseCsvRowOptimized` are the call sites to look at).
+  - `span.StartsWith("UPDATE", StringComparison.OrdinalIgnoreCase)` / span `Equals` avoids the uppercase copy
+    without changing semantics for ASCII keywords.
+  - `SearchValues<char>` for repeated character-set scans: `SqlFunctionNames.Scan` (`SqlFunctionNames.cs:113-182`)
+    uses `char.IsLetter`/`IsLetterOrDigit`/`IsWhiteSpace` per char; `SimpleSelectPlan.cs:139,215`
+    (`IndexOfAny(['(', ')', ','])`), `Database.Batch.cs:1290` (``IndexOfAny(".\"[]`".AsSpan())``) and
+    `SqlParser.DML.cs:2494` (`IndexOfAny(['[', '`'])`) rebuild the needle set per call. A `static readonly
+    SearchValues<char>` is the .NET 8+ pattern for a reused set (small; prove with a canary).
+- **`SqlFunctionNames.IsKnown`** (`SqlFunctionNames.cs:70-78`) allocates `name.ToUpperInvariant()` per word and is
+  called for every identifier in a scanned expression; `AnsweredElsewhere`/`Keywords` are two more static
+  `HashSet<string>` read on that path (see §4.5).
+- **Live regex on the UPDATE path:** `ExecuteUpdate` starts with `UpdateRegex.Match(...)`
+  (`SqlParser.DML.cs:27,3113`, `RegexOptions.Compiled`, so no per-call parse, but the match + `Groups[..].Value`
+  allocations are part of the parse cost the plan's P2 targets). Not a C# 15 item; listed so P2 does not forget it.
+
+### 4.4 `System.Threading.Lock` — the project's own standard is not followed on the engine's lock
+
+`.github/CODING_STANDARDS.md` §5 requires `private readonly Lock _x = new();` instead of
+`private readonly object _x = new object();`. The engine still has
+`private readonly object _engineLock = new object();` (`DataStructures/Table.cs:262`, used at
+`Table.StorageEngine.cs:33`), and the whole `src` tree contains only **one** `new Lock(`
+(`Services/UserService.cs:62`). With a `Lock` instance the compiler emits the dedicated `Lock.EnterScope()`
+lowering (cheaper than `Monitor.Enter`). The swap is source-compatible and behaviour-neutral. There are ~700
+`lock (` statements in `src`; most lock an `object` field or a `ReaderWriterLockSlim` (a different type — leave
+those). Convert the few hot object gates (`_engineLock` first), not all 700 in one go.
+
+### 4.5 `FrozenSet`/`FrozenDictionary` for static keyword and function sets (candidate, measure first)
+
+`SearchValues`, `FrozenDictionary` and `FrozenSet` appear **0 times** in `src/` (grep). The statically
+initialised, never-mutated lookup sets read on the parse/execute path are:
+
+| Set | File:line | Comparer |
+|---|---|---|
+| `SqlScalarExpression.ScalarFunctions` | `Services/SqlScalarExpression.cs:43` (used by `IsScalarFunction`, `:113`) | Ordinal |
+| `SqlFunctionNames.AnsweredElsewhere`, `.Keywords` | `Services/SqlFunctionNames.cs:30,53` | Ordinal |
+| `SqlParser.JoinClauseKeywords` | `Services/SqlParser.DML.cs:2475` | OrdinalIgnoreCase |
+| `TableDdlGenerator.LeadingKeywords` | `DataStructures/TableDdlGenerator.cs:44` | OrdinalIgnoreCase |
+| `SqlDefaultClause.StopWords`, `.EvaluatedExpressions` | `Services/SqlDefaultClause.cs:30,37` | OrdinalIgnoreCase |
+| `VectorFunctionProvider.FunctionLookup`, `VectorQueryOptimizer.DistanceFunctions` | `VectorSearch/VectorFunctionProvider.cs:27`, `VectorQueryOptimizer.cs:19` | OrdinalIgnoreCase |
+
+`System.Collections.Frozen.FrozenSet<string>` built with the same comparer has faster `Contains` and no mutable
+state; the sets are small (15–60 entries), so treat it as a measured candidate in the P1 allocation/cpu work,
+not as a guaranteed win. Note `FrozenSet` keeps the comparer semantics — with `OrdinalIgnoreCase` a lookup must
+pass a string that does not need pre-normalisation, so `SqlFunctionNames.IsKnown` (`:72`) still has to be
+restructured before the set change pays off.
+
+### 4.6 Build hygiene: the root `Directory.Build.props` is shadowed for the engine project; two MSBuild properties are no-ops
+
+- `src/SharpCoreDB/Directory.Build.props` exists and does **not** import the repository-root
+  `Directory.Build.props`. MSBuild uses only the nearest `Directory.Build.props`, so for the main engine project
+  the root file's `NoWarn` list (`Directory.Build.props:14-31`) and its `Microsoft.Data.Sqlite` package pin do
+  not apply. Verified: `dotnet msbuild src/SharpCoreDB/SharpCoreDB.csproj -getProperty:NoWarn` returns
+  `1701;1702;1591;SA1101;SA1633;SA1309;S3267;S1135;S1144;S1172;S2325;S1186;S927;S1006;S4144` — only the csproj
+  list — which is why the Release build emits 274 warnings (180 `CS1570`, 66 `CS8625`, 64 `CS8602`, 46 `CS8604`,
+  …) that the root list was meant to silence. Fix: add the standard parent import to the nested file, or merge
+  the two. (`Directory.Build.targets` at the root *is* picked up, because no nearer targets file exists — that
+  is why Runtime Async works.)
+- `SharpCoreDB.csproj:38-39` sets `<TieredPGOOptimize>true</TieredPGOOptimize>` and
+  `<PublishTieredAot>true</PublishTieredAot>`. Neither property exists in the .NET 11 SDK props/targets (grep of
+  `C:\Program Files\dotnet\sdk\11.0.101` — `TieredPGO` exists, the other two do not), so both are silent no-ops;
+  remove them or replace with real settings if something was intended.
+- `Storage.Append.cs:1363`: `Span<byte> lengthPrefix = stackalloc byte[4];` inside the `foreach` over
+  `bufferedOverwrites` triggers `CA2014` (stackalloc in a loop). It is one tiny allocation per table path, not a
+  real overflow risk, but hoisting it one line above the loop clears the only CA warning in the engine build.
+
+### 4.7 .NET 11 library APIs that fit existing code (medium term)
+
+| .NET 11 API | Where it fits in this repo | Note |
+|---|---|---|
+| `INumberBase<T>.TryParsePartial` | `SqlParser.Helpers.cs` `ParseValue`, `OptimizedRowParser.ParseCsvRowOptimized` | part of P2 (§4.3) |
+| `System.Buffers.Text.Base64.EncodeToUtf8` / `DecodeFromUtf8` | `ParseBlobValue` (`SqlParser.Helpers.cs:361-374`), `ParameterBinder.FormatParameter` blob rendering | avoids `string`/`byte[]` round-trips |
+| `ReadOnlyMemoryStream`, `WritableMemoryStream`, `ReadOnlySequenceStream` | `BinaryProtocolHandler.cs` (10 `new MemoryStream`), `BlockCompressor.Decompress`, `HnswPersistence`, `DeltaOfDeltaCodec`, `GorillaCodec` | removes a defensive copy where the source is already a `Memory<byte>`/`ReadOnlySequence<byte>` |
+| `System.Text.Json` union serialization + `JsonPolymorphic(InferClosedTypePolymorphism = true)` | the `SharpCoreDB.Unions` surface and `QueryPlan` hierarchies | only if unions/closed hierarchies ever need JSON; additive tests |
+| `Utf16.IsValid` / `Utf16.IndexOfInvalidSubsequence` | text functions / CSV / FTS validation | use only where validation exists or is wanted |
+| `CryptographicOperations.FixedTimeEquals(ReadOnlySpan<byte>, byte)` | any 1-byte secret compare | none found today; use when such compares are added |
+| `EqualityComparer<T>.Create` | tests / tooling | convenience, not perf |
+
+**Deliberately not recommended now:** `Aes.EncryptKeyWrap`/`DecryptKeyWrap` (would change the on-disk
+envelope/key-wrap format — only with a format version + migration); experimental `CompositeMLKem`/`Hpke`
+(`SYSLIB5006/5009`, experimental — conflicts with the project's "no prerelease/experimental dependencies"
+policy); `Process.Run*` (tooling only); `Random.NextInteger*` (not used).
+
+### 4.8 SIMD: the open roadmap item has no target in the code yet
+
+- **New cross-lane lane APIs** (`Zip`, `Unzip`, `Concat*`, `Reverse`, `CreateGeometricSequence` across
+  `Vector64/128/256/512/T`): grep for `Shuffle(`, `UnpackLow/High`, `Hadd`, `HorizontalAdd`,
+  `ExtractVector128`, `MoveHighToLow`, `Permute` in `src/` finds only `SimdHelper.HorizontalSumVector256`
+  (`SimdHelper.Operations.cs:1054-1062`) using `ExtractVector128` for a sum reduction, which `Vector256.Sum`
+  already handles. No shuffle-heavy kernel exists that the new APIs would replace — `docs/net11/UPGRADE.md`
+  already says "not applied yet — needs benchmarking"; the audit confirms there is nothing to benchmark yet.
+- **AVX-VNNI-512 / SVE2**: VNNI is an integer dot-product instruction; it pays off for int8/uint8 quantisation.
+  The vector search today has float32 distance metrics (`DistanceMetrics.cs`) and a 1-bit `BinaryQuantizer`
+  (`VectorSearch/Quantization/BinaryQuantizer.cs`, Hamming distance) — no int8 quantiser, so nothing to plug
+  VNNI into. Keep the item open until an int8 quantiser is on the roadmap.
+- **JIT-level .NET 11 wins** (bounds-check elimination, switch-expression folding, constant-folded
+  `SequenceEqual`, devirtualization) are free with the runtime; the only repo-side follow-up is measuring whether
+  the hand-written `SimdHelper.SequenceEqual` still beats `Span.SequenceEqual` on .NET 11 (the JIT now folds
+  constant-length comparisons) — a candidate, not a change.
+
+### 4.9 C# 15 language features — where they fit, where they would break stability
+
+| Feature (C# 15 GA) | Use today | Recommendation |
+|---|---|---|
+| Collection expression arguments `[with(...)]` | `Net11Additions.cs:51` demo | syntax sugar equivalent to `new List<T>(capacity)`; existing hot paths already seed capacity; no further gain |
+| Union types (`union`) | `Net11/Unions/UnionOutcomes.cs` | keep additive; a `QueryOutcome`-style union can be offered for new APIs (e.g. future backup/restore results) but never replace `QueryResult`/`ExecuteResult`/`BuildResult` |
+| Closed hierarchies (`closed`) | `Net11Additions.cs:58-64` (internal demo) | good for **internal** hierarchies; do **not** put `closed` on the public `SqlNode`/`ExpressionNode` (`SqlAst.Core.cs:117,138`) — that removes a public inheritance contract and is a major-version change at most |
+| Extension members / extension indexers | `Net11Additions.cs:26-44` (`db["name"]`) | additive ergonomics only; keep in `SharpCoreDB.Net11` (namespace opt-in = no silent behaviour change) |
+| Labeled `break`/`continue` | not used | ergonomics for nested loops; no performance effect; adopt where it removes flags (optional) |
+| Non-virtual static interface members on older runtimes | n/a | net11-only line — not applicable |
+| Memory safety preview (`unsafe` expressions, pointer relaxations) | not used | **do not enable**: needs `<LangVersion>preview</LangVersion>`, which contradicts the pinned `15.0` line, and this is safety-critical storage code |
+
+## 5. API stability
+
+### 5.1 There is no public-API gate in the build (highest-leverage stability item)
+
+`git grep -E 'ApiCompat|PublicApiAnalyzers|EnablePackageValidation'` over all `*.props`, `*.targets`, `*.csproj`
+and `Directory.Packages.props` returns **nothing**. That means: nothing in a PR fails when a public signature
+changes, a type disappears, or a new public type is added unnoticed. For a package family (28 SharpCoreDB.*
+packages on NuGet) whose release notes keep saying "no public signature changed", this is the missing guard rail.
+Two additive options, both Microsoft-backed and non-runtime:
+
+1. **`Microsoft.CodeAnalysis.PublicApiAnalyzers`** with committed `PublicAPI.Shipped.txt` / `PublicAPI.Unshipped.txt`
+   per shipping project — a signature change becomes a visible diff + RS0016/RS0017 diagnostic. No baseline
+   needed beyond the first generated file; a `PublicAPI.Unshipped.txt` entry in a PR is a reviewer stop-sign.
+2. **Package validation** (`<EnablePackageValidation>true</EnablePackageValidation>` +
+   `<PackageValidationBaselineVersion>` in the packable projects) — `dotnet pack` runs ApiCompat against the
+   previous NuGet package and fails on a breaking change.
+
+Start with the core `SharpCoreDB` package only; then roll out to the other shipping packages if it works.
+
+### 5.2 Legacy `ScdbFile` is public API that does nothing (roadmap "In Progress")
+
+`src/SharpCoreDB/Storage/Scdb/ScdbFile.cs` is a `public sealed class` in the shipped package with no internal
+callers and no tests (`git grep ScdbFile -- src tests` → only its own file):
+
+| Member | Line | What it actually does |
+|---|---|---|
+| `ReadBlock` | `:118-126` | always `return ReadOnlySpan<byte>.Empty;` ("TODO: block registry lookup") |
+| `WriteBlock` | `:134-153` | allocates pages by appending and writes bytes; **does not** register the block, **does not** write a WAL entry; computes `SHA256.HashData(data)` and discards it |
+| `AllocatePages` | `:161-172` | only `SetLength` append |
+| `Flush` | `189-198` | only `_fileStream.Flush(true)`; dirty blocks / header / WAL checkpoint are TODO comments |
+| `VacuumIncremental` / `VacuumFull` | `204-226` | no-ops |
+| `MemoryMappedFile` | `85-94` | created when `ScdbOpenMode.MemoryMapped`, stored — never used for a read |
+
+This matches the roadmap's own "In Progress › Legacy `ScdbFile` prototype" entry. **Quick, non-breaking step:**
+mark the type (or its unfinished members) `[Obsolete("Unfinished prototype; use SingleFileStorageProvider. …")]`
+— the same pattern as `SingleFileDatabase.ExecuteQuery` (`DatabaseExtensions.cs:721,787`) and compile-time
+warnings point users at the supported API. **Owner call:** finish it against `BlockRegistry` /
+`FreeSpaceManager` / `WalManager`, or remove it in the next major.
+
+### 5.3 What is already right about the API surface
+
+- `SharpCoreDB.Unions` and `SharpCoreDB.Net11` are additive and opt-in; `BuildResult` is deliberately **not**
+  retrofitted onto a union (`docs/net11/UNION_TYPES_DESIGN.md`), `QueryResult`/`ExecuteResult`/`ExecuteSQL`
+  signatures unchanged.
+- The `[Obsolete]` markers that exist carry actionable messages and say why they stay for binary compat
+  (`DatabaseOptions.cs:154-157`, `Database.Core.cs:1146`, `DatabaseExtensions.cs:721,787`).
+- Version identity is consistent: `AssemblyVersion` stays on `2.3.0.0` (binding identity), `FileVersion` is
+  derived from `$(Version)` (`SharpCoreDB.csproj:43-48`).
+
+## 6. Roadmap quick hits / low-hanging fruit (checked against the code)
+
+### 6.1 Roadmap / docs drift — the cheapest wins (zero code risk)
+
+| Where | Says | Reality in the tree |
+|---|---|---|
+| `ROADMAP.md` › "Clean remaining Native AOT warnings (v2.4)" | B-tree reflection, `.scdb` JSON, `ParseVectorValue` still open | B-tree factory is a closed-generic switch (`BTreeIndexManager.cs:327-330,379-391`); `.scdb` catalog uses `AotJsonSerializer` + `DatabaseCatalogDto` (`SingleFileCatalog.cs:70-72`); vectors go through `AotJsonSerializer` + `float[]` context (`VectorBinaryCodec.cs:256`, `SharpCoreDBAotJsonContext.cs:24`); `IsAotCompatible=true` build emits **0 IL warnings** |
+| `docs/net11/GA_RELEASE_NOTES.md:62-67` | "Release blocker — Aspire.Hosting 13.6.4 vulnerable … not patched" | `Directory.Packages.props:36-37` already pins Aspire.Hosting / AppHost **17.0.1** (the v2.2/v2.3 line moved past it) |
+| `docs/net11/UPGRADE.md:20-23` | shows `<LangVersion>preview</LangVersion>` | the repo is on `<LangVersion>15.0</LangVersion>` (`Directory.Build.props:36`, every csproj) |
+
+Marking the AOT cleanup done (with the `IsAotCompatible` evidence) and fixing the two stale docs is a
+documentation-only PR. **Also recommended as a code guard, not just docs:** add
+`<IsAotCompatible>true</IsAotCompatible>` to `SharpCoreDB.csproj` (and the other shipping projects if cheap) so
+the analyzer state that is clean today can never silently regress — that is what turns "0 IL warnings" into a
+build-enforced fact.
+
+### 6.2 Ranked quick hits
+
+| # | Item | Effort | Why it is low-hanging | Evidence / acceptance |
+|---|---|---|---|---|
+| 1 | Roadmap + doc sync (§6.1) | minutes | facts already verified | `IsAotCompatible` build = 0 IL warnings |
+| 2 | `<IsAotCompatible>true</IsAotCompatible>` in the csproj | minutes | locks in the clean AOT state | build stays 0 IL warnings; CI compiles it every push |
+| 3 | `[Obsolete]` on `ScdbFile` (§5.2) | minutes | non-breaking warning pointing to `SingleFileStorageProvider`; owner keeps the finish/remove call | a test asserting the attribute / compile warning, changelog note |
+| 4 | Delete dead `RequiresEnhancedParser` (`SqlParser.DML.cs:113-136`) | minutes | no callers; removes a `ToUpperInvariant` trap | build + core suite |
+| 5 | Fix `ComputeHashCode` scalar loop (§4.1) | hours | hot path; bit-identical output | checksum pin test + storage suite + write-path gate |
+| 6 | GZip/Brotli span encoders (§4.2) | hours–1 day | exact Zstd pattern already in the file; .NET 11 `GZipEncoder`/`BrotliEncoder` with `Reset()` | round-trip + **empty payload** test (new .NET 11 GZip behaviour) + gate |
+| 7 | `System.Threading.Lock` for `_engineLock` (§4.4) | minutes | project standard; 1-line type change | core suite; no behaviour change |
+| 8 | Build hygiene: nested `Directory.Build.props` import, drop no-op properties, hoist `stackalloc` (§4.6) | minutes | 274 warnings drop without touching code semantics | `dotnet build` warning count; property check |
+| 9 | `SearchValues<char>` / `FrozenSet` / `SearchValues<byte>` in parser fast paths (§4.3, §4.5) | hours | candidates; small sets so must be measured, fits P1/P2 | allocation/timing canary red→green; gate |
+| 10 | **Backup integrity** (roadmap v2.4: "checksum + test-restore") | 1–2 days | far closer than it sounds: `DatabaseBackupInfo` (`DatabaseBackupService.cs:26-34`) has `SizeBytes` but no hash; restore already reopens the database and reports `Validated` (`DatabaseRestoreInfo:41-49`). Add a SHA-256 per backup payload to the manifest, verify it before replacing the live path, and add an explicit `verifyOnly`/test-restore that restores to a temp dir and opens it | corrupt a byte in a backup → restore refuses with a checksum error; existing backup tests stay green |
+| 11 | Sealed-artifact **store** (roadmap `⬜`) | days | reader and writer exist (`ShardWriter.cs`, `SealedArtifact.cs`, `OpenShard.cs`, `ArtifactVerifier.cs`); the missing piece is persistence of shards — a real feature, not a quick hit | plan its own spec |
+
+### 6.3 Roadmap items that are **not** low-hanging (so they do not get picked by mistake)
+
+- **Storage-level DELETE slot reuse** (v2.5) — touches the storage format, free-space management and durability
+  guarantees; the plan already measures it as a careful, gated change.
+- **Column-Level Security (v2.5)** — policy + DDL + execution-loop work; no foundation exists yet.
+- **Let's Encrypt / ACME (v2.4)** — needs a new third-party dependency (`Certes` or `LettuceEncrypt`), which the
+  project policy ("prefer Microsoft-backed packages, avoid prerelease") makes a deliberate owner choice; Kestrel
+  wiring + renewal + tests is medium work, not a quick hit.
+- **Remote backup targets (Azure Blob / S3 / SFTP) + `SharpCoreDB.Backup` package** — new packages and cloud
+  SDKs; medium, after the integrity item (#10) lands.
+- **SIMD lane APIs / AVX-VNNI-512 / SVE2** (§4.8) — no target in the code today; wait for an int8 quantiser or
+  a shuffle-heavy kernel.
+- **PITR / tiering / plan visualizer / SCDMS** — long-term or other repository.
+
+## 7. Appendix — measurements behind this report
+
+### 7.1 Environment
+
+- `dotnet --list-sdks`: includes `11.0.101`; runtime `Microsoft.NETCore.App 11.0.1`; `global.json` pins
+  `11.0.100` (`rollForward: latestPatch`).
+- Repository state: `master` @ `f35576c6`, clean except two untracked benchmark result JSONs under
+  `tests/benchmarks/.../results/`.
+
+### 7.2 Build (engine project)
+
+```
+dotnet build src/SharpCoreDB/SharpCoreDB.csproj -c Release -f net11.0 -p:IsAotCompatible=true --no-restore
+  → 0 Error(s), 274 Warning(s), 10.72 s
+```
+
+Warning codes (each appears twice in the log — compile + analyzer pass): `CS1570` 180, `CS8625` 66, `CS8602` 64,
+`CS8604` 46, `CS8601` 44, `CS1573` 24, `CS0419` 16, `CS8600` 14, `CS8603` 10, `CS1574` 8, `CS0169` 8,
+`CS0649` 8, `CS8618` 8, `CS8620` 6, `CS0618` 6, `CS0168` 6, `CS8605` 4, `CS8500` 4, `CS9181` 4, `CS8629` 4,
+`CA2014` 2, … — **0 `IL2xxx`/`IL3xxx`**.
+
+`dotnet msbuild ... -getProperty:NoWarn,LangVersion,Features,IsAotCompatible,EnableAotAnalyzer,EnableTrimAnalyzer`
+(with `-p:IsAotCompatible=true`):
+
+```
+NoWarn=1701;1702;1591;SA1101;SA1633;SA1309;S3267;S1135;S1144;S1172;S2325;S1186;S927;S1006;S4144
+LangVersion=15.0  Features=;runtime-async=on  IsAotCompatible=true  EnableAotAnalyzer=true  EnableTrimAnalyzer=true
+```
+
+### 7.3 Tests
+
+```
+tests/SharpCoreDB.Tests/bin/Release/net11.0/SharpCoreDB.Tests.exe -filterVSTest 'FullyQualifiedName~Net11'
+  → Total: 9, Errors: 0, Failed: 0, Skipped: 0, Time: 1.265 s   (xUnit v3 in-process runner 4.0.4, .NET 11.0.1)
+```
+
+### 7.4 Pattern counts over `src/` (`git grep -c`, 880 `.cs` files, ~210 000 lines)
+
+| Pattern | Hits | Pattern | Hits |
+|---|---|---|---|
+| `SearchValues` | 0 | `FrozenDictionary`/`FrozenSet` | 0 |
+| `new Lock(` | 1 | `lock (` | ~700 |
+| `params ` | 23 | `params ReadOnlySpan<T>` | 0 |
+| `NET11_0_OR_GREATER` | 7 (3 files) | `Zstandard` | 17 (4 files) |
+| `extension(` | 1 | `[with(` | 2 |
+| `union <Name>` | 3 | `closed class/record` | 1 |
+| `field` keyword | 2 | `required` | 982 |
+| `ArrayPool` | 157 | `stackalloc` | 92 |
+| `unsafe` | 109 | `Dictionary<string, object` | 1297 |
+| `ReadOnlySpan<` | 593 | `JsonSerializer.` | 74 |
+| `GeneratedRegex` | 15 | `SHA256.HashData` | 18 |
+| `Vector256` | 279 | `Vector512` | 214 |
+| `Vector128` | 215 | `Avx512` | 106 |
+| `AvxVnni`/`Vnni` | 0 | `Sve2` | 0 |
+| `System.Numerics.Vector<` | 3 (comments only) | `System.IO.Hashing` | 1 (comment) |
+| `new MemoryStream` | 37 (top file `BinaryProtocolHandler.cs` 10) | `IndexOfAny` | 14 |
+
+### 7.5 What this audit did not do
+
+- No code was changed; nothing was packed, published, committed or pushed.
+- The Release build was run on the engine project only; the 28 other `src` projects were inspected by grep/csproj
+  but not rebuilt for this report (their TFMs and LangVersion were read from their csproj files).
+- The AotSmoke **publish** (`-p:PublishAot=true`) was not re-run (it needs the MSVC linker and is a separate
+  gate); the AOT claim rests on the analyzer build (`IsAotCompatible=true`, 0 IL warnings) plus the existing
+  smoke tool.
+- No benchmark/gate run was performed, so every "faster" statement above is a **hypothesis with a named
+  measurement**, not a result — per the performance plan's rule, nothing ships until the gate says so.
+
+## 8. Implementation status (2026-12-16, same session)
+
+Quick hits 1–8 from §6.2 were implemented in the session that wrote this audit:
+
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| 1 | Roadmap + doc sync | ✅ done | `ROADMAP.md` AOT section closed; `UPGRADE.md:22` now `15.0`; `GA_RELEASE_NOTES.md:68-69` resolution note |
+| 2 | `<IsAotCompatible>true</IsAotCompatible>` | ✅ done | `src/SharpCoreDB/SharpCoreDB.csproj:32`; build 0 errors / 48 warnings / **0 IL** |
+| 3 | `[Obsolete]` on `ScdbFile` | ✅ done | `ScdbFile.cs:26`; test `ScdbFileDeprecationTests` (1/1) |
+| 4 | Delete dead `RequiresEnhancedParser` | ✅ done | `SqlParser.DML.cs` (removed); core suite |
+| 5 | `ComputeHashCode` scalar loop | ✅ done | `SimdHelper.Operations.cs:39-57`; pinned hashes in `SimdHelperTests` (26/26); standalone probe: 64 B 84.5→78.5 ns, 512 B 662→663 ns, 4 KB 5508→5058 ns (min of 3, warm-up 50 000) |
+| 6 | GZip/Brotli span encoders | ⬜ open | needs the empty-payload test + a measured write-path comparison first |
+| 7 | `System.Threading.Lock` for `_engineLock` | ✅ done | `Table.cs:262` |
+| 8 | Build hygiene (props import, no-op properties, stackalloc) | ✅ done | `src/SharpCoreDB/Directory.Build.props:6`; `SharpCoreDB.csproj:38-41`; `Storage.Append.cs:1352-1353`; engine warnings 274 → 48 |
+| 9 | `SearchValues` / `FrozenSet` candidates | ⬜ open | must be measured (P1/P2) |
+| 10 | Backup integrity | ⬜ open | roadmap v2.4 |
+| 11 | Sealed-artifact store | ⬜ open | roadmap `⬜` |
+
+Not touched on purpose: the parser `ToUpperInvariant` copies (P2, structural), `Aes.EncryptKeyWrap` (format change),
+SIMD lane APIs / VNNI (no target), memory safety preview (needs `LangVersion preview`).

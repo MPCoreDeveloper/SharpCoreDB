@@ -237,11 +237,10 @@ public static class BufferConstants
     public const int SIMD_COUNT_THRESHOLD = 256;
 
     /// <summary>
-    /// SIMD threshold for hash code computation (32 bytes).
-    /// Below this size, use scalar FNV-1a hashing.
-    /// Above this size, use SimdHelper.ComputeHashCode() for AVX2 acceleration.
-    /// Rationale: Hash code overhead is minimal; even small buffers benefit.
-    /// Expected gain: 2-4x speedup for buffers >= 128 bytes.
+    /// Threshold for hash code computation (32 bytes).
+    /// FNV-1a is serial per byte, so both sides of the threshold run the same scalar chain in
+    /// <c>SimdHelper.ComputeHashCode()</c>; the constant is kept for source compatibility and for
+    /// callers that decide whether to hash or to compare directly on small buffers.
     /// </summary>
     public const int SIMD_HASH_THRESHOLD = 32;
 

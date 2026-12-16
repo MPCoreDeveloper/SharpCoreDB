@@ -106,36 +106,6 @@ public partial class SqlParser
     }
 
     /// <summary>
-    /// ✅ Option A: Centralized decision for routing to AstExecutor (enhanced) path.
-    /// Returns true for parameterized queries (EF Core), JOINs, subqueries, set ops.
-    /// This ensures all EF SELECTs get proper ParameterNode support.
-    /// </summary>
-    private static bool RequiresEnhancedParser(string sql, string[] parts)
-    {
-        if (string.IsNullOrWhiteSpace(sql)) return false;
-
-        // Parameterized query (EF Core uses @p0, @p1 etc.) → must use AstExecutor for proper param support
-        if (HasActualParameters(sql))
-            return true;
-
-        // §11 instrumentation (2026-09-16): the full-statement ToUpperInvariant below is one of the three uppercased
-        // copies per statement still left in the parser — the same defect Database.Core.cs already removed from
-        // IsSchemaChangingCommand, there for exactly this reason. Stamped before changing it.
-        long classifyStart = Diagnostics.WritePathProfiler.Stamp();
-        var upper = sql.ToUpperInvariant();
-
-        // Only route true complex constructs (subqueries, set ops). Plain JOINs handled by legacy path.
-        var needsAst = upper.Contains(" UNION ") || upper.Contains(" INTERSECT ") || upper.Contains(" EXCEPT ");
-
-        // Derived table / subquery - must be (SELECT...), not a function call like UNIXEPOCH(...)
-        if (!needsAst && (upper.Contains("(SELECT") || upper.Contains("( SELECT")))
-            needsAst = true;
-
-        Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.Classify, classifyStart);
-        return needsAst;
-    }
-
-    /// <summary>
     /// Internal method to execute a SQL statement.
     /// ✅ MODERNIZED: Uses C# 15 pattern matching with string equality checking.
     /// </summary>

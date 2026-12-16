@@ -272,7 +272,9 @@ chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule
 
 ### Legacy `ScdbFile` prototype
 - **Status:** public API in the shipped package, but unused and unfinished - `ReadBlock` returns an empty span, `WriteBlock` registers neither a block nor a WAL entry, `AllocatePages` only appends, and `Flush` writes nothing
-- **What's needed:** decide its fate - finish it against `BlockRegistry` / `FreeSpaceManager` / `WalManager`, or deprecate and remove it in the next major (breaking change, so it is an owner call)
+- **Deprecated (2026-12-16):** the type carries `[Obsolete]` pointing at `SingleFileStorageProvider`
+  (regression test `tests/SharpCoreDB.Tests/Storage/ScdbFileDeprecationTests.cs`); the type itself stays until the owner decides
+- **What's needed:** decide its fate - finish it against `BlockRegistry` / `FreeSpaceManager` / `WalManager`, or remove it in the next major (breaking change, so it is an owner call)
 - **Why it is listed:** `docs/scdb/README.md` used to advertise it as the way to use `.scdb`; the docs now point at `SingleFileStorageProvider`, and the class must not go back to being invisible dead API
 
 ### Visual Query Execution Plan Explorer
@@ -331,13 +333,20 @@ chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule
 
 ---
 
-### Clean remaining Native AOT warnings (v2.4)
->> **Why:** AOT smoke passes; remaining non-blocking warnings are B-tree reflection
->> (`TryBTreeRangeScan`/`BTreeIndexManager` via `GetMethod`/`Activator.CreateInstance`),
->> `.scdb` single-file JSON reflection, and `ParseVectorValue`.
+### ✅ Clean remaining Native AOT warnings (closed 2026-12-16)
+>> **Why:** AOT smoke passes; the analyzer build now reports **0 IL2026/IL3050 warnings** on the engine
+>> (measured 2026-12-16, `dotnet build … -p:IsAotCompatible=true`), and the switch is in the csproj so it
+>> stays that way. Details: `docs/net11/NET11_C15_AUDIT.md` §3.5, §4.6, §6.1.
 
-- Refactor B-tree index activation from reflection to an interface-based factory
-- Move `.scdb` / `ParseVectorValue` JSON to source-generated context
+- ✅ Refactor B-tree index activation from reflection to an interface-based factory — `BTreeIndexManager.CreateBTreeIndex`
+  is a closed-generic switch over `DataType` (`BTreeIndexManager.cs:327-330,379-391`); no `Activator.CreateInstance`
+  or `GetMethod` on the path.
+- ✅ Move `.scdb` / `ParseVectorValue` JSON to source-generated context — `SingleFileCatalog` uses
+  `AotJsonSerializer.Options.GetTypeInfo<DatabaseCatalogDto>()` (`SingleFileCatalog.cs:70-72`), and
+  `VectorBinaryCodec.TryParse` goes through `AotJsonSerializer.Deserialize<float[]>` with `float[]` on
+  `SharpCoreDBAotJsonContext` (`VectorBinaryCodec.cs:256`, `SharpCoreDBAotJsonContext.cs:24`).
+- ✅ `<IsAotCompatible>true</IsAotCompatible>` in `src/SharpCoreDB/SharpCoreDB.csproj` — the AOT/trim analyzers
+  now run on every build instead of a one-off command line.
 
 ---
 

@@ -18,7 +18,9 @@ write-ahead log, the table directory and the data blocks.
   instead of answering from a stale graph. See [`../CHANGELOG.md`](../CHANGELOG.md) 2.3.9.
 
 Pass a `.scdb` path to select single-file mode automatically; a directory path selects the classic
-multi-file layout (`DirectoryStorageProvider`). Both are first-class in the 2.1 line.
+multi-file layout (`DirectoryStorageProvider`). Both are first-class in the 2.1 line. (The legacy
+`ScdbFile` prototype class is deprecated separately — it is not this mode; see the warning under
+"Files".)
 
 ## 📁 Files
 
@@ -28,11 +30,14 @@ multi-file layout (`DirectoryStorageProvider`). Both are first-class in the 2.1 
 - **[ScdbStructures.cs](../../src/SharpCoreDB/Storage/Scdb/ScdbStructures.cs)** - the on-disk binary layout (`ScdbFileHeader`, `RegistryChunkHeader`, `BlockEntry`, `WalHeader`, `FreeSpaceMapHeader`).
 - **[SingleFileStorageProvider.cs](../../src/SharpCoreDB/Storage/SingleFileStorageProvider.cs)** - the engine that owns the block registry, free-space map and WAL.
 
-> ⚠️ **`Storage/Scdb/ScdbFile.cs` is a low-level prototype, not the production path.** Its
-> `ReadBlock` returns an empty span and its `WriteBlock` registers neither the block nor a WAL entry;
-> nothing in the product or the test suite uses it. Production single-file access goes through
-> `SingleFileStorageProvider` / `DatabaseOptions.CreateSingleFileDefault()` - see the Usage Examples
-> section below.
+> ⚠️ **`Storage/Scdb/ScdbFile.cs` is a low-level prototype, not the production path — and since
+> 2026-12-16 it is marked `[Obsolete]`.** Its `ReadBlock` returns an empty span and its `WriteBlock`
+> registers neither the block nor a WAL entry; nothing in the product or the test suite uses it.
+> **Single-file storage (`.scdb`) itself is fully supported and unaffected:** the supported path is
+> `SingleFileStorageProvider` / `SingleFileDatabase` / `SingleFileTable` (or
+> `DatabaseOptions.CreateSingleFileDefault()`) - see the Usage Examples section below. The `[Obsolete]`
+> marker only points a caller of the unfinished prototype at that path
+> (`tests/SharpCoreDB.Tests/Storage/ScdbFileDeprecationTests.cs`).
 
 ## 🎯 Design Goals
 
@@ -394,7 +399,10 @@ Open work is tracked in [`../../ROADMAP.md`](../../ROADMAP.md) and
 **The one genuinely unfinished item** is the public `ScdbFile` prototype - its registry lookup,
 free-space allocation, block registration and WAL logging are `NOTE:`-marked stubs, and nothing in the
 product or the test suite uses it. It is listed in `ROADMAP.md` under **In Progress** so that it does
-not disappear again.
+not disappear again, and since 2026-12-16 it carries `[Obsolete]` pointing at
+`SingleFileStorageProvider` (pinned by `ScdbFileDeprecationTests`). That marker is about the prototype
+class only; `.scdb` single-file storage remains a supported first-class mode with its own parity and
+reopen suites (`SingleFileDirectoryParityTests`, `SingleFileReopenCriticalTests`, ...).
 
 ## 🤝 Contributing
 

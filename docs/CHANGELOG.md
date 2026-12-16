@@ -90,6 +90,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The legacy `ScdbFile` prototype is marked `[Obsolete]` (2026-12-16, nothing removed).** The type stays in the
+  shipped assembly for binary compatibility, but `ReadBlock`/`WriteBlock`/`Flush`/`Vacuum*` are unfinished stubs; the
+  attribute message points every caller at `SingleFileStorageProvider`, the supported `.scdb` path. **Single-file
+  storage itself is unaffected:** `.scdb` stays a supported mode (`SingleFileStorageProvider` / `SingleFileDatabase` /
+  `SingleFileTable`, selected automatically by a `.scdb` path), covered by the `SingleFile*` suites and the
+  `SingleFileDirectoryParityTests` canary. Regression test:
+  `tests/SharpCoreDB.Tests/Storage/ScdbFileDeprecationTests.cs`; the finish-or-remove decision stays an owner call
+  (`ROADMAP.md` › In Progress › Legacy `ScdbFile` prototype).
+- **Build hygiene from the .NET 11 / C# 15 audit (2026-12-16; see `docs/net11/NET11_C15_AUDIT.md`).**
+  `src/SharpCoreDB/SharpCoreDB.csproj` now sets `IsAotCompatible`, so the AOT/trim analyzers run on every build
+  (0 IL2026/IL3050 warnings), and the two properties that never existed in the .NET 11 SDK
+  (`TieredPGOOptimize`, `PublishTieredAot`) are removed. `src/SharpCoreDB/Directory.Build.props` now imports the
+  repository-root `Directory.Build.props`, so the root `NoWarn` list and package pins actually reach the engine
+  project (its Release build drops from 274 to 48 warnings with no code change behind the difference).
 - **A parameter value no longer travels through the SQL text — reads, and INSERT / UPDATE writes (#674, steps 1 and 2,
   closes the issue).** `ExecuteQuery(sql, parameters)` and `ExecuteSQL(sql, parameters)` used to render every value into
   the statement (`BindParameters`), so the parser read it back out of the text — the round trip behind #672 (a value with
@@ -143,6 +157,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`SimdHelper.ComputeHashCode` no longer loads a vector only to read it back byte by byte (2026-12-16).** The
+  "AVX2/SSE2/NEON" bodies did the serial FNV-1a work through `GetElement(j)` per byte, paying a vector load and an
+  extraction for nothing; the hash is now one bounds-check-free scalar FNV-1a loop (`SimdHelper.Operations.cs`).
+  The output is bit-identical — persisted page checksums stay valid, pinned by
+  `SimdHelperTests.ComputeHashCode_MatchesThePinnedFnv1aReferenceValues` — and a standalone probe measured 0–8 %
+  faster on 64 B / 4 KB buffers and equal at 512 B. `BufferConstants.SIMD_HASH_THRESHOLD`'s comment no longer
+  claims AVX2 acceleration.
+- **`CA2014` stackalloc-in-loop in `Storage.Append.FlushBufferedOverwrites` hoisted out of the loop (2026-12-16).**
 - **`changes()`, `total_changes()` and `last_insert_rowid()` answer with a `FROM` too (#718).** They lived only in the
   no-FROM path, so with a table `SELECT last_insert_rowid() FROM t` returned every column of the scanned row (the hidden
   row key included) and `WHERE changes() IS NOT NULL` matched nothing. The three now live in the shared evaluator

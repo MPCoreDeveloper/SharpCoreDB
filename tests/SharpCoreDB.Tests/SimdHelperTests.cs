@@ -172,6 +172,22 @@ public sealed class SimdHelperTests
     }
 
     [Fact]
+    public void ComputeHashCode_MatchesThePinnedFnv1aReferenceValues()
+    {
+        // The persisted page checksum (PageSerializer, Storage.Advanced) and the byte-key hash
+        // (HashIndex) both use this value, so it must not move. The three lengths cross the former
+        // "SIMD" boundaries (16 / 32 bytes) on purpose: [1,2,3] is scalar, 0..31 ended in the
+        // AVX2 block, 0..63 in the AVX2 block plus its scalar tail.
+        byte[] small = [1, 2, 3];
+        byte[] exactly32 = [.. Enumerable.Range(0, 32).Select(i => (byte)i)];
+        byte[] sixtyFour = [.. Enumerable.Range(0, 64).Select(i => (byte)i)];
+
+        Assert.Equal(1456420779, SimdHelper.ComputeHashCode(small));
+        Assert.Equal(152284517, SimdHelper.ComputeHashCode(exactly32));
+        Assert.Equal(1832519941, SimdHelper.ComputeHashCode(sixtyFour));
+    }
+
+    [Fact]
     public void SequenceEqual_ComparesShortAndLongSpans()
     {
         Assert.False(SimdHelper.SequenceEqual([1], [1, 2]));
