@@ -86,7 +86,7 @@ public partial class Table
     /// Returns <c>true</c> when <paramref name="updates"/> sets the primary key or a uniquely indexed column. Allocates
     /// nothing, so every UPDATE path can ask it first.
     /// </summary>
-    private bool UpdateTouchesKeyColumns(Dictionary<string, object> updates)
+    private bool UpdateTouchesKeyColumns(UpdateSet updates)
     {
         if (this.PrimaryKeyIndex >= 0 && TryGetUpdateValue(updates, this.Columns[this.PrimaryKeyIndex], out _))
         {
@@ -388,8 +388,7 @@ public partial class Table
     /// allocates nothing; only those operations have their rows resolved.
     /// </summary>
     private void ValidateBatchKeyChanges(
-        IReadOnlyList<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, Dictionary<string, object>
-            Updates)> operations)
+        IReadOnlyList<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, UpdateSet Updates)> operations)
     {
         for (int i = 0; i < operations.Count; i++)
         {
@@ -402,8 +401,7 @@ public partial class Table
     }
 
     private void ValidateBatchKeyChangesCore(
-        IReadOnlyList<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, Dictionary<string, object>
-            Updates)> operations)
+        IReadOnlyList<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, UpdateSet Updates)> operations)
     {
         var changes = new List<(IReadOnlyList<Dictionary<string, object>> Rows, Dictionary<string, object> Updates)>();
         foreach (var (where, keyColumn, keyValue, keyLiteral, updates) in operations)
@@ -428,7 +426,7 @@ public partial class Table
                 whereText = BuildStructuredWhereText(keyColumn, keyValue);
             }
 
-            changes.Add((ResolveUpdateRows(whereText).ConvertAll(r => r.Row), updates));
+            changes.Add((ResolveUpdateRows(whereText).ConvertAll(r => r.Row), updates.ToDictionary()));
         }
 
         ValidateKeyChanges(changes);
@@ -585,7 +583,7 @@ public partial class Table
     private static string UniqueKey(object value) =>
         value as string ?? Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
 
-    private static bool TryGetUpdateValue(Dictionary<string, object> updates, string column, out object? value)
+    private static bool TryGetUpdateValue(UpdateSet updates, string column, out object? value)
     {
         if (updates.TryGetValue(column, out var exact))
         {
