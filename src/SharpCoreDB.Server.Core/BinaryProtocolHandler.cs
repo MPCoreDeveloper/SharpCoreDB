@@ -1412,7 +1412,7 @@ public sealed class BinaryProtocolReader(Stream stream) : IDisposable
     {
         // Read message type (1 byte)
         var typeBuffer = new byte[1];
-        var bytesRead = await _stream.ReadAsync(typeBuffer, cancellationToken);
+        var bytesRead = await ReadFromSocketAsync(typeBuffer, cancellationToken);
         if (bytesRead == 0)
         {
             return null; // Connection closed
@@ -1420,14 +1420,14 @@ public sealed class BinaryProtocolReader(Stream stream) : IDisposable
 
         // Read message length (4 bytes, big-endian)
         var lengthBuffer = new byte[4];
-        await _stream.ReadExactlyAsync(lengthBuffer, cancellationToken);
+        await ReadExactlyFromSocketAsync(lengthBuffer, cancellationToken);
         var length = BinaryPrimitives.ReadInt32BigEndian(lengthBuffer) - 4; // Length includes itself
 
         // Read payload
         var payload = new byte[length];
         if (length > 0)
         {
-            await _stream.ReadExactlyAsync(payload, cancellationToken);
+            await ReadExactlyFromSocketAsync(payload, cancellationToken);
         }
 
         return new ProtocolMessage
@@ -1436,6 +1436,55 @@ public sealed class BinaryProtocolReader(Stream stream) : IDisposable
             Length = length + 4,
             Payload = payload
         };
+    }
+
+    /// <summary>
+    /// Reads from the socket, reporting a socket that was closed under the read as the disconnect it is.
+    /// <para>
+    /// On Windows a <see cref="NetworkStream"/> whose socket is closed while a read is pending reports a
+    /// <see cref="NullReferenceException"/> — its internal socket field is cleared by <c>Dispose</c> — instead of the
+    /// <see cref="ObjectDisposedException"/> the platform documents (issue #701: the handler logged
+    /// "Binary protocol error … NullReferenceException" at the resume point of this read, and counted a failed request,
+    /// for an ordinary client that went away). A socket read has no other way to produce a
+    /// <see cref="NullReferenceException"/>, so it is mapped to <see cref="ObjectDisposedException"/>, which
+    /// <see cref="IsClientDisconnect"/> already treats as a disconnect.
+    /// </para>
+    /// </summary>
+    /// <param name="buffer">The destination buffer.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The number of bytes read; 0 when the peer closed the connection.</returns>
+    private async ValueTask<int> ReadFromSocketAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _stream.ReadAsync(buffer, cancellationToken);
+        }
+        catch (NullReferenceException ex)
+        {
+            throw new ObjectDisposedException(nameof(BinaryProtocolReader), ex);
+        }
+    }
+
+    /// <summary>
+    /// Reads <paramref name="buffer"/> in full through <see cref="ReadFromSocketAsync"/>, with the semantics of
+    /// <see cref="Stream.ReadExactlyAsync(Memory{byte}, CancellationToken)"/>: a peer that closes mid-message raises
+    /// <see cref="EndOfStreamException"/>.
+    /// </summary>
+    /// <param name="buffer">The destination buffer.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    private async ValueTask ReadExactlyFromSocketAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+    {
+        var offset = 0;
+        while (offset < buffer.Length)
+        {
+            var read = await ReadFromSocketAsync(buffer[offset..], cancellationToken);
+            if (read == 0)
+            {
+                throw new EndOfStreamException("The connection closed in the middle of a protocol message.");
+            }
+
+            offset += read;
+        }
     }
 
     /// <inheritdoc />
