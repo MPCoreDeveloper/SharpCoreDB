@@ -4460,10 +4460,35 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         return args[0];
     }
 
-    private static object? EvaluateBinaryValueExpression(BinaryExpressionNode binary, Dictionary<string, object> row)
+    /// <summary>
+    /// The value of a condition used as a value, as SQLite gives it: a comparison is 1, 0 or NULL, compared as a WHERE
+    /// compares (<see cref="SqlScalarExpression.TryCompare"/>); any other operator (AND, LIKE, IS NULL …) is 1 or 0 as
+    /// <see cref="EvaluateCondition"/> tests it. This returned NULL for every one, so <c>iif(id = 1, 'y', 'n')</c> took
+    /// its else branch for every row.
+    /// </summary>
+    private object? EvaluateBinaryValueExpression(BinaryExpressionNode binary, Dictionary<string, object> row)
     {
-        // For arithmetic expressions in SELECT
-        return null;
+        if (binary.Operator is "=" or "!=" or "<>" or "<" or "<=" or ">" or ">=")
+        {
+            if (binary.Left is null || binary.Right is null
+                || !SqlScalarExpression.TryCompare(EvaluateExpression(binary.Left, row), EvaluateExpression(binary.Right, row), out var c))
+            {
+                return null;
+            }
+
+            bool holds = binary.Operator switch
+            {
+                "=" => c == 0,
+                "!=" or "<>" => c != 0,
+                "<" => c < 0,
+                "<=" => c <= 0,
+                ">" => c > 0,
+                _ => c >= 0,
+            };
+            return holds ? 1L : 0L;
+        }
+
+        return EvaluateCondition(binary, row) ? 1L : 0L;
     }
 
     private static List<Dictionary<string, object>> ApplyOrderBy(List<Dictionary<string, object>> rows, OrderByNode? orderBy)
