@@ -151,6 +151,24 @@ plus the 12.6 MB whole-file snapshot.
   cost, 15–45 %). This is the plan's P2 work — flag-gated and measured per its rails.
 - **Risk:** medium — full statement/parameter/type matrix; `IsComputedSetValue`, multi-column SET fallback,
   quoted identifiers and the public `UpdateBatch` shape must stay byte-for-byte compatible.
+- **Status (2026-12-16, session 102):** implemented. `TryScanCanonicalDml` now returns spans into the
+  statement instead of five materialised strings; the classifier resolves the table through
+  `tables.GetAlternateLookup<ReadOnlySpan<char>>()` and the SET/WHERE columns with `IndexOfColumnOrdinal` /
+  `ResolveColumnName`, carrying the registry's own name strings (no per-statement table/column copies) and only
+  materialising the SET literal and WHERE literal it genuinely needs. The classifier→core operation carries its
+  single assignment in the new `UpdateSet` value type instead of a `Dictionary<string,object>`; the dictionary
+  overload stays for the public APIs and multi-column fallbacks through an implicit conversion (its own comparer
+  is preserved). `ExecuteBatchPrepared` uses the same single-assignment form per parameter set. Measured on a
+  `master` worktree (`175ef899`) with a probe (`%TEMP%\scdb-u13probe`: 2,000-row legacy variable-length docs
+  fixture, 1,000 canonical `UPDATE docs SET score = … WHERE name = 'User…'` statements after a 200-statement
+  warm-up, `GC.GetAllocatedBytesForCurrentThread`): `ExecuteBatchSQL` **1,179.3 → 707.8 B/op (−471.5 B/op,
+  −40.0 %)**; `ExecuteBatchPrepared` **786.9 → 411.0 B/op (−375.9, −47.8 %)**. Profiled dual-mode
+  (`SHARPCOREDB_MAIN_PROFILE_UPDATE=1`, 1 warm-up + 1 rep): the `parse` stage **487 → 175 B/op (−312, −64.1 %)**
+  on the measured rep (warm-up pass 552 → 267). New `UpdateSetTests` (5), `UpdateSetBatchTests` (5) and
+  `Net11/UpdateSetBatchAllocationTests` (2 canaries, ceilings 850 / 500 B/op); core suite **4,242 / 0 failed /
+  0 errors / 1 skipped**; gate PASSED on the re-run (run 1 failed on the untouched `raw READ` cell, 1.55×;
+  run 2: default UPDATE **0.84× ok** (397,393), raw UPDATE 1.36× `watch`, raw INSERT/READ 1.35× `watch`,
+  default READ 1.33× `watch`, others `ok`).
 
 ### U3 — Row locate: hoist the per-op key-column set-up, avoid the per-op `List` (MEDIUM risk)
 - **Where:** `Table.CRUD.cs:2652-2833` (`UpdateMultipleCore` loop: `EnsureAutoHashIndexRegistered`,
@@ -164,6 +182,17 @@ plus the 12.6 MB whole-file snapshot.
 - **Expected:** part of the 279 B/op and the per-op dictionary checks in `row-locate-index` (≈20 % both arms).
 - **Risk:** medium — every routing branch (PK fast path, hash index, `SelectInternal` fallback) must resolve
   identically; the existing update tests cover these routes.
+- **Status (2026-12-16, session 102):** implemented in the same change as U1. `UpdateMultipleCore` hoists the
+  fast-patch gate's structural half (the column CHECK scan) out of the loop, refreshes the per-key-column
+  resolution (PK match, auto-registered hash index, index load, column index and data type) only when the key
+  column changes, tests a single-assignment `UpdateSet` with one ordinal compare instead of walking a set, and
+  reuses one row list per call (`rows.Clear()`) instead of allocating a `List` per operation. The profiled
+  `row-locate-index` stage fell **279 → 127 B/op (−152, −54.5 %)** and `op-setup` **24 → 0 B/op** (`in-place-patch`
+  stays 0 from U2); the combined U1+U3 effect is the `ExecuteBatchSQL` probe above (−471.5 B/op), while the
+  prepared path's −375.9 B/op is the core-side share because its template is classified once. The routing tests
+  (`SqlInPlaceUpdateTests`, `BatchCanonicalParseTests`, `StructuredBatchDmlTests`, `UpdateSetBatchTests`) pin the
+  PK, hash-index and `SelectInternal` fallback branches; core suite **4,242 / 0 failed / 0 errors / 1 skipped**;
+  gate PASSED (see U1).
 
 ### U5 / D1 — Whole-file snapshots: threshold for small batches and a pooled buffer (LOW–MEDIUM risk)
 - **Where:** `Table.CRUD.cs:4837-4850` (`TryLoadWholeFileForUpdatePatch`, used at `:2624`), `:4728-4740`

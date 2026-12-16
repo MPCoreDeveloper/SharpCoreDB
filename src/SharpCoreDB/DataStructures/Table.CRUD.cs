@@ -1839,12 +1839,12 @@ public partial class Table
         return affected;
     }
 
-    private void UpdateSingleRow(Dictionary<string, object> row, IStorageEngine engine, Dictionary<string, object> updates, long rowPos)
+    private void UpdateSingleRow(Dictionary<string, object> row, IStorageEngine engine, UpdateSet updates, long rowPos)
     {
         // S2 (plan §4): HOT's precondition (a) — see UpdateTouchesAnyLoadedIndex. Computed from the
         // STATEMENT's column set, before the row is mutated, so it means "this statement could invalidate
         // an index entry", not the weaker "the value happened not to change".
-        bool touchesIndex = UpdateTouchesAnyLoadedIndex(updates.Keys);
+        bool touchesIndex = UpdateTouchesAnyLoadedIndex(updates);
 
         // WP13: capture only what index maintenance needs instead of copying the
         // whole row (CASCADE is not wired in this path).
@@ -1897,10 +1897,10 @@ public partial class Table
     /// reconcile, no freshness window, and the index contents are identical afterwards.
     /// </para>
     /// </summary>
-    /// <param name="updatedColumns">The statement's SET column names.</param>
-    private bool UpdateTouchesAnyLoadedIndex(ICollection<string> updatedColumns)
+    /// <param name="updates">The statement's SET assignments.</param>
+    private bool UpdateTouchesAnyLoadedIndex(UpdateSet updates)
     {
-        if (this.PrimaryKeyIndex >= 0 && updatedColumns.Contains(this.Columns[this.PrimaryKeyIndex]))
+        if (this.PrimaryKeyIndex >= 0 && updates.ContainsKey(this.Columns[this.PrimaryKeyIndex]))
         {
             return true;
         }
@@ -1910,7 +1910,12 @@ public partial class Table
             return false;
         }
 
-        foreach (var column in updatedColumns)
+        if (updates.IsSingle)
+        {
+            return this.hashIndexes.ContainsKey(updates.SingleColumn!);
+        }
+
+        foreach (var (column, _) in updates)
         {
             if (this.hashIndexes.ContainsKey(column))
             {
@@ -2019,7 +2024,7 @@ public partial class Table
     /// unchanged-size trailing variable field); otherwise falls back to a full serialization.
     /// A same-length patch enables an in-place overwrite (Issue #6) so the file does not grow.
     /// </summary>
-    private byte[] TryPatchOrSerializeRow(byte[]? existingData, Dictionary<string, object> updates, Dictionary<string, object> row)
+    private byte[] TryPatchOrSerializeRow(byte[]? existingData, UpdateSet updates, Dictionary<string, object> row)
     {
         if (existingData is { Length: > 0 })
         {
@@ -2036,7 +2041,7 @@ public partial class Table
         return SerializeRowExact(row);
     }
 
-    private void UpdateColumnarRow(Dictionary<string, object> row, IStorageEngine engine, Dictionary<string, object> updates, string? oldPkValue, Dictionary<string, object>? oldHashKeys, long rowPos, bool touchesIndex)
+    private void UpdateColumnarRow(Dictionary<string, object> row, IStorageEngine engine, UpdateSet updates, string? oldPkValue, Dictionary<string, object>? oldHashKeys, long rowPos, bool touchesIndex)
     {
         // Fixed-width layout step: when the row's existing bytes can be located, patch
         // only the updated fields at their actual offsets (avoiding a full serialize
@@ -2131,7 +2136,7 @@ public partial class Table
         }
     }
 
-    private void UpdatePageBasedRow(Dictionary<string, object> row, IStorageEngine engine, Dictionary<string, object> updates, string? oldPkValue, Dictionary<string, object>? oldHashKeys, bool touchesIndex)
+    private void UpdatePageBasedRow(Dictionary<string, object> row, IStorageEngine engine, UpdateSet updates, string? oldPkValue, Dictionary<string, object>? oldHashKeys, bool touchesIndex)
     {
         // Page-based: In-place update (or relocation when the record grows).
         // WP11: overwrite only the updated fields at their cached fixed column
@@ -2493,10 +2498,10 @@ public partial class Table
         // Both entry points re-list their caller's operations, so this stamp is on both — one List of one
         // five-part tuple per operation, and the only allocation either caller makes before the core starts.
         long batchPrepStart = Diagnostics.WritePathProfiler.Stamp();
-        var structured = new List<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, Dictionary<string, object> Updates)>(operations.Count);
+        var structured = new List<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, UpdateSet Updates)>(operations.Count);
         foreach (var (where, updates) in operations)
         {
-            structured.Add((where, null, null, null, updates));
+            structured.Add((where, null, null, null, new UpdateSet(updates)));
         }
 
         Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.BatchPrep, batchPrepStart);
@@ -2524,7 +2529,7 @@ public partial class Table
     /// <returns>The number of rows matched and updated.</returns>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     internal int UpdateMultiplePrepared(
-        IReadOnlyList<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, Dictionary<string, object> Updates)> operations)
+        IReadOnlyList<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, UpdateSet Updates)> operations)
     {
         ArgumentNullException.ThrowIfNull(operations);
         if (operations.Count == 0) return 0;
@@ -2551,7 +2556,7 @@ public partial class Table
         // runs inside the stamped region and is wrapped so a rejected operation cannot leave the profiler's
         // allocation checkpoint open (the report surfaces a leftover depth rather than hiding it).
         long batchPrepStart = Diagnostics.WritePathProfiler.Stamp();
-        var structured = new List<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, Dictionary<string, object> Updates)>(operations.Count);
+        var structured = new List<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, UpdateSet Updates)>(operations.Count);
         try
         {
             foreach (var (keyColumn, keyValue, updates) in operations)
@@ -2567,7 +2572,7 @@ public partial class Table
                 }
 
                 ArgumentNullException.ThrowIfNull(updates);
-                structured.Add((string.Empty, keyColumn, keyValue, null, updates));
+                structured.Add((string.Empty, keyColumn, keyValue, null, new UpdateSet(updates)));
             }
         }
         finally
@@ -2594,7 +2599,7 @@ public partial class Table
     /// <returns>The number of rows matched and updated.</returns>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private int UpdateMultipleCore(
-        IReadOnlyList<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, Dictionary<string, object> Updates)> operations)
+        IReadOnlyList<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, UpdateSet Updates)> operations)
     {
         if (this.isReadOnly) throw new ReadOnlyDatabaseException("Cannot update in readonly mode");
         if (operations.Count == 0) return 0;
@@ -2650,6 +2655,29 @@ public partial class Table
             // Key changes are validated for the whole batch before any operation is written (known issues §8/§9).
             ValidateBatchKeyChanges(operations);
 
+            // U3 (2026-12-16, plan §5): while the key column is unchanged, the per-operation setup below
+            // resolves the same PK match, the same auto-registered hash index and the same column index and
+            // type, and the fast-patch gate's structural half re-scans the table constraints. Hoisting that
+            // half out of the loop and caching the key-column resolution per key column removes the scan,
+            // the list search and the lock-free index-ready lookup from the per-operation path.
+            bool structuralFastPatchAllowed =
+                (StorageMode == StorageMode.Columnar || _fixedWidthRecords) &&
+                this.TableCheckConstraints.Count == 0 &&
+                !HasColumnCheckConstraints();
+            int primaryKeyIndex = this.PrimaryKeyIndex;
+            string? primaryKeyColumn = primaryKeyIndex >= 0 ? this.Columns[primaryKeyIndex] : null;
+
+            string? cachedKeyColumn = null;
+            bool cachedKeyIsPk = false;
+            bool cachedKeyHashContextResolved = false;
+            bool cachedKeyHasHashIndexLookup = false;
+            HashIndex? cachedKeyHashIndex = null;
+            DataType cachedKeyColumnType = DataType.Integer;
+
+            // U3: one reused row list instead of a fresh List per operation. Its entries are consumed by the
+            // write loop below before the next operation starts, so the clear is enough to release them.
+            var rows = new List<(long Position, Dictionary<string, object>? Row, byte[]? Raw)>(2);
+
             foreach (var (where, structuredKeyColumn, structuredKeyValue, structuredKeyLiteral, updates) in operations)
             {
                 // §5.3 session 2 (2026-09-26): the per-operation head of this loop — key resolution, the
@@ -2690,25 +2718,31 @@ public partial class Table
                 // The gate consumes the SAME resolved key as the branches below (structured callers
                 // carry no predicate text, so a gate that re-parsed `where` would silently send every
                 // structured operation down the full deserialize/re-serialize fallback).
-                bool fastPatch = (StorageMode == StorageMode.Columnar || _fixedWidthRecords) &&
+                bool fastPatch = structuralFastPatchAllowed &&
                     keyColumn is not null &&
                     !updates.ContainsKey(keyColumn) &&
-                    (this.PrimaryKeyIndex < 0 || !updates.ContainsKey(this.Columns[this.PrimaryKeyIndex])) &&
-                    this.TableCheckConstraints.Count == 0 &&
-                    !HasColumnCheckConstraints();
+                    (primaryKeyColumn is null || !updates.ContainsKey(primaryKeyColumn));
 
                 // The raw-byte patch writes the record in place without re-pointing hash indexes, so
                 // when the update touches a hash-indexed column those entries must be re-pointed
                 // explicitly (old key removed, new key added at the same position) after the write.
+                // U3: the single-assignment form tests one column directly instead of walking a set.
                 bool touchesHashIndexedColumn = false;
                 if (this.hashIndexes.Count > 0)
                 {
-                    foreach (var updateKey in updates.Keys) // NOSONAR:S3267 - updates.Keys is tiny; LINQ would add a closure + enumerator alloc per op in the batch-DML hot path
+                    if (updates.IsSingle)
                     {
-                        if (this.hashIndexes.ContainsKey(updateKey))
+                        touchesHashIndexedColumn = this.hashIndexes.ContainsKey(updates.SingleColumn!);
+                    }
+                    else
+                    {
+                        foreach (var (updateKey, _) in updates) // NOSONAR:S3267 - multi-column SET is rare; LINQ would allocate per op in the batch-DML hot path
                         {
-                            touchesHashIndexedColumn = true;
-                            break;
+                            if (this.hashIndexes.ContainsKey(updateKey))
+                            {
+                                touchesHashIndexedColumn = true;
+                                break;
+                            }
                         }
                     }
                 }
@@ -2719,7 +2753,9 @@ public partial class Table
                 // write path can patch fields in place even when the table has no primary key.
                 // The position comes from the hash index / PK lookup already performed here; in
                 // fast-patch mode the raw record bytes are kept instead of a deserialized row.
-                List<(long Position, Dictionary<string, object>? Row, byte[]? Raw)>? rows = null;
+                // U3: the list is the loop-level buffer declared above; rows.Clear() starts this operation.
+                rows.Clear();
+                bool located = false;
 
                 // Issue #7/#8 fast path (mirrors CollectDeleteRecords): a simple `pk = value` WHERE
                 // on a table with a PK resolves through the PK B-tree directly (single search + one read)
@@ -2741,9 +2777,20 @@ public partial class Table
                 // attempt) stays comparable, and the `SelectInternal` fallback keeps the `row-locate` it already had.
                 long locateIndexStart = Diagnostics.WritePathProfiler.Stamp();
 
-                if (this.PrimaryKeyIndex >= 0 &&
-                    keyColumn is not null &&
-                    string.Equals(keyColumn, this.Columns[this.PrimaryKeyIndex], StringComparison.OrdinalIgnoreCase))
+                // U3: the key-column resolution (PK match, auto-registered hash index, column index and
+                // type) is cached per key column and refreshed only when the column changes.
+                if (!string.Equals(cachedKeyColumn, keyColumn, StringComparison.Ordinal))
+                {
+                    cachedKeyColumn = keyColumn;
+                    cachedKeyIsPk = primaryKeyColumn is not null &&
+                        keyColumn is not null &&
+                        string.Equals(keyColumn, primaryKeyColumn, StringComparison.OrdinalIgnoreCase);
+                    cachedKeyHashContextResolved = false;
+                    cachedKeyHasHashIndexLookup = false;
+                    cachedKeyHashIndex = null;
+                }
+
+                if (cachedKeyIsPk)
                 {
                     var fastSearch = this.Index.Search(keyValue?.ToString() ?? string.Empty);
                     if (fastSearch.Found)
@@ -2768,61 +2815,82 @@ public partial class Table
 
                         if (fastData != null)
                         {
-                            rows = fastPatch
-                                ? [(fastSearch.Value, null, fastData)]
-                                : [(fastSearch.Value, DeserializeRow(fastData), null)];
+                            located = true;
+                            if (fastPatch)
+                            {
+                                rows.Add((fastSearch.Value, null, fastData));
+                            }
+                            else
+                            {
+                                rows.Add((fastSearch.Value, DeserializeRow(fastData), null));
+                            }
                         }
                     }
                 }
 
-                if (rows is null && keyColumn is not null &&
-                    this.EnsureAutoHashIndexRegistered(keyColumn))
+                if (!located && keyColumn is not null)
                 {
                     // §5.5 instrumentation (2026-09-21; stamp opened above the PK branch since 2026-09-27): the
                     // registered-index lookup plus the record read/slice had no stamp at all, which is why §5.3
                     // could attribute only 39-61 % of the arm. The stamp opens above because either branch is the
                     // per-operation locate and only one of them can fire.
-                    EnsureIndexLoaded(keyColumn);
-                    if (this.hashIndexes.TryGetValue(keyColumn, out var hashIndex))
+                    // U3: the auto-registration, index load, hash-index lookup and column-index resolution are
+                    // the same for every operation on this key column, so they run once per key column.
+                    if (!cachedKeyHashContextResolved)
                     {
-                        var colIdx = this.Columns.IndexOf(keyColumn);
-                        if (colIdx >= 0)
+                        cachedKeyHashContextResolved = true;
+                        if (this.EnsureAutoHashIndexRegistered(keyColumn))
                         {
-                            var key = CoerceStructuredKeyForHashLookup(
-                                keyValue,
-                                this.ColumnTypes[colIdx]);
-
-                            if (key != null)
+                            EnsureIndexLoaded(keyColumn);
+                            if (this.hashIndexes.TryGetValue(keyColumn, out var hashIndex))
                             {
-                                rows = [];
-                                foreach (var pos in hashIndex.LookupPositionsUnsafe(key))
+                                var colIdx = this.Columns.IndexOf(keyColumn);
+                                if (colIdx >= 0)
                                 {
-                                    byte[]? data;
-                                    if (fastPatch && wholeFile != null &&
-                                        (this.storage is null || !this.storage.HasBufferedOverwriteAt(DataFile, pos)))
-                                    {
-                                        data = TrySlicePayloadFromFile(wholeFile, wholeFileLength, pos, wholeFileEncrypted);
-                                        if (data is null && wholeFileEncrypted)
-                                        {
-                                            data = engine.Read(Name, pos);
-                                        }
-                                    }
-                                    else
+                                    cachedKeyHashIndex = hashIndex;
+                                    cachedKeyColumnType = this.ColumnTypes[colIdx];
+                                    cachedKeyHasHashIndexLookup = true;
+                                }
+                            }
+                        }
+                    }
+
+                    if (cachedKeyHasHashIndexLookup)
+                    {
+                        var key = CoerceStructuredKeyForHashLookup(
+                            keyValue,
+                            cachedKeyColumnType);
+
+                        if (key != null)
+                        {
+                            located = true;
+                            foreach (var pos in cachedKeyHashIndex!.LookupPositionsUnsafe(key))
+                            {
+                                byte[]? data;
+                                if (fastPatch && wholeFile != null &&
+                                    (this.storage is null || !this.storage.HasBufferedOverwriteAt(DataFile, pos)))
+                                {
+                                    data = TrySlicePayloadFromFile(wholeFile, wholeFileLength, pos, wholeFileEncrypted);
+                                    if (data is null && wholeFileEncrypted)
                                     {
                                         data = engine.Read(Name, pos);
                                     }
+                                }
+                                else
+                                {
+                                    data = engine.Read(Name, pos);
+                                }
 
-                                    if (data != null)
+                                if (data != null)
+                                {
+                                    if (fastPatch)
                                     {
-                                        if (fastPatch)
-                                        {
-                                            rows.Add((pos, null, data));
-                                        }
-                                        else
-                                        {
-                                            var row = DeserializeRow(data);
-                                            if (row != null) rows.Add((pos, row, null));
-                                        }
+                                        rows.Add((pos, null, data));
+                                    }
+                                    else
+                                    {
+                                        var row = DeserializeRow(data);
+                                        if (row != null) rows.Add((pos, row, null));
                                     }
                                 }
                             }
@@ -2833,10 +2901,8 @@ public partial class Table
                 Diagnostics.WritePathProfiler.Add(
                     Diagnostics.WritePathProfiler.Stage.RowLocateIndex, locateIndexStart);
 
-                if (rows is null)
+                if (!located)
                 {
-                    rows = [];
-
                     // §6 instrumentation (2026-09-15): the "full-row materialization plus a per-row re-search"
                     // §6 named by reading, and one of the two regions this engine's UPDATE arm left
                     // unattributed. ⚠️ The 2026-09-15 sentence that followed — "PageBased reaches here for every
@@ -3300,7 +3366,7 @@ public partial class Table
     /// </summary>
     private bool TryBulkUpdateContiguousFixedWidth(
         IStorageEngine engine,
-        IReadOnlyList<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, Dictionary<string, object> Updates)> operations)
+        IReadOnlyList<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, UpdateSet Updates)> operations)
     {
         int count = operations.Count;
         if (count < 2)
@@ -3374,7 +3440,7 @@ public partial class Table
                 return false;
             }
 
-            foreach (var updateKey in updates.Keys)
+            foreach (var (updateKey, _) in updates) // NOSONAR:S3267 - update sets are single-column here; LINQ would allocate per statement
             {
                 // Resolve the column via the shared O(1) cache instead of an O(columns) scan per
                 // statement (the --pk batch sends 10.000 statements, so the scan was 10.000 × columns

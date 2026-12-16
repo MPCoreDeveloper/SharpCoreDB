@@ -218,7 +218,7 @@ public partial class Table
     /// (unstable offset, or the new value is larger than the previous encoding and would shift
     /// every following column); callers then fall back to full serialization.
     /// </summary>
-    private byte[]? TryOverwriteFieldsInPlace(byte[] existingRow, Dictionary<string, object> updates)
+    private byte[]? TryOverwriteFieldsInPlace(byte[] existingRow, UpdateSet updates)
     {
         if (existingRow == null || existingRow.Length == 0 || updates.Count == 0)
             return null;
@@ -261,7 +261,7 @@ public partial class Table
     }
 
     private int[]? TryResolveRuntimeOffsets(
-        byte[] existingRow, Dictionary<string, object> updates, int[] offsets, Dictionary<string, int> columnIndexCache)
+        byte[] existingRow, UpdateSet updates, int[] offsets, Dictionary<string, int> columnIndexCache)
     {
         bool needsRuntimeOffsets = false;
         foreach (var (column, _) in updates)
@@ -296,7 +296,7 @@ public partial class Table
     }
 
     private bool AllUpdatedColumnsFit(
-        Dictionary<string, object> updates, Dictionary<string, int> columnIndexCache, int[] offsets, byte[] existingRow)
+        UpdateSet updates, Dictionary<string, int> columnIndexCache, int[] offsets, byte[] existingRow)
     {
         foreach (var (column, value) in updates)
         {
@@ -411,7 +411,7 @@ public partial class Table
     /// Leaves <paramref name="existingRow"/> untouched: the single-row path still needs the old bytes for its
     /// append fallback.
     /// </summary>
-    private byte[]? TryOverwriteFieldsInPlaceActual(byte[] existingRow, Dictionary<string, object> updates)
+    private byte[]? TryOverwriteFieldsInPlaceActual(byte[] existingRow, UpdateSet updates)
         => TryOverwriteFieldsInPlaceActualCore(existingRow, updates, mutateSource: false);
 
     /// <summary>
@@ -422,10 +422,10 @@ public partial class Table
     /// whose contract is a caller-owned copy). Validation runs before the first write, so a null return leaves
     /// the buffer unchanged and the caller's fallback can still read the old row.
     /// </summary>
-    private byte[]? TryOverwriteFieldsInPlaceActualInPlace(byte[] ownedRow, Dictionary<string, object> updates)
+    private byte[]? TryOverwriteFieldsInPlaceActualInPlace(byte[] ownedRow, UpdateSet updates)
         => TryOverwriteFieldsInPlaceActualCore(ownedRow, updates, mutateSource: true);
 
-    private byte[]? TryOverwriteFieldsInPlaceActualCore(byte[] existingRow, Dictionary<string, object> updates, bool mutateSource)
+    private byte[]? TryOverwriteFieldsInPlaceActualCore(byte[] existingRow, UpdateSet updates, bool mutateSource)
     {
         if (existingRow is not { Length: > 0 } || updates.Count == 0)
             return null;
@@ -623,7 +623,7 @@ public partial class Table
     /// <param name="updates">The statement's SET values (only the hash-indexed keys are of interest).</param>
     private List<(string Column, object? OldValue)>? TryCaptureIndexedOldValues(
         byte[] rawData,
-        Dictionary<string, object> updates)
+        UpdateSet updates)
     {
         if (this.hashIndexes.Count == 0 || rawData is not { Length: > 0 } || updates.Count == 0)
         {
@@ -715,7 +715,7 @@ public partial class Table
     /// </summary>
     private List<(string Column, object? OldValue)>? TryDecodeIndexedOldValues(
         Dictionary<string, object>? row,
-        Dictionary<string, object> updates)
+        UpdateSet updates)
     {
         if (row is null || this.hashIndexes.Count == 0 || updates.Count == 0)
         {
@@ -741,7 +741,7 @@ public partial class Table
     /// (variable values get a new overflow block and the slot offset is updated). The record length
     /// is constant, so the patched record always fits — the write is an in-place overwrite (#6).
     /// </summary>
-    private byte[]? TryOverwriteFixedWidthInPlace(byte[] existingRow, Dictionary<string, object> updates)
+    private byte[]? TryOverwriteFixedWidthInPlace(byte[] existingRow, UpdateSet updates)
     {
         if (existingRow.Length != GetFixedWidthLayout().FixedSize)
         {
@@ -784,7 +784,7 @@ public partial class Table
     /// which is ~one record per row on the batch-DML hot path. Returns false when an updated column is
     /// unknown or the record length does not match the layout, exactly as the array overload returns null.
     /// </summary>
-    private bool TryOverwriteFixedWidthInPlaceSpan(Span<byte> record, Dictionary<string, object> updates)
+    private bool TryOverwriteFixedWidthInPlaceSpan(Span<byte> record, UpdateSet updates)
     {
         var layout = GetFixedWidthLayout();
         if (record.Length != layout.FixedSize)

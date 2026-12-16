@@ -6495,3 +6495,53 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   INSERT 1.05× · raw READ 1.05× · raw UPDATE 1.03× · raw DELETE 1.00× · default INSERT 0.97× · default READ
   1.01× · default UPDATE 1.00× (333,067) · default DELETE 0.99×.
 - NEXT: U1/U3 (classifier dictionary/strings + locate set-up), then audit #9/#10/#11.
+### 2026-12-16 (session 102) — U1/U3 implemented: canonical UPDATE classifier without per-statement dictionary/string copies; locate set-up hoisted
+
+- Session: 102 — owner instruction: "ja ga verder met de volgende fase" (the next ranked items of the session-98
+  investigation: U1 + U3). Merge state at session start: master == origin/master at `175ef899` (no `main` in this
+  repo — master is the mainline), no open PRs, PRs #728–#733 merged.
+- Changed:
+  - `src/SharpCoreDB/DataStructures/UpdateSet.cs` (new): the SET-assignment value type — single assignment
+    (inline column/value) or the caller's dictionary; `IsSingle`, `SingleColumn`, `Count`, `ContainsKey`,
+    `TryGetValue`, indexer, `ToDictionary`, pattern-based `GetEnumerator`/`Enumerator`; implicit conversion from
+    `Dictionary<string, object>` keeps the public single-row API, `UpdateBatch` and the structured batch API
+    source-compatible. The single form compares keys with `StringComparison.Ordinal` — exactly the default
+    comparer of the one-entry dictionary the classifier used to build; the dictionary form keeps its own comparer.
+  - `src/SharpCoreDB/Database/Execution/Database.Batch.cs`: `TryScanCanonicalDml` returns spans into the
+    statement (no `.ToString()` for table/SET/WHERE columns or literals); `TryParseUpdateForBatch` resolves the
+    table with `tables.GetAlternateLookup<ReadOnlySpan<char>>()` and the columns with the new
+    `IndexOfColumnOrdinal` / `ResolveColumnName` helpers (the registry's own strings reused; unmatched spellings
+    still materialised), carries the canonical assignment in `UpdateSet` and uses the registry's canonical table
+    name; `ExecuteBatchPrepared` uses the same span resolution and single-assignment form per parameter set;
+    `BatchClassification.UpdatesByTable` and the classifier buckets carry `UpdateSet`.
+  - `src/SharpCoreDB/DataStructures/Table.CRUD.cs`: `UpdateMultipleCore` takes `UpdateSet`; hoists the fast-patch
+    gate's structural half (`HasColumnCheckConstraints`, `PrimaryKeyIndex`, PK column name) out of the loop;
+    caches the per-key-column resolution (`EnsureAutoHashIndexRegistered`, `EnsureIndexLoaded`, hash index,
+    `Columns.IndexOf`, column type, PK match) while the key column is unchanged; tests a single assignment
+    directly in the `touchesHashIndexedColumn` check; reuses one row list per call (`rows.Clear()` + `located`)
+    instead of a `List` per operation. `UpdateTouchesAnyLoadedIndex`, `UpdateSingleRow`, `UpdateColumnarRow`,
+    `UpdatePageBasedRow`, `TryPatchOrSerializeRow`, `TryBulkUpdateContiguousFixedWidth` and the
+    `UpdateMultiple` / `UpdateMultipleStructured` / `UpdateMultiplePrepared` adapters updated to `UpdateSet`.
+  - `src/SharpCoreDB/DataStructures/Table.Serialization.cs`, `Table.UniqueKeys.cs`: the in-place patchers, the
+    index old-value capture and `UpdateTouchesKeyColumns` / `TryGetUpdateValue` / `ValidateBatchKeyChanges` take
+    `UpdateSet` (the key-change validation materialises a dictionary only for operations that touch a key column).
+  - Tests: new `UpdateSetTests` (5), `UpdateSetBatchTests` (5: canonical value-type matrix incl. NULL and a
+    comma inside a quoted literal, quoted/multi-column/computed fallbacks with a row-count check, prepared null,
+    single-row + structured batch, batch/single parity) and `Net11/UpdateSetBatchAllocationTests` (2 canaries:
+    `ExecuteBatchSQL` ceiling 850 B/op, `ExecuteBatchPrepared` ceiling 500 B/op).
+- Measurement (`%TEMP%\scdb-u13probe`: 2,000-row legacy variable-length docs fixture, 1,000 canonical UPDATE
+  statements after a 200-op warm-up, `GC.GetAllocatedBytesForCurrentThread`; before = worktree at `175ef899`):
+  - `ExecuteBatchSQL`: **1,179.3 → 707.8 B/op (−471.5 B/op, −40.0 %)**; deterministic across 3 reps; time ~4.8 → ~4.0 ms.
+  - `ExecuteBatchPrepared`: **786.9 → 411.0 B/op (−375.9, −47.8 %)**; time ~4.5 → ~2.7 ms.
+  - Profiled dual-mode (`SHARPCOREDB_MAIN_PROFILE_UPDATE=1`, 1 warm-up + 1 rep): `parse` stage **487 → 175 B/op
+    (−312, −64.1 %)** on the measured rep (warm-up pass 552 → 267); `row-locate-index` **279 → 127 B/op (−152,
+    −54.5 %)**; `op-setup` **24 → 0 B/op**; `in-place-patch` 0 → 0 (U2).
+- Verification: build 0 errors; focused classes 200 / 0 failed; full core suite **4,242 / 0 failed / 0 errors /
+  1 skipped** (4,230 before + the 12 new tests). Gate: run 1 **FAILED** on the untouched `raw READ` cell
+  (capability 1.55×; the box showed ~32 % background CPU and UPDATE capabilities read 0.76×/0.80× ok); run 2
+  **GATE PASSED** — raw INSERT 1.35× `watch` · raw READ 1.35× `watch` · raw UPDATE 1.36× `watch` · raw DELETE
+  1.04× ok · default INSERT 1.11× ok · default READ 1.33× `watch` · default UPDATE **0.84×** ok (397,393) ·
+  default DELETE 1.02× ok.
+- NEXT: audit #9 (`SearchValues<char>` / `FrozenSet<string>` — measure first), audit #10 backup integrity
+  (SHA-256 per backup payload + verify before restore), audit #11 sealed-artifact store; INSERT/READ stage
+  profiling remains open; owner-only items unchanged.
