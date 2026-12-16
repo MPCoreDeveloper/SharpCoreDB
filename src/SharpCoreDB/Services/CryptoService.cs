@@ -64,8 +64,54 @@ public sealed class CryptoService : ICryptoService, IDisposable
     /// The outer dictionary's key is the caller-independent key COPY (see <see cref="GetCipher"/>): the
     /// structural comparer must never be able to match an entry built from a mutated array.
     /// </summary>
-    private readonly ConcurrentDictionary<byte[], ConcurrentDictionary<int, AesGcm>> _ciphers =
+    private readonly ConcurrentDictionary<byte[], CipherBucket> _ciphers =
         new(KeyComparer.Instance);
+
+    /// <summary>
+    /// Bumped by <see cref="Dispose"/>; the thread-static fast path in <see cref="GetCipher"/> compares it so a
+    /// cipher disposed on any thread is never handed out again.
+    /// </summary>
+    private long _cipherGeneration;
+
+    /// <summary>
+    /// PERF (U4, 2026-12-16): single-entry per-thread fast path for <see cref="GetCipher"/>. The dictionary
+    /// path hashes the key bytes structurally on every call (measured 69.5 ns/call on the crypto probe against
+    /// 3.4 ns for a reference check) and the storage layer calls Encrypt/Decrypt once per record, so the last
+    /// (service, key, generation, cipher) is remembered on the thread. The key bytes are still compared
+    /// structurally against the bucket's own key copy, so a mutated key array can never reuse the old cipher —
+    /// the same contract the dictionary documents — and the generation check keeps a disposed cipher from
+    /// being returned after <see cref="Dispose"/>. The reference retains at most one service/key snapshot per
+    /// thread (bounded, and cleared on the disposing thread in <see cref="Dispose"/>).
+    /// </summary>
+    [ThreadStatic]
+    private static CryptoService? _tlsCipherService;
+
+    /// <summary>The key-copy snapshot the thread-static cipher was built from (see <see cref="GetCipher"/>).</summary>
+    [ThreadStatic]
+    private static byte[]? _tlsCipherKey;
+
+    /// <summary>The last cipher this thread resolved (see <see cref="GetCipher"/>).</summary>
+    [ThreadStatic]
+    private static AesGcm? _tlsCipher;
+
+    /// <summary>The generation the thread-static cipher belongs to (see <see cref="_cipherGeneration"/>).</summary>
+    [ThreadStatic]
+    private static long _tlsCipherGeneration;
+
+    /// <summary>
+    /// One key's per-thread ciphers plus the key-copy snapshot the thread-static fast path compares against.
+    /// </summary>
+    private sealed class CipherBucket
+    {
+        internal CipherBucket(byte[] keyCopy)
+        {
+            KeyCopy = keyCopy;
+        }
+
+        internal byte[] KeyCopy { get; }
+
+        internal ConcurrentDictionary<int, AesGcm> ByThread { get; } = new();
+    }
 
     /// <summary>
     /// Gets a value indicating whether AES hardware acceleration (AES-NI) is available.
@@ -259,17 +305,30 @@ public sealed class CryptoService : ICryptoService, IDisposable
     /// <summary>Releases the cached ciphers (each holds a native key handle) for every key and thread.</summary>
     public void Dispose()
     {
-        foreach (var byThread in _ciphers.Values)
-        {
-            foreach (var cipher in byThread.Values)
-            {
-                cipher.Dispose();
-            }
+        // Invalidate every thread's fast path before disposing the handles: a thread that still holds the
+        // old (service, key, cipher) triple must fall back to the dictionary (now empty) and build a fresh
+        // cipher instead of using a disposed one. The TLS fields of OTHER threads cannot be cleared from
+        // here; the generation makes them harmless (and the reference is overwritten on their next call).
+        Interlocked.Increment(ref _cipherGeneration);
 
-            byThread.Clear();
+        foreach (var bucket in _ciphers.Values)
+        {
+            DisposeBucket(bucket);
         }
 
         _ciphers.Clear();
+        ClearThreadCachedCipher(this);
+    }
+
+    /// <summary>Disposes the per-thread ciphers of one key bucket (extracted so the TLS helpers stay static).</summary>
+    private static void DisposeBucket(CipherBucket bucket)
+    {
+        foreach (var cipher in bucket.ByThread.Values)
+        {
+            cipher.Dispose();
+        }
+
+        bucket.ByThread.Clear();
     }
 
     /// <summary>Draws a fresh 64-bit nonce prefix from the OS CSPRNG.</summary>
@@ -300,26 +359,72 @@ public sealed class CryptoService : ICryptoService, IDisposable
     /// </summary>
     private AesGcm GetCipher(byte[] key)
     {
-        if (!_ciphers.TryGetValue(key, out var byThread))
+        // U4 fast path: same service, same generation, same key bytes → reuse the cipher without touching
+        // either ConcurrentDictionary. Structural comparison (not ReferenceEquals) keeps the mutation
+        // contract: a key array changed in place is a different key and must get a different cipher.
+        if (TryGetThreadCachedCipher(this, key) is { } fastCipher)
+        {
+            return fastCipher;
+        }
+
+        if (!_ciphers.TryGetValue(key, out var bucket))
         {
             var keyCopy = (byte[])key.Clone();
-            byThread = _ciphers.GetOrAdd(keyCopy, static _ => new ConcurrentDictionary<int, AesGcm>());
+            bucket = _ciphers.GetOrAdd(keyCopy, static k => new CipherBucket(k));
         }
 
         int threadId = Environment.CurrentManagedThreadId;
-        if (byThread.TryGetValue(threadId, out var cached))
+        if (!bucket.ByThread.TryGetValue(threadId, out var cached))
         {
-            return cached;
+            var created = new AesGcm(key, CryptoConstants.GCM_TAG_SIZE);
+            cached = bucket.ByThread.GetOrAdd(threadId, created);
+            if (!ReferenceEquals(cached, created))
+            {
+                created.Dispose(); // the entry already existed (managed thread ids are reused after a thread dies)
+            }
         }
 
-        var created = new AesGcm(key, CryptoConstants.GCM_TAG_SIZE);
-        var stored = byThread.GetOrAdd(threadId, created);
-        if (!ReferenceEquals(stored, created))
+        SetThreadCachedCipher(this, bucket.KeyCopy, cached);
+        return cached;
+    }
+
+    /// <summary>
+    /// Reads the calling thread's single-entry cipher cache for <paramref name="owner"/>; null on any miss
+    /// (other service, other generation after a Dispose, or different key bytes).
+    /// </summary>
+    private static AesGcm? TryGetThreadCachedCipher(CryptoService owner, byte[] key)
+    {
+        if (ReferenceEquals(_tlsCipherService, owner) &&
+            _tlsCipherGeneration == Volatile.Read(ref owner._cipherGeneration) &&
+            _tlsCipherKey is { } cachedKey &&
+            key.AsSpan().SequenceEqual(cachedKey) &&
+            _tlsCipher is { } fastCipher)
         {
-            created.Dispose(); // the entry already existed (managed thread ids are reused after a thread dies)
+            return fastCipher;
         }
 
-        return stored;
+        return null;
+    }
+
+    /// <summary>Publishes the resolved cipher as this thread's fast-path entry for <paramref name="owner"/>.</summary>
+    private static void SetThreadCachedCipher(CryptoService owner, byte[] keyCopy, AesGcm cipher)
+    {
+        _tlsCipherService = owner;
+        _tlsCipherKey = keyCopy;
+        _tlsCipher = cipher;
+        _tlsCipherGeneration = Volatile.Read(ref owner._cipherGeneration);
+    }
+
+    /// <summary>Drops this thread's fast-path entry when it belongs to <paramref name="owner"/>.</summary>
+    private static void ClearThreadCachedCipher(CryptoService owner)
+    {
+        if (ReferenceEquals(_tlsCipherService, owner))
+        {
+            _tlsCipherService = null;
+            _tlsCipherKey = null;
+            _tlsCipher = null;
+            _tlsCipherGeneration = 0;
+        }
     }
 
     /// <summary>Structural equality over the full key bytes — no fingerprinting, so no false match.</summary>

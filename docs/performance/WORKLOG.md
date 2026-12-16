@@ -6381,3 +6381,38 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
 
 - NEXT: (1) implement **U4** then **U2** (measure dual-mode + gate; allocation canaries); (2) then the
   P2-class U1/U3; (3) U5/D1; (4) audit #9/#10/#11 remain. No code changed in this session.
+### 2026-12-16 (session 99) — U4 implemented: single-entry thread-static cipher cache + cached encrypt decision
+
+- Session: 99 — owner instruction: "ja doe U4" (the first-ranked work item of the session-98 investigation).
+- Changed:
+  - `src/SharpCoreDB/Services/CryptoService.cs`: `_ciphers` now stores a `CipherBucket` (key copy + per-thread
+    `AesGcm` map); `GetCipher` has a single-entry `[ThreadStatic]` fast path (service reference + generation +
+    structural key-byte compare + cipher) that skips both `ConcurrentDictionary` lookups. `Dispose` bumps
+    `_cipherGeneration` before disposing handles (invalidating every thread's fast path) and clears the
+    disposing thread's entry.
+  - `src/SharpCoreDB/Services/Storage.Append.cs`: `ShouldEncryptWrites` remembers the last (path, decision)
+    pair (`_lastEncryptDecision`, immutable `EncryptDecision`, `Volatile.Read/Write`) instead of a
+    `ConcurrentDictionary.GetOrAdd` on every record write in the default (encrypted) posture.
+  - `tests/SharpCoreDB.Tests/CryptoServiceNonceTests.cs`: three new tests — a mutated key array must not reuse
+    the cipher built from the old bytes; two services alternating on one thread keep their own ciphers;
+    `Dispose` then `Encrypt` on the same thread rebuilds the cipher instead of returning a disposed handle.
+- Measurement (`%TEMP%\scdb-cryptoprobe`, 175 B payload, 200,000 iterations, same-process A/B: hot path vs
+  alternating two services so every call takes the dictionary path the fast path replaces):
+  - Encrypt: hot 332–342 ns vs alt 375–439 ns → **−52…−97 ns/call (−14…−22 %)**
+  - Decrypt: hot 289–302 ns vs alt 347–374 ns → **−51…−72 ns/call (−14…−19 %)**
+  - Probe baseline before the change: Encrypt 532 ns/op, Decrypt 423 ns/op; AES-GCM floor (one `AesGcm`, no
+    allocation) 292–308 / 330–350 ns; the two `GetCipher` lookups alone 60–70 ns/op vs 3.4 ns reference check.
+  - Where it lands: the default-arm UPDATE path calls Decrypt once (locate) and Encrypt once (engine write)
+    per row → ~100–170 ns of the ~6.4 µs default-arm update (the 13 % raw→default gap was 0.72 µs).
+- Verification: `dotnet build tests/SharpCoreDB.Tests/SharpCoreDB.Tests.csproj -c Release` **0 errors**; full
+  core suite **4330 / 0 failed / 0 errors / 17 skipped** (the documented CI/perf skips); targeted classes 32/0
+  (`CryptoServiceNonceTests` 8, `EncryptionCryptoTests` 12, `AesGcmEncryptionNonceTests` 4,
+  `KnownIssuesFixTests` 8). Gate after U4: **GATE PASSED**, 8/8 capability `ok` — raw INSERT 0.95× · raw READ
+  1.05× · raw UPDATE 1.01× · raw DELETE 1.01× · default INSERT 1.02× · default READ 1.09× · default UPDATE
+  **1.06×** (312,908) · default DELETE 0.91× (174,654). A 2-rep `--dual-mode` run was not attributable
+  (raw/default UPDATE 0.78–1.11×, DELETE 3.37× — the documented mode), so the probe A/B is the measurement.
+  Worklog/report: `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` U4 status line updated.
+- NEXT: U2 (in-place patch: drop the per-update `int[]` offsets and second record copy); then U1/U3
+  (classifier dictionary/strings + locate set-up) and U5/D1 (snapshot threshold + pooled buffer).
+  `AesGcmEncryption.Cipher` has the same per-call thread-dictionary lookup on the page-based/SingleFile path
+  and is a candidate for the same treatment if that path needs it.

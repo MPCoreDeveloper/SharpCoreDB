@@ -116,6 +116,9 @@ plus the 12.6 MB whole-file snapshot.
   the locate; the DELETE default gap shares the same crypto helpers. Small, testable (allocation probe + gate).
 - **Risk:** security-sensitive — keep the one-cipher-per-(key, thread) invariant the class documents
   (dotnet/runtime#53320). Tests: `CryptoServiceNonceTests`, encryption/at-rest suites.
+- **Status (2026-12-16, session 99):** implemented. Hot-vs-dictionary A/B on the crypto probe:
+  Encrypt −52…−97 ns/call (−14…−22 %), Decrypt −51…−72 ns/call (−14…−19 %); full core suite 4330 / 0 failed
+  / 0 errors / 17 skipped; gate PASSED with 8/8 capability `ok` (`default UPDATE` 1.06×, `raw INSERT` 0.95×).
 
 ### U2 — In-place patch: drop the per-update `int[]` and the second record copy (LOW–MEDIUM risk)
 - **Where:** `Table.Serialization.cs:388-435` (`TryOverwriteFieldsInPlaceActual`), `:340-379`
