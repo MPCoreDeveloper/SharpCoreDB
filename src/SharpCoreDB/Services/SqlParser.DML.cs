@@ -1255,8 +1255,7 @@ public partial class SqlParser
         else if (selectClause.Contains("COUNT(", StringComparison.OrdinalIgnoreCase) ||
                  selectClause.Contains("SUM(", StringComparison.OrdinalIgnoreCase) ||
                  selectClause.Contains("AVG(", StringComparison.OrdinalIgnoreCase) ||
-                 selectClause.Contains("MAX(", StringComparison.OrdinalIgnoreCase) ||
-                 selectClause.Contains("MIN(", StringComparison.OrdinalIgnoreCase))
+                 HasMinMaxAggregate(selectClause))
             return ExecuteAggregateQuery(selectClause, parts);
 
         // ✅ Handle derived tables (subqueries in FROM): the first token after FROM is "(".
@@ -3294,6 +3293,34 @@ public partial class SqlParser
         => function + @"\(\s*(?:[\[`""]?\w+[\]`""]?\s*\.\s*)?[\[`""]?([a-zA-Z_]\w*)[\]`""]?\s*\)";
 
     /// <summary>
+    /// Whether the select list calls MIN or MAX with one argument, the aggregate. With two or more they are SQLite's
+    /// scalar functions, the least and greatest of their arguments per row: routed as aggregates, <c>SELECT min(id, 5)
+    /// FROM t</c> returned no row.
+    /// </summary>
+    /// <param name="selectClause">The text between SELECT and FROM.</param>
+    private static bool HasMinMaxAggregate(string selectClause)
+    {
+        foreach (var name in (ReadOnlySpan<string>)["MIN(", "MAX("])
+        {
+            int at = 0;
+            while ((at = selectClause.IndexOf(name, at, StringComparison.OrdinalIgnoreCase)) >= 0)
+            {
+                int open = at + name.Length - 1;
+                bool isCall = at == 0 || !(char.IsLetterOrDigit(selectClause[at - 1]) || selectClause[at - 1] is '_' or '.');
+                int close = FindClosingParenthesis(selectClause, open);
+                if (isCall && (close < 0 || SqlInPredicate.SplitTopLevelComma(selectClause[(open + 1)..close]).Count <= 1))
+                {
+                    return true;
+                }
+
+                at = open + 1;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Executes aggregate query (COUNT, SUM, AVG, MAX, MIN).
     /// </summary>
     private List<Dictionary<string, object>> ExecuteAggregateQuery(string selectClause, string[] parts)
@@ -4454,9 +4481,8 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
                 long l => Math.Sign(l),
                 _ => 0
             }) : null,
-            "MIN" => args.Length == 2 ? EvalMinMax(args, isMin: true) : null,
-            "MAX" => args.Length == 2 ? EvalMinMax(args, isMin: false) : null,
-            // CEIL, FLOOR, MOD, POW, SQRT, CHAR, UNICODE and UNHEX are the shared evaluator's, below, so both paths agree.
+            // CEIL, FLOOR, MOD, POW, SQRT, CHAR, UNICODE, UNHEX and the scalar MIN and MAX are the shared evaluator's, below,
+            // so both paths agree.
             "RANDOM" => (object?)Random.Shared.NextInt64(),
             // NULL for a function another path answers (an aggregate here is the caller's); refused when none does.
             _ => SqlScalarExpression.TryInvokeScalarFunction(name, args, out var shared) ? shared
@@ -4519,15 +4545,6 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             return (object?)(idx >= 0 ? idx + 1 : 0);
         }
         return (object?)0;
-    }
-
-    private static object? EvalMinMax(object?[] args, bool isMin)
-    {
-        var a = ToDouble(args[0]);
-        var b = ToDouble(args[1]);
-        if (a is not null && b is not null)
-            return (object?)(isMin ? Math.Min(a.Value, b.Value) : Math.Max(a.Value, b.Value));
-        return args[0];
     }
 
     /// <summary>
