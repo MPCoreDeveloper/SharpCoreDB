@@ -5,6 +5,7 @@
 
 namespace SharpCoreDB.Services;
 
+using System.Globalization;
 using SharpCoreDB.DataStructures;
 using SharpCoreDB.Interfaces;
 
@@ -231,6 +232,19 @@ public partial class SqlParser
             DataType.Blob when value is byte[] => value,
             DataType.Guid when value is Guid => value,
             DataType.DateTime when value is DateTime => value,
+            // A TEXT column holds the invariant literal text the binder would have rendered — the temporal formats are
+            // the ones SqlLiteralFormatter writes (a culture-formatted date in a TEXT column is what that replaces),
+            // a bool is 1/0 and anything else its invariant text.
+            DataType.String => value switch
+            {
+                string text => text,
+                DateTime dateTime => dateTime.ToString(SqlLiteralFormatter.DateTimeFormat, CultureInfo.InvariantCulture),
+                DateTimeOffset offset => offset.ToString(SqlLiteralFormatter.DateTimeOffsetFormat, CultureInfo.InvariantCulture),
+                DateOnly day => day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                TimeOnly clock => clock.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture),
+                bool flag => flag ? "1" : "0",
+                _ => SqlLiteralFormatter.Invariant(value),
+            },
             _ => ConvertComputedSetValue(value, type) ?? DBNull.Value,
         };
     }
