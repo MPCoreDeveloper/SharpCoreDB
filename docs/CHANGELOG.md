@@ -143,6 +143,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`changes()`, `total_changes()` and `last_insert_rowid()` answer with a `FROM` too (#718).** They lived only in the
+  no-FROM path, so with a table `SELECT last_insert_rowid() FROM t` returned every column of the scanned row (the hidden
+  row key included) and `WHERE changes() IS NOT NULL` matched nothing. The three now live in the shared evaluator
+  (`SqlScalarExpression`) and read the parser the statement runs on, which `SqlScalarExpression.UseConnection` makes
+  available for the length of a statement that names one of them; outside a statement they answer NULL. Tests:
+  `ConnectionFunctionTests`.
+- **A `SELECT` without `FROM` answers an aggregate over its single row (#719).** `SELECT sum(1)`, `SELECT avg(2)`,
+  `SELECT count(*), sum(2)` and the scalar `SELECT min(1, 5)` returned no row (the aggregate routing reads a table) and
+  `SELECT group_concat('a')` was a syntax error on the strict AST parser. A no-FROM SELECT is now answered by
+  `ExecuteSelectLiteralQuery` before that routing, and the string aggregates go to the AST path only when the statement
+  has a `FROM`; in the literal path an aggregate is its value over that single row (`count(*)` is 1, `sum(x)` is x as a
+  number, `total(x)`/`avg(x)` a real, …). Tests: `AggregateWithoutFromTests`.
+- **`CURRENT_TIMESTAMP`, `CURRENT_DATE` and `CURRENT_TIME` answer on every path (#720).** They worked only in a SELECT
+  without `FROM`; the select list (single table, JOIN and AST), a `WHERE` in directory storage and a `WHERE` in
+  single-file storage read them as a column ("no such column: current_timestamp" / no row). Each path now evaluates the
+  keyword through `SqlScalarExpression` — UTC text, as SQLite answers it. Tests: `CurrentTimeKeywordTests`.
+- **`min` and `max` with two or more arguments are the scalar functions with a `FROM` (#721).** Any `MIN(`/`MAX(` in the
+  select list sent the statement to the aggregate path, which reads a one-column call, so `SELECT min(id, 5) FROM t`
+  returned no row; the AST path's own `EvalMinMax` made every number a real and answered NULL for a third argument.
+  Only a one-argument call is routed as an aggregate now (`HasMinMaxAggregate`), and the scalar forms reach the shared
+  evaluator, whose `EvalMinMax` copy is removed. Tests: `ScalarMinMaxTests`.
+- **`glob()`, `like()` and `total()` answer as SQLite's functions (#722).** On the string path `SELECT glob('a*', name)
+  FROM t` returned the scanned rows, `SELECT like('a%', 'abc')` the call's own text, `WHERE glob('a*', name)` was "WHERE
+  predicate is not supported" and `SELECT total(id) FROM t` returned the scanned rows (the AST path NULL per row).
+  `glob()` and `like()` (with SQLite's optional escape) are in the shared evaluator's function set — 1, 0 or NULL on the
+  string and AST paths alike — with a new single-pattern matcher `SqlGlobPattern` (`*`, `?`, `[set]`, ranges, `[^…]`,
+  case-sensitive), and the aggregate `total(x)` is answered as a real (`0.0` over no rows). Tests:
+  `GlobLikeTotalFunctionTests`.
+- **The AST path reads arithmetic, concatenation and a comparison as a select item (#723).** On a statement with a
+  subquery, a set operation or a typed parameter, `SELECT id + 1`, `id * 2 - 1`, `(id + 1) * 2`, `-id`,
+  `name || 'x'`, `SELECT id = 1 AS v`, `==` and `WHERE id + 1 = 2` were syntax errors ("Unexpected trailing content") or
+  "Expression type 'BinaryExpressionNode' is not supported for value extraction"; the string path answered them all
+  already. The parser now has the comparison layer over `||`, then `* / %`, then `+ -`, unary sign and `==` (a sign in
+  front of a number stays the literal's own, #711), and the AST executor evaluates the same way. Tests:
+  `AstSelectExpressionTests`. The negative-literal math cases #710 had to leave out of its AST theory now run there
+  too (#717).
 - **A call to a function the engine has nowhere now raises SQLite's `no such function` (#709).** `SELECT no_such_fn(id)
   FROM t` answered every column of every row, `SELECT format_type(23, -1)` answered the text `format_type(23, -1)`, and
   `WHERE no_such_fn(name) = 'a'` matched nothing — each evaluator answered the functions it knows and handed the rest
