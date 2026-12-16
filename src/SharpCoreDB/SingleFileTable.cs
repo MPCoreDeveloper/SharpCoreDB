@@ -2761,10 +2761,12 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             trimmed.Contains("LIKE", StringComparison.OrdinalIgnoreCase) ||
             trimmed.Contains("BETWEEN", StringComparison.OrdinalIgnoreCase) ||
             trimmed.Contains(" IS ", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.Contains('('))
+            trimmed.Contains('(') ||
+            trimmed.Contains("CURRENT_", StringComparison.OrdinalIgnoreCase))
         {
             // A parenthesis means a function or other computed operand (strftime('%Y', at) = '2026'): compiled here it
-            // became a lookup of a column literally named "strftime('%Y', at)" and matched no row.
+            // became a lookup of a column literally named "strftime('%Y', at)" and matched no row. CURRENT_DATE and its
+            // kin are computed operands without one.
             return null;
         }
 

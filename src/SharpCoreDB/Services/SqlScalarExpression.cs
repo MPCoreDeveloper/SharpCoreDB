@@ -86,9 +86,10 @@ internal static class SqlScalarExpression
     internal static bool TryEvaluateCondition(Dictionary<string, object> row, string condition, out bool result)
     {
         result = false;
-        if (string.IsNullOrWhiteSpace(condition) || condition.IndexOf('(') < 0)
+        if (string.IsNullOrWhiteSpace(condition) ||
+            (condition.IndexOf('(') < 0 && !condition.Contains("CURRENT_", StringComparison.OrdinalIgnoreCase)))
         {
-            return false;   // every computed operand this evaluator handles contains a parenthesis
+            return false;   // every computed operand this evaluator handles contains a parenthesis, or is a CURRENT_* keyword
         }
 
         var compiled = GetOrAdd(ConditionCache, condition, static c => ConditionCompiler.Compile(c));
