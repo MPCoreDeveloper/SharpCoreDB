@@ -1,0 +1,216 @@
+# UPDATE regression and CRUD improvement investigation
+
+> Date: 2026-12-16 (session 98) · Branch: `master` @ `63b53ed0` · SDK 11.0.101 / runtime 11.0.1 · Windows 10.0.26300, 12 cores
+> Status: **investigation only — no code changed by this document.** Every number names the command or the
+> file/line it came from; follow-up work items are ranked in §5.
+
+## 1. The question, and the short answer
+
+**Question (owner, 2026-12-16):** how do we roll back or improve the UPDATE regression — and, while we are at it,
+is there improvement room in every CRUD operation?
+
+**Answer: no reproducible code regression exists on the UPDATE path.** The gate's single `REGRESSED` verdict was
+the documented per-rep `default UPDATE` mode: run 1 read capability `default UPDATE` **1.60×** (332,458 → 208,287,
+its three reps 195,908 / 182,738 / 208,287 carried no fast-mode rep, run spread 3.30×), the confirmation re-run
+**PASSED** with 8/8 capability `ok` — `default UPDATE` **1.10×** (302,357) and the other seven cells 1.03–1.11×,
+`raw UPDATE` 1.34× `watch`. That is the same band and the same FAILED/PASSED shape the worklog recorded before
+this week's changes (session 90: run 1 1.56–1.61× → run 2 1.10×; session 93: 1.31× `watch`). `default UPDATE`
+has read 1.04× (2026-11-30) → 1.31× `watch` (2026-12-02/03) → 1.10× (2026-12-16) against one fixed baseline,
+and nothing in the two 2026-12-16 change sets (PR #725 / #727) touches the UPDATE path (hash, compression,
+lock type, stackalloc hoist, dead-code removal, build props). The benchmark harness itself did not change the
+default-arm UPDATE workload since the baseline (`git diff e0047eb9..HEAD -- Program.cs` — the UPDATE hunks add
+the batch prepared/DELETE shapes and the gate's best-of-reps statistic, not the docs-arm statements or loop).
+
+**But there is a real cost structure to attack.** The profile below attributes default-arm UPDATE to its stages
+and per-op allocations: the parse/classifier (487 B/op), the hash-index locate (279 B/op), the in-place patch
+(175 B/op) and the at-rest encryption in engine-write (246 B/op, 13 % slower than the raw arm) — plus one
+whole-file snapshot allocation per batch (12.6 MB on the 100k-row fixture). §5 lists the candidates with their
+expected gain and risk; §6 surveys INSERT, READ and DELETE.
+
+## 2. Gate evidence (2026-12-16, baseline committed 2026-11-12)
+
+Capability = best-of-reps (the statistic the verdict uses; the baseline carries `rawBest`/`defaultBest`).
+
+| capability metric | baseline | run 1 (best) | ratio | run 2 (best) | ratio |
+|---|---|---|---|---|---|
+| raw INSERT | 213,624 | 223,191 | 0.96× ok | 199,618 | 1.07× ok |
+| raw READ | 189,046 | 181,917 | 1.04× ok | 171,458 | 1.10× ok |
+| raw UPDATE | 477,824 | 412,716 | 1.16× ok | 357,445 | 1.34× **watch** |
+| raw DELETE | 552,971 | 540,000 | 1.02× ok | 498,626 | 1.11× ok |
+| default INSERT | 193,369 | 168,077 | 1.15× ok | 187,280 | 1.03× ok |
+| default READ | 147,968 | 131,565 | 1.12× ok | 141,877 | 1.04× ok |
+| default UPDATE | 332,458 | 208,287 | **1.60× REGRESSED** | 302,357 | **1.10× ok** |
+| default DELETE | 158,846 | 154,403 | 1.03× ok | 152,984 | 1.04× ok |
+
+- Run 1's rep spreads: raw I 1.24× · R 1.42× · U 1.92× · D 3.30×; default I 1.04× · R 1.28× · U 1.14× · D 1.04×
+  — raw UPDATE `390,824 / 214,916 / 412,716` is the documented mode, and default UPDATE's three reps never
+  reached the fast mode in that run. Run 2's default UPDATE reps `163,945 / 215,743 / 302,357` did.
+- Run 2 ratios match session 93's gate (2026-12-02/03: raw INSERT 1.04× · raw READ 1.07× · raw UPDATE 1.12× ·
+  raw DELETE 1.08× · default INSERT 1.05× · default READ 1.03×), so the tree behaves like it did two weeks ago.
+- Quiet check (`scripts/quiet-machine.ps1`) showed one finding: `WSearch` (the standing, privilege-limited one
+  that has never blocked a gate verdict); the build servers were shut down before the runs.
+- Worklog record: `docs/performance/WORKLOG.md` session 97; raw outputs kept in `%TEMP%` only (not repo files).
+
+## 3. UPDATE cost model (dual-mode profiled run, 2026-12-16)
+
+Command: `SHARPCOREDB_MAIN_PROFILE_UPDATE=1 SHARPCOREDB_PHASE_DIAG=1 SHARPCOREDB_BENCH_REPS=1
+SHARPCOREDB_WARMUP_REPS=1 dotnet run -c Release --no-build -- --dual-mode`.
+
+**Measured rep, raw vs default (one paired rep):**
+
+| op | raw (`NoEncryptMode=true`) | default (encrypted) | raw/default |
+|---|---|---|---|
+| INSERT | 197,612 | 171,058 | 1.16× |
+| READ | 109,894 | 111,028 | 0.99× |
+| UPDATE | 175,625 (5.69 µs/op) | 156,065 (6.41 µs/op) | **1.13×** |
+| DELETE | 305,056 | 132,997 | **2.29×** |
+
+**UPDATE stages (WritePathProfiler, profiler ON — shares are indicative, not gate-verdict numbers):**
+
+| stage | raw ms (%) | raw B/op | default ms (%) | default B/op |
+|---|---|---|---|---|
+| parse | 24.9 (44.9 %) | 487 | 9.4 (14.6 %) | 487 |
+| row-locate-index | 12.1 (21.8 %) | 279 | 13.2 (20.5 %) | 279 |
+| engine-write | 3.6 (6.5 %) | 94 | **22.1 (34.3 %)** | **246** |
+| in-place-patch | 4.1 (7.4 %) | 175 | 7.5 (11.6 %) | 175 |
+| row-snapshot | 3.2 (5.9 %) | 9.9 MB / 1 call | 4.7 (7.4 %) | 12.6 MB / 1 call |
+| commit (+overwrites) | 2.3 (4.2 %) | 720 KB / 1 call | 2.8 (4.3 %) | 552 KB / 1 call |
+| op-setup | 1.6 (2.9 %) | 24 | 0.8 (1.2 %) | 24 |
+| classify | 0.2 (0.4 %) | 0 | 0.2 (0.3 %) | 0 |
+
+`parse` is 10,000 calls (the batch classifier, once per statement) and varied 9–25 ms between the two arms of
+the same rep — read its share as "the largest single raw-arm cost, 15–45 %"; `row-locate-index`,
+`in-place-patch` and `engine-write` are 10,000 calls each; `row-snapshot` and `commit` are ONE call per batch.
+Per-op allocation in the default arm is ≈ **1.2 KB/update** (487 + 279 + 175 + 246 + 24), ≈ 12 MB per 10k batch
+plus the 12.6 MB whole-file snapshot.
+
+## 4. Why the default arm pays 13 % more on UPDATE (and 2.29× on DELETE)
+
+- `Table.CRUD.cs:2936-2938` calls `AppendOnlyEngine.TryUpdateInPlaceSameLength` → `Storage.Append.cs:766-774`
+  `OverwriteRecordAtSameLength`: `ShouldEncryptWrites(path)` (a `ConcurrentDictionary.GetOrAdd` per call,
+  `Storage.Append.cs:118-129`) → `EncryptRecord` → `CryptoService.Encrypt` (`CryptoService.cs:150-190`).
+- `CryptoService.Encrypt` allocates the ciphertext array (record + 28 B nonce/tag — the 246 vs 94 B/op delta)
+  and resolves its `AesGcm` through `GetCipher(key)` (`CryptoService.cs:301-324`): a `ConcurrentDictionary`
+  lookup keyed by `byte[]` with a structural `KeyComparer` (`HashCode.AddBytes` over the 32-byte key per call,
+  `CryptoService.cs:326-340`) and then a nested per-thread dictionary lookup — on every Encrypt **and** every
+  Decrypt (the locate decrypts the record for the patch: `Table.CRUD.cs::TrySlicePayloadFromFile`,
+  `:4795-4805`). A nonce counter (`Interlocked.Increment`) and `BufferOrWriteOverwriteInPlace`'s
+  `lock (appendLock)` + two dictionary lookups (`Storage.Append.cs:696-731`) follow per record.
+- The profiler's `engine-write` difference (3.6 ms → 22.1 ms) is that chain; the raw arm only copies bytes.
+- DELETE's `engine-write` is one call per batch (0.3 MB), so its 2.29× default gap is NOT encryption of the
+  delete itself: the DELETE profile (`SHARPCOREDB_MAIN_PROFILE_DELETE=1`) attributes it to `parse` (222 B/op,
+  10,000 calls) and `commit` (4.1–11.6 ms, **10.0–13.3 MB per batch** — the delete resolution's whole-file
+  snapshot, `Table.CRUD.cs:4251` / `4728`, the same 32 MB-capped pattern as UPDATE's `row-snapshot`).
+
+## 5. Improvement candidates (ranked by expected gain / risk)
+
+### U4 — CryptoService: cache the per-thread cipher per key; resolve the encrypt decision once (LOW risk, best first step)
+- **Where:** `CryptoService.GetCipher` (`CryptoService.cs:301-324`), `KeyComparer.GetHashCode`
+  (`CryptoService.cs:330-340`), `Storage.Append.cs:118-129` (`ShouldEncryptWrites`), `:766-774`.
+- **What:** every Encrypt/Decrypt does a `ConcurrentDictionary` lookup on a 32-byte `byte[]` key (structural
+  hash built with `HashCode` per call) plus a nested thread-id lookup. A single-entry thread-static cache
+  keyed by `(instance, key reference)` removes both lookups from the 10,000-op loop while keeping the existing
+  cache for misses and key rotation (a rotated key is a new array instance). `ShouldEncryptWrites` is decided
+  once per file and can be cached in a field on first use instead of a `ConcurrentDictionary.GetOrAdd` per op.
+- **Expected:** a material cut of the 13 % default-vs-raw UPDATE tax and of the per-record decrypt/encrypt in
+  the locate; the DELETE default gap shares the same crypto helpers. Small, testable (allocation probe + gate).
+- **Risk:** security-sensitive — keep the one-cipher-per-(key, thread) invariant the class documents
+  (dotnet/runtime#53320). Tests: `CryptoServiceNonceTests`, encryption/at-rest suites.
+
+### U2 — In-place patch: drop the per-update `int[]` and the second record copy (LOW–MEDIUM risk)
+- **Where:** `Table.Serialization.cs:388-435` (`TryOverwriteFieldsInPlaceActual`), `:340-379`
+  (`ComputeActualColumnOffsets`), `Table.CRUD.cs:2930-2934`.
+- **What:** `ComputeActualColumnOffsets` allocates `new int[Columns.Count]` per update (`:343`), then
+  `TryOverwriteFieldsInPlaceActual` copies the whole record into `new byte[existingRow.Length]` (`:422-423`).
+  In the batch fast-patch path the source array (`rawData`, from `TrySlicePayloadFromFile` / `engine.Read`) is a
+  fresh per-op buffer, so a variant can write the patched fields into it in place (no second array, no copy);
+  the offsets walk can use a thread-static scratch buffer instead of an allocation. Keep the non-mutating
+  overload for the single-row path, whose `existingRecord` is still needed for `CaptureHashKeysAt` after a
+  failed in-place write.
+- **Expected:** the 175 B/op of `in-place-patch` drops to the result array only, or to zero for the owned
+  variant, plus the memcpy; pinned with an allocation canary.
+- **Risk:** buffer ownership must be explicit; tests: `SqlInPlaceUpdateTests`, `FixedWidthPatchTests`.
+
+### U1 — Update batch classifier: kill the per-statement dictionary + span→string copies (MEDIUM risk, biggest raw-arm lever)
+- **Where:** `Database.Batch.cs:852-1004` (`TryScanCanonicalDml` — five `.ToString()` at `:908,923,936,964,1002`),
+  `:1177-1230` (`TryParseUpdateForBatch` — `new Dictionary<string, object>` per statement at `:1204`),
+  `:1619-1686` (`ClassifyBatchStatements`), `Table.CRUD.cs:2596` (`UpdateMultipleCore` signature).
+- **What:** per statement the classifier allocates 5 strings, a `Dictionary<string,object>` (216–240 B) and a
+  boxed literal, then hands the tuple to `UpdateMultipleCore` — the plan's P2 description. Replace the
+  table/column lookups with span-based alternate lookups (`Dictionary<string,ITable>.GetAlternateLookup<
+  ReadOnlySpan<char>>()`, a span-based column-index lookup) so `table`, `setCol`, `whereCol` need no
+  materialised string; replace the per-op `Dictionary<string,object>` with a specialised single-assignment
+  struct for the classifier→core contract (keep the dictionary overload for public APIs).
+- **Expected:** up to ~250–300 B of the 487 B/op plus a large share of the `parse` stage (the largest raw-arm
+  cost, 15–45 %). This is the plan's P2 work — flag-gated and measured per its rails.
+- **Risk:** medium — full statement/parameter/type matrix; `IsComputedSetValue`, multi-column SET fallback,
+  quoted identifiers and the public `UpdateBatch` shape must stay byte-for-byte compatible.
+
+### U3 — Row locate: hoist the per-op key-column set-up, avoid the per-op `List` (MEDIUM risk)
+- **Where:** `Table.CRUD.cs:2652-2833` (`UpdateMultipleCore` loop: `EnsureAutoHashIndexRegistered`,
+  `EnsureIndexLoaded`, `Columns.IndexOf`, `CoerceStructuredKeyForHashLookup`, `updates.ContainsKey` and the
+  `hashIndexes` scan; `rows = []` at `:2796`; `TrySlicePayloadFromFile` per record).
+- **What:** the same key column is resolved for every op of a batch (10,000 times on the benchmark workload):
+  cache the resolved `(hashIndex, column index, type, coercion)` for the current key column and reuse it while
+  the column is unchanged; for the common single-match case avoid the per-op `List` allocation and the
+  `rows.Count` indirection. The per-record payload `byte[]` remains (the patch needs it) unless U2 mutates it
+  in place.
+- **Expected:** part of the 279 B/op and the per-op dictionary checks in `row-locate-index` (≈20 % both arms).
+- **Risk:** medium — every routing branch (PK fast path, hash index, `SelectInternal` fallback) must resolve
+  identically; the existing update tests cover these routes.
+
+### U5 / D1 — Whole-file snapshots: threshold for small batches and a pooled buffer (LOW–MEDIUM risk)
+- **Where:** `Table.CRUD.cs:4837-4850` (`TryLoadWholeFileForUpdatePatch`, used at `:2624`), `:4728-4740`
+  (`TryLoadWholeFileForRowAccess`, used at `:4251`), cap `WholeFileDeleteResolutionLimitBytes = 32 MB` (`:4726`).
+- **What:** both snapshots read the entire data file into a fresh `byte[]` per batch (9.9–12.6 MB on the
+  100k-row fixture; up to 32 MB cap). For the 10k-op gate batch it is amortised (5–7 % of UPDATE), but a small
+  batch — including `ExecuteBatchSQL` with one UPDATE/DELETE — still copies the whole file (up to 32 MB, a LOH
+  allocation) per call. Take the snapshot only when `operations.Count` exceeds a threshold (e.g. 64) and use a
+  pooled buffer (or a range-read-into-destination overload) so the large-array allocation is not per batch.
+- **Expected:** removes the small-batch cliff and the per-batch LOH churn; canary: allocation per 1-op batch.
+- **Risk:** low–medium; a threshold changes only which read path runs, not the result.
+
+### Smaller observations (not separately ranked)
+- `Database.Batch.cs:1197` calls `SqlParser.IsComputedSetValue` per statement (added after 2.1.3); it
+  short-circuits on `IsPlainSetLiteral`, so it is cheap for literals — re-check only if the parse stage is
+  attacked in U1.
+- `ShouldEncryptWrites` / `AreRecordsEncrypted` / `HasBufferedOverwriteAt` are per-op cache lookups inside the
+  loop (`Table.CRUD.cs:2801`, `Storage.Append.cs:118`) — fold into U4 where practical.
+- `commit` for UPDATE is small (4 %, 0.5–0.7 MB per batch) — leave alone.
+
+## 6. All-CRUD survey (same dual-mode run; raw = `NoEncryptMode=true`, default = encrypted)
+
+| operation | raw ops/s | default ops/s | raw/default | main cost (where measured) | improvement candidates |
+|---|---|---|---|---|---|
+| INSERT | 197,612 | 171,058 | 1.16× | phase diag: wall 506→585 ms, **GC pause 194–211 ms (≈38 %)**, gen0 28–30 / gen1 17–18 / gen2 4–5 per phase; the timed loop builds 100k dictionaries of 5 entries in the harness (`Program.cs:1770-1798`), which dominates that GC | engine-side per-row allocation is the plan's P1 canary (894 B/row); structural cuts are P2; the array-insert dial (`useArrayInsert`) exists in the harness for a fairer view |
+| READ | 109,894 | 111,028 | 0.99× | raw ≈ default (encryption is not paying here); 10k reads at 9.1 µs each; the harness allocates a `Dictionary<string,object?>` + `$"User{i}"` per read (`Program.cs:1812-1819`) — client-side cost is inside the window | profile the read path with the stage profiler before claiming; `SimpleSelectPlan`/zero-alloc struct path already exists |
+| UPDATE | 175,625 | 156,065 | **1.13×** | §3/§4: parse 487 B/op, row-locate-index 279 B/op, in-place-patch 175 B/op, engine-write 94→246 B/op (crypto), 12.6 MB snapshot/batch | **U4 → U2 → U1 → U3 → U5** (§5) |
+| DELETE | 305,056 | 132,997 | **2.29×** | parse 222 B/op, 10k calls; `commit` 4.1–11.6 ms with **10.0–13.3 MB/batch** (whole-file snapshot in the delete resolve, `Table.CRUD.cs:4251`), engine-write 1 call 0.3 MB | D1/U5 (snapshot threshold/pool); parse strings same as U1; re-check the default-arm gap with a non-profiled DELETE run |
+
+Across all four operations the same three levers recur: **per-statement string/dictionary allocation in the SQL
+batch classifier** (also the DELETE parse), **whole-file snapshots per batch** (LOH allocation), and
+**per-record crypto cache lookups** in the default (encrypted) posture.
+
+## 7. What to do next (proposed order) and caveats
+
+1. **No rollback needed** — the UPDATE "regression" is the documented measurement mode, confirmed by the re-run;
+   a baseline re-record is owner-only and would need a quiet box (only `WSearch` remains as a finding).
+2. **U4 first** (CryptoService single-entry thread cache + cached encrypt decision): small, isolated, attacks the
+   34 % default-arm engine-write share and the default DELETE gap. Measure with the dual-mode run and the gate.
+3. **U2** (in-place patch offsets/copy): isolated, allocation-canary proof, no routing change.
+4. **U1 + U3** (classifier dictionary/strings + locate set-up): the P2-class structural work; flag-gated per the
+   plan, full statement matrix, measured before shipping.
+5. **U5/D1** (snapshot threshold + pool): removes the small-batch cliff; low risk.
+6. **INSERT / READ**: profile with the stage tables first; do not act on the absolute ops/s without separating the
+   harness's own client-side allocations (dictionaries/strings) from engine work.
+
+**Caveats.** The stage report is taken with the profiler ON (`WritePathProfiler`) — shares are directional, not
+gate-verdict numbers; the profiler's own stamp/add runs inside the loop. All numbers are one machine (12 cores,
+Windows, WSearch running), one rep; the gate verdicts come from the 8-warm-up × 3-rep protocol, not this run.
+The comparative benchmark's SharpCoreDB arms run `NoEncryptMode=true` (plaintext raw-speed); the encrypted
+default posture is the gate's `default` arm and the dual-mode run. Do not turn these stage numbers into
+published ratios — quote the gate capability and comparative ladder ratios as session 97 recorded them.
+
+
+
+

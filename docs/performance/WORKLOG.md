@@ -6338,3 +6338,46 @@ Brotli 9,488 → 3,112 B/op and 332 → 171 µs; `ComputeHashCode` 0–8 % faste
   `SearchValues`/`FrozenSet` (measure first), #10 backup integrity, #11 sealed-artifact store; (3) the gate's
   `default UPDATE` mode stays the documented open measurement defect (baselines/README.md); a baseline re-record
   is owner-only and needs a quiet box (WSearch needs elevation).
+### 2026-12-16 (session 98) — UPDATE regression + CRUD investigation: no reproducible regression; cost model and ranked candidates
+
+- Session: 98 — owner instruction: "we gaan even heel goed met een max model onderzoeken hoe we de update
+  regressie kunnen terugdraaien of verbeteren als we dan toch bezig zijn check voor alle crud operaties of
+  er verbetering mogelijk is". Investigation only — no src/test change; report:
+  `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md`.
+- Command(s): gate outputs from session 97 re-read; `git log/diff 4da2f0e1..HEAD` (2.1.3 → HEAD) over the
+  UPDATE hot files and the harness; `SHARPCOREDB_MAIN_PROFILE_UPDATE=1 SHARPCOREDB_PHASE_DIAG=1
+  SHARPCOREDB_BENCH_REPS=1 SHARPCOREDB_WARMUP_REPS=1 dotnet run -c Release --no-build -- --dual-mode` and
+  the same with `SHARPCOREDB_MAIN_PROFILE_DELETE=1`; `git grep` on the hot paths.
+- Regime: same box/regime as session 97; profiler ON for the stage tables (shares directional, not gate
+  verdicts); one paired rep.
+- Verdict: **no reproducible UPDATE regression.** Gate run 1's REGRESSED (default UPDATE capability 1.60×,
+  332,458 → 208,287) is the documented per-rep mode — re-run PASSED 8/8 `ok` (default UPDATE 1.10×, 302,357;
+  raw UPDATE 1.34× watch; others 1.03–1.11×), matching session 90 (run 1 1.56–1.61× → run 2 1.10×) and
+  session 93 (1.31× watch). The baseline 332,458 is a best-of-reps sample from 2026-11-12; the metric has read
+  1.04× → 1.31× → 1.10× since, and no change in PR #725/#727 touches UPDATE; the harness's default-arm UPDATE
+  workload is unchanged since the baseline.
+
+**Cost model (dual-mode, 1 paired rep):** raw vs default — INSERT 197,612 / 171,058 (1.16×), READ
+109,894 / 111,028 (0.99×), UPDATE 175,625 / 156,065 (1.13×), DELETE 305,056 / 132,997 (2.29×). UPDATE stages
+(raw → default, profiler ON): parse 487 B/op (24.9 → 9.4 ms; 45 %/15 %), row-locate-index 279 B/op
+(12.1 → 13.2 ms; 22 %/21 %), engine-write 94 → 246 B/op (3.6 → 22.1 ms; 6.5 %/34 %), in-place-patch
+175 B/op (4.1 → 7.5 ms; 7 %/12 %), row-snapshot 1 call 9.9 → 12.6 MB, commit 2.3 → 2.8 ms (0.5–0.7 MB);
+≈ 1.2 KB allocated per default-arm update. The default-vs-raw UPDATE (and DELETE) tax is the at-rest crypto
+path: `Storage.Append.OverwriteRecordAtSameLength` → `ShouldEncryptWrites` (`ConcurrentDictionary.GetOrAdd`
+per op) → `CryptoService.Encrypt` → `GetCipher(key)` (structural `KeyComparer` `HashCode.AddBytes` over the
+32-byte key + nested thread-id dictionary lookup per Encrypt **and** Decrypt) + new ciphertext array + global
+`appendLock` in `BufferOrWriteOverwriteInPlace`. DELETE's `engine-write` is one call per batch, so its 2.29×
+gap is parse (222 B/op) and the delete whole-file snapshot (10.0–13.3 MB per batch in the `commit` stage) —
+not tombstone encryption.
+
+**Ranked candidates in the report (§5):** U4 CryptoService single-entry thread-static cipher cache + cached
+encrypt decision (low risk; first); U2 in-place patch without the per-update `int[]` offsets and second
+record copy (low–medium); U1 classifier: span-alternate lookups + single-assignment op shape instead of 5
+strings + `Dictionary<string,object>` per statement (medium, the plan's P2, biggest raw-arm lever — 487 B/op);
+U3 row-locate per-op key-column set-up hoist + no per-op `List` (medium); U5/D1 whole-file snapshot threshold
+(≥ 64 ops) + pooled buffer, removing the small-batch cliff (up to 32 MB copy per small batch); INSERT/READ:
+profile the stage tables first (INSERT's GC pause is dominated by the harness building 100k dictionaries
+inside the timed window; READ raw=default and includes a per-read dictionary/string in the harness).
+
+- NEXT: (1) implement **U4** then **U2** (measure dual-mode + gate; allocation canaries); (2) then the
+  P2-class U1/U3; (3) U5/D1; (4) audit #9/#10/#11 remain. No code changed in this session.
