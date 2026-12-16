@@ -56,11 +56,13 @@ public sealed class JoinWhereCultureTests : IDisposable
     }
 
     [Fact]
-    public void JoinWhere_WithANullValueAndAFilter_MatchesNothing()
+    public void JoinWhere_WithAColumnTheRowDoesNotHave_MatchesNothing()
     {
         var db = Open();
 
-        var ids = db.ExecuteQuery("SELECT a.id FROM nums a JOIN nums b ON a.id = b.id WHERE a.label = 'missing'");
+        // FindValue returns null for a column the row has no key for; the comparison is then false, as it was when
+        // `val?.ToString()` was null.
+        var ids = db.ExecuteQuery("SELECT a.id FROM nums a JOIN nums b ON a.id = b.id WHERE a.no_such_column = 'x'");
 
         Assert.Empty(ids);
     }
