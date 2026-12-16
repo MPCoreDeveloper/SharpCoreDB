@@ -44,6 +44,13 @@ public partial class SqlParser
     /// </summary>
     private object? EvaluateLiteralSelectExpression(string expression)
     {
+        // An aggregate here runs over the one row a SELECT without FROM has: a call that is the whole expression is
+        // its value, and one inside an expression (count(*) + 1) is replaced by its value written as a literal.
+        if (FoldSingleRowAggregates(expression, out var whole) is { } folded)
+        {
+            return ReferenceEquals(folded, expression) ? whole : EvaluateLiteralSelectExpression(folded);
+        }
+
         // Scalar functions, CAST and operators go through the shared evaluator, the same one a row uses, so
         // date('…'), time('…'), datetime('…') and upper('abc') answer as SQLite does. Plain literals keep the typed
         // parse below.
@@ -60,6 +67,129 @@ public partial class SqlParser
 
         return ParseLiteralScalarValue(expression);
     }
+
+    /// <summary>
+    /// Replaces each aggregate call in <paramref name="expression"/>, outside its quoted text, with its value over a
+    /// single row (<see cref="SqlScalarExpression.EvaluateSingleRowAggregate"/>). Returns <see langword="null"/> when
+    /// the expression holds no aggregate, and <paramref name="expression"/> itself, with the value in
+    /// <paramref name="whole"/>, when one call is all of it.
+    /// </summary>
+    private string? FoldSingleRowAggregates(string expression, out object? whole)
+    {
+        whole = null;
+        StringBuilder? folded = null;
+        int copied = 0;
+        int i = 0;
+        while (i < expression.Length)
+        {
+            var c = expression[i];
+            if (c is '\'' or '"' or '`' or '[')
+            {
+                i = SkipQuoted(expression, i);
+                continue;
+            }
+
+            if (!(char.IsLetter(c) || c == '_') || (i > 0 && (char.IsLetterOrDigit(expression[i - 1]) || expression[i - 1] is '_' or '.')))
+            {
+                i++;
+                continue;
+            }
+
+            int nameEnd = i;
+            while (nameEnd < expression.Length && (char.IsLetterOrDigit(expression[nameEnd]) || expression[nameEnd] == '_'))
+            {
+                nameEnd++;
+            }
+
+            int open = nameEnd;
+            while (open < expression.Length && char.IsWhiteSpace(expression[open]))
+            {
+                open++;
+            }
+
+            int close = open < expression.Length && expression[open] == '(' ? FindClosingParenthesis(expression, open) : -1;
+            var name = expression[i..nameEnd].ToUpperInvariant();
+            if (close < 0)
+            {
+                i = nameEnd;
+                continue;
+            }
+
+            var argumentText = expression[(open + 1)..close].Trim();
+            if (argumentText.StartsWith("DISTINCT ", StringComparison.OrdinalIgnoreCase))
+            {
+                argumentText = argumentText["DISTINCT ".Length..].Trim();
+            }
+
+            var argumentTexts = argumentText is "*" or "" ? [] : SplitTopLevelComma(argumentText);
+            if (!SqlScalarExpression.IsSingleRowAggregate(name, argumentTexts.Count))
+            {
+                i = nameEnd;
+                continue;
+            }
+
+            var args = new object?[argumentTexts.Count];
+            for (int a = 0; a < args.Length; a++)
+            {
+                var text = argumentTexts[a].Trim();
+                if (SqlScalarExpression.TryParse(text, out var node) && SqlScalarExpression.IsColumn(node))
+                {
+                    throw new InvalidOperationException($"no such column: {SqlScalarExpression.ColumnName(node)}");
+                }
+
+                args[a] = EvaluateLiteralSelectExpression(text);
+            }
+
+            var value = SqlScalarExpression.EvaluateSingleRowAggregate(name, args);
+            if (i == 0 && close == expression.Length - 1)
+            {
+                whole = value;
+                return expression;
+            }
+
+            folded ??= new StringBuilder(expression.Length);
+            folded.Append(expression, copied, i - copied).Append(ToSqlLiteral(value));
+            copied = close + 1;
+            i = close + 1;
+        }
+
+        return folded?.Append(expression, copied, expression.Length - copied).ToString();
+    }
+
+    /// <summary>The index just past the quoted text or bracketed name that starts at <paramref name="start"/>.</summary>
+    private static int SkipQuoted(string text, int start)
+    {
+        var closing = text[start] == '[' ? ']' : text[start];
+        int i = start + 1;
+        while (i < text.Length)
+        {
+            if (text[i] == closing)
+            {
+                if (closing != ']' && i + 1 < text.Length && text[i + 1] == closing)
+                {
+                    i += 2;     // a doubled quote is one quote character
+                    continue;
+                }
+
+                return i + 1;
+            }
+
+            i++;
+        }
+
+        return text.Length;
+    }
+
+    /// <summary>A value written as the SQL literal that reads back as the same value and storage class.</summary>
+    private static string ToSqlLiteral(object? value) => value switch
+    {
+        null => "NULL",
+        long l => l.ToString(CultureInfo.InvariantCulture),
+        double d when double.IsFinite(d) => d.ToString("R", CultureInfo.InvariantCulture) is var r &&
+            r.IndexOfAny(['.', 'E', 'e']) < 0 ? r + ".0" : d.ToString("R", CultureInfo.InvariantCulture),
+        byte[] bytes => "X'" + Convert.ToHexString(bytes) + "'",
+        _ => "'" + SqlScalarExpression.ToText(value).Replace("'", "''", StringComparison.Ordinal) + "'",
+    };
 
     /// <summary>
     /// Parses an AS alias from a SELECT expression.

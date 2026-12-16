@@ -1150,11 +1150,13 @@ public partial class SqlParser
 
         // A select list only the AST path answers: CASE (row 4) and the string aggregates (row 5). The legacy path knows
         // five aggregate names and nothing else, so it answered `group_concat(...)` with the raw rows and `CASE …` with
-        // every column of the table.
-        bool hasAstOnlySelectItem = parts.Any(static part =>
+        // every column of the table. Without a FROM a string aggregate runs over the single row such a SELECT has,
+        // which the literal path answers (the AST path reads only a column inside one).
+        bool hasFrom = IndexOfKeyword(parts, SqlConstants.FROM) >= 0;
+        bool hasAstOnlySelectItem = parts.Any(part =>
             part.Equals("CASE", StringComparison.OrdinalIgnoreCase) ||
-            part.StartsWith("GROUP_CONCAT", StringComparison.OrdinalIgnoreCase) ||
-            part.StartsWith("STRING_AGG", StringComparison.OrdinalIgnoreCase));
+            (hasFrom && part.StartsWith("GROUP_CONCAT", StringComparison.OrdinalIgnoreCase)) ||
+            (hasFrom && part.StartsWith("STRING_AGG", StringComparison.OrdinalIgnoreCase)));
 
         // ✅ Backwards-compatible routing: JOIN queries stay on the legacy path (the join executor is the reference
         // implementation for aliases, outer-join null templates and expression ON clauses).
@@ -1235,6 +1237,15 @@ public partial class SqlParser
 
         var selectClause = string.Join(" ", parts.Skip(1).TakeWhile(p => !p.Equals(SqlConstants.FROM, StringComparison.OrdinalIgnoreCase)));
 
+        // A SELECT without FROM is answered before the aggregate routing below, which reads a table: an aggregate in
+        // one (SELECT count(*), SELECT sum(2)) returned no row, or failed for a lone COUNT(*), where SQLite answers
+        // over the single row such a SELECT has.
+        var fromIdx = IndexOfKeyword(parts, SqlConstants.FROM);
+        if (fromIdx < 0)
+        {
+            return ExecuteSelectLiteralQuery(selectClause);
+        }
+
         // Check for aggregate functions (case-insensitive, without a ToUpperInvariant allocation)
         // The COUNT(*) shortcut only applies when the select list *is* one COUNT(*) item: it answered a bare count and
         // ignored everything around it, so `SELECT author_id, COUNT(*) AS n, AVG(price) … GROUP BY author_id` came
@@ -1247,12 +1258,6 @@ public partial class SqlParser
                  selectClause.Contains("MAX(", StringComparison.OrdinalIgnoreCase) ||
                  selectClause.Contains("MIN(", StringComparison.OrdinalIgnoreCase))
             return ExecuteAggregateQuery(selectClause, parts);
-
-        var fromIdx = IndexOfKeyword(parts, SqlConstants.FROM);
-        if (fromIdx < 0)
-        {
-            return ExecuteSelectLiteralQuery(selectClause);
-        }
 
         // ✅ Handle derived tables (subqueries in FROM): the first token after FROM is "(".
         // PERF: inline check — the previous fromParts (Skip + TakeWhile + ToUpper + ToArray)
