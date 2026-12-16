@@ -489,7 +489,7 @@ public partial class EnhancedSqlParser
             // Check for aggregate function
             var funcMatch = Regex.Match(
                 _sql.Substring(_position),
-                @"^\s*(COUNT|SUM|AVG|MIN|MAX|STDDEV|STDDEV_SAMP|STDDEV_POP|VAR|VARIANCE|VAR_SAMP|VAR_POP|MEDIAN|PERCENTILE|MODE|CORR|CORRELATION|COVAR|COVARIANCE|COVAR_SAMP|COVAR_POP|GROUP_CONCAT|STRING_AGG)\s*\(",
+                @"^\s*(COUNT|SUM|AVG|MIN|MAX|STDDEV|STDDEV_SAMP|STDDEV_POP|VAR|VARIANCE|VAR_SAMP|VAR_POP|MEDIAN|PERCENTILE|MODE|CORR|CORRELATION|COVAR|COVARIANCE|COVAR_SAMP|COVAR_POP|GROUP_CONCAT|STRING_AGG|TOTAL)\s*\(",
                 RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
             if (funcMatch.Success)
