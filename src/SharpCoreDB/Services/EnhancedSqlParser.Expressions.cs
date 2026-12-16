@@ -132,6 +132,11 @@ public partial class EnhancedSqlParser
             return ParseInExpression(left);
         }
 
+        if (MatchKeyword("BETWEEN"))
+        {
+            return ParseBetweenExpression(left, isNot: false);
+        }
+
         // S1066 fix: merge nested if — save position to restore if NOT is not followed by IN
         var posBeforeNot = _position;
         if (MatchKeyword("NOT"))
@@ -139,6 +144,11 @@ public partial class EnhancedSqlParser
             if (MatchKeyword("IN"))
             {
                 return ParseInExpression(left, isNot: true);
+            }
+
+            if (MatchKeyword("BETWEEN"))
+            {
+                return ParseBetweenExpression(left, isNot: true);
             }
 
             // NOT was consumed but next token isn't IN — restore so ParseComparisonOperator can match "NOT GLOB" etc.
@@ -160,6 +170,34 @@ public partial class EnhancedSqlParser
         }
 
         return left;
+    }
+
+    /// <summary>
+    /// <c>x [NOT] BETWEEN low AND high</c>, read as SQLite defines it: <c>x &gt;= low AND x &lt;= high</c>, under
+    /// <c>NOT</c> when negated. The three-valued AND and NOT of the condition evaluator then give SQLite's NULL answers
+    /// (a NULL operand, or a NULL bound that the other bound does not already make false, is no match either way).
+    /// The bounds are read at the additive level, so BETWEEN's own AND is not taken as a conjunction. BETWEEN was not
+    /// parsed here at all: <c>WHERE id BETWEEN 2 AND 7</c> in a statement with a subquery failed with "Unexpected
+    /// trailing content".
+    /// </summary>
+    private BinaryExpressionNode ParseBetweenExpression(ExpressionNode value, bool isNot)
+    {
+        var low = ParseAdditiveExpression();
+        if (!MatchKeyword("AND"))
+        {
+            RecordError("Expected AND in BETWEEN");
+        }
+
+        var high = ParseAdditiveExpression();
+        var range = new BinaryExpressionNode
+        {
+            Position = _position,
+            Left = new BinaryExpressionNode { Position = _position, Left = value, Operator = ">=", Right = low },
+            Operator = "AND",
+            Right = new BinaryExpressionNode { Position = _position, Left = value, Operator = "<=", Right = high },
+        };
+
+        return isNot ? new BinaryExpressionNode { Position = _position, Operator = "NOT", Left = range } : range;
     }
 
     /// <summary>

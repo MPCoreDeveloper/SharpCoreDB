@@ -4754,6 +4754,16 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         var leftValue = EvaluateValue(binary.Left, row);
         var rightValue = EvaluateValue(binary.Right, row);
 
+        // A comparison, LIKE, GLOB or REGEXP with a NULL operand is UNKNOWN, and a WHERE keeps only true rows. NULL
+        // compared as the lowest value, so `id >= NULL` and `id <> NULL` kept every row, and `id BETWEEN NULL AND 5`
+        // (read as `id >= NULL AND id <= 5`) kept the rows up to 5. The IS forms are NULL-aware and stay below.
+        if (op is "=" or "==" or "!=" or "<>" or ">" or ">=" or "<" or "<=" or "LIKE" or "NOT LIKE" or "GLOB"
+                or "NOT GLOB" or "REGEXP" or "NOT REGEXP" &&
+            (leftValue is null or DBNull || rightValue is null or DBNull))
+        {
+            return false;
+        }
+
         return op switch
         {
             "=" or "==" => SqlParser.AreValuesEqual(leftValue, rightValue),
