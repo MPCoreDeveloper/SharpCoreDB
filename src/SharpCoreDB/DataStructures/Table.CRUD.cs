@@ -1758,42 +1758,85 @@ public partial class Table
             // layout). Compound / range / unindexed WHEREs fall back to SelectInternal and resolve
             // positions via the PK when present.
             var rows = ResolveUpdateRows(where);
-            int affected = 0;
-
-            // A new PRIMARY KEY or UNIQUE value must not be another row's, and is checked before any row is written.
-            // Up to 2.1.4 a primary key moved onto an existing key re-pointed the index and lost the original row.
-            if (rows.Count > 0 && UpdateTouchesKeyColumns(updates))
-            {
-                ValidateKeyChanges([(rows.ConvertAll(r => r.Row), updates)]);
-            }
-
-            // NOT NULL and CHECK are checked for every matched row before the first one is written, so a statement that
-            // fails on its third row leaves the first two unchanged — SQLite's statement atomicity. Up to 2.1.4 each row
-            // was validated as it was written and a failure kept the rows before it.
-            bool hasCheckConstraints = HasCheckConstraints();
-            foreach (var (_, row) in rows)
-            {
-                ValidateRowAfterUpdate(row, updates, hasCheckConstraints);
-            }
-
-            foreach (var (rowPos, row) in rows)
-            {
-                affected++;
-                UpdateSingleRow(row, engine, updates, rowPos);
-            }
-
-            // ✅ NEW: Auto-compact if threshold reached
-            if (StorageMode == StorageMode.Columnar)
-            {
-                TryAutoCompact();
-            }
-
-            return affected;
+            return ApplyResolvedUpdate(rows, updates, engine);
         }
         finally
         {
             this.rwLock.ExitWriteLock();
         }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Issue #674, step 2: the predicate form a parameterised UPDATE uses. Same path as the WHERE-text overload —
+    /// position-aware (in-place when the record fits), the same key/NOT NULL/CHECK validation before the first write,
+    /// the same counters — only the row matching differs.
+    /// </remarks>
+    public int UpdateAffectedCount(Func<Dictionary<string, object>, bool> rowPredicate, Dictionary<string, object> updates)
+    {
+        ArgumentNullException.ThrowIfNull(rowPredicate);
+        ArgumentNullException.ThrowIfNull(updates);
+
+        if (this.isReadOnly) throw new ReadOnlyDatabaseException("Cannot update in readonly mode");
+
+        this.rwLock.EnterWriteLock();
+        try
+        {
+            var engine = GetOrCreateStorageEngine();
+            EnsureAllRegisteredIndexesLoaded();
+
+            var rows = ResolveUpdateRows(rowPredicate);
+            return ApplyResolvedUpdate(rows, updates, engine);
+        }
+        finally
+        {
+            this.rwLock.ExitWriteLock();
+        }
+    }
+
+    /// <summary>
+    /// Validates and applies an UPDATE to the rows <c>ResolveUpdateRows</c> matched.
+    /// </summary>
+    /// <param name="rows">The matched rows with their storage positions.</param>
+    /// <param name="updates">The column updates to apply.</param>
+    /// <param name="engine">The storage engine.</param>
+    /// <returns>The number of affected rows.</returns>
+    private int ApplyResolvedUpdate(
+        List<(long Position, Dictionary<string, object> Row)> rows,
+        Dictionary<string, object> updates,
+        IStorageEngine engine)
+    {
+        int affected = 0;
+
+        // A new PRIMARY KEY or UNIQUE value must not be another row's, and is checked before any row is written.
+        // Up to 2.1.4 a primary key moved onto an existing key re-pointed the index and lost the original row.
+        if (rows.Count > 0 && UpdateTouchesKeyColumns(updates))
+        {
+            ValidateKeyChanges([(rows.ConvertAll(r => r.Row), updates)]);
+        }
+
+        // NOT NULL and CHECK are checked for every matched row before the first one is written, so a statement that
+        // fails on its third row leaves the first two unchanged — SQLite's statement atomicity. Up to 2.1.4 each row
+        // was validated as it was written and a failure kept the rows before it.
+        bool hasCheckConstraints = HasCheckConstraints();
+        foreach (var (_, row) in rows)
+        {
+            ValidateRowAfterUpdate(row, updates, hasCheckConstraints);
+        }
+
+        foreach (var (rowPos, row) in rows)
+        {
+            affected++;
+            UpdateSingleRow(row, engine, updates, rowPos);
+        }
+
+        // ✅ NEW: Auto-compact if threshold reached
+        if (StorageMode == StorageMode.Columnar)
+        {
+            TryAutoCompact();
+        }
+
+        return affected;
     }
 
     private void UpdateSingleRow(Dictionary<string, object> row, IStorageEngine engine, Dictionary<string, object> updates, long rowPos)
@@ -2329,6 +2372,43 @@ public partial class Table
         var rows = SelectInternal(where, orderBy: null, asc: true, noEncrypt: false);
         foreach (var row in rows)
         {
+            long position = -1;
+            if (this.PrimaryKeyIndex >= 0 &&
+                row.TryGetValue(this.Columns[this.PrimaryKeyIndex], out var pkValue) &&
+                pkValue != null)
+            {
+                var sr = this.Index.Search(pkValue.ToString() ?? string.Empty);
+                if (sr.Found)
+                {
+                    position = sr.Value;
+                }
+            }
+
+            result.Add((position, row));
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Resolves the rows an UPDATE matches through a row predicate (issue #674, step 2: a parameterised UPDATE whose
+    /// WHERE the AST evaluates, so no WHERE text exists). A full scan, with the storage position resolved via the primary
+    /// key exactly like the text overload's fallback, so the write path can still patch fields in place.
+    /// </summary>
+    /// <param name="rowPredicate">The predicate a row must satisfy.</param>
+    /// <returns>The matched rows with their storage positions.</returns>
+    private List<(long Position, Dictionary<string, object> Row)> ResolveUpdateRows(
+        Func<Dictionary<string, object>, bool> rowPredicate)
+    {
+        var result = new List<(long, Dictionary<string, object>)>();
+
+        foreach (var row in SelectInternal(where: null, orderBy: null, asc: true, noEncrypt: false))
+        {
+            if (!rowPredicate(row))
+            {
+                continue;
+            }
+
             long position = -1;
             if (this.PrimaryKeyIndex >= 0 &&
                 row.TryGetValue(this.Columns[this.PrimaryKeyIndex], out var pkValue) &&

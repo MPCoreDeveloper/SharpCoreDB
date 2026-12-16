@@ -35,6 +35,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\SharpCoreDB.Server.Core\SharpCoreDB.Server.Core.csproj" />
     <ProjectReference Include="..\..\src\SharpCoreDB.Server.Protocol\SharpCoreDB.Server.Protocol.csproj" />
+    <!-- The REST controllers live in the host project; tests construct them directly. Aliased: its REST QueryRequest and QueryResponse share names with the gRPC ones the other tests use -->
+    <ProjectReference Include="..\..\src\SharpCoreDB.Server\SharpCoreDB.Server.csproj" Aliases="RestHost" />
   </ItemGroup>
 
   <ItemGroup>

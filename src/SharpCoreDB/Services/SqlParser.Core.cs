@@ -199,6 +199,14 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
         string? originalSql = null;
         if (parameters != null && parameters.Count > 0)
         {
+            // Issue #674, step 2: an INSERT / UPDATE whose values are parameters or literals builds its row (or its SET
+            // values) from the parameter objects — the values never become statement text. Every other shape keeps the
+            // binder below.
+            if (TryExecuteDmlWithParameters(sql, parameters, wal))
+            {
+                return;
+            }
+
             originalSql = sql;
             sql = SqlParser.BindParameters(sql, parameters);
         }
@@ -253,6 +261,12 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
         var sql = plan.Sql;
         if (parameters != null && parameters.Count > 0)
         {
+            // Issue #674, step 2: see Execute(sql, parameters, wal).
+            if (TryExecuteDmlWithParameters(sql, parameters, wal))
+            {
+                return;
+            }
+
             sql = SqlParser.BindParameters(sql, parameters);
         }
         // REMOVED: SanitizeSql was breaking string literals by doubling ALL quotes including delimiters

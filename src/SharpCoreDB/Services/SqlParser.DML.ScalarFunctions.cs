@@ -53,6 +53,12 @@ public partial class SqlParser
             return SqlScalarExpression.Evaluate(computed, row: null);
         }
 
+        // Read as a literal below, a call to a function the engine has nowhere answered with its own text.
+        if (SqlFunctionNames.FindUnknownCall(expression) is { } unknown)
+        {
+            throw SqlFunctionNames.NoSuchFunction(unknown);
+        }
+
         var functionMatch = Regex.Match(
             expression,
             @"^(?<name>[A-Za-z_][A-Za-z0-9_]*)\((?<args>.*)\)$",

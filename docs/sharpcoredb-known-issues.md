@@ -353,9 +353,9 @@ Every line of that program is also a test case in `tests/SharpCoreDB.Tests/Param
   The old parser silently dropped the overflow; the new arity check rejects it (SQLite rejects it too), so those
   two tests now format invariantly.
 
-**Not changed, deliberately:** values are still rendered into the statement text for `ExecuteSQL(sql, params)`.
-Recommendation 3 (build the row from the parameter objects and skip the text round trip) remains an
-optimisation, not a correctness need now that the convention is shared and pinned.
+**Changed 2026-12-16 (issue #674, step 2; recommendation 3):** `INSERT … VALUES` and `UPDATE … SET … [WHERE …]` whose
+values are parameters or literals no longer render them into the statement text — the row (or the SET values) is built
+from the parameter objects. Every other shape keeps the binder (see `docs/TOOL_AUTHORS.md` for the list).
 
 **Location:** `src/SharpCoreDB/Services/PreparedStatements.cs` (`ParameterBinder.FormatParameter`, lines 478-510),
 `src/SharpCoreDB/Services/SqlParser.Core.cs:193` (`Execute(sql, parameters)` → `BindParameters`), and

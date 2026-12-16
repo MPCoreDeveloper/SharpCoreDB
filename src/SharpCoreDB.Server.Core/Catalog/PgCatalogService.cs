@@ -740,8 +740,9 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         new(@"\bselect\s+typ\.oid\s*,\s*att\.attname\s*,\s*att\.atttypid\b",
             RegexOptions.IgnoreCase | RegexOptions.Compiled, System.TimeSpan.FromSeconds(1));
 
+    // Npgsql 9 and later select typ.oid; 6, 7 and 8 select pg_type.oid (the type table not aliased).
     private static readonly Regex NpgsqlEnumLabelsPattern =
-        new(@"\bselect\s+typ\.oid\s*,\s*enumlabel\b[\s\S]*\bfrom\s+pg_enum\b",
+        new(@"\bselect\s+(?:typ|pg_type)\.oid\s*,\s*enumlabel\b[\s\S]*\bfrom\s+pg_enum\b",
             RegexOptions.IgnoreCase | RegexOptions.Compiled, System.TimeSpan.FromSeconds(1));
 
     /// <summary>
