@@ -158,6 +158,24 @@ internal static class SqlScalarExpression
     }
 
     /// <summary>
+    /// Whether a condition <see cref="TryEvaluateCondition"/> answers is UNKNOWN (SQL NULL) for the row, so a caller's
+    /// <c>NOT</c> keeps the row out: <c>NOT id = NULL</c> negated a plain "no match" and kept every row. Returns
+    /// <c>false</c> — "not mine" — for a condition left to the caller.
+    /// </summary>
+    internal static bool TryIsUnknown(Dictionary<string, object> row, string condition, out bool unknown)
+    {
+        unknown = false;
+        if (!MayBeComputedCondition(condition) ||
+            GetOrAdd(ConditionCache, condition, static c => ConditionCompiler.Compile(c)) is not { } compiled)
+        {
+            return false;
+        }
+
+        unknown = compiled.Evaluate(row) is null;
+        return true;
+    }
+
+    /// <summary>
     /// Returns <c>true</c> when <see cref="TryEvaluateCondition"/> answers the condition, so a caller's column-name
     /// fast path must leave it alone: <c>id + 1 = 2</c> read there looked up a column named "id + 1".
     /// </summary>
@@ -169,7 +187,8 @@ internal static class SqlScalarExpression
     /// or concatenation operator, <c>==</c>, or a CURRENT_* keyword. Only a condition that passes is compiled, and the
     /// compiled form decides: <c>id = -1</c> passes here and is still left to the caller, its operands being a column
     /// and a literal. Without the operators, <c>id + 1 = 2</c> and <c>id == 1</c> went to the callers' column-name
-    /// readers, which matched every row in directory storage and none in a single file.
+    /// readers, which matched every row in directory storage and none in a single file. The words BETWEEN and NULL pass
+    /// too: the callers' readers got <c>NOT BETWEEN</c>, a NULL bound and <c>id &lt;&gt; NULL</c> wrong.
     /// </summary>
     private static bool MayBeComputedCondition(string condition)
     {
@@ -200,7 +219,8 @@ internal static class SqlScalarExpression
             }
 
             if (c is '(' or '+' or '-' or '*' or '/' or '%' or '|' ||
-                (c == '=' && i + 1 < condition.Length && condition[i + 1] == '='))
+                (c == '=' && i + 1 < condition.Length && condition[i + 1] == '=') ||
+                IsWordAt(condition, i, "BETWEEN") || IsWordAt(condition, i, "NULL"))
             {
                 return true;
             }
@@ -208,6 +228,12 @@ internal static class SqlScalarExpression
 
         return false;
     }
+
+    private static bool IsWordAt(string text, int at, string word) =>
+        (at == 0 || !(char.IsLetterOrDigit(text[at - 1]) || text[at - 1] is '_' or '.')) &&
+        at + word.Length <= text.Length &&
+        text.AsSpan(at, word.Length).Equals(word, StringComparison.OrdinalIgnoreCase) &&
+        (at + word.Length == text.Length || !(char.IsLetterOrDigit(text[at + word.Length]) || text[at + word.Length] == '_'));
 
     /// <summary>
     /// Evaluates a CHECK constraint as SQLite does: the row passes unless the expression is <em>false</em> — a NULL
@@ -1658,14 +1684,15 @@ internal static class SqlScalarExpression
     {
         private static readonly string[] SymbolOperators = ["<=", ">=", "<>", "!=", "==", "=", "<", ">"];
 
-        // A computed operand, or ==: the callers' own evaluators read only "column op value" with the other operators.
-        private bool _hasComputedOperand;
+        // What the callers' own evaluators get wrong, so Compile claims the condition: a computed operand, ==, BETWEEN,
+        // or a comparison or LIKE with a NULL literal. They read only "column op value" with the other operators.
+        private bool _needsThisEvaluator;
 
         public static Condition? Compile(string condition)
         {
             var compiler = new ConditionCompiler();
             var compiled = compiler.CompileCondition(condition);
-            return compiled is not null && compiler._hasComputedOperand ? compiled : null;
+            return compiled is not null && compiler._needsThisEvaluator ? compiled : null;
         }
 
         /// <summary>Compiles any condition this evaluator covers, computed operand or not (CHECK constraints).</summary>
@@ -1789,6 +1816,7 @@ internal static class SqlScalarExpression
                 var value = ParseOperand(left);
                 var pattern = ParseOperand(right);
                 var escape = escapeText is null ? null : ParseOperand(escapeText);
+                _needsThisEvaluator |= IsNullLiteral(value) || IsNullLiteral(pattern);
                 return value is null || pattern is null || (escapeText is not null && escape is null)
                     ? null
                     : new LikeCondition(value, pattern, escape, negated);
@@ -1816,9 +1844,10 @@ internal static class SqlScalarExpression
                 return expression is null ? null : new TruthCondition(expression);
             }
 
-            _hasComputedOperand |= op == "==";
+            _needsThisEvaluator |= op == "==";
             var lhs = ParseOperand(text[..at]);
             var rhs = ParseOperand(text[(at + op.Length)..]);
+            _needsThisEvaluator |= IsNullLiteral(lhs) || IsNullLiteral(rhs);
             return lhs is null || rhs is null ? null : new CompareCondition(op, lhs, rhs);
         }
 
@@ -1842,8 +1871,11 @@ internal static class SqlScalarExpression
             var value = ParseOperand(left);
             var low = ParseOperand(bounds[..andAt]);
             var high = ParseOperand(bounds[(andAt + "AND".Length)..]);
+            _needsThisEvaluator = true;
             return value is null || low is null || high is null ? null : new BetweenCondition(value, low, high, negated);
         }
+
+        private static bool IsNullLiteral(Node? node) => node is Literal { Value: null };
 
         /// <summary>
         /// <c>x [NOT] IN (a, b, …)</c> with a list of values. A subquery, <c>VALUES</c> or a tuple on the left stays with
@@ -1894,7 +1926,7 @@ internal static class SqlScalarExpression
                 return null;
             }
 
-            _hasComputedOperand |= IsComputed(node);
+            _needsThisEvaluator |= IsComputed(node);
             return node;
         }
 

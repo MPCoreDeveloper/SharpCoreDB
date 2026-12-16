@@ -280,6 +280,13 @@ internal static class SqlInPredicate
             return IsUnknown(row, negated);
         }
 
+        // A condition the expression evaluator answers is unknown when it evaluates to NULL: a NULL literal
+        // (`id = NULL`), a NULL bound, or a computed operand over a NULL column. The column test below sees none of them.
+        if (SqlScalarExpression.TryIsUnknown(row, text, out var unknown))
+        {
+            return unknown;
+        }
+
         return TryGetComparisonColumn(text, out var column)
             && row.TryGetValue(column, out var value)
             && value is null or DBNull;
