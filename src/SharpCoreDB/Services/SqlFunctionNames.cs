@@ -39,9 +39,6 @@ internal static class SqlFunctionNames
         "STDDEV_SAMP", "VARIANCE", "VAR_POP", "VAR_SAMP", "ROW_NUMBER", "RANK", "DENSE_RANK", "NTILE", "LAG", "LEAD",
         "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE", "PERCENT_RANK", "CUME_DIST",
 
-        // engine state, answered by a SELECT without FROM
-        "CHANGES", "TOTAL_CHANGES", "LAST_INSERT_ROWID",
-
         // generated keys
         "ULID", "ULID_NEW", "NEWULID", "UUID", "NEWID", "NEWSEQUENTIALID",
 

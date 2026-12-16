@@ -146,6 +146,7 @@ public partial class SqlParser
     private void ExecuteInternal(string sql, string[] parts, IWAL? wal = null, bool noEncrypt = false)
     {
         ArgumentNullException.ThrowIfNull(parts);
+        using var connection = SqlScalarExpression.UseConnection(this, sql);
         if (parts.Length == 0)
             throw new InvalidOperationException("SQL statement is empty");
 
@@ -281,6 +282,7 @@ public partial class SqlParser
         string sql, string[] parts, bool noEncrypt = false, Dictionary<string, object?>? parameters = null)
     {
         if (parts.Length == 0) return [];
+        using var connection = SqlScalarExpression.UseConnection(this, sql);
 
         // Issue #674: a non-SELECT statement that carries parameters goes through the parameter-object path when it is
         // an INSERT / UPDATE the AST reads completely (step 2); everything else keeps the behaviour it had, with the
