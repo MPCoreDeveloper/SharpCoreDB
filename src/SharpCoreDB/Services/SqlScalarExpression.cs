@@ -672,6 +672,71 @@ internal static class SqlScalarExpression
         return true;
     }
 
+    /// <summary>
+    /// The aggregates a SELECT without FROM can hold, answered over the one row such a SELECT has.
+    /// </summary>
+    private static readonly HashSet<string> SingleRowAggregates = new(StringComparer.Ordinal)
+    {
+        "COUNT", "SUM", "AVG", "MIN", "MAX", "TOTAL", "GROUP_CONCAT", "STRING_AGG",
+    };
+
+    /// <summary>
+    /// Whether <paramref name="upperName"/> called with <paramref name="argumentCount"/> arguments is an aggregate in
+    /// a SELECT without FROM. <c>min</c> and <c>max</c> with two or more arguments are the scalar functions.
+    /// </summary>
+    /// <param name="upperName">The upper-case function name.</param>
+    /// <param name="argumentCount">The number of arguments, <c>*</c> counting as none.</param>
+    internal static bool IsSingleRowAggregate(string upperName, int argumentCount)
+        => SingleRowAggregates.Contains(upperName) && !(upperName is "MIN" or "MAX" && argumentCount > 1);
+
+    /// <summary>
+    /// An aggregate over the one row a SELECT without FROM has, as SQLite answers it: <c>count(*)</c> is 1 and
+    /// <c>count(x)</c> 1 or 0; <c>sum(x)</c> is x as a number, an integer staying an integer, and NULL for NULL;
+    /// <c>total(x)</c> is that as a real, 0.0 for NULL; <c>avg(x)</c> is x as a real; <c>min(x)</c> and <c>max(x)</c>
+    /// are x; <c>group_concat(x)</c> and <c>string_agg(x, sep)</c> are x as text.
+    /// </summary>
+    /// <param name="upperName">The upper-case function name, one <see cref="IsSingleRowAggregate"/> accepts.</param>
+    /// <param name="args">The evaluated arguments; none for <c>count(*)</c>.</param>
+    /// <returns>The aggregate's value (<c>null</c> is SQL NULL).</returns>
+    internal static object? EvaluateSingleRowAggregate(string upperName, object?[] args)
+    {
+        var (min, max) = upperName switch
+        {
+            "COUNT" => (0, 1),
+            "GROUP_CONCAT" => (1, 2),
+            "STRING_AGG" => (2, 2),
+            _ => (1, 1),
+        };
+
+        if (args.Length < min || args.Length > max)
+        {
+            throw new InvalidOperationException($"wrong number of arguments to function {upperName.ToLowerInvariant()}()");
+        }
+
+        var value = args.Length > 0 ? Normalize(args[0]) : null;
+        return upperName switch
+        {
+            "COUNT" => args.Length == 0 || value is not null ? 1L : 0L,
+            "SUM" => SumTerm(value),
+            "TOTAL" => SumTerm(value) is { } total ? Convert.ToDouble(total, CultureInfo.InvariantCulture) : 0.0,
+            "AVG" => SumTerm(value) is { } average ? Convert.ToDouble(average, CultureInfo.InvariantCulture) : null,
+            "MIN" or "MAX" => value is int narrow ? (long)narrow : value,
+            _ => value is null ? null : ToText(value),
+        };
+    }
+
+    /// <summary>
+    /// A value as SQLite's sum adds it: a number as it is, text that is all an integer as that integer, and any other
+    /// text or blob as the real its numeric prefix spells (0.0 when it has none).
+    /// </summary>
+    private static object? SumTerm(object? value) => value switch
+    {
+        null => null,
+        string text when IsWholeNumber(text) => ToNumber(text.Trim()),
+        string or byte[] => Convert.ToDouble(ToNumber(value) ?? 0L, CultureInfo.InvariantCulture),
+        _ => ToNumber(value),
+    };
+
     private static object? InvokeScalarFunction(string name, object?[] a)
     {
         if (SqlDateTimeFunctions.IsDateTimeFunction(name))
