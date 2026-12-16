@@ -398,15 +398,19 @@ public partial class EnhancedSqlParser
             return new LiteralNode { Position = _position, Value = value };
         }
 
-        // Numeric literal
-        var numMatch = Regex.Match(_sql.Substring(_position), @"^\s*(\d+(?:\.\d+)?)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        // Numeric literal, as SQLite reads one: a sign (this parser has no arithmetic, so a minus before a number is
+        // always its sign), .5 and 5. forms, and an exponent. Reading only \d+(\.\d+)? made WHERE x = -2.5, abs(-3)
+        // and IN (-1, 2) syntax errors and cut 1e3 off at the e.
+        var numMatch = Regex.Match(
+            _sql.Substring(_position),
+            @"^\s*(-?\s*(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)",
+            RegexOptions.None,
+            TimeSpan.FromSeconds(1));
         if (numMatch.Success)
         {
             _position += numMatch.Length;
-            var value = numMatch.Groups[1].Value;
-            if (value.Contains('.'))
-                return new LiteralNode { Position = _position, Value = double.Parse(value, CultureInfo.InvariantCulture) };
-            return new LiteralNode { Position = _position, Value = int.Parse(value, CultureInfo.InvariantCulture) };
+            var value = Regex.Replace(numMatch.Groups[1].Value, @"\s", string.Empty, RegexOptions.None, TimeSpan.FromSeconds(1));
+            return new LiteralNode { Position = _position, Value = ParseNumber(value) };
         }
 
         // NULL
@@ -421,6 +425,28 @@ public partial class EnhancedSqlParser
             return new LiteralNode { Position = _position, Value = false };
 
         return null;
+    }
+
+    /// <summary>
+    /// The value of a numeric literal: an <see cref="int"/> as before when it fits, a <see cref="long"/> past that
+    /// (int.Parse threw on 3000000000), and a <see cref="double"/> for a fraction, an exponent or a larger integer.
+    /// </summary>
+    private static object ParseNumber(string text)
+    {
+        if (text.AsSpan().IndexOfAny('.', 'e', 'E') < 0)
+        {
+            if (int.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var i))
+            {
+                return i;
+            }
+
+            if (long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var l))
+            {
+                return l;
+            }
+        }
+
+        return double.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture);
     }
 
     private FunctionCallNode ParseFunctionCall()
