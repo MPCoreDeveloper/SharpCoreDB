@@ -104,6 +104,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`TieredPGOOptimize`, `PublishTieredAot`) are removed. `src/SharpCoreDB/Directory.Build.props` now imports the
   repository-root `Directory.Build.props`, so the root `NoWarn` list and package pins actually reach the engine
   project (its Release build drops from 274 to 48 warnings with no code change behind the difference).
+- **Engine internals follow the project's own standards (2026-12-16).** `Table._engineLock` is a
+  `System.Threading.Lock` instead of `new object()` (`CODING_STANDARDS.md` §5; the Table partials already used
+  `Lock` for `_indexDefinitionLock`), and the never-called `RequiresEnhancedParser` helper in `SqlParser.DML.cs`
+  — which allocated a full uppercase copy of the statement per call — is removed. Neither is behaviour-visible;
+  both are covered by the core suite (4 185 tests, 0 failed, 1 skipped).
 - **A parameter value no longer travels through the SQL text — reads, and INSERT / UPDATE writes (#674, steps 1 and 2,
   closes the issue).** `ExecuteQuery(sql, parameters)` and `ExecuteSQL(sql, parameters)` used to render every value into
   the statement (`BindParameters`), so the parser read it back out of the text — the round trip behind #672 (a value with
