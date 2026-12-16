@@ -1573,9 +1573,51 @@ public partial class SqlParser
                     break;
                 }
             }
+
+            // CURRENT_TIMESTAMP, CURRENT_DATE and CURRENT_TIME are expressions with none of those characters: read as
+            // columns they were "no such column: current_timestamp" whenever the statement had a FROM.
+            hasExpression |= IsCurrentTimeKeyword(text);
         }
 
         return hasExpression ? ProjectSelectListWithExpressions(rows, items) : ProjectColumns(rows, clause);
+    }
+
+    /// <summary>
+    /// Whether a SELECT-list item is <c>CURRENT_TIMESTAMP</c>, <c>CURRENT_DATE</c> or <c>CURRENT_TIME</c>, with or
+    /// without an alias: SQL keywords that <see cref="SqlScalarExpression"/> evaluates, not columns.
+    /// </summary>
+    /// <param name="item">The SELECT-list item.</param>
+    internal static bool IsCurrentTimeKeyword(string item)
+    {
+        var end = 0;
+        while (end < item.Length && !char.IsWhiteSpace(item[end]))
+        {
+            end++;
+        }
+
+        var word = item.AsSpan(0, end);
+        return word.Equals("CURRENT_TIMESTAMP", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("CURRENT_DATE", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("CURRENT_TIME", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// The value of a name that is exactly <c>CURRENT_TIMESTAMP</c>, <c>CURRENT_DATE</c> or <c>CURRENT_TIME</c>, as
+    /// <see cref="SqlScalarExpression"/> evaluates it (UTC text). For the AST executor, which reads one as a column.
+    /// </summary>
+    /// <param name="name">The column name the parser read.</param>
+    /// <param name="value">The keyword's value.</param>
+    internal static bool TryEvaluateCurrentTimeKeyword(string name, out object? value)
+    {
+        value = null;
+        if (name.Length != name.Trim().Length || !IsCurrentTimeKeyword(name) ||
+            !SqlScalarExpression.TryParse(name, out var node) || !SqlScalarExpression.IsComputed(node))
+        {
+            return false;
+        }
+
+        value = SqlScalarExpression.Evaluate(node, row: null);
+        return true;
     }
 
     /// <summary>
@@ -2413,7 +2455,12 @@ public partial class SqlParser
             var selectClause = selectMatch.Groups[1].Value.Trim();
             if (selectClause != "*")
             {
-                currentRows = ProjectColumns(currentRows, selectClause);
+                // A CURRENT_* keyword is not a column, so a list holding one is projected by the evaluator (as the
+                // single-table path does); any other list keeps the column projection the join path always used.
+                var items = SqlInPredicate.SplitTopLevelComma(selectClause);
+                currentRows = items.Any(static item => IsCurrentTimeKeyword(item.Trim()))
+                    ? ProjectSelectListWithExpressions(currentRows, items)
+                    : ProjectColumns(currentRows, selectClause);
             }
         }
 
@@ -4230,6 +4277,15 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
                     // Qualified references are judged too — a derived table re-qualifies its output with its own alias and a
                     // join emits NULL placeholders for a side that has no rows, so a row is authoritative for both forms. The
                     // shared predicate is RowHasKey, the same one the simple-select path uses.
+                    if (string.IsNullOrWhiteSpace(column.TableAlias) && !SqlParser.RowHasKey(row, column.Name) &&
+                        SqlParser.TryEvaluateCurrentTimeKeyword(column.Name, out var keywordValue))
+                    {
+                        // CURRENT_TIMESTAMP, CURRENT_DATE and CURRENT_TIME are read by the parser as columns.
+                        output[ProjectionKeyNameNormalizer.ResolveOutputName(column.Name, column.TableAlias, column.Alias, outputNameCounts)] =
+                            keywordValue!;
+                        continue;
+                    }
+
                     if (SqlParser.IsPlainColumnReference(column.Name) && !SqlParser.RowHasKey(row, column.Name))
                     {
                         var requested = string.IsNullOrWhiteSpace(column.TableAlias)
@@ -4776,6 +4832,14 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
 
     private static object? GetValue(Dictionary<string, object> row, ColumnReferenceNode column)
     {
+        // CURRENT_TIMESTAMP, CURRENT_DATE and CURRENT_TIME reach here as columns; a row that has no such column means the
+        // keyword (a WHERE or an expression on the AST path).
+        if (string.IsNullOrWhiteSpace(column.TableAlias) && !SqlParser.RowHasKey(row, column.ColumnName) &&
+            SqlParser.TryEvaluateCurrentTimeKeyword(column.ColumnName, out var keywordValue))
+        {
+            return keywordValue;
+        }
+
         // Most specific first: alias-qualified key.
         if (!string.IsNullOrWhiteSpace(column.TableAlias))
         {
