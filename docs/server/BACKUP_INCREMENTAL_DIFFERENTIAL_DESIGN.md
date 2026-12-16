@@ -62,7 +62,7 @@ byte, its length (int64 little-endian) and the SHA-256 of its bytes (`DatabaseBa
 delta every link of the chain — *before* anything touches the live database; a mismatch throws
 `BackupIntegrityException` with the expected/computed digest. A manifest written before audit #10 (no hash) keeps
 the previous behaviour and reports `ChecksumVerified=false` (`DatabaseRestoreInfo`). `VerifyAsync` (and the
-`/api/v1/backup/verify` REST endpoint, the `VerifyBackup` gRPC RPC and the client's `VerifyBackupAsync`) verifies
+`GET /api/v1/backup/verify` REST endpoint, the `VerifyBackup` gRPC RPC and the client's `VerifyBackupAsync`) verifies
 the checksum and, unless `testRestore` / `skip_test_restore` disables it, restores the backup to a temp path and
 opens it read-only (`DatabaseInstance`, `IsReadOnly=true`) with the live database's layout and encryption settings.
 The live database is never touched and the temporary path is always removed.

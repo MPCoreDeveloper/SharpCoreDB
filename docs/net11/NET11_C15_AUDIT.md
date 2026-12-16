@@ -549,7 +549,8 @@ Roadmap v2.4 ("Backup catalog with integrity verification — checksum + test-re
   With `testRestore` it stages the backup (a copy for a full, a chain reconstruction for a delta) under a unique temp
   path and opens it read-only (`DatabaseInstance`, `IsReadOnly = true`, the live database's layout and encryption
   settings); a failure is reported as `BackupIntegrityException` and the temp path is always deleted.
-- **Surfaces**: `POST /api/v1/backup/verify?database=&backupId=&testRestore=true` (400 `BACKUP_INTEGRITY` on a
+- **Surfaces**: `GET /api/v1/backup/verify?database=&backupId=&testRestore=true` (safe read — no persistent effect;
+  400 `BACKUP_INTEGRITY` on a
   checksum/test-restore failure; restore's 400 also carries `BACKUP_INTEGRITY`), gRPC `VerifyBackup`
   (`VerifyBackupRequest{skip_test_restore}`, `BackupVerification`; `BackupInfo.content_sha256` and
   `RestoreInfo.checksum_verified` added; `GrpcCapabilityContract` + `GRPC_CAPABILITY_MATRIX.md` updated), and the

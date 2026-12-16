@@ -749,7 +749,13 @@ public sealed class DatabaseController(
     /// <param name="testRestore">Whether to also perform the temporary test restore (default true).</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The verification facts.</returns>
-    [HttpPost("backup/verify")]
+    /// <remarks>
+    /// GET, deliberately (audit #10): verification has no persistent effect — it hashes the stored backup and, at
+    /// most, test-restores into a temporary path that is always deleted — so it is a safe read; a POST would trip
+    /// CodeQL's <c>cs/web/missing-token-validation</c> because this API-only pipeline cannot run the MVC anti-forgery
+    /// filter, while the endpoint authenticates with the JWT bearer scheme only.
+    /// </remarks>
+    [HttpGet("backup/verify")]
     [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme, Roles = "admin")]
     [ProducesResponseType(typeof(DatabaseBackupVerification), 200)]
     [ProducesResponseType(typeof(ErrorResponse), 400)]

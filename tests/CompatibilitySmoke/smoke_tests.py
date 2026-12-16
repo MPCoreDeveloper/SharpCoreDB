@@ -267,7 +267,7 @@ def test_http_backup_roundtrip(
             return
 
         # Audit #10: the catalog's integrity check (SHA-256 + temporary test restore) over REST.
-        verified = session.post(
+        verified = session.get(
             f"{base_url}/api/v1/backup/verify",
             headers=headers,
             params={"database": database, "backupId": incremental_body.get("id")},

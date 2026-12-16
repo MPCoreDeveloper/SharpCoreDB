@@ -6646,7 +6646,7 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
       chain reconstruction (delta) under `%TEMP%/scdb-verify-<guid>` and opens it read-only via `DatabaseInstance`
       (`IsReadOnly = true`, live layout + encryption settings, `NullLogger` when the service has no logger); temp
       path always deleted.
-  - `src/SharpCoreDB.Server/DatabaseController.cs`: `POST /api/v1/backup/verify` (admin; `testRestore` default true;
+  - `src/SharpCoreDB.Server/DatabaseController.cs`: `GET /api/v1/backup/verify` (admin; `testRestore` default true;
     400 `BACKUP_INTEGRITY` / `VERIFY_REJECTED`); restore now maps `BackupIntegrityException` to 400 `BACKUP_INTEGRITY`.
   - `src/SharpCoreDB.Server.Protocol/Protos/sharpcoredb.proto`: `VerifyBackup` RPC + `VerifyBackupRequest`
     (`skip_test_restore`), `VerifyBackupResponse`, `BackupVerification`; `BackupInfo.content_sha256 = 8`,
