@@ -1579,7 +1579,8 @@ public partial class SqlParser
     /// <para>
     /// Up to 2.1.4 a list with any expression in it returned the scanned row unchanged, so <c>SELECT upper(name)
     /// FROM t</c> handed an ordinal-based reader the row's first column (its <c>id</c>) instead of the function value.
-    /// An item this evaluator cannot parse still leaves the rows as scanned.
+    /// An item this evaluator cannot parse still leaves the rows as scanned, unless it calls a function the engine has
+    /// nowhere: that is refused (<see cref="SqlFunctionNames"/>), as the scanned row is not its answer.
     /// </para>
     /// </summary>
     /// <param name="rows">The scanned rows.</param>
@@ -1596,7 +1597,9 @@ public partial class SqlParser
             var (expressionText, alias) = SplitSelectItemAlias(text);
             if (!SqlScalarExpression.TryParse(expressionText, out var node))
             {
-                return rows;
+                return SqlFunctionNames.FindUnknownCall(expressionText) is { } unknown
+                    ? throw SqlFunctionNames.NoSuchFunction(unknown)
+                    : rows;
             }
 
             projections.Add(SqlScalarExpression.IsColumn(node)
@@ -4389,7 +4392,10 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             "POW" or "POWER" => args.Length == 2 && ToDouble(args[0]) is double pa && ToDouble(args[1]) is double pb ? (object?)Math.Pow(pa, pb) : null,
             "SQRT" => args.Length == 1 && ToDouble(args[0]) is double sd && sd >= 0 ? (object?)Math.Sqrt(sd) : null,
             "RANDOM" => (object?)Random.Shared.NextInt64(),
-            _ => SqlScalarExpression.TryInvokeScalarFunction(name, args, out var shared) ? shared : null
+            // NULL for a function another path answers (an aggregate here is the caller's); refused when none does.
+            _ => SqlScalarExpression.TryInvokeScalarFunction(name, args, out var shared) ? shared
+                : SqlFunctionNames.IsKnown(name) ? null
+                : throw SqlFunctionNames.NoSuchFunction(func.FunctionName),
         };
     }
 
