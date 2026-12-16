@@ -130,6 +130,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A binary-protocol connection closed under an in-flight read is reported as a disconnect, not a server error
+  (#701).** On Windows a `NetworkStream` whose socket is closed while a read is pending reports a
+  `NullReferenceException` (its internal socket field is cleared by `Dispose`) instead of the `ObjectDisposedException`
+  the platform documents; `BinaryProtocolReader.ReadMessageAsync` let it escape, so the handler logged
+  "Binary protocol error … NullReferenceException" at the read's resume point and counted a failed request for a client
+  that had simply gone away. The reader's reads now go through one guard that maps that exception to
+  `ObjectDisposedException` — which `IsClientDisconnect` already classifies as a disconnect — while keeping the message
+  semantics (partial reads reassembled, a peer that closes mid-message is an `EndOfStreamException`). The test client's
+  `ConverseAsync` also closes its socket and awaits the handler on **every** outcome now: a conversation that threw used
+  to skip both and leave the handler reading a socket disposed underneath it, which is how one fault became a cluster
+  of failures. Tests: `BinaryProtocolReaderResilienceTests` (5) and
+  `BinaryProtocolDisconnectTests.ConverseAsync_WhenTheConversationThrows_PropagatesItAndLeavesNoLiveHandlerBehind`.
 - **`UNION` / `INTERSECT` / `EXCEPT` now honour their arms — both layouts.** Found by re-measuring the SQL support
   matrix ([`docs/storage/SINGLE_FILE_SQL_LIMITATIONS.md`](storage/SINGLE_FILE_SQL_LIMITATIONS.md)) on 2026-12-15:
   `SELECT id FROM t WHERE id = 1 UNION SELECT id FROM t WHERE id = 2` answered **one row in directory mode and none in
