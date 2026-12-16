@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The PostgreSQL endpoint takes part in the database's transactions (#706, from #564).** `BEGIN` / `START
+  TRANSACTION` opens a session transaction whose first write takes ownership of the storage transaction, `COMMIT` /
+  `ROLLBACK` end it and release the gate, and every other statement enters the database's `TransactionGate` for its own
+  run — so a second connection's statement waits for an open transaction (and fails with `55P03` after the same 10 s
+  gRPC uses). A statement that fails inside a transaction fails the transaction (`25P02` until it ends; `COMMIT` then
+  answers `ROLLBACK`), several statements in one simple query are one implicit transaction, and ReadyForQuery reports
+  the real status (`I` / `T` / `E`), so `NpgsqlTransaction` works. `PgWireTransaction` is the new per-connection
+  object; `BinaryProtocolTransactionTests` (336 lines) pin it.
+- **Npgsql drives the PostgreSQL endpoint end to end (#708 — tests only).** `NpgsqlInteropTests` opens real
+  `NpgsqlConnection`s over loopback against the fixture's handler: open + type loading, typed parameters in and out, the
+  row count of `ExecuteNonQuery`, `Prepare()` with a `LIMIT $1` parameter and repeated Executes, `NpgsqlTransaction`
+  rollback-then-commit, and an `NpgsqlBatch` whose failing statement rolls the batch back. On the master of 2026-12-16
+  five of the six failed; all six pass with #704, #706 and #707 merged.
 - **A page for tool authors (#676 item 7).** `docs/TOOL_AUTHORS.md` collects what a database tool needs in one place:
   identifier quoting (bare, `"…"`, `[…]`, `` `…` ``), string literals and the doubled-quote escape, `@name` parameters,
   `LIMIT`/`OFFSET` (with SQLite's refusal of an `OFFSET` without a `LIMIT`), which statements change data so a read-only
@@ -130,6 +143,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A call to a function the engine has nowhere now raises SQLite's `no such function` (#709).** `SELECT no_such_fn(id)
+  FROM t` answered every column of every row, `SELECT format_type(23, -1)` answered the text `format_type(23, -1)`, and
+  `WHERE no_such_fn(name) = 'a'` matched nothing — each evaluator answered the functions it knows and handed the rest
+  back, and the caller read the call as a literal, a column or NULL. All four paths now raise `InvalidOperationException`
+  ("no such function: …"); `SqlFunctionNames` lists the names another path does answer (the AST row functions,
+  `SqlFunctions`, aggregates, window functions, `CHANGES`, `LAST_INSERT_ROWID`, `ULID`/`NEWID`, `MATCH`, graph
+  functions), so only a name no path knows is refused. Tests: `UnknownFunctionTests`.
+- **`ceil`, `floor`, `mod`, `pow`, `power`, `sqrt`, `char`, `unicode` and `unhex` answer on every path (#710).** They
+  lived only in the AST evaluator (or nowhere), so a `SELECT` without a subquery answered `ceil(1.5)` as the text
+  `ceil(1.5)` and `ceil(x)` as every column of every row. They are now the shared evaluator's (`SqlScalarExpression`),
+  with SQLite's results: an integer stays an integer, a math argument counts only when all of it is a number, NaN
+  (`mod(7, 0)`, `sqrt(-1)`, `pow(-1, 0.5)`) is NULL, `char` gives U+FFFD for a value that is no code point. Tests:
+  `ScalarMathFunctionTests`.
+- **The AST parser reads a number as SQLite does (#711).** `ParseLiteral` accepted only `\d+(\.\d+)?`, so on a statement
+  with a subquery or a JOIN `WHERE x = -2.5`, `abs(-3)`, `IN (-1, 2)` and `SELECT -1 AS v` were syntax errors, `1e3`
+  was cut at the `e`, and an integer past `int.MaxValue` threw `OverflowException`. It now reads a sign (spaces allowed
+  after it), `.5` / `5.`, and an exponent, as `int` when it fits, `long` past that, `double` for a fraction or an
+  exponent. Tests: `AstNegativeLiteralTests`.
+- **A comparison inside an expression is the value 1, 0 or NULL (#712).** `SqlScalarExpression`'s parser read only `||`
+  and arithmetic, so `iif(1 = 1, 'y', 'n')` answered the text `iif(1 = 1, 'y', 'n')`, `iif(id = 1, 'y', 'n')` answered
+  every column of every row, `id = 1 AS v` answered every column, `ORDER BY id = 2` did not order, and on the AST path
+  `EvaluateBinaryValueExpression` returned NULL for any condition. The parser now reads `= == != <> < <= > >=` at
+  SQLite's precedence and both evaluators give 1 / 0 / NULL through `TryCompare`. Tests: `ScalarComparisonTests`.
+- **A JOIN's `WHERE` compares a row value with the invariant text, not the current culture (#715).**
+  `EvaluateSingleJoinCondition` compared `val.ToString()` with the literal text, so on a comma-decimal machine (nl-NL)
+  `JOIN … WHERE a.x = -2.5` matched no row (`(-2.5).ToString()` is `"-2,5"`) while the en-US CI stayed green. The value
+  is formatted with `SqlLiteralFormatter.Invariant`, the formatter the literal text is written with.
+- **The PostgreSQL endpoint decodes binary `Bind` parameters and describes a statement's parameters (#707).** Bind
+  skipped the parameter format codes and turned every value into a UTF-8 string, and Parse dropped the parameter
+  types — so an `int4` 42 reached the engine as `"\0\0\0*"` and any parameterised Npgsql command failed. Parse keeps the
+  types, `PgParameterDecoder` decodes a binary value by type (bool, bytea, text family, int2/int4, int8/oid,
+  float4/float8, numeric, uuid, date/timestamp/timestamptz) into the CLR value the engine binds, a text value stays a
+  string, and an undecodable value is refused (`0A000` / `22P03`). Describe of a statement reports one type per
+  parameter (`$n`), and a `Bind` no longer leaves its portal name on other statements. Tests:
+  `BinaryProtocolBinaryParameterTests`.
+- **Describing a statement no longer runs its query (#704).** `Describe` of a statement (`'S'`, what Npgsql's
+  `Prepare()` sends) ran its SELECT to learn its columns — every `$n` read as NULL (a `LIMIT $1` failed and was
+  described as `NoData`) and every prepare cost a run. A statement's columns now come from its projection and the live
+  schema (`QueryResultColumns`, which #684 already used), and the statement keeps its types (`StatementTypeOids`) so a
+  later Execute sends its values in them; a portal is still described by running it once and keeping the rows (#683).
+  Tests: `BinaryProtocolDescribeStatementTests`.
+- **Npgsql 6, 7 and 8 type loading is recognised (#705).** Those versions load enum labels with
+  `SELECT pg_type.oid, enumlabel FROM pg_enum …` (the type table not aliased) where 9 and later write `typ.oid`; the
+  enum result's columns came back wrong. `NpgsqlEnumLabelsPattern` accepts both. Tests:
+  `NpgsqlTypeLoadingTests` replays the captured text of each version.
+- **`POST /api/v1/execute` reports the rows its statement changed (#702).** `DatabaseController.ExecuteNonQueryAsync`
+  answered `RowsAffected = 0` whatever the statement changed; it now reads `IDatabase.GetLastChanges()` straight after
+  `ExecuteSQL`, as the gRPC `ExecuteNonQuery` and the ADO.NET provider do (#682 fixed the same zero on the PostgreSQL
+  wire). The test project now references the host project under an alias to reach the REST controllers. Tests:
+  `RestExecuteRowsAffectedTests`.
 - **A binary-protocol connection closed under an in-flight read is reported as a disconnect, not a server error
   (#701).** On Windows a `NetworkStream` whose socket is closed while a read is pending reports a
   `NullReferenceException` (its internal socket field is cleared by `Dispose`) instead of the `ObjectDisposedException`
