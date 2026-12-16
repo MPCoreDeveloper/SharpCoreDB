@@ -2848,7 +2848,14 @@ public partial class SqlParser
         var valueStr = eqParts[1].Trim().Trim('\'', '"');
 
         var val = FindValue(row, colName);
-        return val?.ToString() == valueStr;
+        if (val is null)
+        {
+            return false;
+        }
+
+        // The value is compared as the statement wrote it, not as the current culture writes it: on a comma-decimal
+        // machine a real -2.5 rendered as "-2,5" and matched nothing (`… JOIN … WHERE a.x = -2.5`, AstNegativeLiteralTests).
+        return string.Equals(SqlLiteralFormatter.Invariant(val), valueStr, StringComparison.Ordinal);
     }
 
     private static List<Dictionary<string, object>> ApplyJoinOrderBy(
