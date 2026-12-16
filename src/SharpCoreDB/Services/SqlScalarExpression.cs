@@ -190,7 +190,7 @@ internal static class SqlScalarExpression
     {
         unknown = false;
         if (!MayBeComputedCondition(condition) ||
-            GetOrAdd(ConditionCache, condition, static c => ConditionCompiler.Compile(c)) is not { } compiled)
+            CompiledCondition(condition) is not { } compiled)
         {
             return false;
         }
