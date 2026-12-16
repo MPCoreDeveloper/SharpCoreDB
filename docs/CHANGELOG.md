@@ -109,6 +109,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Lock` for `_indexDefinitionLock`), and the never-called `RequiresEnhancedParser` helper in `SqlParser.DML.cs`
   — which allocated a full uppercase copy of the statement per call — is removed. Neither is behaviour-visible;
   both are covered by the core suite (4 185 tests, 0 failed, 1 skipped).
+- **GZip and Brotli block compression use the .NET 11 span encoders (2026-12-16; audit §4.2).**
+  `BlockCompressor.Compress` no longer allocates a `MemoryStream` + `GZipStream`/`BrotliStream` pair per block:
+  GZip reuses a thread-static `GZipEncoder` through `Reset()` (quality 1/6/9 for Fastest/Optimal/SmallestSize),
+  Brotli calls the one-shot `BrotliEncoder.TryCompress` (quality 1/4/11, window 22 — the mapping `BrotliStream`
+  uses), both into an `ArrayPool<byte>.Shared` destination sized by `GetMaxCompressedLength`. Standalone probe,
+  4 KB / 64 KB payloads, min of 5 rounds after warm-up: GZip 9 632 → 3 144 B/op and 148 040 → 49 392 B/op
+  (76,8 → 71,0 µs / 1 376,7 → 1 354,7 µs), Brotli 9 488 → 3 112 B/op and 147 732 → 49 192 B/op (332,0 → 171,3 µs,
+  ~1,9× faster on 4 KB, and 548,6 → 498,7 µs on 64 KB). Frames stay readable by the stream decoder and the BCL's
+  own `GZipStream`/`BrotliStream` (round-trip + cross-reader tests), and an empty payload produces a valid frame
+  that round-trips to empty (the .NET 11 GZip-stream behaviour), pinned by
+  `BlockCompressor_EmptyPayload_ProducesValidFrameThatRoundTrips`. Decompression stays stream-based, like Zstd,
+  for the reason documented on `Decompress`.
 - **A parameter value no longer travels through the SQL text — reads, and INSERT / UPDATE writes (#674, steps 1 and 2,
   closes the issue).** `ExecuteQuery(sql, parameters)` and `ExecuteSQL(sql, parameters)` used to render every value into
   the statement (`BindParameters`), so the parser read it back out of the text — the round trip behind #672 (a value with

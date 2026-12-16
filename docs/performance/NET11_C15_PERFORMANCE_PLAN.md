@@ -121,3 +121,10 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   reader/writer-shaped probe first), the `SearchValues`/`FrozenSet` candidates, and **P2** (the parser
   `ToUpperInvariant` copies / deferred-span representation) — unchanged. No gate run in that session: the hash
   probe is a standalone A/B, not a gate verdict.
+- 2026-12-16 (follow-up): **GZip/Brotli span encoders landed** (audit §4.2). `BlockCompressor.Compress` uses
+  the .NET 11 span encoders for both modes — GZip thread-static `GZipEncoder` + `Reset()` (quality 1/6/9),
+  Brotli one-shot `TryCompress` (quality 1/4/11, window 22) — into a pooled destination. Probe (4 KB / 64 KB,
+  min of 5 rounds): GZip 9 632 → 3 144 B/op and 148 040 → 49 392 B/op (timing ≈equal), Brotli 9 488 → 3 112 B/op
+  and 147 732 → 49 192 B/op with 332 → 171 µs and 549 → 499 µs. Decompression stays stream-based per the
+  `Decompress` remark. New tests pin the round trip at every block size (0 included), encoder reuse,
+  cross-reader frames and the allocation ceiling (≤ 4 096 B). Next open phase: **P2**. No gate run.
