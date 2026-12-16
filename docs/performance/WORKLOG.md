@@ -6625,3 +6625,50 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
 - Docs: `docs/net11/NET11_C15_AUDIT.md` §8.2 + §8 row 9 evidence.
 - NEXT: audit #10 backup integrity (SHA-256 per backup payload + verify before restore), audit #11 sealed-artifact
   store; INSERT/READ stage profiling remains open; owner-only items unchanged.
+### 2026-12-16 (session 105) — audit #10 implemented: backup payload SHA-256, verify-before-restore, verify/test-restore across service, REST, gRPC and client
+
+- Session: 105 — owner instruction "ga verder" autonomously (continuing after PR #738 merged at `ac68d4f4`).
+  Merge state at start: master == origin/master at `ac68d4f4`, PRs #734/#737/#738 merged.
+- Changed:
+  - `src/SharpCoreDB.Server.Core/Tenancy/DatabaseBackupService.cs`:
+    - `DatabaseBackupInfo.ContentSha256` (optional, JSON `contentSha256`); written by `CreateAsync` and
+      `CreateDeltaAsync` via `ComputeContentSha256(backupDirectory)` — SHA-256 over every payload file under the
+      backup's own directory except `manifest.json`, sorted by normalized relative path; per file: UTF-8 relative
+      path (`/` separators), zero byte, int64-LE length, SHA-256 of the file bytes.
+    - `RestoreAsync` / `ReconstructAsync` verify the payload (and every link of a delta's chain) **before** the live
+      database is touched; mismatch raises the new `BackupIntegrityException` (subclass of
+      `InvalidOperationException`) with expected/computed digests. `ReconstructAsync` split into verify + private
+      `ReconstructCore` so `RestoreAsync`/`VerifyAsync` do not hash twice.
+    - Legacy manifests without a checksum still restore (compat test stays green): `ChecksumVerified=false` on
+      `DatabaseRestoreInfo` (new optional last parameter).
+    - New `VerifyAsync(databaseName, backupId, testRestore = true)` → `DatabaseBackupVerification(Database, BackupId,
+      Kind, ChecksumPresent, ChecksumVerified, TestRestoreValidated)`; `TestRestoreAsync` stages a copy (full) or a
+      chain reconstruction (delta) under `%TEMP%/scdb-verify-<guid>` and opens it read-only via `DatabaseInstance`
+      (`IsReadOnly = true`, live layout + encryption settings, `NullLogger` when the service has no logger); temp
+      path always deleted.
+  - `src/SharpCoreDB.Server/DatabaseController.cs`: `POST /api/v1/backup/verify` (admin; `testRestore` default true;
+    400 `BACKUP_INTEGRITY` / `VERIFY_REJECTED`); restore now maps `BackupIntegrityException` to 400 `BACKUP_INTEGRITY`.
+  - `src/SharpCoreDB.Server.Protocol/Protos/sharpcoredb.proto`: `VerifyBackup` RPC + `VerifyBackupRequest`
+    (`skip_test_restore`), `VerifyBackupResponse`, `BackupVerification`; `BackupInfo.content_sha256 = 8`,
+    `RestoreInfo.checksum_verified = 7` (all additive).
+  - `src/SharpCoreDB.Server.Core/DatabaseService.cs`: gRPC `VerifyBackup` override (`FAILED_PRECONDITION` on
+    integrity, `INVALID_ARGUMENT` on unknown db/backup), restore maps `BackupIntegrityException` to
+    `FAILED_PRECONDITION`, `ToProto` for content hash / checksum verified / verification; `GrpcCapabilityContract`
+    lists `VerifyBackup` (true).
+  - `src/SharpCoreDB.Client`: `BackupDescriptor.ContentSha256`, `RestoreOutcome.ChecksumVerified`,
+    `BackupVerificationOutcome`, `BackupIntegrityException` (gRPC `FAILED_PRECONDITION`), `VerifyBackupAsync`
+    (forwards `skip_test_restore = !testRestore`); `NuGet.README.md` updated.
+  - Tests: `DatabaseBackupServiceTests` +6 (manifest checksum; corrupted payload restore refuses with checksum error
+    and leaves a live marker row; corrupted base of a differential chain refuses restore/reconstruct; healthy
+    verify + checksum-only verify; corrupted verify; legacy manifest absent + test-restores intact);
+    `GrpcCapabilityContractTests.VerifyBackup_WithAHealthyBackup_ReportsChecksumAndTestRestore` (+ invocation entry);
+    `BackupClientTests` verify mapping / `SkipTestRestore` / `ContentSha256`; `RecordingCallInvoker` VerifyBackup.
+  - `tests/CompatibilitySmoke/smoke_tests.py`: backup round-trip now also calls `POST /api/v1/backup/verify` and
+    asserts `checksumVerified` + `testRestoreValidated` + `contentSha256`.
+  - Docs: `docs/server/BACKUP_INCREMENTAL_DIFFERENTIAL_DESIGN.md` "Integrity" section; `GRPC_CAPABILITY_MATRIX.md`
+    row + surface notes; `ROADMAP.md` backup-integrity bullet ticked; `NET11_C15_AUDIT.md` §8 row 10 + §8.3.
+- Verification: builds 0 errors (Server, Client, Protocol, CI slnf); integration suite **524 / 0 failed** (backup
+  filter 54 / 0); core suite **4,256 / 0 failed / 0 errors / 1 skipped** (4,255 + 1 client test); quiet check:
+  WSearch only; gate **PASSED on the first run**, 8/8 capability `ok` — raw I 1.02× · raw R 1.13× · raw U 0.81× ·
+  raw D 0.85× · default I 1.04× · default R 1.05× · default U 0.78× · default D 0.97×.
+- NEXT: audit #11 sealed-artifact store (roadmap `⬜`), INSERT/READ stage profiling, owner-only items unchanged.

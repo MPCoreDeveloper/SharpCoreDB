@@ -437,11 +437,74 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
                 result.RestoredPath,
                 result.BytesRestored,
                 result.Validated,
-                result.RolledBack);
+                result.RolledBack,
+                result.ChecksumVerified);
+        }
+        catch (RpcException exception) when (exception.StatusCode == StatusCode.FailedPrecondition)
+        {
+            throw new BackupIntegrityException(exception.Status.Detail, exception);
         }
         catch (RpcException exception) when (exception.StatusCode == StatusCode.PermissionDenied)
         {
             throw new BackupPermissionException(PermissionMessage("restore"), exception);
+        }
+    }
+
+    /// <summary>
+    /// Verifies a backup's integrity over the connection's own channel and token (audit #10, roadmap v2.4):
+    /// the server checks the stored payload's SHA-256 (and every link of a delta's chain) and, unless
+    /// <paramref name="testRestore"/> is <see langword="false"/>, restores it into a temporary path and opens it
+    /// read-only. Never touches the live database.
+    /// </summary>
+    /// <param name="backupId">The backup to verify.</param>
+    /// <param name="testRestore">Whether the server should also run the temporary test restore; defaults to <see langword="true"/>.</param>
+    /// <param name="database">The database the backup belongs to; <see langword="null"/> means the connection's database.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The server's verification facts.</returns>
+    /// <exception cref="BackupIntegrityException">The stored payload failed its checksum or the test restore did not reopen.</exception>
+    /// <exception cref="BackupPermissionException">The account is not an administrator.</exception>
+    public async Task<BackupVerificationOutcome> VerifyBackupAsync(
+        string backupId,
+        bool testRestore = true,
+        string? database = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(backupId);
+
+        var client = RequireOpenClient();
+        try
+        {
+            var response = await client.VerifyBackupAsync(
+                new VerifyBackupRequest
+                {
+                    Database = ResolveDatabaseName(database),
+                    BackupId = backupId.Trim(),
+                    SkipTestRestore = !testRestore,
+                },
+                headers: CreateAuthHeaders(),
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            var result = response.Result
+                ?? throw new InvalidOperationException("The server returned no verification result.");
+
+            return new BackupVerificationOutcome(
+                result.Database,
+                result.BackupId,
+                BackupKindNames.Parse(result.Kind),
+                result.ChecksumPresent,
+                result.ChecksumVerified,
+                result.TestRestoreValidated)
+            {
+                RawKind = result.Kind ?? string.Empty,
+            };
+        }
+        catch (RpcException exception) when (exception.StatusCode == StatusCode.FailedPrecondition)
+        {
+            throw new BackupIntegrityException(exception.Status.Detail, exception);
+        }
+        catch (RpcException exception) when (exception.StatusCode == StatusCode.PermissionDenied)
+        {
+            throw new BackupPermissionException(PermissionMessage("verify"), exception);
         }
     }
 
@@ -473,7 +536,8 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
             backup.CreatedUtc?.ToDateTimeOffset() ?? DateTimeOffset.MinValue,
             backup.SizeBytes,
             backup.Path,
-            string.IsNullOrWhiteSpace(backup.BaseId) ? null : backup.BaseId)
+            string.IsNullOrWhiteSpace(backup.BaseId) ? null : backup.BaseId,
+            string.IsNullOrWhiteSpace(backup.ContentSha256) ? null : backup.ContentSha256)
         {
             RawKind = rawKind,
         };

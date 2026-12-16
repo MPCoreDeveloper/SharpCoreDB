@@ -266,6 +266,23 @@ def test_http_backup_roundtrip(
             report.add(TestResult(name, False, f"list HTTP {listed.status_code} without both backups: {listed.text[:200]}", (time.perf_counter() - t0) * 1000))
             return
 
+        # Audit #10: the catalog's integrity check (SHA-256 + temporary test restore) over REST.
+        verified = session.post(
+            f"{base_url}/api/v1/backup/verify",
+            headers=headers,
+            params={"database": database, "backupId": incremental_body.get("id")},
+            timeout=60,
+        )
+        verified_body = verified.json() if verified.status_code == 200 else {}
+        if (
+            verified.status_code != 200
+            or not verified_body.get("checksumVerified")
+            or not verified_body.get("testRestoreValidated")
+            or not full_body.get("contentSha256")
+        ):
+            report.add(TestResult(name, False, f"verify HTTP {verified.status_code}: {verified.text[:200]}", (time.perf_counter() - t0) * 1000))
+            return
+
         restored = session.post(
             f"{base_url}/api/v1/backup/restore",
             headers=headers,

@@ -720,6 +720,12 @@ public sealed class DatabaseController(
 
             return Ok(result);
         }
+        catch (BackupIntegrityException ex)
+        {
+            // Audit #10: the backup's stored payload no longer matches its manifest checksum (or its chain is broken).
+            // The live database was not touched.
+            return BadRequest(new ErrorResponse { Error = "Backup integrity check failed", Code = "BACKUP_INTEGRITY", Details = ex.Message });
+        }
         catch (InvalidOperationException ex)
         {
             // The database is not hosted, or the backup id is not one of its backups.
@@ -729,6 +735,57 @@ public sealed class DatabaseController(
         {
             logger.LogError(ex, "Restore failed for '{Database}'", safeDatabaseForLog);
             return StatusCode(500, new ErrorResponse { Error = "Restore failed", Code = "RESTORE_ERROR", Details = ex.Message });
+        }
+    }
+
+    /// <summary>
+    /// Verifies a backup's integrity (audit #10, roadmap v2.4 "checksum + test-restore"): checks the stored
+    /// payload's SHA-256 (and every link of a delta's chain) and, unless <paramref name="testRestore"/> is
+    /// <see langword="false"/>, restores it into a temporary path and opens it read-only. Administrator only;
+    /// never touches the live database.
+    /// </summary>
+    /// <param name="database">The hosted database name.</param>
+    /// <param name="backupId">The backup id (from backup/list).</param>
+    /// <param name="testRestore">Whether to also perform the temporary test restore (default true).</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The verification facts.</returns>
+    [HttpPost("backup/verify")]
+    [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme, Roles = "admin")]
+    [ProducesResponseType(typeof(DatabaseBackupVerification), 200)]
+    [ProducesResponseType(typeof(ErrorResponse), 400)]
+    public async Task<IActionResult> VerifyBackupAsync(
+        [FromQuery] string database,
+        [FromQuery] string backupId,
+        [FromQuery] bool testRestore = true,
+        CancellationToken cancellationToken = default)
+    {
+        var safeDatabaseForLog = LogText.OneLine(database);
+
+        if (string.IsNullOrWhiteSpace(database) || string.IsNullOrWhiteSpace(backupId))
+        {
+            return BadRequest(new ErrorResponse { Error = "Database and backupId are required", Code = "INVALID_ARGUMENTS", Details = "Pass ?database=<name>&backupId=<id>" });
+        }
+
+        try
+        {
+            var result = await new DatabaseBackupService(databaseRegistry)
+                .VerifyAsync(database, backupId, testRestore, cancellationToken)
+                .ConfigureAwait(false);
+
+            return Ok(result);
+        }
+        catch (BackupIntegrityException ex)
+        {
+            return BadRequest(new ErrorResponse { Error = "Backup integrity check failed", Code = "BACKUP_INTEGRITY", Details = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new ErrorResponse { Error = "Verify rejected", Code = "VERIFY_REJECTED", Details = ex.Message });
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Backup verification failed for '{Database}'", safeDatabaseForLog);
+            return StatusCode(500, new ErrorResponse { Error = "Backup verification failed", Code = "VERIFY_ERROR", Details = ex.Message });
         }
     }
 

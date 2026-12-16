@@ -6,13 +6,17 @@
 namespace SharpCoreDB.Server.Core.Tenancy;
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 /// <summary>One backup of a hosted database (issues #572, #612).</summary>
 /// <param name="Id">The backup id (also its directory name, e.g. <c>20261206T081500123Z-full</c>).</param>
@@ -23,6 +27,12 @@ using Microsoft.Extensions.Logging;
 /// <param name="Path">Absolute path of the copied database file or directory (for a delta, the delta directory).</param>
 /// <param name="BaseId">For a delta, the backup it is based on — a full for a differential, any backup for an
 /// incremental; <c>null</c> for a full.</param>
+/// <param name="ContentSha256">
+/// Lower-case hex SHA-256 of the backup's payload files (everything under the backup's own directory except
+/// <c>manifest.json</c>), or <c>null</c> for a manifest written before audit #10. See
+/// <see cref="DatabaseBackupService.ComputeContentSha256"/> for the exact byte layout; restore verifies it before
+/// anything touches the live database.
+/// </param>
 public sealed record DatabaseBackupInfo(
     string Id,
     string Database,
@@ -30,7 +40,8 @@ public sealed record DatabaseBackupInfo(
     DateTimeOffset CreatedUtc,
     long SizeBytes,
     string Path,
-    string? BaseId = null);
+    string? BaseId = null,
+    string? ContentSha256 = null);
 
 /// <summary>Result of restoring a full backup into a hosted database (issue #572, restore slice).</summary>
 /// <param name="Database">The database that was restored.</param>
@@ -39,13 +50,51 @@ public sealed record DatabaseBackupInfo(
 /// <param name="BytesRestored">Bytes copied from the backup.</param>
 /// <param name="Validated">Whether the restored database reopened for validation.</param>
 /// <param name="RolledBack">Whether the pre-restore database was put back after a failure.</param>
+/// <param name="ChecksumVerified">
+/// Whether every backup in the restore's chain carried a payload checksum and it matched before the live database
+/// was touched (audit #10). <c>false</c> for a legacy manifest without a checksum: such a backup still restores as
+/// it did before.
+/// </param>
 public sealed record DatabaseRestoreInfo(
     string Database,
     string BackupId,
     string RestoredPath,
     long BytesRestored,
     bool Validated,
-    bool RolledBack);
+    bool RolledBack,
+    bool ChecksumVerified = false);
+
+/// <summary>Outcome of verifying a backup (audit #10, roadmap v2.4 "checksum + test-restore").</summary>
+/// <param name="Database">The database the backup belongs to.</param>
+/// <param name="BackupId">The verified backup.</param>
+/// <param name="Kind">The backup kind: <c>full</c>, <c>differential</c> or <c>incremental</c>.</param>
+/// <param name="ChecksumPresent">Whether every backup in the chain carries a manifest checksum.</param>
+/// <param name="ChecksumVerified">Whether every checksum was present and matched the stored payload.</param>
+/// <param name="TestRestoreValidated">Whether the backup was restored to a temporary path and reopened read-only.</param>
+public sealed record DatabaseBackupVerification(
+    string Database,
+    string BackupId,
+    string Kind,
+    bool ChecksumPresent,
+    bool ChecksumVerified,
+    bool TestRestoreValidated);
+
+/// <summary>
+/// A backup failed verification (audit #10): its stored payload no longer matches the SHA-256 recorded in the
+/// manifest, or a test restore could not reopen it. Raised before a restore touches the live database, so a
+/// corrupted backup leaves the hosted data exactly as it was.
+/// </summary>
+public sealed class BackupIntegrityException : InvalidOperationException
+{
+    /// <summary>Initializes a new instance of the <see cref="BackupIntegrityException"/> class.</summary>
+    /// <param name="message">What failed verification.</param>
+    public BackupIntegrityException(string message) : base(message) { }
+
+    /// <summary>Initializes a new instance of the <see cref="BackupIntegrityException"/> class.</summary>
+    /// <param name="message">What failed verification.</param>
+    /// <param name="innerException">The failure behind the test-restore error, when there is one.</param>
+    public BackupIntegrityException(string message, Exception innerException) : base(message, innerException) { }
+}
 
 /// <summary>
 /// Full backups of a hosted database, REST-first (issue #572: the server had no backup or restore management surface at
@@ -75,6 +124,9 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
     public const string IncrementalKind = "incremental";
 
     private static readonly JsonSerializerOptions ManifestOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+
+    /// <summary>The manifest file name; the payload checksum excludes it (audit #10).</summary>
+    private const string ManifestFileName = "manifest.json";
 
     /// <summary>
     /// Takes a full backup of a hosted database.
@@ -118,7 +170,11 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
         var sizeBytes = await CopyAsync(source, targetPath, instance.Layout == StorageLayout.SingleFile, cancellationToken)
             .ConfigureAwait(false);
 
-        var info = new DatabaseBackupInfo(id, databaseName, FullKind, DateTimeOffset.UtcNow, sizeBytes, targetPath);
+        // Audit #10 (roadmap v2.4): record the payload's SHA-256 in the manifest so a later restore can prove the
+        // stored bytes are the ones that were written before it touches the live database.
+        var contentSha256 = ComputeContentSha256(target);
+        var info = new DatabaseBackupInfo(
+            id, databaseName, FullKind, DateTimeOffset.UtcNow, sizeBytes, targetPath, ContentSha256: contentSha256);
         await File
             .WriteAllTextAsync(Path.Combine(target, "manifest.json"), JsonSerializer.Serialize(info, ManifestOptions), cancellationToken)
             .ConfigureAwait(false);
@@ -210,7 +266,9 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
             sizeBytes = BinaryDelta.Compute(baseBackup.Path, source, deltaPath).DeltaBytes;
         }
 
-        var info = new DatabaseBackupInfo(id, databaseName, kind, DateTimeOffset.UtcNow, sizeBytes, target, BaseId: baseBackup.Id);
+        var contentSha256 = ComputeContentSha256(target);
+        var info = new DatabaseBackupInfo(
+            id, databaseName, kind, DateTimeOffset.UtcNow, sizeBytes, target, BaseId: baseBackup.Id, ContentSha256: contentSha256);
         await File
             .WriteAllTextAsync(Path.Combine(target, "manifest.json"), JsonSerializer.Serialize(info, ManifestOptions), cancellationToken)
             .ConfigureAwait(false);
@@ -279,6 +337,25 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
             throw new InvalidOperationException($"Backup '{backupId}' is a full backup; restore it directly instead of reconstructing it.");
         }
 
+        // Audit #10: prove the stored payload (base full plus every delta) before reconstructing anything.
+        VerifyBackupChain(backups, backup, out _);
+        return ReconstructCore(backups, backup, outputPath);
+    }
+
+    /// <summary>
+    /// Reconstructs the verified chain of <paramref name="backup"/> into <paramref name="outputPath"/> without
+    /// re-reading the manifest list or re-verifying the checksums; the public <see cref="ReconstructAsync"/> and
+    /// <see cref="RestoreAsync"/> call <see cref="VerifyBackupChain"/> first.
+    /// </summary>
+    /// <param name="backups">The database's backups, as <see cref="List"/> returned them.</param>
+    /// <param name="backup">The delta backup to reconstruct.</param>
+    /// <param name="outputPath">Where to write the reconstructed database (file or directory, matching the layout).</param>
+    /// <returns><paramref name="outputPath"/>.</returns>
+    private static string ReconstructCore(
+        IReadOnlyList<DatabaseBackupInfo> backups,
+        DatabaseBackupInfo backup,
+        string outputPath)
+    {
         var chain = ResolveChain(backups, backup);
 
         // Every step turns the previous full into the next one; only the last step writes to the caller's path.
@@ -567,9 +644,14 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
         var instance = registry.GetDatabase(databaseName)
             ?? throw new InvalidOperationException($"Database '{databaseName}' is not hosted.");
 
-        var backup = List(databaseName)
+        var backups = List(databaseName);
+        var backup = backups
             .FirstOrDefault(candidate => string.Equals(candidate.Id, backupId, StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidOperationException($"Backup '{backupId}' was not found for database '{databaseName}'.");
+
+        // Audit #10: verify the stored payload (and, for a delta, every link of its chain) BEFORE anything touches
+        // the live database — a corrupted backup is refused while the hosted data is still untouched.
+        var checksumVerified = VerifyBackupChain(backups, backup, out _);
 
         var configuration = instance.Configuration;
         var target = configuration.DatabasePath;
@@ -584,7 +666,7 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
         if (backup.Kind != FullKind)
         {
             reconstructedPath = Path.Combine(Path.GetTempPath(), $"scdb-restore-{Guid.NewGuid():N}");
-            ReconstructAsync(databaseName, backup.Id, reconstructedPath);
+            ReconstructCore(backups, backup, reconstructedPath);
             restoreSource = reconstructedPath;
         }
 
@@ -615,7 +697,14 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
                 safeBackupId,
                 backup.SizeBytes);
 
-            return new DatabaseRestoreInfo(databaseName, backup.Id, target, backup.SizeBytes, Validated: true, RolledBack: false);
+            return new DatabaseRestoreInfo(
+                databaseName,
+                backup.Id,
+                target,
+                backup.SizeBytes,
+                Validated: true,
+                RolledBack: false,
+                ChecksumVerified: checksumVerified);
         }
         catch (Exception)
         {
@@ -634,6 +723,159 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
             TenantBackupRestoreService.DeleteDatabasePath(rollbackPath);
             TryDeleteReconstructedPath(reconstructedPath);
         }
+    }
+
+    /// <summary>
+    /// Verifies a backup's integrity (audit #10, roadmap v2.4 "checksum + test-restore"): checks the SHA-256 of the
+    /// stored payload — and of every link of a delta's chain — and, unless <paramref name="testRestore"/> is
+    /// <see langword="false"/>, restores the backup into a temporary path and opens it read-only to prove the
+    /// restored database is readable. Never touches the live database.
+    /// </summary>
+    /// <param name="databaseName">The hosted database the backup belongs to.</param>
+    /// <param name="backupId">The backup id (from <see cref="List"/>).</param>
+    /// <param name="testRestore">Whether to also perform the temporary test restore; defaults to <see langword="true"/>.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The verification facts.</returns>
+    /// <exception cref="BackupIntegrityException">The payload checksum does not match, or the test restore did not reopen.</exception>
+    /// <exception cref="InvalidOperationException">The database is not hosted, or the backup is not found for it.</exception>
+    public async Task<DatabaseBackupVerification> VerifyAsync(
+        string databaseName,
+        string backupId,
+        bool testRestore = true,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(databaseName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(backupId);
+
+        var instance = registry.GetDatabase(databaseName)
+            ?? throw new InvalidOperationException($"Database '{databaseName}' is not hosted.");
+
+        var backups = List(databaseName);
+        var backup = backups
+            .FirstOrDefault(candidate => string.Equals(candidate.Id, backupId, StringComparison.OrdinalIgnoreCase))
+            ?? throw new InvalidOperationException($"Backup '{backupId}' was not found for database '{databaseName}'.");
+
+        var checksumVerified = VerifyBackupChain(backups, backup, out var checksumPresent);
+
+        var testRestoreValidated = false;
+        if (testRestore)
+        {
+            await TestRestoreAsync(instance, backups, backup, cancellationToken).ConfigureAwait(false);
+            testRestoreValidated = true;
+        }
+
+        return new DatabaseBackupVerification(
+            databaseName,
+            backup.Id,
+            backup.Kind,
+            checksumPresent,
+            checksumVerified,
+            testRestoreValidated);
+    }
+
+    /// <summary>
+    /// Restores a backup into a temporary path — a copy for a full, a chain reconstruction for a delta — and opens
+    /// it read-only with the live database's settings, proving the stored backup actually restores to a readable
+    /// database. A failure is reported as <see cref="BackupIntegrityException"/>; the live database is never
+    /// touched and the temporary path is always removed (audit #10).
+    /// </summary>
+    /// <param name="instance">The live hosted database instance whose layout and encryption settings are reused.</param>
+    /// <param name="backups">The database's backups, as <see cref="List"/> returned them.</param>
+    /// <param name="backup">The backup to test-restore.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    private async Task TestRestoreAsync(
+        DatabaseInstance instance,
+        IReadOnlyList<DatabaseBackupInfo> backups,
+        DatabaseBackupInfo backup,
+        CancellationToken cancellationToken)
+    {
+        var isSingleFile = instance.Layout == StorageLayout.SingleFile;
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"scdb-verify-{Guid.NewGuid():N}");
+        var stagedPath = Path.Combine(tempRoot, isSingleFile ? "verify-database.scdb" : "verify-database");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            if (backup.Kind == FullKind)
+            {
+                await TenantBackupRestoreService.CopyDatabaseAsync(backup.Path, stagedPath, isSingleFile, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                ReconstructCore(backups, backup, stagedPath);
+            }
+
+            var live = instance.Configuration;
+            var validationConfiguration = new DatabaseInstanceConfiguration
+            {
+                Name = $"verify-{Guid.NewGuid():N}",
+                DatabasePath = stagedPath,
+                StorageMode = isSingleFile ? StorageModeNames.SingleFile : StorageModeNames.Directory,
+                ConnectionPoolSize = 1,
+                EncryptionEnabled = live.EncryptionEnabled,
+                EncryptionKeyFile = live.EncryptionKeyFile,
+                EncryptionMasterPassword = live.EncryptionMasterPassword,
+                IsReadOnly = true,
+            };
+
+            await using var validation = new DatabaseInstance(
+                validationConfiguration,
+                (ILogger?)logger ?? NullLogger.Instance);
+            await validation.InitializeAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not BackupIntegrityException)
+        {
+            throw new BackupIntegrityException($"Backup '{backup.Id}' failed test restore: {ex.Message}", ex);
+        }
+        finally
+        {
+            TryDeleteReconstructedPath(tempRoot);
+        }
+    }
+
+    /// <summary>
+    /// Verifies the payload checksums of <paramref name="backup"/> and — for a delta — every link of its chain
+    /// (audit #10). A manifest without a checksum (written before audit #10) keeps the previous behaviour and is
+    /// reported through <paramref name="checksumPresent"/>; a payload that does not match its checksum throws
+    /// <see cref="BackupIntegrityException"/> before anything else happens.
+    /// </summary>
+    /// <param name="backups">The database's backups, as <see cref="List"/> returned them.</param>
+    /// <param name="backup">The backup to verify.</param>
+    /// <param name="checksumPresent">Whether every backup in the chain carried a manifest checksum.</param>
+    /// <returns>Whether every checksum was present and matched (false when a legacy manifest had none).</returns>
+    private static bool VerifyBackupChain(
+        IReadOnlyList<DatabaseBackupInfo> backups,
+        DatabaseBackupInfo backup,
+        out bool checksumPresent)
+    {
+        IReadOnlyList<DatabaseBackupInfo> chain = backup.Kind == FullKind ? [backup] : ResolveChain(backups, backup);
+        var allPresent = true;
+        foreach (var member in chain)
+        {
+            if (string.IsNullOrWhiteSpace(member.ContentSha256))
+            {
+                allPresent = false;
+                continue;
+            }
+
+            var directory = BackupDirectory(member);
+            if (directory is null || !Directory.Exists(directory))
+            {
+                throw new BackupIntegrityException(
+                    $"Backup '{member.Id}' failed integrity verification: its payload directory is missing.");
+            }
+
+            var actual = ComputeContentSha256(directory);
+            if (!string.Equals(actual, member.ContentSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new BackupIntegrityException(
+                    $"Backup '{member.Id}' failed integrity verification: the payload checksum does not match the manifest " +
+                    $"(expected {member.ContentSha256}, computed {actual}).");
+            }
+        }
+
+        checksumPresent = allPresent;
+        return allPresent;
     }
 
     /// <summary>
@@ -779,6 +1021,45 @@ public sealed class DatabaseBackupService(DatabaseRegistry registry, ILogger<Dat
         {
             throw new InvalidOperationException($"The path '{candidate}' resolves outside the backup root '{root}'.");
         }
+    }
+
+    /// <summary>
+    /// Computes the manifest's payload checksum (audit #10): SHA-256 over every file under
+    /// <paramref name="backupDirectory"/> except <c>manifest.json</c>, ordered by the file's normalized relative
+    /// path (ordinal). Each file contributes its UTF-8 relative path (with <c>/</c> separators), a zero byte, its
+    /// length as an 8-byte little-endian integer, and the SHA-256 of its bytes — so a renamed file, an added or
+    /// removed file, and one changed byte all change the digest.
+    /// </summary>
+    /// <param name="backupDirectory">The backup's own directory (the directory that holds its manifest).</param>
+    /// <returns>The lower-case hex SHA-256.</returns>
+    internal static string ComputeContentSha256(string backupDirectory)
+    {
+        var files = new List<(string FullPath, string RelativePath)>();
+        foreach (var path in Directory.EnumerateFiles(backupDirectory, "*", SearchOption.AllDirectories))
+        {
+            var relativePath = Path.GetRelativePath(backupDirectory, path).Replace('\\', '/');
+            if (!string.Equals(relativePath, ManifestFileName, StringComparison.Ordinal))
+            {
+                files.Add((path, relativePath));
+            }
+        }
+
+        files.Sort(static (left, right) => string.CompareOrdinal(left.RelativePath, right.RelativePath));
+
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> length = stackalloc byte[8];
+        var separator = new byte[1];
+        foreach (var (fullPath, relativePath) in files)
+        {
+            hash.AppendData(Encoding.UTF8.GetBytes(relativePath));
+            hash.AppendData(separator);
+            BinaryPrimitives.WriteInt64LittleEndian(length, new FileInfo(fullPath).Length);
+            hash.AppendData(length);
+            using var stream = File.OpenRead(fullPath);
+            hash.AppendData(SHA256.HashData(stream));
+        }
+
+        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
     }
 
     /// <summary>
