@@ -46,9 +46,61 @@ internal static class SqlScalarExpression
         "COALESCE", "IFNULL", "NULLIF", "IIF", "TYPEOF", "ABS", "ROUND", "SIGN", "MIN", "MAX", "QUOTE", "CONCAT",
         "DATE", "TIME", "DATETIME", "JULIANDAY", "UNIXEPOCH", "STRFTIME",
         "CEIL", "CEILING", "FLOOR", "MOD", "POW", "POWER", "SQRT", "CHAR", "UNICODE", "UNHEX", "GLOB", "LIKE",
+        "CHANGES", "TOTAL_CHANGES", "LAST_INSERT_ROWID",
     };
 
+    /// <summary>
+    /// The parser a statement runs on, for <c>changes()</c>, <c>total_changes()</c> and <c>last_insert_rowid()</c>.
+    /// Those answer from the connection, not from the row, and the evaluators that meet them (a select list, a WHERE
+    /// scanned in the table, the AST executor) reach no parser otherwise. Set by <see cref="UseConnection"/> only
+    /// around a statement that names one of them; outside one they answer NULL.
+    /// </summary>
+    private static readonly AsyncLocal<SqlParser?> Connection = new();
+
     // ── Public surface ──────────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Lets <c>changes()</c>, <c>total_changes()</c> and <c>last_insert_rowid()</c> in <paramref name="sql"/> answer
+    /// from <paramref name="parser"/> until the returned scope is disposed. A statement that names none of them is
+    /// left alone, so the common statement pays only the text check.
+    /// </summary>
+    /// <param name="parser">The parser running the statement.</param>
+    /// <param name="sql">The statement text.</param>
+    /// <returns>The scope, which restores the enclosing statement's parser when disposed.</returns>
+    internal static ConnectionScope UseConnection(SqlParser parser, string sql)
+    {
+        if (!sql.Contains("CHANGES", StringComparison.OrdinalIgnoreCase) &&
+            !sql.Contains("LAST_INSERT_ROWID", StringComparison.OrdinalIgnoreCase))
+        {
+            return default;
+        }
+
+        var scope = new ConnectionScope(Connection.Value);
+        Connection.Value = parser;
+        return scope;
+    }
+
+    /// <summary>Restores the parser of the enclosing statement, if <see cref="UseConnection"/> replaced it.</summary>
+    internal readonly struct ConnectionScope : IDisposable
+    {
+        private readonly SqlParser? previous;
+        private readonly bool active;
+
+        internal ConnectionScope(SqlParser? previous)
+        {
+            this.previous = previous;
+            this.active = true;
+        }
+
+        /// <inheritdoc />
+        public void Dispose()
+        {
+            if (this.active)
+            {
+                Connection.Value = this.previous;
+            }
+        }
+    }
 
     /// <summary>Parses <paramref name="text"/> as one complete scalar expression (cached).</summary>
     internal static bool TryParse(string text, out Node node)
@@ -86,9 +138,10 @@ internal static class SqlScalarExpression
     internal static bool TryEvaluateCondition(Dictionary<string, object> row, string condition, out bool result)
     {
         result = false;
-        if (string.IsNullOrWhiteSpace(condition) || condition.IndexOf('(') < 0)
+        if (string.IsNullOrWhiteSpace(condition) ||
+            (condition.IndexOf('(') < 0 && !condition.Contains("CURRENT_", StringComparison.OrdinalIgnoreCase)))
         {
-            return false;   // every computed operand this evaluator handles contains a parenthesis
+            return false;   // every computed operand this evaluator handles contains a parenthesis, or is a CURRENT_* keyword
         }
 
         var compiled = GetOrAdd(ConditionCache, condition, static c => ConditionCompiler.Compile(c));
@@ -672,6 +725,71 @@ internal static class SqlScalarExpression
         return true;
     }
 
+    /// <summary>
+    /// The aggregates a SELECT without FROM can hold, answered over the one row such a SELECT has.
+    /// </summary>
+    private static readonly HashSet<string> SingleRowAggregates = new(StringComparer.Ordinal)
+    {
+        "COUNT", "SUM", "AVG", "MIN", "MAX", "TOTAL", "GROUP_CONCAT", "STRING_AGG",
+    };
+
+    /// <summary>
+    /// Whether <paramref name="upperName"/> called with <paramref name="argumentCount"/> arguments is an aggregate in
+    /// a SELECT without FROM. <c>min</c> and <c>max</c> with two or more arguments are the scalar functions.
+    /// </summary>
+    /// <param name="upperName">The upper-case function name.</param>
+    /// <param name="argumentCount">The number of arguments, <c>*</c> counting as none.</param>
+    internal static bool IsSingleRowAggregate(string upperName, int argumentCount)
+        => SingleRowAggregates.Contains(upperName) && !(upperName is "MIN" or "MAX" && argumentCount > 1);
+
+    /// <summary>
+    /// An aggregate over the one row a SELECT without FROM has, as SQLite answers it: <c>count(*)</c> is 1 and
+    /// <c>count(x)</c> 1 or 0; <c>sum(x)</c> is x as a number, an integer staying an integer, and NULL for NULL;
+    /// <c>total(x)</c> is that as a real, 0.0 for NULL; <c>avg(x)</c> is x as a real; <c>min(x)</c> and <c>max(x)</c>
+    /// are x; <c>group_concat(x)</c> and <c>string_agg(x, sep)</c> are x as text.
+    /// </summary>
+    /// <param name="upperName">The upper-case function name, one <see cref="IsSingleRowAggregate"/> accepts.</param>
+    /// <param name="args">The evaluated arguments; none for <c>count(*)</c>.</param>
+    /// <returns>The aggregate's value (<c>null</c> is SQL NULL).</returns>
+    internal static object? EvaluateSingleRowAggregate(string upperName, object?[] args)
+    {
+        var (min, max) = upperName switch
+        {
+            "COUNT" => (0, 1),
+            "GROUP_CONCAT" => (1, 2),
+            "STRING_AGG" => (2, 2),
+            _ => (1, 1),
+        };
+
+        if (args.Length < min || args.Length > max)
+        {
+            throw new InvalidOperationException($"wrong number of arguments to function {upperName.ToLowerInvariant()}()");
+        }
+
+        var value = args.Length > 0 ? Normalize(args[0]) : null;
+        return upperName switch
+        {
+            "COUNT" => args.Length == 0 || value is not null ? 1L : 0L,
+            "SUM" => SumTerm(value),
+            "TOTAL" => SumTerm(value) is { } total ? Convert.ToDouble(total, CultureInfo.InvariantCulture) : 0.0,
+            "AVG" => SumTerm(value) is { } average ? Convert.ToDouble(average, CultureInfo.InvariantCulture) : null,
+            "MIN" or "MAX" => value is int narrow ? (long)narrow : value,
+            _ => value is null ? null : ToText(value),
+        };
+    }
+
+    /// <summary>
+    /// A value as SQLite's sum adds it: a number as it is, text that is all an integer as that integer, and any other
+    /// text or blob as the real its numeric prefix spells (0.0 when it has none).
+    /// </summary>
+    private static object? SumTerm(object? value) => value switch
+    {
+        null => null,
+        string text when IsWholeNumber(text) => ToNumber(text.Trim()),
+        string or byte[] => Convert.ToDouble(ToNumber(value) ?? 0L, CultureInfo.InvariantCulture),
+        _ => ToNumber(value),
+    };
+
     private static object? InvokeScalarFunction(string name, object?[] a)
     {
         if (SqlDateTimeFunctions.IsDateTimeFunction(name))
@@ -864,6 +982,12 @@ internal static class SqlScalarExpression
                     : SqlGlobPattern.IsMatch(ToText(Arg(1)), ToText(Arg(0))) ? 1L : 0L;
             case "LIKE":
                 return Like(a);
+            case "CHANGES":
+                return a.Length == 0 && Connection.Value is { } changed ? (long)changed.LastChanges : null;
+            case "TOTAL_CHANGES":
+                return a.Length == 0 && Connection.Value is { } total ? (long)total.TotalChanges : null;
+            case "LAST_INSERT_ROWID":
+                return a.Length == 0 && Connection.Value is { } inserted ? inserted.LastInsertRowId : null;
             case "CONCAT":
             {
                 var sb = new StringBuilder();
@@ -976,6 +1100,13 @@ internal static class SqlScalarExpression
             var n => n,
         };
     }
+
+    /// <summary>
+    /// A binary operator over evaluated operands, as SQLite answers it: <c>+ - * / % ||</c> and the comparisons (1, 0
+    /// or NULL). Shared with the AST executor so both paths agree.
+    /// </summary>
+    internal static object? EvaluateBinary(string op, object? left, object? right)
+        => EvalBinary(op, Normalize(left), Normalize(right));
 
     private static object? EvalBinary(string op, object? left, object? right)
     {

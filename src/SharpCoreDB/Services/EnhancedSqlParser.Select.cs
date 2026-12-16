@@ -753,6 +753,13 @@ public partial class EnhancedSqlParser
                 return column;
             }
 
+            // An item with an operator after its first operand (id + 1, name || 'x', id = 1, -id, (id + 1) * 2) is an
+            // expression. The paths below read one operand only, so the rest was "Unexpected trailing content".
+            if (ItemHasOperator() && TryParseExpressionItem(column))
+            {
+                return column;
+            }
+
             // Parse table.column or column
             // First check for parenthesized expression (scalar subquery or grouped expression)
             var remaining = _sql.Substring(_position);
@@ -839,6 +846,108 @@ public partial class EnhancedSqlParser
         }
 
         return column;
+    }
+
+    /// <summary>
+    /// Whether the select item that starts here holds an arithmetic, concatenation or comparison operator outside
+    /// quotes and parentheses, before the next top-level comma, <c>AS</c> or <c>FROM</c>. A cheap test, so a plain item
+    /// is not parsed twice.
+    /// </summary>
+    private bool ItemHasOperator()
+    {
+        int depth = 0;
+        bool atStart = true;
+        for (int i = _position; i < _sql.Length; i++)
+        {
+            char c = _sql[i];
+            if (char.IsWhiteSpace(c))
+            {
+                continue;
+            }
+
+            if (c is '\'' or '"' or '`' or '[')
+            {
+                var close = c == '[' ? ']' : c;
+                i = _sql.IndexOf(close, i + 1);
+                if (i < 0)
+                {
+                    return false;
+                }
+
+                atStart = false;
+                continue;
+            }
+
+            if (c == '(')
+            {
+                depth++;
+            }
+            else if (c == ')')
+            {
+                if (--depth < 0)
+                {
+                    return false;
+                }
+            }
+            else if (depth == 0)
+            {
+                if (c == ',')
+                {
+                    return false;
+                }
+
+                if (char.IsLetter(c) && (i == 0 || !(char.IsLetterOrDigit(_sql[i - 1]) || _sql[i - 1] == '_')))
+                {
+                    var rest = _sql.AsSpan(i);
+                    if (IsWord(rest, "FROM") || IsWord(rest, "AS"))
+                    {
+                        return false;
+                    }
+                }
+                else if (c is '+' or '*' or '/' or '%' or '|' or '=' or '<' or '>' or '!' || (c == '-' && !atStart))
+                {
+                    return true;
+                }
+                else if (c == '-' && atStart && i + 1 < _sql.Length && !char.IsDigit(_sql[i + 1]) && _sql[i + 1] != '.')
+                {
+                    return true;    // -id
+                }
+            }
+
+            atStart = false;
+        }
+
+        return false;
+
+        static bool IsWord(ReadOnlySpan<char> text, string word)
+            => text.StartsWith(word, StringComparison.OrdinalIgnoreCase) &&
+               (text.Length == word.Length || !(char.IsLetterOrDigit(text[word.Length]) || text[word.Length] == '_'));
+    }
+
+    /// <summary>
+    /// Parses the select item as one expression, named by its text as SQLite names it, with an optional alias.
+    /// Returns <c>false</c>, with the position and errors restored, when the parse fails.
+    /// </summary>
+    private bool TryParseExpressionItem(ColumnNode column)
+    {
+        int start = _position;
+        int errors = _errors.Count;
+        var expression = ParseExpression();
+        if (_errors.Count != errors)
+        {
+            _errors.RemoveRange(errors, _errors.Count - errors);
+            _position = start;
+            return false;
+        }
+
+        column.Expression = expression;
+        column.Name = _sql[start.._position].Trim();
+        if (MatchKeyword("AS"))
+        {
+            column.Alias = ConsumeIdentifier();
+        }
+
+        return true;
     }
 
     private FromNode ParseFrom()

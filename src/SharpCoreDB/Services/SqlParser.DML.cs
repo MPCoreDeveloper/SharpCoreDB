@@ -146,6 +146,7 @@ public partial class SqlParser
     private void ExecuteInternal(string sql, string[] parts, IWAL? wal = null, bool noEncrypt = false)
     {
         ArgumentNullException.ThrowIfNull(parts);
+        using var connection = SqlScalarExpression.UseConnection(this, sql);
         if (parts.Length == 0)
             throw new InvalidOperationException("SQL statement is empty");
 
@@ -281,6 +282,7 @@ public partial class SqlParser
         string sql, string[] parts, bool noEncrypt = false, Dictionary<string, object?>? parameters = null)
     {
         if (parts.Length == 0) return [];
+        using var connection = SqlScalarExpression.UseConnection(this, sql);
 
         // Issue #674: a non-SELECT statement that carries parameters goes through the parameter-object path when it is
         // an INSERT / UPDATE the AST reads completely (step 2); everything else keeps the behaviour it had, with the
@@ -1148,11 +1150,13 @@ public partial class SqlParser
 
         // A select list only the AST path answers: CASE (row 4) and the string aggregates (row 5). The legacy path knows
         // five aggregate names and nothing else, so it answered `group_concat(...)` with the raw rows and `CASE …` with
-        // every column of the table.
-        bool hasAstOnlySelectItem = parts.Any(static part =>
+        // every column of the table. Without a FROM a string aggregate runs over the single row such a SELECT has,
+        // which the literal path answers (the AST path reads only a column inside one).
+        bool hasFrom = IndexOfKeyword(parts, SqlConstants.FROM) >= 0;
+        bool hasAstOnlySelectItem = parts.Any(part =>
             part.Equals("CASE", StringComparison.OrdinalIgnoreCase) ||
-            part.StartsWith("GROUP_CONCAT", StringComparison.OrdinalIgnoreCase) ||
-            part.StartsWith("STRING_AGG", StringComparison.OrdinalIgnoreCase));
+            (hasFrom && part.StartsWith("GROUP_CONCAT", StringComparison.OrdinalIgnoreCase)) ||
+            (hasFrom && part.StartsWith("STRING_AGG", StringComparison.OrdinalIgnoreCase)));
 
         // ✅ Backwards-compatible routing: JOIN queries stay on the legacy path (the join executor is the reference
         // implementation for aliases, outer-join null templates and expression ON clauses).
@@ -1238,6 +1242,15 @@ public partial class SqlParser
 
         var selectClause = string.Join(" ", parts.Skip(1).TakeWhile(p => !p.Equals(SqlConstants.FROM, StringComparison.OrdinalIgnoreCase)));
 
+        // A SELECT without FROM is answered before the aggregate routing below, which reads a table: an aggregate in
+        // one (SELECT count(*), SELECT sum(2)) returned no row, or failed for a lone COUNT(*), where SQLite answers
+        // over the single row such a SELECT has.
+        var fromIdx = IndexOfKeyword(parts, SqlConstants.FROM);
+        if (fromIdx < 0)
+        {
+            return ExecuteSelectLiteralQuery(selectClause);
+        }
+
         // Check for aggregate functions (case-insensitive, without a ToUpperInvariant allocation)
         // The COUNT(*) shortcut only applies when the select list *is* one COUNT(*) item: it answered a bare count and
         // ignored everything around it, so `SELECT author_id, COUNT(*) AS n, AVG(price) … GROUP BY author_id` came
@@ -1247,15 +1260,8 @@ public partial class SqlParser
         else if (selectClause.Contains("COUNT(", StringComparison.OrdinalIgnoreCase) ||
                  selectClause.Contains("SUM(", StringComparison.OrdinalIgnoreCase) ||
                  selectClause.Contains("AVG(", StringComparison.OrdinalIgnoreCase) ||
-                 selectClause.Contains("MAX(", StringComparison.OrdinalIgnoreCase) ||
-                 selectClause.Contains("MIN(", StringComparison.OrdinalIgnoreCase))
+                 HasMinMaxAggregate(selectClause))
             return ExecuteAggregateQuery(selectClause, parts);
-
-        var fromIdx = IndexOfKeyword(parts, SqlConstants.FROM);
-        if (fromIdx < 0)
-        {
-            return ExecuteSelectLiteralQuery(selectClause);
-        }
 
         // ✅ Handle derived tables (subqueries in FROM): the first token after FROM is "(".
         // PERF: inline check — the previous fromParts (Skip + TakeWhile + ToUpper + ToArray)
@@ -1571,9 +1577,51 @@ public partial class SqlParser
                     break;
                 }
             }
+
+            // CURRENT_TIMESTAMP, CURRENT_DATE and CURRENT_TIME are expressions with none of those characters: read as
+            // columns they were "no such column: current_timestamp" whenever the statement had a FROM.
+            hasExpression |= IsCurrentTimeKeyword(text);
         }
 
         return hasExpression ? ProjectSelectListWithExpressions(rows, items) : ProjectColumns(rows, clause);
+    }
+
+    /// <summary>
+    /// Whether a SELECT-list item is <c>CURRENT_TIMESTAMP</c>, <c>CURRENT_DATE</c> or <c>CURRENT_TIME</c>, with or
+    /// without an alias: SQL keywords that <see cref="SqlScalarExpression"/> evaluates, not columns.
+    /// </summary>
+    /// <param name="item">The SELECT-list item.</param>
+    internal static bool IsCurrentTimeKeyword(string item)
+    {
+        var end = 0;
+        while (end < item.Length && !char.IsWhiteSpace(item[end]))
+        {
+            end++;
+        }
+
+        var word = item.AsSpan(0, end);
+        return word.Equals("CURRENT_TIMESTAMP", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("CURRENT_DATE", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("CURRENT_TIME", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// The value of a name that is exactly <c>CURRENT_TIMESTAMP</c>, <c>CURRENT_DATE</c> or <c>CURRENT_TIME</c>, as
+    /// <see cref="SqlScalarExpression"/> evaluates it (UTC text). For the AST executor, which reads one as a column.
+    /// </summary>
+    /// <param name="name">The column name the parser read.</param>
+    /// <param name="value">The keyword's value.</param>
+    internal static bool TryEvaluateCurrentTimeKeyword(string name, out object? value)
+    {
+        value = null;
+        if (name.Length != name.Trim().Length || !IsCurrentTimeKeyword(name) ||
+            !SqlScalarExpression.TryParse(name, out var node) || !SqlScalarExpression.IsComputed(node))
+        {
+            return false;
+        }
+
+        value = SqlScalarExpression.Evaluate(node, row: null);
+        return true;
     }
 
     /// <summary>
@@ -2411,7 +2459,12 @@ public partial class SqlParser
             var selectClause = selectMatch.Groups[1].Value.Trim();
             if (selectClause != "*")
             {
-                currentRows = ProjectColumns(currentRows, selectClause);
+                // A CURRENT_* keyword is not a column, so a list holding one is projected by the evaluator (as the
+                // single-table path does); any other list keeps the column projection the join path always used.
+                var items = SqlInPredicate.SplitTopLevelComma(selectClause);
+                currentRows = items.Any(static item => IsCurrentTimeKeyword(item.Trim()))
+                    ? ProjectSelectListWithExpressions(currentRows, items)
+                    : ProjectColumns(currentRows, selectClause);
             }
         }
 
@@ -3243,6 +3296,34 @@ public partial class SqlParser
     /// <returns>The case-insensitive pattern.</returns>
     private static string AggregateArgumentPattern(string function)
         => function + @"\(\s*(?:[\[`""]?\w+[\]`""]?\s*\.\s*)?[\[`""]?([a-zA-Z_]\w*)[\]`""]?\s*\)";
+
+    /// <summary>
+    /// Whether the select list calls MIN or MAX with one argument, the aggregate. With two or more they are SQLite's
+    /// scalar functions, the least and greatest of their arguments per row: routed as aggregates, <c>SELECT min(id, 5)
+    /// FROM t</c> returned no row.
+    /// </summary>
+    /// <param name="selectClause">The text between SELECT and FROM.</param>
+    private static bool HasMinMaxAggregate(string selectClause)
+    {
+        foreach (var name in (ReadOnlySpan<string>)["MIN(", "MAX("])
+        {
+            int at = 0;
+            while ((at = selectClause.IndexOf(name, at, StringComparison.OrdinalIgnoreCase)) >= 0)
+            {
+                int open = at + name.Length - 1;
+                bool isCall = at == 0 || !(char.IsLetterOrDigit(selectClause[at - 1]) || selectClause[at - 1] is '_' or '.');
+                int close = FindClosingParenthesis(selectClause, open);
+                if (isCall && (close < 0 || SqlInPredicate.SplitTopLevelComma(selectClause[(open + 1)..close]).Count <= 1))
+                {
+                    return true;
+                }
+
+                at = open + 1;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Executes aggregate query (COUNT, SUM, AVG, MAX, MIN).
@@ -4228,6 +4309,15 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
                     // Qualified references are judged too — a derived table re-qualifies its output with its own alias and a
                     // join emits NULL placeholders for a side that has no rows, so a row is authoritative for both forms. The
                     // shared predicate is RowHasKey, the same one the simple-select path uses.
+                    if (string.IsNullOrWhiteSpace(column.TableAlias) && !SqlParser.RowHasKey(row, column.Name) &&
+                        SqlParser.TryEvaluateCurrentTimeKeyword(column.Name, out var keywordValue))
+                    {
+                        // CURRENT_TIMESTAMP, CURRENT_DATE and CURRENT_TIME are read by the parser as columns.
+                        output[ProjectionKeyNameNormalizer.ResolveOutputName(column.Name, column.TableAlias, column.Alias, outputNameCounts)] =
+                            keywordValue!;
+                        continue;
+                    }
+
                     if (SqlParser.IsPlainColumnReference(column.Name) && !SqlParser.RowHasKey(row, column.Name))
                     {
                         var requested = string.IsNullOrWhiteSpace(column.TableAlias)
@@ -4353,7 +4443,10 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         var args = new object?[func.Arguments.Count];
         for (int i = 0; i < func.Arguments.Count; i++)
         {
-            args[i] = EvaluateExpression(func.Arguments[i], row);
+            // A stored NULL is DBNull: as an argument it is SQL NULL, or upper(name) of a NULL name was '' (and
+            // upper(name) || '-' was '-' where SQLite answers NULL).
+            var value = EvaluateExpression(func.Arguments[i], row);
+            args[i] = value is DBNull ? null : value;
         }
 
         var name = func.FunctionName.ToUpperInvariant();
@@ -4396,9 +4489,8 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
                 long l => Math.Sign(l),
                 _ => 0
             }) : null,
-            "MIN" => args.Length == 2 ? EvalMinMax(args, isMin: true) : null,
-            "MAX" => args.Length == 2 ? EvalMinMax(args, isMin: false) : null,
-            // CEIL, FLOOR, MOD, POW, SQRT, CHAR, UNICODE and UNHEX are the shared evaluator's, below, so both paths agree.
+            // CEIL, FLOOR, MOD, POW, SQRT, CHAR, UNICODE, UNHEX and the scalar MIN and MAX are the shared evaluator's, below,
+            // so both paths agree.
             "RANDOM" => (object?)Random.Shared.NextInt64(),
             // NULL for a function another path answers (an aggregate here is the caller's); refused when none does.
             _ => SqlScalarExpression.TryInvokeScalarFunction(name, args, out var shared) ? shared
@@ -4463,15 +4555,6 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         return (object?)0;
     }
 
-    private static object? EvalMinMax(object?[] args, bool isMin)
-    {
-        var a = ToDouble(args[0]);
-        var b = ToDouble(args[1]);
-        if (a is not null && b is not null)
-            return (object?)(isMin ? Math.Min(a.Value, b.Value) : Math.Max(a.Value, b.Value));
-        return args[0];
-    }
-
     /// <summary>
     /// The value of a condition used as a value, as SQLite gives it: a comparison is 1, 0 or NULL, compared as a WHERE
     /// compares (<see cref="SqlScalarExpression.TryCompare"/>); any other operator (AND, LIKE, IS NULL …) is 1 or 0 as
@@ -4498,6 +4581,16 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
                 _ => c >= 0,
             };
             return holds ? 1L : 0L;
+        }
+
+        // Arithmetic and concatenation, by the shared evaluator's rules: an integer stays an integer, / between two
+        // integers truncates, and NULL in either operand is NULL.
+        if (binary.Operator is "+" or "-" or "*" or "/" or "%" or "||")
+        {
+            return SqlScalarExpression.EvaluateBinary(
+                binary.Operator,
+                binary.Left is null ? null : EvaluateExpression(binary.Left, row),
+                binary.Right is null ? null : EvaluateExpression(binary.Right, row));
         }
 
         return EvaluateCondition(binary, row) ? 1L : 0L;
@@ -4757,6 +4850,8 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             // A function operand is evaluated like a SELECT-list function; it used to be NULL, so
             // strftime('%Y', at) = '2026' matched no row on this path either.
             FunctionCallNode func => EvaluateFunctionCallInRow(func, row),
+            // Arithmetic and concatenation in a comparison: id + 1 = 2, (id * 2) > 5.
+            BinaryExpressionNode binary => EvaluateBinaryValueExpression(binary, row),
             _ => throw new NotSupportedException($"Expression type '{expression.GetType().Name}' is not supported for value extraction.")
         };
     }
@@ -4774,6 +4869,14 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
 
     private static object? GetValue(Dictionary<string, object> row, ColumnReferenceNode column)
     {
+        // CURRENT_TIMESTAMP, CURRENT_DATE and CURRENT_TIME reach here as columns; a row that has no such column means the
+        // keyword (a WHERE or an expression on the AST path).
+        if (string.IsNullOrWhiteSpace(column.TableAlias) && !SqlParser.RowHasKey(row, column.ColumnName) &&
+            SqlParser.TryEvaluateCurrentTimeKeyword(column.ColumnName, out var keywordValue))
+        {
+            return keywordValue;
+        }
+
         // Most specific first: alias-qualified key.
         if (!string.IsNullOrWhiteSpace(column.TableAlias))
         {

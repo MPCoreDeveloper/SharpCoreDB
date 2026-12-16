@@ -86,7 +86,7 @@ public partial class EnhancedSqlParser
 
     private ExpressionNode ParseComparisonExpression()
     {
-        var left = ParsePrimaryExpression();
+        var left = ParseAdditiveExpression();
 
         // Check for IS NULL / IS NOT NULL / IS SOME / IS NONE
         if (MatchKeyword("IS"))
@@ -149,7 +149,7 @@ public partial class EnhancedSqlParser
         var op = ParseComparisonOperator();
         if (op is not null)
         {
-            var right = ParsePrimaryExpression();
+            var right = ParseAdditiveExpression();
             return new BinaryExpressionNode
             {
                 Position = _position,
@@ -162,12 +162,120 @@ public partial class EnhancedSqlParser
         return left;
     }
 
+    /// <summary>
+    /// <c>+</c> and <c>-</c>, left to right. With the layers below it this is SQLite's precedence: <c>||</c> binds
+    /// tightest, then <c>*</c>, <c>/</c> and <c>%</c>, then <c>+</c> and <c>-</c>, then the comparisons. The comparison
+    /// layer read its operands as primaries, so <c>id + 1</c>, <c>name || 'x'</c> and <c>-id</c> were syntax errors.
+    /// </summary>
+    private ExpressionNode ParseAdditiveExpression()
+    {
+        var left = ParseMultiplicativeExpression();
+        while (MatchArithmeticOperator("+", "-") is { } op)
+        {
+            left = new BinaryExpressionNode { Position = _position, Left = left, Operator = op, Right = ParseMultiplicativeExpression() };
+        }
+
+        return left;
+    }
+
+    private ExpressionNode ParseMultiplicativeExpression()
+    {
+        var left = ParseConcatenationExpression();
+        while (MatchArithmeticOperator("*", "/", "%") is { } op)
+        {
+            left = new BinaryExpressionNode { Position = _position, Left = left, Operator = op, Right = ParseConcatenationExpression() };
+        }
+
+        return left;
+    }
+
+    private ExpressionNode ParseConcatenationExpression()
+    {
+        var left = ParseUnaryExpression();
+        while (MatchArithmeticOperator("||") is { } op)
+        {
+            left = new BinaryExpressionNode { Position = _position, Left = left, Operator = op, Right = ParseUnaryExpression() };
+        }
+
+        return left;
+    }
+
+    /// <summary>
+    /// A sign before an operand. Before a number it is the literal's own (<see cref="ParseLiteral"/> reads
+    /// <c>-1.5</c>); before anything else <c>-x</c> is <c>0 - x</c> and <c>+x</c> is <c>x</c>.
+    /// </summary>
+    private ExpressionNode ParseUnaryExpression()
+    {
+        int at = _position;
+        while (at < _sql.Length && char.IsWhiteSpace(_sql[at]))
+        {
+            at++;
+        }
+
+        if (at + 1 < _sql.Length && _sql[at] is '-' or '+' && _sql[at + 1] is not ('-' or '.') && !char.IsDigit(_sql[at + 1]))
+        {
+            var sign = _sql[at];
+            _position = at + 1;
+            var operand = ParseUnaryExpression();
+            return sign == '+'
+                ? operand
+                : new BinaryExpressionNode
+                {
+                    Position = _position,
+                    Left = new LiteralNode { Position = at, Value = 0L },
+                    Operator = "-",
+                    Right = operand,
+                };
+        }
+
+        return ParsePrimaryExpression();
+    }
+
+    /// <summary>
+    /// Consumes the first of <paramref name="operators"/> that comes next, skipping whitespace, and returns it. A
+    /// <c>-</c> that opens a <c>--</c> comment, a <c>/</c> that opens <c>/*</c>, and a single <c>|</c> are not operators.
+    /// </summary>
+    private string? MatchArithmeticOperator(params string[] operators)
+    {
+        int at = _position;
+        while (at < _sql.Length && char.IsWhiteSpace(_sql[at]))
+        {
+            at++;
+        }
+
+        foreach (var op in operators)
+        {
+            if (string.CompareOrdinal(_sql, at, op, 0, op.Length) != 0)
+            {
+                continue;
+            }
+
+            var next = at + op.Length < _sql.Length ? _sql[at + op.Length] : '\0';
+            if ((op == "-" && next == '-') || (op == "/" && next == '*'))
+            {
+                return null;
+            }
+
+            _position = at + op.Length;
+            return op;
+        }
+
+        return null;
+    }
+
     private string? ParseComparisonOperator()
     {
-        var match = Regex.Match(_sql.Substring(_position), @"^\s*(<=|>=|<>|!=|=|<|>|NOT\s+REGEXP|NOT\s+LIKE|NOT\s+GLOB|REGEXP|LIKE|GLOB)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        var match = Regex.Match(_sql.Substring(_position), @"^\s*(<=|>=|<>|!=|==|=|<|>|NOT\s+REGEXP|NOT\s+LIKE|NOT\s+GLOB|REGEXP|LIKE|GLOB)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (match.Success)
         {
             _position += match.Length;
+
+            // SQLite's == is =.
+            if (match.Groups[1].Value == "==")
+            {
+                return "=";
+            }
+
             // Normalize internal whitespace so "NOT  GLOB" becomes "NOT GLOB"
             return Regex.Replace(match.Groups[1].Value.Trim(), @"\s+", " ", RegexOptions.None, TimeSpan.FromSeconds(1)).ToUpperInvariant();
         }
