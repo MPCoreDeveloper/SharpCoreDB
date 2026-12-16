@@ -225,6 +225,11 @@ internal static class SqlScalarExpression
 
     private sealed class Parser(string text)
     {
+        private static readonly (string Symbol, int Precedence)[] TwoCharacterOperators =
+        [
+            ("||", 5), ("<=", 2), (">=", 2), ("==", 1), ("!=", 1), ("<>", 1),
+        ];
+
         private int _pos;
 
         public Node? ParseWhole()
@@ -266,16 +271,23 @@ internal static class SqlScalarExpression
                 return (null, 0);
             }
 
-            // SQLite precedence, tightest first: ||, then * / %, then + -.
-            if (text.AsSpan(_pos).StartsWith("||", StringComparison.Ordinal))
+            // SQLite precedence, tightest first: ||, then * / %, then + -, then < <= > >=, then = == != <>. A
+            // comparison is an expression (1, 0 or NULL), so iif(id = 1, 'y', 'n') and SELECT id = 1 parse.
+            var rest = text.AsSpan(_pos);
+            foreach (var (symbol, precedence) in TwoCharacterOperators)
             {
-                return ("||", 3);
+                if (rest.StartsWith(symbol, StringComparison.Ordinal))
+                {
+                    return (symbol, precedence);
+                }
             }
 
             return text[_pos] switch
             {
-                '*' or '/' or '%' => (text[_pos].ToString(), 2),
-                '+' or '-' => (text[_pos].ToString(), 1),
+                '*' or '/' or '%' => (text[_pos].ToString(), 4),
+                '+' or '-' => (text[_pos].ToString(), 3),
+                '<' or '>' => (text[_pos].ToString(), 2),
+                '=' => ("=", 1),
                 _ => (null, 0),
             };
         }
@@ -968,6 +980,26 @@ internal static class SqlScalarExpression
         if (op == "||")
         {
             return ToText(left) + ToText(right);
+        }
+
+        if (op is "=" or "==" or "!=" or "<>" or "<" or "<=" or ">" or ">=")
+        {
+            // As a WHERE compares (CompareCondition), as an integer: SQLite's 1 for true and 0 for false.
+            if (!TryCompare(left, right, out var c))
+            {
+                return null;
+            }
+
+            bool holds = op switch
+            {
+                "=" or "==" => c == 0,
+                "!=" or "<>" => c != 0,
+                "<" => c < 0,
+                "<=" => c <= 0,
+                ">" => c > 0,
+                _ => c >= 0,
+            };
+            return holds ? 1L : 0L;
         }
 
         var l = ToNumber(left);

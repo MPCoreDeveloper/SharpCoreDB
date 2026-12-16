@@ -1,0 +1,262 @@
+// <copyright file="PgWireTransaction.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper. All rights reserved.
+// Licensed under the MIT License.
+// </copyright>
+
+namespace SharpCoreDB.Server.Core;
+
+/// <summary>A transaction-control statement of the PostgreSQL wire protocol.</summary>
+internal enum PgTransactionCommand
+{
+    /// <summary>Not a transaction-control statement.</summary>
+    None,
+
+    /// <summary><c>BEGIN</c> or <c>START TRANSACTION</c>.</summary>
+    Begin,
+
+    /// <summary><c>COMMIT</c> or <c>END</c>.</summary>
+    Commit,
+
+    /// <summary><c>ROLLBACK</c> or <c>ABORT</c>.</summary>
+    Rollback,
+
+    /// <summary><c>SAVEPOINT</c>, <c>RELEASE</c> or <c>ROLLBACK TO</c>, which the server does not support.</summary>
+    Savepoint,
+}
+
+/// <summary>
+/// Raised when a statement could not enter the database's transaction gate in time, because another session's
+/// transaction held it (SQLSTATE 55P03, lock_not_available).
+/// </summary>
+internal sealed class PgTransactionBusyException()
+    : Exception("Another transaction is active on this database. Retry after it commits or rolls back.");
+
+/// <summary>
+/// One PostgreSQL wire connection's part in the database's transaction model (issue #564), as the gRPC endpoint
+/// takes part: <c>BEGIN</c> opens a session transaction, its first write takes ownership of the database's single
+/// storage transaction, and <c>COMMIT</c> or <c>ROLLBACK</c> ends it and releases the gate; every other statement
+/// enters the gate for its own run, so it neither reads another session's uncommitted rows nor runs inside its
+/// storage transaction.
+/// <para>
+/// On top of that it keeps what PostgreSQL's protocol needs: a statement that fails in a transaction fails the
+/// transaction until it ends (<see cref="Failed"/>); statements a client sends together, several in one simple query
+/// or several Executes before a Sync, run in one implicit transaction that commits when they all succeed and rolls
+/// back when one fails (<see cref="Implicit"/>); after an error in the extended protocol the messages up to Sync are
+/// discarded (<see cref="DiscardUntilSync"/>); and ReadyForQuery reports the status (<see cref="Status"/>).
+/// </para>
+/// </summary>
+/// <param name="session">The connection's session.</param>
+internal sealed class PgWireTransaction(ClientSession session)
+{
+    /// <summary>How long a statement waits for another session's transaction before failing, as on gRPC.</summary>
+    private static readonly TimeSpan GateTimeout = TimeSpan.FromSeconds(10);
+
+    private static readonly char[] Whitespace = [' ', '\t', '\r', '\n'];
+
+    /// <summary>Gets a value indicating whether a statement failed in the open transaction.</summary>
+    public bool Failed { get; private set; }
+
+    /// <summary>Gets a value indicating whether the open transaction is implicit, ending with its query or Sync.</summary>
+    public bool Implicit { get; private set; }
+
+    /// <summary>Gets or sets a value indicating whether extended-protocol messages are discarded until Sync.</summary>
+    public bool DiscardUntilSync { get; set; }
+
+    /// <summary>Gets the status ReadyForQuery reports: I idle, T in a transaction, E in a failed transaction.</summary>
+    public char Status => !session.HasActiveTransaction ? 'I' : Failed ? 'E' : 'T';
+
+    /// <summary>
+    /// Classifies a statement as transaction control, by its leading keywords.
+    /// </summary>
+    /// <param name="sql">One statement.</param>
+    /// <returns>The command, or <see cref="PgTransactionCommand.None"/>.</returns>
+    public static PgTransactionCommand Classify(string sql)
+    {
+        var words = sql.Trim().TrimEnd(';').Split(Whitespace, 4, StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length == 0)
+        {
+            return PgTransactionCommand.None;
+        }
+
+        var first = words[0].ToUpperInvariant();
+        var second = words.Length > 1 ? words[1].ToUpperInvariant() : string.Empty;
+        var third = words.Length > 2 ? words[2].ToUpperInvariant() : string.Empty;
+        return first switch
+        {
+            "BEGIN" => PgTransactionCommand.Begin,
+            "START" when second == "TRANSACTION" => PgTransactionCommand.Begin,
+            "COMMIT" or "END" => PgTransactionCommand.Commit,
+            "ROLLBACK" or "ABORT" when second == "TO" || (second is "TRANSACTION" or "WORK" && third == "TO") => PgTransactionCommand.Savepoint,
+            "ROLLBACK" or "ABORT" => PgTransactionCommand.Rollback,
+            "SAVEPOINT" or "RELEASE" => PgTransactionCommand.Savepoint,
+            _ => PgTransactionCommand.None,
+        };
+    }
+
+    /// <summary>
+    /// Opens an explicit transaction, or makes the open implicit one explicit (a <c>BEGIN</c> inside a query of several
+    /// statements keeps the statements before it, as PostgreSQL does).
+    /// </summary>
+    public void BeginExplicit()
+    {
+        if (!session.HasActiveTransaction)
+        {
+            Start();
+        }
+
+        Implicit = false;
+    }
+
+    /// <summary>
+    /// Opens an implicit transaction for statements sent together, unless a transaction is already open.
+    /// </summary>
+    public void BeginImplicit()
+    {
+        if (!session.HasActiveTransaction)
+        {
+            Start();
+            Implicit = true;
+        }
+    }
+
+    /// <summary>
+    /// Records that a statement failed: an open transaction is failed until it ends.
+    /// </summary>
+    public void MarkFailed()
+    {
+        if (session.HasActiveTransaction)
+        {
+            Failed = true;
+        }
+    }
+
+    /// <summary>
+    /// Ends an implicit transaction: commits it, or rolls it back when a statement in it failed. An explicit one stays.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task that completes when the transaction has ended.</returns>
+    public async Task EndImplicitAsync(CancellationToken cancellationToken)
+    {
+        if (Implicit)
+        {
+            _ = await EndAsync(commit: true, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Ends the open transaction: commits or rolls back the storage transaction it owns and releases the gate. A
+    /// failed transaction is rolled back even when asked to commit, as PostgreSQL does. With no transaction open it
+    /// does nothing.
+    /// </summary>
+    /// <param name="commit">Whether to commit.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns><c>true</c> when the transaction committed; <c>false</c> when it rolled back.</returns>
+    public async Task<bool> EndAsync(bool commit, CancellationToken cancellationToken)
+    {
+        var committed = commit && !Failed;
+        var gate = session.DatabaseInstance.TransactionGate;
+        try
+        {
+            if (session.HasActiveTransaction && (session.StorageTransactionOpen || gate.IsOwner(session.SessionId)))
+            {
+                await using var connection = await session.DatabaseInstance.GetConnectionAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    if (committed)
+                    {
+                        connection.Database.CommitStorageTransaction();
+                    }
+                    else
+                    {
+                        connection.Database.RollbackStorageTransaction();
+                    }
+                }
+                catch when (committed)
+                {
+                    RollBackAfterFailedCommit(connection);
+                    throw;
+                }
+                finally
+                {
+                    gate.ReleaseOwnership(session.SessionId);
+                }
+            }
+        }
+        finally
+        {
+            session.PendingInserts = null;
+            session.StorageTransactionOpen = false;
+            session.ActiveTransactionId = null;
+            Failed = false;
+            Implicit = false;
+        }
+
+        return committed;
+    }
+
+    /// <summary>
+    /// Runs one statement under the database's transaction gate: a write in a transaction takes ownership of the
+    /// storage transaction (and keeps it until the transaction ends); the owner runs as it is; any other statement
+    /// enters the gate for its run, waiting for another session's transaction to end.
+    /// </summary>
+    /// <typeparam name="T">The statement's result.</typeparam>
+    /// <param name="connection">A pooled connection to the session's database.</param>
+    /// <param name="write">Whether the statement writes.</param>
+    /// <param name="run">Runs the statement.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The statement's result.</returns>
+    /// <exception cref="PgTransactionBusyException">Another session's transaction held the gate past the timeout.</exception>
+    public async Task<T> RunAsync<T>(PooledConnection connection, bool write, Func<T> run, CancellationToken cancellationToken)
+    {
+        var gate = session.DatabaseInstance.TransactionGate;
+        if (session.HasActiveTransaction && write)
+        {
+            if (!await Transactions.TransactionCoordinator.MaterializeAsync(session, connection, cancellationToken).ConfigureAwait(false))
+            {
+                throw new PgTransactionBusyException();
+            }
+
+            return run();
+        }
+
+        if (gate.IsOwner(session.SessionId))
+        {
+            return run();
+        }
+
+        if (!await gate.EnterAsync(GateTimeout, cancellationToken).ConfigureAwait(false))
+        {
+            throw new PgTransactionBusyException();
+        }
+
+        try
+        {
+            return run();
+        }
+        finally
+        {
+            gate.Exit();
+        }
+    }
+
+    /// <summary>Rolls back after a failed commit; the commit's failure is the one reported, not a failed rollback's.</summary>
+    private static void RollBackAfterFailedCommit(PooledConnection connection)
+    {
+        try
+        {
+            connection.Database.RollbackStorageTransaction();
+        }
+        catch (Exception)
+        {
+            // The commit's failure is the one to report.
+        }
+    }
+
+    private void Start()
+    {
+        session.ActiveTransactionId = Guid.NewGuid().ToString();
+        session.PendingInserts = null;
+        session.StorageTransactionOpen = false;
+        Failed = false;
+    }
+}
