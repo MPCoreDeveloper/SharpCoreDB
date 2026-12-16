@@ -1720,6 +1720,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// </summary>
     /// <param name="upperColumnDefinition">The column definition, upper-cased.</param>
     /// <returns>The declared collation.</returns>
+    /// <summary>
+    /// Characters that end a collation name in a column definition, as a static <see cref="SearchValues{T}"/>
+    /// (audit #9, 2026-12-16): the collection expression it replaces allocated a fresh <c>char[6]</c> per
+    /// column definition, and the scan now reads the definition as a span without slicing it into strings.
+    /// </summary>
+    private static readonly SearchValues<char> CollationNameStopChars = SearchValues.Create(" \n\r\t,)".AsSpan());
+
     private static CollationType ParseDeclaredCollation(string upperColumnDefinition)
     {
         int at = upperColumnDefinition.IndexOf("COLLATE", StringComparison.Ordinal);
@@ -1728,16 +1735,21 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             return CollationType.Binary;
         }
 
-        var rest = upperColumnDefinition[(at + "COLLATE".Length)..].TrimStart();
-        int end = rest.IndexOfAny([' ', '\n', '\r', '\t', ',', ')']);
+        var rest = upperColumnDefinition.AsSpan(at + "COLLATE".Length).TrimStart();
+        int end = rest.IndexOfAny(CollationNameStopChars);
         var name = (end < 0 ? rest : rest[..end]).Trim();
 
-        return name switch
+        if (name.SequenceEqual("NOCASE"))
         {
-            "NOCASE" => CollationType.NoCase,
-            "RTRIM" => CollationType.RTrim,
-            _ => CollationType.Binary,
-        };
+            return CollationType.NoCase;
+        }
+
+        if (name.SequenceEqual("RTRIM"))
+        {
+            return CollationType.RTrim;
+        }
+
+        return CollationType.Binary;
     }
 
     /// <summary>

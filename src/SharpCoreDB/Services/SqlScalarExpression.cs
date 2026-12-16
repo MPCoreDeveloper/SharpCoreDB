@@ -7,6 +7,7 @@ namespace SharpCoreDB.Services;
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -40,14 +41,14 @@ internal static class SqlScalarExpression
         RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
 
-    private static readonly HashSet<string> ScalarFunctions = new(StringComparer.Ordinal)
+    private static readonly FrozenSet<string> ScalarFunctions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "UPPER", "LOWER", "LENGTH", "SUBSTR", "SUBSTRING", "TRIM", "LTRIM", "RTRIM", "REPLACE", "INSTR",
         "COALESCE", "IFNULL", "NULLIF", "IIF", "TYPEOF", "ABS", "ROUND", "SIGN", "MIN", "MAX", "QUOTE", "CONCAT",
         "DATE", "TIME", "DATETIME", "JULIANDAY", "UNIXEPOCH", "STRFTIME",
         "CEIL", "CEILING", "FLOOR", "MOD", "POW", "POWER", "SQRT", "CHAR", "UNICODE", "UNHEX", "GLOB", "LIKE",
         "CHANGES", "TOTAL_CHANGES", "LAST_INSERT_ROWID",
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// The parser a statement runs on, for <c>changes()</c>, <c>total_changes()</c> and <c>last_insert_rowid()</c>.
@@ -109,8 +110,15 @@ internal static class SqlScalarExpression
         return node is not null;
     }
 
-    /// <summary>Returns <c>true</c> when this evaluator answers a function of the (uppercase) name.</summary>
-    internal static bool IsScalarFunction(string upperName) => ScalarFunctions.Contains(upperName);
+    /// <summary>Returns <c>true</c> when this evaluator answers a function of the name (in any case).</summary>
+    internal static bool IsScalarFunction(string name) => IsScalarFunction(name.AsSpan());
+
+    /// <summary>
+    /// The span form of <see cref="IsScalarFunction(string)"/> (audit #9, 2026-12-16): the frozen set is read
+    /// through its span alternate lookup, so the batch classifier's scanned identifier needs no string copy.
+    /// </summary>
+    internal static bool IsScalarFunction(ReadOnlySpan<char> name) =>
+        ScalarFunctions.GetAlternateLookup<ReadOnlySpan<char>>().Contains(name);
 
     /// <summary>Returns <c>true</c> when the node is computed — a function, CAST, operator — not a literal or column.</summary>
     internal static bool IsComputed(Node node) => node is not (Literal or Column);
@@ -728,10 +736,10 @@ internal static class SqlScalarExpression
     /// <summary>
     /// The aggregates a SELECT without FROM can hold, answered over the one row such a SELECT has.
     /// </summary>
-    private static readonly HashSet<string> SingleRowAggregates = new(StringComparer.Ordinal)
+    private static readonly FrozenSet<string> SingleRowAggregates = new HashSet<string>(StringComparer.Ordinal)
     {
         "COUNT", "SUM", "AVG", "MIN", "MAX", "TOTAL", "GROUP_CONCAT", "STRING_AGG",
-    };
+    }.ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary>
     /// Whether <paramref name="upperName"/> called with <paramref name="argumentCount"/> arguments is an aggregate in

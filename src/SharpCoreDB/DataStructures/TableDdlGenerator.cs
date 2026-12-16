@@ -6,6 +6,7 @@
 namespace SharpCoreDB.DataStructures;
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -41,11 +42,11 @@ public static class TableDdlGenerator
     /// <c>CONSTRAINT</c>, <c>PRIMARY</c>, <c>UNIQUE</c>, <c>CHECK</c> or <c>FOREIGN</c> is read as a table
     /// constraint, not as a column).
     /// </summary>
-    private static readonly HashSet<string> LeadingKeywords = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenSet<string> LeadingKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "CONSTRAINT", "PRIMARY", "UNIQUE", "CHECK", "FOREIGN", "KEY", "TABLE", "STORAGE",
         "SELECT", "FROM", "WHERE", "GROUP", "ORDER", "BY", "AS",
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Emits the <c>CREATE TABLE</c> statement for one table.

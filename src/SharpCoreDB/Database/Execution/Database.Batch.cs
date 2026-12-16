@@ -10,6 +10,7 @@
 
 namespace SharpCoreDB;
 
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
@@ -1340,8 +1341,14 @@ public partial class Database
     /// strips those before the PK/index lookups ever see the name, so a structured key carries only the bare
     /// form — a column this returns false for stays on the text route, where that normalization still happens.
     /// </summary>
+    /// <summary>
+    /// The characters that make a scanned identifier quoted or qualified rather than a bare column name, as a
+    /// static <see cref="SearchValues{T}"/> (audit #9, 2026-12-16) — the needle set is no longer built per call.
+    /// </summary>
+    private static readonly SearchValues<char> BareColumnStopChars = SearchValues.Create(".\"[]`".AsSpan());
+
     private static bool IsBareColumnIdent(ReadOnlySpan<char> ident) =>
-        ident.IndexOfAny(".\"[]`".AsSpan()) < 0;
+        ident.IndexOfAny(BareColumnStopChars) < 0;
 
     /// <summary>
     /// Attempts to parse a DELETE statement for batch execution.

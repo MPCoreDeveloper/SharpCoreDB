@@ -9,6 +9,8 @@ using SharpCoreDB.DataStructures;
 using SharpCoreDB.Execution;
 using SharpCoreDB.Interfaces;
 using SharpCoreDB.Storage.Hybrid;
+using System.Buffers;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -2441,12 +2443,23 @@ public partial class SqlParser
         return currentRows;
     }
 
-    /// <summary>Words the JOIN path searches for, so a quoted identifier spelled like one keeps its quotes.</summary>
-    private static readonly HashSet<string> JoinClauseKeywords = new(StringComparer.OrdinalIgnoreCase)
+    /// <summary>
+    /// Words the JOIN path searches for, so a quoted identifier spelled like one keeps its quotes. Frozen with
+    /// the same comparer (audit #9, 2026-12-16); the unquote scan reads it through the span alternate lookup so a
+    /// bracketed identifier is no longer materialised as a string just to be tested.
+    /// </summary>
+    private static readonly FrozenSet<string> JoinClauseKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "SELECT", "FROM", "WHERE", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "OUTER", "ON", "AS",
         "AND", "OR", "NOT", "ORDER", "BY", "GROUP", "HAVING", "LIMIT", "OFFSET", "UNION", "DISTINCT",
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The quote characters <see cref="UnquoteSimpleIdentifiers"/> rewrites, as a static
+    /// <see cref="SearchValues{T}"/> (audit #9): the collection expression it replaces allocated a fresh
+    /// <c>char[2]</c> on every DML statement, including the ones with nothing to unquote.
+    /// </summary>
+    private static readonly SearchValues<char> UnquoteTriggerChars = SearchValues.Create("[`".AsSpan());
 
     /// <summary>
     /// Removes the quotes from identifiers that need none: <c>[name]</c> and <c>`name`</c> become
@@ -2461,7 +2474,7 @@ public partial class SqlParser
     /// <returns>The statement with simple identifiers unquoted.</returns>
     internal static string UnquoteSimpleIdentifiers(string sql)
     {
-        if (sql.IndexOfAny(['[', '`']) < 0)
+        if (sql.AsSpan().IndexOfAny(UnquoteTriggerChars) < 0)
         {
             return sql;
         }
@@ -2505,7 +2518,8 @@ public partial class SqlParser
 
         static bool IsSimpleIdentifier(ReadOnlySpan<char> name)
         {
-            if (!(char.IsAsciiLetter(name[0]) || name[0] == '_') || JoinClauseKeywords.Contains(name.ToString()))
+            if (!(char.IsAsciiLetter(name[0]) || name[0] == '_') ||
+                JoinClauseKeywords.GetAlternateLookup<ReadOnlySpan<char>>().Contains(name))
             {
                 return false;
             }

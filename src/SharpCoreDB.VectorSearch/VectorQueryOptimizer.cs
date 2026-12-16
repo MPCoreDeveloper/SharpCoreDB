@@ -4,6 +4,7 @@
 // </copyright>
 namespace SharpCoreDB.VectorSearch;
 
+using System.Collections.Frozen;
 using SharpCoreDB.Interfaces;
 
 /// <summary>
@@ -16,12 +17,12 @@ using SharpCoreDB.Interfaces;
 /// </summary>
 public sealed class VectorQueryOptimizer(VectorIndexManager indexManager) : IVectorQueryOptimizer
 {
-    private static readonly HashSet<string> DistanceFunctions = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenSet<string> DistanceFunctions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "VEC_DISTANCE_COSINE",
         "VEC_DISTANCE_L2",
         "VEC_DISTANCE_DOT",
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private readonly VectorIndexManager _indexManager = indexManager ?? throw new ArgumentNullException(nameof(indexManager));
 

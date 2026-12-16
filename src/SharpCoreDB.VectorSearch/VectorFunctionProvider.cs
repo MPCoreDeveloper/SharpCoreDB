@@ -4,6 +4,7 @@
 // </copyright>
 namespace SharpCoreDB.VectorSearch;
 
+using System.Collections.Frozen;
 using SharpCoreDB.Interfaces;
 
 /// <summary>
@@ -24,7 +25,7 @@ public sealed class VectorFunctionProvider : ICustomFunctionProvider
         "VEC_DIMENSIONS",
     ];
 
-    private static readonly HashSet<string> FunctionLookup = new(SupportedFunctions, StringComparer.OrdinalIgnoreCase);
+    private static readonly FrozenSet<string> FunctionLookup = SupportedFunctions.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <inheritdoc />
     public bool CanHandle(string functionName) => FunctionLookup.Contains(functionName);

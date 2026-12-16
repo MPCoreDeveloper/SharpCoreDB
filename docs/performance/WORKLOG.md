@@ -6545,3 +6545,50 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
 - NEXT: audit #9 (`SearchValues<char>` / `FrozenSet<string>` — measure first), audit #10 backup integrity
   (SHA-256 per backup payload + verify before restore), audit #11 sealed-artifact store; INSERT/READ stage
   profiling remains open; owner-only items unchanged.
+### 2026-12-16 (session 103) — audit #9 implemented: parser `SearchValues<char>` scans, `FrozenSet<string>` keyword/function sets and span lookups
+
+- Session: 103 — owner instruction "ga verder" (next item: audit #9, `SearchValues`/`FrozenSet` candidates,
+  measure first). Merge state at session start: master == origin/master at `b1b2c434` (PR #734 merged), no open
+  PR of this session's; #732/#735 are other work. Baseline worktree at `b1b2c434`.
+- Measured first (`%TEMP%\scdb-a9probe`, internal APIs via a probe assembly named `SharpCoreDB.Tests`):
+  `SqlFunctionNames.IsKnown("coalesce")` 36.0 B/call + 96–103 ns/call; `FindUnknownCall` 568–570 B/call;
+  `SimpleSelectPlan.TryCreate` 1,600 B/call + 2.79–2.83 µs/call (the collection-expression `char[3]` per token);
+  `UnquoteSimpleIdentifiers` 32 B/call plain, 408 B/call bracketed. `FrozenSet` vs `HashSet` microbenchmark on the
+  48-keyword `OrdinalIgnoreCase` set (median of 5, 3 runs): string `Contains` HashSet 14.9–15.2 vs FrozenSet
+  16.6–17.7 ns (~2 ns slower on a small set); span alternate `Contains` HashSet 17.1–17.4 vs FrozenSet 14.9–15.0 ns
+  (~2 ns faster) — the conversion pays on the span lookups the parser hot paths use.
+- Changed:
+  - `Services/SqlFunctionNames.cs`: `AnsweredElsewhere`/`Keywords` are `FrozenSet<string>` (OrdinalIgnoreCase);
+    `IsKnown(ReadOnlySpan<char>)` reads them via `GetAlternateLookup<ReadOnlySpan<char>>()`; `Scan` works on the
+    statement span — no word substring unless the unknown call is reported, previous word tracked by offsets (the
+    `AS` test is a span compare), ASCII fast paths for identifier/whitespace with the Unicode `char.Is*` fallback.
+  - `Services/SqlScalarExpression.cs`: `ScalarFunctions` is `FrozenSet<string>` (OrdinalIgnoreCase) with
+    `IsScalarFunction(ReadOnlySpan<char>)`; `SingleRowAggregates` is a `FrozenSet<string>`.
+  - `Services/SqlParser.DML.cs`: `JoinClauseKeywords` is a `FrozenSet<string>` read through the span alternate
+    lookup in `UnquoteSimpleIdentifiers` (no `name.ToString()` per bracketed identifier); static
+    `SearchValues<char> UnquoteTriggerChars` replaces `IndexOfAny(['[', '`'])`.
+  - `Services/SqlParser.DML.ScalarFunctions.cs`: static `RealLiteralMarkerChars` for `ToSqlLiteral`'s double check.
+  - `DataStructures/SimpleSelectPlan.cs`: static `ComplexPartChars` (`(),`) used via `AsSpan().IndexOfAny(...)`.
+  - `Database/Execution/Database.Batch.cs`: static `BareColumnStopChars` for `IsBareColumnIdent`.
+  - `DatabaseExtensions.cs`: `ParseDeclaredCollation` reads the definition as a span with static
+    `CollationNameStopChars` (no substring slice, no `char[6]`).
+  - `Storage/Scdb/SingleFileDatabase.Batch.cs`: `ParseInsertStatement` drops the `sql.ToUpperInvariant()` copy
+    (probes `INTO` directly with `OrdinalIgnoreCase`) and scans the table name with static
+    `InsertTableNameStopChars` instead of `new[] { ... }`.
+  - `Services/SqlDefaultClause.cs`: `StopWords`/`EvaluatedExpressions` frozen; `ReadValueText` tests a word with the
+    span alternate lookup instead of `ToString()`. `DataStructures/TableDdlGenerator.cs`: `LeadingKeywords` frozen.
+  - `SharpCoreDB.VectorSearch`: `VectorFunctionProvider.FunctionLookup`, `VectorQueryOptimizer.DistanceFunctions`
+    frozen.
+  - Tests: new `ParserAudit9Tests` (5: case-insensitive membership, scanner rules, unquote rules, simple-SELECT
+    shape) and `Net11/ParserAllocationTests` (4 canaries: `IsKnown` ≤1 B/call, `SimpleSelectPlan.TryCreate`
+    ≤400 B/call, plain unquote ≤1 B/call, bracketed unquote ≤340 B/call — all red on the pre-change figures).
+- Measurement after: `IsKnown` **0.0 B/call, 68–72 ns/call**; `FindUnknownCall` **258 B/call (−54.5 %)** (wall time
+  unchanged, cache-dominated); `SimpleSelectPlan.TryCreate` **144 B/call (−91 %), 1.15–1.21 µs/call**; plain
+  `UnquoteSimpleIdentifiers` **0 B/call**; bracketed **272 B/call**.
+- Verification: build 0 errors (engine + VectorSearch); focused parser/DDL/function classes 238 / 0 + new classes
+  9 / 0; core suite **4,251 / 0 failed / 0 errors / 1 skipped**; `SharpCoreDB.VectorSearch.Tests` **372 / 0**;
+  quiet check: WSearch only; gate **PASSED on the first run**, 8/8 capability `ok` — raw I 1.02× · raw R 1.05× ·
+  raw U 0.63× · raw D 0.77× · default I 1.03× · default R 1.13× · default U 0.70× · default D 0.98×.
+- Docs: `docs/net11/NET11_C15_AUDIT.md` §8 row 9 → done + new §8.1.
+- NEXT: audit #10 backup integrity (SHA-256 per backup payload + verify before restore), audit #11 sealed-artifact
+  store; INSERT/READ stage profiling remains open; owner-only items unchanged.

@@ -7,6 +7,7 @@ namespace SharpCoreDB.Services;
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 
 /// <summary>
@@ -27,7 +28,7 @@ internal static class SqlFunctionNames
     /// <summary>
     /// The functions answered outside <see cref="SqlScalarExpression"/>'s own set, by where they are answered.
     /// </summary>
-    private static readonly HashSet<string> AnsweredElsewhere = new(StringComparer.Ordinal)
+    private static readonly FrozenSet<string> AnsweredElsewhere = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         // SqlParser.EvaluateFunctionCallInRow (the AST evaluator) and SqlFunctions
         "CEIL", "CEILING", "FLOOR", "MOD", "POW", "POWER", "SQRT", "RANDOM", "CHAR", "CHAR_LENGTH", "LEN", "UNICODE",
@@ -44,20 +45,20 @@ internal static class SqlFunctionNames
 
         // full-text and graph search
         "MATCH", "GRAPH_RAG", "GRAPH_TRAVERSE",
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Words that come before a parenthesis without calling a function: <c>NOT (…)</c>, <c>EXISTS (SELECT …)</c>,
     /// <c>IN (1, 2)</c>, <c>OVER (…)</c>.
     /// </summary>
-    private static readonly HashSet<string> Keywords = new(StringComparer.Ordinal)
+    private static readonly FrozenSet<string> Keywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "NOT", "EXISTS", "IN", "AND", "OR", "IS", "LIKE", "GLOB", "REGEXP", "AGAINST", "BETWEEN", "CASE", "WHEN",
         "THEN", "ELSE", "END", "SELECT", "VALUES", "ANY", "ALL", "SOME", "ON", "USING", "AS", "OVER", "FILTER",
         "WITHIN", "FROM", "JOIN", "WHERE", "HAVING", "BY", "DISTINCT", "ESCAPE", "WITH", "RECURSIVE", "UNION",
         "EXCEPT", "INTERSECT", "LIMIT", "OFFSET", "INTO", "SET", "RETURNING", "CAST", "ARRAY", "ROW", "INTERVAL",
         "COLLATE",
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private static readonly ConcurrentDictionary<string, string?> UnknownCallCache = new(StringComparer.Ordinal);
 
@@ -67,14 +68,22 @@ internal static class SqlFunctionNames
     /// families are recognised by prefix, as their extensions name them.
     /// </summary>
     /// <param name="name">The function name, in any case.</param>
-    internal static bool IsKnown(string name)
+    internal static bool IsKnown(string name) => IsKnown(name.AsSpan());
+
+    /// <summary>
+    /// The span form of <see cref="IsKnown(string)"/> (audit #9, 2026-12-16): the sets are frozen with the
+    /// <see cref="StringComparer.OrdinalIgnoreCase"/> comparer and read through
+    /// <c>FrozenSet&lt;string&gt;.GetAlternateLookup&lt;ReadOnlySpan&lt;char&gt;&gt;()</c>, so the per-name
+    /// <c>ToUpperInvariant</c> copy is gone and a scanned word needs no string allocation at all.
+    /// </summary>
+    /// <param name="name">The function name, in any case.</param>
+    internal static bool IsKnown(ReadOnlySpan<char> name)
     {
-        var upper = name.ToUpperInvariant();
-        return SqlScalarExpression.IsScalarFunction(upper)
-            || AnsweredElsewhere.Contains(upper)
-            || Keywords.Contains(upper)
-            || upper.StartsWith("VEC_", StringComparison.Ordinal)
-            || upper.StartsWith("PERCENTILE_", StringComparison.Ordinal);
+        return SqlScalarExpression.IsScalarFunction(name)
+            || AnsweredElsewhere.GetAlternateLookup<ReadOnlySpan<char>>().Contains(name)
+            || Keywords.GetAlternateLookup<ReadOnlySpan<char>>().Contains(name)
+            || name.StartsWith("VEC_", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("PERCENTILE_", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -112,12 +121,18 @@ internal static class SqlFunctionNames
 
     private static string? Scan(string text)
     {
-        string? previousWord = null;
+        // Audit #9 (2026-12-16): the scan reads the statement as a span — a word is never materialised
+        // unless it is the unknown call being reported, the previous word is tracked by its offsets (the
+        // `AS` test compares a span) and the ASCII identifier/whitespace checks take the intrinsic fast
+        // path while non-ASCII characters keep the Unicode `char.Is*` classification.
+        var span = text.AsSpan();
+        var previousWordStart = 0;
+        var previousWordLength = 0;
         var previous = '\0';
         var i = 0;
-        while (i < text.Length)
+        while (i < span.Length)
         {
-            var c = text[i];
+            var c = span[i];
             var close = c switch
             {
                 '\'' => '\'',
@@ -136,42 +151,45 @@ internal static class SqlFunctionNames
                 }
 
                 i++;
-                previousWord = null;
+                previousWordLength = 0;
                 previous = close;
                 continue;
             }
 
-            if (char.IsLetter(c) || c == '_')
+            if (IsIdentifierStart(c))
             {
                 var start = i;
-                while (i < text.Length && (char.IsLetterOrDigit(text[i]) || text[i] == '_'))
+                i++;
+                while (i < span.Length && IsIdentifierPart(span[i]))
                 {
                     i++;
                 }
 
-                var word = text[start..i];
+                var word = span[start..i];
                 var next = i;
-                while (next < text.Length && char.IsWhiteSpace(text[next]))
+                while (next < span.Length && IsSpace(span[next]))
                 {
                     next++;
                 }
 
-                var isCall = next < text.Length && text[next] == '(';
+                var isCall = next < span.Length && span[next] == '(';
                 var isQualified = previous == '.';
-                var isTypeName = string.Equals(previousWord, "AS", StringComparison.OrdinalIgnoreCase);
+                var isTypeName = previousWordLength == 2 &&
+                    span.Slice(previousWordStart, 2).Equals("AS", StringComparison.OrdinalIgnoreCase);
                 if (isCall && !isQualified && !isTypeName && !IsKnown(word))
                 {
-                    return word;
+                    return word.ToString();
                 }
 
-                previousWord = word;
+                previousWordStart = start;
+                previousWordLength = i - start;
                 previous = 'a';
                 continue;
             }
 
-            if (!char.IsWhiteSpace(c))
+            if (!IsSpace(c))
             {
-                previousWord = null;
+                previousWordLength = 0;
                 previous = c;
             }
 
@@ -179,5 +197,14 @@ internal static class SqlFunctionNames
         }
 
         return null;
+
+        static bool IsIdentifierStart(char ch) =>
+            char.IsAsciiLetter(ch) || ch == '_' || (ch > 0x7F && char.IsLetter(ch));
+
+        static bool IsIdentifierPart(char ch) =>
+            char.IsAsciiLetterOrDigit(ch) || ch == '_' || (ch > 0x7F && char.IsLetterOrDigit(ch));
+
+        static bool IsSpace(char ch) =>
+            ch is ' ' or '\t' or '\n' or '\r' or '\v' or '\f' || (ch > 0x7F && char.IsWhiteSpace(ch));
     }
 }
