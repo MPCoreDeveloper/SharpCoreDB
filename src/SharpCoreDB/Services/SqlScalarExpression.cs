@@ -138,10 +138,9 @@ internal static class SqlScalarExpression
     internal static bool TryEvaluateCondition(Dictionary<string, object> row, string condition, out bool result)
     {
         result = false;
-        if (string.IsNullOrWhiteSpace(condition) ||
-            (condition.IndexOf('(') < 0 && !condition.Contains("CURRENT_", StringComparison.OrdinalIgnoreCase)))
+        if (!MayBeComputedCondition(condition))
         {
-            return false;   // every computed operand this evaluator handles contains a parenthesis, or is a CURRENT_* keyword
+            return false;
         }
 
         var compiled = GetOrAdd(ConditionCache, condition, static c => ConditionCompiler.Compile(c));
@@ -156,6 +155,58 @@ internal static class SqlScalarExpression
 
         result = compiled.Evaluate(row) == true;
         return true;
+    }
+
+    /// <summary>
+    /// Returns <c>true</c> when <see cref="TryEvaluateCondition"/> answers the condition, so a caller's column-name
+    /// fast path must leave it alone: <c>id + 1 = 2</c> read there looked up a column named "id + 1".
+    /// </summary>
+    internal static bool IsComputedCondition(string condition) =>
+        MayBeComputedCondition(condition) && GetOrAdd(ConditionCache, condition, static c => ConditionCompiler.Compile(c)) is not null;
+
+    /// <summary>
+    /// A cheap test, outside quotes, for what a computed condition needs: a parenthesis (a call or CAST), an arithmetic
+    /// or concatenation operator, <c>==</c>, or a CURRENT_* keyword. Only a condition that passes is compiled, and the
+    /// compiled form decides: <c>id = -1</c> passes here and is still left to the caller, its operands being a column
+    /// and a literal. Without the operators, <c>id + 1 = 2</c> and <c>id == 1</c> went to the callers' column-name
+    /// readers, which matched every row in directory storage and none in a single file.
+    /// </summary>
+    private static bool MayBeComputedCondition(string condition)
+    {
+        if (string.IsNullOrWhiteSpace(condition))
+        {
+            return false;
+        }
+
+        if (condition.Contains("CURRENT_", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        for (int i = 0; i < condition.Length; i++)
+        {
+            char c = condition[i];
+            char close = c switch { '\'' => '\'', '"' => '"', '`' => '`', '[' => ']', _ => '\0' };
+            if (close != '\0')
+            {
+                int end = condition.IndexOf(close, i + 1);
+                if (end < 0)
+                {
+                    return false;
+                }
+
+                i = end;   // a doubled '' closes and reopens: the next pass skips the second literal part
+                continue;
+            }
+
+            if (c is '(' or '+' or '-' or '*' or '/' or '%' or '|' ||
+                (c == '=' && i + 1 < condition.Length && condition[i + 1] == '='))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -1535,6 +1586,7 @@ internal static class SqlScalarExpression
     {
         private static readonly string[] SymbolOperators = ["<=", ">=", "<>", "!=", "==", "=", "<", ">"];
 
+        // A computed operand, or ==: the callers' own evaluators read only "column op value" with the other operators.
         private bool _hasComputedOperand;
 
         public static Condition? Compile(string condition)
@@ -1654,6 +1706,7 @@ internal static class SqlScalarExpression
                 return expression is null ? null : new TruthCondition(expression);
             }
 
+            _hasComputedOperand |= op == "==";
             var lhs = ParseOperand(text[..at]);
             var rhs = ParseOperand(text[(at + op.Length)..]);
             return lhs is null || rhs is null ? null : new CompareCondition(op, lhs, rhs);
