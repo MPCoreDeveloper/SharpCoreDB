@@ -2,7 +2,7 @@
 
 > Date: 2026-12-16 (session 98) · Branch: `master` @ `63b53ed0` · SDK 11.0.101 / runtime 11.0.1 · Windows 10.0.26300, 12 cores
 > Status: **investigation only — no code changed by this document.** Every number names the command or the
-> file/line it came from; follow-up work items are ranked in §6.
+> file/line it came from; follow-up work items are ranked in §5.
 
 ## 1. The question, and the short answer
 
