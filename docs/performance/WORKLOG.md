@@ -6276,3 +6276,65 @@ updated), `docs/net11/NET11_C15_AUDIT.md` (§4.2 resolved note, §8 row 6 → do
   measurement (their destination bound is unknown, same reason Zstd stays stream-based); (3) audit #10 backup
   integrity / #11 sealed-artifact store (roadmap v2.4); (4) owner-side: merge/publish. No gate run in this
   session — the probe is an A/B, not a gate verdict.
+
+### 2026-12-16 (session 97) — benchmark vs SQLite/LiteDB and the write-path gate: no reproducible regression, ratios recorded
+
+- Session: 97 — owner instruction: "voer ook een benchmark uit tegen sqlite, litedb en check of er geen regressie is.
+  Ik wil vooruitgang zien". Not a code session: the comparative benchmark (SharpCoreDB vs SQLite vs LiteDB) and the
+  §2.4 write-path gate were run on the merged `master` (`63b53ed0`).
+- Command(s): `dotnet build-server shutdown` + `pwsh scripts/quiet-machine.ps1` (1 finding left: WSearch, the
+  standing one); `SHARPCOREDB_BENCH_TEMP=D:\scdb-bench-tmp dotnet run -c Release -- --gate` **twice**;
+  `SHARPCOREDB_BENCH_TEMP=D:\scdb-bench-tmp dotnet run -c Release --no-build` (single-rep comparative); the same
+  with `SHARPCOREDB_LADDER_REPS=3` (ladder median). Outputs: `results/comparative_20261216_185332.json` (1 rep)
+  and `results/comparative_20261216_185434.json` (3 reps, committed with this entry).
+- Regime: GA SDK 11.0.101 / runtime 11.0.1, Release/JIT, Windows 10.0.26300, 12 cores, AppendOnly engine.
+  SQLite reference: `journal_mode=wal, synchronous=NORMAL` (effective: `synchronous=1`). The comparative
+  SharpCoreDB arms run `NoEncryptMode=true` (raw-speed plaintext, the harness default for `RunSharpCoreDB`); the
+  gate's `default` arm is the product default (encrypted, at-rest records on) and `raw` is `NoEncryptMode=true`.
+  Data dir `D:\scdb-bench-tmp` (Defender-excluded).
+- Verdict: **no reproducible regression.** Gate run 1 **FAILED**, gate run 2 **PASSED** (8/8 capability `ok`),
+  matching the documented per-rep UPDATE mode; comparative ladder: SharpCoreDB faster than LiteDB on every
+  measured operation, ahead/at parity with SQLite on INSERT/READ in the Direct and StructRow arms, still behind
+  SQLite on UPDATE/DELETE (the known rowid fast-path gap, roadmap v2.5 storage-level DELETE reuse).
+
+**Write-path gate vs the committed baseline (2026-11-12).** Run 1: rep spread 3.30× (above the 2.50× limit;
+`raw UPDATE` reps 390,824 / 214,916 / 412,716 — the documented mode), and the capability (best-of-reps) verdict
+`default UPDATE` **1.60× REGRESSED** (332,458 → 208,287; its three reps 195,908 / 182,738 / 208,287 carried no
+fast-mode rep). The other seven capability cells were `ok` (raw INSERT 0.96×, raw READ 1.04×, raw UPDATE 1.16×,
+raw DELETE 1.02×, default INSERT 1.15×, default READ 1.12×, default DELETE 1.03×). Per the baseline README a
+`REGRESSED` verdict is confirmed with a re-run; **run 2: GATE PASSED**, capability `ok` on 8/8 — raw INSERT
+1.07× · raw READ 1.10× · raw UPDATE 1.34× `watch` · raw DELETE 1.11× · default INSERT 1.03× · default READ
+1.04× · default UPDATE **1.10×** (302,357) · default DELETE 1.04×. That is the same band session 93's gate read
+(1.03–1.12×) and the same run-1-FAILED/run-2-PASSED shape session 90 recorded for the `default UPDATE` mode.
+
+**Comparative ladder, median of 3 (results/comparative_20261216_185434.json).** ops/sec and ratio vs SQLite /
+vs LiteDB in the same run:
+
+| arm | INSERT | READ | UPDATE | DELETE |
+|---|---|---|---|---|
+| SharpCoreDB (SQL) | 121,250 (0.66× / 1.66×) | 100,137 (0.78× / 5.91×) | 131,327 (0.16× / 10.80×) | 256,259 (0.23× / 16.04×) |
+| SharpCoreDB (Direct) | 187,266 (1.02× / 2.56×) | 218,902 (1.72× / 12.92×) | 152,146 (0.19× / 12.52×) | 239,679 (0.22× / 15.00×) |
+| SharpCoreDB (StructRow) | 175,195 (0.96× / 2.39×) | 184,077 (1.44× / 10.86×) | n/a | n/a |
+| SQLite | 182,830 | 127,576 | 811,741 | 1,111,259 |
+| LiteDB | 73,169 | 16,946 | 12,157 | 15,977 |
+
+Stability, printed by the harness: SQL arm spreads 1.99× / 1.83× / 2.51× / 3.17×; Direct 1.33× / 1.03× / 2.40× /
+2.92×; StructRow 1.23× / 1.24×; SQLite 1.29× / 1.05× / 1.07× / 1.12×. The UPDATE/DELETE spreads are the same
+mode the gate documents — read those medians as noisy.
+
+**Progress against the stored snapshots (same harness, same box).** Against the most recent previous run
+(2026-12-03, single rep: `comparative_20261203_060824.json`) the SharpCoreDB arms gained on every cell except
+the SQL INSERT ratio: SQL arm 121,324 → 121,250 I, 71,080 → 100,137 R (+41 %), 67,021 → 131,327 U (+96 %),
+115,167 → 256,259 D (+122 %), while SQLite moved +25 % / +5 % / +7 % / −5 % and LiteDB ~±15 %; Direct arm
+123,744 → 187,266 I (+51 %), 132,518 → 218,902 R (+65 %), 136,419 → 152,146 U (+12 %), 231,186 → 239,679 D (+4 %).
+Ratios vs LiteDB (SQL arm): I 1.61 → 1.66×, R 4.81 → 5.91×, U 5.91 → 10.80×, D 7.52 → 16.04×; vs SQLite:
+R 0.58 → 0.78×, U 0.09 → 0.16×, D 0.10 → 0.23×, I 0.83 → 0.66×. Against the older ladder run (2026-10-11,
+`comparative_20261011_125436.json`) SQLite itself measured 4–17 % faster on this box than in October, and the
+SQL arm's Insert/Read/Update medians sit lower with 2.0–3.2× spreads, so no clean Oct→Dec claim is made; the
+same-run ratios above are the numbers to quote. Session 96's measured wins (GZip 9,632 → 3,144 B/op at 4 KB,
+Brotli 9,488 → 3,112 B/op and 332 → 171 µs; `ComputeHashCode` 0–8 % faster) are unaffected by these runs.
+
+- NEXT: (1) the plan's **P2** (parser `ToUpperInvariant` copies / deferred-span representation); (2) audit #9
+  `SearchValues`/`FrozenSet` (measure first), #10 backup integrity, #11 sealed-artifact store; (3) the gate's
+  `default UPDATE` mode stays the documented open measurement defect (baselines/README.md); a baseline re-record
+  is owner-only and needs a quiet box (WSearch needs elevation).
