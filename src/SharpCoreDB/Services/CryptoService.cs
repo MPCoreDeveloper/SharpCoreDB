@@ -313,23 +313,22 @@ public sealed class CryptoService : ICryptoService, IDisposable
 
         foreach (var bucket in _ciphers.Values)
         {
-            foreach (var cipher in bucket.ByThread.Values)
-            {
-                cipher.Dispose();
-            }
-
-            bucket.ByThread.Clear();
+            DisposeBucket(bucket);
         }
 
         _ciphers.Clear();
+        ClearThreadCachedCipher(this);
+    }
 
-        if (ReferenceEquals(_tlsCipherService, this))
+    /// <summary>Disposes the per-thread ciphers of one key bucket (extracted so the TLS helpers stay static).</summary>
+    private static void DisposeBucket(CipherBucket bucket)
+    {
+        foreach (var cipher in bucket.ByThread.Values)
         {
-            _tlsCipherService = null;
-            _tlsCipherKey = null;
-            _tlsCipher = null;
-            _tlsCipherGeneration = 0;
+            cipher.Dispose();
         }
+
+        bucket.ByThread.Clear();
     }
 
     /// <summary>Draws a fresh 64-bit nonce prefix from the OS CSPRNG.</summary>
@@ -363,11 +362,7 @@ public sealed class CryptoService : ICryptoService, IDisposable
         // U4 fast path: same service, same generation, same key bytes → reuse the cipher without touching
         // either ConcurrentDictionary. Structural comparison (not ReferenceEquals) keeps the mutation
         // contract: a key array changed in place is a different key and must get a different cipher.
-        if (ReferenceEquals(_tlsCipherService, this) &&
-            _tlsCipherGeneration == Volatile.Read(ref _cipherGeneration) &&
-            _tlsCipherKey is { } cachedKey &&
-            key.AsSpan().SequenceEqual(cachedKey) &&
-            _tlsCipher is { } fastCipher)
+        if (TryGetThreadCachedCipher(this, key) is { } fastCipher)
         {
             return fastCipher;
         }
@@ -389,11 +384,47 @@ public sealed class CryptoService : ICryptoService, IDisposable
             }
         }
 
-        _tlsCipherService = this;
-        _tlsCipherKey = bucket.KeyCopy;
-        _tlsCipher = cached;
-        _tlsCipherGeneration = Volatile.Read(ref _cipherGeneration);
+        SetThreadCachedCipher(this, bucket.KeyCopy, cached);
         return cached;
+    }
+
+    /// <summary>
+    /// Reads the calling thread's single-entry cipher cache for <paramref name="owner"/>; null on any miss
+    /// (other service, other generation after a Dispose, or different key bytes).
+    /// </summary>
+    private static AesGcm? TryGetThreadCachedCipher(CryptoService owner, byte[] key)
+    {
+        if (ReferenceEquals(_tlsCipherService, owner) &&
+            _tlsCipherGeneration == Volatile.Read(ref owner._cipherGeneration) &&
+            _tlsCipherKey is { } cachedKey &&
+            key.AsSpan().SequenceEqual(cachedKey) &&
+            _tlsCipher is { } fastCipher)
+        {
+            return fastCipher;
+        }
+
+        return null;
+    }
+
+    /// <summary>Publishes the resolved cipher as this thread's fast-path entry for <paramref name="owner"/>.</summary>
+    private static void SetThreadCachedCipher(CryptoService owner, byte[] keyCopy, AesGcm cipher)
+    {
+        _tlsCipherService = owner;
+        _tlsCipherKey = keyCopy;
+        _tlsCipher = cipher;
+        _tlsCipherGeneration = Volatile.Read(ref owner._cipherGeneration);
+    }
+
+    /// <summary>Drops this thread's fast-path entry when it belongs to <paramref name="owner"/>.</summary>
+    private static void ClearThreadCachedCipher(CryptoService owner)
+    {
+        if (ReferenceEquals(_tlsCipherService, owner))
+        {
+            _tlsCipherService = null;
+            _tlsCipherKey = null;
+            _tlsCipher = null;
+            _tlsCipherGeneration = 0;
+        }
     }
 
     /// <summary>Structural equality over the full key bytes — no fingerprinting, so no false match.</summary>
