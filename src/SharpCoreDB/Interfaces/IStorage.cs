@@ -208,6 +208,16 @@ public interface IStorage
     byte[]? ReadBytesRange(string path, long offset, int length) => null;
 
     /// <summary>
+    /// Reads <paramref name="length"/> bytes at <paramref name="offset"/> into the first
+    /// <paramref name="length"/> bytes of <paramref name="destination"/> using the storage layer's cached
+    /// handle. Returns false when the range is invalid, the read is short/fails, or the implementation does
+    /// not support a caller-provided buffer — callers then fall back to
+    /// <see cref="ReadBytesRange(string, long, int)"/>. Added 2026-12-16 (U5/D1) so a whole-file snapshot can
+    /// come from a pooled buffer instead of allocating the file per batch.
+    /// </summary>
+    bool ReadBytesRange(string path, long offset, int length, byte[] destination) => false;
+
+    /// <summary>
     /// True when the file at <paramref name="path"/> stores per-record encrypted (ciphertext)
     /// payloads (it carries the encrypted-table magic header). Such a file keeps a constant record
     /// stride, so a raw range read stays usable as long as every payload is passed through

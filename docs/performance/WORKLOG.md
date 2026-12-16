@@ -6458,3 +6458,170 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   1.44× `watch` · default INSERT 1.09× · default READ 1.06× · default UPDATE **1.03×** (322,445) · default
   DELETE 0.95× (166,777).
 - NEXT: U1/U3 (classifier dictionary/strings + locate set-up), then U5/D1 (snapshot threshold + pooled buffer).
+### 2026-12-16 (session 101) — U5/D1 implemented: snapshot threshold plus pooled whole-file buffer
+
+- Session: 101 — owner instruction: "merge eerst alles naar main en ga dan verder". Merge state at session start:
+  master == origin/master at 1ef7b97a (no `main` in this repo — master is the mainline), no open PRs, PRs
+  #728–#731 merged; the merged local branches were pruned.
+- Changed:
+  - `src/SharpCoreDB/Interfaces/IStorage.cs`: new default-false overload
+    `ReadBytesRange(string path, long offset, int length, byte[] destination)`.
+  - `src/SharpCoreDB/Services/Storage.PageCache.cs`: `ReadBytesRange` factors a shared `ReadBytesRangeInto`
+    helper and implements the caller-buffer overload.
+  - `src/SharpCoreDB/DataStructures/Table.CRUD.cs`: whole-file snapshots now require the batch to clear
+    `max(64, fileLength / 4096)` operations (`WholeFileSnapshotMinOperations`, `WholeFileSnapshotBytesPerOperation`)
+    and read into an `ArrayPool<byte>.Shared` buffer (`TryLoadWholeFileForUpdatePatch(operationCount, out pooled)`,
+    `TryLoadWholeFileForRowAccess(operationCount, out pooled)`, `ReturnWholeFileSnapshot` in each caller's
+    existing finally). `wholeFileLength` is threaded through the helpers (`TrySlicePayloadFromFile`,
+    `DeserializeDeleteKeyRowFromFile`, `TryResolvePkBatchSequentially`, `IsFilePkOrderedUpTo`,
+    `TryAdvancePkOrderedWalk`) so a rented buffer larger than the file keeps exact bounds.
+  - `src/SharpCoreDB/DataStructures/Table.StructuredDml.cs`: `DeleteBatchStructured` uses the same snapshot
+    threshold/pool and passes the explicit length to `DeserializeDeleteKeyRowFromFile`.
+  - Tests: new `tests/SharpCoreDB.Tests/Net11/WholeFileSnapshotTests.cs` — single-row UPDATE on a 1.2 MB table
+    allocates < fileLength/2 (pre-U5 it allocated the whole file); large-batch UPDATE reuses the pooled snapshot
+    (allocated < fileLength after a warm batch); large-batch structured DELETE resolves through the snapshot and
+    deletes the right rows.
+- Measurement (`%TEMP%\scdb-snapprobe`, 2,000-row legacy variable-length docs fixture, 1,199,780 B file; before =
+  worktree at master `1ef7b97a`):
+  - one-op UPDATE: **1,201,936 B (100.2 % of file) → 2,184 B (0.2 %)**.
+  - 342-op UPDATE (≥ threshold 342): **1,556,584 B (129.7 %) → 356,776 B (29.7 %)** (the snapshot is no longer
+    charged; only per-op allocations remain).
+  - Profiled dual-mode (`SHARPCOREDB_MAIN_PROFILE_UPDATE=1`): `row-snapshot` stage first pass 16.0 MB (first
+    pool rent) then **0.0 MB / 96 B per batch** on the following passes (was 9.9–12.6 MB per batch).
+- Verification: build 0 errors; targeted suites 81/0 (WholeFileSnapshotTests 3, SqlInPlaceUpdateTests 11,
+  InPlaceUpdateTests 17, StructuredBatchDmlTests 18, BatchUpdateRelocationTests 4, FixedWidthBulkUpdateTests 6,
+  FixedWidthBulkDeleteTests 11, BatchCanonicalParseTests 10, InPlaceUpdateAllocationTests 1); full core suite
+  **4335 / 0 failed / 0 errors / 17 skipped**; gate **GATE PASSED** on the first run, 8/8 capability `ok` — raw
+  INSERT 1.05× · raw READ 1.05× · raw UPDATE 1.03× · raw DELETE 1.00× · default INSERT 0.97× · default READ
+  1.01× · default UPDATE 1.00× (333,067) · default DELETE 0.99×.
+- NEXT: U1/U3 (classifier dictionary/strings + locate set-up), then audit #9/#10/#11.
+### 2026-12-16 (session 102) — U1/U3 implemented: canonical UPDATE classifier without per-statement dictionary/string copies; locate set-up hoisted
+
+- Session: 102 — owner instruction: "ja ga verder met de volgende fase" (the next ranked items of the session-98
+  investigation: U1 + U3). Merge state at session start: master == origin/master at `175ef899` (no `main` in this
+  repo — master is the mainline), no open PRs, PRs #728–#733 merged.
+- Changed:
+  - `src/SharpCoreDB/DataStructures/UpdateSet.cs` (new): the SET-assignment value type — single assignment
+    (inline column/value) or the caller's dictionary; `IsSingle`, `SingleColumn`, `Count`, `ContainsKey`,
+    `TryGetValue`, indexer, `ToDictionary`, pattern-based `GetEnumerator`/`Enumerator`; implicit conversion from
+    `Dictionary<string, object>` keeps the public single-row API, `UpdateBatch` and the structured batch API
+    source-compatible. The single form compares keys with `StringComparison.Ordinal` — exactly the default
+    comparer of the one-entry dictionary the classifier used to build; the dictionary form keeps its own comparer.
+  - `src/SharpCoreDB/Database/Execution/Database.Batch.cs`: `TryScanCanonicalDml` returns spans into the
+    statement (no `.ToString()` for table/SET/WHERE columns or literals); `TryParseUpdateForBatch` resolves the
+    table with `tables.GetAlternateLookup<ReadOnlySpan<char>>()` and the columns with the new
+    `IndexOfColumnOrdinal` / `ResolveColumnName` helpers (the registry's own strings reused; unmatched spellings
+    still materialised), carries the canonical assignment in `UpdateSet` and uses the registry's canonical table
+    name; `ExecuteBatchPrepared` uses the same span resolution and single-assignment form per parameter set;
+    `BatchClassification.UpdatesByTable` and the classifier buckets carry `UpdateSet`.
+  - `src/SharpCoreDB/DataStructures/Table.CRUD.cs`: `UpdateMultipleCore` takes `UpdateSet`; hoists the fast-patch
+    gate's structural half (`HasColumnCheckConstraints`, `PrimaryKeyIndex`, PK column name) out of the loop;
+    caches the per-key-column resolution (`EnsureAutoHashIndexRegistered`, `EnsureIndexLoaded`, hash index,
+    `Columns.IndexOf`, column type, PK match) while the key column is unchanged; tests a single assignment
+    directly in the `touchesHashIndexedColumn` check; reuses one row list per call (`rows.Clear()` + `located`)
+    instead of a `List` per operation. `UpdateTouchesAnyLoadedIndex`, `UpdateSingleRow`, `UpdateColumnarRow`,
+    `UpdatePageBasedRow`, `TryPatchOrSerializeRow`, `TryBulkUpdateContiguousFixedWidth` and the
+    `UpdateMultiple` / `UpdateMultipleStructured` / `UpdateMultiplePrepared` adapters updated to `UpdateSet`.
+  - `src/SharpCoreDB/DataStructures/Table.Serialization.cs`, `Table.UniqueKeys.cs`: the in-place patchers, the
+    index old-value capture and `UpdateTouchesKeyColumns` / `TryGetUpdateValue` / `ValidateBatchKeyChanges` take
+    `UpdateSet` (the key-change validation materialises a dictionary only for operations that touch a key column).
+  - Tests: new `UpdateSetTests` (5), `UpdateSetBatchTests` (5: canonical value-type matrix incl. NULL and a
+    comma inside a quoted literal, quoted/multi-column/computed fallbacks with a row-count check, prepared null,
+    single-row + structured batch, batch/single parity) and `Net11/UpdateSetBatchAllocationTests` (2 canaries:
+    `ExecuteBatchSQL` ceiling 850 B/op, `ExecuteBatchPrepared` ceiling 500 B/op).
+- Measurement (`%TEMP%\scdb-u13probe`: 2,000-row legacy variable-length docs fixture, 1,000 canonical UPDATE
+  statements after a 200-op warm-up, `GC.GetAllocatedBytesForCurrentThread`; before = worktree at `175ef899`):
+  - `ExecuteBatchSQL`: **1,179.3 → 707.8 B/op (−471.5 B/op, −40.0 %)**; deterministic across 3 reps; time ~4.8 → ~4.0 ms.
+  - `ExecuteBatchPrepared`: **786.9 → 411.0 B/op (−375.9, −47.8 %)**; time ~4.5 → ~2.7 ms.
+  - Profiled dual-mode (`SHARPCOREDB_MAIN_PROFILE_UPDATE=1`, 1 warm-up + 1 rep): `parse` stage **487 → 175 B/op
+    (−312, −64.1 %)** on the measured rep (warm-up pass 552 → 267); `row-locate-index` **279 → 127 B/op (−152,
+    −54.5 %)**; `op-setup` **24 → 0 B/op**; `in-place-patch` 0 → 0 (U2).
+- Verification: build 0 errors; focused classes 200 / 0 failed; full core suite **4,242 / 0 failed / 0 errors /
+  1 skipped** (4,230 before + the 12 new tests). Gate: run 1 **FAILED** on the untouched `raw READ` cell
+  (capability 1.55×; the box showed ~32 % background CPU and UPDATE capabilities read 0.76×/0.80× ok); run 2
+  **GATE PASSED** — raw INSERT 1.35× `watch` · raw READ 1.35× `watch` · raw UPDATE 1.36× `watch` · raw DELETE
+  1.04× ok · default INSERT 1.11× ok · default READ 1.33× `watch` · default UPDATE **0.84×** ok (397,393) ·
+  default DELETE 1.02× ok.
+- NEXT: audit #9 (`SearchValues<char>` / `FrozenSet<string>` — measure first), audit #10 backup integrity
+  (SHA-256 per backup payload + verify before restore), audit #11 sealed-artifact store; INSERT/READ stage
+  profiling remains open; owner-only items unchanged.
+### 2026-12-16 (session 103) — audit #9 implemented: parser `SearchValues<char>` scans, `FrozenSet<string>` keyword/function sets and span lookups
+
+- Session: 103 — owner instruction "ga verder" (next item: audit #9, `SearchValues`/`FrozenSet` candidates,
+  measure first). Merge state at session start: master == origin/master at `b1b2c434` (PR #734 merged), no open
+  PR of this session's; #732/#735 are other work. Baseline worktree at `b1b2c434`.
+- Measured first (`%TEMP%\scdb-a9probe`, internal APIs via a probe assembly named `SharpCoreDB.Tests`):
+  `SqlFunctionNames.IsKnown("coalesce")` 36.0 B/call + 96–103 ns/call; `FindUnknownCall` 568–570 B/call;
+  `SimpleSelectPlan.TryCreate` 1,600 B/call + 2.79–2.83 µs/call (the collection-expression `char[3]` per token);
+  `UnquoteSimpleIdentifiers` 32 B/call plain, 408 B/call bracketed. `FrozenSet` vs `HashSet` microbenchmark on the
+  48-keyword `OrdinalIgnoreCase` set (median of 5, 3 runs): string `Contains` HashSet 14.9–15.2 vs FrozenSet
+  16.6–17.7 ns (~2 ns slower on a small set); span alternate `Contains` HashSet 17.1–17.4 vs FrozenSet 14.9–15.0 ns
+  (~2 ns faster) — the conversion pays on the span lookups the parser hot paths use.
+- Changed:
+  - `Services/SqlFunctionNames.cs`: `AnsweredElsewhere`/`Keywords` are `FrozenSet<string>` (OrdinalIgnoreCase);
+    `IsKnown(ReadOnlySpan<char>)` reads them via `GetAlternateLookup<ReadOnlySpan<char>>()`; `Scan` works on the
+    statement span — no word substring unless the unknown call is reported, previous word tracked by offsets (the
+    `AS` test is a span compare), ASCII fast paths for identifier/whitespace with the Unicode `char.Is*` fallback.
+  - `Services/SqlScalarExpression.cs`: `ScalarFunctions` is `FrozenSet<string>` (OrdinalIgnoreCase) with
+    `IsScalarFunction(ReadOnlySpan<char>)`; `SingleRowAggregates` is a `FrozenSet<string>`.
+  - `Services/SqlParser.DML.cs`: `JoinClauseKeywords` is a `FrozenSet<string>` read through the span alternate
+    lookup in `UnquoteSimpleIdentifiers` (no `name.ToString()` per bracketed identifier); static
+    `SearchValues<char> UnquoteTriggerChars` replaces `IndexOfAny(['[', '`'])`.
+  - `Services/SqlParser.DML.ScalarFunctions.cs`: static `RealLiteralMarkerChars` for `ToSqlLiteral`'s double check.
+  - `DataStructures/SimpleSelectPlan.cs`: static `ComplexPartChars` (`(),`) used via `AsSpan().IndexOfAny(...)`.
+  - `Database/Execution/Database.Batch.cs`: static `BareColumnStopChars` for `IsBareColumnIdent`.
+  - `DatabaseExtensions.cs`: `ParseDeclaredCollation` reads the definition as a span with static
+    `CollationNameStopChars` (no substring slice, no `char[6]`).
+  - `Storage/Scdb/SingleFileDatabase.Batch.cs`: `ParseInsertStatement` drops the `sql.ToUpperInvariant()` copy
+    (probes `INTO` directly with `OrdinalIgnoreCase`) and scans the table name with static
+    `InsertTableNameStopChars` instead of `new[] { ... }`.
+  - `Services/SqlDefaultClause.cs`: `StopWords`/`EvaluatedExpressions` frozen; `ReadValueText` tests a word with the
+    span alternate lookup instead of `ToString()`. `DataStructures/TableDdlGenerator.cs`: `LeadingKeywords` frozen.
+  - `SharpCoreDB.VectorSearch`: `VectorFunctionProvider.FunctionLookup`, `VectorQueryOptimizer.DistanceFunctions`
+    frozen.
+  - Tests: new `ParserAudit9Tests` (5: case-insensitive membership, scanner rules, unquote rules, simple-SELECT
+    shape) and `Net11/ParserAllocationTests` (4 canaries: `IsKnown` ≤1 B/call, `SimpleSelectPlan.TryCreate`
+    ≤400 B/call, plain unquote ≤1 B/call, bracketed unquote ≤340 B/call — all red on the pre-change figures).
+- Measurement after: `IsKnown` **0.0 B/call, 68–72 ns/call**; `FindUnknownCall` **258 B/call (−54.5 %)** (wall time
+  unchanged, cache-dominated); `SimpleSelectPlan.TryCreate` **144 B/call (−91 %), 1.15–1.21 µs/call**; plain
+  `UnquoteSimpleIdentifiers` **0 B/call**; bracketed **272 B/call**.
+- Verification: build 0 errors (engine + VectorSearch); focused parser/DDL/function classes 238 / 0 + new classes
+  9 / 0; core suite **4,251 / 0 failed / 0 errors / 1 skipped**; `SharpCoreDB.VectorSearch.Tests` **372 / 0**;
+  quiet check: WSearch only; gate **PASSED on the first run**, 8/8 capability `ok` — raw I 1.02× · raw R 1.05× ·
+  raw U 0.63× · raw D 0.77× · default I 1.03× · default R 1.13× · default U 0.70× · default D 0.98×.
+- Docs: `docs/net11/NET11_C15_AUDIT.md` §8 row 9 → done + new §8.1.
+- NEXT: audit #10 backup integrity (SHA-256 per backup payload + verify before restore), audit #11 sealed-artifact
+  store; INSERT/READ stage profiling remains open; owner-only items unchanged.
+### 2026-12-16 (session 104) — audit #9 follow-up: parser cache capacity gates replaced with an Interlocked counter (O(1) instead of ConcurrentDictionary.Count)
+
+- Session: 104 — owner instruction "Controleer op verbeteringen". A check of the audit #9 probe's own numbers
+  found the next bottleneck: `ConcurrentDictionary.Count` is O(entries) under every bucket lock (documented in
+  `QueryCache.cs` on 2026-09-16 at 25.3 µs/statement), and both parser caches used `cache.Count >= Capacity` as
+  their eviction gate on every miss.
+- Measured before (`%TEMP%\scdb-a9micro`, master `09d30e10`): `ConcurrentDictionary.Count` 2.0 µs at 200 entries,
+  **40.3 µs at 4,000 entries** (try-get 52 ns); `SqlFunctionNames.FindUnknownCall` over 4,096 unique expressions
+  **42.6 µs/call** (paren-only text 30.0 µs — the scan is nanoseconds); `SqlScalarExpression.TryParse` over 4,096
+  unique expressions **23.7 µs/call** first batch, **37.9 µs/call** with a warm cache.
+- Changed:
+  - new `src/SharpCoreDB/Services/ConcurrentCacheGate.cs` (`internal static`): generic `GetOrAdd` with an
+    `Interlocked` approximate entry counter — `Volatile.Read` gate, `Clear()` + `Interlocked.Exchange` reset at
+    capacity, `TryAdd` + `Interlocked.Increment` on add (the `QueryCache.GetOrAdd` pattern, with a ref counter per
+    cache). Keeps the clear-on-capacity policy and the cached-null semantics.
+  - `Services/SqlFunctionNames.cs`: `UnknownCallCacheCount` + `ConcurrentCacheGate.GetOrAdd(...)` in
+    `FindUnknownCall` (no `Count` read).
+  - `Services/SqlScalarExpression.cs`: per-cache counters `ExpressionCacheCount` / `ConditionCacheCount` /
+    `CheckCacheCount`; all three `GetOrAdd` call sites go through the gate; the old local `GetOrAdd` helper with
+    the `cache.Count` guard is gone.
+  - Tests: new `ConcurrentCacheGateTests` (2: hit/miss/null caching; clear-at-capacity + counter reset) and two
+    boundary tests in `ParserAudit9Tests` (1,100 distinct `FindUnknownCall` texts cross the 1,024-entry clear;
+    4,200 distinct `TryParse` expressions cross the 4,096-entry clear).
+- Measurement after: `FindUnknownCall` unique expressions **42.6 → 1.77 µs/call (−95.8 %)** (paren-only
+  30.0 → 0.62 µs/call); cache hit 133 → 109 ns; early no-paren 6 → 3 ns. `TryParse` unique expressions
+  **23.7 → 1.31 µs/call (−94.5 %)**; second batch against the warm cache **37.9 → 0.95 µs/call (−97.5 %)**.
+  Allocations unchanged (526.8 / 429.4 B/call — the parse nodes and cache entries; the guard never allocated).
+- Verification: build 0 errors; new classes 13 / 0; core suite **4,255 / 0 failed / 0 errors / 1 skipped**; quiet
+  check: WSearch only; gate **PASSED on the first run**, 8/8 capability `ok` — raw I 0.95× · raw R 1.03× ·
+  raw U 0.77× · raw D 0.72× · default I 1.02× · default R 1.16× · default U 0.73× · default D 0.94×.
+- Docs: `docs/net11/NET11_C15_AUDIT.md` §8.2 + §8 row 9 evidence.
+- NEXT: audit #10 backup integrity (SHA-256 per backup payload + verify before restore), audit #11 sealed-artifact
+  store; INSERT/READ stage profiling remains open; owner-only items unchanged.

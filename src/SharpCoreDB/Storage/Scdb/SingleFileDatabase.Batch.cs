@@ -5,6 +5,7 @@
 
 namespace SharpCoreDB;
 
+using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
 using SharpCoreDB.Interfaces;
@@ -27,6 +28,13 @@ internal static class SingleFileDatabaseBatchExtension
     // the entry valid for exactly one shape; two databases with the same shape may still share it.
     private static readonly Dictionary<string, PreparedInsertStatement> _insertStatementCache = new();
     private static readonly object _cacheLock = new object();
+
+    /// <summary>
+    /// Characters that end the table name in an INSERT statement, as a static <see cref="SearchValues{T}"/>
+    /// (audit #9, 2026-12-16): the collection expression it replaces allocated a fresh <c>char[4]</c> per
+    /// INSERT statement.
+    /// </summary>
+    private static readonly SearchValues<char> InsertTableNameStopChars = SearchValues.Create(" (\t\n".AsSpan());
 
     /// <summary>Upper bound on cached shapes, so a schema-churning caller cannot grow it without limit.</summary>
     private const int InsertStatementCacheCapacity = 256;
@@ -266,16 +274,18 @@ internal static class SingleFileDatabaseBatchExtension
     {
         try
         {
-            var upperSql = sql.ToUpperInvariant();
-            var intoIndex = upperSql.IndexOf("INTO", StringComparison.OrdinalIgnoreCase);
-            
+            // Audit #9 (2026-12-16): the INTO probe reads the statement directly instead of an upper-cased copy
+            // of the whole statement (a full-string allocation per INSERT), and the table-name scan uses a
+            // static SearchValues needle set instead of a fresh char[4] per statement.
+            var intoIndex = sql.IndexOf("INTO", StringComparison.OrdinalIgnoreCase);
+
             if (intoIndex < 0) return null;
-            
+
             // Extract table name
             var afterInto = sql[(intoIndex + 4)..].Trim();
-            var tableNameEnd = afterInto.IndexOfAny(new[] { ' ', '(', '\t', '\n' });
+            var tableNameEnd = afterInto.AsSpan().IndexOfAny(InsertTableNameStopChars);
             if (tableNameEnd < 0) return null;
-            
+
             var tableName = afterInto[..tableNameEnd].Trim();
             if (!database.Tables.TryGetValue(tableName, out var table))
             {

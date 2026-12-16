@@ -7,6 +7,7 @@ namespace SharpCoreDB.Services;
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -32,7 +33,18 @@ internal static class SqlScalarExpression
 
     private static readonly ConcurrentDictionary<string, Node?> ExpressionCache = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, Condition?> ConditionCache = new(StringComparer.Ordinal);
-    private static readonly ConcurrentDictionary<string, Condition?> AnyConditionCache = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, Condition?> CheckCache = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Approximate entry counts of the three caches above for the O(1) capacity gate in
+    /// <see cref="ConcurrentCacheGate"/> (audit #9 follow-up, 2026-12-16). The old gate read
+    /// <c>cache.Count</c> on every miss — <see cref="ConcurrentDictionary{TKey, TValue}.Count"/> takes every
+    /// bucket lock and counts the entries — and the probe measured <c>TryParse</c> at 24–38 µs per unique
+    /// expression once the expression cache was warm.
+    /// </summary>
+    private static int ExpressionCacheCount;
+    private static int ConditionCacheCount;
+    private static int CheckCacheCount;
     private static readonly Dictionary<string, object> EmptyRow = new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly Regex NumericPrefix = new(
@@ -40,14 +52,14 @@ internal static class SqlScalarExpression
         RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
 
-    private static readonly HashSet<string> ScalarFunctions = new(StringComparer.Ordinal)
+    private static readonly FrozenSet<string> ScalarFunctions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "UPPER", "LOWER", "LENGTH", "SUBSTR", "SUBSTRING", "TRIM", "LTRIM", "RTRIM", "REPLACE", "INSTR",
         "COALESCE", "IFNULL", "NULLIF", "IIF", "TYPEOF", "ABS", "ROUND", "SIGN", "MIN", "MAX", "QUOTE", "CONCAT",
         "DATE", "TIME", "DATETIME", "JULIANDAY", "UNIXEPOCH", "STRFTIME",
         "CEIL", "CEILING", "FLOOR", "MOD", "POW", "POWER", "SQRT", "CHAR", "UNICODE", "UNHEX", "GLOB", "LIKE",
         "CHANGES", "TOTAL_CHANGES", "LAST_INSERT_ROWID",
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// The parser a statement runs on, for <c>changes()</c>, <c>total_changes()</c> and <c>last_insert_rowid()</c>.
@@ -105,12 +117,24 @@ internal static class SqlScalarExpression
     /// <summary>Parses <paramref name="text"/> as one complete scalar expression (cached).</summary>
     internal static bool TryParse(string text, out Node node)
     {
-        node = GetOrAdd(ExpressionCache, text, static t => new Parser(t).ParseWhole())!;
+        node = ConcurrentCacheGate.GetOrAdd(
+            ExpressionCache,
+            ref ExpressionCacheCount,
+            CacheCapacity,
+            text,
+            static t => new Parser(t).ParseWhole())!;
         return node is not null;
     }
 
-    /// <summary>Returns <c>true</c> when this evaluator answers a function of the (uppercase) name.</summary>
-    internal static bool IsScalarFunction(string upperName) => ScalarFunctions.Contains(upperName);
+    /// <summary>Returns <c>true</c> when this evaluator answers a function of the name (in any case).</summary>
+    internal static bool IsScalarFunction(string name) => IsScalarFunction(name.AsSpan());
+
+    /// <summary>
+    /// The span form of <see cref="IsScalarFunction(string)"/> (audit #9, 2026-12-16): the frozen set is read
+    /// through its span alternate lookup, so the batch classifier's scanned identifier needs no string copy.
+    /// </summary>
+    internal static bool IsScalarFunction(ReadOnlySpan<char> name) =>
+        ScalarFunctions.GetAlternateLookup<ReadOnlySpan<char>>().Contains(name);
 
     /// <summary>Returns <c>true</c> when the node is computed — a function, CAST, operator — not a literal or column.</summary>
     internal static bool IsComputed(Node node) => node is not (Literal or Column);
@@ -144,7 +168,12 @@ internal static class SqlScalarExpression
             return false;   // every computed operand this evaluator handles contains a parenthesis, or is a CURRENT_* keyword
         }
 
-        var compiled = GetOrAdd(ConditionCache, condition, static c => ConditionCompiler.Compile(c));
+        var compiled = ConcurrentCacheGate.GetOrAdd(
+            ConditionCache,
+            ref ConditionCacheCount,
+            CacheCapacity,
+            condition,
+            static c => ConditionCompiler.Compile(c));
         if (compiled is null)
         {
             // The caller reads what it cannot compute as a column, so a call to a function the engine has nowhere
@@ -166,7 +195,12 @@ internal static class SqlScalarExpression
     /// </summary>
     internal static bool TryEvaluateCheck(string expression, Dictionary<string, object> row, out bool passes)
     {
-        var compiled = GetOrAdd(AnyConditionCache, expression, static c => ConditionCompiler.CompileAny(c));
+        var compiled = ConcurrentCacheGate.GetOrAdd(
+            CheckCache,
+            ref CheckCacheCount,
+            CacheCapacity,
+            expression,
+            static c => ConditionCompiler.CompileAny(c));
         passes = compiled is null || compiled.Evaluate(row) != false;
         return compiled is not null;
     }
@@ -187,7 +221,13 @@ internal static class SqlScalarExpression
             return false;
         }
 
-        var compiled = GetOrAdd(AnyConditionCache, condition, static c => ConditionCompiler.CompileAny(c));
+        // The CHECK cache: both compile with CompileAny, so a condition text compiles the same for either.
+        var compiled = ConcurrentCacheGate.GetOrAdd(
+            CheckCache,
+            ref CheckCacheCount,
+            CacheCapacity,
+            condition,
+            static c => ConditionCompiler.CompileAny(c));
         if (compiled is null)
         {
             return SqlFunctionNames.FindUnknownCall(condition) is { } unknown
@@ -756,10 +796,10 @@ internal static class SqlScalarExpression
     /// <summary>
     /// The aggregates a SELECT without FROM can hold, answered over the one row such a SELECT has.
     /// </summary>
-    private static readonly HashSet<string> SingleRowAggregates = new(StringComparer.Ordinal)
+    private static readonly FrozenSet<string> SingleRowAggregates = new HashSet<string>(StringComparer.Ordinal)
     {
         "COUNT", "SUM", "AVG", "MIN", "MAX", "TOTAL", "GROUP_CONCAT", "STRING_AGG",
-    };
+    }.ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary>
     /// Whether <paramref name="upperName"/> called with <paramref name="argumentCount"/> arguments is an aggregate in
@@ -1424,24 +1464,6 @@ internal static class SqlScalarExpression
         // SQLite prints a real with a decimal point: 5.0, not 5.
         var text = value.ToString("R", CultureInfo.InvariantCulture);
         return double.IsFinite(value) && !text.Contains('.') && !text.Contains('E') ? text + ".0" : text;
-    }
-
-    private static TValue? GetOrAdd<TValue>(ConcurrentDictionary<string, TValue?> cache, string key, Func<string, TValue?> factory)
-        where TValue : class
-    {
-        if (cache.TryGetValue(key, out var cached))
-        {
-            return cached;
-        }
-
-        if (cache.Count >= CacheCapacity)
-        {
-            cache.Clear();   // the statements a process uses are few; a full clear keeps the bound trivially
-        }
-
-        var value = factory(key);
-        cache[key] = value;
-        return value;
     }
 
     // ── Conditions ──────────────────────────────────────────────────────────────────────────────

@@ -59,6 +59,7 @@ public partial class Table
         }
 
         this.rwLock.EnterWriteLock();
+        byte[]? pooledSnapshot = null;
         try
         {
             var engine = GetOrCreateStorageEngine();
@@ -87,8 +88,9 @@ public partial class Table
             // B1: decode only the columns the delete core touches (PK + loaded hash-index columns).
             int[] deleteKeyColumns = BuildDeleteKeyColumns();
 
-            // A1: resolve every target from one in-memory snapshot when the file is small enough.
-            byte[]? wholeFile = TryLoadWholeFileForRowAccess();
+            // A1/U5: resolve every target from one in-memory snapshot when the file is small enough and the
+            // batch is large enough to amortise the copy; the snapshot comes from a pooled buffer.
+            var (wholeFile, wholeFileLength) = TryLoadWholeFileForRowAccess(keys.Count, out pooledSnapshot);
 
             var recordsToDelete = new List<(long storagePosition, Dictionary<string, object> row)>();
 
@@ -106,7 +108,7 @@ public partial class Table
                         Dictionary<string, object>? pkRow = null;
                         if (wholeFile != null)
                         {
-                            pkRow = DeserializeDeleteKeyRowFromFile(wholeFile, pkSearch.Value, deleteKeyColumns);
+                            pkRow = DeserializeDeleteKeyRowFromFile(wholeFile, wholeFileLength, pkSearch.Value, deleteKeyColumns);
                         }
                         else
                         {
@@ -166,7 +168,7 @@ public partial class Table
                                 Dictionary<string, object>? row = null;
                                 if (wholeFile != null)
                                 {
-                                    row = DeserializeDeleteKeyRowFromFile(wholeFile, pos, deleteKeyColumns);
+                                    row = DeserializeDeleteKeyRowFromFile(wholeFile, wholeFileLength, pos, deleteKeyColumns);
                                 }
                                 else
                                 {
@@ -224,6 +226,7 @@ public partial class Table
         }
         finally
         {
+            ReturnWholeFileSnapshot(pooledSnapshot);
             this.rwLock.ExitWriteLock();
         }
     }
