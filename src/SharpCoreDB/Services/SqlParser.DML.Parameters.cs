@@ -228,13 +228,18 @@ public partial class SqlParser
 
         return type switch
         {
-            DataType.Vector when value is float[] => value,
+            // A vector parameter reaches the column as the float[] the storage keeps: the codec coerces float[],
+            // double[], Memory<float>, ReadOnlyMemory<float>, IEnumerable<float> and byte[] the way ParameterBinder
+            // renders them for the text path.
+            DataType.Vector => VectorBinaryCodec.TryToVector(value, out var vector)
+                ? vector
+                : ConvertComputedSetValue(value, type) ?? DBNull.Value,
             DataType.Blob when value is byte[] => value,
             DataType.Guid when value is Guid => value,
             DataType.DateTime when value is DateTime => value,
             // A TEXT column holds the invariant literal text the binder would have rendered — the temporal formats are
             // the ones SqlLiteralFormatter writes (a culture-formatted date in a TEXT column is what that replaces),
-            // a bool is 1/0 and anything else its invariant text.
+            // a bool is 1/0, a byte[] its hex literal, and anything else its invariant text.
             DataType.String => value switch
             {
                 string text => text,
@@ -243,6 +248,7 @@ public partial class SqlParser
                 DateOnly day => day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                 TimeOnly clock => clock.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture),
                 bool flag => flag ? "1" : "0",
+                byte[] bytes => "0x" + Convert.ToHexString(bytes),
                 _ => SqlLiteralFormatter.Invariant(value),
             },
             _ => ConvertComputedSetValue(value, type) ?? DBNull.Value,
