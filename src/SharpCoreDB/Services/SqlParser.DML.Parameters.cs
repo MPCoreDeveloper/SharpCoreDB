@@ -27,6 +27,13 @@ public partial class SqlParser
     /// <returns><see langword="true"/> when the statement was executed without rendering a value into the text.</returns>
     private bool TryExecuteDmlWithParameters(string sql, Dictionary<string, object?> parameters, IWAL? wal)
     {
+        // A positional `?` placeholder is the binder's: it numbers the placeholders. The whole statement keeps the binder
+        // then (a `?` inside a string literal costs the fast path, not correctness).
+        if (sql.Contains('?', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
         SqlNode ast;
         try
         {
@@ -106,7 +113,7 @@ public partial class SqlParser
             if (!TryResolveDmlValue(node.Values[i], parameters, out var value))
                 return false;   // an expression (NOW(), @a + 1, …) — the bound path evaluates it
 
-            row[columns[i]] = ConvertComputedSetValue(value, table.ColumnTypes[colIndex]) ?? DBNull.Value;
+            row[columns[i]] = ConvertParameterValue(value, table.ColumnTypes[colIndex]);
         }
 
         _lastChanges = 0;
@@ -147,8 +154,8 @@ public partial class SqlParser
     /// Executes an <c>UPDATE</c> whose SET values are parameters or literals: the assignments are converted to their
     /// columns' storage types straight from the parameter objects, and the WHERE (when present) is evaluated per row by
     /// the AST evaluator with the same dictionary — the predicate evaluation a parameterised <c>SELECT</c> uses — and
-    /// each match is written through <c>UpdateByPrimaryKey</c>. A table without a primary key keeps the binder, because
-    /// the only text-free update route is by key.
+    /// handed to <c>ITable.UpdateAffectedCount(Func&lt;…&gt;, updates)</c>, the table's own position-aware, constraint
+    /// checking update path.
     /// </summary>
     /// <param name="sql">The statement (for the WAL entry).</param>
     /// <param name="node">The parsed UPDATE.</param>
@@ -178,7 +185,7 @@ public partial class SqlParser
             if (!TryResolveDmlValue(expression, parameters, out var value))
                 return false;   // SET n = n + 1, upper(name), … — the bound path computes them per row
 
-            updates[column] = ConvertComputedSetValue(value, table.ColumnTypes[colIndex]) ?? DBNull.Value;
+            updates[column] = ConvertParameterValue(value, table.ColumnTypes[colIndex]);
         }
 
         _lastChanges = 0;
@@ -190,23 +197,10 @@ public partial class SqlParser
         }
         else
         {
-            if (table.PrimaryKeyIndex < 0)
-                return false;
-
+            // The predicate form: the table runs its usual two-phase update (position-aware, in-place when the record
+            // fits, the same constraint checks) and only the row match comes from the AST with the parameter dictionary.
             var executor = new AstExecutor(this.tables, noEncrypt: false, parameters);
-            var keyColumn = table.Columns[table.PrimaryKeyIndex];
-            affected = 0;
-            foreach (var candidate in table.Select(where: null, orderBy: null, asc: true, noEncrypt: false))
-            {
-                if (!executor.MatchesWhere(node.Where, candidate))
-                    continue;
-
-                if (!candidate.TryGetValue(keyColumn, out var key) || key is null or DBNull)
-                    continue;
-
-                if (table.UpdateByPrimaryKey(key, updates))
-                    affected++;
-            }
+            affected = table.UpdateAffectedCount(row => executor.MatchesWhere(node.Where, row), updates);
         }
 
         _lastChanges = affected;
@@ -216,10 +210,36 @@ public partial class SqlParser
     }
 
     /// <summary>
+    /// Converts a parameter value to the column's storage type. A value that already is the column's own CLR type is
+    /// kept as it is (a <c>float[]</c> for a VECTOR, a <c>byte[]</c> for a BLOB, a <c>Guid</c>); everything else goes
+    /// through <see cref="ConvertComputedSetValue"/>, which is the converter the computed-SET path uses. SQL NULL
+    /// becomes <see cref="DBNull.Value"/>, which is what the text path stores for a NULL literal.
+    /// </summary>
+    /// <param name="value">The parameter (or literal) value.</param>
+    /// <param name="type">The column's declared storage type.</param>
+    /// <returns>The value to store.</returns>
+    private static object ConvertParameterValue(object? value, DataType type)
+    {
+        if (value is null or DBNull)
+        {
+            return DBNull.Value;
+        }
+
+        return type switch
+        {
+            DataType.Vector when value is float[] => value,
+            DataType.Blob when value is byte[] => value,
+            DataType.Guid when value is Guid => value,
+            DataType.DateTime when value is DateTime => value,
+            _ => ConvertComputedSetValue(value, type) ?? DBNull.Value,
+        };
+    }
+
+    /// <summary>
     /// Resolves a DML value expression to its CLR value: a <see cref="ParameterNode"/> from the dictionary (the key may
     /// be written <c>@name</c>, <c>:name</c> or <c>name</c>, as <c>ParameterBinder</c> normalises them) or a
-    /// <see cref="LiteralNode"/>. Anything else — a function call, arithmetic, a column reference — is not resolvable
-    /// here and keeps the binder.
+    /// <see cref="LiteralNode"/>. Anything else — a function call, arithmetic, a column reference, a positional <c>?</c>
+    /// placeholder — is not resolvable here and keeps the binder.
     /// </summary>
     /// <param name="expression">The value expression.</param>
     /// <param name="parameters">The parameter dictionary.</param>
@@ -233,7 +253,7 @@ public partial class SqlParser
             case ParameterNode parameter:
                 value = LookupDmlParameter(parameters, parameter.ParameterName);
                 return true;
-            case LiteralNode literal:
+            case LiteralNode literal when !(literal.Value is string text && text == "?"):
                 value = literal.Value;
                 return true;
             default:
