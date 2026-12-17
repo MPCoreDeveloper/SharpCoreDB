@@ -299,13 +299,13 @@ public partial class Table
     /// Uses ReadTypedValueFromSpan to parse column values.
     /// ✅ OPTIMIZED: Uses SIMD batch deserialization for numeric columns.
     /// </summary>
-    private Dictionary<string, object>? DeserializeRow(byte[] data)
+    private Dictionary<string, object>? DeserializeRow(byte[] data, bool includeInternalRowId = true)
     {
         if (data == null || data.Length == 0)
             return null;
 
         // ✅ OPTIMIZED: Use SIMD batch deserialization when beneficial
-        return DeserializeRowWithSimd(data.AsSpan());
+        return DeserializeRowWithSimd(data.AsSpan(), includeInternalRowId);
     }
 
     /// <summary>

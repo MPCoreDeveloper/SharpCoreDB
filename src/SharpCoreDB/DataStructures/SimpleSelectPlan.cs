@@ -40,6 +40,9 @@ internal sealed class SimpleSelectPlan
     /// <summary>Gets whether the query is SELECT *.</summary>
     public bool IsSelectAll { get; init; }
 
+    /// <summary>Gets the single selected column when <see cref="IsSelectAll"/> is false, or null.</summary>
+    public string? SelectColumn { get; init; }
+
     /// <summary>Gets the ORDER BY column, or null.</summary>
     public string? OrderByColumn { get; init; }
 
@@ -104,6 +107,7 @@ internal sealed class SimpleSelectPlan
                 TableName = tableName,
                 WhereColumn = null,
                 IsSelectAll = isSelectAll,
+                SelectColumn = isSelectAll ? null : parts[1],
                 OrderByColumn = state.OrderByColumn,
                 OrderByAscending = state.OrderAscending,
                 Limit = state.Limit,
@@ -118,6 +122,7 @@ internal sealed class SimpleSelectPlan
             WhereParameter = state.WhereIsParameter ? state.WhereValue : null,
             WhereLiteral = state.WhereIsParameter ? null : state.WhereValue,
             IsSelectAll = isSelectAll,
+            SelectColumn = isSelectAll ? null : parts[1],
             OrderByColumn = state.OrderByColumn,
             OrderByAscending = state.OrderAscending,
             Limit = state.Limit,

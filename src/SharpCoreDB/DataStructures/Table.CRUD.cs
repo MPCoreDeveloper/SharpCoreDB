@@ -1342,7 +1342,7 @@ public partial class Table
     {
         ArgumentNullException.ThrowIfNull(this.storage);
         // ✅ OPTIMIZATION: Lock-free reads
-        var results = SelectInternal(where, orderBy, asc, noEncrypt);
+        var results = SelectInternal(where, orderBy, asc, noEncrypt, includeInternalRowId: false);
 
         // ✅ AUTO-ROWID: Strip internal _rowid from results for SELECT * (hidden by default).
         // The _rowid is kept internally for PK index lookups, DELETE, and UPDATE operations.
@@ -1374,10 +1374,16 @@ public partial class Table
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private List<Dictionary<string, object>> SelectInternal(string? where, string? orderBy, bool asc, bool noEncrypt)
+    private List<Dictionary<string, object>> SelectInternal(
+        string? where, string? orderBy, bool asc, bool noEncrypt, bool includeInternalRowId = true)
     {
         var results = new List<Dictionary<string, object>>();
         var engine = GetOrCreateStorageEngine();
+        // A hidden _rowid may be skipped only when the result is not filtered/ordered by it AND the lookup is
+        // expected to produce a single row (multi-row SQL results are de-duplicated by primary key afterwards,
+        // which reads _rowid). Select strips _rowid from every result row anyway.
+        bool canSkipInternalRowId = !includeInternalRowId && HasInternalRowId &&
+            !MentionsInternalRowId(where) && !MentionsInternalRowId(orderBy);
 
         // 🔥 NEW: Try B-tree range scan FIRST (before hash index)
         // B-tree is optimal for range queries: age > 25, age BETWEEN 20 AND 30, etc.
@@ -1446,12 +1452,13 @@ public partial class Table
                     if (key is not null)
                     {
                         var positions = hashIndex.LookupPositions(key);
+                        bool skipRowId = canSkipInternalRowId && positions.Count == 1;
                         foreach (var pos in positions)
                         {
                             var data = engine.Read(Name, pos);
                             if (data != null)
                             {
-                                var row = DeserializeRow(data);
+                                var row = DeserializeRow(data, includeInternalRowId: !skipRowId);
                                 if (row != null) results.Add(row);
                             }
                         }
@@ -1473,7 +1480,7 @@ public partial class Table
                     var data = engine.Read(Name, searchResult.Value);
                     if (data != null)
                     {
-                        var row = DeserializeRow(data);
+                        var row = DeserializeRow(data, includeInternalRowId: !canSkipInternalRowId);
                         if (row != null) return [row];
                     }
                 }
@@ -5466,7 +5473,8 @@ public partial class Table
     /// collation only. Returns false when the caller must fall back to the full scan / WHERE
     /// machinery (no usable index on the column, or a non-binary collation).
     /// </summary>
-    internal bool TrySelectIndexedPointLookup(string column, object value, out List<Dictionary<string, object>> results)
+    internal bool TrySelectIndexedPointLookup(
+        string column, object value, out List<Dictionary<string, object>> results, bool includeInternalRowId = true)
     {
         results = [];
 
@@ -5523,12 +5531,14 @@ public partial class Table
             }
 
             var engine = GetOrCreateStorageEngine();
-            foreach (var pos in hashIndex.LookupPositionsUnsafe(key))
+            var positions = hashIndex.LookupPositionsUnsafe(key);
+            bool skipRowId = !includeInternalRowId && HasInternalRowId && positions.Count == 1;
+            foreach (var pos in positions)
             {
                 var data = engine.Read(Name, pos);
                 if (data != null)
                 {
-                    var row = DeserializeRow(data);
+                    var row = DeserializeRow(data, includeInternalRowId: !skipRowId);
                     if (row != null)
                     {
                         results.Add(row);
@@ -5920,6 +5930,12 @@ public partial class Table
      // InsertBatch already uses rwLock.EnterWriteLock(), no need for double-locking
      return InsertBatch(rows);
  }
+
+    /// <summary>Whether a WHERE/ORDER fragment names the internal <c>_rowid</c> column.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool MentionsInternalRowId(string? text) =>
+        !string.IsNullOrEmpty(text) &&
+        text.Contains(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Strips the internal <c>_rowid</c> column from result rows.

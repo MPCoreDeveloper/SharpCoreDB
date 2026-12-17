@@ -778,3 +778,26 @@ arm with it attributed the path: 10 batches × 10,000 rows, raw `validate` 44.3 
   `OverflowArena`, `Transaction`: **479 / 0** (8 skipped performance/manual cases). Full suite and gate: see the
   session-113 WORKLOG entry.
 
+### 8.12 READ result-row materialization — skip the hidden `_rowid` decode (2026-12-17, session 114)
+
+- **Cause:** the point-lookup READ result (`SELECT * FROM docs WHERE name = @name`) still materialised the hidden
+  auto `_rowid` (`Ulid`) as a 26-char string (80 B) plus `Ulid` record (24 B) = **104 B/call**, then `Select`
+  stripped it (and the simple-plan direct indexed lookup returned it). Probe: `ExecuteQuery` param raw
+  1,135.5 B/call / default 1,285.9; literal raw 928 / default 1,072.
+- **Fix:** `Table.DeserializeRowWithSimd`/`DeserializeRow` accept `includeInternalRowId` (default true); when
+  false and `HasInternalRowId`, `_rowid` is skipped via `ReadColumnEncodedSize` and the row dictionary is sized
+  `Columns.Count - 1`. `Select` passes false through `SelectInternal` (only for single-row hash/PK hits and when
+  WHERE/ORDER does not mention `_rowid`; `SelectIncludingRowId` keeps true). `SimpleSelectPlan.SelectColumn`
+  tells `TryExecuteSimpleSelect` whether the query explicitly selected `_rowid`; the direct
+  `TrySelectIndexedPointLookup` skips the decode on a single-position hash hit, and for multi-position hits
+  carries `_rowid` through `DeduplicateByPrimaryKey` then strips it before returning (general-path parity,
+  closing the hidden-`_rowid` leak on multi-row simple indexed lookups).
+- **Measured (same readprobe, 20,000 calls):** param **1,135.5 → 1,031.5 B/call raw** and **1,285.9 → 1,181.9
+  default** (−104 B, −9.2 %); literal **928 → 824 raw** / **1,072 → 968 default**; engine-side direct indexed
+  point lookup **864 → 760 B/call raw**. Residual 760 B is the row dictionary (5 entries), string/boxed values,
+  result list and record `byte[]`; the public `List<Dictionary<string, object>>` result shape and the
+  pooled/streaming read API would be the next structural step.
+- **Tests:** two new `AutoRowIdTests` cases (indexed simple-plan `SELECT *` hides `_rowid`; explicit
+  `SELECT _rowid` keeps it); targeted AutoRowId/ReadPlanCache/SingleFileQuery/SimpleSelect/QueryPlan suites
+  **32 / 0**. Full suite and gate: see the session-114 WORKLOG entry.
+

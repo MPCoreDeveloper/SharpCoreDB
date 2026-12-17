@@ -211,3 +211,19 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   1 skipped** (438.2 s); quiet-machine NOISY only on standing `WSearch`; gate **PASSED**, 8/8 capability `ok`
   (raw I 0.78× · R 0.86× · U 0.66× · D 0.65×; default I 0.79× · R 0.89× · U 0.80× · D 0.90×). **Still open:**
   parser **P2**, READ result-row materialization, O(n) legacy JSON rewrite per autocommit insert.
+- 2026-12-17 (session 114): **READ result-row materialization — skip the hidden `_rowid` decode**
+  (`docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §8). A single-row point lookup decoded the
+  hidden auto `_rowid` (`Ulid`) as a 26-char string (80 B) + `Ulid` record (24 B) = 104 B/call before `Select`
+  stripped it; the simple-plan direct indexed lookup (the probe's actual path) returned it. `DeserializeRow*`
+  now takes `includeInternalRowId` and skips `_rowid` via `ReadColumnEncodedSize`; `Select` passes false through
+  `SelectInternal` (single-row hash/PK hits only, when WHERE/ORDER does not mention `_rowid`),
+  `SimpleSelectPlan.SelectColumn` lets `TryExecuteSimpleSelect` request it only for explicit `SELECT _rowid`,
+  and `TrySelectIndexedPointLookup` skips the decode on a single-position hit while multi-position hits keep
+  `_rowid` through `DeduplicateByPrimaryKey` and strip it (closing a hidden-`_rowid` leak on multi-row simple
+  indexed lookups). Probe: param **1,135.5 → 1,031.5 B/call raw**, **1,285.9 → 1,181.9 default** (−104 B,
+  −9.2 %); literal **928 → 824 raw**, **1,072 → 968 default**; engine-side direct lookup **864 → 760 B/call
+  raw**. Two new `AutoRowIdTests` cases; targeted suites **32 / 0**; full core suite **5,216 / 0 failed /
+  0 errors / 1 skipped** (366.7 s); quiet-machine NOISY only on standing `WSearch`; gate **PASSED**, 8/8
+  capability `ok` (raw I 0.72× · R 0.82× · U 0.65× · D 0.86×; default I 0.70× · R 0.91× · U 0.72× ·
+  D 0.81×). **Still open:** parser **P2** remaining (`ExecuteInternal` dispatch copies / deferred-span items),
+  O(n) legacy JSON rewrite per autocommit insert.

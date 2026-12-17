@@ -301,6 +301,42 @@ projection returns only that column) and `Net11/ReadPlanCacheAllocationTests` (2
 `GetOrAddPlan` single-parameter ≤ 32 B/op, and parameterized `ExecuteQuery` ≤ literal twin + 64 B/op —
 the cross-platform relative form; before the change it was ~270 B/op heavier).
 
+### Result-row materialization follow-up (2026-12-17, session 114)
+
+Same `%TEMP%\scdb-readprobe` (1,000 warm-up + 20,000 measured calls; deterministic allocations):
+
+| subject (per call) | before | after | change |
+|---|---:|---:|---:|
+| `ExecuteQuery` param, raw | 1,135.5 B | **1,031.5 B** | −104.0 B (−9.2 %) |
+| `ExecuteQuery` param, default | 1,285.9 B | **1,181.9 B** | −104.0 B (−9.2 %) |
+| `ExecuteQuery` no-params (literal), raw | 928.0 B | **824.0 B** | −104.0 B (−11.2 %) |
+| `ExecuteQuery` no-params (literal), default | 1,072.0 B | **968.0 B** | −104.0 B (−9.7 %) |
+| direct indexed point lookup, raw (engine side) | 864.0 B | **760.0 B** | −104.0 B (−12.0 %) |
+
+The removed 104 B is the hidden auto `_rowid` decode on a single-row lookup: a 26-char string (80 B) plus the
+`Ulid` record (24 B). `Select`/the simple-plan point lookup returned rows without `_rowid`, but both
+`DeserializeRowWithSimd` and the direct `TrySelectIndexedPointLookup` path materialised it first.
+
+- `Table.DeserializeRowWithSimd`/`DeserializeRow` take an optional `includeInternalRowId` (default true);
+  with false and `HasInternalRowId`, the `_rowid` field is skipped with `ReadColumnEncodedSize` and the row
+  dictionary is sized `Columns.Count - 1`.
+- `Select` passes false through `SelectInternal`; `SelectIncludingRowId` keeps true. `SelectInternal` only
+  skips when the WHERE/ORDER text does not mention `_rowid` and the lookup is a single-row hash/PK hit
+  (multi-row SQL results are de-duplicated by PK afterwards, which reads `_rowid`).
+- `SimpleSelectPlan.SelectColumn` exposes the single selected column; `TryExecuteSimpleSelect` asks
+  `TrySelectIndexedPointLookup` for `includeInternalRowId` only when the query explicitly selects `_rowid`.
+  The direct lookup skips the decode when the hash lookup has one position; with several positions it carries
+  `_rowid` through `DeduplicateByPrimaryKey` and strips it before returning, matching the general SELECT path
+  (also closing a hidden-`_rowid` leak on multi-row simple indexed lookups).
+- Residual 760 B/call engine-side is the returned row `Dictionary<string, object>` (5 entries), its string and
+  boxed scalar values, the result `List`, and the record `byte[]` read by the engine; the API returns
+  `List<Dictionary<string, object>>`, so removing more needs a different result representation or a
+  pooled/streaming read API.
+
+Tests: two new `AutoRowIdTests` cases pin the indexed simple-plan path — `SELECT * … WHERE indexed = @param`
+hides `_rowid`, and `SELECT _rowid … WHERE indexed = @param` still returns the ULID; targeted
+AutoRowId/ReadPlanCache/SingleFileQuery/SimpleSelect/QueryPlan suites **32 / 0**.
+
 
 
 
