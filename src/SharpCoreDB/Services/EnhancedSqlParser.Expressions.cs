@@ -612,7 +612,15 @@ public partial class EnhancedSqlParser
             if (MatchKeyword("DISTINCT"))
                 node.IsDistinct = true;
 
-            if (!MatchToken(")"))
+            // COUNT(*) in an expression (HAVING COUNT(*) > 1): the star is the aggregate's "every row" argument, not an
+            // expression, so it used to be refused with "Expected expression".
+            if (MatchToken("*"))
+            {
+                node.Arguments.Add(new ColumnReferenceNode { ColumnName = "*" });
+                if (!MatchToken(")"))
+                    RecordError("Expected ) after function arguments");
+            }
+            else if (!MatchToken(")"))
             {
                 do
                 {

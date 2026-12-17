@@ -70,6 +70,63 @@ public partial class SqlParser
         return null;
     }
 
+    private static readonly System.Text.RegularExpressions.Regex AggregateCallPattern = new(
+        @"(?<![\w.$@])(?<name>COUNT|SUM|AVG|MIN|MAX|TOTAL|GROUP_CONCAT|STRING_AGG)\s*\(",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    private static readonly System.Text.RegularExpressions.Regex StringLiteralPattern = new(
+        @"'(?:[^']|'')*'",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    /// <summary>
+    /// True when the select list of <paramref name="sql"/> (the text before its top-level FROM) calls an aggregate
+    /// function. A name inside a string literal does not count, and neither does a column such as <c>t.count</c>, nor
+    /// <c>min(a, b)</c> or <c>max(a, b)</c>, which with two or more arguments are SQLite's scalar functions.
+    /// </summary>
+    /// <param name="sql">The SELECT statement.</param>
+    private static bool HasAggregateCall(string sql)
+    {
+        var fromAt = IndexOfTopLevelKeyword(sql, SqlConstants.FROM, 0);
+        var selectList = StringLiteralPattern.Replace(fromAt >= 0 ? sql[..fromAt] : sql, "''");
+        foreach (System.Text.RegularExpressions.Match call in AggregateCallPattern.Matches(selectList))
+        {
+            var name = call.Groups["name"].Value;
+            if (!(name.Equals("MIN", StringComparison.OrdinalIgnoreCase) || name.Equals("MAX", StringComparison.OrdinalIgnoreCase)) ||
+                !HasTopLevelComma(selectList, call.Index + call.Length))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>True when the argument list that starts at <paramref name="start"/> holds a comma of its own.</summary>
+    private static bool HasTopLevelComma(string text, int start)
+    {
+        int depth = 0;
+        for (int i = start; i < text.Length; i++)
+        {
+            switch (text[i])
+            {
+                case '(':
+                    depth++;
+                    break;
+                case ')' when depth == 0:
+                    return false;
+                case ')':
+                    depth--;
+                    break;
+                case ',' when depth == 0:
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>
     /// Detects the "( SELECT" subquery-start pattern without allocating a Regex Match.
     /// Span scan replicating SubqueryStartRegex: "\(\s*SELECT\b" (IgnoreCase, CultureInvariant).

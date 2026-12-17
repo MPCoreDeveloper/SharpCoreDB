@@ -126,6 +126,11 @@ public class ColumnNode : SqlNode
     public string? AggregateSeparator { get; set; }
 
     /// <summary>
+    /// Gets or sets whether the aggregate reads each distinct value once (<c>COUNT(DISTINCT col)</c>).
+    /// </summary>
+    public bool AggregateDistinct { get; set; }
+
+    /// <summary>
     /// Gets or sets the window function if any (ROW_NUMBER, RANK, etc.).
     /// </summary>
     public string? WindowFunction { get; set; }
