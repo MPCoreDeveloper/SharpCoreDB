@@ -628,3 +628,30 @@ Tests: new `ReadPlanCacheTests` (6) and `Net11/ReadPlanCacheAllocationTests` (2 
 single-parameter ≤ 32 B/op; parameterized `ExecuteQuery` ≤ literal twin + 64 B/op). Measurements and the full
 analysis are in `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §8.
 
+
+### 8.6 Single-file query path follow-up — SELECT plan cache, span dispatch, guarded batch log (2026-12-17, session 108)
+
+Probe `%TEMP%\scdb-sfprobe` (single-file `.scdb`, plaintext, two rows, `GC.GetAllocatedBytesForCurrentThread`):
+
+| subject (per call) | before | after | change |
+|---|---:|---:|---:|
+| `ExecuteSQL` no-op trigger dispatch | 144.0 B, 3,385 ns | **0.0 B**, 1,827 ns | −100 % B |
+| `ExecuteQuery` param point lookup | 207,375.9 B, 358,689 ns | **1,312.0 B**, 3,906 ns | −99.4 % B, −98.9 % time |
+| `ExecuteQuery` literal point lookup | 2,744.0 B, 11,848 ns | **1,176.0 B**, 3,302 ns | −57.1 % B, −72 % time |
+
+- **SELECT plan cache** (`DatabaseExtensions.cs`, `SingleFileDatabase.ExecuteSelectInternal`): the plan is built once
+  through `QueryPlanCache` (key = `QueryPlanCache.BuildKey(sql, parameters)`, `CachedQueryPlan` from
+  `SqlLiteralScanner.SplitStatement`) and executed through `SqlParser.ExecuteQuery(plan, parameters)` — the directory
+  storage route. A parameterised template previously fell into `TryExecuteTypedSelect` and re-ran `EnhancedSqlParser`
+  + `AstExecutor` per call (207 KB / 359 µs); repeats now hit `SimpleSelectPlan`, non-simple statements reuse the
+  tokenized parts, and `EnableCompiledPlanCache = false` keeps the old parser call.
+- **Span dispatch** (`SingleFileDatabase.ExecuteSQL`, `ExecuteCatalogDdl`): trimmed span + `OrdinalIgnoreCase` prefix
+  checks replace `sql.Trim().ToUpperInvariant()` per statement (144 B per no-op dispatch).
+- **Guarded batch log** (`SingleFileDatabase.ExecuteQuery`): the two `WriteBatchLog` interpolations (one with a
+  `Substring`) now run only when `SHARPCOREDB_BATCH_LOG` / `SHARPCOREDB_BATCH_LOG_PATH` enables logging.
+
+Tests: new `SingleFileQueryPlanCacheTests` (6) and `Net11/SingleFileQueryAllocationTests` (2 canaries: no-op dispatch
+≤ 16 B/op; parameterized lookup ≤ literal twin + 256 B/op). Full analysis in
+`docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §9. Still open: single-file single-row `INSERT` via
+`ExecuteSQL` (~298 KB, ~1.8 ms per call).
+

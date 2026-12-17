@@ -303,3 +303,39 @@ the cross-platform relative form; before the change it was ~270 B/op heavier).
 
 
 
+
+## 9. Single-file query path follow-up (2026-12-17, session 108)
+
+Probe: `%TEMP%\scdb-sfprobe` — a single-file `.scdb` database (plaintext, two rows, one table), measured with
+`GC.GetAllocatedBytesForCurrentThread` over 1,000–20,000 calls; allocations deterministic across runs, timings on
+the shared box indicative only.
+
+| subject (per call) | before | after | change |
+|---|---:|---:|---:|
+| `ExecuteSQL` no-op trigger dispatch (20k calls) | 144.0 B, 3,385 ns | **0.0 B**, 1,827 ns | −100 % B |
+| `ExecuteQuery` param point lookup | 207,375.9 B, 358,689 ns | **1,312.0 B**, 3,906 ns | −99.4 % B, −98.9 % time |
+| `ExecuteQuery` literal point lookup | 2,744.0 B, 11,848 ns | **1,176.0 B**, 3,302 ns | −57.1 % B, −72 % time |
+| `ExecuteSQL` single-row INSERT | 298,245 B, ~1.8 ms | 297,982 B, ~1.8 ms | unchanged (open) |
+
+Three fixes in `DatabaseExtensions.cs` (`SingleFileDatabase`):
+1. **SELECT plan cache**: `ExecuteSelectInternal` now builds the plan once through `QueryPlanCache` (key from
+   `QueryPlanCache.BuildKey`, `CachedQueryPlan` from `SqlLiteralScanner.SplitStatement`) and calls
+   `SqlParser.ExecuteQuery(plan, parameters)`, the route the directory `Database` already uses. Before, single-file
+   bypassed the plan route: literal queries re-tokenized per call and a parameterised template fell into
+   `TryExecuteTypedSelect`, which ran `EnhancedSqlParser` + `AstExecutor` on every execution — 207 KB and 359 µs
+   per point lookup. The cached plan holds the `SimpleSelectPlan` descriptor, so repeats hit the fast path and
+   non-simple statements reuse the tokenized parts; `EnableCompiledPlanCache = false` keeps the old parser call.
+2. **Span dispatch**: `ExecuteSQL` checks the trimmed statement span with `OrdinalIgnoreCase` prefixes instead of
+   `sql.Trim().ToUpperInvariant()` per statement (144 B per no-op call); `ExecuteCatalogDdl` takes the span too.
+3. **Guarded batch log**: `SingleFileDatabase.ExecuteQuery` no longer formats its two `WriteBatchLog` interpolated
+   strings (incl. a `Substring`) when the opt-in `SHARPCOREDB_BATCH_LOG` is off.
+
+Tests: new `SingleFileQueryPlanCacheTests` (6: parameterized lookup answers and sees later inserts; parameterized and
+literal agree on the whole row; single-column projection on cached plan; non-simple COUNT select via cached parts;
+`EnableCompiledPlanCache = false` fallback; case-insensitive dispatch + ignored trigger) and
+`Net11/SingleFileQueryAllocationTests` (2 canaries: no-op dispatch ≤ 16 B/op; parameterized lookup ≤ literal twin
++ 256 B/op, was ~207 KB/op heavier).
+
+Still open on the same probe: single-row `INSERT` through single-file `ExecuteSQL` costs ~298 KB and ~1.8 ms per
+statement (unchanged by this work) — the next single-file target.
+
