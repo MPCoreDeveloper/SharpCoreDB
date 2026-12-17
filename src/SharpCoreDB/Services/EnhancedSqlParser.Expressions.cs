@@ -383,7 +383,7 @@ public partial class EnhancedSqlParser
         // Check for subquery
         if (PeekKeyword()?.ToUpperInvariant() == "SELECT")
         {
-            node.Subquery = ParseSelect();
+            node.Subquery = ParseSubquerySelect();
         }
         else
         {
@@ -416,7 +416,7 @@ public partial class EnhancedSqlParser
             if (nextKeyword?.ToUpperInvariant() == "SELECT")
             {
                 // This is a subquery
-                var subquery = ParseSelect();
+                var subquery = ParseSubquerySelect();
                 
                 if (!MatchToken(")"))
                     RecordError("Expected ) after subquery");
@@ -446,7 +446,7 @@ public partial class EnhancedSqlParser
                 return new LiteralNode { Position = _position, Value = null };
             }
 
-            var subquery = ParseSelect();
+            var subquery = ParseSubquerySelect();
             
             if (!MatchToken(")"))
                 RecordError("Expected ) after EXISTS subquery");

@@ -206,6 +206,12 @@ public class FromNode : SqlNode
     /// </summary>
     public SelectNode? Subquery { get; set; }
 
+    /// <summary>
+    /// Gets or sets a set operation read as the source rows, for a subquery that is one (<c>(SELECT a FROM t UNION
+    /// SELECT b FROM u)</c>): the parser wraps it as <c>SELECT * FROM</c> this.
+    /// </summary>
+    public SetOperationNode? CompoundSubquery { get; set; }
+
     /// <inheritdoc/>
     public override TResult Accept<TResult>(ISqlVisitor<TResult> visitor) => visitor.VisitFrom(this);
 }

@@ -3922,7 +3922,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     {
         ArgumentNullException.ThrowIfNull(selectNode);
 
-        var sourceRows = ResolveSourceRows(selectNode.From, selectNode.Columns);
+        var sourceRows = ResolveSourceRows(selectNode.From, selectNode.Columns, outerRow);
 
         if (selectNode.Where?.Condition is not null)
         {
@@ -3982,7 +3982,12 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     /// <summary>
     /// Executes a set operation (UNION, UNION ALL, INTERSECT, EXCEPT) and returns the combined results.
     /// </summary>
-    public List<Dictionary<string, object>> ExecuteSetOperation(SetOperationNode setOp)
+    public List<Dictionary<string, object>> ExecuteSetOperation(SetOperationNode setOp) => ExecuteSetOperation(setOp, outerRow: null);
+
+    /// <summary>Executes a set operation, its arms seeing <paramref name="outerRow"/> as a correlated subquery's do.</summary>
+    /// <param name="setOp">The set operation.</param>
+    /// <param name="outerRow">The row of the enclosing query, for a set operation in a correlated subquery.</param>
+    private List<Dictionary<string, object>> ExecuteSetOperation(SetOperationNode setOp, Dictionary<string, object>? outerRow)
     {
         ArgumentNullException.ThrowIfNull(setOp);
 
@@ -3990,7 +3995,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         // They were matched by name: the rows of `SELECT aid FROM b UNION SELECT id FROM a` were compared with their
         // names (aid:1 is not id:1), so every right-hand row was kept, as a NULL under `aid`; `UNION SELECT 9` was
         // dropped; INTERSECT found nothing in common and EXCEPT removed nothing.
-        var combined = ExecuteSelect(setOp.Left);
+        var combined = ExecuteSelect(setOp.Left, outerRow);
         var arity = setOp.Left.Columns.Exists(static c => c.IsWildcard) ? (int?)null : setOp.Left.Columns.Count;
         var names = combined.Count > 0 ? combined[0].Keys.ToList() : null;
 
@@ -3998,7 +4003,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         arms.AddRange(setOp.FollowingArms);
         foreach (var (operation, arm) in arms)
         {
-            var armRows = ExecuteSelect(arm);
+            var armRows = ExecuteSelect(arm, outerRow);
             var armArity = arm.Columns.Exists(static c => c.IsWildcard) ? (int?)null : arm.Columns.Count;
             if (arity is not null && armArity is not null && arity != armArity)
             {
@@ -4072,7 +4077,10 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         }
     }
 
-    private List<Dictionary<string, object>> ResolveSourceRows(FromNode? from, List<ColumnNode> columns)
+    private List<Dictionary<string, object>> ResolveSourceRows(
+        FromNode? from,
+        List<ColumnNode> columns,
+        Dictionary<string, object>? outerRow = null)
     {
         // A SELECT without FROM reads one row, as in SQLite: `SELECT 9` as an arm of a UNION answered nothing.
         if (from is null)
@@ -4086,7 +4094,15 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         IReadOnlyList<string>? leftDeclaredColumns;
         ITable? leftTable = null;
 
-        if (from.Subquery is not null)
+        if (from.CompoundSubquery is not null)
+        {
+            // A set operation as the source (a subquery that is one): its combined rows, under the first arm's names.
+            result = ExecuteSetOperation(from.CompoundSubquery, outerRow);
+            leftAliasForTemplate = string.Empty;
+            leftNameForTemplate = string.Empty;
+            leftDeclaredColumns = result.Count > 0 ? [.. result[0].Keys] : [];
+        }
+        else if (from.Subquery is not null)
         {
             var rows = ExecuteSelect(from.Subquery);
             var alias = string.IsNullOrWhiteSpace(from.Alias) ? null : from.Alias;

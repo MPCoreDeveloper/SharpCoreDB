@@ -245,6 +245,27 @@ public partial class EnhancedSqlParser
         };
     }
 
+    /// <summary>
+    /// Parses the SELECT inside a subquery's parentheses. A set operation there (<c>IN (SELECT a FROM t UNION SELECT 9)</c>,
+    /// <c>FROM (… UNION …)</c>) was refused at its UNION; it is now read whole and wrapped as <c>SELECT * FROM</c> the
+    /// compound, so every place that holds a subquery's <see cref="SelectNode"/> can hold it.
+    /// </summary>
+    private SelectNode ParseSubquerySelect()
+    {
+        var parsed = ParseSelectOrSetOperation();
+        if (parsed is not SetOperationNode compound)
+        {
+            return (SelectNode)parsed;
+        }
+
+        return new SelectNode
+        {
+            Position = compound.Position,
+            Columns = [new ColumnNode { Name = "*", IsWildcard = true }],
+            From = new FromNode { Position = compound.Position, CompoundSubquery = compound },
+        };
+    }
+
     private SelectNode ParseSelect(bool stopBeforeOrderBy = false)
     {
         var node = new SelectNode { Position = _position };
@@ -964,7 +985,7 @@ public partial class EnhancedSqlParser
             // Check for subquery
             if (MatchToken("("))
             {
-                node.Subquery = ParseSelect();
+                node.Subquery = ParseSubquerySelect();
                 if (!MatchToken(")"))
                     RecordError("Expected ) after subquery");
             }
