@@ -22,7 +22,8 @@ using System.Threading;
 /// </summary>
 public class HashIndex : IDisposable
 {
-    private readonly Dictionary<object, List<long>> _index;
+    private readonly Dictionary<object, long> _index;
+    private Dictionary<object, List<long>>? _duplicates;
     private readonly string _columnName;
     private readonly CollationType _collation;
     private readonly bool _isUnique;
@@ -56,7 +57,7 @@ public class HashIndex : IDisposable
 
         // Use SIMD-accelerated comparer with collation support
         _comparer = new SimdHashEqualityComparer(collation);
-        _index = new Dictionary<object, List<long>>(_comparer);
+        _index = new Dictionary<object, long>(_comparer);
 
         if (_useUnsafeEqualityIndex)
         {
@@ -117,22 +118,48 @@ public class HashIndex : IDisposable
                 return;
             }
 
-            if (!_index.TryGetValue(normalizedKey, out var list))
-            {
-                list = [];
-                _index[normalizedKey] = list;
-            }
-            else if (_isUnique && list.Count > 0 && normalizedKey is not DBNull)
-            {
-                throw new InvalidOperationException(
-                    $"Duplicate key value '{key}' violates unique constraint on index '{_columnName}'");
-            }
-            list.Add(position);
+            AddLocked(normalizedKey, position, key, enforceUnique: true);
         }
         finally
         {
             _lock.ExitWriteLock();
         }
+    }
+
+    /// <summary>
+    /// Adds one position under the write lock. The first position for a key is stored inline in
+    /// <see cref="_index"/>; a key with several positions is moved to <see cref="_duplicates"/> so the common
+    /// unique-key case never allocates a per-key <c>List&lt;long&gt;</c>. Callers hold the write lock.
+    /// </summary>
+    private void AddLocked(object normalizedKey, long position, object originalKey, bool enforceUnique)
+    {
+        if (_duplicates is not null && _duplicates.TryGetValue(normalizedKey, out var many))
+        {
+            if (enforceUnique && _isUnique && normalizedKey is not DBNull)
+            {
+                throw new InvalidOperationException(
+                    $"Duplicate key value '{originalKey}' violates unique constraint on index '{_columnName}'");
+            }
+
+            many.Add(position);
+            return;
+        }
+
+        if (_index.TryGetValue(normalizedKey, out var first))
+        {
+            if (enforceUnique && _isUnique && normalizedKey is not DBNull)
+            {
+                throw new InvalidOperationException(
+                    $"Duplicate key value '{originalKey}' violates unique constraint on index '{_columnName}'");
+            }
+
+            _duplicates ??= new Dictionary<object, List<long>>(_comparer);
+            _duplicates[normalizedKey] = new List<long>(2) { first, position };
+            _index.Remove(normalizedKey);
+            return;
+        }
+
+        _index[normalizedKey] = position;
     }
 
     /// <summary>
@@ -168,6 +195,7 @@ public class HashIndex : IDisposable
             }
 
             _index.Remove(normalizedKey);
+            _duplicates?.Remove(normalizedKey);
         }
         finally
         {
@@ -214,13 +242,16 @@ public class HashIndex : IDisposable
                 return;
             }
 
-            if (_index.TryGetValue(normalizedKey, out var list))
+            if (_duplicates is not null && _duplicates.TryGetValue(normalizedKey, out var many))
             {
-                list.Remove(position);
-                if (list.Count == 0)
+                if (many.Remove(position) && many.Count == 0)
                 {
-                    _index.Remove(normalizedKey);
+                    _duplicates.Remove(normalizedKey);
                 }
+            }
+            else if (_index.TryGetValue(normalizedKey, out var single) && single == position)
+            {
+                _index.Remove(normalizedKey);
             }
         }
         finally
@@ -296,29 +327,36 @@ public class HashIndex : IDisposable
                     continue;
                 }
 
-                if (!_index.TryGetValue(normalizedKey, out var list))
+                if (_duplicates is not null && _duplicates.TryGetValue(normalizedKey, out var many))
                 {
-                    continue;
-                }
-
-                if (list.Count > 1)
-                {
-                    deferred ??= new Dictionary<object, HashSet<long>>(_comparer);
-                    if (deferred.TryGetValue(normalizedKey, out var dupSet))
+                    if (many.Count > 1)
                     {
-                        (dupSet ??= new HashSet<long>()).Add(positions[i]);
-                        deferred[normalizedKey] = dupSet;
-                    }
-                    else
-                    {
-                        list.Remove(positions[i]);
-                        if (list.Count == 0)
+                        deferred ??= new Dictionary<object, HashSet<long>>(_comparer);
+                        if (deferred.TryGetValue(normalizedKey, out var dupSet))
                         {
-                            _index.Remove(normalizedKey);
+                            (dupSet ??= new HashSet<long>()).Add(positions[i]);
+                            deferred[normalizedKey] = dupSet;
                         }
                         else
                         {
-                            deferred.Add(normalizedKey, null);
+                            many.Remove(positions[i]);
+                            if (many.Count == 0)
+                            {
+                                _duplicates.Remove(normalizedKey);
+                            }
+                            else
+                            {
+                                deferred.Add(normalizedKey, null);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        // Duplicate list reduced to one row: direct removal, no duplicate tracking needed.
+                        many.Remove(positions[i]);
+                        if (many.Count == 0)
+                        {
+                            _duplicates.Remove(normalizedKey);
                         }
                     }
 
@@ -326,8 +364,7 @@ public class HashIndex : IDisposable
                 }
 
                 // Single-row key: direct removal, no duplicate tracking needed.
-                list.Remove(positions[i]);
-                if (list.Count == 0)
+                if (_index.TryGetValue(normalizedKey, out var single) && single == positions[i])
                 {
                     _index.Remove(normalizedKey);
                 }
@@ -353,7 +390,7 @@ public class HashIndex : IDisposable
     /// </summary>
     private void CompactPositionList(object key, HashSet<long> removed)
     {
-        if (!_index.TryGetValue(key, out var list))
+        if (_duplicates is null || !_duplicates.TryGetValue(key, out var list))
         {
             return;
         }
@@ -369,7 +406,7 @@ public class HashIndex : IDisposable
 
         if (write == 0)
         {
-            _index.Remove(key);
+            _duplicates.Remove(key);
         }
         else if (write < list.Count)
         {
@@ -474,18 +511,7 @@ public class HashIndex : IDisposable
                 continue;
             }
 
-            if (!_index.TryGetValue(normalizedKey, out var list))
-            {
-                list = [];
-                _index[normalizedKey] = list;
-            }
-            else if (_isUnique && list.Count > 0 && normalizedKey is not DBNull)
-            {
-                throw new InvalidOperationException(
-                    $"Duplicate key value '{keys[i]}' violates unique constraint on index '{_columnName}'");
-            }
-
-            list.Add(positions[i]);
+            AddLocked(normalizedKey, positions[i], keys[i]!, enforceUnique: true);
         }
     }
 
@@ -562,17 +588,7 @@ public class HashIndex : IDisposable
                     continue;
                 }
 
-                if (!_index.TryGetValue(normalizedKey, out var list))
-                {
-                    list = [];
-                    _index[normalizedKey] = list;
-                }
-                else if (_isUnique && list.Count > 0 && normalizedKey is not DBNull)
-                {
-                    throw new InvalidOperationException(
-                        $"Duplicate key value '{key}' violates unique constraint on index '{_columnName}'");
-                }
-                list.Add(positions[i]);
+                AddLocked(normalizedKey, positions[i], key, enforceUnique: true);
             }
         }
         finally
@@ -605,7 +621,12 @@ public class HashIndex : IDisposable
                 return LookupUnsafePositions(BuildUnsafeKey(normalizedKey));
             }
 
-            return _index.TryGetValue(normalizedKey, out var list) ? new List<long>(list) : [];
+            if (_duplicates is not null && _duplicates.TryGetValue(normalizedKey, out var many))
+            {
+                return new List<long>(many);
+            }
+
+            return _index.TryGetValue(normalizedKey, out var single) ? new List<long>(1) { single } : [];
         }
         finally
         {
@@ -623,10 +644,10 @@ public class HashIndex : IDisposable
     /// </para>
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    internal List<long> LookupPositionsUnsafe(object key)
+    internal PostingList LookupPositionsUnsafe(object key)
     {
         if (key is null)
-            return [];
+            return default;
 
         // ✅ COLLATE Phase 4: Normalize string keys based on collation
         var normalizedKey = NormalizeKey(key);
@@ -636,10 +657,15 @@ public class HashIndex : IDisposable
         {
             if (_useUnsafeEqualityIndex)
             {
-                return LookupUnsafePositions(BuildUnsafeKey(normalizedKey));
+                return PostingList.FromList(LookupUnsafePositions(BuildUnsafeKey(normalizedKey)));
             }
 
-            return _index.TryGetValue(normalizedKey, out var list) ? list : [];
+            if (_duplicates is not null && _duplicates.TryGetValue(normalizedKey, out var many))
+            {
+                return PostingList.FromList(many);
+            }
+
+            return _index.TryGetValue(normalizedKey, out var single) ? new PostingList(single) : default;
         }
         finally
         {
@@ -658,7 +684,9 @@ public class HashIndex : IDisposable
             _lock.EnterReadLock();
             try
             {
-                return _useUnsafeEqualityIndex ? _unsafeIndex?.DistinctKeyCount ?? 0 : _index.Count;
+                return _useUnsafeEqualityIndex
+                    ? _unsafeIndex?.DistinctKeyCount ?? 0
+                    : _index.Count + (_duplicates?.Count ?? 0);
             }
             finally
             {
@@ -685,8 +713,8 @@ public class HashIndex : IDisposable
                 return (unsafeUniqueKeys, unsafeTotalRows, unsafeAvgRowsPerKey);
             }
 
-            var uniqueKeys = _index.Count;
-            var totalRows = _index.Values.Sum(list => list.Count);
+            var uniqueKeys = _index.Count + (_duplicates?.Count ?? 0);
+            var totalRows = _index.Count + (_duplicates?.Values.Sum(list => list.Count) ?? 0);
             var avgRowsPerKey = uniqueKeys > 0 ? (double)totalRows / uniqueKeys : 0;
             return (uniqueKeys, totalRows, avgRowsPerKey);
         }
@@ -720,7 +748,7 @@ public class HashIndex : IDisposable
                 return HasUnsafeRowsForKey(BuildUnsafeKey(normalizedKey));
             }
 
-            return _index.ContainsKey(normalizedKey);
+            return _index.ContainsKey(normalizedKey) || (_duplicates?.ContainsKey(normalizedKey) ?? false);
         }
         finally
         {
@@ -745,6 +773,7 @@ public class HashIndex : IDisposable
             }
 
             _index.Clear();
+            _duplicates?.Clear();
         }
         finally
         {
@@ -783,19 +812,14 @@ public class HashIndex : IDisposable
             }
 
             _index.Clear();
+            _duplicates?.Clear();
             for (int i = 0; i < rows.Count; i++)
             {
                 if (rows[i].TryGetValue(_columnName, out var key) && key is not null)
                 {
                     // ✅ COLLATE Phase 4: Normalize string keys based on collation
                     var normalizedKey = NormalizeKey(key);
-
-                    if (!_index.TryGetValue(normalizedKey, out var list))
-                    {
-                        list = [];
-                        _index[normalizedKey] = list;
-                    }
-                    list.Add(i);
+                    AddLocked(normalizedKey, i, key, enforceUnique: false);
                 }
             }
         }
@@ -964,6 +988,80 @@ public class HashIndex : IDisposable
                     utf8.CopyTo(bytes.AsSpan(1 + sizeof(int)));
                     return bytes;
                 }
+        }
+    }
+
+    /// <summary>
+    /// Read-only view of one key's positions: a single position is carried inline, several positions reference
+    /// the duplicate list. Returned by <see cref="LookupPositionsUnsafe"/> so callers can enumerate without a
+    /// copy; the index itself stores a lone position as a <c>long</c> in <see cref="_index"/>.
+    /// </summary>
+    internal readonly struct PostingList
+    {
+        private readonly long _first;
+        private readonly bool _hasSingle;
+        private readonly List<long>? _more;
+
+        public PostingList(long position)
+        {
+            _first = position;
+            _hasSingle = true;
+            _more = null;
+        }
+
+        private PostingList(List<long> positions)
+        {
+            _first = 0;
+            _hasSingle = false;
+            _more = positions;
+        }
+
+        public int Count => _more is not null ? _more.Count : (_hasSingle ? 1 : 0);
+
+        public long this[int index]
+        {
+            get
+            {
+                if (_more is not null)
+                {
+                    return _more[index];
+                }
+
+                if (index == 0 && _hasSingle)
+                {
+                    return _first;
+                }
+
+                throw new ArgumentOutOfRangeException(nameof(index));
+            }
+        }
+
+        internal static PostingList FromList(List<long> positions) => positions.Count switch
+        {
+            0 => default,
+            1 => new PostingList(positions[0]),
+            _ => new PostingList(positions),
+        };
+
+        public List<long> ToList() =>
+            _more is not null ? new List<long>(_more) : (_hasSingle ? new List<long>(1) { _first } : []);
+
+        public Enumerator GetEnumerator() => new(this);
+
+        internal struct Enumerator
+        {
+            private readonly PostingList _list;
+            private int _index;
+
+            public Enumerator(PostingList list)
+            {
+                _list = list;
+                _index = -1;
+            }
+
+            public long Current => _list[_index];
+
+            public bool MoveNext() => ++_index < _list.Count;
         }
     }
 

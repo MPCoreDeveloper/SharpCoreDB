@@ -179,3 +179,19 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   **PASSED**, 8/8 capability `ok` (raw I 1.08× · R 1.03× · U 0.77× · D 0.72×; default I 1.02× · R 0.94× ·
   U 0.87× · D 0.92×). **Still open:** INSERT `encode`/`hash-index`/`engine-write` candidates, parser **P2**,
   READ result-row materialization, O(n) legacy JSON rewrite per autocommit insert.
+- 2026-12-17 (session 112): **INSERT `hash-index` split dictionaries + `encode` review** (same stage profile;
+  `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §11). `HashIndex` kept
+  `Dictionary<object, List<long>>`, so every unique key in the 10,000-key `docs(name)` batch allocated
+  `List<long>` + `long[4]` (~88 B/row) for one position. A lone position now lives in
+  `Dictionary<object, long> _index`; keys with several positions move to a lazily allocated `_duplicates`
+  dictionary (`List<long>` capacity 2 on promotion), and `LookupPositionsUnsafe` returns a `PostingList` read
+  view (inline single or list reference) with no allocation. `hash-index` **16.5 → 8.1 MB over 10 batches
+  (B/call 1,725,229 → 845,229; ~172.5 → ~84.5 B/row, −88 B/row / −51 %)** raw and default; total measured raw
+  stage allocation **~691 → ~603 B/row**. `encode` reviewed: 18.3 MB is the final exact record arrays plus the
+  `List<byte[]>` backing; no safe change under the current `IStorageEngine` contract (recorded as investigated).
+  Targeted `HashIndex*`/batch/delete/collation suites: **276 / 0** (5 skipped performance/manual). Full core
+  suite: **5,214 / 0 failed / 0 errors / 1 skipped** (421.1 s; a first run hit a transient
+  `SingleFileDirectoryParityTests` lock collision — targeted rerun 20/0, full rerun clean). Gate: **PASSED**, 8/8
+  capability `ok` (raw I 0.81× · R 0.88× · U 0.76× · D 0.64×; default I 0.82× · R 0.99× · U 0.68× · D 0.89×).
+  **Still open:** INSERT `engine-write` (191 raw / 326 default B/row), parser **P2**, READ result-row
+  materialization, O(n) legacy JSON rewrite per autocommit insert.

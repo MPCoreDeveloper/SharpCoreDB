@@ -407,14 +407,14 @@ encrypted; B/call is per 10,000-row batch):
 | `encode` (record arrays) | 18.3 MB | 18.3 MB | 18.3 MB | 18.3 MB | 183 B/row, unchanged |
 | `engine-write` | 19.1 MB | 19.1 MB | 32.6 MB | 32.6 MB | 191 raw / 326 default B/row |
 | `index-maint` (parent; includes `hash-index`) | 20.1 MB | 20.1 MB | 20.1 MB | 20.1 MB | 201 B/row |
-| `hash-index` | 16.5 MB | 16.5 MB | 16.5 MB | 16.5 MB | 165 B/row |
+| `hash-index` | 16.5 MB | **8.1 MB** | 16.5 MB | **8.1 MB** | 165 → 81 B/row by the table's rounded MB figure (B/call 1,725,229 → 845,229 = 172.5 → 84.5 B/row, −51 %, session 112) |
 | `row-locate` (upfront PK probe) | 6.4 MB | **1.9 MB** | 6.4 MB | **1.9 MB** | 64 → 20 B/row (−69 %, session 111) |
 | `encode-layout` | 0.0 MB | 0.0 MB | 0.0 MB | 0.0 MB | 100,000 calls, 0 alloc |
 
 Total measured stage allocation per row on raw: **899 B/row before → 735 B/row after session 110 → ~691 B/row
-after the `row-locate` presize** (the P1 canary measures 894 B/row, matching the pre-change sum); `validate-only`
-time on the same runs fell 141 → 77 ms raw and 163 → 57 ms default, though wall/ops/s are noisy on this shared box
-and no throughput claim is made.
+after the `row-locate` presize → ~603 B/row after the `hash-index` split** (the P1 canary measures 894 B/row,
+matching the pre-change sum); `validate-only` time on the same runs fell 141 → 77 ms raw and 163 → 57 ms default,
+though wall/ops/s are noisy on this shared box and no throughput claim is made.
 
 **Cause and fix.** The `docs` schema has no explicit PK, so `SqlParser.DDL` injects the hidden auto `_rowid`
 column (`DataType.Ulid`) at index 0 and makes it the primary key. The dictionary batch validate loop sees the
@@ -436,12 +436,30 @@ missing column on every row and calls `ResolveAbsentColumnValue(0)` → `Generat
   bucket arrays remain (~20 B/row; the PK strings are existing references — for the hidden ULID `ToString()`
   returns the `Value` string itself), while the growth copies and doubled buckets disappear: `row-locate`
   **6.4 → 1.9 MB over 10 batches (64 → 20 B/row, −69 %)** raw and default, ~44 B/row off the total.
+- **Session 112 — `hash-index` split dictionaries:** the index stored `Dictionary<object, List<long>>`, so every
+  distinct key in the `docs(name)` index (10,000 unique names per batch) allocated a `List<long>` (32 B) plus its
+  backing `long[4]` (56 B) — ~88 B/row — even though it held one position. `HashIndex` now keeps a lone position
+  inline in `Dictionary<object, long>` and moves a key to a lazily allocated `_duplicates` dictionary only when a
+  second position arrives (list capacity 2 on promotion). Lookups return the same copies as before;
+  `LookupPositionsUnsafe` returns a small `PostingList` read view (inline single or duplicate-list reference)
+  that callers enumerate without allocating. All add/remove/compact/rebuild/statistics/contains/clear paths
+  handle both maps. Measured: `hash-index` **16.5 → 8.1 MB over 10 batches (B/call 1,725,229 → 845,229;
+  ~172.5 → ~84.5 B/row, −88 B/row / −51 %)** in raw and default; total measured raw stage allocation
+  **~691 → ~603 B/row**. The dictionary value is the same 8-byte slot the old `List` reference occupied, so
+  dictionary growth is unchanged; the saving is the removed per-key list + array.
+- **Session 112 — `encode` reviewed, no change:** the 18.3 MB stage is the final exact record arrays plus the
+  `List<byte[]>` backing array (8 B/row). `SerializeRowExact` already allocates the exact array once
+  (`ArrayPool.Rent + ToArray` was removed in WP13); `IStorageEngine.InsertBatch(List<byte[]>)` and its
+  implementations consume/retain exact `byte[]` records, so pooling or a contiguous batch API would be an
+  engine-contract change, not an allocation fix. Recorded as investigated/irreducible under the current contract.
 
 Tests: new `Net11/UlidAllocationTests` canary (`Ulid.NewUlid()` ≤ 112 B/call; measured 104 B/call, down from the
 ~230+ B the old RNG/`ToArray`/StringBuilder shape allocated); existing `UlidTests`, `LegacyUlidMigrationTests` and
 `InsertBatchAllocationTests` plus the new canary: **25 / 0**. The session-111 presize ran the targeted batch/PK
-suites (`InsertBatch`, `StructuredBatchDml`, `DeferredDeleteIndex`, `UlidAllocationTests`): **56 / 0**. Remaining
-INSERT candidates from the same profile: `encode` 183 B/row (final record arrays), `hash-index` 165 B/row
-(`Dictionary<object, List<long>>` per-key list), `engine-write` 191 raw / 326 default B/row, and the harness's own
-row dictionaries in the timed loop. `row-locate` no longer has a meaningful allocation lever left.
+suites (`InsertBatch`, `StructuredBatchDml`, `DeferredDeleteIndex`, `UlidAllocationTests`): **56 / 0**. Session 112
+ran the targeted HashIndex/batch/delete/collation suites (`HashIndex*`, `InsertBatch`, `StructuredBatchDml`,
+`DeferredDeleteIndex`, `Collation`): **276 / 0** (5 skipped performance/manual cases). Remaining INSERT candidates
+from the same profile: `engine-write` 191 raw / 326 default B/row and the harness's own row dictionaries in the
+timed loop; `encode` was reviewed and is the final record storage under the current engine contract.
+`row-locate` no longer has a meaningful allocation lever left.
 
