@@ -755,3 +755,26 @@ arm with it attributed the path: 10 batches × 10,000 rows, raw `validate` 44.3 
 - **Tests:** targeted `HashIndex*`, `InsertBatch`, `StructuredBatchDml`, `DeferredDeleteIndex`, `Collation`:
   **276 / 0** (5 skipped performance/manual cases). Full suite and gate: see the session-112 WORKLOG entry.
 
+### 8.11 INSERT `engine-write` follow-up — buffered-append index via binary search (2026-12-17, session 113)
+
+- **Cause:** inside the batch transaction `Storage.AppendBytes` kept a second per-row overlay,
+  `bufferedAppendLookup` (`ConcurrentDictionary<string, ConcurrentDictionary<long, byte[]>>`), so every buffered
+  record allocated a dictionary node plus table slots, and `bufferedAppends[path]` started at default capacity
+  and grew ~13 times per 10,000-row batch (~52 B/row of growth arrays). Raw `engine-write` measured 19.1 MB over
+  10 batches (`B/call` 2,002,416 = 200 B/row); default 32.6 MB (`B/call` 3,415,591 = 342 B/row).
+- **Fix (`src/SharpCoreDB/Services/Storage.Append.cs`):** positions in `bufferedAppends[path]` are strictly
+  increasing, so the overlay is removed. `TryGetBufferedAppend` binary-searches the ordered list under
+  `appendLock`; `ReadBufferedAppends` copies the list under the lock (append order, no `OrderBy`) and yields;
+  `HasBufferedAppends` checks the list; `AppendBytes` only appends to the list. `AppendBytesMultiple` initializes
+  the file buffer once and calls `EnsureCapacity(fileBuffer.Count + dataBlocks.Count)` under the lock before the
+  loop. `bufferWasEmpty` now checks the per-file list count after initialization, so the pre-sized entry does
+  not suppress the buffered-timestamp start.
+- **Measured (same `SHARPCOREDB_MAIN_PROFILE_INSERT=1` dual-mode run):** raw `engine-write` **19.1 → 2.3 MB over
+  10 batches (`B/call` 2,002,416 → 240,302; 200 → 24 B/row, −88 %)**; default **32.6 → 16.8 MB (`B/call`
+  3,415,591 → 1,760,723; 342 → 176 B/row, −48 %)**; total measured raw stage allocation ~603 → ~427 B/row. The
+  remaining raw 24 B/row is the returned `long[]` offsets (8 B/row) plus the presized tuple list (16 B/row); the
+  default-vs-raw delta (~152 B/row) is the per-record ciphertext array the encrypted format requires.
+- **Tests:** targeted `BufferedAppend`, `AsyncDurabilityAppend`, `SqlInPlaceUpdate`, `InsertBatch`, `Storage`,
+  `OverflowArena`, `Transaction`: **479 / 0** (8 skipped performance/manual cases). Full suite and gate: see the
+  session-113 WORKLOG entry.
+

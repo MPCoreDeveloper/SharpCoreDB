@@ -47,14 +47,9 @@ public partial class Storage
     private readonly Dictionary<string, List<(byte[] data, long position)>> bufferedAppends = new();
     private readonly Dictionary<string, long> cachedFileLengths = new();  // ✅ NEW: Cache file lengths
 
-    /// <summary>
-    /// Position → payload index over the rows currently in <see cref="bufferedAppends"/>, so a point
-    /// lookup that arrives before the flush returns the buffered row instead of reading past the end of
-    /// the file. Kept beside the ordered list (which the flush writes in append order) and lock-free for
-    /// readers, mirroring <c>bufferedOverwrites</c>. Mutated under <c>appendLock</c>.
-    /// </summary>
-    private readonly ConcurrentDictionary<string, ConcurrentDictionary<long, byte[]>> bufferedAppendLookup =
-        new(StringComparer.Ordinal);
+    // Buffered appends are stored in append order with strictly increasing positions, so a point lookup
+    // binary-searches the per-file list under appendLock instead of maintaining a second per-row hash index.
+    // The old ConcurrentDictionary<long, byte[]> overlay allocated a node and table slot for every buffered row.
 
     // Bytes buffered since the last flush, and when the current buffer first grew. Together with
     // DatabaseConfig.AppendBufferFlushThresholdBytes / AppendBufferFlushIntervalMs these bound the
@@ -285,15 +280,36 @@ public partial class Storage
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryGetBufferedAppend(string path, long offset, out byte[] payload)
     {
-        if (bufferedAppendLookup.IsEmpty ||
-            !bufferedAppendLookup.TryGetValue(path, out var byOffset) ||
-            !byOffset.TryGetValue(offset, out payload!))
+        lock (appendLock)
         {
-            payload = null!;
-            return false;
+            if (bufferedAppends.TryGetValue(path, out var fileBuffer) && fileBuffer.Count > 0)
+            {
+                int low = 0;
+                int high = fileBuffer.Count - 1;
+                while (low <= high)
+                {
+                    int mid = low + ((high - low) >> 1);
+                    var entry = fileBuffer[mid];
+                    if (entry.position == offset)
+                    {
+                        payload = entry.data;
+                        return true;
+                    }
+
+                    if (entry.position < offset)
+                    {
+                        low = mid + 1;
+                    }
+                    else
+                    {
+                        high = mid - 1;
+                    }
+                }
+            }
         }
 
-        return true;
+        payload = null!;
+        return false;
     }
 
     /// <summary>
@@ -326,24 +342,28 @@ public partial class Storage
     /// </summary>
     private IEnumerable<(long RecordOffset, byte[] Data)> ReadBufferedAppends(string path)
     {
-        if (bufferedAppendLookup.IsEmpty ||
-            !bufferedAppendLookup.TryGetValue(path, out var byOffset) ||
-            byOffset.IsEmpty)
+        List<(byte[] data, long position)>? snapshot = null;
+        lock (appendLock)
+        {
+            if (bufferedAppends.TryGetValue(path, out var fileBuffer) && fileBuffer.Count > 0)
+            {
+                // Copy under the lock: callers (index rebuild, compaction, arena reload) enumerate while
+                // yielding, and the list is in the same append order the flush will write.
+                snapshot = [.. fileBuffer];
+            }
+        }
+
+        if (snapshot is null)
         {
             yield break;
         }
 
-        // Order by position: the index is a hash map, and callers (index rebuild, compaction, arena
-        // reload) depend on the same file order the flush will produce.
-        foreach (var offset in byOffset.Keys.OrderBy(static offset => offset))
+        foreach (var (payload, offset) in snapshot)
         {
-            if (byOffset.TryGetValue(offset, out var payload))
+            byte[]? record = DecryptBufferedAppendPayload(path, payload);
+            if (record is not null)
             {
-                byte[]? record = DecryptBufferedAppendPayload(path, payload);
-                if (record is not null)
-                {
-                    yield return (offset, record);
-                }
+                yield return (offset, record);
             }
         }
     }
@@ -571,9 +591,8 @@ public partial class Storage
             long futurePosition;
             lock (appendLock)
             {
-                bool bufferWasEmpty = bufferedAppends.Count == 0;
-
                 EnsureAppendInitialized(path, encryptWrites);
+                bool bufferWasEmpty = bufferedAppends[path].Count == 0;
 
                 // ✅ OPTIMIZED: Use cached file length instead of recalculating
                 long currentFileLength = cachedFileLengths[path];
@@ -584,12 +603,6 @@ public partial class Storage
                 // Buffer the append and update cached length
                 bufferedAppends[path].Add((record, futurePosition));
                 cachedFileLengths[path] = currentFileLength + 4 + recordLength;  // Update cache
-
-                // Read-your-writes: the row is not on disk yet, so the read paths must be able to find
-                // it by position (ReadBytesFrom) and in order (ReadAllRecords).
-                bufferedAppendLookup
-                    .GetOrAdd(path, static _ => new ConcurrentDictionary<long, byte[]>())
-                    [futurePosition] = record;
 
                 if (bufferWasEmpty)
                 {
@@ -806,8 +819,13 @@ public partial class Storage
     }
 
     /// <inheritdoc />
-    public bool HasBufferedAppends(string path) =>
-        !bufferedAppendLookup.IsEmpty && bufferedAppendLookup.ContainsKey(path);
+    public bool HasBufferedAppends(string path)
+    {
+        lock (appendLock)
+        {
+            return bufferedAppends.TryGetValue(path, out var fileBuffer) && fileBuffer.Count > 0;
+        }
+    }
 
     /// <inheritdoc />
     public void FlushPendingAppends() => FlushBufferedAppends();
@@ -1109,6 +1127,18 @@ public partial class Storage
         if (IsInTransaction || BuffersAppends)
         {
             var result = new long[dataBlocks.Count];  // ✅ FIXED: Renamed to 'result' to avoid variable name conflict
+            bool encryptWrites = ShouldEncryptWrites(path);
+
+            // Pre-size the per-file append list for the whole batch: AppendBytes below would otherwise grow it
+            // from 4 through 16,384 tuples per 10,000-row batch (~52 B/row of intermediate arrays).
+            lock (appendLock)
+            {
+                EnsureAppendInitialized(path, encryptWrites);
+                if (bufferedAppends.TryGetValue(path, out var fileBuffer))
+                {
+                    fileBuffer.EnsureCapacity(fileBuffer.Count + dataBlocks.Count);
+                }
+            }
 
             for (int i = 0; i < dataBlocks.Count; i++)
             {
@@ -1233,7 +1263,6 @@ public partial class Storage
 
             // ✅ Buffered append mode: the rows are on disk now, so the position index and the
             // threshold counters reset with the buffer (a brand-new file's header was written above).
-            bufferedAppendLookup.Clear();
             pendingAppendBytes = 0;
             appendBufferSinceTimestamp = 0;
         }
@@ -1359,7 +1388,6 @@ public partial class Storage
             headerPendingFiles.Clear(); // ✅ Clear pending header markers on rollback
             bufferedFileBaseLengths.Clear();
             bufferedTombstones.Clear(); // Rollback: discard pending commit-time tombstones
-            bufferedAppendLookup.Clear(); // Rollback: the buffered rows are discarded, so is the index
             pendingAppendBytes = 0;
             appendBufferSinceTimestamp = 0;
         }

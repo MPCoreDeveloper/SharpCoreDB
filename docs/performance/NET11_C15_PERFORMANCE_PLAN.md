@@ -195,3 +195,19 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   capability `ok` (raw I 0.81× · R 0.88× · U 0.76× · D 0.64×; default I 0.82× · R 0.99× · U 0.68× · D 0.89×).
   **Still open:** INSERT `engine-write` (191 raw / 326 default B/row), parser **P2**, READ result-row
   materialization, O(n) legacy JSON rewrite per autocommit insert.
+- 2026-12-17 (session 113): **INSERT `engine-write` buffered-append index** (same stage profile;
+  `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §11). `Storage.AppendBytes` kept a second
+  per-row overlay (`bufferedAppendLookup`: a `ConcurrentDictionary<long, byte[]>` per path) and grew
+  `bufferedAppends[path]` from default capacity (~13 growths per 10,000-row batch). Positions are strictly
+  increasing, so the overlay is gone: point lookups binary-search the ordered list under `appendLock`,
+  enumeration copies the list under the lock in append order, `HasBufferedAppends` checks the list, and
+  `AppendBytesMultiple` initializes once and `EnsureCapacity`s the list for the batch. `bufferWasEmpty` now
+  checks the per-file list count after initialization. Raw `engine-write` **19.1 → 2.3 MB over 10 batches
+  (B/call 2,002,416 → 240,302; 200 → 24 B/row, −88 %)**; default **32.6 → 16.8 MB (B/call 3,415,591 →
+  1,760,723; 342 → 176 B/row, −48 %)**; total measured raw stage allocation **~603 → ~427 B/row**. The
+  remaining raw 24 B/row is the returned offset array (8) plus the presized tuple list (16); the default-raw
+  delta (~152 B/row) is the per-record ciphertext array. Targeted buffered-append/durability/transaction/insert/
+  storage suites: **479 / 0** (8 skipped performance/manual). Full core suite: **5,214 / 0 failed / 0 errors /
+  1 skipped** (438.2 s); quiet-machine NOISY only on standing `WSearch`; gate **PASSED**, 8/8 capability `ok`
+  (raw I 0.78× · R 0.86× · U 0.66× · D 0.65×; default I 0.79× · R 0.89× · U 0.80× · D 0.90×). **Still open:**
+  parser **P2**, READ result-row materialization, O(n) legacy JSON rewrite per autocommit insert.

@@ -405,16 +405,17 @@ encrypted; B/call is per 10,000-row batch):
 | `validate` (parent of `validate-only` + `encode`) | 44.3 MB | **28.2 MB** | 44.2 MB | **28.2 MB** | 443 → 282 B/row raw |
 | `validate-only` | 25.9 MB | **9.9 MB** | 25.9 MB | **9.9 MB** | 259 → 104 B/row (−60 %) |
 | `encode` (record arrays) | 18.3 MB | 18.3 MB | 18.3 MB | 18.3 MB | 183 B/row, unchanged |
-| `engine-write` | 19.1 MB | 19.1 MB | 32.6 MB | 32.6 MB | 191 raw / 326 default B/row |
+| `engine-write` | 19.1 MB | **2.3 MB** | 32.6 MB | **16.8 MB** | raw B/call 2,002,416 → 240,302 (200 → 24 B/row, −88 %, session 113); default B/call 3,415,591 → 1,760,723 (342 → 176 B/row, −48 %) |
 | `index-maint` (parent; includes `hash-index`) | 20.1 MB | 20.1 MB | 20.1 MB | 20.1 MB | 201 B/row |
 | `hash-index` | 16.5 MB | **8.1 MB** | 16.5 MB | **8.1 MB** | 165 → 81 B/row by the table's rounded MB figure (B/call 1,725,229 → 845,229 = 172.5 → 84.5 B/row, −51 %, session 112) |
 | `row-locate` (upfront PK probe) | 6.4 MB | **1.9 MB** | 6.4 MB | **1.9 MB** | 64 → 20 B/row (−69 %, session 111) |
 | `encode-layout` | 0.0 MB | 0.0 MB | 0.0 MB | 0.0 MB | 100,000 calls, 0 alloc |
 
 Total measured stage allocation per row on raw: **899 B/row before → 735 B/row after session 110 → ~691 B/row
-after the `row-locate` presize → ~603 B/row after the `hash-index` split** (the P1 canary measures 894 B/row,
-matching the pre-change sum); `validate-only` time on the same runs fell 141 → 77 ms raw and 163 → 57 ms default,
-though wall/ops/s are noisy on this shared box and no throughput claim is made.
+after the `row-locate` presize → ~603 B/row after the `hash-index` split → ~427 B/row after the `engine-write`
+buffered-index fix** (the P1 canary measures 894 B/row, matching the pre-change sum); `validate-only` time on the
+same runs fell 141 → 77 ms raw and 163 → 57 ms default, though wall/ops/s are noisy on this shared box and no
+throughput claim is made.
 
 **Cause and fix.** The `docs` schema has no explicit PK, so `SqlParser.DDL` injects the hidden auto `_rowid`
 column (`DataType.Ulid`) at index 0 and makes it the primary key. The dictionary batch validate loop sees the
@@ -452,14 +453,30 @@ missing column on every row and calls `ResolveAbsentColumnValue(0)` → `Generat
   (`ArrayPool.Rent + ToArray` was removed in WP13); `IStorageEngine.InsertBatch(List<byte[]>)` and its
   implementations consume/retain exact `byte[]` records, so pooling or a contiguous batch API would be an
   engine-contract change, not an allocation fix. Recorded as investigated/irreducible under the current contract.
+- **Session 113 — `engine-write` buffered-append index:** inside the batch transaction,
+  `Storage.AppendBytes` kept a second per-row overlay, `bufferedAppendLookup` (`ConcurrentDictionary<long, byte[]>`
+  per path), so every buffered record allocated a dictionary node + table slot; the ordered
+  `bufferedAppends[path]` list also started at default capacity and grew ~13 times per 10,000-row batch
+  (~52 B/row of growth arrays). Positions are strictly increasing, so the overlay is gone:
+  `TryGetBufferedAppend` binary-searches the ordered list under `appendLock`, `ReadBufferedAppends` snapshots
+  the list under the lock and yields it in append order (no `OrderBy`), `HasBufferedAppends` checks the list,
+  and `AppendBytesMultiple` initializes once and `EnsureCapacity`s the per-file list for the whole batch before
+  the loop. `bufferWasEmpty` now checks the per-file list count after initialization (the pre-sized entry must
+  not suppress the buffered-timestamp start). Measured: raw `engine-write` **19.1 → 2.3 MB over 10 batches
+  (B/call 2,002,416 → 240,302; 200 → 24 B/row, −88 %)**; default **32.6 → 16.8 MB (B/call 3,415,591 →
+  1,760,723; 342 → 176 B/row, −48 %)**; total measured raw stage allocation **~603 → ~427 B/row**. The remaining
+  raw 24 B/row is the returned `long[]` offsets (8 B/row) plus the presized tuple list storage (16 B/row); the
+  default-vs-raw delta (~152 B/row) is the per-record ciphertext array, which the encrypted format requires.
 
 Tests: new `Net11/UlidAllocationTests` canary (`Ulid.NewUlid()` ≤ 112 B/call; measured 104 B/call, down from the
 ~230+ B the old RNG/`ToArray`/StringBuilder shape allocated); existing `UlidTests`, `LegacyUlidMigrationTests` and
 `InsertBatchAllocationTests` plus the new canary: **25 / 0**. The session-111 presize ran the targeted batch/PK
 suites (`InsertBatch`, `StructuredBatchDml`, `DeferredDeleteIndex`, `UlidAllocationTests`): **56 / 0**. Session 112
 ran the targeted HashIndex/batch/delete/collation suites (`HashIndex*`, `InsertBatch`, `StructuredBatchDml`,
-`DeferredDeleteIndex`, `Collation`): **276 / 0** (5 skipped performance/manual cases). Remaining INSERT candidates
-from the same profile: `engine-write` 191 raw / 326 default B/row and the harness's own row dictionaries in the
-timed loop; `encode` was reviewed and is the final record storage under the current engine contract.
-`row-locate` no longer has a meaningful allocation lever left.
+`DeferredDeleteIndex`, `Collation`): **276 / 0** (5 skipped performance/manual cases). Session 113 ran the
+buffered-append/durability/transaction/insert/storage suites (`BufferedAppend`, `AsyncDurabilityAppend`,
+`SqlInPlaceUpdate`, `InsertBatch`, `Storage`, `OverflowArena`, `Transaction`): **479 / 0** (8 skipped
+performance/manual cases). The INSERT stage profile now has no large unaddressed stage: the remaining cost is the
+final record arrays (`encode`), the final PK/column index entries, and the encrypted payload arrays (`engine-write`
+default); the harness's own row dictionaries dominate the timed loop's GC.
 
