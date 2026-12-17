@@ -497,10 +497,9 @@ public partial class EnhancedSqlParser
                 column.AggregateFunction = funcMatch.Groups[1].Value.ToUpperInvariant();
                 _position += funcMatch.Length;
 
-                if (MatchKeyword("DISTINCT"))
-                {
-                    // For now, treat COUNT(DISTINCT ...) as aggregate function
-                }
+                // COUNT(DISTINCT b.aid) reads each value once; the keyword used to be read and dropped, so it counted
+                // every row.
+                column.AggregateDistinct = MatchKeyword("DISTINCT");
 
                 if (MatchToken("*"))
                 {
@@ -1166,7 +1165,10 @@ public partial class EnhancedSqlParser
             text = text[..direction.Index].TrimEnd();
         }
 
-        if (text.Length == 0 || !SqlScalarExpression.TryParse(text, out _))
+        // An aggregate call (ORDER BY COUNT(*) DESC) is a key of a grouped SELECT that the executor answers per group; the
+        // scalar parser does not read one, so the statement was refused with "Unexpected trailing content: '(*) …'".
+        if (text.Length == 0 ||
+            (!SqlScalarExpression.TryParse(text, out _) && !AstExecutor.TryReadAggregateCall(text, out _)))
         {
             return false;
         }

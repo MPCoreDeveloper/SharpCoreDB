@@ -1140,6 +1140,12 @@ public partial class SqlParser
             p.Equals("FULL", StringComparison.OrdinalIgnoreCase) ||
             p.Equals("CROSS", StringComparison.OrdinalIgnoreCase));
 
+        // A JOIN that aggregates or groups goes to the AST path, which joins, groups and aggregates in one tree. The legacy
+        // join executor has no aggregation: SELECT COUNT(*) FROM a JOIN b ON ... answered one NULL per joined row, and
+        // GROUP BY and HAVING were ignored.
+        bool hasJoinAggregation = hasJoin &&
+            (IndexOfKeyword(parts, "GROUP") >= 0 || IndexOfKeyword(parts, "HAVING") >= 0 || HasAggregateCall(sql));
+
         // total() is an aggregate only the AST path knows: the legacy aggregate path reads five names, so a select list
         // holding total(x) came back as the scanned rows. Without a FROM there is no table for that path to read.
         hasAstOnlySelectItem |= IndexOfKeyword(parts, SqlConstants.FROM) >= 0 &&
@@ -1154,7 +1160,8 @@ public partial class SqlParser
                                  !templateSql.Contains('?', StringComparison.Ordinal) &&
                                  !HasValuesInList(templateSql);
 
-        if (hasActualParameters || hasSubquery || hasAstOnlySelectItem || typedByParameters || hasSetOperation)
+        if (hasActualParameters || hasSubquery || hasAstOnlySelectItem || typedByParameters || hasSetOperation ||
+            hasJoinAggregation)
         {
             var parseText = typedByParameters ? templateSql : sql;
             SqlNode? ast = null;
@@ -3679,6 +3686,9 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     private readonly Dictionary<string, object?> _parameters;
     private readonly Dictionary<string, object?> _normalizedParameters;
 
+    /// <summary>The group a HAVING condition is being evaluated for, so an aggregate call in it reads that group.</summary>
+    private List<Dictionary<string, object>>? _aggregateGroup;
+
     public AstExecutor(Dictionary<string, ITable> tables, bool noEncrypt, Dictionary<string, object?>? parameters = null)
     {
         _tables = tables ?? throw new ArgumentNullException(nameof(tables));
@@ -3779,10 +3789,13 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         // statement has no GROUP BY) — the shapes issue #685 rows 3 and 5 ask for: a correlated COUNT(*) subquery and a
         // GROUP_CONCAT projection. Without this branch an aggregate column was evaluated per row, so the aggregate was
         // silently ignored.
-        if (selectNode.Columns.Exists(static column => column.AggregateFunction is not null))
+        // GROUP BY and HAVING group too, aggregate or not: SELECT a.id FROM … GROUP BY a.id returned every row.
+        if (selectNode.Columns.Exists(static column => column.AggregateFunction is not null) ||
+            selectNode.GroupBy?.Columns is { Count: > 0 } ||
+            selectNode.Having is not null)
         {
-            var aggregated = ApplyAggregateProjection(sourceRows, selectNode);
-            aggregated = ApplyOrderBy(aggregated, selectNode.OrderBy);
+            var groups = ApplyAggregateProjection(sourceRows, selectNode);
+            var aggregated = ApplyAggregateOrderBy(groups, selectNode.OrderBy);
             aggregated = ApplyWindowing(aggregated, selectNode.Offset, selectNode.Limit);
             return aggregated;
         }
@@ -4096,7 +4109,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     /// <param name="sourceRows">The filtered source rows.</param>
     /// <param name="selectNode">The SELECT node, for its select list and GROUP BY.</param>
     /// <returns>The aggregated rows.</returns>
-    private List<Dictionary<string, object>> ApplyAggregateProjection(
+    private List<(Dictionary<string, object> Output, List<Dictionary<string, object>> Rows)> ApplyAggregateProjection(
         List<Dictionary<string, object>> sourceRows,
         SelectNode selectNode)
     {
@@ -4125,15 +4138,50 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             groups.Add(sourceRows);
         }
 
-        var projected = new List<Dictionary<string, object>>(groups.Count);
+        // Plain columns are named as the plain projection names them: a bare name, qualified only when two columns share
+        // it. An aggregate keeps its argument's name unless another column already has that name; then it takes SQLite's
+        // text form. COUNT(c.id) beside a.id was named "id" and overwrote a.id, and MAX(v) overwrote MIN(v).
+        var outputNameCounts = ProjectionKeyNameNormalizer.BuildDuplicateCounts(
+            selectNode.Columns.Where(c => c.AggregateFunction is null && string.IsNullOrWhiteSpace(c.Alias)).Select(c => c.Name));
+        var outputNames = new List<string>(selectNode.Columns.Count);
+        var takenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var column in selectNode.Columns.Where(static c => c.AggregateFunction is null || c.Alias is not null))
+        {
+            takenNames.Add(AggregateOutputName(column, outputNameCounts));
+        }
+
+        foreach (var column in selectNode.Columns)
+        {
+            var name = AggregateOutputName(column, outputNameCounts);
+            if (column.AggregateFunction is not null && column.Alias is null && !takenNames.Add(name))
+            {
+                name = AggregateText(column);
+                takenNames.Add(name);
+            }
+
+            outputNames.Add(name);
+        }
+
+        var projected = new List<(Dictionary<string, object> Output, List<Dictionary<string, object>> Rows)>(groups.Count);
         foreach (var group in groups)
         {
             var output = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
             var referenceRow = group.Count > 0 ? group[0] : null;
-            foreach (var column in selectNode.Columns)
+            for (int i = 0; i < selectNode.Columns.Count; i++)
             {
-                var outputName = column.Alias ?? (column.Name.Length > 0 ? column.Name : column.AggregateFunction!);
-                output[outputName] = column.AggregateFunction is not null
+                var column = selectNode.Columns[i];
+                if (column.IsWildcard)
+                {
+                    // SELECT * … GROUP BY: one row per group, its values from one of the group's rows, as SQLite answers.
+                    foreach (var (key, value) in referenceRow ?? [])
+                    {
+                        output[key] = value;
+                    }
+
+                    continue;
+                }
+
+                output[outputNames[i]] = column.AggregateFunction is not null
                     ? EvaluateAggregate(column, group)
                     : referenceRow is null
                         ? null
@@ -4146,10 +4194,135 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
                             referenceRow);
             }
 
-            projected.Add(output);
+            // HAVING keeps a group only when its condition is true. It was parsed and never applied, so every group came
+            // back: HAVING n > 1 filtered nothing.
+            if (selectNode.Having?.Condition is { } having && !HavingHolds(having, output, group))
+            {
+                continue;
+            }
+
+            projected.Add((output, group));
         }
 
         return projected;
+    }
+
+    /// <summary>
+    /// Evaluates a HAVING condition for one group: an alias or an aggregate's output name reads the group's output, a
+    /// column reads the group's first row, and an aggregate call (<c>COUNT(*)</c>, <c>SUM(a.id)</c>) is computed over
+    /// the group's rows.
+    /// </summary>
+    private bool HavingHolds(ExpressionNode having, Dictionary<string, object> output, List<Dictionary<string, object>> group)
+    {
+        var previous = _aggregateGroup;
+        _aggregateGroup = group;
+        try
+        {
+            return EvaluateCondition(having, GroupLookup(output, group));
+        }
+        finally
+        {
+            _aggregateGroup = previous;
+        }
+    }
+
+    /// <summary>A group's output over its first source row: the names a HAVING or ORDER BY key of a group can read.</summary>
+    private static Dictionary<string, object> GroupLookup(Dictionary<string, object> output, List<Dictionary<string, object>> group)
+    {
+        var lookup = group.Count > 0
+            ? new Dictionary<string, object>(group[0], StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in output)
+        {
+            lookup[key] = value;
+        }
+
+        return lookup;
+    }
+
+    private static readonly Regex AggregateCallTextRegex = new(
+        @"^\s*(COUNT|SUM|AVG|MIN|MAX|TOTAL|GROUP_CONCAT|STRING_AGG)\s*\(\s*(DISTINCT\s+)?(?:(\*)|(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*))\s*\)\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    /// <summary>
+    /// Reads <paramref name="text"/> as an aggregate call over a column or <c>*</c> (<c>COUNT(*)</c>,
+    /// <c>SUM(DISTINCT a.id)</c>), the form an ORDER BY key of a grouped SELECT takes.
+    /// </summary>
+    internal static bool TryReadAggregateCall(string text, out ColumnNode column)
+    {
+        var match = AggregateCallTextRegex.Match(text);
+        column = match.Success
+            ? new ColumnNode
+            {
+                AggregateFunction = match.Groups[1].Value.ToUpperInvariant(),
+                AggregateDistinct = match.Groups[2].Success,
+                TableAlias = match.Groups[4].Success ? match.Groups[4].Value : null,
+                Name = match.Groups[3].Success ? "*" : match.Groups[5].Value,
+            }
+            : new ColumnNode();
+        return match.Success;
+    }
+
+    /// <summary>The output name of a column of an aggregating SELECT, before a clash between aggregates is resolved.</summary>
+    private static string AggregateOutputName(ColumnNode column, IReadOnlyDictionary<string, int> outputNameCounts) =>
+        column.AggregateFunction is null
+            ? ProjectionKeyNameNormalizer.ResolveOutputName(column.Name, column.TableAlias, column.Alias, outputNameCounts)
+            : column.Alias ?? (column.Name.Length > 0 ? column.Name : column.AggregateFunction);
+
+    /// <summary>An aggregate column as SQLite names it without an alias: <c>COUNT(c.id)</c>, <c>MAX(v)</c>.</summary>
+    private static string AggregateText(ColumnNode column)
+    {
+        var argument = column.Name.Length == 0 ? "*"
+            : string.IsNullOrWhiteSpace(column.TableAlias) ? column.Name
+            : $"{column.TableAlias}.{column.Name}";
+        return $"{column.AggregateFunction}({argument})";
+    }
+
+    /// <summary>
+    /// ORDER BY over the rows of an aggregating SELECT. A key is read from the group's output (an alias, an aggregate's
+    /// name, a position) and else from the group's first source row, where a qualified column lives: the output holds
+    /// bare names, so ORDER BY a.id or b.v after GROUP BY found no value and left the groups unsorted, and so did
+    /// ORDER BY 1. An aggregate call (ORDER BY COUNT(*) DESC) is computed over the group's rows.
+    /// </summary>
+    /// <param name="groups">The aggregated rows, each with the source rows of its group.</param>
+    /// <param name="orderBy">The ORDER BY clause.</param>
+    private static List<Dictionary<string, object>> ApplyAggregateOrderBy(
+        List<(Dictionary<string, object> Output, List<Dictionary<string, object>> Rows)> groups,
+        OrderByNode? orderBy)
+    {
+        if (orderBy?.Items.Count is not > 0)
+        {
+            return [.. groups.Select(static g => g.Output)];
+        }
+
+        var keyed = groups.Select(static g => (g.Output, g.Rows, Lookup: GroupLookup(g.Output, g.Rows))).ToList();
+
+        var comparer = Comparer<object?>.Create(CompareValues);
+        IOrderedEnumerable<(Dictionary<string, object> Output, List<Dictionary<string, object>> Rows, Dictionary<string, object> Lookup)>? ordered = null;
+        foreach (var item in orderBy.Items)
+        {
+            Func<(Dictionary<string, object> Output, List<Dictionary<string, object>> Rows, Dictionary<string, object> Lookup), object?> key;
+            if (item.OrdinalPosition is int position)
+            {
+                key = entry => position >= 1 && position <= entry.Output.Count ? entry.Output.ElementAt(position - 1).Value : null;
+            }
+            else if (item.Expression is { } expression && TryReadAggregateCall(expression, out var aggregate))
+            {
+                key = entry => EvaluateAggregate(aggregate, entry.Rows);
+            }
+            else
+            {
+                var select = OrderKeySelector(item);
+                key = entry => select(entry.Lookup);
+            }
+
+            ordered = ordered is null
+                ? item.IsAscending ? keyed.OrderBy(key, comparer) : keyed.OrderByDescending(key, comparer)
+                : item.IsAscending ? ordered.ThenBy(key, comparer) : ordered.ThenByDescending(key, comparer);
+        }
+
+        return [.. ordered!.Select(static entry => entry.Output)];
     }
 
     /// <summary>
@@ -4159,32 +4332,90 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     /// <param name="column">The aggregate column.</param>
     /// <param name="group">The rows of the group.</param>
     /// <returns>The aggregate value.</returns>
-    private object? EvaluateAggregate(ColumnNode column, List<Dictionary<string, object>> group)
+    private static object? EvaluateAggregate(ColumnNode column, List<Dictionary<string, object>> group)
     {
-        var function = column.AggregateFunction!.ToUpperInvariant();
         var reference = new ColumnReferenceNode { TableAlias = column.TableAlias, ColumnName = column.Name };
+        return EvaluateAggregate(
+            column.AggregateFunction!,
+            column.Name is "*" or "" ? null : row => GetValue(row, reference),
+            column.AggregateDistinct,
+            column.AggregateSeparator,
+            group);
+    }
 
-        if (function == "COUNT")
+    /// <summary>
+    /// Evaluates an aggregate call inside an expression (a HAVING condition) over the group being filtered.
+    /// </summary>
+    private object? EvaluateAggregateCall(FunctionCallNode func, List<Dictionary<string, object>> group)
+    {
+        var argument = func.Arguments.Count > 0 ? func.Arguments[0] : null;
+        return EvaluateAggregate(
+            func.FunctionName,
+            argument is null or ColumnReferenceNode { ColumnName: "*" } ? null : row => EvaluateExpression(argument, row),
+            func.IsDistinct,
+            func.Arguments.Count > 1 && func.Arguments[1] is LiteralNode { Value: string separator } ? separator : null,
+            group);
+    }
+
+    /// <summary>True when <paramref name="func"/> is an aggregate: one of SQLite's, MIN and MAX with one argument.</summary>
+    private static bool IsAggregateCall(FunctionCallNode func) =>
+        func.FunctionName.ToUpperInvariant() switch
         {
-            return column.Name is "*" or ""
+            "COUNT" or "SUM" or "AVG" or "TOTAL" or "GROUP_CONCAT" or "STRING_AGG" => true,
+            "MIN" or "MAX" => func.Arguments.Count == 1,
+            _ => false,
+        };
+
+    /// <summary>
+    /// Evaluates an aggregate over a group. <paramref name="valueOf"/> is <see langword="null"/> for <c>COUNT(*)</c>;
+    /// with <paramref name="distinct"/> each distinct non-NULL value is read once.
+    /// </summary>
+    private static object? EvaluateAggregate(
+        string functionName,
+        Func<Dictionary<string, object>, object?>? valueOf,
+        bool distinct,
+        string? separator,
+        List<Dictionary<string, object>> group)
+    {
+        var function = functionName.ToUpperInvariant();
+        if (valueOf is null)
+        {
+            return function == "COUNT"
                 ? (long)group.Count
-                : (long)group.Count(row => GetValue(row, reference) is not null and not DBNull);
+                : throw new NotSupportedException($"{functionName}(*) is not an aggregate.");
         }
 
         var values = group
-            .Select(row => GetValue(row, reference))
+            .Select(valueOf)
             .Where(static value => value is not null and not DBNull)
             .ToList();
 
+        // COUNT(DISTINCT b.aid) counted every row: the DISTINCT was read and dropped.
+        if (distinct)
+        {
+            var unique = new List<object?>(values.Count);
+            foreach (var value in values)
+            {
+                if (!unique.Exists(seen => CompareValues(seen, value) == 0))
+                {
+                    unique.Add(value);
+                }
+            }
+
+            values = unique;
+        }
+
         switch (function)
         {
+            case "COUNT":
+                return (long)values.Count;
             case "GROUP_CONCAT" or "STRING_AGG":
                 // SQLite answers NULL when a group holds no non-NULL value (CastleSoft's PR #694 pinned it); joining an
                 // empty list returned the empty string instead.
                 return values.Count == 0
                     ? null
                     : string.Join(
-                        column.AggregateSeparator ?? ",",
+                        separator ?? ",",
                         values.Select(value => Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty));
             case "SUM":
                 return values.Count == 0 ? null : SumValues(values);
@@ -4199,7 +4430,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             case "MAX":
                 return values.Count == 0 ? null : values.Aggregate(static (left, right) => CompareValues(left, right) >= 0 ? left : right);
             default:
-                throw new NotSupportedException($"Aggregate function '{column.AggregateFunction}' is not supported.");
+                throw new NotSupportedException($"Aggregate function '{functionName}' is not supported.");
         }
     }
 
@@ -4424,6 +4655,11 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
 
     private object? EvaluateFunctionCallInRow(FunctionCallNode func, Dictionary<string, object> row)
     {
+        if (_aggregateGroup is { } group && IsAggregateCall(func))
+        {
+            return EvaluateAggregateCall(func, group);
+        }
+
         var args = new object?[func.Arguments.Count];
         for (int i = 0; i < func.Arguments.Count; i++)
         {
