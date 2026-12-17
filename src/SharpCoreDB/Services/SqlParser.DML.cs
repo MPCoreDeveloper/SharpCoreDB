@@ -1247,9 +1247,7 @@ public partial class SqlParser
         var orderIdx = IndexOfKeyword(parts, SqlConstants.ORDER);
         var limitIdx = IndexOfKeyword(parts, SqlConstants.LIMIT);
 
-        string? whereStr = whereIdx > 0
-            ? string.Join(" ", parts.Skip(whereIdx + 1).Take(CalculateWhereClauseEndIndex(orderIdx, limitIdx, parts.Length) - whereIdx - 1))
-            : null;
+        string? whereStr = ExtractWhereClause(parts, whereIdx);
 
         string? orderBy = null;
         bool asc = true;
@@ -2078,8 +2076,7 @@ public partial class SqlParser
         if (!this.tables.ContainsKey(tableName))
             throw new InvalidOperationException($"Table {tableName} does not exist");
 
-        var whereIdx = IndexOfKeyword(parts, SqlConstants.WHERE);
-        string? whereStr = whereIdx > 0 ? string.Join(" ", parts.Skip(whereIdx + 1)) : null;
+        string? whereStr = ExtractWhereClause(parts, IndexOfKeyword(parts, SqlConstants.WHERE));
 
         // ✅ FIX: Pass WHERE clause to table.Select() so EvaluateCondition() can handle IN operator correctly
         var allRows = this.tables[tableName].Select(whereStr, orderBy: null, asc: true, noEncrypt: false);
