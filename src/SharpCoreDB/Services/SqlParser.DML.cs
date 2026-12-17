@@ -122,16 +122,44 @@ public partial class SqlParser
         if (parts.Length == 0)
             throw new InvalidOperationException("SQL statement is empty");
 
-        // §11 instrumentation (2026-09-16): the two uppercased word copies the dispatch switch needs.
+        // §11 instrumentation (2026-09-16): the two uppercased word copies the dispatch switch used to need.
         long classifyStart = Diagnostics.WritePathProfiler.Stamp();
 
-        // ✅ C# 15: Use pattern matching with ordinal string comparison
-        // A single-word statement keeps its terminator through the whitespace split (`VACUUM;` is one token), so the
-        // keyword is trimmed before dispatch: SQLite accepts the terminator and a studio sends it.
+        var first = parts[0].AsSpan().TrimEnd(';');
+        var second = parts.Length > 1 ? parts[1].AsSpan() : ReadOnlySpan<char>.Empty;
+        Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.Classify, classifyStart);
+
+        // Hot DML dispatch on spans: every comparison is OrdinalIgnoreCase, so the old pair of ToUpperInvariant
+        // copies per statement was pure allocation. Rare statements and unsupported wording keep the original
+        // switch (and its exact error message). A single-word statement keeps its terminator through the split
+        // (`VACUUM;` is one token), so the keyword is trimmed before dispatch, as before.
+        if (first.Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
+        {
+            ExecuteSelect(sql, parts, noEncrypt);
+            return;
+        }
+
+        if (first.Equals(SqlConstants.INSERT, StringComparison.OrdinalIgnoreCase) &&
+            second.Equals(SqlConstants.INTO, StringComparison.OrdinalIgnoreCase))
+        {
+            ExecuteInsert(sql, wal);
+            return;
+        }
+
+        if (first.Equals("UPDATE", StringComparison.OrdinalIgnoreCase))
+        {
+            ExecuteUpdate(sql, wal);
+            return;
+        }
+
+        if (first.Equals("DELETE", StringComparison.OrdinalIgnoreCase))
+        {
+            ExecuteDelete(sql, wal);
+            return;
+        }
+
         var firstWord = parts[0].ToUpperInvariant().TrimEnd(';');
         var secondWord = parts.Length > 1 ? parts[1].ToUpperInvariant() : string.Empty;
-
-        Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.Classify, classifyStart);
 
         // Route to appropriate handler based on command type using modern switch
         // ✅ C# 15: Tuple pattern matching for SQL command dispatch

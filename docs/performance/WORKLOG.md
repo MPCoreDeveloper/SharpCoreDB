@@ -7054,3 +7054,35 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   items), then the O(n) legacy JSON rewrite per autocommit insert (batch/transactions recommended; default
   layout is an owner decision); owner-only items unchanged.
 
+### 2026-12-17 (session 115) — Parser P2: span DML dispatch + copy-free WHERE/logical/boolean parsing
+
+- Session: 115 — final open technical candidate from the campaign: the remaining parser P2 `ToUpperInvariant`
+  copies (§4.3 of `NET11_C15_AUDIT.md`; the UPDATE classifier deferred-span work landed in session 102).
+- Cause: `SqlParser.ExecuteInternal` did `parts[0].ToUpperInvariant().TrimEnd(';')` and
+  `parts[1].ToUpperInvariant()` for every statement dispatch; `SplitWhereConditions`
+  (`SqlParser.PerformanceOptimizations.cs`) copied the whole WHERE clause to upper case even though it
+  searched it with `OrdinalIgnoreCase`; the connector read in `EvaluateWhereLegacy`
+  (`SqlParser.Helpers.cs`) did `parts[i].Trim().ToUpperInvariant()`; `ParseValue` did `val.ToLowerInvariant()`
+  for booleans.
+- Changed:
+  - `Services/SqlParser.DML.cs`: `ExecuteInternal` fast-paths `SELECT`, `INSERT … INTO`, `UPDATE` and `DELETE`
+    with `ReadOnlySpan<char>` `OrdinalIgnoreCase` comparisons; the remaining statements and the
+    unsupported-statement error keep the original switch and exact uppercase wording.
+  - `Services/SqlParser.PerformanceOptimizations.cs`: `SplitWhereConditions` searches `whereClause` directly
+    (the upper-case copy was redundant with `OrdinalIgnoreCase`).
+  - `Services/SqlParser.Helpers.cs`: the logical connector uses `AsSpan().Trim()` + `Equals(..., OrdinalIgnoreCase)`;
+    boolean `ParseValue` compares `1/true/0/false` with `OrdinalIgnoreCase` (no lower-case copy).
+- Measured (`%TEMP%\scdb-parserprobe`, 500 warm-up + 5,000 `ExecuteSQL("UPDATE t SET name = 'a' WHERE id = 1")`
+  calls, compared with a `master` worktree at the same commit): **3,008 → 2,984 B/call (−24 B, −0.8 %)**. The
+  statement has an uppercase `UPDATE` keyword (no copy) and a lowercase `t` (one 24 B copy saved); lowercase
+  keywords save both copies. No timing claim.
+- Tests: targeted SqlParser/WHERE/UPDATE/INSERT/AutoRowId suites **167 / 0**. Full core suite through CI's
+  filter: **5,216 / 0 failed / 0 errors / 1 skipped** (374.888 s). Quiet-machine check: NOISY only on the
+  standing `WSearch` finding; `--gate`: **PASSED**, 8/8 capability `ok` — raw I 0.71x - R 0.81x - U 0.65x -
+  D 0.79x; default I 0.73x - R 0.81x - U 0.69x - D 0.84x.
+- Docs: `docs/net11/NET11_C15_AUDIT.md` new §8.13; `docs/performance/NET11_C15_PERFORMANCE_PLAN.md` status log.
+- NEXT: the only remaining open item from the survey is the O(n) full-table JSON rewrite per autocommit
+  single-file insert — by design for the legacy JSON layout; batch/transactions are the recommended path and a
+  default-layout change is an owner decision. INSERT/READ/parser allocation candidates from this campaign are
+  closed; owner-only items unchanged.
+

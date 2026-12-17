@@ -227,3 +227,17 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   capability `ok` (raw I 0.72× · R 0.82× · U 0.65× · D 0.86×; default I 0.70× · R 0.91× · U 0.72× ·
   D 0.81×). **Still open:** parser **P2** remaining (`ExecuteInternal` dispatch copies / deferred-span items),
   O(n) legacy JSON rewrite per autocommit insert.
+- 2026-12-17 (session 115): **Parser P2 — span DML dispatch + copy-free WHERE/logical/boolean parsing**
+  (`docs/net11/NET11_C15_AUDIT.md` §8.13). `SqlParser.ExecuteInternal` fast-paths `SELECT` / `INSERT … INTO` /
+  `UPDATE` / `DELETE` with `ReadOnlySpan<char>` `OrdinalIgnoreCase` comparisons (rare DDL, PRAGMA and the
+  unsupported-statement error keep the original switch and exact wording); `SplitWhereConditions` searches the
+  WHERE text directly instead of copying it to upper case; `EvaluateWhereLegacy`'s connector check uses a
+  trimmed span compare; `ParseValue` booleans compare `1/true/0/false` with `OrdinalIgnoreCase`. Parser probe
+  (`ExecuteSQL("UPDATE t SET name = 'a' WHERE id = 1")`, 5,000 calls, master worktree): **3,008 → 2,984
+  B/call (−24 B, −0.8 %)** — uppercase keyword + lowercase table name saves one 24 B copy; lowercase keywords
+  save both. Targeted SqlParser/WHERE/UPDATE/INSERT/AutoRowId suites: **167 / 0**; full core suite **5,216 /
+  0 failed / 0 errors / 1 skipped** (374.9 s); quiet-machine NOISY only on standing `WSearch`; gate **PASSED**,
+  8/8 capability `ok` (raw I 0.71× · R 0.81× · U 0.65× · D 0.79×; default I 0.73× · R 0.81× · U 0.69× ·
+  D 0.84×). **Still open:** the O(n) legacy JSON rewrite per autocommit single-file insert (batch/transactions
+  recommended; default-layout change is an owner decision); no other unaddressed INSERT/READ/parser allocation
+  candidate from this campaign; owner-only items unchanged.

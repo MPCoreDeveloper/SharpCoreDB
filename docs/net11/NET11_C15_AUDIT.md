@@ -801,3 +801,24 @@ arm with it attributed the path: 10 batches × 10,000 rows, raw `validate` 44.3 
   `SELECT _rowid` keeps it); targeted AutoRowId/ReadPlanCache/SingleFileQuery/SimpleSelect/QueryPlan suites
   **32 / 0**. Full suite and gate: see the session-114 WORKLOG entry.
 
+### 8.13 Parser P2 follow-up — span DML dispatch and copy-free WHERE/logical/boolean parsing (2026-12-17, session 115)
+
+- **Cause:** `SqlParser.ExecuteInternal` built `parts[0].ToUpperInvariant().TrimEnd(';')` and
+  `parts[1].ToUpperInvariant()` for every statement dispatch; `SplitWhereConditions` copied the whole WHERE
+  clause to upper case even though it searched it with `OrdinalIgnoreCase`; the connector read in
+  `EvaluateWhereLegacy` did `parts[i].Trim().ToUpperInvariant()`; `ParseValue` did `val.ToLowerInvariant()` for
+  booleans.
+- **Fix (`src/SharpCoreDB/Services/SqlParser.DML.cs`, `SqlParser.PerformanceOptimizations.cs`,
+  `SqlParser.Helpers.cs`):** `ExecuteInternal` fast-paths `SELECT` / `INSERT … INTO` / `UPDATE` / `DELETE` with
+  `ReadOnlySpan<char>` `OrdinalIgnoreCase` comparisons (rare DDL, PRAGMA and the unsupported-statement error keep
+  the original switch and exact wording, including uppercase words); `SplitWhereConditions` searches
+  `whereClause` directly; the logical connector uses `AsSpan().Trim()` + `Equals(..., OrdinalIgnoreCase)`;
+  `ParseValue` boolean compares `1/true/0/false` with `OrdinalIgnoreCase` (no lower-case copy).
+- **Measured (parser probe, `%TEMP%\scdb-parserprobe`, 5,000 `ExecuteSQL("UPDATE t SET name = 'a' WHERE id = 1")`
+  calls, same `master` worktree):** **3,008 → 2,984 B/call (−24 B, −0.8 %)** — the statement had an uppercase
+  `UPDATE` keyword (no copy) and a lowercase `t` (one 24 B copy saved); a statement with lowercase keywords saves
+  both copies. No timing claim; this closes the remaining per-statement `ToUpperInvariant` copies in the hot DML
+  dispatch and the WHERE/logical/boolean helpers.
+- **Tests:** targeted SqlParser/WHERE/UPDATE/INSERT/AutoRowId suites **167 / 0**. Full suite and gate: see the
+  session-115 WORKLOG entry.
+
