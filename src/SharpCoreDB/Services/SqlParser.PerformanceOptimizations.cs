@@ -168,13 +168,13 @@ public static partial class SqlParserPerformanceOptimizations
     {
         var parts = new List<(string, string)>();
         
-        // Simple split by AND/OR (case-insensitive)
-        var upperClause = whereClause.ToUpperInvariant();
+        // Simple split by AND/OR (case-insensitive). The previous upperClause copy was only searched with
+        // OrdinalIgnoreCase, so it is removed; the statement itself is searched directly.
         int lastOp = 0;
         string lastOperator = "AND";  // Default to AND
         
-        int andIndex = upperClause.IndexOf(" AND ", StringComparison.OrdinalIgnoreCase);
-        int orIndex = upperClause.IndexOf(" OR ", StringComparison.OrdinalIgnoreCase);
+        int andIndex = whereClause.IndexOf(" AND ", StringComparison.OrdinalIgnoreCase);
+        int orIndex = whereClause.IndexOf(" OR ", StringComparison.OrdinalIgnoreCase);
         
         while (andIndex >= 0 || orIndex >= 0)
         {
@@ -185,7 +185,7 @@ public static partial class SqlParserPerformanceOptimizations
                 parts.Add((whereClause[lastOp..andIndex].Trim(), lastOperator));
                 lastOperator = "AND";
                 lastOp = andIndex + 5;  // " AND " = 5 chars
-                andIndex = upperClause.IndexOf(" AND ", lastOp, StringComparison.OrdinalIgnoreCase);
+                andIndex = whereClause.IndexOf(" AND ", lastOp, StringComparison.OrdinalIgnoreCase);
             }
             else
             {
@@ -193,7 +193,7 @@ public static partial class SqlParserPerformanceOptimizations
                 parts.Add((whereClause[lastOp..orIndex].Trim(), lastOperator));
                 lastOperator = "OR";
                 lastOp = orIndex + 4;  // " OR " = 4 chars
-                orIndex = upperClause.IndexOf(" OR ", lastOp, StringComparison.OrdinalIgnoreCase);
+                orIndex = whereClause.IndexOf(" OR ", lastOp, StringComparison.OrdinalIgnoreCase);
             }
         }
         

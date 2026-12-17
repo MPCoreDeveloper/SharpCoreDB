@@ -422,9 +422,10 @@ public partial class SqlParser
         {
             if (type == DataType.Boolean)
             {
-                var lower = val.ToLowerInvariant();
-                if (lower == "1" || lower == "true") return true;
-                if (lower == "0" || lower == "false") return false;
+                if (val.Equals("1", StringComparison.OrdinalIgnoreCase) ||
+                    val.Equals("true", StringComparison.OrdinalIgnoreCase)) return true;
+                if (val.Equals("0", StringComparison.OrdinalIgnoreCase) ||
+                    val.Equals("false", StringComparison.OrdinalIgnoreCase)) return false;
                 if (int.TryParse(val, out var intBool))
                 {
                     return intBool != 0;
@@ -783,10 +784,15 @@ public partial class SqlParser
             // Read logical connector if present
             if (i < parts.Length)
             {
-                var maybeLogic = parts[i].Trim().ToUpperInvariant();
-                if (maybeLogic == "AND" || maybeLogic == "OR")
+                var logic = parts[i].AsSpan().Trim();
+                if (logic.Equals("AND", StringComparison.OrdinalIgnoreCase))
                 {
-                    pendingLogic = maybeLogic;
+                    pendingLogic = "AND";
+                    i += 1;
+                }
+                else if (logic.Equals("OR", StringComparison.OrdinalIgnoreCase))
+                {
+                    pendingLogic = "OR";
                     i += 1;
                 }
                 else
