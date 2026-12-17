@@ -216,4 +216,123 @@ public sealed class DatabaseBackupServiceTests : IAsyncLifetime
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.RestoreAsync("testdb", "does-not-exist"));
     }
+
+    [Fact]
+    public async Task CreateAsync_RecordsThePayloadChecksumInTheManifest()
+    {
+        var service = new DatabaseBackupService(_fixture.DatabaseRegistry!);
+        var backup = await service.CreateAsync("testdb");
+
+        Assert.NotNull(backup.ContentSha256);
+        Assert.Matches("^[0-9a-f]{64}$", backup.ContentSha256);
+        var directory = BackupDirectoryOf(backup);
+        Assert.Equal(backup.ContentSha256, DatabaseBackupService.ComputeContentSha256(directory));
+
+        var manifest = File.ReadAllText(Path.Combine(directory, "manifest.json"));
+        Assert.Contains("\"contentSha256\"", manifest, StringComparison.Ordinal);
+        Assert.Contains(backup.ContentSha256!, manifest, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RestoreAsync_WithACorruptedBackupPayload_RefusesWithAChecksumErrorAndLeavesTheLiveDatabaseUntouched()
+    {
+        var service = new DatabaseBackupService(_fixture.DatabaseRegistry!);
+        var backup = await service.CreateAsync("testdb");
+
+        // A marker row in the live database, written after the backup: a refused restore must leave it in place.
+        _fixture.DatabaseRegistry!.GetDatabase("testdb")!.Database.ExecuteSQL("INSERT INTO items VALUES (777, 'must-survive')");
+        CorruptFirstPayloadFile(backup);
+
+        var exception = await Assert.ThrowsAsync<BackupIntegrityException>(() => service.RestoreAsync("testdb", backup.Id));
+        Assert.Contains("failed integrity verification", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("checksum", exception.Message, StringComparison.OrdinalIgnoreCase);
+
+        var rows = _fixture.DatabaseRegistry!.GetDatabase("testdb")!.Database.ExecuteQuery("SELECT id FROM items");
+        Assert.Contains(rows, row => Convert.ToInt64(row["id"]) == 777L);
+    }
+
+    [Fact]
+    public async Task RestoreAsync_FromADeltaWhoseBasePayloadWasCorrupted_RefusesTheChain()
+    {
+        var service = new DatabaseBackupService(_fixture.DatabaseRegistry!);
+        var full = await service.CreateAsync("testdb");
+        _fixture.DatabaseRegistry!.GetDatabase("testdb")!.Database.ExecuteSQL("INSERT INTO items VALUES (7, 'delta-state')");
+        var differential = await service.CreateDifferentialAsync("testdb", full.Id);
+
+        CorruptFirstPayloadFile(full);
+
+        var exception = await Assert.ThrowsAsync<BackupIntegrityException>(() => service.RestoreAsync("testdb", differential.Id));
+        Assert.Contains(full.Id, exception.Message, StringComparison.Ordinal);
+        Assert.Contains("failed integrity verification", exception.Message, StringComparison.Ordinal);
+
+        // ReconstructAsync verifies the chain too, so no caller can silently reconstruct a corrupted delta.
+        var target = Path.Combine(Path.GetTempPath(), "scdb-corrupt-delta-" + Guid.NewGuid().ToString("N"));
+        Assert.Throws<BackupIntegrityException>(() => service.ReconstructAsync("testdb", differential.Id, target));
+    }
+
+    [Fact]
+    public async Task VerifyAsync_WithAHealthyBackup_VerifiesTheChecksumAndTestRestores()
+    {
+        var service = new DatabaseBackupService(_fixture.DatabaseRegistry!);
+        var backup = await service.CreateAsync("testdb");
+
+        var verified = await service.VerifyAsync("testdb", backup.Id);
+
+        Assert.Equal("testdb", verified.Database);
+        Assert.Equal(backup.Id, verified.BackupId);
+        Assert.Equal(DatabaseBackupService.FullKind, verified.Kind);
+        Assert.True(verified.ChecksumPresent);
+        Assert.True(verified.ChecksumVerified);
+        Assert.True(verified.TestRestoreValidated);
+
+        var checksumOnly = await service.VerifyAsync("testdb", backup.Id, testRestore: false);
+        Assert.True(checksumOnly.ChecksumVerified);
+        Assert.False(checksumOnly.TestRestoreValidated);
+    }
+
+    [Fact]
+    public async Task VerifyAsync_WithACorruptedPayload_ThrowsTheIntegrityError()
+    {
+        var service = new DatabaseBackupService(_fixture.DatabaseRegistry!);
+        var backup = await service.CreateAsync("testdb");
+        CorruptFirstPayloadFile(backup);
+
+        var exception = await Assert.ThrowsAsync<BackupIntegrityException>(
+            () => service.VerifyAsync("testdb", backup.Id, testRestore: false));
+        Assert.Contains("failed integrity verification", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task VerifyAsync_WithALegacyManifestWithoutAChecksum_ReportsItAbsentAndStillTestRestores()
+    {
+        var service = new DatabaseBackupService(_fixture.DatabaseRegistry!);
+        var backup = await service.CreateAsync("testdb");
+        var manifestPath = Path.Combine(BackupDirectoryOf(backup), "manifest.json");
+        var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var legacyJson = JsonSerializer.Serialize(
+            new { id = backup.Id, database = "testdb", kind = "full", createdUtc = backup.CreatedUtc, sizeBytes = backup.SizeBytes, path = backup.Path },
+            jsonOptions);
+        await File.WriteAllTextAsync(manifestPath, legacyJson);
+
+        var verified = await service.VerifyAsync("testdb", backup.Id);
+
+        Assert.False(verified.ChecksumPresent);
+        Assert.False(verified.ChecksumVerified);
+        Assert.True(verified.TestRestoreValidated);
+    }
+
+    private static string BackupDirectoryOf(DatabaseBackupInfo backup) =>
+        File.Exists(Path.Combine(backup.Path, "manifest.json"))
+            ? backup.Path
+            : Path.GetDirectoryName(backup.Path)!;
+
+    private static void CorruptFirstPayloadFile(DatabaseBackupInfo backup)
+    {
+        var directory = BackupDirectoryOf(backup);
+        var payloadFile = Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+            .First(file => !file.EndsWith("manifest.json", StringComparison.OrdinalIgnoreCase));
+        var bytes = File.ReadAllBytes(payloadFile);
+        bytes[^1] ^= 0x5A;
+        File.WriteAllBytes(payloadFile, bytes);
+    }
 }

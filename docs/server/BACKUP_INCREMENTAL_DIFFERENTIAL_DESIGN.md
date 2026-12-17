@@ -53,6 +53,20 @@ engine addition, not a server change.
 Add to `manifest.json`: `kind: full|differential|incremental`, `baseId` (the backup the delta is based on),
 `changeVersion` (LSN at backup time). A delta keeps the page files it needs; restore chains them.
 
+## Integrity (audit #10, roadmap v2.4 — implemented 2026-12-16)
+
+`manifest.json` now carries `contentSha256`: the SHA-256 over every payload file under the backup's own directory
+(except `manifest.json`), ordered by normalized relative path; each file contributes its relative path, a zero
+byte, its length (int64 little-endian) and the SHA-256 of its bytes (`DatabaseBackupService.ComputeContentSha256`).
+`CreateAsync` and the delta kinds record it. `RestoreAsync` and `ReconstructAsync` verify the payload — and for a
+delta every link of the chain — *before* anything touches the live database; a mismatch throws
+`BackupIntegrityException` with the expected/computed digest. A manifest written before audit #10 (no hash) keeps
+the previous behaviour and reports `ChecksumVerified=false` (`DatabaseRestoreInfo`). `VerifyAsync` (and the
+`GET /api/v1/backup/verify` REST endpoint, the `VerifyBackup` gRPC RPC and the client's `VerifyBackupAsync`) verifies
+the checksum and, unless `testRestore` / `skip_test_restore` disables it, restores the backup to a temp path and
+opens it read-only (`DatabaseInstance`, `IsReadOnly=true`) with the live database's layout and encryption settings.
+The live database is never touched and the temporary path is always removed.
+
 ## Backup
 
 - `full` — current flow, plus record `changeVersion`.

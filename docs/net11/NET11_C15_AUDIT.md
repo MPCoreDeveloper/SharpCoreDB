@@ -426,8 +426,8 @@ tests/SharpCoreDB.Tests/bin/Release/net11.0/SharpCoreDB.Tests.exe -filterVSTest 
 
 ## 8. Implementation status (2026-12-16, same session)
 
-Quick hits 1–8 from §6.2 are implemented — 1–5 and 7–8 in the session that wrote this audit, 6 (the
-GZip/Brotli span encoders) in the follow-up, and 9 in session 103 (§8.1):
+Quick hits 1–8 from §6.2 are implemented — 1–5 and 7–9 in the sessions that followed (9 in session 103,
+6 in the GZip/Brotli follow-up, 8 in the audit session), and 10 (backup integrity) in session 105 (§8.3):
 
 | # | Item | Status | Evidence |
 |---|---|---|---|
@@ -440,7 +440,7 @@ GZip/Brotli span encoders) in the follow-up, and 9 in session 103 (§8.1):
 | 7 | `System.Threading.Lock` for `_engineLock` | ✅ done | `Table.cs:262` |
 | 8 | Build hygiene (props import, no-op properties, stackalloc) | ✅ done | `src/SharpCoreDB/Directory.Build.props:6`; `SharpCoreDB.csproj:38-41`; `Storage.Append.cs:1352-1353`; engine warnings 274 → 48 |
 | 9 | `SearchValues` / `FrozenSet` candidates | ✅ done (session 103) | §8.1 — static `SearchValues<char>` sets, `FrozenSet<string>` with span alternate lookups; probe: `IsKnown` 36 → 0 B/call, `TryCreate` 1,600 → 144 B/call, plain unquote 32 → 0 B/call; follow-up §8.2 — parser cache capacity gates (O(1) Interlocked counter): `FindUnknownCall` 42.6 → 1.77 µs, `TryParse` 23.7 → 1.31 µs |
-| 10 | Backup integrity | ⬜ open | roadmap v2.4 |
+| 10 | Backup integrity | ✅ done (session 105) | §8.3 — `contentSha256` in the manifest, verified before restore/reconstruct touches live data; `VerifyAsync` / REST `backup/verify` / gRPC `VerifyBackup` / client `VerifyBackupAsync` test-restore; corrupted payload → `BackupIntegrityException` |
 | 11 | Sealed-artifact store | ⬜ open | roadmap `⬜` |
 
 Not touched on purpose: the parser `ToUpperInvariant` copies (P2, structural), `Aes.EncryptKeyWrap` (format change),
@@ -528,3 +528,41 @@ distinct `TryParse` expressions cross the 4,096-entry clear); core suite **4,255
 1 skipped**; gate **PASSED on the first run**, 8/8 capability `ok` — raw INSERT 0.95× · raw READ 1.03× ·
 raw UPDATE 0.77× · raw DELETE 0.72× · default INSERT 1.02× · default READ 1.16× · default UPDATE 0.73× ·
 default DELETE 0.94×.
+
+### 8.3 Audit #10 — backup integrity: manifest checksum, verify-before-restore, test-restore (2026-12-16, session 105)
+
+Roadmap v2.4 ("Backup catalog with integrity verification — checksum + test-restore"), implemented in
+`SharpCoreDB.Server.Core` and exposed on REST, gRPC and the client:
+
+- **Manifest checksum**: `DatabaseBackupInfo.ContentSha256` (optional, JSON `contentSha256`) is written by
+  `CreateAsync` and the differential/incremental path (`CreateDeltaAsync`): SHA-256 over every payload file under
+  the backup's own directory except `manifest.json`, ordered by normalized relative path; each file contributes its
+  relative path (UTF-8, `/` separators), a zero byte, its length (int64 little-endian) and the SHA-256 of its bytes
+  (`DatabaseBackupService.ComputeContentSha256`). Legacy manifests without the field still load (`null`).
+- **Verify before restore**: `RestoreAsync` and `ReconstructAsync` verify the payload — and for a delta every link
+  of its chain (base full + deltas) — **before** anything is flushed, replaced or reconstructed; a mismatch raises
+  the new `BackupIntegrityException` with the expected/computed digests and the live database stays untouched.
+  `DatabaseRestoreInfo.ChecksumVerified` reports whether the chain was hashed and verified (`false` for a legacy
+  manifest, which still restores as before — the pinned compatibility test stays green).
+- **Verify + test restore**: `DatabaseBackupService.VerifyAsync(databaseName, backupId, testRestore = true)` returns
+  `DatabaseBackupVerification(Database, BackupId, Kind, ChecksumPresent, ChecksumVerified, TestRestoreValidated)`.
+  With `testRestore` it stages the backup (a copy for a full, a chain reconstruction for a delta) under a unique temp
+  path and opens it read-only (`DatabaseInstance`, `IsReadOnly = true`, the live database's layout and encryption
+  settings); a failure is reported as `BackupIntegrityException` and the temp path is always deleted.
+- **Surfaces**: `GET /api/v1/backup/verify?database=&backupId=&testRestore=true` (safe read — no persistent effect;
+  400 `BACKUP_INTEGRITY` on a
+  checksum/test-restore failure; restore's 400 also carries `BACKUP_INTEGRITY`), gRPC `VerifyBackup`
+  (`VerifyBackupRequest{skip_test_restore}`, `BackupVerification`; `BackupInfo.content_sha256` and
+  `RestoreInfo.checksum_verified` added; `GrpcCapabilityContract` + `GRPC_CAPABILITY_MATRIX.md` updated), and the
+  client's `VerifyBackupAsync` with typed `BackupVerificationOutcome`, `BackupDescriptor.ContentSha256`,
+  `RestoreOutcome.ChecksumVerified` and `BackupIntegrityException` (mapped from gRPC `FAILED_PRECONDITION`).
+
+Tests: `DatabaseBackupServiceTests` +6 (checksum recorded in the manifest; corrupted payload → restore refuses with a
+checksum error and the live marker row survives; a corrupted base of a differential chain refuses restore and
+reconstruct; healthy verify + checksum-only verify; corrupted verify; legacy manifest reported absent but
+test-restores); `GrpcCapabilityContractTests.VerifyBackup_WithAHealthyBackup_ReportsChecksumAndTestRestore`;
+`BackupClientTests` verify mapping + `ContentSha256`; `smoke_tests.py` exercises `backup/verify` over REST in the
+Compatibility Smoke job. Integration suite **524 / 0 failed**; core suite **4,256 / 0 failed / 0 errors / 1 skipped**
+(4,255 + 1 client test); `SharpCoreDB.CI.slnf` build 0 errors; gate **PASSED on the first run**, 8/8 capability
+`ok` — raw INSERT 1.02× · raw READ 1.13× · raw UPDATE 0.81× · raw DELETE 0.85× · default INSERT 1.04× ·
+default READ 1.05× · default UPDATE 0.78× · default DELETE 0.97×.

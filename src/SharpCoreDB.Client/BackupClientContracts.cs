@@ -31,6 +31,10 @@ public enum BackupKind
 /// <param name="SizeBytes">Its size on disk.</param>
 /// <param name="Path">Where the server keeps it.</param>
 /// <param name="BaseId">The backup it is measured against, or <see langword="null"/> for a full backup.</param>
+/// <param name="ContentSha256">
+/// The lower-case hex SHA-256 of the backup's stored payload recorded in its manifest (audit #10), or
+/// <see langword="null"/> for a manifest written before the field existed.
+/// </param>
 public sealed record BackupDescriptor(
     string Id,
     string Database,
@@ -38,7 +42,8 @@ public sealed record BackupDescriptor(
     DateTimeOffset CreatedUtc,
     long SizeBytes,
     string Path,
-    string? BaseId)
+    string? BaseId,
+    string? ContentSha256 = null)
 {
     /// <summary>
     /// The kind exactly as the server spelled it, so a value this client version does not know yet stays visible
@@ -57,13 +62,39 @@ public sealed record BackupDescriptor(
 /// <param name="BytesRestored">How many bytes were written.</param>
 /// <param name="Validated">Whether the server validated the restored database.</param>
 /// <param name="RolledBack">Whether the server rolled the restore back (the live database is then unchanged).</param>
+/// <param name="ChecksumVerified">
+/// Whether every backup in the restored chain carried a payload checksum and it matched before the live
+/// database was touched (audit #10); <see langword="false"/> for a legacy manifest without one.
+/// </param>
 public sealed record RestoreOutcome(
     string Database,
     string BackupId,
     string RestoredPath,
     long BytesRestored,
     bool Validated,
-    bool RolledBack);
+    bool RolledBack,
+    bool ChecksumVerified = false);
+
+/// <summary>
+/// What verifying a backup found (audit #10), the typed form of the protocol's <c>BackupVerification</c>.
+/// </summary>
+/// <param name="Database">The database the backup belongs to.</param>
+/// <param name="BackupId">The verified backup.</param>
+/// <param name="Kind">Its kind.</param>
+/// <param name="ChecksumPresent">Whether every backup in the chain carries a manifest checksum.</param>
+/// <param name="ChecksumVerified">Whether every checksum was present and matched the stored payload.</param>
+/// <param name="TestRestoreValidated">Whether the server restored it to a temporary path and reopened it read-only.</param>
+public sealed record BackupVerificationOutcome(
+    string Database,
+    string BackupId,
+    BackupKind Kind,
+    bool ChecksumPresent,
+    bool ChecksumVerified,
+    bool TestRestoreValidated)
+{
+    /// <summary>The kind exactly as the server spelled it, like <see cref="BackupDescriptor.RawKind"/>.</summary>
+    public string RawKind { get; init; } = string.Empty;
+}
 
 /// <summary>
 /// Maps the backup kind between the typed enum and the wire spelling (issue #659).
@@ -106,6 +137,22 @@ public sealed class BackupPermissionException : Exception
     /// <param name="message">The message, which names the administrator requirement.</param>
     /// <param name="innerException">The gRPC failure the server returned.</param>
     public BackupPermissionException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+}
+
+/// <summary>
+/// Thrown when the server refuses a backup or restore because its stored payload failed integrity verification
+/// (audit #10: the SHA-256 no longer matches the manifest, or a test restore could not reopen it). A restore that
+/// reaches this exception left the live database untouched.
+/// </summary>
+public sealed class BackupIntegrityException : Exception
+{
+    /// <summary>Initializes a new instance of the <see cref="BackupIntegrityException"/> class.</summary>
+    /// <param name="message">The server's explanation.</param>
+    /// <param name="innerException">The gRPC failure the server returned.</param>
+    public BackupIntegrityException(string message, Exception innerException)
         : base(message, innerException)
     {
     }

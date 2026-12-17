@@ -17,10 +17,11 @@
   non-queries and `GetSchema` for the inspector.
 - **Schema discovery reports procedures** — `GetSchemaAsync(includeProcedures: true)` fills
   `SchemaResponse.procedures`; the same records `IMetadataProvider.GetProcedures()` answers.
-- **Backup operations are wrapped** — `ListBackupsAsync`, `StartBackupAsync` (full/incremental/differential) and
-  `RestoreBackupAsync` ride the connection's own channel, TLS configuration and bearer token, with typed
-  `BackupKind`/`BackupDescriptor`/`RestoreOutcome`, the differential `baseId` rule checked locally and one documented
-  `BackupPermissionException` for the administrator-only refusal (issue #659).
+- **Backup operations are wrapped** — `ListBackupsAsync`, `StartBackupAsync` (full/incremental/differential),
+  `RestoreBackupAsync` and `VerifyBackupAsync` ride the connection's own channel, TLS configuration and bearer token,
+  with typed `BackupKind`/`BackupDescriptor`/`RestoreOutcome`/`BackupVerificationOutcome`, the differential `baseId`
+  rule checked locally, one documented `BackupPermissionException` for the administrator-only refusal (issue #659) and
+  `BackupIntegrityException` when a backup fails its checksum/test-restore (audit #10).
 
 ## Features
 

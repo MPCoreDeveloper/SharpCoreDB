@@ -76,6 +76,7 @@ public static class GrpcCapabilityContract
         new("StartBackup", true),
         new("ListBackups", true),
         new("RestoreBackup", true),
+        new("VerifyBackup", true),
     ];
 
     /// <summary>The RPC names this build answers <c>UNIMPLEMENTED</c>.</summary>

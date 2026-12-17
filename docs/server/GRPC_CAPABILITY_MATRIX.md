@@ -40,7 +40,8 @@ feature "remote" or "local only" honestly (SCDMS ADR-0004, the capability contra
 | `GetSecurityAudit` | ✅ implemented | recent security audit events (RLS hits, failed auth, grant changes); administrator only (#576) |
 | `StartBackup` | ✅ implemented | take a full backup of a hosted database; administrator only (#572) |
 | `ListBackups` | ✅ implemented | list backups newest first; administrator only (#572) |
-| `RestoreBackup` | ✅ implemented | restore a full backup over the live database; administrator only (#572) |
+| `RestoreBackup` | ✅ implemented | restore a full backup over the live database; administrator only (#572); verifies the payload checksum first (audit #10) |
+| `VerifyBackup` | ✅ implemented | verify a backup's payload SHA-256 and (unless `skip_test_restore`) test-restore it to a temp path; administrator only (audit #10) |
 
 An unimplemented RPC answers gRPC `UNIMPLEMENTED` with the method name — it never silently returns an empty result, so
 a client can branch on it.
@@ -75,7 +76,7 @@ A feature is only advertised when the matching RPC answers — that is what the 
 |---|---|
 | gRPC over HTTPS (HTTP/2, optional HTTP/3) | flagship; the matrix above |
 | Binary TCP | handshake, query, non-query and DDL |
-| REST (`/api/v1/*`) | query, execute, batch, schema (#574), health, metrics, databases (filtered to the caller's grants), management activity (#573), tenant audits, backups (full/incremental/differential, #572) |
+| REST (`/api/v1/*`) | query, execute, batch, schema (#574), health, metrics, databases (filtered to the caller's grants), management activity (#573), tenant audits, backups (full/incremental/differential + verify, #572, audit #10) |
 | WebSocket | streaming query results |
 | PostgreSQL wire | catalog (`pg_catalog`, `information_schema`) and query forwarding |
 
@@ -100,7 +101,7 @@ a reader scoped to one database):
 | Active queries, blocked sessions | REST `/management/activity`, gRPC `GetActivity` (admin) | available (#573); verified `403` for a non-admin |
 | Lock waits | the engine has one storage transaction per database (#560), so the honest report is a transaction conflict, not a lock wait | available **as such**, by design |
 | Audit | REST `/tenant-access/audit`, `/tenant-security/audit`; gRPC `GetSecurityAudit` (admin) | available (#576) |
-| Backup / restore | REST `backup/start|list|restore` (kind=full|incremental|differential, `baseId` for the deltas), gRPC `StartBackup`/`ListBackups`/`RestoreBackup` | available (#572, #612) |
+| Backup / restore | REST `backup/start|list|restore|verify` (kind=full|incremental|differential, `baseId` for the deltas; `verify` = checksum + test-restore), gRPC `StartBackup`/`ListBackups`/`RestoreBackup`/`VerifyBackup` | available (#572, #612, audit #10) |
 | Vacuum, flush | SQL `VACUUM` through `ExecuteQuery`/`ExecuteNonQuery` | available via SQL (verified 2026-12-09) |
 | Metrics consumption | REST `/api/v1/metrics` (JSON snapshot; there is no Prometheus text endpoint in this build) | available |
 
