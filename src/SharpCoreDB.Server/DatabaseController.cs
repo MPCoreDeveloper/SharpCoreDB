@@ -700,18 +700,20 @@ public sealed class DatabaseController(
     [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme, Roles = "admin")]
     [ProducesResponseType(typeof(DatabaseRestoreInfo), 200)]
     [ProducesResponseType(typeof(ErrorResponse), 400)]
-    public Task<IActionResult> RestoreBackupAsync(
+    public async Task<IActionResult> RestoreBackupAsync(
         [FromQuery] string database,
         [FromQuery] string backupId,
-        CancellationToken cancellationToken = default) =>
-        RunBackupActionAsync<DatabaseRestoreInfo>(
+        CancellationToken cancellationToken = default)
+    {
+        return await RunBackupActionAsync<DatabaseRestoreInfo>(
             database,
             backupId,
             "Restore",
             "RESTORE_REJECTED",
             "RESTORE_ERROR",
             (service, ct) => service.RestoreAsync(database, backupId, ct),
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Shared execution and error mapping for the backup restore/verify actions (audit #10): validates the
