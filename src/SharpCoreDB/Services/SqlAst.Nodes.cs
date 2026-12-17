@@ -699,6 +699,41 @@ public class WithRecursiveNode : SqlNode
 }
 
 /// <summary>
+/// One common table expression of a <see cref="WithNode"/>: <c>name [(columns)] AS [[NOT] MATERIALIZED] (query)</c>.
+/// </summary>
+public sealed class CommonTableExpressionNode
+{
+    /// <summary>Gets or sets the name the statement reads the CTE by.</summary>
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the column list; empty when the query's own column names are used.</summary>
+    public List<string> ColumnNames { get; set; } = [];
+
+    /// <summary>Gets or sets the query: a <see cref="SelectNode"/> or a <see cref="SetOperationNode"/>.</summary>
+    public required SqlNode Query { get; set; }
+}
+
+/// <summary>
+/// A statement with a WITH clause: its common table expressions, in order, and the query that reads them. A CTE whose
+/// query reads its own name is evaluated as SQLite evaluates a recursive CTE, with or without RECURSIVE.
+/// </summary>
+public sealed class WithNode : SqlNode
+{
+    /// <summary>Gets or sets a value indicating whether the clause is WITH RECURSIVE.</summary>
+    public bool IsRecursive { get; set; }
+
+    /// <summary>Gets the common table expressions, in the order they are written.</summary>
+    public List<CommonTableExpressionNode> CommonTableExpressions { get; } = [];
+
+    /// <summary>Gets or sets the query that reads the CTEs: a <see cref="SelectNode"/> or a <see cref="SetOperationNode"/>.</summary>
+    public required SqlNode OuterQuery { get; set; }
+
+    /// <inheritdoc/>
+    /// <remarks>A visitor sees the outer query; <see cref="AstExecutor.ExecuteWith"/> runs the whole statement.</remarks>
+    public override TResult Accept<TResult>(ISqlVisitor<TResult> visitor) => OuterQuery.Accept(visitor);
+}
+
+/// <summary>
 /// Represents an EXPLAIN QUERY PLAN statement.
 /// </summary>
 public class ExplainQueryPlanNode : SqlNode
