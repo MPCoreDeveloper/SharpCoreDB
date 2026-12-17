@@ -6,6 +6,7 @@ namespace SharpCoreDB.Tests;
 
 using System;
 using System.IO;
+using System.Text;
 using SharpCoreDB.Data.Provider;
 using SharpCoreDB.Storage;
 using Xunit;
@@ -233,6 +234,30 @@ public sealed class ProviderDiagnosticsTests : IDisposable
         Assert.True(identity.IsDatabase);
         Assert.Equal(DatabaseLayout.Directory, identity.Layout);
         Assert.False(identity.IsEncrypted);
+    }
+
+    [Theory]
+    [InlineData("{\"Tables\":[]}", true)]
+    [InlineData("{}", true)]
+    [InlineData("{ }", true)]
+    [InlineData(" \t\r\n{\"a\":1}", true)]
+    [InlineData("\uFEFF{\"a\":1}", true)]
+    [InlineData("{\"a\" : 1}", true)]
+    [InlineData("{\"a\\\"b\":1}", true)]
+    [InlineData("", false)]
+    [InlineData("{", false)]
+    [InlineData("{   ", false)]
+    [InlineData("{x", false)]
+    [InlineData("[\"a\"]", false)]
+    [InlineData("{\"a", false)]
+    [InlineData("{\"a\"", false)]
+    [InlineData("{\"a\" : ", true)]
+    [InlineData("{\"a\",1}", false)]
+    [InlineData("{\"a\\", false)]
+    [InlineData("{\"a\u0001b\":1}", false)]
+    public void LooksLikeJsonObjectPrefix_RequiresJsonObjectKeyOrEmptyObject(string text, bool expected)
+    {
+        Assert.Equal(expected, DatabaseProbe.LooksLikeJsonObjectPrefix(Encoding.UTF8.GetBytes(text)));
     }
 
     [Fact]
