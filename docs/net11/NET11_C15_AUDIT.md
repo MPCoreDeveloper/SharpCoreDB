@@ -595,3 +595,36 @@ only the status sync.
   implementations beyond the store root, and remote stores (`SharpCoreDB.Backup` / remote backup targets remain
   roadmap items).
 
+
+### 8.5 READ path follow-up — plan-cache key memoization, closure-free factory, SELECT projection fast path (2026-12-17, session 107)
+
+The audit #9 direction (per-statement parser allocations) reached the READ path next. Probe
+`%TEMP%\scdb-readprobe`: warmed indexed point lookup `SELECT * FROM docs WHERE name = @name` (500 rows, 1,000
+warm-up + 20,000 measured calls, `GC.GetAllocatedBytesForCurrentThread`; allocations deterministic across runs,
+timings on a shared box and indicative only):
+
+| subject (per call) | before | after | change |
+|---|---:|---:|---:|
+| `ExecuteQuery` param, raw | 1,743.5 B | **1,135.5 B** | −608.0 B (−34.9 %) |
+| `ExecuteQuery` param, default (encrypted) | 1,893.9 B | **1,285.9 B** | −608.0 B (−32.1 %) |
+| `ExecuteQuery` literal/no-params, raw | 1,264.0 B | **928.0 B** | −336.0 B (−26.6 %) |
+| `ExecuteQuery` literal/no-params, default | 1,392.8 B | **1,054–1,072 B** | −23…−24 % |
+| `QueryPlanCache.BuildKey` (single param) | 248.0 B, 269–335 ns | **128.0 B**, 112–180 ns | −48.4 % B |
+| `GetOrAddPlan` single-param lookup | ≈490 B/op | **0 B/op** | closure + key gone |
+
+- **Plan-cache key memoization** (`Database.PlanCaching.cs`): the key string is a pure function of (normalized
+  SQL, command type, parameter name, parameter type); a value-type `PlanCacheKey` shape memoizes it for the
+  no-parameter and single-parameter forms (bounded at 1,024 shapes, clear-on-full; multi-parameter unchanged).
+- **Closure-free factory** (`QueryPlanCache.GetOrAdd<TState>`): the capturing lambda allocated 96 B (display
+  class + delegate) on every lookup before the hit check; the state-passing overload with a static lambda
+  allocates nothing on a hit.
+- **SELECT projection fast path** (`SqlParser.Core.cs`, `SqlParser.DML.cs`): the simple-SELECT path no longer
+  slices/joins the token array per call (`ExtractSelectClause` deleted); `SELECT *` returns the scanned rows
+  directly, a single column projects from `parts[1]`, and `ApplySelectListToRows` returns early for `*`.
+- `QueryPlanCache.BuildKey`'s single-parameter path dropped `parameters.First()` (boxed enumerator) and uses the
+  span `string.Concat` overload — one 128 B string for the 52-char key; key format unchanged.
+
+Tests: new `ReadPlanCacheTests` (6) and `Net11/ReadPlanCacheAllocationTests` (2 canaries: `GetOrAddPlan`
+single-parameter ≤ 32 B/op; parameterized `ExecuteQuery` ≤ literal twin + 64 B/op). Measurements and the full
+analysis are in `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §8.
+

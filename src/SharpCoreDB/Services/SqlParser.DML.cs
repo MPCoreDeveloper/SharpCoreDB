@@ -1531,6 +1531,13 @@ public partial class SqlParser
             clause = clause["DISTINCT".Length..].Trim();
         }
 
+        // SELECT * is the whole row already — skip the split and the per-item expression scan
+        // (2026-12-17, READ allocation probe: this ran on every point lookup).
+        if (clause == "*")
+        {
+            return rows;
+        }
+
         var items = SqlInPredicate.SplitTopLevelComma(clause);
         bool hasExpression = false;
         foreach (var item in items)

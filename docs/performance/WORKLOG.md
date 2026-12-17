@@ -6706,3 +6706,55 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md`); remaining parser P2 items
   (`ToUpperInvariant` copies / deferred-span representation, `SqlScalarExpression.FormatReal` needle);
   owner-only items unchanged (ScdbFile fate, ACME, remote backup targets).
+
+### 2026-12-17 (session 107) — READ path: plan-cache key memoization, closure-free plan factory, SELECT projection fast path
+
+- Session: 107 — owner instruction "ga verder" (audit #10 and #11 already merged in PRs #740 / #746). The
+  investigation doc's §7 item 6 said to profile INSERT/READ before acting; a probe of the READ point lookup
+  (`SELECT * FROM docs WHERE name = @name` on the docs fixture) found three engine-side per-call costs that have
+  nothing to do with the harness's own allocations.
+- Measured before (`%TEMP%\scdb-readprobe`, 500 rows, explicit index, 1,000 warm-up + 20,000 measured calls,
+  allocations deterministic across two runs, timings on a shared box and indicative only):
+  - parameterized `ExecuteQuery`: **1,743.5 B/call raw** (14,253 ns) / **1,893.9 B/call default** (16,148 ns);
+    literal `ExecuteQuery`: 1,264.0 B/call raw (14,802 ns) / 1,392.8 B/call default (11,677 ns);
+  - `QueryPlanCache.BuildKey` single parameter: **248.0 B/call**, 269–335 ns; the `|SELECT` suffix concat added
+    ~146 B/call and the capturing `GetOrAdd` lambda another 96 B/call ≈ 490 B/op for the plan lookup alone.
+- Changed:
+  - `src/SharpCoreDB/Database/Caching/Database.PlanCaching.cs`: value-type `PlanCacheKey` shape (normalized
+    SQL, command type, parameter name, parameter value type) memoizes the materialised cache-key string for
+    the no-parameter and single-parameter forms in a `ConcurrentDictionary<PlanCacheKey, string>` bounded at
+    1,024 shapes (clear-on-full, `Interlocked` counter; multi-parameter builder unchanged); both `GetOrAddPlan`
+    and `TryGetCachedPlan` use `GetCacheKey`. Also replaced the capturing `_ => new CacheEntry { … }` factory
+    with the new closure-free overload `QueryPlanCache.GetOrAdd<TState>(key, (sql, normalized), static …)`.
+  - `src/SharpCoreDB/Services/QueryPlanCache.cs`: new state-passing `GetOrAdd<TState>` overload (hit path
+    allocates nothing); `BuildKey`'s single-parameter path enumerates the dictionary directly (the LINQ
+    `First()` boxed the enumerator) and uses the `ReadOnlySpan<string>` `string.Concat` overload (one 128 B
+    string for the 52-char key; key format unchanged).
+  - `src/SharpCoreDB/Services/SqlParser.Core.cs`: the simple-SELECT fast path no longer calls
+    `ExtractSelectClause` (array slice + `string.Join` per point lookup) — `SELECT *` returns the scanned rows
+    directly and a single column projects from `parts[1]`; the now-unused `ExtractSelectClause` is deleted.
+  - `src/SharpCoreDB/Services/SqlParser.DML.cs`: `ApplySelectListToRows` returns early for `*` (skip
+    `SplitTopLevelComma` and the per-item expression scan).
+- Measured after (`scdb-readprobe`, same box): parameterized `ExecuteQuery` **1,743.5 → 1,135.5 B/call
+  (−34.9 %)** raw / **1,893.9 → 1,285.9 B/call (−32.1 %)** default; literal **1,264.0 → 928.0 B/call
+  (−26.6 %)** raw / 1,392.8 → 1,054–1,072 B/call default; `BuildKey` **248 → 128 B/call**, 112–180 ns
+  (−48.4 % B); `GetOrAddPlan` single-parameter **≈490 → 0 B/op**. The probe's per-call parameter dictionary
+  (~207 B) stays in the parameterized total; with a reused dictionary the engine-side parameterized cost now
+  equals the literal form. Timing single-run probe: raw param 14,253 → 11,843–13,485 ns; default param
+  16,148 → 13,082–15,054 ns (shared box, indicative).
+- Tests: new `tests/SharpCoreDB.Tests/ReadPlanCacheTests.cs` (6: same shape → same entry; different parameter
+  type/name/command/null → distinct entries; 1,100 distinct shapes reset the memo safely; `BuildKey` shape
+  pinned; cached `SELECT *` returns the whole row; cached single-column projection returns only that column) and
+  `tests/SharpCoreDB.Tests/Net11/ReadPlanCacheAllocationTests.cs` (2 canaries: `GetOrAddPlan` single-parameter
+  ≤ 32 B/op; parameterized `ExecuteQuery` ≤ literal twin + 64 B/op — the platform-independent relative form,
+  ~270 B/op heavier before).
+- Verification: focused new tests **8 / 0 failed**; core suite **4,264 / 0 failed / 0 errors / 1 skipped**;
+  quiet check: WSearch only (build servers shut down before the gate); gate **PASSED on the first run**, 8/8
+  capability `ok`/`watch` — raw I 1.28× watch (untouched path, disturbance) · raw R 0.98× · raw U 0.83× · raw
+  D 1.00× · default I 1.18× · default R 1.10× · default U 0.84× · default D 1.18×.
+- Docs: `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §6 READ row, §7 item 6 and new §8;
+  `docs/net11/NET11_C15_AUDIT.md` §8.5; `docs/performance/NET11_C15_PERFORMANCE_PLAN.md` status log.
+- NEXT: INSERT stage profile (only CRUD operation not yet staged), parser **P2** (`ToUpperInvariant` copies /
+  deferred-span representation), READ result-row materialization (the remaining ~930–1,055 B/call); owner-only
+  items unchanged.
+

@@ -58,6 +58,43 @@ public partial class Database
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _normalizedSqlCache =
         new(System.StringComparer.Ordinal);
 
+    // 2026-12-17: the cache-key *string* itself was rebuilt on every parameterized call — the
+    // probe measured QueryPlanCache.BuildKey at 248 B/call plus the BuildCacheKey suffix concat at
+    // ~146 B/call (~390 B of a 1.7 KB read). The key is a pure function of (normalized SQL, command
+    // type, parameter name, parameter type), so a zero-allocation shape key memoizes it for the
+    // no-parameter and single-parameter forms (the multi-parameter form keeps the old builder).
+    private const int PlanCacheKeyCapacity = 1024;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<PlanCacheKey, string> _planCacheKeys = new();
+    private int _planCacheKeyCount;
+
+    /// <summary>
+    /// Shape of a plan-cache key, without the materialised key string: the normalized SQL, the
+    /// command type and — for a single parameter — its name and value type. Value equality keeps the
+    /// memoisation correct even if a caller passes a fresh normalized string (normalization disabled).
+    /// </summary>
+    private readonly struct PlanCacheKey(string sql, SqlCommandType commandType, string? parameterName, Type? parameterType)
+        : IEquatable<PlanCacheKey>
+    {
+        public string Sql { get; } = sql;
+
+        public SqlCommandType CommandType { get; } = commandType;
+
+        public string? ParameterName { get; } = parameterName;
+
+        public Type? ParameterType { get; } = parameterType;
+
+        public bool Equals(PlanCacheKey other) =>
+            CommandType == other.CommandType
+            && ParameterType == other.ParameterType
+            && (ReferenceEquals(Sql, other.Sql) || string.Equals(Sql, other.Sql, StringComparison.Ordinal))
+            && (ReferenceEquals(ParameterName, other.ParameterName)
+                || string.Equals(ParameterName, other.ParameterName, StringComparison.Ordinal));
+
+        public override bool Equals(object? obj) => obj is PlanCacheKey other && Equals(other);
+
+        public override int GetHashCode() => HashCode.Combine(Sql, (int)CommandType, ParameterName, ParameterType);
+    }
+
     /// <summary>
     /// B8: returns the normalized SQL, memoized per exact input text.
     /// </summary>
@@ -70,6 +107,52 @@ public partial class Database
         }
 
         return _normalizedSqlCache.GetOrAdd(sql, static s => QueryPlanCache.NormalizeSql(s.Trim()));
+    }
+
+    /// <summary>
+    /// Returns the plan-cache key for <paramref name="normalizedSql"/>, memoized by
+    /// <see cref="PlanCacheKey"/> for the no-parameter and single-parameter forms so a repeated
+    /// prepared-style query does not rebuild the key string on every call.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private string GetCacheKey(string normalizedSql, Dictionary<string, object?>? parameters, SqlCommandType commandType)
+    {
+        if (parameters is { Count: > 1 })
+        {
+            return BuildCacheKey(normalizedSql, parameters, commandType);
+        }
+
+        string? parameterName = null;
+        Type? parameterType = null;
+        if (parameters is { Count: 1 })
+        {
+            var pair = parameters.GetEnumerator();
+            if (pair.MoveNext())
+            {
+                parameterName = pair.Current.Key;
+                parameterType = pair.Current.Value?.GetType();
+            }
+        }
+
+        var shape = new PlanCacheKey(normalizedSql, commandType, parameterName, parameterType);
+        if (_planCacheKeys.TryGetValue(shape, out var cached))
+        {
+            return cached;
+        }
+
+        var key = BuildCacheKey(normalizedSql, parameters, commandType);
+        if (Volatile.Read(ref _planCacheKeyCount) >= PlanCacheKeyCapacity)
+        {
+            _planCacheKeys.Clear();
+            Interlocked.Exchange(ref _planCacheKeyCount, 0);
+        }
+
+        if (_planCacheKeys.TryAdd(shape, key))
+        {
+            Interlocked.Increment(ref _planCacheKeyCount);
+        }
+
+        return key;
     }
 
     /// <summary>
@@ -88,17 +171,17 @@ public partial class Database
 
         var normalized = GetNormalizedSql(sql);
         
-        var key = BuildCacheKey(normalized, parameters, commandType);
+        var key = GetCacheKey(normalized, parameters, commandType);
         var cache = GetPlanCache();
 
-        return cache.GetOrAdd(key, _ =>
+        return cache.GetOrAdd(key, (sql, normalized), static (entryKey, state) =>
         {
-            var parts = SqlLiteralScanner.SplitStatement(normalized);
-            var cachedPlan = new CachedQueryPlan(sql, parts);
-            
+            var parts = SqlLiteralScanner.SplitStatement(state.normalized);
+            var cachedPlan = new CachedQueryPlan(state.sql, parts);
+
             return new QueryPlanCache.CacheEntry
             {
-                Key = key,
+                Key = entryKey,
                 CachedPlan = cachedPlan,
                 CompiledPlan = null,
                 CachedAtUtc = DateTime.UtcNow
@@ -118,7 +201,7 @@ public partial class Database
 
         var normalized = GetNormalizedSql(sql);
         
-        var key = BuildCacheKey(normalized, parameters, commandType);
+        var key = GetCacheKey(normalized, parameters, commandType);
 
         // Fast path: direct dictionary lookup without lock
         if (planCache.TryGetCachedPlan(key, out var entry))
