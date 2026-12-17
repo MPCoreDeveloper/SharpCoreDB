@@ -248,11 +248,24 @@ public partial class SqlParser
         int parenthesisDepth = 0;
         int fromPosition = -1;
         
-        // Find the FROM keyword at parenthesis depth 0 (main query level)
+        // Find the FROM keyword at parenthesis depth 0 (main query level). A string literal is skipped, so a parenthesis
+        // inside one (`SELECT 'sum(' || name FROM t`) does not hide the FROM after it.
         for (int i = fromKeywordIndex; i < sql.Length - 4; i++)
         {
             char c = sql[i];
-            
+
+            if (c == '\'')
+            {
+                int literalEnd = SqlLiteralScanner.SkipLiteral(sql, i);
+                if (literalEnd < 0)
+                {
+                    return null;
+                }
+
+                i = literalEnd - 1;
+                continue;
+            }
+
             if (c == '(')
             {
                 parenthesisDepth++;

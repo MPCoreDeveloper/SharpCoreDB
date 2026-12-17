@@ -1234,12 +1234,15 @@ public partial class SqlParser
         // The COUNT(*) shortcut only applies when the select list *is* one COUNT(*) item: it answered a bare count and
         // ignored everything around it, so `SELECT author_id, COUNT(*) AS n, AVG(price) … GROUP BY author_id` came
         // back as a single `cnt` column with one row.
+        // The search for an aggregate call skips string literals: `SELECT id, 'sum(' || name` held no aggregate and was
+        // answered by the aggregate path as one row.
+        var selectCode = selectClause.Contains('\'') ? StringLiteralPattern.Replace(selectClause, "''") : selectClause;
         if (IsSingleCountStarProjection(selectClause))
             return ExecuteCountStar(selectClause, parts);
-        else if (selectClause.Contains("COUNT(", StringComparison.OrdinalIgnoreCase) ||
-                 selectClause.Contains("SUM(", StringComparison.OrdinalIgnoreCase) ||
-                 selectClause.Contains("AVG(", StringComparison.OrdinalIgnoreCase) ||
-                 HasMinMaxAggregate(selectClause))
+        else if (selectCode.Contains("COUNT(", StringComparison.OrdinalIgnoreCase) ||
+                 selectCode.Contains("SUM(", StringComparison.OrdinalIgnoreCase) ||
+                 selectCode.Contains("AVG(", StringComparison.OrdinalIgnoreCase) ||
+                 HasMinMaxAggregate(selectCode))
             return ExecuteAggregateQuery(selectClause, parts);
 
         // ✅ Handle derived tables (subqueries in FROM): the first token after FROM is "(".
