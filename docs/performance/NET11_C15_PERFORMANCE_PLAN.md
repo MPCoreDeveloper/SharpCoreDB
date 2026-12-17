@@ -252,3 +252,7 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   session-115 full suite (5,216 / 0 / 0 / 1 skipped) and gate (8/8 ok) stand; PR CI verifies this branch.
   **Still open:** roll out package validation to the remaining shipping packages; O(n) legacy JSON rewrite
   (owner layout decision); owner-only items unchanged.
+- 2026-12-17 (session 117): **release 2.3.13 version bump (owner-authorized branch + PR, not merged).** All 28
+  packable projects + `Directory.Packages.props` move 2.3.12 -> 2.3.13; core PackageValidation baseline advances
+  2.3.11 -> 2.3.12; docs/CHANGELOG `[Unreleased]` -> `[2.3.13]`; clean pack 2.3.13 passes ApiCompat against 2.3.12;
+  `SharpCoreDB.CI.slnf` build 0 errors; DocumentationConsistencyTests 9 / 0. No runtime code changed.

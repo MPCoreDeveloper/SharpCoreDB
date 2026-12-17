@@ -1,6 +1,6 @@
-# SharpCoreDB.Provider.YesSql 2.3.12
+# SharpCoreDB.Provider.YesSql 2.3.13
 
-> Current package version **2.3.12**; the release notes below describe the version they name.
+> Current package version **2.3.13**; the release notes below describe the version they name.
 **YesSql Provider for SharpCoreDB**
 
 YesSql ORM integration with SharpCoreDB's encryption and performance for document-oriented patterns.

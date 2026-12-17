@@ -7109,3 +7109,19 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   remaining shipping packages once the core gate is stable; the O(n) legacy JSON rewrite remains an owner
   layout decision; owner-only items unchanged.
 
+
+### 2026-12-17 (session 117) — release 2.3.13 version bump (owner-authorized branch + PR)
+
+- Session: 117 — owner flagged that the campaign changes were still unreleased and instructed the agent to prepare
+  the 2.3.13 bump branch + PR (no merge).
+- Changed: all 28 packable `src/**/*.csproj` `Version` 2.3.12 -> 2.3.13; `Directory.Packages.props`
+  `SharpCoreDBVersion` 2.3.13; `src/SharpCoreDB/SharpCoreDB.csproj` `PackageValidationBaselineVersion`
+  2.3.11 -> 2.3.12 (the now-published previous package); docs current-release banners, package snippets, NuGet
+  READMEs, `README.md`, `ROADMAP.md`, `docs/INDEX.md`, `docs/PROJECT_STATUS.md`, `docs/FEATURE_MATRIX.md`,
+  `docs/README.md`, `docs/SCDMS.md`, `docs/TOOL_AUTHORS.md`, `AGENTS.md`, `NET11_C15_AUDIT.md` current state, and
+  `docs/CHANGELOG.md` `[Unreleased]` -> `[2.3.13] - 2026-12-17`.
+- Verification: clean `dotnet pack -c Release src/SharpCoreDB/SharpCoreDB.csproj -o <temp>` produced
+  `SharpCoreDB.2.3.13.nupkg` with no ApiCompat errors against the 2.3.12 baseline; `dotnet build SharpCoreDB.CI.slnf
+  -c Release` **0 errors** (33 warnings); `DocumentationConsistencyTests` 9 / 0; full suite/CI runs on the PR.
+- Docs: this WORKLOG entry + `NET11_C15_PERFORMANCE_PLAN.md` status log; no runtime code changed.
+- NEXT: PR CI + review; owner merges the release commit and tag `v2.3.13` when ready (publish runs from master).

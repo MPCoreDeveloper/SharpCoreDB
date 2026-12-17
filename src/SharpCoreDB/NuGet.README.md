@@ -1,8 +1,8 @@
-# SharpCoreDB 2.3.12 — Performance-First Database Engine
+# SharpCoreDB 2.3.13 — Performance-First Database Engine
 
 **High-Performance Embedded AND Networked Database for .NET 11 (C# 15)**
 
-> **This is the 2.3.x release line (current: 2.3.12)** — it targets **net11.0 only** with
+> **This is the 2.3.x release line (current: 2.3.13)** — it targets **net11.0 only** with
 > **C# 15** (`LangVersion=15.0`, GA). The net10.0 / C# 14 packages are the v2.0 stable
 > line, parked on `release/v2.0`. See `docs/net11/UPGRADE.md` for what the .NET 11 line adds.
 
@@ -19,6 +19,14 @@ SharpCoreDB is a modern, encrypted, file-based database engine with SQL support,
 The 2.3 line is what a database studio actually needs from the engine. Everything below is released on
 NuGet.org; the per-version notes live in `docs/CHANGELOG.md`.
 
+- **2.3.13 — performance, SQLite compatibility and security.** The two published security advisories are closed
+  (a single-file database created with a password is encrypted and a plaintext `.scdb` is refused when a password is
+  supplied; the ADO.NET instance pool is keyed by database path and exact password), the strict parser refuses SQL it
+  cannot read (#685), and SQLite parity reaches scalar functions, `CASE`, `NOT EXISTS`, `group_concat`, correlated
+  scalar subqueries and set operations (#709–#723). The PostgreSQL endpoint takes part in transactions and speaks
+  Npgsql's protocol (#704–#708); the tool surface (#676) and both-layout process lock (#675) are in; parameters no
+  longer travel through SQL text (#674); and the .NET 11 / C# 15 performance campaign trims INSERT/READ/parser
+  allocations (#758–#763) under the core package's `PackageValidation` gate (#764, baseline 2.3.12).
 - **2.3.12 — a patch release with two fixes you can feel.** A **directory** database is now fully released when you
   dispose it asynchronously: `DisposeAsync()` never closed the cached `<table>.dat` / `<table>.ovf` handles, so
   `DatabaseFactory.ChangePassword` — which swaps the folder on a directory layout — failed with
@@ -411,16 +419,16 @@ db.Flush(); // Persist to disk
 ## 📦 Installation
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.12
+dotnet add package SharpCoreDB --version 2.3.13
 ```
 
 **Optional companion packages:**
 
 ```bash
-dotnet add package SharpCoreDB.Functional --version 2.3.12
-dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.12
-dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.12
-dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.12
+dotnet add package SharpCoreDB.Functional --version 2.3.13
+dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.13
+dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.13
+dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.13
 ```
 
 ## 🔄 Upgrading from v1.9
@@ -448,10 +456,10 @@ We welcome contributions! Check the repository for contribution guidelines.
 
 ---
 
-**Latest Version:** 2.3.12 (December 2026)  
+**Latest Version:** 2.3.13 (December 2026)  
 **Target:** .NET 11 GA / C# 15 (GA)  
-**Tests:** 5,772 across 17 test projects (0 failed, 1 skipped) · core 3,516 · server integration 408 · VectorSearch 372 · EF Core 116 · linq2DB 96  
-**Status:** ✅ Released — 2.3.12 (net11.0-only performance line)  
+**Tests:** core suite 5,216 / 0 failed / 0 errors / 1 skipped (2026-12-17) · full CI suites run on release  
+**Status:** ✅ Released — 2.3.13 (net11.0-only performance line)  
 **Versioning:** SharpCoreDB now uses 4-part versions (`n.n.n.n`).
 
 

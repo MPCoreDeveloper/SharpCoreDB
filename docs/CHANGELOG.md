@@ -5,7 +5,15 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.3.13] - 2026-12-17
+
+> **Performance, SQLite compatibility and security; no public signature removed.** The two published security
+> advisories are closed (GHSA-86xv — single-file encryption / plaintext refusal, GHSA-64x6 — ADO.NET pool key), the
+> strict parser refuses unreadable SQL instead of running it truncated, SQLite function/expression parity and
+> PostgreSQL transactions with Npgsql parity land, the tool surface (#676) and both-layout process lock (#675) arrive,
+> parameters no longer travel through SQL text (#674), and the .NET 11 / C# 15 performance campaign trims
+> INSERT/READ/parser allocations (#758–#763) under the core PackageValidation gate (#764), now validated against the
+> published 2.3.12 baseline. Full detail in the sections below.
 
 ### Added
 
