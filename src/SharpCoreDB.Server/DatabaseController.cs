@@ -700,10 +700,32 @@ public sealed class DatabaseController(
     [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme, Roles = "admin")]
     [ProducesResponseType(typeof(DatabaseRestoreInfo), 200)]
     [ProducesResponseType(typeof(ErrorResponse), 400)]
-    public async Task<IActionResult> RestoreBackupAsync(
+    public Task<IActionResult> RestoreBackupAsync(
         [FromQuery] string database,
         [FromQuery] string backupId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        RunBackupActionAsync<DatabaseRestoreInfo>(
+            database,
+            backupId,
+            "Restore",
+            "RESTORE_REJECTED",
+            "RESTORE_ERROR",
+            (service, ct) => service.RestoreAsync(database, backupId, ct),
+            cancellationToken);
+
+    /// <summary>
+    /// Shared execution and error mapping for the backup restore/verify actions (audit #10): validates the
+    /// database/backupId pair, runs the operation and maps a broken backup to <c>400 BACKUP_INTEGRITY</c>, a
+    /// rejected state to <c>400</c> and anything else to <c>500</c> after logging.
+    /// </summary>
+    private async Task<IActionResult> RunBackupActionAsync<TResult>(
+        string database,
+        string backupId,
+        string action,
+        string rejectedCode,
+        string errorCode,
+        Func<DatabaseBackupService, CancellationToken, Task<TResult>> operation,
+        CancellationToken cancellationToken)
     {
         var safeDatabaseForLog = LogText.OneLine(database);
 
@@ -714,10 +736,7 @@ public sealed class DatabaseController(
 
         try
         {
-            var result = await new DatabaseBackupService(databaseRegistry)
-                .RestoreAsync(database, backupId, cancellationToken)
-                .ConfigureAwait(false);
-
+            var result = await operation(new DatabaseBackupService(databaseRegistry), cancellationToken).ConfigureAwait(false);
             return Ok(result);
         }
         catch (BackupIntegrityException ex)
@@ -729,12 +748,12 @@ public sealed class DatabaseController(
         catch (InvalidOperationException ex)
         {
             // The database is not hosted, or the backup id is not one of its backups.
-            return BadRequest(new ErrorResponse { Error = "Restore rejected", Code = "RESTORE_REJECTED", Details = ex.Message });
+            return BadRequest(new ErrorResponse { Error = action + " rejected", Code = rejectedCode, Details = ex.Message });
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Restore failed for '{Database}'", safeDatabaseForLog);
-            return StatusCode(500, new ErrorResponse { Error = "Restore failed", Code = "RESTORE_ERROR", Details = ex.Message });
+            logger.LogError(ex, "{Action} failed for '{Database}'", action, safeDatabaseForLog);
+            return StatusCode(500, new ErrorResponse { Error = action + " failed", Code = errorCode, Details = ex.Message });
         }
     }
 
@@ -759,41 +778,19 @@ public sealed class DatabaseController(
     [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme, Roles = "admin")]
     [ProducesResponseType(typeof(DatabaseBackupVerification), 200)]
     [ProducesResponseType(typeof(ErrorResponse), 400)]
-    public async Task<IActionResult> VerifyBackupAsync(
+    public Task<IActionResult> VerifyBackupAsync(
         [FromQuery] string database,
         [FromQuery] string backupId,
         [FromQuery] bool testRestore = true,
-        CancellationToken cancellationToken = default)
-    {
-        var safeDatabaseForLog = LogText.OneLine(database);
-
-        if (string.IsNullOrWhiteSpace(database) || string.IsNullOrWhiteSpace(backupId))
-        {
-            return BadRequest(new ErrorResponse { Error = "Database and backupId are required", Code = "INVALID_ARGUMENTS", Details = "Pass ?database=<name>&backupId=<id>" });
-        }
-
-        try
-        {
-            var result = await new DatabaseBackupService(databaseRegistry)
-                .VerifyAsync(database, backupId, testRestore, cancellationToken)
-                .ConfigureAwait(false);
-
-            return Ok(result);
-        }
-        catch (BackupIntegrityException ex)
-        {
-            return BadRequest(new ErrorResponse { Error = "Backup integrity check failed", Code = "BACKUP_INTEGRITY", Details = ex.Message });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new ErrorResponse { Error = "Verify rejected", Code = "VERIFY_REJECTED", Details = ex.Message });
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Backup verification failed for '{Database}'", safeDatabaseForLog);
-            return StatusCode(500, new ErrorResponse { Error = "Backup verification failed", Code = "VERIFY_ERROR", Details = ex.Message });
-        }
-    }
+        CancellationToken cancellationToken = default) =>
+        RunBackupActionAsync<DatabaseBackupVerification>(
+            database,
+            backupId,
+            "Verify",
+            "VERIFY_REJECTED",
+            "VERIFY_ERROR",
+            (service, ct) => service.VerifyAsync(database, backupId, testRestore, ct),
+            cancellationToken);
 
     /// <summary>
     /// Gets what the server is executing right now — the queries in flight and the transaction conflicts — for the

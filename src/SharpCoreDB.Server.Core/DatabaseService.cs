@@ -1288,7 +1288,7 @@ public sealed class DatabaseService(
     }
 
     /// <summary>
-    /// Verifies a backup's integrity over gRPC (audit #10), mirroring <c>POST /api/v1/backup/verify</c>: checks the
+    /// Verifies a backup's integrity over gRPC (audit #10), mirroring <c>GET /api/v1/backup/verify</c>: checks the
     /// stored payload's SHA-256 and, unless <c>skip_test_restore</c> is true, restores it into a temporary path and
     /// opens it read-only. Administrator only; never touches the live database.
     /// </summary>

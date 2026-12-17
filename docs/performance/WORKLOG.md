@@ -6663,7 +6663,7 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
     verify + checksum-only verify; corrupted verify; legacy manifest absent + test-restores intact);
     `GrpcCapabilityContractTests.VerifyBackup_WithAHealthyBackup_ReportsChecksumAndTestRestore` (+ invocation entry);
     `BackupClientTests` verify mapping / `SkipTestRestore` / `ContentSha256`; `RecordingCallInvoker` VerifyBackup.
-  - `tests/CompatibilitySmoke/smoke_tests.py`: backup round-trip now also calls `POST /api/v1/backup/verify` and
+  - `tests/CompatibilitySmoke/smoke_tests.py`: backup round-trip now also calls `GET /api/v1/backup/verify` and
     asserts `checksumVerified` + `testRestoreValidated` + `contentSha256`.
   - Docs: `docs/server/BACKUP_INCREMENTAL_DIFFERENTIAL_DESIGN.md` "Integrity" section; `GRPC_CAPABILITY_MATRIX.md`
     row + surface notes; `ROADMAP.md` backup-integrity bullet ticked; `NET11_C15_AUDIT.md` §8 row 10 + §8.3.
