@@ -128,3 +128,12 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   and 147 732 → 49 192 B/op with 332 → 171 µs and 549 → 499 µs. Decompression stays stream-based per the
   `Decompress` remark. New tests pin the round trip at every block size (0 included), encoder reuse,
   cross-reader frames and the allocation ceiling (≤ 4 096 B). Next open phase: **P2**. No gate run.
+- 2026-12-17 (session 107): **READ path allocation cut** (probe `scdb-readprobe`; `docs/performance/
+  UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §8). Parameterized `ExecuteQuery` point lookup **1,743.5 → 1,135.5
+  B/call raw** and **1,893.9 → 1,285.9 B/call default** (literal: 1,264 → 928 raw / 1,393 → ~1,055 default):
+  plan-cache key memoization by value-type shape, closure-free `QueryPlanCache.GetOrAdd<TState>` factory (96 B
+  per lookup), and the simple-SELECT projection fast path (`ExtractSelectClause` removed; `SELECT *` returns the
+  scan rows directly). `QueryPlanCache.BuildKey` single-parameter 248 → 128 B/call and no longer boxes the
+  dictionary enumerator via `First()`. New `ReadPlanCacheTests` (6) + `Net11/ReadPlanCacheAllocationTests` (2
+  canaries). **Still open:** INSERT stage profile, parser **P2** (`ToUpperInvariant` copies / deferred-span
+  representation) and result-row materialization on READ.
