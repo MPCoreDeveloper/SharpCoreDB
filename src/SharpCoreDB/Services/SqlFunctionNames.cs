@@ -119,51 +119,50 @@ internal static class SqlFunctionNames
 
         System.Text.StringBuilder? builder = null;
         int copied = 0;
-        for (int i = 0; i < sql.Length; i++)
+        int i = 0;
+        while (i < sql.Length)
         {
             char c = sql[i];
-            if (c == '\'')
+            if (c is not ('\'' or '"' or '`' or '['))
             {
-                int literalEnd = SqlLiteralScanner.SkipLiteral(sql, i);
-                if (literalEnd < 0)
-                {
-                    break;
-                }
-
-                i = literalEnd - 1;
+                i++;
                 continue;
             }
 
-            if (c is not ('"' or '`' or '['))
-            {
-                continue;
-            }
-
-            int close = sql.IndexOf(c == '[' ? ']' : c, i + 1);
-            if (close < 0)
+            int end = SqlParser.QuotedEnd(sql, i);
+            if (end < 0)
             {
                 break;
             }
 
-            int next = close + 1;
-            while (next < sql.Length && char.IsWhiteSpace(sql[next]))
-            {
-                next++;
-            }
-
-            var name = sql.AsSpan(i + 1, close - i - 1);
-            if (next < sql.Length && sql[next] == '(' && (i == 0 || sql[i - 1] != '.') &&
-                name.Length > 0 && IsFunction(name))
+            if (c != '\'' && IsQuotedFunctionCall(sql, i, end))
             {
                 builder ??= new System.Text.StringBuilder(sql.Length);
-                builder.Append(sql, copied, i - copied).Append(name);
-                copied = close + 1;
+                builder.Append(sql, copied, i - copied).Append(sql, i + 1, end - i - 2);
+                copied = end;
             }
 
-            i = close;
+            i = end;
         }
 
         return builder is null ? sql : builder.Append(sql, copied, sql.Length - copied).ToString();
+    }
+
+    /// <summary>
+    /// Whether the quoted identifier at <paramref name="start"/> (ending before <paramref name="end"/>) names a function
+    /// the engine answers and is called: a parenthesis follows, and no dot comes before it.
+    /// </summary>
+    private static bool IsQuotedFunctionCall(string sql, int start, int end)
+    {
+        int next = end;
+        while (next < sql.Length && char.IsWhiteSpace(sql[next]))
+        {
+            next++;
+        }
+
+        var name = sql.AsSpan(start + 1, end - start - 2);
+        return next < sql.Length && sql[next] == '(' && (start == 0 || sql[start - 1] != '.') &&
+               name.Length > 0 && IsFunction(name);
     }
 
     /// <summary>

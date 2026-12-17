@@ -2882,101 +2882,105 @@ public partial class SqlParser
             return BuildEvaluatedOnCondition(onClause, leftAlias, rightAlias);
         }
 
-        var predicates = parts
-            .Select(part =>
-            {
-                var eqParts = part.Split('=', 2);
-                if (eqParts.Length != 2)
-                    throw new InvalidOperationException($"Invalid ON clause: {onClause}");
+        return BuildEqualityOnCondition(parts);
+    }
 
-                var exprA = eqParts[0].Trim();
-                var exprB = eqParts[1].Trim();
-                var isLitA = IsLiteralProjection(exprA);
-                var isLitB = IsLiteralProjection(exprB);
-
-                return (exprA, exprB,
-                    colA: ExtractBareColumn(exprA),
-                    colB: ExtractBareColumn(exprB),
-                    isLitA,
-                    litA: isLitA ? ParseLiteralScalarValue(exprA) : null,
-                    isLitB,
-                    litB: isLitB ? ParseLiteralScalarValue(exprB) : null);
-            })
-            .ToList();
-
-        if (predicates.Count == 0)
-            throw new InvalidOperationException($"Invalid ON clause: {onClause}");
-
-        return (leftRow, rightRow) =>
+    /// <summary>One side of an ON equality: a column reference, or a literal compared as its value.</summary>
+    private sealed record OnOperand(string Expression, string Column, bool IsLiteral, object? Literal)
+    {
+        public static OnOperand Parse(string expression)
         {
-            foreach (var (exprA, exprB, colA, colB, isLitA, litA, isLitB, litB) in predicates)
-            {
-                // A literal on either side is compared as a value: `ON c.id = 1` and `ON c.name = 'Acme'` used to resolve
-                // `1`/`'Acme'` as a column name on both rows, so the predicate never held and the join silently returned no
-                // rows. Orientation-agnostic, as before: both directions are tried.
-                bool Matches(
-                    string leftExpr, string leftColumn, bool leftIsLiteral, object? leftLiteral,
-                    string rightExpr, string rightColumn, bool rightIsLiteral, object? rightLiteral)
-                {
-                    var lVal = leftIsLiteral ? leftLiteral : FindValue(leftRow, leftExpr) ?? FindValue(leftRow, leftColumn);
-                    var rVal = rightIsLiteral ? rightLiteral : FindValue(rightRow, rightExpr) ?? FindValue(rightRow, rightColumn);
+            bool isLiteral = IsLiteralProjection(expression);
+            return new(expression, ExtractBareColumn(expression), isLiteral, isLiteral ? ParseLiteralScalarValue(expression) : null);
+        }
 
-                    return lVal is not null and not DBNull && rVal is not null and not DBNull &&
-                           string.Equals(lVal.ToString(), rVal.ToString(), StringComparison.Ordinal);
-                }
-
-                if (!Matches(exprA, colA, isLitA, litA, exprB, colB, isLitB, litB) &&
-                    !Matches(exprB, colB, isLitB, litB, exprA, colA, isLitA, litA))
-                {
-                    return false;
-                }
-            }
-
-            return true;
-        };
+        public object? ValueIn(Dictionary<string, object> row) =>
+            IsLiteral ? Literal : FindValue(row, Expression) ?? FindValue(row, Column);
     }
 
     /// <summary>
-    /// Whether an ON conjunct is <c>operand = operand</c>, each side a column reference or a literal: the shape the
-    /// comparison in <see cref="BuildOnCondition"/> answers.
+    /// Conjunctions of <c>operand = operand</c> (<see cref="IsSimpleOnEquality"/>), each tried in both orientations.
+    /// A literal on either side is compared as a value: <c>ON c.id = 1</c> and <c>ON c.name = 'Acme'</c> used to resolve
+    /// <c>1</c> or <c>'Acme'</c> as a column name on both rows, so the join silently returned no rows.
+    /// </summary>
+    private static Func<Dictionary<string, object>, Dictionary<string, object>, bool> BuildEqualityOnCondition(List<string> parts)
+    {
+        var predicates = parts
+            .Select(static part =>
+            {
+                int equals = part.IndexOf('=');
+                return (A: OnOperand.Parse(part[..equals].Trim()), B: OnOperand.Parse(part[(equals + 1)..].Trim()));
+            })
+            .ToList();
+
+        return (leftRow, rightRow) => predicates.TrueForAll(predicate =>
+            OperandsMatch(predicate.A, predicate.B, leftRow, rightRow) ||
+            OperandsMatch(predicate.B, predicate.A, leftRow, rightRow));
+    }
+
+    private static bool OperandsMatch(
+        OnOperand left, OnOperand right, Dictionary<string, object> leftRow, Dictionary<string, object> rightRow)
+    {
+        var lVal = left.ValueIn(leftRow);
+        var rVal = right.ValueIn(rightRow);
+        return lVal is not null and not DBNull && rVal is not null and not DBNull &&
+               string.Equals(lVal.ToString(), rVal.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Whether an ON conjunct is <c>operand = operand</c>, each side a column reference or a literal: the shape
+    /// <see cref="BuildEqualityOnCondition"/> answers.
     /// </summary>
     private static bool IsSimpleOnEquality(string part)
     {
         int equals = -1;
-        for (int i = 0; i < part.Length; i++)
+        int i = 0;
+        while (i < part.Length)
         {
             char c = part[i];
             if (c is '\'' or '"' or '`' or '[')
             {
-                int end = c == '\'' ? SqlLiteralScanner.SkipLiteral(part, i) : part.IndexOf(c == '[' ? ']' : c, i + 1) + 1;
-                if (end <= 0)
+                i = QuotedEnd(part, i);
+                if (i < 0)
                 {
                     return false;
                 }
 
-                i = end - 1;
                 continue;
             }
 
-            if (c is '<' or '>' or '!' or '(' or ')')
+            if (c is '<' or '>' or '!' or '(' or ')' || (c == '=' && equals >= 0))
             {
                 return false;
             }
 
             if (c == '=')
             {
-                if (equals >= 0)
-                {
-                    return false;
-                }
-
                 equals = i;
             }
+
+            i++;
         }
 
         return equals > 0 &&
                IsSimpleOnOperand(part[..equals].Trim()) &&
                IsSimpleOnOperand(part[(equals + 1)..].Trim());
+    }
+
+    /// <summary>
+    /// The index after a quoted part that opens at <paramref name="start"/>: a string literal (<c>'it''s'</c>) or a quoted
+    /// identifier (<c>"x"</c>, <c>`x`</c>, <c>[x]</c>); -1 when it is not closed.
+    /// </summary>
+    internal static int QuotedEnd(string text, int start)
+    {
+        char open = text[start];
+        if (open == '\'')
+        {
+            return SqlLiteralScanner.SkipLiteral(text, start);
+        }
+
+        int close = text.IndexOf(open == '[' ? ']' : open, start + 1);
+        return close < 0 ? -1 : close + 1;
     }
 
     private static bool IsSimpleOnOperand(string operand) =>
