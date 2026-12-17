@@ -732,3 +732,26 @@ arm with it attributed the path: 10 batches × 10,000 rows, raw `validate` 44.3 
 - **Tests:** targeted `InsertBatch`, `StructuredBatchDml`, `DeferredDeleteIndex` and `UlidAllocationTests`:
   **56 / 0**. Full suite and gate: see the session-111 WORKLOG entry.
 
+### 8.10 INSERT `hash-index` follow-up — inline single position, split duplicate lists (2026-12-17, session 112)
+
+- **Cause:** `HashIndex` stored `Dictionary<object, List<long>>`. In the profiled dictionary `InsertBatch` arm the
+  `docs(name)` index holds 10,000 unique names per batch, so every distinct key allocated a `List<long>` (32 B)
+  plus its `long[4]` backing array (56 B) — ~88 B/row — to hold one position. The session-110/111 profile charged
+  `hash-index` 16.5 MB over the 10 batches (`B/call` 1,725,229 = ~172.5 B/row).
+- **Fix (`src/SharpCoreDB/DataStructures/HashIndex.cs`):** a lone position is stored inline as a `long` in
+  `Dictionary<object, long> _index`; a key moves to a lazily allocated `_duplicates` dictionary only when a second
+  position arrives (`List<long>` capacity 2 on promotion). The dictionary value occupies the same 8-byte slot as
+  the old `List` reference, so dictionary growth is unchanged; the removed per-key list + array is the saving.
+  `LookupPositions` returns the same copies; `LookupPositionsUnsafe` returns a small `PostingList` read view
+  (inline single value or duplicate-list reference) that callers enumerate without allocating. Add, add-batch,
+  remove, remove-batch + compaction, rebuild, clear, count, statistics and contains all cover both maps.
+- **Measured (same `SHARPCOREDB_MAIN_PROFILE_INSERT=1` dual-mode run):** `hash-index` **16.5 → 8.1 MB over 10
+  batches (`B/call` 1,725,229 → 845,229; ~172.5 → ~84.5 B/row, −88 B/row / −51 %)** in raw and default; total
+  measured raw stage allocation ~691 → ~603 B/row. Other stages unchanged.
+- **`encode` reviewed, no code change:** 18.3 MB is the final exact record arrays (`SerializeRowExact` already
+  allocates the exact array once) plus the `List<byte[]>` backing (8 B/row). `IStorageEngine.InsertBatch` takes
+  and consumes/retains exact `byte[]` records, so pooling or a contiguous batch API would be an engine-contract
+  change, not an allocation fix.
+- **Tests:** targeted `HashIndex*`, `InsertBatch`, `StructuredBatchDml`, `DeferredDeleteIndex`, `Collation`:
+  **276 / 0** (5 skipped performance/manual cases). Full suite and gate: see the session-112 WORKLOG entry.
+

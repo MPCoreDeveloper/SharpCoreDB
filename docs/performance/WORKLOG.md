@@ -6934,3 +6934,44 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   materialization; the O(n) legacy JSON rewrite per autocommit insert (batch/transactions recommended; a
   default-layout change would be an owner decision); owner-only items unchanged.
 
+### 2026-12-17 (session 112) — INSERT `hash-index` split dictionaries + `encode` review
+
+- Session: 112 — take the next INSERT candidates one by one: first `encode` (183 B/row), then `hash-index`
+  (165 B/row by the rounded table figure; `B/call` 1,725,229 = 172.5 B/row).
+- `encode` — reviewed, no code change: the 18.3 MB stage (10 batches × 10,000 rows) is 8 B/row for the
+  `List<byte[]>` backing array plus the final exact record arrays (~175 B/row). `SerializeRowExact` already
+  allocates the exact array once (WP13 removed `ArrayPool.Rent + ToArray`), and
+  `IStorageEngine.InsertBatch(List<byte[]>)` / its engines consume exact `byte[]` records; pooling or a
+  contiguous batch API would be an engine-contract change, not a local allocation fix.
+- `hash-index` cause: `HashIndex._index` was `Dictionary<object, List<long>>`. In the profiled dictionary
+  `InsertBatch` arm the `docs(name)` index holds 10,000 unique names per batch, so each distinct key allocated a
+  `List<long>` (32 B) plus its `long[4]` backing array (56 B) — ~88 B/row — to hold a single position.
+- Changed (`src/SharpCoreDB/DataStructures/HashIndex.cs`):
+  - `_index` is `Dictionary<object, long>` (one inline position); a key moves to a lazily created
+    `Dictionary<object, List<long>> _duplicates` only when a second position arrives, with `new List<long>(2)`
+    on promotion. The dictionary value keeps the same 8-byte slot the old `List` reference used, so dictionary
+    growth is unchanged; the removed per-key list + array is the saving.
+  - `LookupPositions` returns the same copies as before; `LookupPositionsUnsafe` returns a `PostingList` read
+    view (inline single `long` or duplicate-list reference, struct enumerator) so callers never allocate.
+  - `AddLocked` is the single write path for `Add`, `AddBatchKeysLockedCore`, `AddBatch` (dictionary loop) and
+    `Rebuild` (unique enforcement kept where it existed); `Remove`, `RemoveBatchKeys` + `CompactPositionList`,
+    `Remove(row)`, `Clear`, `Count`, `GetStatistics` and `ContainsKey` cover both maps.
+- Measured (same `SHARPCOREDB_MAIN_PROFILE_INSERT=1 SHARPCOREDB_PHASE_DIAG=1 SHARPCOREDB_BENCH_REPS=1
+  SHARPCOREDB_WARMUP_REPS=1 dotnet run -c Release --no-build --project
+  tests/benchmarks/SharpCoreDB.Benchmarks.Comparative -- --dual-mode` command): `hash-index` **16.5 → 8.1 MB
+  over the 10 batches (B/call 1,725,229 → 845,229; ~172.5 → ~84.5 B/row, −88 B/row / −51 %)** in raw and default;
+  total measured raw stage allocation **~691 → ~603 B/row**. Other stages unchanged.
+- Tests: targeted `HashIndex*`, `InsertBatch`, `StructuredBatchDml`, `DeferredDeleteIndex`, `Collation` via the
+  MTP exe: **276 / 0** (5 skipped performance/manual cases). Full core suite through CI's filter: **5,214 /
+  0 failed / 0 errors / 1 skipped** (421.1 s) on the rerun; the first run had one transient
+  `SingleFileDirectoryParityTests.SingleFile_Matches_Directory` lock-file collision (`DatabaseInUseException`,
+  same-process lock file), the targeted parity rerun passed **20 / 0**, and the full rerun was clean.
+  Quiet-machine check earlier: NOISY only on the standing `WSearch` finding; `--gate`: **PASSED**, 8/8 capability
+  `ok` — raw I 0.81x - R 0.88x - U 0.76x - D 0.64x; default I 0.82x - R 0.99x - U 0.68x - D 0.89x.
+- Docs: `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §11; `docs/net11/NET11_C15_AUDIT.md` new
+  §8.10; `docs/performance/NET11_C15_PERFORMANCE_PLAN.md` status log.
+- NEXT: INSERT `engine-write` (191 raw / 326 default B/row) — the buffered-append path's per-row
+  `ConcurrentDictionary` index and list growth plus per-record encryption arrays; then parser **P2**, READ
+  result-row materialization, and the O(n) legacy JSON rewrite per autocommit insert (owner decision on the
+  default layout); owner-only items unchanged.
+
