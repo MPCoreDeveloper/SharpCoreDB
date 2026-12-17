@@ -4340,6 +4340,23 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             : [];
 
     /// <summary>
+    /// A row's value for one GROUP BY term: the column, or — when the term names a select-list alias and no column of
+    /// the row — that item's expression, as SQLite reads it. `CASE … END AS s … GROUP BY s` read a column s that no row
+    /// has, so every row fell into one group.
+    /// </summary>
+    private object? GroupValue(Dictionary<string, object> row, ColumnReferenceNode column, List<ColumnNode> selectColumns)
+    {
+        if (string.IsNullOrWhiteSpace(column.TableAlias) && !SqlParser.RowHasKey(row, column.ColumnName) &&
+            selectColumns.Find(c => c.Expression is not null &&
+                                    string.Equals(c.Alias, column.ColumnName, StringComparison.OrdinalIgnoreCase)) is { } aliased)
+        {
+            return EvaluateExpression(aliased.Expression!, row);
+        }
+
+        return GetValue(row, column);
+    }
+
+    /// <summary>
     /// The sources of a FROM with joins, in order, each with its alias and the columns it declares: a table's, a CTE's, or a
     /// derived table's select list. <see langword="null"/> when a source's columns are not known (a set operation, or a
     /// derived table that selects <c>*</c>).
@@ -4814,7 +4831,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             {
                 var key = string.Join(
                     '\u0001',
-                    groupColumns.Select(column => Convert.ToString(GetValue(row, column), CultureInfo.InvariantCulture) ?? "\u0000"));
+                    groupColumns.Select(column => Convert.ToString(GroupValue(row, column, selectNode.Columns), CultureInfo.InvariantCulture) ?? "\u0000"));
                 if (!byKey.TryGetValue(key, out var rows))
                 {
                     byKey[key] = rows = [];
