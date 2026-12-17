@@ -38,7 +38,7 @@
 | Native AOT / trim | **Already clean.** 0 IL warnings with `IsAotCompatible=true`; contexts + `AotJsonSerializer` cover the old gaps | put `IsAotCompatible` in the csproj + update the stale roadmap item (§4.6, §6) |
 | SIMD | **Intrinsics only, standards respected** (no `System.Numerics.Vector<T>`) — but `ComputeHashCode` is not actually vectorised | fix `ComputeHashCode` (§4.1); lane APIs / VNNI have no target yet (§4.10) |
 | Parser allocations (plan P2) | **Open.** `ToUpperInvariant` copies, one dead method that does one | delete dead method now; `TryParsePartial`/span compares as part of P2 (§4.3, §4.7) |
-| API stability tooling | **Core package done (session 116).** `EnablePackageValidation` + baseline 2.3.11 on `SharpCoreDB`; other shipping packages pending rollout | roll out to the other shipping packages if stable (§5.1) |
+| API stability tooling | **Core package done (session 116; baseline advanced to 2.3.12 in the 2.3.13 release bump).** `EnablePackageValidation` + baseline 2.3.12 on `SharpCoreDB`; other shipping packages pending rollout | roll out to the other shipping packages if stable (§5.1) |
 | Legacy `ScdbFile` | **Public but non-functional** (roadmap §"In Progress") | `[Obsolete]` now; owner decides finish/remove (§5.2) |
 | Roadmap accuracy | **Stale in 3 places** (AOT warnings, Aspire blocker, `LangVersion preview`) | doc sync is the cheapest quick hit (§6) |
 
@@ -280,10 +280,11 @@ Two additive options, both Microsoft-backed and non-runtime:
 
 Start with the core `SharpCoreDB` package only; then roll out to the other shipping packages if it works.
 
-**Status (2026-12-17, session 116):** option 2 implemented on the core package —
-`<EnablePackageValidation>true</EnablePackageValidation>` and
-`<PackageValidationBaselineVersion>2.3.11</PackageValidationBaselineVersion>` in
-`src/SharpCoreDB/SharpCoreDB.csproj`. A clean `dotnet pack -c Release src/SharpCoreDB/SharpCoreDB.csproj`
+**Status (2026-12-17, session 116; baseline advanced in the 2.3.13 release bump):** option 2 implemented on the core
+package — `<EnablePackageValidation>true</EnablePackageValidation>` and
+`<PackageValidationBaselineVersion>2.3.12</PackageValidationBaselineVersion>` in
+`src/SharpCoreDB/SharpCoreDB.csproj` (the baseline was 2.3.11 during session 116 and moved to the now-published
+2.3.12 in the 2.3.13 release bump, so the 2.3.13 pack validates against 2.3.12). A clean `dotnet pack -c Release src/SharpCoreDB/SharpCoreDB.csproj`
 runs ApiCompat against the cached/published 2.3.11 baseline and succeeds on the current API (only additive
 changes since 2.3.11). The pack job in `ci.yml` (`push` to `master`) runs this gate. A local pack over stale
 `bin/Release/net11.0/<rid>/SharpCoreDB.dll` outputs fails loudly (CP0001/CP0002/CP0003), which is the intended
@@ -846,6 +847,8 @@ arm with it attributed the path: 10 batches × 10,000 rows, raw `validate` 44.3 
   2.3.11 (current API is additive vs the baseline). The validator is demonstrably active: a local pack that
   picked up old `bin/Release/net11.0/<rid>/SharpCoreDB.dll` files failed with CP0001/CP0002/CP0003 — those are
   stale local build artifacts, not source; clean checkouts have no RID outputs and pack only `lib/net11.0`.
+- **Release bump 2.3.13:** the baseline advanced from 2.3.11 to 2.3.12 — the package that is now the previous
+  published version — so the 2.3.13 pack compares against 2.3.12; no source code changed in that bump.
 - **Still open:** roll out package validation (and/or PublicApiAnalyzers with `PublicAPI.Shipped/Unshipped.txt`)
   to the remaining shipping packages once the core gate has proven stable.
 

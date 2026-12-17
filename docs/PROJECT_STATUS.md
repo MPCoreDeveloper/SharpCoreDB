@@ -1,8 +1,8 @@
 # SharpCoreDB Project Status
 
-**Version:** 2.3.12 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
-**Status:** ✅ v2.3.12 released on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
-**Last Updated:** December 12, 2026
+**Version:** 2.3.13 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
+**Status:** ✅ v2.3.13 release on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
+**Last Updated:** December 17, 2026
 
 **Definition of done:** this project — like every project in this repository — is finished only when **Sonar is green**:
 the SonarCloud quality gate `OK` on every condition, `security` / `reliability` / `maintainability` all at **A**, **0
@@ -24,7 +24,15 @@ all four are fixed at the sink (the metadata path oracle in `Database.ResolveDat
 see the *Definition of done* block above and [`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md) ›
 *State 2026-12-12*.
 
-The **current release is `2.3.12` (2026-12-12)** — **the password-rotation fix and the security sinks**. A directory
+The **current release is `2.3.13` (2026-12-17)** — **performance, SQLite compatibility and security**. The two
+published advisories are closed (GHSA-86xv single-file encryption / plaintext refusal and GHSA-64x6 ADO.NET pool
+key), the strict parser refuses unreadable SQL instead of running it truncated (#685), SQLite function/expression
+parity and PostgreSQL transactions with Npgsql parity land (#704–#708, #709–#723), the tool surface (#676) and the
+both-layout process lock (#675) are in, parameters no longer travel through SQL text (#674), and the .NET 11 / C# 15
+performance campaign trims INSERT/READ/parser allocations (#758–#763) under the core PackageValidation gate (#764),
+now validated against the published 2.3.12 baseline. Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.13]`.
+
+The **previous release was `2.3.12` (2026-12-12)** — **the password-rotation fix and the security sinks**. A directory
 database is now fully released by `DisposeAsync`: the async teardown never closed `Services.Storage`'s cached
 `<table>.dat`/`<table>.ovf` handles, so `DatabaseFactory.ChangePassword` — whose directory path ends in a folder swap —
 failed with `Access to the path '<db dir>' is denied` in any process that had opened the database once (issue #663).
@@ -264,7 +272,7 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
   `SharpCoreDB.HybridSearch` and `SharpCoreDB.Aspire.Hosting` ship on this line for the first time
 - ✅ **2.1.0 was published from `master`, and `2.1.1` followed as a patch (2026-10-25)** — the publish
   trigger is the `push: branches: [master]` job in `.github/workflows/ci.yml`, which packs and pushes the
-  28 packages; `2.3.12` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
+  28 packages; `2.3.13` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
 - ✅ **Linux/macOS data-integrity defect fixed** — the AES-GCM cipher caches were shared across threads,
   which is only safe on Windows (dotnet/runtime#53320); they are thread-affine now, so concurrent
   encryption cannot corrupt a cipher's native state or repeat a nonce off Windows

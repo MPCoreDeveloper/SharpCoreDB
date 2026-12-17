@@ -1,23 +1,25 @@
-# SharpCoreDB Feature Matrix (2.3.12 + unreleased)
+# SharpCoreDB Feature Matrix (2.3.13)
 
-> Consolidated feature coverage by package. The **published** release is **2.3.12** (`master`, net11.0 / C# 15); the
-> `[Unreleased]` section of [`CHANGELOG.md`](CHANGELOG.md) carries what has merged since and is not on NuGet yet.
-> the v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
+> Consolidated feature coverage by package. The **published** release is **2.3.13** (`master`, net11.0 / C# 15); the
+> v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
 > Status measured 2026-12-15 on `master`: core suite **3 783 / 0 failed / 1 skipped**, server integration
 > **467 / 0 / 0**, VectorSearch **372 / 0**, EF Core **116 / 0**, linq2db **99 / 0**, plus 12 further test projects
 > (Analytics, CQRS, EventSourcing, Functional.*, Graph.Advanced, HybridSearch, Identity, Projections, Provider.Sync,
 > Search — **1 264 / 0**): **6 101 tests, 0 failed**; `SharpCoreDB.CI.slnf` **0 errors** ·
 > Native AOT smoke verified (exit 0) · no deprecated, vulnerable or outdated package in `SharpCoreDB.sln`.
-> 2.3.12 is a patch release: a directory database is fully released on `DisposeAsync`, so the folder swap behind
-> `DatabaseFactory.ChangePassword` works in the process that opened the database (issue #663), and the four SonarCloud
-> sinks are fixed (no path-existence probe anywhere in the engine) — see [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.12]`.
-> **Since 2.3.12 (unreleased, `[Unreleased]`):** the two published security advisories (#686 — GHSA-86xv plaintext
-> single file, GHSA-64x6 pool key), the strict parser and the SQL it refused or dropped silently (#685/#688), the
-> tool surface for database tools (#676: `GetSchema("Indexes"|"DataTypes")`, `SharpCoreDBErrorCode`,
-> `DatabaseProbe.Identify`, `docs/DATABASE_FILES.md`, `docs/TOOL_AUTHORS.md`, `SampleDatabase.Seed`, `ServerVersion`),
-> the cross-process lock on both layouts (#675), read-only guarantees with `ReadOnlyViolation` (#676 item 5),
-> parameters no longer rendered into the SQL text on the read path (#674 step 1), set operations that honour their arms
-> (2026-12-15), and compiled queries with parameters.
+> **2.3.13** is the performance, SQLite-compatibility and security release: the two published security advisories
+> (#686 — GHSA-86xv plaintext single file, GHSA-64x6 pool key), the strict parser and the SQL it refused or dropped
+> silently (#685/#688), the tool surface for database tools (#676: `GetSchema("Indexes"|"DataTypes")`,
+> `SharpCoreDBErrorCode`, `DatabaseProbe.Identify`, `docs/DATABASE_FILES.md`, `docs/TOOL_AUTHORS.md`,
+> `SampleDatabase.Seed`, `ServerVersion`), the cross-process lock on both layouts (#675), read-only guarantees with
+> `ReadOnlyViolation` (#676 item 5), PostgreSQL transactions with Npgsql parity (#704–#708), SQLite
+> function/expression parity (#709–#723), parameters no longer rendered into the SQL text on the read path (#674),
+> set operations that honour their arms, compiled queries with parameters, and the .NET 11 / C# 15 INSERT/READ/parser
+> allocation campaign (#758–#763) under the core PackageValidation gate (#764, baseline 2.3.12) — see
+> [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.13]`.
+> 2.3.12 was the patch release that fully released a directory database on `DisposeAsync`, so the folder swap behind
+> `DatabaseFactory.ChangePassword` works in the process that opened the database (issue #663), and fixed the four
+> SonarCloud sinks (no path-existence probe anywhere in the engine) — see [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.12]`.
 > 2.3.11 adds the procedure metadata contract (both SQL views, gRPC, REST and the ADO.NET `Views`/`Procedures`
 > collections), the embedded backup API and the client's typed backup operations — see [`CHANGELOG.md`](CHANGELOG.md) ›
 > `[2.3.11]`.
@@ -160,11 +162,11 @@
 
 ## Quality and compatibility summary
 
-- **3 576 core tests / 0 failures / 1 skipped** on `master` (server integration **408 / 0 / 0**) at 2.3.12
+- **5 216 core tests / 0 failures / 0 errors / 1 skipped** through the CI filter on `master` (2026-12-17) at 2.3.13
 - **Native AOT smoke test** publishes and runs successfully (CREATE/INSERT/query/StructRow/reopen, exit 0)
 - 2.x is **drop-in backward compatible** with 1.9.x — no public API breaking changes; 2.3.x add
   members and proto fields, they remove none
-- **.NET 11 / C# 15 is the `master` line (2.3.12)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
+- **.NET 11 / C# 15 is the `master` line (2.3.13)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
 - **A studio consumes it end to end:** SCDMS pins the 2.3.x packages and every contract it advertises is verified —
   see [`SCDMS.md`](SCDMS.md)
 
