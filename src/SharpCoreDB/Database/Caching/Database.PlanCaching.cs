@@ -126,11 +126,11 @@ public partial class Database
         Type? parameterType = null;
         if (parameters is { Count: 1 })
         {
-            foreach (var pair in parameters)
+            var pair = parameters.GetEnumerator();
+            if (pair.MoveNext())
             {
-                parameterName = pair.Key;
-                parameterType = pair.Value?.GetType();
-                break;
+                parameterName = pair.Current.Key;
+                parameterType = pair.Current.Value?.GetType();
             }
         }
 

@@ -175,22 +175,22 @@ public sealed class QueryPlanCache
             return normalizedSql;
         }
 
-        // v2 fast path: a single parameter avoids the OrderBy + list allocation. The enumeration is
-        // done directly (the LINQ `First()` boxed the dictionary enumerator) and the span overload of
-        // string.Concat builds the key in one string allocation instead of a chain of temporaries.
+        // v2 fast path: a single parameter avoids the OrderBy + list allocation. The enumerator is read
+        // once directly (the LINQ `First()` boxed it) and the span overload of string.Concat builds the key
+        // in one string allocation instead of a chain of temporaries.
         if (parameters.Count == 1)
         {
             string parameterName = string.Empty;
             object? parameterValue = null;
-            foreach (var pair in parameters)
+            var enumerator = parameters.GetEnumerator();
+            if (enumerator.MoveNext())
             {
-                parameterName = pair.Key;
-                parameterValue = pair.Value;
-                break;
+                parameterName = enumerator.Current.Key;
+                parameterValue = enumerator.Current.Value;
             }
 
             var typeName = parameterValue?.GetType().Name ?? "null";
-            return string.Concat([normalizedSql, "|p:", parameterName, ":", typeName]);
+            return string.Concat(normalizedSql, "|p:", parameterName, ":", typeName);
         }
 
         var parts = new List<string>(parameters.Count);
@@ -199,7 +199,7 @@ public sealed class QueryPlanCache
             var typeName = kv.Value?.GetType().Name ?? "null";
             parts.Add(kv.Key + ":" + typeName);
         }
-        return string.Concat([normalizedSql, "|p:", string.Join(',', parts)]);
+        return string.Concat(normalizedSql, "|p:", string.Join(',', parts));
     }
 
     /// <summary>
