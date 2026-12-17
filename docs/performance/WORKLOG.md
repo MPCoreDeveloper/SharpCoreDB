@@ -6805,3 +6805,61 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
 - NEXT: single-file single-row `INSERT` via `ExecuteSQL` (~298 KB, ~1.8 ms per statement) — find where the AST/parse
   or catalog/store work allocates; INSERT stage profile; parser **P2**; READ result-row materialization.
 
+
+### 2026-12-17 (session 109) — Dependabot PRs across the repos; single-file JSON flush and INSERT allocation cut
+
+- Session: 109 — owner instruction: handle the Dependabot PRs too, then continue the SharpCoreDB candidates
+  (single-file single-row INSERT ~298 KB / ~1.8 ms — suspected full table flush per autocommit insert; INSERT
+  stage profile; parser P2).
+- Dependabot / incoming PRs:
+  - SharpCoreDB: merged CastleSoft #751 "Answer SELECT DISTINCT on a single table as SQLite does" (`28c8635b`;
+    checks green, 2 files +208/−12, 0 Sonar issues).
+  - SCDMS: merged #56, #55, #54 (SharpCoreDB / Aspire / Data.Provider 2.3.11 → 2.3.12) and #53 (Playwright
+    1.65.2 → 1.66.0) — all checks green.
+  - SharpCoreLedgerSheets: merged #14 (SharpCoreDB 2.2.1 → 2.3.12) and #13 (architecture-tests group); #12
+    (test-stack) conflicted on the ArchitectureTests csproj after #13 — merged `main` into the Dependabot branch,
+    kept Localization 11.0.1 + test SDK 18.13.0 / xunit.v3 4.0.4 / runner 4.0.2, built the solution OK, pushed and
+    merged (`92675f81`).
+  - Posseth.com: merged #44 (SafeWebCore.Analyzers preview.7), #43 (SafeWebCore 1.10.0; branch updated with
+    `main`), #42 (vite 8.4.1), #40 (vitest 5.1.2; branch updated, package-lock regenerated), #35 (Markdig 1.6.0),
+    and #37 (MailKit 5.0.0 — 4 compile errors fixed: `SmtpClient.SendAsync` now takes
+    `(FormatOptions, ISendRequest, CancellationToken)` → `SendAsync(FormatOptions.Default, new MailKit.SendRequest(message), cancellationToken)`
+    at both call sites). Closed #28 (vitest 5.0.5) and #25 (source-map-js 1.2.2) as superseded — current
+    lockfile has vitest 5.1.2 and source-map-js 1.3.0. The SonarCloud job failures on every Dependabot PR were
+    `sonar.token=` empty (Dependabot PRs receive no repository secrets), not code; the `build` job passed on all
+    except #37 before the fix.
+- Single-file INSERT probe (`%TEMP%\scdb-sfinsertprobe`, JSON docs table, plaintext; 300 ops after population):
+  the suspicion was confirmed — an autocommit single-row INSERT rewrites the whole JSON table block (94.7 KB/call
+  for `SingleFileTable.Insert` at ~172 average rows; 271.7 KB/call for `ExecuteSQL` at ~482; `InsertBatch`
+  2,140.2 B/row because it flushes once).
+- Changed (`src/SharpCoreDB`):
+  - `SingleFileTableJsonContext.cs`: `PolymorphicObjectConverter.Write` maps `DBNull` to JSON `null` itself.
+  - `SingleFileTable.cs`: `FlushCache` no longer clones every cached row via `ToSerializableRow` (removed, ~276
+    B/row per flush); the snapshot list serializes directly with `JsonOptions.GetTypeInfo<List<Dictionary<string, object>>>()`
+    and only the layout being written is built (JSON vs fixed-width).
+  - `SingleFileStorageProvider.cs`: `PrepareBlockData` reports whether the buffer is fresh (compression/encryption);
+    new internal `WriteBlockOwnedAsync` lets fresh exact-length arrays skip `data.ToArray()` (public
+    `WriteBlockAsync` keeps its defensive copy); `WriteBatchToDiskCoreLocked` has a direct path when a batch names
+    each block once (writes `op.Data`, reuses `op.Checksum`; skips `CoalescedWriteBuffer`'s two copies and the
+    second SHA-256). `DisposeAsync` releases `_fileLock` in `finally` so a throwing subsystem cleanup cannot skip
+    it (a parallel suite run surfaced `DatabaseInUseException` in `SingleFileCompressionTests`).
+- Measured after (same probe): `SingleFileTable.Insert` **94,700.7 → 19,714.9 B/call** (~966 → ~411 µs);
+  `ExecuteSQL` single-row INSERT **271,715.7 → 57,906.1 B/call** (~2,199 → ~1,194 µs); `InsertBatch` **2,140.2 →
+  778.9 B/row** (~24.7 → ~12.0 µs/row). The remaining ~19.7 KB is the serialized JSON block itself and still grows
+  with the table — inherent to the legacy JSON layout; batch/transactions remain the right shape for multi-row
+  writes.
+- Tests: new `tests/SharpCoreDB.Tests/SingleFileFlushRoundTripTests.cs` (2: JSON + fixed-width single-file tables
+  with NULL / overflow values closed and reopened) and `tests/SharpCoreDB.Tests/Net11/SingleFileJsonFlushAllocationTests.cs`
+  (1 canary: single-row autocommit JSON insert ≤ 20,000 B/op).
+- Verification: new tests **3 / 0**; full core suite **4,868 / 0 failed / 0 errors / 1 skipped**. Two earlier
+  suite runs each had one unrelated flake: `ParserAllocationTests.SqlFunctionNames_IsKnown_AllocatesNoPerNameCopy`
+  (4.92 B/call once; passes alone and with the allocation classes) and the `SingleFileCompressionTests` lock
+  failure (fixed by the finally-block lock release); the third run is clean. Gate **PASSED on the first run**,
+  8/8 capability `ok` — raw I 1.09× · raw R 1.01× · raw U 0.71× · raw D 0.98× · default I 1.09× · default R
+  1.08× · default U 0.71× · default D 0.96×.
+- Docs: `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §10; `docs/net11/NET11_C15_AUDIT.md`
+  §8.7; `docs/performance/NET11_C15_PERFORMANCE_PLAN.md` status log.
+- NEXT: INSERT stage profile; parser **P2** (`ToUpperInvariant` copies / deferred-span representation); READ
+  result-row materialization; the O(n) legacy JSON rewrite per autocommit insert (batch/transactions recommended;
+  a default-layout change would be an owner decision); owner-only items unchanged.
+

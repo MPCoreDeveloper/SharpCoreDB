@@ -65,7 +65,10 @@ internal sealed class PolymorphicObjectConverter : JsonConverter<object?>
 
     public override void Write(Utf8JsonWriter writer, object? value, JsonSerializerOptions options)
     {
-        if (value is null)
+        // FromSerializableRow maps JSON null to DBNull.Value, so rows loaded from disk hold DBNull; the old
+        // ToSerializableRow cloned every cached row just to map DBNull back to null. Write it as null here
+        // instead, so the cached rows serialize as-is (same JSON as before).
+        if (value is null or DBNull)
         {
             writer.WriteNullValue();
             return;

@@ -339,3 +339,50 @@ literal agree on the whole row; single-column projection on cached plan; non-sim
 Still open on the same probe: single-row `INSERT` through single-file `ExecuteSQL` costs ~298 KB and ~1.8 ms per
 statement (unchanged by this work) — the next single-file target.
 
+
+## 10. Single-file INSERT / JSON flush follow-up (2026-12-17, session 109)
+
+Probe: `%TEMP%\scdb-sfinsertprobe` — the single-file docs table on the legacy JSON row layout (no PK,
+`NoEncryptMode = true`), 200 warm-up/measurement inserts after an initial table population; allocations are
+`GC.GetAllocatedBytesForCurrentThread` (calling thread, so background write-worker work is not counted), timings
+on the shared box and indicative only.
+
+| subject (per call or per row) | before | after | change |
+|---|---:|---:|---:|
+| `SingleFileTable.Insert` (autocommit JSON flush, 300 ops from 22 rows) | 94,700.7 B; ~966 µs | **19,714.9 B; ~411 µs** | −79.2 % B, −57 % time |
+| `ExecuteSQL` single-row INSERT (300 ops from 322 rows) | 271,715.7 B; ~2,199 µs | **57,906.1 B; ~1,194 µs** | −78.7 % B, −46 % time |
+| `SingleFileTable.InsertBatch` (300 rows, one flush) | 2,140.2 B/row; ~24.7 µs/row | **778.9 B/row; ~12.0 µs/row** | −63.6 % B, −51 % time |
+
+The probe confirmed the suspicion: a single-row autocommit INSERT on the JSON table rewrites the whole table
+block, so its cost grows linearly with the table size (94.7 KB at ~172 average rows, 271.7 KB at ~482). Three
+copies/clones per flush were removable without changing the format or the autocommit contract:
+
+1. **No per-row clone for JSON** (`SingleFileTable.cs`, `SingleFileTableJsonContext.cs`): `FlushCache` called
+   `_rowCache.Select(ToSerializableRow).ToList()` on every flush, allocating a fresh `Dictionary<string, object?>`
+   per cached row (~276 B/row) just to map `DBNull.Value` to JSON `null`. `PolymorphicObjectConverter.Write` now
+   writes `DBNull` as `null` itself; `ToSerializableRow` is gone and the snapshot list (`_rowCache.ToList()`,
+   refs only) serializes directly. `FlushCache` also only computes the fixed-width row copy on the fixed-width
+   layout (it previously built both representations on every flush).
+2. **Owned block buffers** (`SingleFileTable.cs`, `SingleFileStorageProvider.cs`): JSON, fixed-width record and
+   arena buffers are freshly built and never reused, yet `WriteBlockAsync` copied the whole block again with
+   `data.ToArray()`. A new internal `WriteBlockOwnedAsync` takes ownership when the memory is an exact-length
+   fresh array (compression/encryption output, or the caller's handed-over buffer), skipping the copy; the
+   public `WriteBlockAsync` keeps the defensive copy contract for every other caller.
+3. **Direct write-batch path** (`SingleFileStorageProvider.WriteBatchToDiskCoreLocked`): every `WriteOperation` is
+   already a full block write with data + pre-computed SHA-256. When no block appears twice in a batch, the
+   `CoalescedWriteBuffer` added two more full-size copies (pooled rent + a new `byte[]` per coalesced write) and a
+   second SHA-256 for nothing; the fast path writes `op.Data` directly and reuses `op.Checksum`. Batches with a
+   repeated block keep the coalescing path (last full-block write wins).
+
+The remaining ~19.7 KB per autocommit insert is dominated by the serialized JSON block itself (plus serializer
+transients) and still grows with the table — inherent to the legacy JSON layout; batch inserts / transactions
+(`InsertBatch` is ~779 B/row now) remain the right shape for multi-row writes.
+
+Also hardened `SingleFileStorageProvider.DisposeAsync`: the cross-process `_fileLock` is now released in the
+`finally` block, so a subsystem `Dispose` that throws can no longer skip it and leave the file locked for an immediate
+reopen (a parallel test run surfaced a `DatabaseInUseException` on `SingleFileCompressionTests`).
+
+Tests: new `SingleFileFlushRoundTripTests` (2: JSON table with NULL values and rows, and a fixed-width table with
+normal/overflow/NULL values, both closed and reopened) and `Net11/SingleFileJsonFlushAllocationTests`
+(1 canary: single-row autocommit JSON insert ≤ 20,000 B/op; the row-clone path was ~2–3× higher).
+

@@ -903,9 +903,10 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
     /// Compresses (when beneficial) and encrypts block data before it is checksummed and queued.
     /// Returns the prepared bytes and whether compression was applied.
     /// </summary>
-    private (ReadOnlyMemory<byte> Data, bool IsCompressed) PrepareBlockData(ReadOnlyMemory<byte> data)
+    private (ReadOnlyMemory<byte> Data, bool IsCompressed, bool IsOwned) PrepareBlockData(ReadOnlyMemory<byte> data)
     {
         bool isCompressed = false;
+        bool isOwned = false;
         if (_compressionMode != BlockCompressionMode.None && data.Length >= _options.CompressionThreshold)
         {
             var compressedData = BlockCompressor.Compress(
@@ -916,15 +917,17 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             {
                 data = compressedData;
                 isCompressed = true;
+                isOwned = true;
             }
         }
 
         if (_encryption is not null)
         {
             data = _encryption.Encrypt(data.ToArray());
+            isOwned = true;
         }
 
-        return (data, isCompressed);
+        return (data, isCompressed, isOwned);
     }
 
     /// <inheritdoc/>
@@ -933,7 +936,23 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
     /// ✅ Phase 1 Task 1.3: Queues write operations for batching (40-50% improvement).
     /// Combined: Improves performance by ~60% by eliminating read-back + batching writes.
     /// </remarks>
-    public async Task WriteBlockAsync(string blockName, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
+    public Task WriteBlockAsync(string blockName, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default) =>
+        WriteBlockCoreAsync(blockName, data, takeOwnership: false, cancellationToken);
+
+    /// <summary>
+    /// Writes a block whose <paramref name="data"/> array is freshly built and handed over to the provider — the
+    /// caller never touches it again. Used by <see cref="SingleFileTable"/>'s JSON/fixed-width flush, whose arrays
+    /// come straight from <c>JsonSerializer.SerializeToUtf8Bytes</c>/the record buffer; this skips the defensive
+    /// <c>data.ToArray()</c> copy of the full block on the calling thread (2026-12-17, single-file INSERT probe).
+    /// </summary>
+    internal Task WriteBlockOwnedAsync(string blockName, byte[] data, CancellationToken cancellationToken = default) =>
+        WriteBlockCoreAsync(blockName, data, takeOwnership: true, cancellationToken);
+
+    private async Task WriteBlockCoreAsync(
+        string blockName,
+        ReadOnlyMemory<byte> data,
+        bool takeOwnership,
+        CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -950,7 +969,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         // before computing the checksum and queuing the write (Issue #341): the on-disk block is
         // ciphertext (nonce, ciphertext, tag) and the checksum + registry length describe that
         // ciphertext, not the plaintext.
-        (data, var isCompressed) = PrepareBlockData(data);
+        (data, var isCompressed, var isOwned) = PrepareBlockData(data);
 
         await _ioGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -1050,11 +1069,25 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             }
 
             // ✅ Phase 1 Task 1.3: Queue write instead of direct I/O
-            // Copy data to array (required for safe batching)
+            // Copy data to array (required for safe batching), unless the array is already ours: a fresh
+            // compression/encryption buffer, or the caller handed ownership of its exact-length array over.
+            byte[] payloadData;
+            if ((takeOwnership || isOwned)
+                && MemoryMarshal.TryGetArray(data, out var segment)
+                && segment.Offset == 0
+                && segment.Count == segment.Array!.Length)
+            {
+                payloadData = segment.Array;
+            }
+            else
+            {
+                payloadData = data.ToArray();
+            }
+
             var writeOp = new WriteOperation
             {
                 BlockName = blockName,
-                Data = data.ToArray(),
+                Data = payloadData,
                 Checksum = checksumArray,
                 Offset = offset,
                 Entry = SetChecksum(entry, checksumArray)
@@ -1507,9 +1540,58 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
     /// yet written when a flush persisted the registry and fsynced (500 vs 499 rows on slow
     /// macOS/Linux/container runners).
     /// </summary>
+    private static bool HasDuplicateBlockNames(List<WriteOperation> batch)
+    {
+        for (int i = 0; i < batch.Count; i++)
+        {
+            for (int j = i + 1; j < batch.Count; j++)
+            {
+                if (string.Equals(batch[i].BlockName, batch[j].BlockName, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     private void WriteBatchToDiskCoreLocked(List<WriteOperation> batch)
     {
         if (batch.Count == 0) return;
+
+        // 2026-12-17: every WriteOperation is already a complete block write carrying its own data and
+        // pre-computed SHA-256 checksum. When no block appears twice in the batch, the coalescing buffer
+        // only added copies (a pooled rent + a new byte[] per coalesced write) and a second SHA-256 over
+        // the same bytes; write the queued array directly instead. Batches with a repeated block still
+        // take the coalescing path below (last full-block write wins).
+        if (!HasDuplicateBlockNames(batch))
+        {
+            batch.Sort(static (a, b) => a.Entry.Offset.CompareTo(b.Entry.Offset));
+            foreach (var op in batch)
+            {
+                _fileStream.Position = (long)op.Entry.Offset;
+                _fileStream.Write(op.Data.AsSpan());
+            }
+
+            foreach (var op in batch)
+            {
+                _blockRegistry.AddOrUpdateBlock(op.BlockName, op.Entry);
+                _blockCache[op.BlockName] = new BlockMetadata
+                {
+                    Name = op.BlockName,
+                    BlockType = op.Entry.BlockType,
+                    Size = (long)op.Entry.Length,
+                    Offset = (long)op.Entry.Offset,
+                    Checksum = op.Checksum,
+                    IsEncrypted = _options.EnableEncryption,
+                    IsDirty = (op.Entry.Flags & (uint)BlockFlags.Dirty) != 0,
+                    LastModified = DateTime.UtcNow,
+                };
+            }
+
+            return;
+        }
 
         // ✅ Phase 2 Fix: Coalesce overlapping writes to same block
         using var coalescedBuffer = new CoalescedWriteBuffer(_header.PageSize);
@@ -2056,10 +2138,6 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
 
             try { _writeCts?.Dispose(); } catch { /* best effort */ }
             try { _flushSignal?.Dispose(); } catch { /* best effort */ }
-
-            // Issue #675: release the cross-process lock last, once no handle to the file is left. The lock file stays on
-            // disk on purpose (see DatabaseFileLock) — a stale one blocks nobody.
-            try { _fileLock?.Dispose(); } catch { /* best effort */ }
         }
         catch
         {
@@ -2067,6 +2145,11 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         }
         finally
         {
+            // Issue #675: release the cross-process lock last, once no handle to the file is left. The lock file stays on
+            // disk on purpose (see DatabaseFileLock) — a stale one blocks nobody. It lives in the finally block so a
+            // subsystem Dispose that throws cannot skip it and leave the database locked for the next Open
+            // (observed as a DatabaseInUseException on an immediate reopen in a parallel test run, 2026-12-17).
+            try { _fileLock?.Dispose(); } catch { /* best effort */ }
             _disposed = true;
         }
 

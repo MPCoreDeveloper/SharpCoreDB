@@ -983,22 +983,26 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             return;
         }
 
-        List<Dictionary<string, object?>> serializableRows;
         List<Dictionary<string, object>> rowsToWrite;
+        bool fixedWidthRecords;
         lock (_tableLock)
         {
             rowsToWrite = _rowCache.ToList();
-            serializableRows = _rowCache.Select(ToSerializableRow).ToList();
+            fixedWidthRecords = _fixedWidthRecords;
             _isDirty = false;
         }
 
-        if (!_fixedWidthRecords)
+        if (!fixedWidthRecords)
         {
             // Legacy JSON row format (write using WriteBlockAsync to properly track data length).
+            // 2026-12-17: serialize the snapshot directly. The previous path cloned every row into a
+            // Dictionary<string, object?> just to map DBNull -> null (~276 B per row), which on an autocommit
+            // single-row INSERT of an n-row table is n clones per flush; PolymorphicObjectConverter now maps
+            // DBNull to null itself, so the cached rows serialize as-is.
             var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(
-                serializableRows,
-                JsonOptions.GetTypeInfo<List<Dictionary<string, object?>>>());
-            _storageProvider.WriteBlockAsync(_dataBlockName, jsonBytes).GetAwaiter().GetResult();
+                rowsToWrite,
+                JsonOptions.GetTypeInfo<List<Dictionary<string, object>>>());
+            WriteBlockOwnedOrCopy(_dataBlockName, jsonBytes);
             return;
         }
 
@@ -1054,8 +1058,25 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             position += 4 + record.Length;
         }
 
-        _storageProvider.WriteBlockAsync(_dataBlockName, buffer).GetAwaiter().GetResult();
-        _storageProvider.WriteBlockAsync(_overflowBlockName, arena.Serialize()).GetAwaiter().GetResult();
+        WriteBlockOwnedOrCopy(_dataBlockName, buffer);
+        WriteBlockOwnedOrCopy(_overflowBlockName, arena.Serialize());
+    }
+
+    /// <summary>
+    /// Hands a freshly built block buffer to the provider without a second full-size copy. The single-file
+    /// provider takes ownership of the array (<see cref="SingleFileStorageProvider.WriteBlockOwnedAsync"/>);
+    /// any other provider keeps the copy-on-write <c>WriteBlockAsync</c> contract.
+    /// </summary>
+    private void WriteBlockOwnedOrCopy(string blockName, byte[] data)
+    {
+        if (_storageProvider is SingleFileStorageProvider singleFile)
+        {
+            singleFile.WriteBlockOwnedAsync(blockName, data).GetAwaiter().GetResult();
+        }
+        else
+        {
+            _storageProvider.WriteBlockAsync(blockName, data).GetAwaiter().GetResult();
+        }
     }
 
     /// <summary>
@@ -3211,17 +3232,6 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             "<=" => comparison <= 0,
             _ => true
         };
-    }
-
-    private static Dictionary<string, object?> ToSerializableRow(Dictionary<string, object> row)
-    {
-        var result = new Dictionary<string, object?>(row.Count);
-        foreach (var (key, value) in row)
-        {
-            result[key] = value == DBNull.Value ? null : value;
-        }
-
-        return result;
     }
 
     private Dictionary<string, object> FromSerializableRow(Dictionary<string, object?> row)

@@ -147,3 +147,14 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   `SingleFileQueryPlanCacheTests` (6) + `Net11/SingleFileQueryAllocationTests` (2 canaries). **Still open:**
   single-file single-row `INSERT` via `ExecuteSQL` (~298 KB, ~1.8 ms per statement), INSERT stage profile, parser
   **P2**.
+- 2026-12-17 (session 109): **single-file INSERT / JSON flush** (probe `scdb-sfinsertprobe`; `docs/performance/
+  UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §10). Autocommit single-row INSERT on the JSON layout rewrites the
+  whole table block (O(n) by design); the per-flush clones/copies were cut: `PolymorphicObjectConverter` writes
+  `DBNull` as `null` so `FlushCache` serializes the cached rows directly (no per-row `ToSerializableRow` clone),
+  fresh block buffers are handed over through `WriteBlockOwnedAsync` (no second full copy), and
+  `WriteBatchToDiskCoreLocked` writes a duplicate-free batch directly (skipping `CoalescedWriteBuffer` copies and
+  the second SHA-256). Probe: `SingleFileTable.Insert` **94,700.7 → 19,714.9 B/call** (~966 → ~411 µs),
+  `ExecuteSQL` single-row INSERT **271,715.7 → 57,906.1 B/call** (~2,199 → ~1,194 µs), `InsertBatch` **2,140.2 →
+  778.9 B/row**. New `SingleFileFlushRoundTripTests` (2) + `Net11/SingleFileJsonFlushAllocationTests` (1 canary).
+  **Still open:** the O(n) full-table JSON rewrite per autocommit insert (batch/transactions recommended), INSERT
+  stage profile, parser **P2**.
