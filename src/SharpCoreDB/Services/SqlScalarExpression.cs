@@ -126,6 +126,61 @@ internal static class SqlScalarExpression
         return node is not null;
     }
 
+    /// <summary>
+    /// Rewrites each hexadecimal integer literal outside quotes (<c>0x10</c>, <c>0XFF</c>) as its decimal value, as SQLite
+    /// reads it: a 64-bit two's-complement integer, so <c>0xFFFFFFFFFFFFFFFF</c> is <c>(-1)</c>. For the readers that
+    /// take a WHERE value as text (point lookups, the table scans), which compared 0x2 with a number as text. A literal of
+    /// more than 16 digits, which SQLite refuses, is left as written.
+    /// </summary>
+    /// <param name="text">A SQL fragment.</param>
+    /// <returns>The fragment with its hexadecimal literals in decimal, or <paramref name="text"/> when it holds none.</returns>
+    internal static string ReplaceHexIntegerLiterals(string text)
+    {
+        if (text.IndexOf("0x", StringComparison.OrdinalIgnoreCase) < 0)
+        {
+            return text;
+        }
+
+        var builder = new System.Text.StringBuilder(text.Length);
+        int i = 0;
+        while (i < text.Length)
+        {
+            char c = text[i];
+            if (c is '\'' or '"' or '`' or '[')
+            {
+                int from = i;
+                ConditionCompiler.SkipQuoted(text, ref i);
+                builder.Append(text, from, i - from + 1);
+                i++;
+                continue;
+            }
+
+            bool startsWord = i == 0 || !(char.IsLetterOrDigit(text[i - 1]) || text[i - 1] is '_' or '.' or '$' or '@' or ':');
+            if (startsWord && c == '0' && i + 2 < text.Length && text[i + 1] is 'x' or 'X' && char.IsAsciiHexDigit(text[i + 2]))
+            {
+                int end = i + 2;
+                while (end < text.Length && char.IsAsciiHexDigit(text[end]))
+                {
+                    end++;
+                }
+
+                bool endsWord = end == text.Length || !(char.IsLetterOrDigit(text[end]) || text[end] is '_' or '.');
+                if (endsWord && end - i - 2 <= 16)
+                {
+                    long value = unchecked((long)ulong.Parse(text.AsSpan(i + 2, end - i - 2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture));
+                    builder.Append(value < 0 ? $"({value.ToString(CultureInfo.InvariantCulture)})" : value.ToString(CultureInfo.InvariantCulture));
+                    i = end;
+                    continue;
+                }
+            }
+
+            builder.Append(c);
+            i++;
+        }
+
+        return builder.ToString();
+    }
+
     /// <summary>Returns <c>true</c> when this evaluator answers a function of the name (in any case).</summary>
     internal static bool IsScalarFunction(string name) => IsScalarFunction(name.AsSpan());
 
@@ -867,6 +922,26 @@ internal static class SqlScalarExpression
 
         private Literal ReadNumber()
         {
+            // A hexadecimal integer (0x10, 0XFF): SQLite reads it as a 64-bit two's-complement integer, so
+            // 0xFFFFFFFFFFFFFFFF is -1, and refuses one of more than 16 digits. It was read as 0 followed by a word.
+            if (text[_pos] == '0' && _pos + 2 < text.Length && text[_pos + 1] is 'x' or 'X' && char.IsAsciiHexDigit(text[_pos + 2]))
+            {
+                int digits = _pos + 2;
+                int end = digits;
+                while (end < text.Length && char.IsAsciiHexDigit(text[end]))
+                {
+                    end++;
+                }
+
+                if (end - digits > 16 || (end < text.Length && (char.IsAsciiLetterOrDigit(text[end]) || text[end] is '_' or '.')))
+                {
+                    throw new ParseFailure();
+                }
+
+                _pos = end;
+                return new Literal(unchecked((long)ulong.Parse(text.AsSpan(digits, end - digits), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture)));
+            }
+
             int start = _pos;
             bool isReal = false;
             while (_pos < text.Length && (char.IsAsciiDigit(text[_pos]) || text[_pos] == '.'))

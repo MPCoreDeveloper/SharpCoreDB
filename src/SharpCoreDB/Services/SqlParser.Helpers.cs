@@ -367,7 +367,8 @@ public partial class SqlParser
             }
         }
 
-        return string.Join(" ", parts, whereIdx + 1, end - whereIdx - 1);
+        // A hexadecimal literal (WHERE id = 0x2) is read in decimal: the table evaluators take a value as text.
+        return SqlScalarExpression.ReplaceHexIntegerLiterals(string.Join(" ", parts, whereIdx + 1, end - whereIdx - 1));
     }
 
     /// <summary>
