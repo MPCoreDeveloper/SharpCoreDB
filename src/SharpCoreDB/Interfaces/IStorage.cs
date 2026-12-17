@@ -323,6 +323,26 @@ public interface IStorage
     void BufferTombstoneForCommit(string path, long offset) { }
 
     /// <summary>
+    /// Batch sibling of <see cref="BufferTombstoneForCommit(string, long)"/> for a set of records that all
+    /// have the <b>same</b> slot size — 4-byte length prefix + <paramref name="slotSize"/> payload bytes — and
+    /// whose length prefixes the caller has already verified. The commit then knows every marker's value
+    /// (<c>-slotSize</c>) and can write the touched storage pages instead of reading the whole data file back
+    /// to resolve each record's current length (the contiguous fixed-width DELETE fast path validates every
+    /// prefix before it buffers the batch). The default applies the per-offset overload, so storages without
+    /// the batched form stay correct.
+    /// </summary>
+    /// <param name="path">The data file path.</param>
+    /// <param name="offsets">The physical offsets of the records' 4-byte length prefixes.</param>
+    /// <param name="slotSize">The verified stored payload length (prefix excluded).</param>
+    void BufferTombstonesForCommit(string path, long[] offsets, int slotSize)
+    {
+        for (int i = 0; i < offsets.Length; i++)
+        {
+            BufferTombstoneForCommit(path, offsets[i]);
+        }
+    }
+
+    /// <summary>
     /// Bulk <see cref="TombstoneRecord"/>: marks every listed record offset as deleted. The default
     /// implementation applies <see cref="TombstoneRecord"/> per offset (for alternative/mock
     /// <see cref="IStorage"/> implementations); the real storage backend batches the in-place

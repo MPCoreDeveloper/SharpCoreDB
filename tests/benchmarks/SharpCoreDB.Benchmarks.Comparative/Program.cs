@@ -2241,6 +2241,19 @@ class Program
             var pPayload = insertCmd.CreateParameter(); pPayload.ParameterName = "@payload"; insertCmd.Parameters.Add(pPayload);
             insertCmd.Prepare();
 
+            // Fairness (session 122): the per-row value strings are the arm's INPUT, prebuilt outside the
+            // timed window exactly like the SharpCoreDB arm's prebuilt row lists; the loop only re-binds the
+            // parameters and executes.
+            var insNames = new string[InsertCount];
+            var insEmails = new string[InsertCount];
+            var insPayloads = new string[InsertCount];
+            for (int i = 0; i < InsertCount; i++)
+            {
+                insNames[i] = $"User{i}";
+                insEmails[i] = $"user{i}@test.com";
+                insPayloads[i] = $"payload-{i}";
+            }
+
             var sw = Stopwatch.StartNew();
             for (int batch = 0; batch < InsertCount; batch += BatchSize)
             {
@@ -2249,11 +2262,11 @@ class Program
                 int end = Math.Min(batch + BatchSize, InsertCount);
                 for (int i = batch; i < end; i++)
                 {
-                    pName.Value = $"User{i}";
-                    pEmail.Value = $"user{i}@test.com";
+                    pName.Value = insNames[i];
+                    pEmail.Value = insEmails[i];
                     pAge.Value = 20 + i % 60;
                     pInsScore.Value = i * 0.1;
-                    pPayload.Value = $"payload-{i}";
+                    pPayload.Value = insPayloads[i];
                     insertCmd.ExecuteNonQuery();
                 }
                 tx.Commit();
@@ -2275,7 +2288,19 @@ class Program
             {
                 pReadId.Value = i;
                 using var reader = readCmd.ExecuteReader();
-                reader.Read();
+                if (reader.Read())
+                {
+                    // Phase 5 READ fairness: the row's values are actually consumed. SharpCoreDB's
+                    // ExecuteQuery returns the materialised row, so the SQLite arm has to read its six
+                    // columns too — `reader.Read()` alone only steps onto the row and never touches a
+                    // column value, which made this cell an apples-to-oranges comparison.
+                    _ = reader.GetInt64(0);  // id
+                    _ = reader.GetString(1); // name
+                    _ = reader.GetString(2); // email
+                    _ = reader.GetInt64(3);  // age
+                    _ = reader.GetDouble(4); // score
+                    _ = reader.GetString(5); // data
+                }
             }
             sw.Stop();
             result.ReadTime = sw.Elapsed.TotalSeconds;
@@ -3986,6 +4011,52 @@ class Program
                 SharpCoreDB.Diagnostics.WritePathProfiler.Enable();
             }
 
+            // Fairness (session 122): the per-batch row lists are this arm's INPUT, the same way every other
+            // arm's SQL / DML lists are built once outside the timed window. Building 10,000 dictionaries per
+            // batch inside the region charged the harness's own row construction to the engine's INSERT cell
+            // (and made the engine-allocation diagnostic below include them despite its comment). The SQLite
+            // arm's value strings are prebuilt the same way, so both arms only bind / serialize inside the
+            // window. InsertBatch validates rows in place (defaults / coercion), which is idempotent for these
+            // fully populated, already correctly typed rows.
+            var pkDictBatches = new List<List<Dictionary<string, object>>>();
+            var pkArrayBatches = new List<List<object[]>>();
+            if (!useArrayInsert)
+            {
+                for (int batch = 0; batch < InsertCount; batch += BatchSize)
+                {
+                    int end = Math.Min(batch + BatchSize, InsertCount);
+                    var rows = new List<Dictionary<string, object>>(end - batch);
+                    for (int i = batch; i < end; i++)
+                    {
+                        rows.Add(new Dictionary<string, object>
+                        {
+                            ["id"] = i + 1,
+                            ["name"] = $"User{i}",
+                            [EmailColumn] = $"user{i}@test.com",
+                            ["age"] = 20 + i % 60,
+                            [ScoreColumn] = i * 0.1,
+                            ["data"] = $"payload-{i}",
+                        });
+                    }
+
+                    pkDictBatches.Add(rows);
+                }
+            }
+            else
+            {
+                for (int batch = 0; batch < InsertCount; batch += BatchSize)
+                {
+                    int end = Math.Min(batch + BatchSize, InsertCount);
+                    var arrayRows = new List<object[]>(end - batch);
+                    for (int i = batch; i < end; i++)
+                    {
+                        arrayRows.Add([i + 1, $"User{i}", $"user{i}@test.com", 20 + i % 60, i * 0.1, $"payload-{i}"]);
+                    }
+
+                    pkArrayBatches.Add(arrayRows);
+                }
+            }
+
             var sw = Stopwatch.StartNew();
             // §2.7 instrumentation (2026-09-22, session 3): the fair-PK arm is the tracked-ratio arm and its
             // allocation was only visible through the write-path profiler — whose times are biased under
@@ -4006,7 +4077,6 @@ class Program
             int pkEngineGen0 = 0;
             for (int batch = 0; batch < InsertCount; batch += BatchSize)
             {
-                int end = Math.Min(batch + BatchSize, InsertCount);
                 long pkAllocBefore = GC.GetTotalAllocatedBytes(precise: false);
                 int pkGen0Before = GC.CollectionCount(0);
                 if (useArrayInsert)
@@ -4014,33 +4084,13 @@ class Program
                     // Session 48: the dictionary-free `object[]` + column-order shape, measured with the same
                     // engine-scoped allocation counters (read around the InsertBatch call, so the harness's own
                     // row objects stay excluded) so the two shapes' engine cost is comparable.
-                    var arrayRows = new List<object[]>(end - batch);
-                    for (int i = batch; i < end; i++)
-                    {
-                        arrayRows.Add([i + 1, $"User{i}", $"user{i}@test.com", 20 + i % 60, i * 0.1, $"payload-{i}"]);
-                    }
-
-                    db.InsertBatch("docs", arrayRows, PkColumns);
+                    db.InsertBatch("docs", pkArrayBatches[batch / BatchSize], PkColumns);
                     pkEngineAlloc += GC.GetTotalAllocatedBytes(precise: false) - pkAllocBefore;
                     pkEngineGen0 += GC.CollectionCount(0) - pkGen0Before;
                     continue;
                 }
 
-                var rows = new List<Dictionary<string, object>>(end - batch);
-                for (int i = batch; i < end; i++)
-                {
-                    rows.Add(new Dictionary<string, object>
-                    {
-                        ["id"] = i + 1,
-                        ["name"] = $"User{i}",
-                        [EmailColumn] = $"user{i}@test.com",
-                        ["age"] = 20 + i % 60,
-                        [ScoreColumn] = i * 0.1,
-                        ["data"] = $"payload-{i}",
-                    });
-                }
-
-                db.InsertBatch("docs", rows);
+                db.InsertBatch("docs", pkDictBatches[batch / BatchSize]);
                 pkEngineAlloc += GC.GetTotalAllocatedBytes(precise: false) - pkAllocBefore;
                 pkEngineGen0 += GC.CollectionCount(0) - pkGen0Before;
             }
@@ -4073,11 +4123,15 @@ class Program
                 Console.WriteLine(SharpCoreDB.Diagnostics.WritePathProfiler.Report());
             }
 
-            // READ by PK
+            // READ by PK — phase 5 fairness: ONE parameter dictionary reused and re-bound per read (the
+            // SQLite arm re-binds a prepared parameter; a fresh dictionary per read was harness allocation
+            // charged to this arm).
+            var readParameters = new Dictionary<string, object?> { ["@id"] = 0 };
             sw.Restart();
             for (int i = 1; i <= ReadCount; i++)
             {
-                db.ExecuteQuery("SELECT * FROM docs WHERE id = @id", new Dictionary<string, object?> { ["@id"] = i });
+                readParameters["@id"] = i;
+                db.ExecuteQuery("SELECT * FROM docs WHERE id = @id", readParameters);
             }
 
             sw.Stop();

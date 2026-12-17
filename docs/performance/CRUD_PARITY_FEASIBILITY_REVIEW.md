@@ -201,6 +201,23 @@ After this review the owner authorized starting the plan's first slice on branch
   byte-identical twins).
 - **Phase 5 (harness):** SQLite INSERT and READ now each hold one prepared command built outside the timed
   window (same correction UPDATE/DELETE already had).
+- **Phase 3 follow-up - DELETE commit (engine):** the commit-time tombstone write for a dense batch read the
+  whole data file into a fresh `byte[]` only to resolve each record's length prefix. The verified contiguous
+  fixed-width batch now hands its verified slot size to the commit
+  (`IStorage.BufferTombstonesForCommit(path, offsets, slotSize)` -> `TombstoneRecordsWithSlotSize`), which
+  reads/patches/writes only the touched pages (a page-boundary-straddling marker contributes its slice to
+  each page). Probe: 10k-delete batch allocation **4,398 -> 2,693 KB**; the phase-3 twins test still reopens
+  the uniform-slot path and the generic path to **byte-identical data files**.
+- **READ slice (engine + harness):**
+  - `Table.TrySelectIndexedPointLookup` answers PK lookups directly from the PK B-tree (the simple-SELECT
+    fast path previously refused PK columns and rebuilt/re-parsed the WHERE text around the auto hash
+    index); a missing/tombstoned key still answers empty, non-binary collations keep the legacy route.
+  - `Storage.ReadBytesFrom` fetches a small record (<= 508 B payload) with one pread into a stack buffer and
+    decrypts straight into the returned array (one syscall + one allocation instead of two of each).
+  - Probe: 10k point reads **1,446 -> 1,030 B/read**, 140-153 -> 108-127 ms.
+  - Harness: the SQLite READ arm now reads all six column values per row (`reader.Read()` alone never
+    touches a column value) and the SharpCoreDB READ arm reuses one re-bound parameter dictionary.
+  - Canaries: `PkPointReadFastPathTests` (4).
 
-Evidence and the test list are in `docs/performance/WORKLOG.md` (sessions 118 and 119).
+Evidence and the test list are in `docs/performance/WORKLOG.md` (sessions 118-122).
 

@@ -7304,3 +7304,68 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   column, while SharpCoreDB's `ExecuteQuery` materialises the row); DELETE's remaining gap (0.74×) is no
   longer the payload decrypt — the next suspect is the commit-side tombstone write; phase 2 publication
   (keep both cells side by side, never averaged).
+
+### 2026-12-17 (session 122) — CRUD parity DELETE commit (uniform-slot tombstones) and READ slice (PK fast path, single-pread fetch, fair SQLite READ)
+
+- Session: 122 — autonomous night slice: the DELETE commit-side gap named at the end of session 121, then
+  the first READ cuts. Branch `perf/crud-parity-phase1`.
+- DELETE commit (engine: `Services/Storage.Append.cs`, `Interfaces/IStorage.cs`, `DataStructures/Table.CRUD.cs`):
+  - `Storage.TombstoneRecords`'s dense-batch range fast path read the WHOLE data file into a fresh `byte[]`
+    (RangeMarkerReadLimitBytes, 32 MB) just to resolve each record's current length prefix -- a 14.4 MB
+    large-object allocation per 100k-row DELETE batch. The contiguous fixed-width DELETE fast path has
+    already verified every prefix (phase-3 proof, or the decrypt-verify fallback), so
+    `IStorage.BufferTombstonesForCommit(path, offsets, slotSize)` hands the commit the verified slot size and
+    `TombstoneRecordsWithSlotSize` reads, patches and writes only the touched pages (page read-modify-write;
+    a marker that straddles a page boundary contributes its slice to each page). Byte-for-byte the same
+    markers: the phase-3 twins test compares this path (ascending keys) against the generic whole-file path
+    (descending keys) and still reopens to byte-identical data files.
+  - Probe (temp, removed) on a 20k-row encrypted table, 10k delete batch: allocation per batch
+    **4,398 KB -> 2,693 KB** (-1,705 KB = the whole-file read; the probe file is 1.6 MB, on the 100k-row
+    benchmark table it is ~14 MB). Wall time is noise-dominated on this box.
+- READ slice, engine:
+  - `Table.CRUD.TrySelectIndexedPointLookup` now answers a PK column lookup directly from the PK B-tree.
+    Before, it refused PK columns, so the simple-SELECT fast path rebuilt the WHERE text, re-parsed it,
+    probed the auto hash index, then the PK B-tree. Same outcome: live row from the B-tree position, empty
+    for a missing or tombstoned key (a stale deferred-index entry reads as a tombstone -> null). Non-binary
+    collations keep the legacy route.
+  - `Storage.Append.ReadBytesFrom` fetches a small record (payload <= 508 B) with ONE pread into a stack
+    buffer and decrypts straight into the returned array (one syscall + one allocation instead of two of
+    each); larger records keep the two-read path. A 900-char value still round-trips (canary).
+  - Probe (temp, removed): 10k point reads (encrypted, 100k rows, reused parameter dictionary):
+    **1,446 -> 1,030 B/read**, 140-153 ms -> 108-127 ms.
+- READ slice, harness (`RunSQLite` READ, `RunSharpCoreDBPk` READ in `Program.cs`):
+  - The SQLite READ arm now reads all six column values per row: `reader.Read()` alone never touches a
+    column value, while SharpCoreDB's `ExecuteQuery` returns the materialised row -- the old cell was
+    apples-to-oranges in SQLite's favour.
+  - The SharpCoreDB READ arm reuses ONE parameter dictionary re-bound per read (the SQLite arm re-binds a
+    prepared parameter; a fresh dictionary per read was harness allocation charged to this arm).
+- Tests: new `tests/SharpCoreDB.Tests/PkPointReadFastPathTests.cs` (4, all green): live row + missing key
+  (encrypted and plaintext), deleted key empty + re-insert answers the new row, 900-char value beyond the
+  single-read budget round-trips. Temp probes removed.
+- INSERT harness fairness (same file): the SharpCoreDB INSERT arm built its 10,000 row dictionaries per
+  batch INSIDE the timed window (and therefore also inside the engine-allocation diagnostic's
+  `GC.GetTotalAllocatedBytes` bracket, despite the comment saying row dictionaries were excluded). The
+  per-batch row lists are now built once before the stopwatch starts (the same convention the SQL / DML
+  lists of every other arm follow), and the SQLite INSERT arm's per-row value strings are prebuilt the same
+  way, so both arms only bind / serialize inside the window. `InsertBatch` validates rows in place, which
+  is idempotent for these fully populated, correctly typed rows.
+- `--pk-default-batch` runs (NOISY box, `SHARPCOREDB_WARMUP_REPS=1`, `SHARPCOREDB_BENCH_REPS=3`, warm-up 1):
+  - after phase 3 + uniform tombstones + fair READ arms, before the READ engine cuts: INSERT batch/SQLite
+    0.87x (0.84-0.88); READ 0.52x (0.47-0.54); UPDATE 1.77x (1.52-2.11); DELETE **1.56x (0.97-1.68)** --
+    DELETE moved from 0.74x to ahead of SQLite.
+  - after the READ engine cuts: INSERT 0.68x (0.65-1.10); READ **0.77x (0.51-0.99)**; UPDATE 1.40x
+    (1.24-1.98); DELETE **1.13x (1.02-1.32)**.
+  - The box is NOISY (quiet-machine.ps1: WSearch/SysMain/DiagTrack; shell not elevated), 3 reps only: use
+    the ranges, not the medians, and re-run on a quiet box for quotable cells.
+  - after the PK fast-path regression fix and the INSERT harness fairness correction: INSERT **0.95x
+    (0.91-0.98)**; READ 0.70x (0.68-0.94); UPDATE 1.03x (1.03-1.46); DELETE **1.40x (1.20-1.67)**. The
+    INSERT cell moved from 0.87x to 0.95x once the harness's own row construction left the timed window.
+- Full suite on the final binary: 5,248 total, 0 failed, 0 errors, 1 skipped (378 s). Note: the first run
+  caught a deterministic regression from the PK fast path -- `PrimaryKeyUpdateTests.Update_PrimaryKeyToAFreeKey_MovesTheRow(mode:
+  "page-based")` returned empty because a page-based PK move leaves the PK B-tree without the new key (the
+  hash index has it). The fast path now answers ONLY the happy path (B-tree hit AND a live record read);
+  a B-tree miss, a tombstoned/superseded slot or an undecodable record returns false so the legacy chain
+  answers exactly as before. Re-run after the fix: green.
+- NEXT: INSERT is the remaining sub-1.00x cell (0.68-0.90x, noisy); READ sits at 0.77x (0.51-0.99) with the
+  row materialisation now the dominant cost (dictionary + string materialisation ~1 KB/read); re-run
+  `--pk-default` / `--pk-default-batch` (8 reps) on a quiet elevated box for quotable charts.

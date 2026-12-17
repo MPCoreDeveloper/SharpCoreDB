@@ -5636,12 +5636,31 @@ public partial class Table
 
         if (this.storage is { IsInTransaction: true })
         {
-            // Transactional delete: buffer the physical offsets so the in-place marker is applied
-            // at COMMIT (see DeleteRecordsCore — rollback discards the buffer).
+            // Transactional delete: buffer the physical offsets so the in-place marker is applied at
+            // COMMIT (see DeleteRecordsCore — rollback discards the buffer). Every record this fast path
+            // admits was verified to carry the same stored payload length (FixedSize, plus the GCM overhead
+            // on an encrypted file), so the batch is handed over with that slot size and the commit writes
+            // only the touched pages instead of reading the whole data file back to resolve each length.
             long deleteBufferStart = WritePathProfiler.Stamp();
-            foreach (var position in positions.Where(static position => position >= 0))
+            int storedPayloadLength = layout.FixedSize + (encrypted ? AesGcmEncryption.OverheadSize : 0);
+            var livePositions = new long[count];
+            int liveCount = 0;
+            for (int i = 0; i < count; i++)
             {
-                this.storage.BufferTombstoneForCommit(DataFile, position);
+                if (positions[i] >= 0)
+                {
+                    livePositions[liveCount++] = positions[i];
+                }
+            }
+
+            if (liveCount == count)
+            {
+                this.storage.BufferTombstonesForCommit(DataFile, livePositions, storedPayloadLength);
+            }
+            else if (liveCount > 0)
+            {
+                Array.Resize(ref livePositions, liveCount);
+                this.storage.BufferTombstonesForCommit(DataFile, livePositions, storedPayloadLength);
             }
 
             WritePathProfiler.Add(WritePathProfiler.Stage.EngineWrite, deleteBufferStart);
@@ -5813,12 +5832,57 @@ public partial class Table
     {
         results = [];
 
-        // The PK B-tree is authoritative for primary-key lookups (the PK hash index may be
-        // stale or not built yet); route PK columns through the legacy path.
+        // Primary-key point lookup (CRUD parity READ slice): the PK B-tree is authoritative for PK columns.
+        // The legacy SelectInternal route for `WHERE pk = value` builds the predicate text, re-parses it,
+        // probes the auto hash index, then the PK B-tree, and only a miss falls back to a full scan that
+        // finds nothing. For a live row both indexes resolve the same current position; for a tombstoned or
+        // missing key the result is an empty list either way (the B-tree lookup tolerates stale entries: a
+        // null read). This branch mirrors that outcome directly from the B-tree and skips the text,
+        // auto-hash-index machinery and the dedup/ordering wrappers the legacy chain pays per read.
         if (this.PrimaryKeyIndex >= 0 &&
             string.Equals(column, this.Columns[this.PrimaryKeyIndex], StringComparison.OrdinalIgnoreCase))
         {
-            return false;
+            if (this.ColumnTypes[this.PrimaryKeyIndex] == DataType.String)
+            {
+                var pkCollation = this.PrimaryKeyIndex < this.ColumnCollations.Count
+                    ? this.ColumnCollations[this.PrimaryKeyIndex]
+                    : CollationType.Binary;
+                if (pkCollation != CollationType.Binary)
+                {
+                    return false; // collation-aware lookup keeps the legacy route
+                }
+            }
+
+            var pkKey = value.ToString();
+            if (string.IsNullOrEmpty(pkKey))
+            {
+                return false;
+            }
+
+            var pkSearch = this.Index.Search(pkKey);
+            if (!pkSearch.Found)
+            {
+                // The B-tree does not know the key (e.g. a page-based PK move that updated the hash index
+                // only): let the legacy chain answer instead of reporting an empty result.
+                return false;
+            }
+
+            var pkEngine = GetOrCreateStorageEngine();
+            var pkData = pkEngine.Read(Name, pkSearch.Value);
+            if (pkData == null)
+            {
+                return false; // stale B-tree entry (tombstone / superseded slot): legacy decides
+            }
+
+            bool skipPkRowId = !includeInternalRowId && HasInternalRowId;
+            var pkRow = DeserializeRow(pkData, includeInternalRowId: !skipPkRowId);
+            if (pkRow == null)
+            {
+                return false;
+            }
+
+            results.Add(pkRow);
+            return true;
         }
 
         // Only hash indexes created explicitly via CREATE INDEX are trusted for a direct

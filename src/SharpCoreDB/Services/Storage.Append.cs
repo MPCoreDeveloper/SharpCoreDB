@@ -71,6 +71,11 @@ public partial class Storage
     // commits, after the buffered appends are on disk. Rollback discards the buffer.
     private readonly Dictionary<string, List<long>> bufferedTombstones = new(StringComparer.Ordinal);
 
+    // Commit-time tombstones of a uniform-slot batch (contiguous fixed-width DELETE fast path): the caller
+    // verified every length prefix, so the markers' values are known and the commit need not read the file
+    // back to resolve them. Keyed by (path, slotSize).
+    private readonly Dictionary<(string Path, int SlotSize), List<long>> bufferedUniformTombstones = new();
+
     // Base file length captured at the first buffered operation of the transaction. In-place
     // overwrites are only safe below this boundary (records already flushed to disk); offsets
     // at or above it belong to still-buffered appends and must fall back to append.
@@ -982,6 +987,33 @@ public partial class Storage
         }
     }
 
+    /// <inheritdoc />
+    public void BufferTombstonesForCommit(string path, long[] offsets, int slotSize)
+    {
+        if (offsets is null || offsets.Length == 0)
+        {
+            return;
+        }
+
+        lock (appendLock)
+        {
+            var key = (path, slotSize);
+            if (!bufferedUniformTombstones.TryGetValue(key, out var list))
+            {
+                list = new List<long>(offsets.Length);
+                bufferedUniformTombstones[key] = list;
+            }
+
+            for (int i = 0; i < offsets.Length; i++)
+            {
+                if (offsets[i] >= 0)
+                {
+                    list.Add(offsets[i]);
+                }
+            }
+        }
+    }
+
     /// <summary>
     /// Applies every buffered commit-time tombstone as an in-place negative-prefix marker. Runs
     /// from <see cref="FlushBufferedAppendsAndOverwrites"/> (the commit path) AFTER the buffered
@@ -990,9 +1022,19 @@ public partial class Storage
     /// </summary>
     private void ApplyBufferedTombstones()
     {
-        if (bufferedTombstones.Count == 0)
+        if (bufferedUniformTombstones.Count == 0 && bufferedTombstones.Count == 0)
         {
             return;
+        }
+
+        foreach (var ((path, slotSize), offsets) in bufferedUniformTombstones)
+        {
+            if (offsets.Count == 0)
+            {
+                continue;
+            }
+
+            TombstoneRecordsWithSlotSize(path, offsets, slotSize);
         }
 
         foreach (var (path, offsets) in bufferedTombstones)
@@ -1005,6 +1047,7 @@ public partial class Storage
             TombstoneRecords(path, offsets.ToArray());
         }
 
+        bufferedUniformTombstones.Clear();
         bufferedTombstones.Clear();
     }
 
@@ -1136,6 +1179,158 @@ public partial class Storage
             }
         }
     }
+
+    /// <summary>
+    /// Applies a commit-time tombstone batch whose records all share one verified slot size (4-byte prefix
+    /// + <paramref name="slotSize"/> payload bytes) — the contiguous fixed-width DELETE fast path validated
+    /// every record's length prefix before buffering, so the marker value (<c>-(4 + slotSize)</c>) is known
+    /// without reading the file. Unlike <see cref="TombstoneRecords"/> this never builds the whole-file
+    /// snapshot (a 14.4 MB large-object allocation for the 100k-row benchmark table): it reads each touched
+    /// page, patches the markers' bytes in that page (a marker may straddle a page boundary, so each page
+    /// carries its own slice) and writes the page once — byte-for-byte the markers the general path writes.
+    /// </summary>
+    private void TombstoneRecordsWithSlotSize(string path, List<long> offsets, int slotSize)
+    {
+        if (path.EndsWith(".ovf", StringComparison.OrdinalIgnoreCase))
+        {
+            TombstoneRecords(path, offsets.ToArray()); // overflow arenas keep the general stream path
+            return;
+        }
+
+        int pageSizeInt = this.pageSize > 0 ? this.pageSize : 4096;
+        long pageBytes = pageSizeInt;
+
+        long fileLength;
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return;
+            }
+
+            fileLength = new FileInfo(path).Length;
+        }
+        catch (IOException)
+        {
+            return;
+        }
+
+        if (fileLength <= 0)
+        {
+            return;
+        }
+
+        // The fixed-width path hands offsets over in ascending order; sort defensively so the page walk
+        // stays a linear merge.
+        var sortedOffsets = offsets.ToArray();
+        bool ascending = true;
+        for (int i = 1; i < sortedOffsets.Length; i++)
+        {
+            if (sortedOffsets[i] < sortedOffsets[i - 1])
+            {
+                ascending = false;
+                break;
+            }
+        }
+
+        if (!ascending)
+        {
+            Array.Sort(sortedOffsets);
+        }
+
+        var pages = new SortedSet<long>();
+        for (int i = 0; i < sortedOffsets.Length; i++)
+        {
+            long offset = sortedOffsets[i];
+            if (offset < 0 || offset + 4 > fileLength)
+            {
+                continue;
+            }
+
+            pages.Add((offset / pageBytes) * pageBytes);
+            pages.Add(((offset + 3) / pageBytes) * pageBytes); // a marker can straddle a page boundary
+        }
+
+        if (pages.Count == 0)
+        {
+            return;
+        }
+
+        HashSet<int>? pagesToEvict = this.pageCache != null ? new HashSet<int>() : null;
+        Span<byte> marker = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(marker, -(4 + slotSize));
+        var pageBuffer = new byte[pageSizeInt];
+
+        try
+        {
+            SafeFileHandle readHandle = GetOrOpenReadHandle(path);
+            SafeFileHandle writeHandle = GetOrOpenWriteHandle(path);
+            int offsetIndex = 0;
+
+            foreach (long pageStart in pages)
+            {
+                long pageEnd = pageStart + pageBytes;
+                int writeLength = (int)Math.Min(pageBytes, fileLength - pageStart);
+                if (writeLength <= 0)
+                {
+                    continue;
+                }
+
+                // Skip offsets whose marker ends at or before this page.
+                while (offsetIndex < sortedOffsets.Length && sortedOffsets[offsetIndex] + 4 <= pageStart)
+                {
+                    offsetIndex++;
+                }
+
+                bool touched = false;
+                for (int scan = offsetIndex; scan < sortedOffsets.Length && sortedOffsets[scan] < pageEnd; scan++)
+                {
+                    long offset = sortedOffsets[scan];
+                    int from = (int)Math.Max(offset, pageStart);
+                    int to = (int)Math.Min(offset + 4, pageEnd);
+                    if (to <= from)
+                    {
+                        continue;
+                    }
+
+                    if (!touched)
+                    {
+                        int read = RandomAccess.Read(readHandle, pageBuffer.AsSpan(0, writeLength), pageStart);
+                        if (read < writeLength)
+                        {
+                            Array.Clear(pageBuffer, read, writeLength - read);
+                        }
+
+                        touched = true;
+                    }
+
+                    for (int absolute = from; absolute < to; absolute++)
+                    {
+                        pageBuffer[absolute - (int)pageStart] = marker[absolute - (int)offset];
+                    }
+                }
+
+                if (touched)
+                {
+                    RandomAccess.Write(writeHandle, pageBuffer.AsSpan(0, writeLength), pageStart);
+                    pagesToEvict?.Add(ComputePageId(path, pageStart));
+                }
+            }
+        }
+        catch (IOException)
+        {
+            return;
+        }
+
+        if (pagesToEvict != null)
+        {
+            foreach (var pageId in pagesToEvict)
+            {
+                this.pageCache!.EvictPage(pageId);
+            }
+        }
+    }
+
 
     /// <summary>
     /// Applies commit-time tombstone markers for a batch whose record lengths are already resolved
@@ -1509,6 +1704,7 @@ public partial class Storage
             headerPendingFiles.Clear(); // ✅ Clear pending header markers on rollback
             bufferedFileBaseLengths.Clear();
             bufferedTombstones.Clear(); // Rollback: discard pending commit-time tombstones
+            bufferedUniformTombstones.Clear();
             pendingAppendBytes = 0;
             appendBufferSinceTimestamp = 0;
         }
@@ -1845,16 +2041,41 @@ public partial class Storage
 
         // Read length prefix (4 bytes) — the offset is the physical file offset of the
         // 4-byte length prefix (identical for legacy plaintext and encrypted files).
-        Span<byte> lengthBuffer = stackalloc byte[4];
-        int bytesRead = RandomAccess.Read(handle, lengthBuffer, offset);
-        if (bytesRead < 4) return null;
+        // PERF (CRUD parity READ slice): a small record — the fixed-width point lookup — is fetched with
+        // ONE pread covering prefix + payload (4 + up to 508 bytes on the stack), and on an encrypted file
+        // the frame is decrypted straight into the returned array: one syscall and one allocation instead
+        // of two of each per read. A record that does not fit the budget, or a short read that leaves the
+        // payload incomplete, falls through to the two-read path below unchanged.
+        const int SingleReadMaxPayload = 508;
+        Span<byte> single = stackalloc byte[4 + SingleReadMaxPayload];
+        int singleRead = RandomAccess.Read(handle, single, offset);
+        if (singleRead < 4) return null;
 
-        int length = BinaryPrimitives.ReadInt32LittleEndian(lengthBuffer);
-
+        int length = BinaryPrimitives.ReadInt32LittleEndian(single);
         if (length <= 0 || length > MaxRecordSize) return null;
 
+        if (length <= SingleReadMaxPayload && singleRead >= 4 + length)
+        {
+            if (UseRecordEncryption && FileHasEncryptedHeader(path))
+            {
+                const int nonceAndTag = CryptoConstants.GCM_NONCE_SIZE + CryptoConstants.GCM_TAG_SIZE;
+                int cipherLength = length - nonceAndTag;
+                if (cipherLength < 0)
+                {
+                    return null;
+                }
+
+                var plaintext = new byte[cipherLength];
+                return crypto.TryDecrypt(key, single.Slice(4, length), plaintext) ? plaintext : null;
+            }
+
+            var plain = new byte[length];
+            single.Slice(4, length).CopyTo(plain);
+            return plain;
+        }
+
         byte[] payload = new byte[length];
-        bytesRead = RandomAccess.Read(handle, payload.AsSpan(), offset + 4);
+        int bytesRead = RandomAccess.Read(handle, payload.AsSpan(), offset + 4);
         if (bytesRead != length) return null;
 
         // ✅ Known Issue 1 FIX (opt-in): Per-record AES-256-GCM decryption when the file carries
