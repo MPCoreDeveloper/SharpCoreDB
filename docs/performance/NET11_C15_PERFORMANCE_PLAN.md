@@ -168,3 +168,14 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   B/row, total raw stage allocation 899 → 735 B/row. New `Net11/UlidAllocationTests` canary (≤ 112 B/call;
   measured 104). **Still open:** INSERT `encode`/`hash-index`/`row-locate`/`engine-write` candidates, parser **P2**,
   READ result-row materialization, O(n) legacy JSON rewrite per autocommit insert.
+- 2026-12-17 (session 111): **INSERT `row-locate` presize** (same stage profile;
+  `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §11). Both `ValidateBatchPrimaryKeysUpfront`
+  overloads (`object[][]`, `List<Dictionary<string, object>>`) constructed the upfront PK `HashSet<string>` at
+  default capacity, growing entries/buckets about 11 times for a 10,000-row batch; they now presize to
+  `rows.Length` / `rows.Count`, and the dictionary overload hoists `pkColumn` out of the loop. `row-locate`
+  **6.4 → 1.9 MB over the 10 batches (64 → 20 B/row, −69 %)** in raw and default, total measured raw stage
+  allocation 735 → ~691 B/row. Targeted `InsertBatch`/`StructuredBatchDml`/`DeferredDeleteIndex`/
+  `UlidAllocationTests`: **56 / 0**; full core suite **5,133 / 0 failed / 0 errors / 1 skipped** (358.0 s); gate
+  **PASSED**, 8/8 capability `ok` (raw I 1.08× · R 1.03× · U 0.77× · D 0.72×; default I 1.02× · R 0.94× ·
+  U 0.87× · D 0.92×). **Still open:** INSERT `encode`/`hash-index`/`engine-write` candidates, parser **P2**,
+  READ result-row materialization, O(n) legacy JSON rewrite per autocommit insert.

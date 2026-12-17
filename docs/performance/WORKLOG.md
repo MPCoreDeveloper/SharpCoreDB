@@ -6905,3 +6905,32 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   O(n) legacy JSON rewrite per autocommit insert (batch/transactions recommended; a default-layout change would
   be an owner decision); owner-only items unchanged.
 
+### 2026-12-17 (session 111) — INSERT `row-locate` presize
+
+- Session: 111 — continue the INSERT candidates with the `row-locate` stage (64 B/row in the session-110 profile).
+- Cause: both `ValidateBatchPrimaryKeysUpfront` overloads in `src/SharpCoreDB/DataStructures/Table.CRUD.cs`
+  constructed the upfront PK `HashSet<string>` with `new HashSet<string>()` (default capacity). For a
+  10,000-row batch that grows the entries and buckets arrays through roughly 11 reallocations before keeping
+  only the final set; the dictionary overload also re-read `this.Columns[this.PrimaryKeyIndex]` per row.
+- Changed: both overloads now construct `new HashSet<string>(rows.Length)` / `new HashSet<string>(rows.Count)`;
+  the dictionary overload hoists `pkColumn` out of the loop. Semantics unchanged (same duplicate/null handling,
+  same liveness-aware `IsPrimaryKeyTaken` pass). The final entry + bucket arrays stay (~20 B/row); the PK
+  strings are existing references — the hidden `_rowid` `Ulid.ToString()` returns its `Value` string.
+- Measured (same `SHARPCOREDB_MAIN_PROFILE_INSERT=1 SHARPCOREDB_PHASE_DIAG=1 SHARPCOREDB_BENCH_REPS=1
+  SHARPCOREDB_WARMUP_REPS=1 dotnet run -c Release --no-build --project
+  tests/benchmarks/SharpCoreDB.Benchmarks.Comparative -- --dual-mode` command): `row-locate` **6.4 → 1.9 MB over
+  the 10 batches (64 → 20 B/row, −69 %, B/call 202,176)** in both raw and default arms; total measured raw stage
+  allocation **735 → ~691 B/row**; `validate` 28.2 MB / `validate-only` 9.9 MB / `encode` 18.3 MB / `hash-index`
+  16.5 MB / `engine-write` 19.1 MB raw and 32.6 MB default / `encode-layout` 0 alloc are unchanged.
+- Tests: targeted `InsertBatch`, `StructuredBatchDml`, `DeferredDeleteIndex`, `UlidAllocationTests` via the MTP
+  exe: **56 / 0**. Full core suite through CI's filter (`Category!=Debug&Category!=Manual&Category!=Performance`):
+  **5,133 / 0 failed / 0 errors / 1 skipped** (357.988 s); quiet-machine check NOISY only on the standing
+  `WSearch` finding; `--gate`: **PASSED**, 8/8 capability `ok` — raw I 1.08x - R 1.03x - U 0.77x - D 0.72x;
+  default I 1.02x - R 0.94x - U 0.87x - D 0.92x.
+- Docs: `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §11; `docs/net11/NET11_C15_AUDIT.md` §8.8
+  still-open line + new §8.9; `docs/performance/NET11_C15_PERFORMANCE_PLAN.md` status log.
+- NEXT: remaining INSERT candidates (`encode` 183 B/row, `hash-index` 165 B/row, `engine-write` 191 raw / 326
+  default B/row); parser **P2** (`ToUpperInvariant` copies / deferred-span representation); READ result-row
+  materialization; the O(n) legacy JSON rewrite per autocommit insert (batch/transactions recommended; a
+  default-layout change would be an owner decision); owner-only items unchanged.
+

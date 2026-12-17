@@ -701,7 +701,11 @@ public partial class Table
         if (this.PrimaryKeyIndex < 0)
             return;
 
-        var incomingPks = new HashSet<string>();
+        // Presize to the batch: a default-capacity set grows through ~11 array/bucket reallocations for a
+        // 10,000-row batch, which the INSERT stage profile charged to `row-locate` (~64 B/row). The final
+        // arrays still dominate (~20 B/row); the growth copies and the doubled bucket arrays are what the
+        // capacity removes. Null PKs are skipped below, so only their slots stay unused.
+        var incomingPks = new HashSet<string>(rows.Length);
         for (int i = 0; i < rows.Length; i++)
         {
             var pkValue = rows[i][this.PrimaryKeyIndex];
@@ -747,15 +751,16 @@ public partial class Table
          if (this.PrimaryKeyIndex < 0)
              return;
          
-         // Step 1: Extract all PKs from incoming rows and check for duplicates within batch
-         var incomingPks = new HashSet<string>();
-         
+         // Step 1: Extract all PKs from incoming rows and check for duplicates within batch.
+         // Presize to the batch: see the object[][] overload for the `row-locate` profile behind this.
+         var incomingPks = new HashSet<string>(rows.Count);
+         var pkColumn = this.Columns[this.PrimaryKeyIndex];
+
          for (int i = 0; i < rows.Count; i++)
          {
              var row = rows[i];
-             var pkColumn = this.Columns[this.PrimaryKeyIndex];
              var pkValue = row[pkColumn];
-             
+
 
              // Skip null PKs (null values don't participate in unique constraints)
              if (pkValue == null || pkValue == DBNull.Value)

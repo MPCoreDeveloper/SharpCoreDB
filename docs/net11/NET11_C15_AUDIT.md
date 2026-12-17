@@ -709,7 +709,26 @@ arm with it attributed the path: 10 batches × 10,000 rows, raw `validate` 44.3 
   made.
 - **Tests:** new `Net11/UlidAllocationTests` canary (`Ulid.NewUlid()` ≤ 112 B/call; measured 104 B/call); existing
   `UlidTests`, `LegacyUlidMigrationTests`, `InsertBatchAllocationTests` + new canary **25 / 0**.
-- **Still open (same profile):** `encode` 183 B/row, `hash-index` 165 B/row, `row-locate` 64 B/row (upfront
-  `HashSet<string>` PK keys — presize/cache next), `engine-write` 191 raw / 326 default B/row. Full analysis in
+- **Still open (same profile):** `encode` 183 B/row, `hash-index` 165 B/row, `engine-write` 191 raw / 326 default
+  B/row; `row-locate` 64 B/row was addressed in §8.9. Full analysis in
   `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §11.
+
+### 8.9 INSERT `row-locate` follow-up — presized PK `HashSet` (2026-12-17, session 111)
+
+- **Cause:** the `row-locate` stage (the upfront primary-key probe before the write lock) was 64 B/row in the
+  session-110 INSERT profile. Both `Table.ValidateBatchPrimaryKeysUpfront` overloads (`object[][]` and
+  `List<Dictionary<string, object>>` in `src/SharpCoreDB/DataStructures/Table.CRUD.cs`) created
+  `new HashSet<string>()` with default capacity, so a 10,000-row batch grew the entries/buckets arrays through
+  about 11 reallocations before keeping only the final set. The dictionary overload also re-read
+  `this.Columns[this.PrimaryKeyIndex]` on every row.
+- **Fix:** presize both sets with the batch count (`rows.Length` / `rows.Count`) and hoist `pkColumn` out of the
+  dictionary loop. The final entry + bucket arrays remain (~20 B/row); the PK strings are existing references
+  (the hidden `_rowid` `Ulid.ToString()` returns its `Value` string), so the growth copies and doubled buckets
+  are the whole saving.
+- **Measured (same `SHARPCOREDB_MAIN_PROFILE_INSERT=1` dual-mode run):** `row-locate` **6.4 → 1.9 MB over the
+  10 batches (64 → 20 B/row, −69 %)** in both raw and default arms (`B/call` 202,176 per 10,000-row batch);
+  total measured raw stage allocation 735 → ~691 B/row. `validate`, `validate-only`, `encode`, `hash-index`,
+  `engine-write` and `encode-layout` are unchanged.
+- **Tests:** targeted `InsertBatch`, `StructuredBatchDml`, `DeferredDeleteIndex` and `UlidAllocationTests`:
+  **56 / 0**. Full suite and gate: see the session-111 WORKLOG entry.
 
