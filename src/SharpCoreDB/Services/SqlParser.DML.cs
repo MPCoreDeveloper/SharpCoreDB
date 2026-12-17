@@ -2375,7 +2375,9 @@ public partial class SqlParser
 
         // 2. Parse each JOIN clause, in the text before the first clause that follows the joins
         var joinsEnd = FirstTopLevelKeyword(sql, 0, "WHERE", "GROUP", "HAVING", "ORDER", SqlConstants.LIMIT);
-        var joinPattern = @"((?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?)?\s*JOIN\s+(\w+)(?:\s+(?:AS\s+)?(\w+))?\s+ON\s+(.*?)(?=(?:(?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?)?\s*JOIN\b|$)";
+        // The ON clause is optional: `a CROSS JOIN b`, or a JOIN without ON, pairs every row of each side, as in SQLite.
+        // The pattern required ON, so such a join matched nothing and the statement answered no row.
+        var joinPattern = @"((?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?)?\s*JOIN\s+(\w+)(?:\s+(?:AS\s+)?(\w+))?(?:\s+ON\s+(.*?))?\s*(?=(?:(?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?)?\s*JOIN\b|$)";
         var joinMatches = System.Text.RegularExpressions.Regex.Matches(
             joinsEnd >= 0 ? sql[..joinsEnd] : sql, joinPattern,
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline, TimeSpan.FromSeconds(1));
@@ -2398,8 +2400,10 @@ public partial class SqlParser
 
             var rightRows = joinTable.Select(null, null, true, false);
 
-            // Build condition from ON clause (e.g. "p.order_id = o.id")
-            var condition = BuildOnCondition(onClause);
+            // Build condition from ON clause (e.g. "p.order_id = o.id"); without one, every pair matches.
+            var condition = onClause.Length == 0
+                ? static (Dictionary<string, object> _, Dictionary<string, object> _) => true
+                : BuildOnCondition(onClause);
 
             // Execute the join. The type is compared by prefix: the ON-clause pattern above accepts `LEFT OUTER`,
             // `RIGHT OUTER` and `FULL OUTER` as well as the bare keywords.
