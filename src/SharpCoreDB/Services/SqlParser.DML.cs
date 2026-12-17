@@ -1290,7 +1290,8 @@ public partial class SqlParser
         else if (selectCode.Contains("COUNT(", StringComparison.OrdinalIgnoreCase) ||
                  selectCode.Contains("SUM(", StringComparison.OrdinalIgnoreCase) ||
                  selectCode.Contains("AVG(", StringComparison.OrdinalIgnoreCase) ||
-                 HasMinMaxAggregate(selectCode))
+                 HasMinMaxAggregate(selectCode) ||
+                 GroupsWithoutAggregateItems(parts, fromIdx, selectCode))
             return ExecuteAggregateQuery(selectClause, parts);
 
         // ✅ Handle derived tables (subqueries in FROM): the first token after FROM is "(".
@@ -3649,7 +3650,13 @@ public partial class SqlParser
             selectClause = selectClause.Trim()[8..].TrimStart();
         }
 
-        var items = SqlInPredicate.SplitTopLevelComma(selectClause).Select(static item => AggregateSelectItem.Parse(item.Trim())).ToList();
+        // `*` is each of the table's columns, read from the group's first row: SELECT * … GROUP BY returned every row.
+        var items = SqlInPredicate.SplitTopLevelComma(selectClause)
+            .SelectMany(item => item.Trim() == "*"
+                ? table.Columns.Where(static c => !c.Equals(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase))
+                : [item.Trim()])
+            .Select(static item => AggregateSelectItem.Parse(item))
+            .ToList();
         // An unaliased COUNT(*) is "cnt", as the COUNT(*) fast path names it; an aliased one takes its alias.
         AggregateSelectItem.AssignOutputNames(items, "cnt");
 
@@ -3826,6 +3833,17 @@ public partial class SqlParser
     /// The HAVING clause of an aggregate query: the tokens after HAVING up to ORDER or LIMIT, or <c>null</c> when there
     /// is none.
     /// </summary>
+    /// <summary>
+    /// Whether a SELECT over one table groups (GROUP BY or HAVING) with no aggregate in its select list, so the aggregate
+    /// path must answer it: it went to the plain scan, which ignored both, so <c>SELECT aid FROM b GROUP BY aid</c> came
+    /// back with every row and <c>HAVING MAX(v) = 'q'</c> filtered nothing. A derived table and <c>alias.*</c> keep
+    /// their paths.
+    /// </summary>
+    private static bool GroupsWithoutAggregateItems(string[] parts, int fromIdx, string selectCode) =>
+        (IndexOfKeyword(parts, "GROUP") > fromIdx || IndexOfKeyword(parts, "HAVING") > fromIdx) &&
+        fromIdx + 1 < parts.Length && !parts[fromIdx + 1].StartsWith('(') &&
+        !SqlInPredicate.SplitTopLevelComma(selectCode).Exists(static item => item.Trim().EndsWith(".*", StringComparison.Ordinal));
+
     private static string? ReadHavingClause(string[] parts)
     {
         var havingIdx = IndexOfKeyword(parts, "HAVING");
@@ -3877,33 +3895,15 @@ public partial class SqlParser
         return table.MatchesPredicate(row, condition);
     }
 
-    /// <summary>One aggregate over a group's rows, with SQL's NULL rules: NULLs are skipped, and SUM, AVG, MAX and MIN
-    /// of no values are NULL.</summary>
-    private static object? HavingAggregate(string function, string? column, List<Dictionary<string, object>> rows)
-    {
-        if (column is null)
-            return (long)rows.Count;
-
-        var values = rows
-            .Select(r => r.TryGetValue(column, out var v) ? v : null)
-            .Where(v => v is not null and not DBNull)
-            .ToList();
-
-        if (function.Equals("COUNT", StringComparison.OrdinalIgnoreCase))
-            return (long)values.Count;
-
-        if (values.Count == 0)
-            return null;
-
-        var numbers = values.Select(v => Convert.ToDecimal(v, System.Globalization.CultureInfo.InvariantCulture)).ToList();
-        return function.ToUpperInvariant() switch
-        {
-            "SUM" => numbers.Sum(),
-            "AVG" => numbers.Average(),
-            "MAX" => numbers.Max(),
-            _ => numbers.Min(),
-        };
-    }
+    /// <summary>One aggregate over a group's rows, as the select list computes it: NULLs are skipped, SUM, AVG, MAX and MIN
+    /// of no values are NULL, and MAX and MIN keep the value they pick. Every value was converted to a number, so
+    /// <c>HAVING MAX(v) > 'p'</c> over text failed with a FormatException.</summary>
+    private static object? HavingAggregate(string function, string? column, List<Dictionary<string, object>> rows) =>
+        AggregateValues.Compute(
+            function.ToUpperInvariant(),
+            column is null ? null : r => r.TryGetValue(column, out var v) ? v : null,
+            distinct: false,
+            rows);
 
     /// <summary>
     /// Tracks column usage for statistics and optimization.
