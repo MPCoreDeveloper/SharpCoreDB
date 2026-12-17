@@ -320,7 +320,12 @@ chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule
   shipped type, so it stays a `record` hierarchy. See `docs/net11/UNION_TYPES_DESIGN.md`.
 - ✅ **HNSW diagnostics** — `HnswIndex` implements `IVectorDiagnosable`, so every engine (flat, HNSW, DiskANN)
   reports the beam, the nodes it visited and the distances it computed.
-- ⬜ A sealed-artifact **store** (the reader verifies; nothing persists the shards yet)
+- ✅ **Sealed-artifact store** — verified shipped (audit #11, session 106): `IArtifactStore` / `LocalFileStore` persist
+  components (range reads, path re-normalization), `ShardWriter.Seal` writes every component into the store and
+  `SealedArtifact.PublishManifest` publishes `manifest.json` last, and `OpenShard.Open` re-verifies the manifest and
+  component hashes on read (a sealed-only artifact is refused). Covered by `ArtifactStoreTests`, `ShardWriterTests`,
+  `ShardRoundTripTests`, `ShardLexicalTests`, `ShardGraphTests` and `ShardProbeTests`; VectorSearch suite 372/0.
+  Not included (separate follow-ups): catalog/GC, tenant-scope prefixing beyond the store root, remote stores.
 
 ### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.12)
 >> **Branch model:** **`master` is the net11.0 / C# 15 line** (promoted 2026-10-10 —
