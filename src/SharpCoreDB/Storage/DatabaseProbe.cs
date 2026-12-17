@@ -26,6 +26,9 @@ public static class DatabaseProbe
     /// <summary>Length of the single-file header, in bytes.</summary>
     private const int HeaderSize = 512;
 
+    /// <summary>Bytes read from a directory metadata file to recognise plaintext JSON without decrypting it.</summary>
+    private const int JsonProbeLength = 256;
+
     /// <summary>
     /// Identifies <paramref name="path"/> as a SharpCoreDB database, a foreign file, or nothing at all.
     /// </summary>
@@ -147,34 +150,108 @@ public static class DatabaseProbe
     }
 
     /// <summary>
-    /// True when the file's first non-whitespace byte opens a JSON object, which is how plaintext metadata is stored.
+    /// True when the file starts as a JSON object, which is how plaintext metadata is stored.
     /// </summary>
     /// <param name="path">Path of the metadata file.</param>
     /// <returns><c>true</c> for plaintext metadata.</returns>
     private static bool LooksLikeJson(string path)
     {
-        Span<byte> head = stackalloc byte[16];
+        Span<byte> head = stackalloc byte[JsonProbeLength];
         try
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1);
             int read = stream.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
-            foreach (var value in head[..read])
-            {
-                if (value is (byte)' ' or (byte)'\r' or (byte)'\n' or (byte)'\t')
-                {
-                    continue;
-                }
-
-                return value == (byte)'{';
-            }
-
-            return false;
+            return LooksLikeJsonObjectPrefix(head[..read]);
         }
         catch (IOException)
         {
             return false;
         }
     }
+
+    /// <summary>
+    /// Recognises the start of a JSON object in a probe window. A single leading <c>{</c> is not enough:
+    /// an encrypted AES-GCM frame starts with a random 12-byte nonce, and one in 256 nonces starts with
+    /// <c>0x7B</c> (<c>{</c>) — that made an encrypted directory database report <c>IsEncrypted = false</c>
+    /// on Linux and macOS CI. Requiring the object's first key syntax (<c>{"key":</c>) or an empty object
+    /// (<c>{}</c>) makes random ciphertext indistinguishable from plaintext JSON with negligible probability.
+    /// </summary>
+    /// <param name="bytes">The prefix read from the metadata file.</param>
+    /// <returns><c>true</c> when the prefix is a JSON object start.</returns>
+    internal static bool LooksLikeJsonObjectPrefix(ReadOnlySpan<byte> bytes)
+    {
+        int index = 0;
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+        {
+            index = 3;
+        }
+
+        while (index < bytes.Length && IsJsonWhitespace(bytes[index]))
+        {
+            index++;
+        }
+
+        if (index >= bytes.Length || bytes[index++] != (byte)'{')
+        {
+            return false;
+        }
+
+        while (index < bytes.Length && IsJsonWhitespace(bytes[index]))
+        {
+            index++;
+        }
+
+        if (index >= bytes.Length)
+        {
+            return false;
+        }
+
+        if (bytes[index] == (byte)'}')
+        {
+            return true;
+        }
+
+        if (bytes[index] != (byte)'"')
+        {
+            return false;
+        }
+
+        index++;
+        while (index < bytes.Length)
+        {
+            byte value = bytes[index++];
+            if (value == (byte)'"')
+            {
+                while (index < bytes.Length && IsJsonWhitespace(bytes[index]))
+                {
+                    index++;
+                }
+
+                return index < bytes.Length && bytes[index] == (byte)':';
+            }
+
+            if (value == (byte)'\\')
+            {
+                if (index >= bytes.Length)
+                {
+                    return false;
+                }
+
+                index++;
+                continue;
+            }
+
+            if (value < 0x20)
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsJsonWhitespace(byte value) =>
+        value is (byte)' ' or (byte)'\r' or (byte)'\n' or (byte)'\t';
 }
 
 /// <summary>
