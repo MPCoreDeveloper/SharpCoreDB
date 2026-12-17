@@ -3986,36 +3986,98 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     {
         ArgumentNullException.ThrowIfNull(setOp);
 
-        var leftRows = ExecuteSelect(setOp.Left);
-        var rightRows = ExecuteSelect(setOp.Right);
+        // The arms are matched by position, as SQLite matches them, and the result takes the first arm's column names.
+        // They were matched by name: the rows of `SELECT aid FROM b UNION SELECT id FROM a` were compared with their
+        // names (aid:1 is not id:1), so every right-hand row was kept, as a NULL under `aid`; `UNION SELECT 9` was
+        // dropped; INTERSECT found nothing in common and EXCEPT removed nothing.
+        var combined = ExecuteSelect(setOp.Left);
+        var arity = setOp.Left.Columns.Exists(static c => c.IsWildcard) ? (int?)null : setOp.Left.Columns.Count;
+        var names = combined.Count > 0 ? combined[0].Keys.ToList() : null;
 
-        static string RowKey(Dictionary<string, object> row) =>
-            string.Join("|", row.OrderBy(static kv => kv.Key).Select(static kv => $"{kv.Key}:{kv.Value}"));
-
-        List<Dictionary<string, object>> combined = setOp.Operation switch
+        var arms = new List<(SetOperationType Operation, SelectNode Arm)> { (setOp.Operation, setOp.Right) };
+        arms.AddRange(setOp.FollowingArms);
+        foreach (var (operation, arm) in arms)
         {
-            SetOperationType.UnionAll => [.. leftRows, .. rightRows],
-            SetOperationType.Union => [.. leftRows.Concat(rightRows)
-                .GroupBy(RowKey)
-                .Select(static g => g.First())],
-            SetOperationType.Intersect => [.. leftRows
-                .Where(l => rightRows.Any(r => RowKey(l) == RowKey(r)))],
-            SetOperationType.Except => [.. leftRows
-                .Where(l => !rightRows.Any(r => RowKey(l) == RowKey(r)))],
-            _ => throw new NotSupportedException($"Set operation '{setOp.Operation}' is not supported.")
-        };
+            var armRows = ExecuteSelect(arm);
+            var armArity = arm.Columns.Exists(static c => c.IsWildcard) ? (int?)null : arm.Columns.Count;
+            if (arity is not null && armArity is not null && arity != armArity)
+            {
+                throw new InvalidOperationException(
+                    $"SELECTs to the left and right of {SetOperationKeyword(operation)} do not have the same number of result columns");
+            }
 
-        combined = ApplyOrderBy(combined, setOp.OrderBy);
+            names ??= armRows.Count > 0 ? armRows[0].Keys.ToList() : null;
+            if (names is not null)
+            {
+                armRows = [.. armRows.Select(row => RenameByPosition(row, names))];
+            }
+
+            combined = CombineSetOperation(operation, combined, armRows);
+        }
+
+        combined = ApplyOrderBy(combined, setOp.OrderBy, rowsAreProjected: true);
         combined = ApplyWindowing(combined, setOp.Offset, setOp.Limit);
 
         return combined;
     }
 
+    private static string SetOperationKeyword(SetOperationType operation) => operation switch
+    {
+        SetOperationType.UnionAll => "UNION ALL",
+        SetOperationType.Intersect => "INTERSECT",
+        SetOperationType.Except => "EXCEPT",
+        _ => "UNION",
+    };
+
+    /// <summary>The row's values, in order, under <paramref name="names"/>: an arm's columns as the first arm names them.</summary>
+    private static Dictionary<string, object> RenameByPosition(Dictionary<string, object> row, List<string> names)
+    {
+        var renamed = new Dictionary<string, object>(names.Count, StringComparer.OrdinalIgnoreCase);
+        int i = 0;
+        foreach (var value in row.Values)
+        {
+            if (i >= names.Count)
+            {
+                break;
+            }
+
+            renamed[names[i++]] = value;
+        }
+
+        return renamed;
+    }
+
+    /// <summary>
+    /// Combines the result so far with one more arm. UNION, INTERSECT and EXCEPT answer distinct rows, compared as
+    /// SELECT DISTINCT compares them (a NULL equals a NULL, 1 equals 1.0 but not '1'); UNION ALL keeps every row.
+    /// </summary>
+    private static List<Dictionary<string, object>> CombineSetOperation(
+        SetOperationType operation,
+        List<Dictionary<string, object>> left,
+        List<Dictionary<string, object>> right)
+    {
+        switch (operation)
+        {
+            case SetOperationType.UnionAll:
+                return [.. left, .. right];
+            case SetOperationType.Union:
+                return SqlParser.RemoveDuplicateRows([.. left, .. right]);
+            case SetOperationType.Intersect:
+            case SetOperationType.Except:
+                var rightKeys = new HashSet<string>(right.Select(SqlParser.DistinctRowKey), StringComparer.Ordinal);
+                var keep = operation == SetOperationType.Intersect;
+                return SqlParser.RemoveDuplicateRows([.. left.Where(row => rightKeys.Contains(SqlParser.DistinctRowKey(row)) == keep)]);
+            default:
+                throw new NotSupportedException($"Set operation '{operation}' is not supported.");
+        }
+    }
+
     private List<Dictionary<string, object>> ResolveSourceRows(FromNode? from, List<ColumnNode> columns)
     {
+        // A SELECT without FROM reads one row, as in SQLite: `SELECT 9` as an arm of a UNION answered nothing.
         if (from is null)
         {
-            return [];
+            return [new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)];
         }
 
         List<Dictionary<string, object>> result;
@@ -4668,6 +4730,26 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
                 })];
             }
 
+            // One table, no join: its rows carry each column bare and qualified (`id, a.id, name, a.name`), so `SELECT *`
+            // with an IN subquery, or as an arm of a UNION, answered every column twice. The bare columns are the row.
+            // A select with no columns at all (an internal shape, not SQL) keeps the row as it is.
+            if (from is { Subquery: null, Joins.Count: 0 } && columns.Exists(static c => c.IsWildcard))
+            {
+                return [.. rows.Select(static row =>
+                {
+                    var bare = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var (key, value) in row)
+                    {
+                        if (!key.Contains('.', StringComparison.Ordinal))
+                        {
+                            bare[key] = value;
+                        }
+                    }
+
+                    return bare.Count > 0 ? bare : new Dictionary<string, object>(row, StringComparer.OrdinalIgnoreCase);
+                })];
+            }
+
             return [.. rows.Select(static row => new Dictionary<string, object>(row, StringComparer.OrdinalIgnoreCase))];
         }
 
@@ -4989,7 +5071,16 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         return EvaluateCondition(binary, row) ? 1L : 0L;
     }
 
-    private static List<Dictionary<string, object>> ApplyOrderBy(List<Dictionary<string, object>> rows, OrderByNode? orderBy)
+    /// <param name="rows">The rows to sort.</param>
+    /// <param name="orderBy">The ORDER BY clause.</param>
+    /// <param name="rowsAreProjected">
+    /// Whether <paramref name="rows"/> are already the result columns, in order, as a compound SELECT's are: an ORDER BY
+    /// position (<c>ORDER BY 2</c>) then names the row's column at that position. It was read as the constant 2.
+    /// </param>
+    private static List<Dictionary<string, object>> ApplyOrderBy(
+        List<Dictionary<string, object>> rows,
+        OrderByNode? orderBy,
+        bool rowsAreProjected = false)
     {
         if (orderBy?.Items.Count is not > 0)
         {
@@ -5002,7 +5093,9 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         for (int i = 0; i < orderBy.Items.Count; i++)
         {
             var item = orderBy.Items[i];
-            var key = OrderKeySelector(item);
+            var key = rowsAreProjected && item.OrdinalPosition is int position
+                ? row => position >= 1 && position <= row.Count ? row.ElementAt(position - 1).Value : null
+                : OrderKeySelector(item);
             if (i == 0)
             {
                 ordered = item.IsAscending

@@ -193,7 +193,8 @@ public sealed partial class SqlToStringVisitor
     {
         var left = node.Left.Accept(this);
         var right = node.Right.Accept(this);
-        var opKeyword = node.Operation switch
+
+        static string Keyword(SetOperationType operation) => operation switch
         {
             SetOperationType.Union => "UNION",
             SetOperationType.UnionAll => "UNION ALL",
@@ -202,7 +203,11 @@ public sealed partial class SqlToStringVisitor
             _ => "UNION",
         };
 
-        var result = $"{left} {opKeyword} {right}";
+        var result = $"{left} {Keyword(node.Operation)} {right}";
+        foreach (var (operation, arm) in node.FollowingArms)
+        {
+            result += $" {Keyword(operation)} {arm.Accept(this)}";
+        }
 
         if (node.OrderBy?.Items.Count > 0)
         {
