@@ -4,7 +4,13 @@
 **Date:** 2026-12-17  
 **Baseline reviewed:** `v2.3.13` (`7d6b6e23`)  
 **Scope:** `SharpCoreDB` at-rest formats, key wrapping, backups, user credentials, server authentication and signing surfaces  
-**Related:** [`../scdb/ENCRYPTION.md`](../scdb/ENCRYPTION.md), [`../DATABASE_FILES.md`](../DATABASE_FILES.md), [`../scdb/PRODUCTION_GUIDE.md`](../scdb/PRODUCTION_GUIDE.md)
+**Related:** [`../scdb/ENCRYPTION.md`](../scdb/ENCRYPTION.md), [`../DATABASE_FILES.md`](../DATABASE_FILES.md), [`../scdb/PRODUCTION_GUIDE.md`](../scdb/PRODUCTION_GUIDE.md)  
+**Origin:** raised in a presentation by **HSV Consulting — https://www.hvs-consulting.de/** on
+cryptographic agility and hybrid cryptography, explaining why it is urgent now with AI attack
+vectors: AI-assisted discovery, code/protocol analysis, fuzzing and exploit generation shorten
+the window from a weakness becoming known to it being exploited, on top of harvest-now-decrypt-later
+and the post-quantum transition. The response must be a fast policy/suite swap and migration,
+not a storage rewrite. Tracked in [#767](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/767).
 
 ## 1. Executive summary
 
