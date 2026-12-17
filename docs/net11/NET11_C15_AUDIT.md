@@ -340,7 +340,7 @@ build-enforced fact.
 | 8 | Build hygiene: nested `Directory.Build.props` import, drop no-op properties, hoist `stackalloc` (§4.6) | minutes | 274 warnings drop without touching code semantics | `dotnet build` warning count; property check |
 | 9 | `SearchValues<char>` / `FrozenSet` / `SearchValues<byte>` in parser fast paths (§4.3, §4.5) | hours | candidates; small sets so must be measured, fits P1/P2 | allocation/timing canary red→green; gate |
 | 10 | **Backup integrity** (roadmap v2.4: "checksum + test-restore") | 1–2 days | far closer than it sounds: `DatabaseBackupInfo` (`DatabaseBackupService.cs:26-34`) has `SizeBytes` but no hash; restore already reopens the database and reports `Validated` (`DatabaseRestoreInfo:41-49`). Add a SHA-256 per backup payload to the manifest, verify it before replacing the live path, and add an explicit `verifyOnly`/test-restore that restores to a temp dir and opens it | corrupt a byte in a backup → restore refuses with a checksum error; existing backup tests stay green |
-| 11 | Sealed-artifact **store** (roadmap `⬜`) | days | reader and writer exist (`ShardWriter.cs`, `SealedArtifact.cs`, `OpenShard.cs`, `ArtifactVerifier.cs`); the missing piece is persistence of shards — a real feature, not a quick hit | plan its own spec |
+| 11 | Sealed-artifact **store** (roadmap `⬜`) | days | *actually already shipped* (§8.4, session 106): `IArtifactStore` / `LocalFileStore` persist components, `ShardWriter.Seal` + `SealedArtifact.PublishManifest` write them, `OpenShard.Open` re-verifies them — docs drift, no code needed | verified shipped; see §8.4 |
 
 ### 6.3 Roadmap items that are **not** low-hanging (so they do not get picked by mistake)
 
@@ -441,7 +441,7 @@ Quick hits 1–8 from §6.2 are implemented — 1–5 and 7–9 in the sessions 
 | 8 | Build hygiene (props import, no-op properties, stackalloc) | ✅ done | `src/SharpCoreDB/Directory.Build.props:6`; `SharpCoreDB.csproj:38-41`; `Storage.Append.cs:1352-1353`; engine warnings 274 → 48 |
 | 9 | `SearchValues` / `FrozenSet` candidates | ✅ done (session 103) | §8.1 — static `SearchValues<char>` sets, `FrozenSet<string>` with span alternate lookups; probe: `IsKnown` 36 → 0 B/call, `TryCreate` 1,600 → 144 B/call, plain unquote 32 → 0 B/call; follow-up §8.2 — parser cache capacity gates (O(1) Interlocked counter): `FindUnknownCall` 42.6 → 1.77 µs, `TryParse` 23.7 → 1.31 µs |
 | 10 | Backup integrity | ✅ done (session 105) | §8.3 — `contentSha256` in the manifest, verified before restore/reconstruct touches live data; `VerifyAsync` / REST `backup/verify` / gRPC `VerifyBackup` / client `VerifyBackupAsync` test-restore; corrupted payload → `BackupIntegrityException` |
-| 11 | Sealed-artifact store | ⬜ open | roadmap `⬜` |
+| 11 | Sealed-artifact store | ✅ verified shipped (session 106) | §8.4 — `IArtifactStore`/`LocalFileStore` + `ShardWriter.Seal` + `SealedArtifact.PublishManifest` + `OpenShard.Open` already exist; roadmap text was stale, VectorSearch suite 372/0 |
 
 Not touched on purpose: the parser `ToUpperInvariant` copies (P2, structural), `Aes.EncryptKeyWrap` (format change),
 SIMD lane APIs / VNNI (no target), memory safety preview (needs `LangVersion preview`).
@@ -566,3 +566,32 @@ Compatibility Smoke job. Integration suite **524 / 0 failed**; core suite **4,25
 (4,255 + 1 client test); `SharpCoreDB.CI.slnf` build 0 errors; gate **PASSED on the first run**, 8/8 capability
 `ok` — raw INSERT 1.02× · raw READ 1.13× · raw UPDATE 0.81× · raw DELETE 0.85× · default INSERT 1.04× ·
 default READ 1.05× · default UPDATE 0.78× · default DELETE 0.97×.
+
+### 8.4 Audit #11 — sealed-artifact store: already shipped; docs drift only (2026-12-17, session 106)
+
+The roadmap bullet said "A sealed-artifact **store** (the reader verifies; nothing persists the shards yet)" and the
+audit repeated it. Source + tests show the store shipped in the 2.2–2.3 artifact round: this item needed no code,
+only the status sync.
+
+- **Store contract + local implementation**: `Store/IArtifactStore.cs` is a range-capable component store
+  (`PutComponent`, `GetComponent(path, ByteRange?)`, `HeadComponent`, `Exists`); keys are normalized
+  artifact-relative component paths, and the remarks make tenant/scope prefixing the implementation's job rather
+  than a content hash. `Store/LocalFileStore.cs` roots it at a directory, re-normalizes every path through
+  `ArtifactVerifier.NormalizeComponentPath` (`Resolve`) and reads byte ranges with `FileStream.Seek` + `ReadExactly`.
+- **Writing and publishing**: `Artifacts/ShardWriter.Seal(BuildSpec, ArtifactBuildPlan, IArtifactStore)` writes each
+  component into the store and returns `SealedArtifact` (manifest + component paths);
+  `SealedArtifact.PublishManifest(store)` publishes the canonical manifest (`manifest.json`,
+  `ArtifactComponentPaths.Manifest`) **last**, so its presence is the completeness marker. `ArtifactVerifier`
+  validates manifest bytes and component SHA-256/length (`VerifyManifestBytes`, `VerifyComponent`).
+- **Reading**: `OpenShard.Open(store, artifactId, limits?, capabilities?)` reads the manifest from the store,
+  validates it against the artifact id and verifies every component before serving a chunk, lexical/vector-graph
+  candidate or probe; a sealed-only (manifest not published) artifact, a truncated component or a lying manifest is
+  refused with `ArtifactException`; limits and capabilities are enforced too.
+- **Tests** (all on `LocalFileStore` through `ShardTestData`): `ArtifactStoreTests` (local store round-trip + range
+  read, traversal refusal), `ShardWriterTests` (11 validation cases), `ShardRoundTripTests` (seal → publish → open,
+  sealed-only refusal, tampered/lying manifest refusal, limits, capabilities), `ShardLexicalTests`, `ShardGraphTests`,
+  `ShardProbeTests`; `SharpCoreDB.VectorSearch.Tests` **372 / 0 failed** (2026-12-17, session 106).
+- **Not part of the store (separate follow-ups)**: a catalog/GC of logical versions, tenant/scope-prefixed store
+  implementations beyond the store root, and remote stores (`SharpCoreDB.Backup` / remote backup targets remain
+  roadmap items).
+
