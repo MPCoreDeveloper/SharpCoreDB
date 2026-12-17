@@ -4135,7 +4135,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             return aggregated;
         }
 
-        sourceRows = ApplyOrderBy(sourceRows, selectNode.OrderBy);
+        sourceRows = ApplyOrderBy(sourceRows, selectNode.OrderBy, keyFor: item => AliasOrderKey(item, selectNode.Columns));
 
         // SELECT DISTINCT compares the projected rows: the source rows were compared whole, so SELECT DISTINCT aid FROM b
         // kept a row for every (aid, v) pair. The rows are sorted first, so the first of each set of duplicates is kept in
@@ -5561,10 +5561,12 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     /// Whether <paramref name="rows"/> are already the result columns, in order, as a compound SELECT's are: an ORDER BY
     /// position (<c>ORDER BY 2</c>) then names the row's column at that position. It was read as the constant 2.
     /// </param>
+    /// <param name="keyFor">The key of an item it answers (else <see langword="null"/>), before the item's own.</param>
     private static List<Dictionary<string, object>> ApplyOrderBy(
         List<Dictionary<string, object>> rows,
         OrderByNode? orderBy,
-        bool rowsAreProjected = false)
+        bool rowsAreProjected = false,
+        Func<OrderByItem, Func<Dictionary<string, object>, object?>?>? keyFor = null)
     {
         if (orderBy?.Items.Count is not > 0)
         {
@@ -5579,7 +5581,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             var item = orderBy.Items[i];
             var key = rowsAreProjected && item.OrdinalPosition is int position
                 ? row => position >= 1 && position <= row.Count ? row.ElementAt(position - 1).Value : null
-                : OrderKeySelector(item);
+                : keyFor?.Invoke(item) ?? OrderKeySelector(item);
             if (i == 0)
             {
                 ordered = item.IsAscending
@@ -5595,6 +5597,24 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         }
 
         return [.. ordered];
+    }
+
+    /// <summary>
+    /// The sort key of an ORDER BY item that names a select-list alias of an expression (a subquery, a CASE), which the
+    /// source rows do not hold: the expression's value for the row. The item read a column no row has, so every row
+    /// had the same key and `ORDER BY n DESC, id` sorted by id alone. A name the row holds stays the column's.
+    /// </summary>
+    private Func<Dictionary<string, object>, object?>? AliasOrderKey(OrderByItem item, List<ColumnNode> columns)
+    {
+        if (item.Expression is not null || item.OrdinalPosition is not null || !string.IsNullOrWhiteSpace(item.Column.TableAlias) ||
+            columns.Find(c => c.Expression is not null &&
+                              string.Equals(c.Alias, item.Column.ColumnName, StringComparison.OrdinalIgnoreCase)) is not { } aliased)
+        {
+            return null;
+        }
+
+        var name = item.Column.ColumnName;
+        return row => SqlParser.RowHasKey(row, name) ? GetValue(row, item.Column) : EvaluateExpression(aliased.Expression!, row);
     }
 
     /// <summary>The sort key of an ORDER BY item: its expression's value (<c>LENGTH(name)</c>), else the column's.</summary>
