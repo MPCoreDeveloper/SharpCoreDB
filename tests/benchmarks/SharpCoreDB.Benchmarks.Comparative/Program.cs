@@ -2725,7 +2725,90 @@ class Program
             UpdateOpsPerSec = MedianOps(runs.Select(r => r.UpdateOpsPerSec)),
             DeleteOpsPerSec = MedianOps(runs.Select(r => r.DeleteOpsPerSec)),
             SqlitePragmas = sqlitePragmas,
+            PerRep = PerRepRows(runs),
         };
+
+    /// <summary>
+    /// The per-rep rows an archive stores beside the median (CRUD parity plan phase 0): a median and a
+    /// rep count do not let a reader reconstruct a single measured rep, which is how one collapsed rep
+    /// stayed invisible. Additive and additive-only: older archives default-deserialize
+    /// <see cref="BenchmarkResult.PerRep"/> to null.
+    /// </summary>
+    static List<RepRow> PerRepRows(IReadOnlyList<BenchmarkResult> runs)
+    {
+        var rows = new List<RepRow>(runs.Count);
+        for (int i = 0; i < runs.Count; i++)
+        {
+            rows.Add(RepRowOf(runs[i], i + 1));
+        }
+
+        return rows;
+    }
+
+    /// <summary>One measured rep as its archive row (1-based rep index).</summary>
+    static RepRow RepRowOf(BenchmarkResult run, int rep) =>
+        new()
+        {
+            Rep = rep,
+            InsertOpsPerSec = run.InsertOpsPerSec,
+            ReadOpsPerSec = run.ReadOpsPerSec,
+            UpdateOpsPerSec = run.UpdateOpsPerSec,
+            DeleteOpsPerSec = run.DeleteOpsPerSec,
+        };
+
+    /// <summary>
+    /// The paired report an archive stores beside the two arms' medians (plan phase 0): every paired rep
+    /// row (both arms' ops/sec plus the four per-rep ratios A/B) and the median/min/max of each phase's
+    /// ratios — the same spread the console prints, so a range that straddles 1,00x is visible in the
+    /// archive rather than only in a terminal that was scrolled past.
+    /// </summary>
+    static PairedReport BuildPairedReport(
+        string armA, string armB, IReadOnlyList<BenchmarkResult> runsA, IReadOnlyList<BenchmarkResult> runsB)
+    {
+        int reps = Math.Min(runsA.Count, runsB.Count);
+        var report = new PairedReport { ArmA = armA, ArmB = armB, Reps = reps };
+        var insertRatios = new List<double>(reps);
+        var readRatios = new List<double>(reps);
+        var updateRatios = new List<double>(reps);
+        var deleteRatios = new List<double>(reps);
+
+        for (int i = 0; i < reps; i++)
+        {
+            var a = runsA[i];
+            var q = runsB[i];
+            double ratioInsert = PairedRatio(a.InsertOpsPerSec, q.InsertOpsPerSec);
+            double ratioRead = PairedRatio(a.ReadOpsPerSec, q.ReadOpsPerSec);
+            double ratioUpdate = PairedRatio(a.UpdateOpsPerSec, q.UpdateOpsPerSec);
+            double ratioDelete = PairedRatio(a.DeleteOpsPerSec, q.DeleteOpsPerSec);
+            insertRatios.Add(ratioInsert);
+            readRatios.Add(ratioRead);
+            updateRatios.Add(ratioUpdate);
+            deleteRatios.Add(ratioDelete);
+            report.Rows.Add(new PairedRepRow
+            {
+                Rep = i + 1,
+                A = RepRowOf(a, i + 1),
+                B = RepRowOf(q, i + 1),
+                InsertRatio = ratioInsert,
+                ReadRatio = ratioRead,
+                UpdateRatio = ratioUpdate,
+                DeleteRatio = ratioDelete,
+            });
+        }
+
+        report.Insert = SpreadOf(insertRatios);
+        report.Read = SpreadOf(readRatios);
+        report.Update = SpreadOf(updateRatios);
+        report.Delete = SpreadOf(deleteRatios);
+        return report;
+    }
+
+    /// <summary>The median/min/max of one phase's paired ratios, in the archive's shape.</summary>
+    static PairedRatioSpread SpreadOf(List<double> ratios)
+    {
+        var (median, min, max) = RatioSpread(ratios);
+        return new PairedRatioSpread { Median = median, Min = min, Max = max };
+    }
 
     /// <summary>
     /// The comparator's regime as an arm records it: the pragma set the SQLite runs of that arm were opened
@@ -2791,9 +2874,10 @@ class Program
     /// table, and the median of the <b>paired</b> per-rep ratios with its range — plus the rule for reading
     /// it. A range that does not straddle 1,00× supports that cell; one that does means the cell sits inside
     /// this box's noise and must be re-run rather than rounded. One implementation, so an arm cannot report
-    /// itself differently from the others.
+    /// itself differently from the others. Returns the paired report so the caller's archive can store
+    /// the same rows and ratios the console just printed (plan phase 0).
     /// </summary>
-    static void ReportPaired(string labelA, string labelB, List<BenchmarkResult> runsA, List<BenchmarkResult> runsB)
+    static PairedReport ReportPaired(string labelA, string labelB, List<BenchmarkResult> runsA, List<BenchmarkResult> runsB)
     {
         int reps = Math.Min(runsA.Count, runsB.Count);
 
@@ -2830,6 +2914,8 @@ class Program
         Console.WriteLine($"    DELETE: {mD:F2}x  ({dMin:F2}x - {dMax:F2}x)");
         Console.WriteLine("  A range that does not straddle 1,00x supports that cell's direction; one that does means the");
         Console.WriteLine("  cell sits inside this box's noise and must be re-run, not rounded.");
+
+        return BuildPairedReport(labelA, labelB, runsA, runsB);
     }
 
     /// <summary>
@@ -2969,10 +3055,15 @@ class Program
         Console.WriteLine("  Compare against the default job's no-PK arm: if the gap shrinks HERE, the default job's gap");
         Console.WriteLine("  was row LOCATION, not the row write path — that separation is the whole point of this arm.");
 
-        var results = new Dictionary<string, BenchmarkResult>
+        var results = new Dictionary<string, object>
         {
             ["SharpCoreDB (SQL, no PK, indexed predicate)"] = scdb,
             ["SQLite (reference, no PK, indexed predicate)"] = sqlite,
+            ["Paired ratios"] = BuildPairedReport(
+                "SharpCoreDB (SQL, no PK, indexed predicate)",
+                "SQLite (reference, no PK, indexed predicate)",
+                scdbRuns,
+                sqliteRuns),
         };
         var path = Path.Combine(ResultsDirectory(), $"fair_ni_{DateTime.UtcNow:yyyyMMdd_HHmmss}.json");
         File.WriteAllText(path, JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
@@ -3057,10 +3148,13 @@ class Program
         }
         Console.WriteLine();
 
-        ReportBatchComparisonCell("INSERT", sqlRuns, batchRuns, sqliteRuns, static x => x.InsertOpsPerSec);
-        ReportBatchComparisonCell("READ", sqlRuns, batchRuns, sqliteRuns, static x => x.ReadOpsPerSec);
-        ReportBatchComparisonCell("UPDATE", sqlRuns, batchRuns, sqliteRuns, static x => x.UpdateOpsPerSec);
-        ReportBatchComparisonCell("DELETE", sqlRuns, batchRuns, sqliteRuns, static x => x.DeleteOpsPerSec);
+        var pairedByPhase = new Dictionary<string, Dictionary<string, PairedReport>>
+        {
+            ["INSERT"] = ReportBatchComparisonCell("INSERT", sqlRuns, batchRuns, sqliteRuns, static x => x.InsertOpsPerSec),
+            ["READ"] = ReportBatchComparisonCell("READ", sqlRuns, batchRuns, sqliteRuns, static x => x.ReadOpsPerSec),
+            ["UPDATE"] = ReportBatchComparisonCell("UPDATE", sqlRuns, batchRuns, sqliteRuns, static x => x.UpdateOpsPerSec),
+            ["DELETE"] = ReportBatchComparisonCell("DELETE", sqlRuns, batchRuns, sqliteRuns, static x => x.DeleteOpsPerSec),
+        };
 
         Console.WriteLine();
         Console.WriteLine("  Reading the three ratios:");
@@ -3071,11 +3165,12 @@ class Program
         Console.WriteLine("  INSERT differs in the input shape too (dictionary-free object[] vs dictionaries), so its column");
         Console.WriteLine("  is that API's own measurement; a straddling range means re-run, not rounding.");
 
-        var results = new Dictionary<string, BenchmarkResult>
+        var results = new Dictionary<string, object>
         {
             ["SharpCoreDB (SQL batch, fair no-PK)"] = MedianArm(sqlRuns),
             ["SharpCoreDB (SQL-free batch, fair no-PK)"] = MedianArm(batchRuns),
             ["SQLite (reference, fair no-PK)"] = MedianArm(sqliteRuns, ArmRegime(sqliteRuns)),
+            ["Paired ratios"] = pairedByPhase,
         };
         var path = Path.Combine(ResultsDirectory(), $"fair_ni_batch_{DateTime.UtcNow:yyyyMMdd_HHmmss}.json");
         File.WriteAllText(path, JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
@@ -3163,10 +3258,13 @@ class Program
         }
         Console.WriteLine();
 
-        ReportBatchComparisonCell("INSERT", sqlRuns, batchRuns, referenceRuns, static x => x.InsertOpsPerSec);
-        ReportBatchComparisonCell("READ", sqlRuns, batchRuns, referenceRuns, static x => x.ReadOpsPerSec);
-        ReportBatchComparisonCell("UPDATE", sqlRuns, batchRuns, referenceRuns, static x => x.UpdateOpsPerSec);
-        ReportBatchComparisonCell("DELETE", sqlRuns, batchRuns, referenceRuns, static x => x.DeleteOpsPerSec);
+        var pairedByPhase = new Dictionary<string, Dictionary<string, PairedReport>>
+        {
+            ["INSERT"] = ReportBatchComparisonCell("INSERT", sqlRuns, batchRuns, referenceRuns, static x => x.InsertOpsPerSec),
+            ["READ"] = ReportBatchComparisonCell("READ", sqlRuns, batchRuns, referenceRuns, static x => x.ReadOpsPerSec),
+            ["UPDATE"] = ReportBatchComparisonCell("UPDATE", sqlRuns, batchRuns, referenceRuns, static x => x.UpdateOpsPerSec),
+            ["DELETE"] = ReportBatchComparisonCell("DELETE", sqlRuns, batchRuns, referenceRuns, static x => x.DeleteOpsPerSec),
+        };
 
         Console.WriteLine();
         Console.WriteLine("  READ is the same code in arms A and B, so its batch/SQL column is the protocol's own resolution.");
@@ -3174,11 +3272,12 @@ class Program
         Console.WriteLine("  column is that API's own measurement (both arms still insert through InsertBatch, no SQL text).");
         Console.WriteLine("  A straddling range means re-run, not rounding.");
 
-        var results = new Dictionary<string, BenchmarkResult>
+        var results = new Dictionary<string, object>
         {
             ["SharpCoreDB (SQL batch)"] = MedianArm(sqlRuns),
             ["SharpCoreDB (SQL-free batch)"] = MedianArm(batchRuns),
             ["SQLite (reference)"] = MedianArm(referenceRuns, ArmRegime(referenceRuns)),
+            ["Paired ratios"] = pairedByPhase,
         };
         var path = Path.Combine(ResultsDirectory(), $"{archivePrefix}_{DateTime.UtcNow:yyyyMMdd_HHmmss}.json");
         File.WriteAllText(path, JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
@@ -3225,9 +3324,10 @@ class Program
     /// <summary>
     /// One phase of <c>--fair-ni-batch</c>: the three medians and the three paired ratios with their ranges.
     /// Paired per rep, never median-over-median, because this campaign has already published one cell that
-    /// looked resolved and was not.
+    /// looked resolved and was not. Returns the three paired reports so the archive stores the same rows
+    /// and ratios the console printed (plan phase 0).
     /// </summary>
-    static void ReportBatchComparisonCell(
+    static Dictionary<string, PairedReport> ReportBatchComparisonCell(
         string phase,
         List<BenchmarkResult> sqlRuns,
         List<BenchmarkResult> batchRuns,
@@ -3246,6 +3346,13 @@ class Program
         Console.WriteLine($"           batch/SQLite {batchVsSqlite:F2}x ({bMin:F2}-{bMax:F2}x)"
             + $"   SQL/SQLite {sqlVsSqlite:F2}x ({sMin:F2}-{sMax:F2}x)"
             + $"   batch/SQL {batchVsSql:F2}x ({aMin:F2}-{aMax:F2}x)");
+
+        return new Dictionary<string, PairedReport>
+        {
+            ["batch/SQLite"] = BuildPairedReport("SharpCoreDB (SQL-free batch)", "SQLite (reference)", batchRuns, sqliteRuns),
+            ["SQL/SQLite"] = BuildPairedReport("SharpCoreDB (SQL batch)", "SQLite (reference)", sqlRuns, sqliteRuns),
+            ["batch/SQL"] = BuildPairedReport("SharpCoreDB (SQL-free batch)", "SharpCoreDB (SQL batch)", batchRuns, sqlRuns),
+        };
     }
 
     /// <summary>
@@ -4201,6 +4308,8 @@ class Program
             // S1: a median is a fresh object, so the comparator's regime has to be carried across
             // explicitly or the archived median loses the very thing S1 exists to record.
             SqlitePragmas = runs.Count > 0 ? runs[0].SqlitePragmas : null,
+            // Plan phase 0: the archive carries the per-rep rows beside the median, same as MedianArm.
+            PerRep = PerRepRows(runs),
         };
 
         median.InsertOpsPerSec = median.InsertTime > 0 ? (int)(InsertCount / median.InsertTime) : 0;
@@ -4459,7 +4568,7 @@ class Program
             "SQLite",
             reps);
 
-        ReportPaired("SharpCoreDB (default cfg)", "SQLite (reference)", runsScDb, runsSqlite);
+        var paired = ReportPaired("SharpCoreDB (default cfg)", "SQLite (reference)", runsScDb, runsSqlite);
         Console.WriteLine();
 
         var scdb = MedianArm(runsScDb);
@@ -4468,10 +4577,11 @@ class Program
         // The per-phase table and the one-line gap readout that used to live here are superseded by
         // ReportPaired above, which prints the same medians plus the paired ranges the protocol requires.
 
-        var results = new Dictionary<string, BenchmarkResult>
+        var results = new Dictionary<string, object>
         {
             ["SharpCoreDB (SQL, PK, default config)"] = scdb,
             ["SQLite"] = sqlite,
+            ["Paired ratios"] = paired,
         };
 
         var dir = ResultsDirectory();
@@ -5177,7 +5287,7 @@ class Program
 
         // The medians above say how much is paid; the paired range below says whether the cell may be quoted
         // at all. Keep both — the medians are the published shape, the ranges are the gate on publishing them.
-        ReportPaired("raw (NoEncryptMode=true)", "default (encrypted)", raw, deflt);
+        var paired = ReportPaired("raw (NoEncryptMode=true)", "default (encrypted)", raw, deflt);
 
         try
         {
@@ -5197,6 +5307,7 @@ class Program
                 },
                 raw = raw.Select(ToRecord).ToList(),
                 @default = deflt.Select(ToRecord).ToList(),
+                paired,
             };
 
             // Anchored at the PROJECT directory, not the process CWD: `dotnet run` may be invoked from the
@@ -5579,6 +5690,7 @@ class Program
             ReadOpsPerSec = Median(runs, static r => r.ReadOpsPerSec),
             UpdateOpsPerSec = Median(runs, static r => r.UpdateOpsPerSec),
             DeleteOpsPerSec = Median(runs, static r => r.DeleteOpsPerSec),
+            PerRep = PerRepRows(runs),
         };
     }
 
@@ -6064,4 +6176,58 @@ class BenchmarkResult
 
     /// <inheritdoc cref="UpdateMeasured"/>
     public bool DeleteMeasured { get; set; } = true;
+
+    /// <summary>
+    /// The per-rep rows this median was collapsed from (CRUD parity plan phase 0). Additive and
+    /// additive-only: older archives default-deserialize it to null, and a reader can now tell a
+    /// collapsed rep from a distribution without the console log.
+    /// </summary>
+    public List<RepRow>? PerRep { get; set; }
+}
+
+/// <summary>One measured rep's four ops/sec values, as an archive row (plan phase 0).</summary>
+class RepRow
+{
+    public int Rep { get; set; }
+    public int InsertOpsPerSec { get; set; }
+    public int ReadOpsPerSec { get; set; }
+    public int UpdateOpsPerSec { get; set; }
+    public int DeleteOpsPerSec { get; set; }
+}
+
+/// <summary>One paired rep: both arms' rows and the four per-rep ratios A/B (plan phase 0).</summary>
+class PairedRepRow
+{
+    public int Rep { get; set; }
+    public RepRow A { get; set; } = new();
+    public RepRow B { get; set; } = new();
+    public double InsertRatio { get; set; }
+    public double ReadRatio { get; set; }
+    public double UpdateRatio { get; set; }
+    public double DeleteRatio { get; set; }
+}
+
+/// <summary>The median, minimum and maximum of one phase's paired ratios.</summary>
+class PairedRatioSpread
+{
+    public double Median { get; set; }
+    public double Min { get; set; }
+    public double Max { get; set; }
+}
+
+/// <summary>
+/// The paired report an archive stores beside the two arms' medians (plan phase 0): every paired rep row
+/// plus the spread per phase, so the archive carries what <c>ReportPaired</c> printed. <see cref="Reps"/>
+/// is stamped like <see cref="BenchmarkResult.Reps"/> so the archive's arm loop can read it uniformly.
+/// </summary>
+class PairedReport
+{
+    public string ArmA { get; set; } = string.Empty;
+    public string ArmB { get; set; } = string.Empty;
+    public int Reps { get; set; }
+    public List<PairedRepRow> Rows { get; set; } = [];
+    public PairedRatioSpread Insert { get; set; } = new();
+    public PairedRatioSpread Read { get; set; } = new();
+    public PairedRatioSpread Update { get; set; } = new();
+    public PairedRatioSpread Delete { get; set; } = new();
 }

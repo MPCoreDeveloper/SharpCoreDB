@@ -273,6 +273,40 @@ public partial class Storage
         }
     }
 
+    /// <inheritdoc />
+    public bool TryDecryptRecordPayload(byte[] buffer, int offset, int length, byte[] destination)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        ArgumentNullException.ThrowIfNull(destination);
+        if (offset < 0 || length <= 0 || offset + length > buffer.Length)
+        {
+            return false;
+        }
+
+        if (!UseRecordEncryption)
+        {
+            // Same contract as the array overload — the bytes are copied into the caller's record buffer
+            // (the caller may hold the source), which is the frame's payload itself when not encrypted.
+            if (destination.Length < length)
+            {
+                return false;
+            }
+
+            Buffer.BlockCopy(buffer, offset, destination, 0, length);
+            return true;
+        }
+
+        try
+        {
+            return crypto.TryDecrypt(key, buffer.AsSpan(offset, length), destination);
+        }
+        catch
+        {
+            // Corrupt or legacy data — surface false so the caller falls back like the array overload's null.
+            return false;
+        }
+    }
+
     /// <summary>
     /// Looks up a not-yet-flushed buffered append by its physical position. Lock-free (the index is a
     /// <see cref="ConcurrentDictionary{TKey,TValue}"/>), mirroring how buffered overwrites are read.

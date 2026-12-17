@@ -1,0 +1,193 @@
+# CRUD parity feasibility review
+
+**Status:** read-only investigation for `docs/performance/CRUD_PARITY_PLAN.md`. No engine change, no plan edit.
+**Date:** 2026-12-17.
+**Tree:** `master` @ `2d1d21c3` (2.3.13).
+**Question:** is the plan's target — matching SQLite on the fair-PK CRUD cell with encryption on, `FullSync`
+and the fixed-width default untouched — reachable, and with which phases?
+
+This note is evidence for the plan's phase 0 ("cheap stop") question, taken with the harness arms that
+already exist. It does not replace the plan's 8-rep quiet-box protocol.
+
+## 0. Measurement caveats (read first)
+
+- Box verdict from `scripts/quiet-machine.ps1`: **NOISY** — `WSearch`, `SysMain`, `DiagTrack` running and
+  2 MSBuild/VBCSCompiler processes idling; the shell is **not elevated**, so `-Apply` / `-StopServices` could
+  not be run. The Defender exclusion on `D:\scdb-bench-tmp` **is** active (buffered I/O probe 1.25×, 5/5
+  rounds ≥ 1.10×). Write-through floor: 449 µs/open in both dirs.
+- All runs: `SHARPCOREDB_WARMUP_REPS=1`, `SHARPCOREDB_BENCH_REPS=3`, `SHARPCOREDB_BENCH_TEMP=D:\scdb-bench-tmp`.
+  The plan's protocol wants 8 measured reps on a quiet box; ranges below are therefore wide and a cell
+  whose range straddles 1.00× is **not** resolved.
+- These numbers are from this box. The plan's chart came from a run where the raw-SQL UPDATE arm read
+  630k ops/s; here the same arm read 331k (encrypted) / 423k (plaintext). Directions and
+  order-of-magnitude attributions are comparable; absolutes are not.
+- Profiler tables (§2.5) are with `WritePathProfiler` **on**, which inflates wall time (99k ops/s vs 745k
+  unprofiled on the same arm). Use the shares, not the absolutes.
+
+## 1. Runs
+
+| # | Command | What it answers |
+|---|---|---|
+| A | `--pk-default-batch` (pure default: encrypted, at-rest, AppendOnly) | SQL batch vs SQL-free batch vs SQLite on the tracked cell |
+| B | `--pk-default-batch` + `SHARPCOREDB_PK_DEFAULT_VARIANT=plain` | same three arms, plaintext fixed-width — the at-rest tax on the SQL-free path |
+| C | `--pk` | legacy plaintext / fixed-width plaintext / fixed-width at-rest / SQLite, medians |
+| D | `--pk-prepared` | `ExecuteBatchPrepared` vs raw `ExecuteBatchSQL` UPDATE |
+| E | `--pk-profile`, `--pk-profile-delete` | stage attribution (plaintext, profiled) |
+
+Archived JSON: `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/results/`
+`pk_default_batch_20261217_192156.json` (A), `pk_default_batch_20261217_192310.json` (B),
+`pk_comparative_20261217_192222.json` (C). Console logs in `D:\scdb-bench-tmp\*.log`.
+
+## 2. Numbers
+
+### 2.1 Arm A — product default posture (encrypted + at-rest), 3 paired reps
+
+| Phase | SQL batch | SQL-free batch | SQLite | batch/SQLite (range) | SQL/SQLite (range) | batch/SQL |
+|---|---:|---:|---:|---|---|---|
+| INSERT | 243,426 | 352,504 | 182,482 | **1.95×** (1.86–2.09) | 1.35× (1.15–1.37) | 1.52× |
+| READ | 138,337 | 133,874 | 120,551 | 1.14× (0.95–1.16) | 1.18× (1.11–1.26) | 0.97× |
+| UPDATE | 331,356 | **970,666** | 770,594 | **1.30×** (1.24–1.37) | 0.42× (0.36–0.88) | 2.93× |
+| DELETE | 607,367 | **779,010** | 1,005,358 | **0.83×** (0.63–0.85) | 0.60× (0.30–0.98) | 1.37× |
+
+- UPDATE on the **SQL-free** API is already **above SQLite** with encryption on and the ranges clean —
+  the plan's "cheapest stop" condition holds on this box for UPDATE.
+- DELETE on the same API is still **0.83×**; it needs **+29 %** (2.9 ms of 12.8 ms per 10,000 deletes).
+- INSERT's batch arm uses the dictionary-free `object[]` input shape (`RunSharpCoreDBPk`, `useArrayInsert`),
+  so its 1.95× is that API's measurement, and SQLite's INSERT arm is still the unfair one (phase 5).
+- SQL/SQLite on UPDATE here is 0.42× against the chart's 0.86×: on this box the literal-SQL arm pays far
+  more than it did in the chart run (see §3.3), which is why the two readings must not be mixed.
+
+### 2.2 Arm B — same three arms, plaintext fixed-width
+
+| Phase | SQL batch | SQL-free batch | SQLite | batch/SQLite (range) | SQL/SQLite (range) | batch/SQL |
+|---|---:|---:|---:|---|---|---|
+| INSERT | 303,328 | 333,205 | 183,030 | **1.96×** (1.82–2.42) | 1.66× (1.59–1.71) | 1.23× |
+| READ | 195,156 | 167,963 | 121,456 | 1.49× (0.97–1.70) | 1.57× (1.02–1.63) | 1.04× |
+| UPDATE | 423,042 | 1,267,475 | 788,830 | 1.57× (0.84–2.03) | 0.62× (0.39–1.22) | 2.15× |
+| DELETE | 859,512 | **1,148,092** | 1,049,637 | **1.27×** (1.05–1.30) | 0.82× (0.57–0.86) | 1.48× |
+
+Plaintext DELETE, SQL-free, is a clean **1.27×**. The encrypted/plaintext gap on that arm is
+1,148,092 / 779,010 = **1.47×** — the same size as the `--pk` at-rest DELETE tax (1.45×, §2.3).
+
+### 2.3 Arm C — `--pk` medians, plaintext vs at-rest tax
+
+| Arm | INSERT | READ | UPDATE | DELETE |
+|---|---:|---:|---:|---:|
+| SharpCoreDB legacy plaintext | 244,411 | 102,609 | 244,548 | 320,447 |
+| SharpCoreDB fixed-width plaintext | 251,541 | 147,542 | 745,500 | 1,043,416 |
+| SharpCoreDB fixed-width at-rest | 235,669 | 114,128 | 558,880 | 717,540 |
+| SQLite | 176,343 | 111,621 | 726,074 | 907,828 |
+| **at-rest tax (same shape)** | 1.07× | 1.29× | **1.33×** | **1.45×** |
+
+Fixed-width plaintext is ≥ 1.00× SQLite on all four medians on this box
+(I 1.43×, R 1.32×, U 1.03×, D 1.15×). The encrypted deficit sits entirely in the at-rest tax.
+
+### 2.4 Arm D — `--pk-prepared` (cold single run, plaintext)
+
+`RAW ExecuteBatchSQL` 136.7 ms (73,164 ops/s) · `PREPARED ExecuteBatchPrepared` 20.3 ms (492,841 ops/s) ·
+**prepared/raw 6.74×**. (Single cold shot; the plan's headline figure was 4.69× on a settled run.)
+
+### 2.5 Arm E — stage profiles (plaintext, profiled — shares only)
+
+UPDATE (10,000 statements, 1 `ExecuteBatchSQL`): `row-locate` 28.5 ms / 36.1 % (4.6 MB) ·
+**`parse` 22.4 ms / 28.4 % (10,000 calls, 211 B/call)** · `commit` 10.7 ms / 13.6 %
+(`commit-ovw-prep` 5.6 ms) · `stmt-build` 0.0 ms · **`wal-flush` 0.0 ms across 2 calls**.
+
+DELETE (10,000 statements): **`parse` 11.4 ms / 43.8 % (10,000 calls, 71 B/call)** ·
+`commit` 10.6 ms / 40.9 % (11.2 MB) · `engine-write` 2.6 ms / 9.9 % · `row-locate` 0.7 ms / 2.7 % (1.6 MB) ·
+**`db-flush` 0.0 ms · `wal-flush` 0.0 ms**.
+
+The `parse` stage is `ClassifyBatchStatements` in `src/SharpCoreDB/Database/Execution/Database.Batch.cs`
+(one `Stage.Parse` stamp per statement, line 1749) — the SQL-free API never enters it.
+
+## 3. What the code still pays (verified in source)
+
+### 3.1 Allocation chain on the encrypted contiguous UPDATE/DELETE path
+
+| Step | Where | Per row |
+|---|---|---|
+| `crypto.Decrypt` → `new byte[cipherLength]` | `CryptoService.cs:262` via `Storage.Append.cs:267` | 1 plaintext array |
+| repack into `raw` (`new byte[totalBytes]`, once per batch) | `Table.CRUD.cs:5090`, `5115–5117` | copy |
+| `new byte[layout.FixedSize]` payload + copy | `Table.CRUD.cs:3517–3518` | 1 record array |
+| `crypto.Encrypt` → `new byte[12+len+16]` | `CryptoService.cs:231` via `Storage.Append.cs:218` | 1 ciphertext array |
+| `pkValue.ToString()` + ordinal compare | `Table.CRUD.cs:5174–5176` | 2 allocs |
+| `whereVal.ToString()` + `long.TryParse` per key | `Table.CRUD.cs:3449`, `3487` / `5254–5257` | string + parse |
+| `lock (appendLock)` + dictionary insert per row, from `Parallel.For` workers | `Storage.Append.cs:750–775` ← `Table.CRUD.cs:3530` | 1 lock, 1 dict entry |
+
+Plan phase 1's three cuts are all present in the code exactly as described, and all three are local
+changes (no format change). DELETE's decrypt block (`Table.CRUD.cs:5083–5156`) runs purely to verify the
+PK slot; on the product default the deferred-index path uses `raw` for nothing else
+(`Table.CRUD.cs:5292–5305` skip the hash decode).
+
+### 3.2 The second flush is not the gap (on this box)
+
+`db.Flush()` after commit stamps as `wal-flush` (UPDATE, 2 calls) and `db-flush` (DELETE, 1 call), both
+**0.0 ms**. Plan phase 4 has nothing to attribute here; it drops out unless an 8-rep quiet run says otherwise.
+
+### 3.3 The literal-SQL cell pays a per-statement classifier
+
+`TryParseUpdateForBatch` / `TryParseDeleteForBatch` (`Database.Batch.cs:1218`, `1361`) run per statement
+for the raw-SQL batch: span scan (`TryScanCanonicalDml`), table/column lookup, then per statement
+`setValRaw.ToString()`, `SqlParser.ParseValue`, `new UpdateSet(...)`, `whereValRaw.ToString()`,
+`UnquoteSqlLiteral` — 211 B/statement for UPDATE, 71 B/statement for DELETE.
+
+From the unprofiled pair in §2.1: SQL-free UPDATE 1.03 µs/row vs SQL batch 3.02 µs/row → **≈2 µs/statement**
+of classifier + text-path work. That is the whole UPDATE deficit of the chart's cell, and it is the layer
+the SQL-free / prepared APIs skip.
+
+## 4. Feasibility verdict per phase
+
+| Phase | Verdict from this investigation |
+|---|---|
+| 0 — measure | Still required. This note is the cheap-stop evidence, not the protocol run (3 reps, noisy box, 1 warm-up). |
+| 1 — allocation chain | Feasible and local: every item is in the source at the lines in §3.1. Cannot be attributed on this box without a canary; it does not hurt. |
+| 2 — publish prepared / SQL-free | **Already justified for UPDATE**: 1.30× SQLite (1.24–1.37) on the product default, range clean. |
+| 3 — DELETE without payload decrypt | **Required for DELETE**, and arithmetically sufficient: tax to remove 1.47×, needed 1.20×. Removing the decrypt/verify puts encrypted DELETE on the plaintext SQL-free number (1,148k here → 1.27× SQLite). Correctness risk is real: the PK-slot compare is what catches a stale/incorrect position today, so the plan's canary + reopen matrix stay mandatory. |
+| 4 — second flush | **Drops out** on this box: 0.0 ms for both `db-flush` and `wal-flush` (§2.5, §3.2). |
+| 5 — fair INSERT/READ | Still required before claiming. INSERT's batch arm also changes the input shape (dictionary-free `object[]`), and SQLite's INSERT/READ arms are still the unfair ones. |
+
+## 5. Answer to the headline question
+
+- **"Closer to SQLite" is achievable now, without touching encryption, `FullSync` or the fixed-width
+  default.** On this box: fixed-width plaintext is ≥ 1.00× on all four medians; encrypted SQL-free UPDATE
+  is already 1.30× and clean; encrypted SQL-free DELETE is 0.83× with a 1.47× encryption tax that phase 3
+  removes (margin ≈ 1.47 / 1.20).
+- **The chart's exact cell (raw SQL batch) is the harder claim.** With the classifier as it stands the SQL
+  arm is 0.42× (UPDATE) / 0.60× (DELETE) here. Even with a zero-cost classifier the SQL arm lands on the
+  SQL-free number (1.03 µs/row → 1.26× SQLite on UPDATE); parity therefore needs the classifier at
+  **≈0.3 µs/statement or less** — i.e. near-zero-alloc span parsing of the SET literal (`ParseValue`,
+  `UpdateSet`, `ToString` copies). That is the WORKLOG's open "parser P2" item, not the refuted shape
+  cache (`specs/003`). Realistic for UPDATE: parity, little margin. For DELETE the SQL arm additionally
+  keeps the 43.8 % `parse` share measured in §2.5 unless the same cut is made.
+- **The claim that holds with margin is the prepared / SQL-free cell** — which is exactly what the plan's
+  phase 2 chooses to publish, with SQLite already holding a prepared command there.
+
+## 6. Stop / risk notes
+
+- Re-run phase 0 on a quiet box with 8 reps before any number leaves this file; several medians here have
+  ranges that straddle 1.00× (UPDATE plaintext 0.84–2.03, READ batch 0.95–1.16).
+- Phase 3 changes correctness semantics (trust the length prefix + deferred index instead of decrypting);
+  the plan's canary ("index/file disagreement, fallback catches it") is the gate, and if it finds a case the
+  prefix check misses, DELETE stays on the at-rest tax and equivalence is claimed on the plaintext arm only.
+- Do not treat the `--pk-prepared` 6.74× as a settled figure (cold, single shot); re-measure with warm-up
+  and reps alongside the default-posture cell.
+
+## 7. Follow-up (same day, owner-authorized slice)
+
+After this review the owner authorized starting the plan's first slice on branch `perf/crud-parity-phase1`:
+
+- **Phase 0, item 1 (harness):** archives now carry `PerRep` rows per arm and a `Paired ratios` report
+  (per-paired-rep rows plus per-phase median/min/max). Guarded by the `Manual` test
+  `BenchmarkProtocolArchiveTests.PkDefaultArchive_RecordsPerRepRows_AndPairedRatios`.
+- **Phase 1, cut 1 (engine):** the contiguous fixed-width PK-slot verification compares Integer/Long/RowRef
+  slots numerically instead of boxing the value and comparing `ToString()`; the canary
+  `FixedWidthBulkUpdatePkVerificationAllocationTests` pins **680.2 → 641.8 B/op**. A canonical-text check
+  keeps the old rejection of non-canonical key text (`"05"`, `" 5"`, `"+5"`) so the fallback path is
+  unchanged.
+- **Phase 1, cut 2 (engine):** the encrypted contiguous UPDATE opens each AEAD frame straight into the
+  per-row buffer it patches and re-seals (`ICryptoService.TryDecrypt` / `IStorage.TryDecryptRecordPayload`
+  destination overloads). Encrypted allocation canary (32-row batch): **733.0 → 593.8 B/op**; the
+  buffered-instance guard is `FixedWidthBulkUpdateBufferIsolationTests`.
+
+Evidence and the test list are in `docs/performance/WORKLOG.md` (sessions 118 and 119).
+

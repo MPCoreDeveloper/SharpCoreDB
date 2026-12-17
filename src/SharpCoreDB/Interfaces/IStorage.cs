@@ -250,6 +250,23 @@ public interface IStorage
     byte[]? DecryptRecordPayload(byte[] buffer, int offset, int length) => null;
 
     /// <summary>
+    /// Destination-buffer variant of <see cref="DecryptRecordPayload(byte[] buffer, int offset, int length)"/>:
+    /// opens the AEAD frame at <paramref name="offset"/> (starting at the frame's nonce, i.e. the bytes after
+    /// the 4-byte length prefix) straight into <paramref name="destination"/>, so the caller can decrypt into
+    /// the very record buffer it will patch and re-seal — one plaintext array per row instead of two, and no
+    /// repack copy (CRUD parity plan phase 1, cut 2). <paramref name="destination"/> receives the plaintext at
+    /// offset 0; the frame's plaintext length is <paramref name="length"/> minus the GCM overhead. Returns
+    /// <see langword="false"/> when the frame is invalid, does not fit, fails authentication, or the
+    /// implementation does not support a caller-supplied destination — callers keep the array overload as the
+    /// fallback, so a mock or alternate storage stays correct.
+    /// </summary>
+    /// <param name="buffer">The buffer holding the AEAD frame.</param>
+    /// <param name="offset">The frame's start offset inside <paramref name="buffer"/>.</param>
+    /// <param name="length">The frame's length (including nonce and tag).</param>
+    /// <param name="destination">The caller's record buffer that receives the plaintext.</param>
+    bool TryDecryptRecordPayload(byte[] buffer, int offset, int length, byte[] destination) => false;
+
+    /// <summary>
     /// Drops (and closes) any cached file handles for <paramref name="path"/>. Callers MUST invoke this
     /// after a whole-file replacement — write a temp file, then move it over the target — because a
     /// cached handle keeps reading the REPLACED file: both the record bytes and the per-record format

@@ -3412,6 +3412,7 @@ public partial class Table
 
         var positions = new long[count];
         var keys = new string[count];
+        var keyValues = new long[count];
         var repointColumns = new List<int>?[count];
         long parsedPrev = 0;
         var columnIndexCache = GetColumnIndexCache();
@@ -3496,14 +3497,55 @@ public partial class Table
 
             parsedPrev = key;
             keys[i] = keyStr;
+            keyValues[i] = key;
         }
 
         // Resolve every target record's position through the PK B-tree and read + verify the whole
         // contiguous span (one range read) — shared by the UPDATE and DELETE contiguous fast paths.
-        var raw = TryReadContiguousFixedWidthRecords(keys, stride, layout, positions, encrypted);
-        if (raw is null)
+        // On an encrypted file the UPDATE asks for the decrypted rows directly (cut 2, phase 1): each
+        // AEAD frame is opened into the per-row buffer this method patches and the engine re-seals.
+        var range = TryReadContiguousFixedWidthRecords(
+            keys, keyValues, stride, layout, positions, encrypted, decryptIntoRowBuffers: true);
+        if (!range.Success)
         {
             return false;
+        }
+
+        var raw = range.Raw;
+        var decryptedRows = range.Rows;
+
+        // Re-point hash-index entries for every fixed-size indexed SET column with ONE lock
+        // acquisition per index (mirrors the generic fastPatch path: old value decoded from the
+        // pre-write record, new value at the same position). Per-row Remove/Add would take 2 locks
+        // per row per index on the batch-DML hot path. The pre-patch values are captured while the
+        // row buffer still holds the old record (PatchAndWriteRow below), which is also what makes
+        // the encrypted path work without a plaintext range to read the old slots from.
+        var indexedColumns = new List<int>();
+        for (int i = 0; i < count; i++)
+        {
+            var repoints = repointColumns[i];
+            if (repoints is null)
+            {
+                continue;
+            }
+
+            foreach (var colIdx in repoints)
+            {
+                if (!indexedColumns.Contains(colIdx))
+                {
+                    indexedColumns.Add(colIdx);
+                }
+            }
+        }
+
+        Dictionary<int, object?[]>? oldIndexedValues = null;
+        if (indexedColumns.Count > 0)
+        {
+            oldIndexedValues = new Dictionary<int, object?[]>(indexedColumns.Count);
+            foreach (var colIdx in indexedColumns)
+            {
+                oldIndexedValues[colIdx] = new object?[count];
+            }
         }
 
         // Patch and write each record in place (buffered by the storage layer; flushed at commit).
@@ -3512,10 +3554,30 @@ public partial class Table
         // instance back), so a shared scratch would leave every buffered overwrite holding the last
         // row's bytes. Patching THAT per-row buffer in place (the span overload) still removes the
         // second allocation the array overload made (its own `new byte[]` copy) — ~one record per row.
+        // On the encrypted path the per-row buffer IS the decrypted record: the AEAD frame was opened
+        // straight into it, so neither the decrypt array nor the raw→payload copy is paid any more.
         bool PatchAndWriteRow(int i)
         {
-            var payload = new byte[layout.FixedSize];
-            raw.AsSpan((int)(i * stride) + 4, layout.FixedSize).CopyTo(payload);
+            byte[] payload;
+            if (decryptedRows is not null)
+            {
+                payload = decryptedRows[i];
+            }
+            else
+            {
+                payload = new byte[layout.FixedSize];
+                raw!.AsSpan((int)(i * stride) + 4, layout.FixedSize).CopyTo(payload);
+            }
+
+            var repoints = repointColumns[i];
+            if (repoints is not null && oldIndexedValues is not null)
+            {
+                foreach (var colIdx in repoints)
+                {
+                    var oldSlot = payload.AsSpan(layout.Offsets[colIdx], layout.SlotSizes[colIdx]);
+                    oldIndexedValues[colIdx][i] = ReadTypedValueFromSpan(oldSlot, this.ColumnTypes[colIdx], out _);
+                }
+            }
 
             return TryOverwriteFixedWidthInPlaceSpan(payload, operations[i].Updates) &&
                    engine.TryUpdateInPlaceSameLength(Name, positions[i], payload);
@@ -3558,22 +3620,6 @@ public partial class Table
             }
         }
 
-        // Re-point hash-index entries for every fixed-size indexed SET column with ONE lock
-        // acquisition per index (mirrors the generic fastPatch path: old value decoded from the
-        // pre-write record, new value at the same position). Per-row Remove/Add would take 2 locks
-        // per row per index on the batch-DML hot path.
-        var indexedColumns = new List<int>();
-        for (int i = 0; i < count; i++)
-        {
-            var repoints = repointColumns[i];
-            if (repoints is null)
-            {
-                continue;
-            }
-
-            indexedColumns.AddRange(repoints.Where(colIdx => !indexedColumns.Contains(colIdx)));
-        }
-
         foreach (var colIdx in indexedColumns)
         {
             var colName = this.Columns[colIdx];
@@ -3582,8 +3628,7 @@ public partial class Table
                 continue;
             }
 
-            var type = this.ColumnTypes[colIdx];
-            var oldKeys = new object?[count];
+            var oldKeys = oldIndexedValues![colIdx];
             var newKeys = new object?[count];
             for (int i = 0; i < count; i++)
             {
@@ -3593,8 +3638,6 @@ public partial class Table
                     continue;
                 }
 
-                var slot = raw.AsSpan((int)(i * stride) + 4 + layout.Offsets[colIdx], layout.SlotSizes[colIdx]);
-                oldKeys[i] = ReadTypedValueFromSpan(slot, type, out _);
                 newKeys[i] = operations[i].Updates[colName];
             }
 
@@ -5034,23 +5077,28 @@ public partial class Table
     /// slicing is identical in both modes. Returns the raw span bytes, or <see langword="null"/> so
     /// the caller falls back to the generic per-row loop — nothing is modified before this succeeds.
     /// </summary>
-    private byte[]? TryReadContiguousFixedWidthRecords(
+    private ContiguousRecordRange TryReadContiguousFixedWidthRecords(
         string[] keys,
+        long[] keyValues,
         long stride,
         FixedWidthRecordLayout layout,
         long[] positions,
-        bool encrypted)
+        bool encrypted,
+        bool decryptIntoRowBuffers = false)
     {
         int count = keys.Length;
-        if (this.PrimaryKeyIndex < 0)
+        int pkIdx = this.PrimaryKeyIndex;
+        if (pkIdx < 0)
         {
-            return null;
+            return default;
         }
+
+        var pkType = this.ColumnTypes[pkIdx];
 
         var first = this.Index.Search(keys[0]);
         if (!first.Found)
         {
-            return null;
+            return default;
         }
 
         // Physical distance between two records: the plaintext stride, plus the GCM frame
@@ -5070,13 +5118,95 @@ public partial class Table
         long physicalBytes = physicalStride * count;
         if (totalBytes <= 0 || totalBytes > int.MaxValue || physicalBytes > int.MaxValue)
         {
-            return null;
+            return default;
         }
 
         var physical = this.storage.ReadBytesRange(DataFile, basePosition, (int)physicalBytes);
         if (physical is null || physical.Length < physicalBytes)
         {
-            return null;
+            return default;
+        }
+
+        if (encrypted && decryptIntoRowBuffers)
+        {
+            // Phase 1 cut 2 (CRUD parity plan): the encrypted bulk UPDATE opens each AEAD frame STRAIGHT into
+            // the per-row buffer that is patched and then sealed, instead of decrypting into a temporary
+            // array and copying it into a batch-wide plaintext range. One plaintext array per row (the one
+            // the patch mutates) instead of two, and no repack copy; the PK check reads the slot out of that
+            // same buffer. Distinct instances per row are still required — the storage layer buffers the
+            // sealed array reference (BufferOrWriteOverwriteInPlace stores `record`, and for plaintext
+            // EncryptRecord hands the same instance back), so a shared scratch would leave every buffered
+            // overwrite holding the last row's bytes.
+            var rowBuffers = new byte[count][];
+
+            bool DecryptRecordIntoRowBuffer(int i)
+            {
+                int prefix = BinaryPrimitives.ReadInt32LittleEndian(physical.AsSpan((int)(i * physicalStride), 4));
+                if (prefix != layout.FixedSize + AesGcmEncryption.OverheadSize)
+                {
+                    return false; // tombstoned slot or layout mismatch -> generic per-row path
+                }
+
+                var buffer = new byte[layout.FixedSize];
+                if (!this.storage.TryDecryptRecordPayload(physical, (int)(i * physicalStride) + 4, prefix, buffer))
+                {
+                    // Storage without the destination overload (a mock) or a frame the destination path
+                    // rejected: keep the array overload as the fallback so the batch behaves as before.
+                    var plain = this.storage.DecryptRecordPayload(physical, (int)(i * physicalStride) + 4, prefix)
+                        ?? this.storage.DecryptRecordPayload(SliceCipher(physical, i, physicalStride, prefix));
+                    if (plain is null || plain.Length != layout.FixedSize)
+                    {
+                        return false;
+                    }
+
+                    plain.CopyTo(buffer, 0);
+                }
+
+                var pkSlot = buffer.AsSpan(layout.Offsets[pkIdx], layout.SlotSizes[pkIdx]);
+                if (!PrimaryKeySlotMatches(pkSlot, pkType, keyValues[i], keys[i]))
+                {
+                    return false; // record PK differs from the requested key -> generic per-row path
+                }
+
+                rowBuffers[i] = buffer;
+                return true;
+            }
+
+            if (count >= ParallelDecryptRecordThreshold)
+            {
+                int failed = 0;
+                System.Threading.Tasks.Parallel.For(0, count, i =>
+                {
+                    if (Volatile.Read(ref failed) != 0)
+                    {
+                        return;
+                    }
+
+                    if (!DecryptRecordIntoRowBuffer(i))
+                    {
+                        Volatile.Write(ref failed, 1);
+                    }
+                });
+
+                if (Volatile.Read(ref failed) != 0)
+                {
+                    return default;
+                }
+
+                Interlocked.Increment(ref _bulkContiguousParallelDecrypts);
+            }
+            else
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    if (!DecryptRecordIntoRowBuffer(i))
+                    {
+                        return default;
+                    }
+                }
+            }
+
+            return new ContiguousRecordRange { Rows = rowBuffers };
         }
 
         byte[] raw;
@@ -5138,7 +5268,7 @@ public partial class Table
 
                 if (Volatile.Read(ref failed) != 0)
                 {
-                    return null;
+                    return default;
                 }
 
                 Interlocked.Increment(ref _bulkContiguousParallelDecrypts);
@@ -5149,7 +5279,7 @@ public partial class Table
                 {
                     if (!DecryptRecordAt(i))
                     {
-                        return null;
+                        return default;
                     }
                 }
             }
@@ -5159,27 +5289,109 @@ public partial class Table
             raw = physical;
         }
 
-        int pkIdx = this.PrimaryKeyIndex;
-        var pkType = this.ColumnTypes[pkIdx];
         for (int i = 0; i < count; i++)
         {
             var record = raw.AsSpan((int)(i * stride), 4 + layout.FixedSize);
             int prefix = BinaryPrimitives.ReadInt32LittleEndian(record);
             if (prefix != layout.FixedSize)
             {
-                return null; // tombstoned slot or layout mismatch -> generic per-row path
+                return default; // tombstoned slot or layout mismatch -> generic per-row path
             }
 
             var pkSlot = record.Slice(4 + layout.Offsets[pkIdx], layout.SlotSizes[pkIdx]);
-            var pkValue = ReadTypedValueFromSpan(pkSlot, pkType, out _);
-            if (pkValue is null || pkValue is System.DBNull ||
-                !string.Equals(pkValue.ToString(), keys[i], StringComparison.Ordinal))
+            if (!PrimaryKeySlotMatches(pkSlot, pkType, keyValues[i], keys[i]))
             {
-                return null; // record PK differs from the requested key -> generic per-row path
+                return default; // record PK differs from the requested key -> generic per-row path
             }
         }
 
-        return raw;
+        return new ContiguousRecordRange { Raw = raw };
+    }
+
+    /// <summary>
+    /// What <see cref="TryReadContiguousFixedWidthRecords"/> produced: either the plaintext-laid-out range
+    /// (<see cref="Raw"/> — plaintext files and the encrypted DELETE path, which still repacks into a
+    /// plaintext range) or one decrypted record buffer per row (<see cref="Rows"/> — the encrypted bulk
+    /// UPDATE path, which opens each AEAD frame straight into the buffer it patches and seals).
+    /// <see cref="Success"/> is false when the batch must fall back to the generic per-row loop; nothing
+    /// has been modified in that case.
+    /// </summary>
+    private readonly struct ContiguousRecordRange
+    {
+        public byte[]? Raw { get; init; }
+
+        public byte[][]? Rows { get; init; }
+
+        public bool Success => Raw is not null || Rows is not null;
+    }
+
+    /// <summary>
+    /// PK-slot verification for the contiguous fixed-width fast path. Integer/Long/RowRef slots are
+    /// compared numerically against the key the caller already parsed (no box and no
+    /// <c>ToString()</c> per record — the boxed value plus its string were two allocations per row);
+    /// every other PK type keeps the string compare the generic route uses. A null slot or a numeric
+    /// slot whose payload cannot equal the requested key (e.g. an integer PK slot holding a value
+    /// outside <see cref="int"/> range) returns <see langword="false"/>, so the caller falls back to
+    /// the generic per-row loop exactly as before.
+    /// </summary>
+    private static bool PrimaryKeySlotMatches(ReadOnlySpan<byte> pkSlot, DataType pkType, long keyValue, string key)
+    {
+        if (pkSlot.IsEmpty || pkSlot[0] == 0)
+        {
+            return false;
+        }
+
+        if (pkType == DataType.Integer && pkSlot.Length >= 5)
+        {
+            return IsCanonicalKeyText(key, keyValue) &&
+                BinaryPrimitives.ReadInt32LittleEndian(pkSlot[1..]) == keyValue;
+        }
+
+        if (pkType is DataType.Long or DataType.RowRef && pkSlot.Length >= 9)
+        {
+            return IsCanonicalKeyText(key, keyValue) &&
+                BinaryPrimitives.ReadInt64LittleEndian(pkSlot[1..]) == keyValue;
+        }
+
+        var pkValue = ReadTypedValueFromSpan(pkSlot, pkType, out _);
+        return pkValue is not null && pkValue is not System.DBNull &&
+            string.Equals(pkValue.ToString(), key, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// True when <paramref name="key"/> is plain canonical decimal for <paramref name="value"/> — no
+    /// whitespace, no <c>+</c>, no leading zeros (only <c>"0"</c> itself), <c>-</c> only in front of a
+    /// negative value. The numeric compare replaces <c>pkValue.ToString() == key</c>, and a text like
+    /// <c>"05"</c> or <c>" 5"</c> that the old compare rejected must still reject the batch so the
+    /// generic per-row route keeps its behaviour. Allocation-free, checked per record.
+    /// </summary>
+    private static bool IsCanonicalKeyText(string key, long value)
+    {
+        var span = key.AsSpan();
+        if (value < 0)
+        {
+            if (span.Length < 2 || span[0] != '-')
+            {
+                return false;
+            }
+
+            span = span[1..];
+        }
+
+        ulong magnitude = value < 0 ? (ulong)(-(value + 1)) + 1UL : (ulong)value;
+        int digits = 1;
+        while (magnitude >= 10)
+        {
+            magnitude /= 10;
+            digits++;
+        }
+
+        if (span.Length != digits || (digits > 1 && span[0] == '0'))
+        {
+            return false;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -5238,6 +5450,7 @@ public partial class Table
 
         var positions = new long[count];
         var keys = new string[count];
+        var keyValues = new long[count];
         long parsedPrev = 0;
 
         for (int i = 0; i < count; i++)
@@ -5265,6 +5478,7 @@ public partial class Table
 
             parsedPrev = key;
             keys[i] = keyStr;
+            keyValues[i] = key;
         }
 
         // Resolve every target record's position through the PK B-tree and read + verify the whole
@@ -5272,12 +5486,17 @@ public partial class Table
         // §2 instrumentation: this fast path bypassed DeleteRecordsCore entirely (measured 2026-09-14: the
         // profiler recorded nothing for a 10K-row DELETE while 100% of the wall time was spent here).
         long deleteLocateStart = WritePathProfiler.Stamp();
-        var raw = TryReadContiguousFixedWidthRecords(keys, stride, layout, positions, encrypted);
+        var deleteRange = TryReadContiguousFixedWidthRecords(keys, keyValues, stride, layout, positions, encrypted);
         WritePathProfiler.Add(WritePathProfiler.Stage.RowLocate, deleteLocateStart);
-        if (raw is null)
+        if (!deleteRange.Success)
         {
             return false;
         }
+
+        // The DELETE path keeps the plaintext-laid-out range: the deferred-index default only verifies
+        // the PK slots (the decrypt removal for DELETE is the plan's phase 3), and the eager path decodes
+        // the old indexed columns from it below.
+        var raw = deleteRange.Raw!;
 
         // Index maintenance — and under the product default it is SKIPPED here too, exactly as DeleteRecordsCore
         // skips it. Measured on this path (2026-09-16, --pk DELETE arm, 10,000 statements, profiled pass):

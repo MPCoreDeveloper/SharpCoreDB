@@ -7125,3 +7125,89 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   -c Release` **0 errors** (33 warnings); `DocumentationConsistencyTests` 9 / 0; full suite/CI runs on the PR.
 - Docs: this WORKLOG entry + `NET11_C15_PERFORMANCE_PLAN.md` status log; no runtime code changed.
 - NEXT: PR CI + review; owner merges the release commit and tag `v2.3.13` when ready (publish runs from master).
+
+### 2026-12-17 (session 118) — CRUD parity plan: feasibility review, archive per-rep rows, numeric PK-slot verify
+
+- Session: 118 — owner asked whether closer-to-SQLite is feasible from `CRUD_PARITY_PLAN.md`, then authorized
+  starting the first slice (phase 0 item 1 + phase 1 cut 1) on branch `perf/crud-parity-phase1`.
+- Feasibility review (`docs/performance/CRUD_PARITY_FEASIBILITY_REVIEW.md`, existing harness arms, 3 reps,
+  1 warm-up, `D:\scdb-bench-tmp`, box NOISY per `quiet-machine.ps1`, not elevated): product-default encrypted
+  SQL-free UPDATE **1.30× SQLite (1.24–1.37)**; encrypted SQL-free DELETE **0.83× (0.63–0.85)** with a
+  **1.47×** at-rest tax (needed 1.20×) → phase 3 is arithmetically sufficient; plaintext fixed-width all four
+  ≥ 1.00× (I 1.43× / R 1.32× / U 1.03× / D 1.15×); `--pk-prepared` prepared/raw **6.74×** (cold); `db.Flush()`
+  after commit `db-flush`/`wal-flush` **0.0 ms** → phase 4 drops out; the raw-SQL arm pays ≈2 µs/statement in
+  `ClassifyBatchStatements` (`TryParseUpdateForBatch`, 211 B/statement).
+- Changed (harness, plan phase 0 — archive carries the rows): `Program.cs` —
+  `BenchmarkResult.PerRep` (`List<RepRow>?`, additive; null on old archives); new `RepRow`, `PairedRepRow`,
+  `PairedRatioSpread`, `PairedReport`; `PerRepRows`/`RepRowOf`/`BuildPairedReport`/`SpreadOf`; `MedianArm`,
+  `RunPkMedian`s inline median and `MedianOf` stamp `PerRep`; `ReportPaired` returns the `PairedReport`;
+  `ReportBatchComparisonCell` returns its three paired reports; writers `--pk-default`, `RunBatchDmlTriple`
+  (`--pk-default-batch`, `--docs-batch`), `--fair-ni`, `--fair-ni-batch` and the dual-mode payload store
+  `Paired ratios` beside the arms.
+- Changed (engine, plan phase 1 cut 1): `src/SharpCoreDB/DataStructures/Table.CRUD.cs` —
+  `TryReadContiguousFixedWidthRecords` takes `long[] keyValues` and verifies each record's PK slot through
+  `PrimaryKeySlotMatches`: Integer/Long/RowRef slots compared numerically (`ReadInt32/64LittleEndian` on the
+  `[flag][payload]` slot) against the key the caller already parsed, with `IsCanonicalKeyText` keeping the old
+  rejection of non-canonical text (`"05"`, `" 5"`, `"+5"`) so the fallback behaviour is unchanged; other PK
+  types keep the `ReadTypedValueFromSpan` + `ToString()` compare. Both call sites fill `keyValues[i]` from the
+  `long.TryParse` they already ran. Removes the boxed `int` and its string per record.
+- Tests: new `tests/SharpCoreDB.Tests/Net11/FixedWidthBulkUpdatePkVerificationAllocationTests.cs` (canary,
+  `Category=Allocation`): **680.2 → 641.8 B/op** (ceiling 660; plaintext sequential path, contiguous batch
+  asserted by `BulkContiguousUpdateBatches`). New Manual test
+  `BenchmarkProtocolArchiveTests.PkDefaultArchive_RecordsPerRepRows_AndPairedRatios` (runs
+  `--pk-default`, reps 2, warm-up 0, asserts `PerRep` rows per arm + `Paired ratios` rows/spreads);
+  class 3 / 0. Targeted: `FixedWidthBulkUpdateTests` 6, `FixedWidthBulkDeleteTests` 11,
+  `FixedWidthPatchTests` 5, `FixedWidthInlineValueTests` 7, `ReopenRoundTripMatrixTests` 5,
+  `FormatCompatPolicyTests` 2, `WritePathProfilerTests` 4 — all 0 failed. Full core suite
+  (`-trait- Category=Debug/Manual/Performance`): **5,237 / 0 failed / 0 errors / 1 skipped** in 392 s before
+  the `IsCanonicalKeyText` refinement and 390.6 s again on the final binary (same totals).
+- Docs: `docs/performance/CRUD_PARITY_FEASIBILITY_REVIEW.md` + `docs/INDEX.md` entry; this entry.
+- NEXT: phase 1 cut 2 (decrypt into the patched buffer, one payload array fewer) and cut 3 only if the
+  profile names `appendLock`; quiet-box 8-rep runs of `--pk-default` and `--pk-default-batch` (the archive
+  now carries the rows); phase 2 publication (prepared/SQL-free cell); phase 3 after its canary; phase 5
+  fair SQLite INSERT/READ. No `DatabaseConfig` default changes, no format change, no version bump.
+
+### 2026-12-17 (session 119) — CRUD parity phase 1 cut 2: encrypted UPDATE decrypts into the patched buffer
+
+- Session: 119 — next slice after phase 0 + cut 1: phase 1 cut 2 ("decrypt into the buffer that is patched
+  and sealed": the decrypt array, the copy into `raw`, the second `new byte[FixedSize]` and the encrypt
+  array of the old flow become one row buffer plus the sealed ciphertext).
+- Changed (engine, cut 2):
+  - `Interfaces/ICryptoService.cs`: `TryDecrypt(byte[] key, ReadOnlySpan<byte> encryptedData, Span<byte>
+    destination)` — default implementation copies through the array overload, so any other implementer stays
+    correct. `Services/CryptoService.cs` overrides it: `AesGcm.Decrypt(nonce, cipher, tag,
+    destination[..cipherLength])`, `false` on `CryptographicException` or short destination.
+  - `Interfaces/IStorage.cs`: `TryDecryptRecordPayload(byte[] buffer, int offset, int length, byte[]
+    destination)` (default `false`). `Services/Storage.Append.cs` implements it: opens the AEAD frame straight
+    into the caller's buffer (`crypto.TryDecrypt`), copies when record encryption is off, `false` on a bad
+    frame so the caller falls back.
+  - `DataStructures/Table.CRUD.cs`: `TryReadContiguousFixedWidthRecords` now returns a
+    `ContiguousRecordRange { Raw, Rows, Success }` and takes `decryptIntoRowBuffers` (UPDATE passes true).
+    New branch: each frame is opened into a fresh per-row `byte[FixedSize]` buffer via
+    `storage.TryDecryptRecordPayload` (array overload kept as fallback), the PK slot is verified from that
+    buffer with `PrimaryKeySlotMatches`, and the buffers are returned in `Rows`. `PatchAndWriteRow` patches
+    that buffer directly (`decryptedRows is not null`) — no second payload array, no raw→payload copy. The
+    pre-patch slot values for the hash-index re-point are captured in `PatchAndWriteRow` before the patch
+    (the encrypted path has no plaintext range left to read old slots from); the re-point loop uses those.
+    DELETE passes `decryptIntoRowBuffers: false` and keeps the `Raw` path (phase 3 owns the delete decrypt).
+- Measured (Net11 allocation canaries, `Category=Allocation`):
+  - plaintext contiguous batch (1,000 updates): 680.2 → 641.8 B/op with cut 1; unchanged by cut 2.
+  - encrypted contiguous batch, 32 rows (< the 64-record parallel threshold, so it runs on the calling
+    thread): master `2d1d21c3` **733.0 B/op** → cut 1+2 **593.8 B/op** (−139.2 B/op; cut 1 is 38.4 on the
+    plaintext canary, so cut 2 ≈ 100 B/op — the per-row decrypt array plus the repack copy).
+- Tests: new `tests/SharpCoreDB.Tests/Net11/FixedWidthBulkUpdateEncryptedAllocationTests.cs` (ceiling 610,
+  contiguous batch asserted); new `tests/SharpCoreDB.Tests/FixedWidthBulkUpdateBufferIsolationTests.cs`
+  (theory, plaintext + at-rest: the buffered overwrites of one contiguous batch are distinct array
+  instances — the plan's "two buffered overwrites are not the same instance" guard — and each row keeps its
+  own committed value across a reopen). Targeted, all 0 failed: `FixedWidthBulkUpdateTests` 6,
+  `FixedWidthBulkDeleteTests` 11, `FixedWidthPatchTests` 5, `FixedWidthInlineValueTests` 7,
+  `ReopenRoundTripMatrixTests` 5, `FormatCompatPolicyTests` 2, `WritePathProfilerTests` 4, cut-1 canary 1,
+  cut-2 canary 1, isolation 2, crypto classes 37 (`AesGcmConcurrencyTests` 8,
+  `AesGcmEncryptionNonceTests` 4, `CryptoServiceNonceTests` 8, `EncryptionCryptoTests` 12,
+  `CryptoBufferPoolSecurityTests` 5). Full core suite on the final binary
+  (`-trait- Category=Debug/Manual/Performance`): **5,240 / 0 failed / 0 errors / 1 skipped** (410.5 s).
+- Docs: this entry; `CRUD_PARITY_FEASIBILITY_REVIEW.md` §7 updated with the cut-2 result.
+- NEXT: cut 3 only if a profile names `appendLock` as the tail (the phase-0 profile on this box shows
+  `row-locate`/`parse`/`commit`, not the lock); quiet-box 8-rep run of `--pk-default` (the archive now
+  carries `PerRep` + `Paired ratios`); phase 2 publication (prepared/SQL-free cell); phase 3 (DELETE
+  without payload decrypt, after its canary); phase 5 fair SQLite INSERT/READ.

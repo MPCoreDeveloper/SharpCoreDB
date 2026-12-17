@@ -49,6 +49,39 @@ public interface ICryptoService
     byte[] Decrypt(byte[] key, ReadOnlySpan<byte> encryptedData) => Decrypt(key, encryptedData.ToArray());
 
     /// <summary>
+    /// Destination-buffer variant of <see cref="Decrypt(byte[], ReadOnlySpan{byte})"/>: opens the AEAD frame
+    /// straight into a caller-supplied destination, so a caller can decrypt the very record buffer it is about
+    /// to patch and re-seal without a per-record plaintext array (CRUD parity plan phase 1, cut 2). The format
+    /// is the same <c>[nonce(12)][cipher][tag(16)]</c> frame; <paramref name="destination"/> must be at least
+    /// the plaintext length. Returns <see langword="false"/> when the frame does not fit or fails
+    /// authentication. The default copies through <see cref="Decrypt(byte[], ReadOnlySpan{byte})"/>, which
+    /// keeps implementers that only support the array overload correct at the cost of the allocation this
+    /// overload exists to remove.
+    /// </summary>
+    /// <param name="key">The decryption key.</param>
+    /// <param name="encryptedData">The complete AEAD frame, as a span.</param>
+    /// <param name="destination">The buffer that receives the plaintext.</param>
+    /// <returns><see langword="true"/> when the frame was authenticated and decrypted.</returns>
+    bool TryDecrypt(byte[] key, ReadOnlySpan<byte> encryptedData, Span<byte> destination)
+    {
+        try
+        {
+            var plaintext = Decrypt(key, encryptedData);
+            if (plaintext.Length > destination.Length)
+            {
+                return false;
+            }
+
+            plaintext.CopyTo(destination);
+            return true;
+        }
+        catch (System.Security.Cryptography.CryptographicException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Encrypts a page using AES-256-GCM.
     /// </summary>
     /// <param name="page">The page data to encrypt (modified in place if buffer is large enough).</param>
