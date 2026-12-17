@@ -494,6 +494,11 @@ public partial class EnhancedSqlParser
                 return column;
             }
 
+            if (TryParseLeadingExpressionItem(column))
+            {
+                return column;
+            }
+
             // ✅ Issue #685 row 4: a CASE expression in the select list. Before this it reached the column path below,
             // which read `CASE` as a column name.
             if (MatchKeyword("CASE"))
@@ -894,6 +899,49 @@ public partial class EnhancedSqlParser
     /// quotes and parentheses, before the next top-level comma, <c>AS</c> or <c>FROM</c>. A cheap test, so a plain item
     /// is not parsed twice.
     /// </summary>
+    private static readonly Regex ColumnAggregateArgument = new(
+        @"^\s*(?:DISTINCT\s+)?(?:\*|(?:(?:[A-Za-z_]\w*|""[^""]+""|\[[^\]]+\]|`[^`]+`)\s*\.\s*)?(?:[A-Za-z_]\w*|""[^""]+""|\[[^\]]+\]|`[^`]+`))\s*[,)]",
+        RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    private static readonly Regex AggregateCallHead = new(
+        @"^\s*(?:COUNT|SUM|AVG|MIN|MAX|TOTAL|GROUP_CONCAT|STRING_AGG)\s*\(",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    /// <summary>
+    /// Reads a select item that starts as an expression the item paths below do not read whole, named by its text as
+    /// SQLite names it. A CASE item was read up to its END, so `CASE … END || '!'` left "|| '!'" as trailing content,
+    /// and every CASE was named "(case)", so `SELECT CASE …, CASE …` kept only the last. An aggregate over an expression
+    /// (SUM(CASE WHEN … END), COUNT(id + 1)) was refused: the aggregate path reads a column or * as its argument.
+    /// Returns <c>false</c>, with the position restored, for any other item.
+    /// </summary>
+    private bool TryParseLeadingExpressionItem(ColumnNode column)
+    {
+        bool startsWithCase = PeekKeyword()?.ToUpperInvariant() == "CASE";
+        var aggregate = startsWithCase ? Match.Empty : AggregateCallHead.Match(_sql[_position..]);
+        return (startsWithCase || (aggregate.Success && !AggregateArgumentIsColumn(aggregate.Length))) &&
+               TryParseExpressionItem(column);
+    }
+
+    /// <summary>
+    /// Whether the aggregate call whose name and opening parenthesis take <paramref name="headLength"/> characters from
+    /// here has a column or <c>*</c> as its argument (<c>COUNT(*)</c>, <c>SUM(DISTINCT b.aid)</c>), the form the aggregate
+    /// column reads. A CASE keyword is not a column.
+    /// </summary>
+    private bool AggregateArgumentIsColumn(int headLength)
+    {
+        var argument = _sql.AsSpan(_position + headLength);
+        var trimmed = argument.TrimStart();
+        if (trimmed.StartsWith("CASE", StringComparison.OrdinalIgnoreCase) &&
+            (trimmed.Length == 4 || !(char.IsLetterOrDigit(trimmed[4]) || trimmed[4] == '_')))
+        {
+            return false;
+        }
+
+        return ColumnAggregateArgument.IsMatch(_sql[(_position + headLength)..]);
+    }
+
     private bool ItemHasOperator()
     {
         int depth = 0;
@@ -1142,16 +1190,25 @@ public partial class EnhancedSqlParser
         {
             do
             {
+                int termStart = _position;
                 var tableAlias = ConsumeIdentifier();
-                if (tableAlias is not null && MatchToken("."))
+                bool qualified = tableAlias is not null && MatchToken(".");
+                var columnName = qualified ? ConsumeIdentifier() ?? "" : tableAlias;
+
+                // A term that is not a column (CASE … END, id % 2, upper(name)) is an expression: only the column was
+                // read, so the rest was refused as trailing content.
+                bool isCase = !qualified && tableAlias is not null && tableAlias.Equals("CASE", StringComparison.OrdinalIgnoreCase);
+                if (columnName is null || isCase || ContinuesAsExpression())
                 {
-                    var columnName = ConsumeIdentifier() ?? "";
-                    node.Columns.Add(new ColumnReferenceNode { TableAlias = tableAlias, ColumnName = columnName });
+                    _position = termStart;
+                    var expression = ParseExpression();
+                    node.Columns.Add(new ColumnReferenceNode { ColumnName = _sql[termStart.._position].Trim() });
+                    node.Expressions.Add(expression);
+                    continue;
                 }
-                else if (tableAlias is not null)
-                {
-                    node.Columns.Add(new ColumnReferenceNode { ColumnName = tableAlias });
-                }
+
+                node.Columns.Add(new ColumnReferenceNode { TableAlias = qualified ? tableAlias : null, ColumnName = columnName });
+                node.Expressions.Add(null);
             } while (MatchToken(","));
         }
         catch (Exception ex)
@@ -1209,8 +1266,16 @@ public partial class EnhancedSqlParser
 
         // An aggregate call (ORDER BY COUNT(*) DESC) is a key of a grouped SELECT that the executor answers per group; the
         // scalar parser does not read one, so the statement was refused with "Unexpected trailing content: '(*) …'".
-        if (text.Length == 0 ||
-            (!SqlScalarExpression.TryParse(text, out _) && !AstExecutor.TryReadAggregateCall(text, out _)))
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        // A key the scalar reader does not read (CASE, an aggregate inside an expression) is parsed as an expression of
+        // the statement, which the executor evaluates.
+        ExpressionNode? node = null;
+        if (!SqlScalarExpression.TryParse(text, out _) && !AstExecutor.TryReadAggregateCall(text, out _) &&
+            !TryParseWholeExpression(itemStart, text, out node))
         {
             return false;
         }
@@ -1218,11 +1283,39 @@ public partial class EnhancedSqlParser
         item = new OrderByItem
         {
             Column = new ColumnReferenceNode { ColumnName = text },
-            Expression = text,
+            Expression = node is null ? text : null,
+            Node = node,
             IsAscending = ascending,
         };
         _position = end;
         return true;
+    }
+
+    /// <summary>
+    /// Parses <paramref name="text"/>, which starts at or after <paramref name="start"/>, as one expression of the
+    /// statement. Returns <c>false</c>, with the position and errors restored, unless the parse reads exactly the text.
+    /// </summary>
+    private bool TryParseWholeExpression(int start, string text, out ExpressionNode? node)
+    {
+        int position = _position;
+        int errors = _errors.Count;
+        _position = _sql.IndexOf(text, start, StringComparison.Ordinal);
+        int textStart = _position;
+        node = _position < 0 ? null : ParseExpression();
+        bool whole = node is not null && _errors.Count == errors &&
+                     _sql[textStart.._position].Trim().Length == text.Length;
+        if (_errors.Count > errors)
+        {
+            _errors.RemoveRange(errors, _errors.Count - errors);
+        }
+
+        _position = position;
+        if (!whole)
+        {
+            node = null;
+        }
+
+        return whole;
     }
 
     /// <summary>The end of the ORDER BY key starting at <paramref name="start"/>: a top-level comma, a closing parenthesis
@@ -1296,6 +1389,15 @@ public partial class EnhancedSqlParser
                 {
                     int itemStart = _position;
                     var tableAlias = ConsumeIdentifier();
+
+                    // ORDER BY CASE … END: the keyword was read as a column named CASE and the rest refused.
+                    if (tableAlias is not null && tableAlias.Equals("CASE", StringComparison.OrdinalIgnoreCase) &&
+                        _sql[itemStart.._position].Trim().Equals("CASE", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _position = itemStart;
+                        tableAlias = null;
+                    }
+
                     if (tableAlias is null)
                     {
                         if (TryParseExpressionOrderItem(itemStart, out var startsWithExpression))

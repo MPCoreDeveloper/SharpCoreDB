@@ -1173,8 +1173,9 @@ public partial class SqlParser
         // every column of the table. Without a FROM a string aggregate runs over the single row such a SELECT has,
         // which the literal path answers (the AST path reads only a column inside one).
         bool hasFrom = IndexOfKeyword(parts, SqlConstants.FROM) >= 0;
+        // CASE is a word anywhere in a token: SUM(CASE … or (CASE … went to the legacy paths, which do not read it.
         bool hasAstOnlySelectItem = parts.Any(part =>
-            part.Equals("CASE", StringComparison.OrdinalIgnoreCase) ||
+            CaseKeywordPattern.IsMatch(part) ||
             (hasFrom && part.StartsWith("GROUP_CONCAT", StringComparison.OrdinalIgnoreCase)) ||
             (hasFrom && part.StartsWith("STRING_AGG", StringComparison.OrdinalIgnoreCase)));
 
@@ -3826,6 +3827,11 @@ public partial class SqlParser
     /// The HAVING clause of an aggregate query: the tokens after HAVING up to ORDER or LIMIT, or <c>null</c> when there
     /// is none.
     /// </summary>
+    private static readonly Regex CaseKeywordPattern = new(
+        @"(?:^|[^\w.$'""`\[])CASE(?:$|[^\w$])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
     private static string? ReadHavingClause(string[] parts)
     {
         var havingIdx = IndexOfKeyword(parts, "HAVING");
@@ -4120,7 +4126,9 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         // GROUP_CONCAT projection. Without this branch an aggregate column was evaluated per row, so the aggregate was
         // silently ignored.
         // GROUP BY and HAVING group too, aggregate or not: SELECT a.id FROM … GROUP BY a.id returned every row.
-        if (selectNode.Columns.Exists(static column => column.AggregateFunction is not null) ||
+        // An aggregate inside an expression item (CASE WHEN COUNT(*) > 3 …, SUM(CASE …)) aggregates too: it was evaluated
+        // per row, so the statement answered one row per source row.
+        if (selectNode.Columns.Exists(IsAggregateItem) ||
             selectNode.GroupBy?.Columns is { Count: > 0 } ||
             selectNode.Having is not null)
         {
@@ -4814,7 +4822,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             {
                 var key = string.Join(
                     '\u0001',
-                    groupColumns.Select(column => Convert.ToString(GetValue(row, column), CultureInfo.InvariantCulture) ?? "\u0000"));
+                    groupColumns.Select((column, i) => Convert.ToString(GroupTermValue(selectNode, i, column, row), CultureInfo.InvariantCulture) ?? "\u0000"));
                 if (!byKey.TryGetValue(key, out var rows))
                 {
                     byKey[key] = rows = [];
@@ -4876,15 +4884,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
 
                 output[outputNames[i]] = column.AggregateFunction is not null
                     ? EvaluateAggregate(column, group)
-                    : referenceRow is null
-                        ? null
-                        : EvaluateExpression(
-                            column.Expression ?? new ColumnReferenceNode
-                            {
-                                TableAlias = column.TableAlias,
-                                ColumnName = column.Name
-                            },
-                            referenceRow);
+                    : EvaluateGroupExpression(column, group, referenceRow);
             }
 
             // HAVING keeps a group only when its condition is true. It was parsed and never applied, so every group came
@@ -4917,6 +4917,97 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         {
             _aggregateGroup = previous;
         }
+    }
+
+    /// <summary>
+    /// The value of a non-aggregate select item for a group: its expression over the group's first row, with each aggregate
+    /// call inside it (<c>CASE WHEN COUNT(*) > 1 …</c>, <c>SUM(CASE …)</c>) computed over the group's rows. Those calls
+    /// were evaluated over the first row alone, so the CASE took its ELSE and MAX(v) inside it was NULL. A group with no
+    /// row (an aggregate over no match) still answers its aggregates.
+    /// </summary>
+    private object? EvaluateGroupExpression(ColumnNode column, List<Dictionary<string, object>> group, Dictionary<string, object>? referenceRow)
+    {
+        var expression = column.Expression ?? new ColumnReferenceNode { TableAlias = column.TableAlias, ColumnName = column.Name };
+        if (!ContainsAggregateCall(expression))
+        {
+            return referenceRow is null ? null : EvaluateExpression(expression, referenceRow);
+        }
+
+        return WithAggregateGroup(group, () => EvaluateExpression(expression, referenceRow ?? new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)));
+    }
+
+    /// <summary>
+    /// A row's value for the GROUP BY term at <paramref name="index"/>: a position (<c>GROUP BY 1</c>) is that select
+    /// item's value, an expression its value, else the column's.
+    /// </summary>
+    private object? GroupTermValue(SelectNode selectNode, int index, ColumnReferenceNode column, Dictionary<string, object> row)
+    {
+        var groupBy = selectNode.GroupBy!;
+        var expression = index < groupBy.Expressions.Count ? groupBy.Expressions[index] : null;
+        if (GroupTermPosition(expression, column) is { } position && position >= 1 && position <= selectNode.Columns.Count &&
+            selectNode.Columns[position - 1] is { IsWildcard: false, AggregateFunction: null } item)
+        {
+            return EvaluateExpression(
+                item.Expression ?? new ColumnReferenceNode { TableAlias = item.TableAlias, ColumnName = item.Name },
+                row);
+        }
+
+        return expression is null ? GetValue(row, column) : EvaluateExpression(expression, row);
+    }
+
+    /// <summary>The select-list position a GROUP BY term names (<c>GROUP BY 1</c>), or null.</summary>
+    private static int? GroupTermPosition(ExpressionNode? expression, ColumnReferenceNode column)
+    {
+        var text = expression switch
+        {
+            LiteralNode { Value: int or long } literal => Convert.ToString(literal.Value, CultureInfo.InvariantCulture),
+            null when string.IsNullOrEmpty(column.TableAlias) => column.ColumnName,
+            _ => null,
+        };
+
+        return int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var position) ? position : null;
+    }
+
+    /// <summary>Evaluates <paramref name="evaluate"/> with the aggregate calls it meets computed over <paramref name="group"/>.</summary>
+    private object? WithAggregateGroup(List<Dictionary<string, object>> group, Func<object?> evaluate)
+    {
+        var previous = _aggregateGroup;
+        _aggregateGroup = group;
+        try
+        {
+            return evaluate();
+        }
+        finally
+        {
+            _aggregateGroup = previous;
+        }
+    }
+
+    /// <summary>Whether a select item aggregates: an aggregate column, or an expression with an aggregate call in it.</summary>
+    private static bool IsAggregateItem(ColumnNode column) =>
+        column.AggregateFunction is not null || (column.Expression is { } expression && ContainsAggregateCall(expression));
+
+    /// <summary>
+    /// Whether <paramref name="expression"/> calls an aggregate outside any subquery: such an expression is computed per
+    /// group, not per row.
+    /// </summary>
+    private static bool ContainsAggregateCall(ExpressionNode expression) =>
+        (expression is FunctionCallNode func && IsAggregateCall(func)) || ChildExpressions(expression).Any(ContainsAggregateCall);
+
+    /// <summary>The operands of an expression, outside any subquery.</summary>
+    private static IEnumerable<ExpressionNode> ChildExpressions(ExpressionNode expression)
+    {
+        IEnumerable<ExpressionNode?> children = expression switch
+        {
+            FunctionCallNode func => func.Arguments,
+            BinaryExpressionNode binary => [binary.Left, binary.Right],
+            CaseExpressionNode caseExpression =>
+                [caseExpression.Operand, .. caseExpression.Whens.SelectMany(static w => new[] { w.Condition, w.Result }), caseExpression.Else],
+            InExpressionNode inExpression => [inExpression.Expression, .. inExpression.Values],
+            _ => [],
+        };
+
+        return children.OfType<ExpressionNode>();
     }
 
     /// <summary>A group's output over its first source row: the names a HAVING or ORDER BY key of a group can read.</summary>
@@ -4980,7 +5071,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     /// </summary>
     /// <param name="groups">The aggregated rows, each with the source rows of its group.</param>
     /// <param name="orderBy">The ORDER BY clause.</param>
-    private static List<Dictionary<string, object>> ApplyAggregateOrderBy(
+    private List<Dictionary<string, object>> ApplyAggregateOrderBy(
         List<(Dictionary<string, object> Output, List<Dictionary<string, object>> Rows)> groups,
         OrderByNode? orderBy)
     {
@@ -5003,6 +5094,11 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             else if (item.Expression is { } expression && TryReadAggregateCall(expression, out var aggregate))
             {
                 key = entry => EvaluateAggregate(aggregate, entry.Rows);
+            }
+            else if (item.Node is { } node)
+            {
+                // ORDER BY CASE WHEN COUNT(*) > 1 … END: the expression over the group, its aggregates over the group's rows.
+                key = entry => WithAggregateGroup(entry.Rows, () => EvaluateExpression(node, entry.Lookup));
             }
             else
             {
@@ -5334,10 +5430,13 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     {
         if (node.Operand is not null)
         {
+            // A NULL equals nothing, so CASE NULL WHEN NULL … takes the ELSE, as in SQLite.
             var operand = EvaluateExpression(node.Operand, row);
             foreach (var when in node.Whens)
             {
-                if (SqlParser.AreValuesEqual(operand, EvaluateExpression(when.Condition, row)))
+                if (operand is not null and not DBNull &&
+                    EvaluateExpression(when.Condition, row) is { } candidate and not DBNull &&
+                    SqlParser.AreValuesEqual(operand, candidate))
                 {
                     return EvaluateExpression(when.Result, row);
                 }
@@ -5544,7 +5643,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     /// Whether <paramref name="rows"/> are already the result columns, in order, as a compound SELECT's are: an ORDER BY
     /// position (<c>ORDER BY 2</c>) then names the row's column at that position. It was read as the constant 2.
     /// </param>
-    private static List<Dictionary<string, object>> ApplyOrderBy(
+    private List<Dictionary<string, object>> ApplyOrderBy(
         List<Dictionary<string, object>> rows,
         OrderByNode? orderBy,
         bool rowsAreProjected = false)
@@ -5562,7 +5661,9 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             var item = orderBy.Items[i];
             var key = rowsAreProjected && item.OrdinalPosition is int position
                 ? row => position >= 1 && position <= row.Count ? row.ElementAt(position - 1).Value : null
-                : OrderKeySelector(item);
+                : item.Node is { } node
+                    ? row => EvaluateExpression(node, row)
+                    : OrderKeySelector(item);
             if (i == 0)
             {
                 ordered = item.IsAscending
@@ -5612,6 +5713,8 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             SubqueryExpressionNode subqueryExpression => EvaluateSubqueryExpression(subqueryExpression, row),
             ColumnReferenceNode column => IsTruthy(GetValue(row, column)),
             LiteralNode literal => IsTruthy(literal.Value),
+            // A value used as a condition (WHERE CASE … END, WHERE iif(…)) holds when it is a true number, as in SQLite.
+            CaseExpressionNode or FunctionCallNode => IsTruthy(EvaluateExpression(condition, row)),
             _ => throw new NotSupportedException($"Expression type '{condition.GetType().Name}' is not supported in AST WHERE evaluation.")
         };
     }
@@ -5689,10 +5792,17 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             case InExpressionNode inExpression:
                 return EvaluateInExpressionTernary(inExpression, row);
 
+            case CaseExpressionNode or FunctionCallNode:
+                return ValueAsCondition(condition, row);
+
             default:
                 return EvaluateCondition(condition, row);
         }
     }
+
+    /// <summary>A value used as a condition: UNKNOWN when it is NULL, else whether it is a true number.</summary>
+    private bool? ValueAsCondition(ExpressionNode condition, Dictionary<string, object> row) =>
+        EvaluateExpression(condition, row) is { } value and not DBNull ? IsTruthy(value) : null;
 
     private bool EvaluateSubqueryExpression(SubqueryExpressionNode subqueryExpression, Dictionary<string, object> outerRow)
     {
@@ -5840,6 +5950,9 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             FunctionCallNode func => EvaluateFunctionCallInRow(func, row),
             // Arithmetic and concatenation in a comparison: id + 1 = 2, (id * 2) > 5.
             BinaryExpressionNode binary => EvaluateBinaryValueExpression(binary, row),
+            // CASE … END = 1 and id > (SELECT COUNT(*) …) in a condition were refused.
+            CaseExpressionNode caseExpression => EvaluateCase(caseExpression, row),
+            SubqueryExpressionNode subquery => EvaluateScalarSubquery(subquery, row),
             _ => throw new NotSupportedException($"Expression type '{expression.GetType().Name}' is not supported for value extraction.")
         };
     }
