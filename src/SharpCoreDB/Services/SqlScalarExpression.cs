@@ -422,7 +422,20 @@ internal static class SqlScalarExpression
 
     // ── Parser ──────────────────────────────────────────────────────────────────────────────────
 
+    /// <summary>
+    /// A condition used as a value (<c>SELECT name IS NULL</c>, <c>iif(v LIKE 'p%', 1, 2)</c>): 1 when it holds, 0 when it
+    /// does not, NULL when it is unknown, as SQLite answers it.
+    /// </summary>
+    private sealed class Predicate(Condition condition) : Node
+    {
+        public Condition Condition { get; } = condition;
+    }
+
     private sealed class ParseFailure : Exception;
+
+    /// <summary>The texts being read as a condition value on this thread (see <c>Parser.ParsePredicate</c>).</summary>
+    [ThreadStatic]
+    private static HashSet<string>? PredicatesInProgress;
 
     private sealed class Parser(string text)
     {
@@ -439,12 +452,90 @@ internal static class SqlScalarExpression
             {
                 var node = ParseExpression(0);
                 SkipWhitespace();
-                return _pos == text.Length ? node : null;
+                if (_pos == text.Length)
+                {
+                    return node;
+                }
             }
             catch (ParseFailure)
             {
+                // Read as a condition below.
+            }
+
+            return ParsePredicate(text);
+        }
+
+        /// <summary>
+        /// Reads <paramref name="condition"/> as a condition used as a value: one that holds a top-level IS, BETWEEN, IN,
+        /// LIKE, AND or OR, or starts with NOT. Up to now such an item was not parsed, so <c>SELECT name IS NULL</c>,
+        /// <c>SELECT id BETWEEN 1 AND 2</c> or <c>SELECT name LIKE 'x%'</c> answered NULL, the row, or an error, where
+        /// SQLite answers 1, 0 or NULL.
+        /// </summary>
+        private static Predicate? ParsePredicate(string condition)
+        {
+            condition = condition.Trim();
+            bool hasOperator = ConditionCompiler.StartsWithKeyword(condition, "NOT");
+            foreach (var keyword in (string[])["IS", "BETWEEN", "IN", "LIKE", "AND", "OR"])
+            {
+                hasOperator |= ConditionCompiler.FindTopLevelKeyword(condition, keyword) >= 0;
+            }
+
+            // A condition's operands are parsed through TryParse, which can come back here; a text already being read
+            // as a condition on this thread is not read again.
+            PredicatesInProgress ??= new HashSet<string>(StringComparer.Ordinal);
+            if (!hasOperator || !PredicatesInProgress.Add(condition))
+            {
                 return null;
             }
+
+            try
+            {
+                var compiled = ConditionCompiler.CompileAny(condition);
+                return compiled is null or TruthCondition ? null : new Predicate(compiled);
+            }
+            finally
+            {
+                PredicatesInProgress.Remove(condition);
+            }
+        }
+
+        /// <summary>
+        /// Reads the text from the current position to the first top-level <paramref name="terminators"/> character as
+        /// a condition, and moves past it. Used where an expression is expected inside parentheses or a call's argument
+        /// list and the text there is a condition: <c>(v IS NULL) + 1</c>, <c>iif(id BETWEEN 1 AND 2, 'y', 'n')</c>.
+        /// </summary>
+        private Predicate ReadPredicateUntil(int start, params char[] terminators)
+        {
+            int depth = 0;
+            int i = start;
+            for (; i < text.Length; i++)
+            {
+                if (ConditionCompiler.SkipQuoted(text, ref i))
+                {
+                    continue;
+                }
+
+                char c = text[i];
+                if (depth == 0 && Array.IndexOf(terminators, c) >= 0)
+                {
+                    break;
+                }
+
+                depth += c switch
+                {
+                    '(' => 1,
+                    ')' => -1,
+                    _ => 0,
+                };
+            }
+
+            if (i >= text.Length || ParsePredicate(text[start..i]) is not { } predicate)
+            {
+                throw new ParseFailure();
+            }
+
+            _pos = i;
+            return predicate;
         }
 
         private Node ParseExpression(int minPrecedence)
@@ -529,7 +620,22 @@ internal static class SqlScalarExpression
             if (c == '(')
             {
                 _pos++;
-                var inner = ParseExpression(0);
+                int innerStart = _pos;
+                Node inner;
+                try
+                {
+                    inner = ParseExpression(0);
+                    SkipWhitespace();
+                    if (_pos >= text.Length || text[_pos] != ')')
+                    {
+                        throw new ParseFailure();
+                    }
+                }
+                catch (ParseFailure)
+                {
+                    inner = ReadPredicateUntil(innerStart, ')');
+                }
+
                 Expect(')');
                 return inner;
             }
@@ -629,7 +735,24 @@ internal static class SqlScalarExpression
             {
                 while (true)
                 {
-                    args.Add(ParseExpression(0));
+                    int argumentStart = _pos;
+                    Node argument;
+                    try
+                    {
+                        argument = ParseExpression(0);
+                        SkipWhitespace();
+                        if (_pos >= text.Length || text[_pos] is not (',' or ')'))
+                        {
+                            throw new ParseFailure();
+                        }
+                    }
+                    catch (ParseFailure)
+                    {
+                        argument = ReadPredicateUntil(argumentStart, ',', ')');
+                    }
+
+                    args.Add(argument);
+
                     SkipWhitespace();
                     if (_pos < text.Length && text[_pos] == ',')
                     {
@@ -808,6 +931,12 @@ internal static class SqlScalarExpression
         Cast cast => CastValue(Eval(cast.Operand, row), cast.TypeName),
         Binary binary => EvalBinary(binary.Op, Eval(binary.Left, row), Eval(binary.Right, row)),
         Negate negate => EvalBinary("-", 0L, Eval(negate.Operand, row)),
+        Predicate predicate => predicate.Condition.Evaluate(row) switch
+        {
+            true => 1L,
+            false => 0L,
+            null => null,
+        },
         _ => null,
     };
 
@@ -1990,7 +2119,7 @@ internal static class SqlScalarExpression
         }
 
         /// <summary>Finds a whole-word keyword outside quotes and parentheses; -1 when absent.</summary>
-        private static int FindTopLevelKeyword(string text, string keyword)
+        internal static int FindTopLevelKeyword(string text, string keyword)
         {
             int depth = 0;
             for (int i = 0; i < text.Length; i++)
@@ -2024,6 +2153,9 @@ internal static class SqlScalarExpression
         }
 
         /// <summary>Advances past a quoted literal or identifier starting at <paramref name="i"/>.</summary>
+        internal static bool SkipQuoted(string text, ref int i) => TrySkipQuoted(text, ref i);
+
+        /// <summary>Advances past a quoted literal or identifier starting at <paramref name="i"/>.</summary>
         private static bool TrySkipQuoted(string text, ref int i)
         {
             char open = text[i];
@@ -2054,7 +2186,7 @@ internal static class SqlScalarExpression
             return true;
         }
 
-        private static bool StartsWithKeyword(string text, string keyword) =>
+        internal static bool StartsWithKeyword(string text, string keyword) =>
             text.Length > keyword.Length &&
             text.StartsWith(keyword, StringComparison.OrdinalIgnoreCase) &&
             !IsWordChar(text[keyword.Length]);
