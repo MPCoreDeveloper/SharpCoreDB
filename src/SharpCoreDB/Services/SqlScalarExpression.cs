@@ -539,7 +539,7 @@ internal static class SqlScalarExpression
         {
             condition = condition.Trim();
             bool hasOperator = ConditionCompiler.StartsWithKeyword(condition, "NOT");
-            foreach (var keyword in (string[])["IS", "BETWEEN", "IN", "LIKE", "AND", "OR"])
+            foreach (var keyword in (string[])["IS", "BETWEEN", "IN", "LIKE", "GLOB", "AND", "OR"])
             {
                 hasOperator |= ConditionCompiler.FindTopLevelKeyword(condition, keyword) >= 0;
             }
@@ -1869,6 +1869,23 @@ internal static class SqlScalarExpression
         }
     }
 
+    /// <summary><c>x [NOT] GLOB pattern</c>: case-sensitive, NULL when either side is NULL.</summary>
+    private sealed class GlobCondition(Node value, Node pattern, bool negated) : Condition
+    {
+        public override bool? Evaluate(Dictionary<string, object> row)
+        {
+            var v = Eval(value, row);
+            var p = Eval(pattern, row);
+            if (v is null || p is null)
+            {
+                return null;
+            }
+
+            bool matched = SqlGlobPattern.IsMatch(ToText(v), ToText(p));
+            return negated ? !matched : matched;
+        }
+    }
+
     /// <summary><c>x [NOT] IN (a, b, …)</c>: true on an equal item; else NULL when x or an item is NULL; else false.</summary>
     private sealed class InCondition(Node value, Node[] items, bool negated) : Condition
     {
@@ -2011,8 +2028,9 @@ internal static class SqlScalarExpression
         private Condition? CompileLeaf(string text)
         {
             // Keyword operators first: "a NOT LIKE b" also contains no symbol operator, but "x IS NOT NULL" must not
-            // be read as a comparison.
-            foreach (var keyword in (string[])["GLOB", "REGEXP", "MATCH", "EXISTS"])
+            // be read as a comparison. GLOB is read below (GlobCondition); it was declined here, and no other reader
+            // answered it as a value or in a WHERE.
+            foreach (var keyword in (string[])["REGEXP", "MATCH", "EXISTS"])
             {
                 if (FindTopLevelKeyword(text, keyword) >= 0)
                 {
@@ -2058,6 +2076,24 @@ internal static class SqlScalarExpression
                 return value is null || pattern is null || (escapeText is not null && escape is null)
                     ? null
                     : new LikeCondition(value, pattern, escape, negated);
+            }
+
+            // x [NOT] GLOB pattern: case-sensitive, with * ? and [...]. It was not read, so `SELECT 'abc' GLOB 'ABC'`
+            // answered its own text and `SELECT name GLOB 'x'` the row.
+            int globAt = FindTopLevelKeyword(text, "GLOB");
+            if (globAt >= 0)
+            {
+                var left = text[..globAt].TrimEnd();
+                bool negated = EndsWithKeyword(left, "NOT");
+                if (negated)
+                {
+                    left = left[..^3].TrimEnd();
+                }
+
+                var value = ParseOperand(left);
+                var pattern = ParseOperand(text[(globAt + 4)..]);
+                _needsThisEvaluator |= IsNullLiteral(value) || IsNullLiteral(pattern);
+                return value is null || pattern is null ? null : new GlobCondition(value, pattern, negated);
             }
 
             int isAt = FindTopLevelKeyword(text, "IS");

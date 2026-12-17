@@ -390,6 +390,16 @@ public partial class Table
             return SqlParser.EvaluateJoinWhere(row, string.Join(' ', parts.Skip(1).Prepend(columnName)));
         }
 
+        // col [NOT] GLOB pattern: answered by the shared evaluator. It reached the comparison below, which has no GLOB,
+        // and matched no row.
+        if (parts.Count >= 3 &&
+            (parts[1].Equals("GLOB", StringComparison.OrdinalIgnoreCase) ||
+             (parts[1].Equals("NOT", StringComparison.OrdinalIgnoreCase) && parts[2].Equals("GLOB", StringComparison.OrdinalIgnoreCase))) &&
+            SqlScalarExpression.TryEvaluateAnyCondition(row, string.Join(' ', parts.Skip(1).Prepend(columnName)), out var globMatch))
+        {
+            return globMatch;
+        }
+
         // Handle IS NOT NULL (4 tokens: column IS NOT NULL)
         if (parts.Count >= 4
             && parts[1].Equals("IS", StringComparison.OrdinalIgnoreCase)
