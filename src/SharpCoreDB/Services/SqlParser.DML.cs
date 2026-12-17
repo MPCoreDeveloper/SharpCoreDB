@@ -1234,12 +1234,15 @@ public partial class SqlParser
         // The COUNT(*) shortcut only applies when the select list *is* one COUNT(*) item: it answered a bare count and
         // ignored everything around it, so `SELECT author_id, COUNT(*) AS n, AVG(price) … GROUP BY author_id` came
         // back as a single `cnt` column with one row.
+        // The search for an aggregate call skips string literals: `SELECT id, 'sum(' || name` held no aggregate and was
+        // answered by the aggregate path as one row.
+        var selectCode = selectClause.Contains('\'') ? StringLiteralPattern.Replace(selectClause, "''") : selectClause;
         if (IsSingleCountStarProjection(selectClause))
             return ExecuteCountStar(selectClause, parts);
-        else if (selectClause.Contains("COUNT(", StringComparison.OrdinalIgnoreCase) ||
-                 selectClause.Contains("SUM(", StringComparison.OrdinalIgnoreCase) ||
-                 selectClause.Contains("AVG(", StringComparison.OrdinalIgnoreCase) ||
-                 HasMinMaxAggregate(selectClause))
+        else if (selectCode.Contains("COUNT(", StringComparison.OrdinalIgnoreCase) ||
+                 selectCode.Contains("SUM(", StringComparison.OrdinalIgnoreCase) ||
+                 selectCode.Contains("AVG(", StringComparison.OrdinalIgnoreCase) ||
+                 HasMinMaxAggregate(selectCode))
             return ExecuteAggregateQuery(selectClause, parts);
 
         // ✅ Handle derived tables (subqueries in FROM): the first token after FROM is "(".
@@ -2372,7 +2375,9 @@ public partial class SqlParser
 
         // 2. Parse each JOIN clause, in the text before the first clause that follows the joins
         var joinsEnd = FirstTopLevelKeyword(sql, 0, "WHERE", "GROUP", "HAVING", "ORDER", SqlConstants.LIMIT);
-        var joinPattern = @"((?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?)?\s*JOIN\s+(\w+)(?:\s+(?:AS\s+)?(\w+))?\s+ON\s+(.*?)(?=(?:(?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?)?\s*JOIN\b|$)";
+        // The ON clause is optional: `a CROSS JOIN b`, or a JOIN without ON, pairs every row of each side, as in SQLite.
+        // The pattern required ON, so such a join matched nothing and the statement answered no row.
+        var joinPattern = @"((?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?)?\s*JOIN\s+(\w+)(?:\s+(?:AS\s+)?(\w+))?(?:\s+ON\s+(.*?))?\s*(?=(?:(?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?)?\s*JOIN\b|$)";
         var joinMatches = System.Text.RegularExpressions.Regex.Matches(
             joinsEnd >= 0 ? sql[..joinsEnd] : sql, joinPattern,
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline, TimeSpan.FromSeconds(1));
@@ -2395,8 +2400,10 @@ public partial class SqlParser
 
             var rightRows = joinTable.Select(null, null, true, false);
 
-            // Build condition from ON clause (e.g. "p.order_id = o.id")
-            var condition = BuildOnCondition(onClause);
+            // Build condition from ON clause (e.g. "p.order_id = o.id"); without one, every pair matches.
+            var condition = onClause.Length == 0
+                ? static (Dictionary<string, object> _, Dictionary<string, object> _) => true
+                : BuildOnCondition(onClause);
 
             // Execute the join. The type is compared by prefix: the ON-clause pattern above accepts `LEFT OUTER`,
             // `RIGHT OUTER` and `FULL OUTER` as well as the bare keywords.
@@ -3922,7 +3929,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     {
         ArgumentNullException.ThrowIfNull(selectNode);
 
-        var sourceRows = ResolveSourceRows(selectNode.From, selectNode.Columns);
+        var sourceRows = ResolveSourceRows(selectNode.From, selectNode.Columns, outerRow);
 
         if (selectNode.Where?.Condition is not null)
         {
@@ -3982,7 +3989,12 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     /// <summary>
     /// Executes a set operation (UNION, UNION ALL, INTERSECT, EXCEPT) and returns the combined results.
     /// </summary>
-    public List<Dictionary<string, object>> ExecuteSetOperation(SetOperationNode setOp)
+    public List<Dictionary<string, object>> ExecuteSetOperation(SetOperationNode setOp) => ExecuteSetOperation(setOp, outerRow: null);
+
+    /// <summary>Executes a set operation, its arms seeing <paramref name="outerRow"/> as a correlated subquery's do.</summary>
+    /// <param name="setOp">The set operation.</param>
+    /// <param name="outerRow">The row of the enclosing query, for a set operation in a correlated subquery.</param>
+    private List<Dictionary<string, object>> ExecuteSetOperation(SetOperationNode setOp, Dictionary<string, object>? outerRow)
     {
         ArgumentNullException.ThrowIfNull(setOp);
 
@@ -3990,7 +4002,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         // They were matched by name: the rows of `SELECT aid FROM b UNION SELECT id FROM a` were compared with their
         // names (aid:1 is not id:1), so every right-hand row was kept, as a NULL under `aid`; `UNION SELECT 9` was
         // dropped; INTERSECT found nothing in common and EXCEPT removed nothing.
-        var combined = ExecuteSelect(setOp.Left);
+        var combined = ExecuteSelect(setOp.Left, outerRow);
         var arity = setOp.Left.Columns.Exists(static c => c.IsWildcard) ? (int?)null : setOp.Left.Columns.Count;
         var names = combined.Count > 0 ? combined[0].Keys.ToList() : null;
 
@@ -3998,7 +4010,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         arms.AddRange(setOp.FollowingArms);
         foreach (var (operation, arm) in arms)
         {
-            var armRows = ExecuteSelect(arm);
+            var armRows = ExecuteSelect(arm, outerRow);
             var armArity = arm.Columns.Exists(static c => c.IsWildcard) ? (int?)null : arm.Columns.Count;
             if (arity is not null && armArity is not null && arity != armArity)
             {
@@ -4072,7 +4084,10 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         }
     }
 
-    private List<Dictionary<string, object>> ResolveSourceRows(FromNode? from, List<ColumnNode> columns)
+    private List<Dictionary<string, object>> ResolveSourceRows(
+        FromNode? from,
+        List<ColumnNode> columns,
+        Dictionary<string, object>? outerRow = null)
     {
         // A SELECT without FROM reads one row, as in SQLite: `SELECT 9` as an arm of a UNION answered nothing.
         if (from is null)
@@ -4086,7 +4101,15 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         IReadOnlyList<string>? leftDeclaredColumns;
         ITable? leftTable = null;
 
-        if (from.Subquery is not null)
+        if (from.CompoundSubquery is not null)
+        {
+            // A set operation as the source (a subquery that is one): its combined rows, under the first arm's names.
+            result = ExecuteSetOperation(from.CompoundSubquery, outerRow);
+            leftAliasForTemplate = string.Empty;
+            leftNameForTemplate = string.Empty;
+            leftDeclaredColumns = result.Count > 0 ? [.. result[0].Keys] : [];
+        }
+        else if (from.Subquery is not null)
         {
             var rows = ExecuteSelect(from.Subquery);
             var alias = string.IsNullOrWhiteSpace(from.Alias) ? null : from.Alias;
@@ -5433,31 +5456,80 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         return GetValue(row, column.ColumnName);
     }
 
+    /// <summary>
+    /// Orders two values as SQLite does with its default BINARY collation: NULL first, then numbers by value, then text
+    /// by code point, then blobs. Text was compared without case (and judged equal first by a case-insensitive
+    /// equality), so ORDER BY put 'p' before 'X', and MIN, MAX and the range comparisons on this path did the same. A
+    /// number against text that reads as a number compares as numbers, as a column's numeric affinity does.
+    /// </summary>
     private static int CompareValues(object? left, object? right)
     {
-        if (SqlParser.AreValuesEqual(left, right))
+        left = left is DBNull ? null : left;
+        right = right is DBNull ? null : right;
+        if (left is null || right is null)
         {
-            return 0;
+            return left is null ? (right is null ? 0 : -1) : 1;
         }
 
-        if (left is null)
+        bool leftNumber = SqlParser.IsNumericTypeForComparison(left);
+        bool rightNumber = SqlParser.IsNumericTypeForComparison(right);
+        if (leftNumber && rightNumber)
         {
-            return -1;
+            return CompareNumbers(left, right);
         }
 
-        if (right is null)
+        if (leftNumber && right is string rightText && TryReadNumber(rightText, out var rightValue))
         {
-            return 1;
+            return CompareNumbers(left, rightValue);
         }
 
-        if (SqlParser.IsNumericTypeForComparison(left) && SqlParser.IsNumericTypeForComparison(right))
+        if (rightNumber && left is string leftText && TryReadNumber(leftText, out var leftValue))
         {
-            var leftDecimal = Convert.ToDecimal(left);
-            var rightDecimal = Convert.ToDecimal(right);
-            return leftDecimal.CompareTo(rightDecimal);
+            return CompareNumbers(leftValue, right);
         }
 
-        return string.Compare(left.ToString(), right.ToString(), StringComparison.OrdinalIgnoreCase);
+        int leftClass = ValueClass(left, leftNumber);
+        int rightClass = ValueClass(right, rightNumber);
+        if (leftClass != rightClass)
+        {
+            return leftClass.CompareTo(rightClass);
+        }
+
+        if (left is byte[] leftBlob && right is byte[] rightBlob)
+        {
+            return leftBlob.AsSpan().SequenceCompareTo(rightBlob);
+        }
+
+        if (left.GetType() == right.GetType() && left is IComparable comparable && left is not string)
+        {
+            return comparable.CompareTo(right);
+        }
+
+        return string.CompareOrdinal(
+            Convert.ToString(left, CultureInfo.InvariantCulture),
+            Convert.ToString(right, CultureInfo.InvariantCulture));
+
+        static int ValueClass(object value, bool isNumber) => isNumber ? 1 : value is byte[] ? 3 : 2;
+
+        static bool TryReadNumber(string text, out double value) =>
+            double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+
+        static int CompareNumbers(object a, object b)
+        {
+            if (a is not (double or float) && b is not (double or float))
+            {
+                try
+                {
+                    return Convert.ToDecimal(a, CultureInfo.InvariantCulture).CompareTo(Convert.ToDecimal(b, CultureInfo.InvariantCulture));
+                }
+                catch (OverflowException)
+                {
+                    // Out of decimal's range: compare as doubles below.
+                }
+            }
+
+            return Convert.ToDouble(a, CultureInfo.InvariantCulture).CompareTo(Convert.ToDouble(b, CultureInfo.InvariantCulture));
+        }
     }
 
     // Visitor pattern implementation stubs - all required by ISqlVisitor

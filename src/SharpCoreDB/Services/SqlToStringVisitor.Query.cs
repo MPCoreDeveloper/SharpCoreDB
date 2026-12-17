@@ -71,7 +71,9 @@ public sealed partial class SqlToStringVisitor
     /// <inheritdoc/>
     protected override string VisitFromCore(FromNode node)
     {
-        var from = node.Subquery is not null // ✅ C# 15: is not null pattern
+        var from = node.CompoundSubquery is not null
+            ? $"({node.CompoundSubquery.Accept(this)})"
+            : node.Subquery is not null // ✅ C# 15: is not null pattern
             ? $"({node.Subquery.Accept(this)})"
             : _dialect.QuoteIdentifier(node.TableName);
 

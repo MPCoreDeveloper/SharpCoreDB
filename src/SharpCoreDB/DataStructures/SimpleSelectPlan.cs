@@ -227,6 +227,10 @@ internal sealed class SimpleSelectPlan
         if (value == "?")
             return false;
 
+        // A hexadecimal literal (0x10) is an integer the general path reads; compared here as text it matched nothing.
+        if (!ReferenceEquals(Services.SqlScalarExpression.ReplaceHexIntegerLiterals(value), value))
+            return false;
+
         state.WhereColumn = col;
         state.WhereIsParameter = value[0] == '@' || value[0] == ':';
         state.WhereValue = value;

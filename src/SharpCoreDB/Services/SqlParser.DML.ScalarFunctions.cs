@@ -282,6 +282,31 @@ public partial class SqlParser
     }
 
     /// <summary>
+    /// Reads <c>[+|-]0x…</c> as SQLite does: up to 16 hexadecimal digits as a 64-bit two's-complement integer, then the
+    /// sign (so <c>-0xFFFFFFFFFFFFFFFF</c> is 1).
+    /// </summary>
+    private static bool TryParseHexLiteral(string literal, out long value)
+    {
+        value = 0;
+        var span = literal.AsSpan().Trim();
+        bool negative = span.Length > 0 && span[0] == '-';
+        if (span.Length > 0 && span[0] is '-' or '+')
+        {
+            span = span[1..].TrimStart();
+        }
+
+        if (span.Length < 3 || span.Length > 18 || span[0] != '0' || span[1] is not ('x' or 'X') ||
+            !ulong.TryParse(span[2..], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var bits))
+        {
+            return false;
+        }
+
+        value = unchecked((long)bits);
+        value = negative ? unchecked(-value) : value;
+        return true;
+    }
+
+    /// <summary>
     /// Parses a raw literal token into its native CLR type.
     /// </summary>
     private static object? ParseLiteralScalarValue(string literal)
@@ -301,6 +326,12 @@ public partial class SqlParser
         if (int.TryParse(literal, NumberStyles.Integer, CultureInfo.InvariantCulture, out var intValue))
         {
             return intValue;
+        }
+
+        // A hexadecimal integer (0x10, -0xFF) is a 64-bit integer, as in SQLite; it was answered as its own text.
+        if (TryParseHexLiteral(literal, out var hexValue))
+        {
+            return hexValue;
         }
 
         if (long.TryParse(literal, NumberStyles.Integer, CultureInfo.InvariantCulture, out var longValue))
