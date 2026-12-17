@@ -2335,10 +2335,19 @@ public partial class SqlParser
             return keys;
         }
 
-        // 2. Parse each JOIN clause
-        var joinPattern = @"((?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?)?\s*JOIN\s+(\w+)(?:\s+(?:AS\s+)?(\w+))?\s+ON\s+(.*?)(?=(?:(?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?)?\s*JOIN\b|WHERE\b|ORDER\b|LIMIT\b|GROUP\b|$)";
+        // The clauses after the joins, found at the top level only: outside string literals and parentheses. A plain word
+        // search found them inside a literal, so WHERE b.v = 'ORDER' ended the WHERE at the quote and matched no row,
+        // WHERE b.v = 'LIMIT 1' failed with "Invalid LIMIT clause", and ON ... = 'LIMIT 1' cut the ON clause short. A
+        // subquery's own ORDER BY or LIMIT is inside parentheses, so it no longer ends the outer clause either.
+        var wherePos = IndexOfTopLevelKeyword(sql, "WHERE", 0);
+        var orderPos = IndexOfTopLevelKeyword(sql, "ORDER", 0);
+        var limitPos = IndexOfTopLevelKeyword(sql, SqlConstants.LIMIT, 0);
+
+        // 2. Parse each JOIN clause, in the text before the first clause that follows the joins
+        var joinsEnd = FirstTopLevelKeyword(sql, 0, "WHERE", "GROUP", "HAVING", "ORDER", SqlConstants.LIMIT);
+        var joinPattern = @"((?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?)?\s*JOIN\s+(\w+)(?:\s+(?:AS\s+)?(\w+))?\s+ON\s+(.*?)(?=(?:(?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?)?\s*JOIN\b|$)";
         var joinMatches = System.Text.RegularExpressions.Regex.Matches(
-            sql, joinPattern,
+            joinsEnd >= 0 ? sql[..joinsEnd] : sql, joinPattern,
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline, TimeSpan.FromSeconds(1));
 
         foreach (System.Text.RegularExpressions.Match jm in joinMatches)
@@ -2382,14 +2391,13 @@ public partial class SqlParser
             currentAlias = null;
         }
 
-        // 3. Apply WHERE filter (on aliased column names)
-        var sqlUpper = sql.ToUpperInvariant();
-        var wherePos = FindKeywordPosition(sqlUpper, "WHERE");
+        // 3. Apply WHERE filter (on aliased column names). It ends at GROUP BY or HAVING as well as at ORDER BY or LIMIT:
+        // WHERE a.id > 1 GROUP BY a.id reached the evaluator with its GROUP BY attached.
         if (wherePos >= 0)
         {
-            var orderPos = FindKeywordPosition(sqlUpper, "ORDER", wherePos + 5);
-            var limitPos = FindKeywordPosition(sqlUpper, SqlConstants.LIMIT, wherePos + 5);
-            int end = MinPositive(orderPos, limitPos, sql.Length);
+            var end = FirstTopLevelKeyword(sql, wherePos + 5, "GROUP", "HAVING", "ORDER", SqlConstants.LIMIT);
+            if (end < 0)
+                end = sql.Length;
             var whereClause = sql.Substring(wherePos + 5, end - wherePos - 5).Trim();
             currentRows = [.. currentRows.Where(r => EvaluateJoinRowWhere(r, whereClause))];
         }
@@ -2397,12 +2405,11 @@ public partial class SqlParser
         // 4. Apply ORDER BY — the whole list as the single-table path reads it (SqlOrderBy): every key with its own
         // direction, expressions (LENGTH(p.name), c.score * -1), aliases and ordinals. Up to 2.1.4 only the first token of
         // the first key was read, so a second key, an expression or a DESC after an expression was ignored.
-        var orderPos2 = FindKeywordPosition(sqlUpper, "ORDER BY");
-        if (orderPos2 >= 0)
+        var byPos = orderPos >= 0 ? IndexOfTopLevelKeyword(sql, "BY", orderPos + 5) : -1;
+        if (byPos >= 0)
         {
-            var limitPos = FindKeywordPosition(sqlUpper, SqlConstants.LIMIT, orderPos2 + 8);
-            int end = limitPos >= 0 ? limitPos : sql.Length;
-            var orderClause = sql.Substring(orderPos2 + 8, end - orderPos2 - 8).Trim();
+            int end = limitPos > byPos ? limitPos : sql.Length;
+            var orderClause = sql.Substring(byPos + 2, end - byPos - 2).Trim();
             var joinSelect = System.Text.RegularExpressions.Regex.Match(
                 sql, @"SELECT\s+(.*?)\s+FROM\b",
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline, TimeSpan.FromSeconds(1));
@@ -2414,10 +2421,9 @@ public partial class SqlParser
 
         // 5. Apply LIMIT / OFFSET, in SQLite's three forms (LIMIT n, LIMIT n OFFSET m, LIMIT m, n). Up to 2.1.4 the OFFSET
         // was ignored and LIMIT 0 returned every row.
-        var limitPos2 = FindKeywordPosition(sqlUpper, SqlConstants.LIMIT);
-        if (limitPos2 >= 0)
+        if (limitPos >= 0)
         {
-            string[] limitParts = ["SELECT", .. sql[limitPos2..].Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries)];
+            string[] limitParts = ["SELECT", .. sql[limitPos..].Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries)];
             var (joinLimit, joinOffset) = ParseLimitClause(limitParts, 1);
             if (joinOffset is > 0)
                 currentRows = [.. currentRows.Skip(joinOffset.Value)];
@@ -2839,31 +2845,21 @@ public partial class SqlParser
         word.Equals("WHERE", StringComparison.OrdinalIgnoreCase) ||
         word.Equals("ORDER", StringComparison.OrdinalIgnoreCase);
 
-    private static int FindKeywordPosition(string upperSql, string keyword, int startFrom = 0)
+    /// <summary>
+    /// The position of the first of <paramref name="keywords"/> at the top level of <paramref name="sql"/> from
+    /// <paramref name="start"/>, outside string literals and parentheses; -1 when there is none.
+    /// </summary>
+    private static int FirstTopLevelKeyword(string sql, int start, params string[] keywords)
     {
-        // Find keyword as a whole word
-        int pos = startFrom;
-        while (pos < upperSql.Length)
+        int first = -1;
+        foreach (var keyword in keywords)
         {
-            pos = upperSql.IndexOf(keyword, pos, StringComparison.Ordinal);
-            if (pos < 0) return -1;
-            // Check word boundary
-            bool leftOk = pos == 0 || !char.IsLetterOrDigit(upperSql[pos - 1]);
-            bool rightOk = pos + keyword.Length >= upperSql.Length || !char.IsLetterOrDigit(upperSql[pos + keyword.Length]);
-            if (leftOk && rightOk) return pos;
-            pos++;
+            var position = IndexOfTopLevelKeyword(sql, keyword, start);
+            if (position >= 0 && (first < 0 || position < first))
+                first = position;
         }
-        return -1;
-    }
 
-    private static int MinPositive(params int[] values)
-    {
-        int min = int.MaxValue;
-        foreach (var v in values)
-        {
-            if (v >= 0 && v < min) min = v;
-        }
-        return min == int.MaxValue ? -1 : min;
+        return first;
     }
 
     /// <summary>
