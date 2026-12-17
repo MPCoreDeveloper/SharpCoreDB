@@ -320,7 +320,12 @@ chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule
   shipped type, so it stays a `record` hierarchy. See `docs/net11/UNION_TYPES_DESIGN.md`.
 - ✅ **HNSW diagnostics** — `HnswIndex` implements `IVectorDiagnosable`, so every engine (flat, HNSW, DiskANN)
   reports the beam, the nodes it visited and the distances it computed.
-- ⬜ A sealed-artifact **store** (the reader verifies; nothing persists the shards yet)
+- ✅ **Sealed-artifact store** — verified shipped (audit #11, session 106): `IArtifactStore` / `LocalFileStore` persist
+  components (range reads, path re-normalization), `ShardWriter.Seal` writes every component into the store and
+  `SealedArtifact.PublishManifest` publishes `manifest.json` last, and `OpenShard.Open` re-verifies the manifest and
+  component hashes on read (a sealed-only artifact is refused). Covered by `ArtifactStoreTests`, `ShardWriterTests`,
+  `ShardRoundTripTests`, `ShardLexicalTests`, `ShardGraphTests` and `ShardProbeTests`; VectorSearch suite 372/0.
+  Not included (separate follow-ups): catalog/GC, tenant-scope prefixing beyond the store root, remote stores.
 
 ### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.12)
 >> **Branch model:** **`master` is the net11.0 / C# 15 line** (promoted 2026-10-10 —
@@ -376,8 +381,9 @@ chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule
 - ✅ **Full, incremental and differential kinds (2.3.7)** — created, listed and restored as a chain (#612)
 - ✅ **REST + gRPC management endpoints (2.3.7)** — `StartBackup` / `ListBackups` / `RestoreBackup`, `/api/v1/backup/*`
 - 🗓️ Remote target support: **Azure Blob Storage**, **AWS S3**, **SFTP**
-- 🗓️ Backup catalog with integrity verification (checksum + test-restore) — the manifest is versioned and pinned by a
-  compatibility test, but nothing verifies the payload or performs a test restore yet
+- ✅ **Backup catalog with integrity verification (checksum + test-restore)** — `contentSha256` per manifest
+  (SHA-256 over the payload), verified by restore/reconstruct before the live database is touched, plus
+  `VerifyAsync` / `POST /api/v1/backup/verify` / gRPC `VerifyBackup` / client `VerifyBackupAsync` (audit #10, 2026-12-16)
 - 🗓️ `SharpCoreDB.Backup` optional NuGet package — today the service lives in `SharpCoreDB.Server.Core`
 
 ---

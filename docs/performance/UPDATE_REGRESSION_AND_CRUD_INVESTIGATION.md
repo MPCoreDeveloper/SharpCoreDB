@@ -223,7 +223,7 @@ plus the 12.6 MB whole-file snapshot.
 | operation | raw ops/s | default ops/s | raw/default | main cost (where measured) | improvement candidates |
 |---|---|---|---|---|---|
 | INSERT | 197,612 | 171,058 | 1.16× | phase diag: wall 506→585 ms, **GC pause 194–211 ms (≈38 %)**, gen0 28–30 / gen1 17–18 / gen2 4–5 per phase; the timed loop builds 100k dictionaries of 5 entries in the harness (`Program.cs:1770-1798`), which dominates that GC | engine-side per-row allocation is the plan's P1 canary (894 B/row); structural cuts are P2; the array-insert dial (`useArrayInsert`) exists in the harness for a fairer view |
-| READ | 109,894 | 111,028 | 0.99× | raw ≈ default (encryption is not paying here); 10k reads at 9.1 µs each; the harness allocates a `Dictionary<string,object?>` + `$"User{i}"` per read (`Program.cs:1812-1819`) — client-side cost is inside the window | profile the read path with the stage profiler before claiming; `SimpleSelectPlan`/zero-alloc struct path already exists |
+| READ | 109,894 | 111,028 | 0.99× | raw ≈ default (encryption is not paying here); 10k reads at 9.1 µs each; the harness allocates a `Dictionary<string,object?>` + `$"User{i}"` per read (`Program.cs:1812-1819`) — client-side cost is inside the window | measured 2026-12-17 (§8): engine-side key/projection allocations removed — parameterized `ExecuteQuery` 1,743.5 → 1,135.5 B/call raw / 1,893.9 → 1,285.9 B/call default; result-row materialization remains |
 | UPDATE | 175,625 | 156,065 | **1.13×** | §3/§4: parse 487 B/op, row-locate-index 279 B/op, in-place-patch 175 B/op, engine-write 94→246 B/op (crypto), 12.6 MB snapshot/batch | **U4 → U2 → U1 → U3 → U5** (§5) |
 | DELETE | 305,056 | 132,997 | **2.29×** | parse 222 B/op, 10k calls; `commit` 4.1–11.6 ms with **10.0–13.3 MB/batch** (whole-file snapshot in the delete resolve, `Table.CRUD.cs:4251`), engine-write 1 call 0.3 MB | D1/U5 (snapshot threshold/pool); parse strings same as U1; re-check the default-arm gap with a non-profiled DELETE run |
 
@@ -242,7 +242,9 @@ batch classifier** (also the DELETE parse), **whole-file snapshots per batch** (
    plan, full statement matrix, measured before shipping.
 5. **U5/D1** (snapshot threshold + pool): removes the small-batch cliff; low risk.
 6. **INSERT / READ**: profile with the stage tables first; do not act on the absolute ops/s without separating the
-   harness's own client-side allocations (dictionaries/strings) from engine work.
+   harness's own client-side allocations (dictionaries/strings) from engine work. READ was measured on
+   2026-12-17 — see §8 (plan-cache key memoization, closure-free plan factory, SELECT projection fast path);
+   INSERT remains open.
 
 **Caveats.** The stage report is taken with the profiler ON (`WritePathProfiler`) — shares are directional, not
 gate-verdict numbers; the profiler's own stamp/add runs inside the loop. All numbers are one machine (12 cores,
@@ -251,6 +253,53 @@ The comparative benchmark's SharpCoreDB arms run `NoEncryptMode=true` (plaintext
 default posture is the gate's `default` arm and the dual-mode run. Do not turn these stage numbers into
 published ratios — quote the gate capability and comparative ladder ratios as session 97 recorded them.
 
+
+
+## 8. READ path follow-up (2026-12-17, session 107)
+
+Probe: `%TEMP%\scdb-readprobe` — a warmed point lookup on the docs fixture (`SELECT * FROM docs WHERE
+name = @name`, 500 rows, explicit index; 1,000 warm-up then 20,000 measured calls; allocations are
+`GC.GetAllocatedBytesForCurrentThread`, deterministic across two runs, timings are one shared box and
+indicative only).
+
+| subject (per call) | before | after | change |
+|---|---:|---:|---:|
+| `ExecuteQuery` param, raw (`NoEncryptMode=true`) | 1,743.5 B | **1,135.5 B** | −608.0 B (−34.9 %) |
+| `ExecuteQuery` param, default (encrypted) | 1,893.9 B | **1,285.9 B** | −608.0 B (−32.1 %) |
+| `ExecuteQuery` no-params (literal), raw | 1,264.0 B | **928.0 B** | −336.0 B (−26.6 %) |
+| `ExecuteQuery` no-params (literal), default | 1,392.8 B | **1,054–1,072 B** | −320…−339 B (−23…−24 %) |
+| `QueryPlanCache.BuildKey` (single param) | 248.0 B, 269–335 ns | **128.0 B**, 112–180 ns | −48.4 % B |
+| `GetOrAddPlan` single-param lookup | ≈490 B/op (96 B closure + 248 B key + ~146 B suffix) | **0 B/op** | closure + key gone |
+
+Note the probe's parameterized loop creates a `Dictionary<string, object?>` per call (as the benchmark
+does), which is ~207 B of the total; with a reused dictionary the engine-side parameterized cost now
+equals the literal form (the new canary asserts that).
+
+Three engine-side costs were removed:
+1. **Plan-cache key memoization** (`Database.PlanCaching.cs`): the cache key string was rebuilt on every
+   call (`QueryPlanCache.BuildKey` 248 B + the `|SELECT` suffix concat ~146 B). The key is a pure
+   function of (normalized SQL, command type, parameter name, parameter type), so a value-type
+   `PlanCacheKey` shape memoizes the materialised string for the no-parameter and single-parameter forms
+   (bounded at 1,024 shapes, clear-on-full; the multi-parameter builder is unchanged).
+2. **Closure-free plan-cache factory** (`QueryPlanCache.GetOrAdd<TState>`): the capturing
+   `_ => new CacheEntry { … }` lambda allocated a display class + delegate (96 B) *before* the hit check on
+   every lookup; the state-passing overload with a static lambda allocates nothing on a hit.
+3. **SELECT projection fast path** (`SqlParser.Core.cs`, `SqlParser.DML.cs`): the simple-SELECT fast path
+   called `ExtractSelectClause` (array slice + `string.Join`) and `ApplySelectListToRows` (which split the
+   clause) on every point lookup even for `SELECT *`. The simple plan admits only `SELECT *` or one bare
+   column, so `*` now returns the scanned rows directly and a single column projects from `parts[1]`;
+   `ExtractSelectClause` is deleted and `ApplySelectListToRows` returns early for `*`.
+
+`QueryPlanCache.BuildKey`'s single-parameter path also dropped `parameters.First()` (LINQ boxed the
+dictionary enumerator) and uses the `ReadOnlySpan<string>` `string.Concat` overload (one 128 B string
+allocation for the 52-char key). The key format is unchanged.
+
+Tests: new `ReadPlanCacheTests` (6: same shape → same entry, different parameter type/name/command →
+distinct entries, 1,100 distinct shapes reset the memo safely, `BuildKey` shape pinned including the
+multi-parameter ordering and null case, cached `SELECT *` returns the whole row, cached single-column
+projection returns only that column) and `Net11/ReadPlanCacheAllocationTests` (2 canaries:
+`GetOrAddPlan` single-parameter ≤ 32 B/op, and parameterized `ExecuteQuery` ≤ literal twin + 64 B/op —
+the cross-platform relative form; before the change it was ~270 B/op heavier).
 
 
 

@@ -148,13 +148,14 @@ public sealed class UpdateSetBatchAllocationTests : IDisposable
     /// Per-parameter-set allocation of <c>ExecuteBatchPrepared</c> for the same UPDATE shape. The template
     /// is classified once, so this path isolates the per-row operation shape: 786.9 B/op before U1/U3
     /// (the dictionary the binder built per parameter set + the core's per-op list/set-up) and 411.0 B/op
-    /// after. Ceiling between the two with ~22 % headroom above the measured figure.
+    /// after on Windows. Ubuntu CI measures 542.3 B/op (runtime allocation differences), so the ceiling sits
+    /// above that figure (~20 % headroom) while staying well below the pre-U1/U3 baseline.
     /// </summary>
     [Fact]
     [Trait("Category", "Allocation")]
     public void ExecuteBatchPrepared_CanonicalUpdateBatch_AllocatesAtMostPerParameterSet()
     {
-        const int CeilingBytesPerOp = 500;
+        const int CeilingBytesPerOp = 650;
         const string Template = "UPDATE docs SET score = @s WHERE name = @n";
 
         db.ExecuteBatchPrepared(Template, BuildParameterSets(0, WarmOps));

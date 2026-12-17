@@ -705,6 +705,30 @@ public sealed class DatabaseController(
         [FromQuery] string backupId,
         CancellationToken cancellationToken = default)
     {
+        return await RunBackupActionAsync<DatabaseRestoreInfo>(
+            database,
+            backupId,
+            "Restore",
+            "RESTORE_REJECTED",
+            "RESTORE_ERROR",
+            (service, ct) => service.RestoreAsync(database, backupId, ct),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Shared execution and error mapping for the backup restore/verify actions (audit #10): validates the
+    /// database/backupId pair, runs the operation and maps a broken backup to <c>400 BACKUP_INTEGRITY</c>, a
+    /// rejected state to <c>400</c> and anything else to <c>500</c> after logging.
+    /// </summary>
+    private async Task<IActionResult> RunBackupActionAsync<TResult>(
+        string database,
+        string backupId,
+        string action,
+        string rejectedCode,
+        string errorCode,
+        Func<DatabaseBackupService, CancellationToken, Task<TResult>> operation,
+        CancellationToken cancellationToken)
+    {
         var safeDatabaseForLog = LogText.OneLine(database);
 
         if (string.IsNullOrWhiteSpace(database) || string.IsNullOrWhiteSpace(backupId))
@@ -714,23 +738,61 @@ public sealed class DatabaseController(
 
         try
         {
-            var result = await new DatabaseBackupService(databaseRegistry)
-                .RestoreAsync(database, backupId, cancellationToken)
-                .ConfigureAwait(false);
-
+            var result = await operation(new DatabaseBackupService(databaseRegistry), cancellationToken).ConfigureAwait(false);
             return Ok(result);
+        }
+        catch (BackupIntegrityException ex)
+        {
+            // Audit #10: the backup's stored payload no longer matches its manifest checksum (or its chain is broken).
+            // The live database was not touched.
+            return BadRequest(new ErrorResponse { Error = "Backup integrity check failed", Code = "BACKUP_INTEGRITY", Details = ex.Message });
         }
         catch (InvalidOperationException ex)
         {
             // The database is not hosted, or the backup id is not one of its backups.
-            return BadRequest(new ErrorResponse { Error = "Restore rejected", Code = "RESTORE_REJECTED", Details = ex.Message });
+            return BadRequest(new ErrorResponse { Error = action + " rejected", Code = rejectedCode, Details = ex.Message });
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Restore failed for '{Database}'", safeDatabaseForLog);
-            return StatusCode(500, new ErrorResponse { Error = "Restore failed", Code = "RESTORE_ERROR", Details = ex.Message });
+            logger.LogError(ex, "{Action} failed for '{Database}'", action, safeDatabaseForLog);
+            return StatusCode(500, new ErrorResponse { Error = action + " failed", Code = errorCode, Details = ex.Message });
         }
     }
+
+    /// <summary>
+    /// Verifies a backup's integrity (audit #10, roadmap v2.4 "checksum + test-restore"): checks the stored
+    /// payload's SHA-256 (and every link of a delta's chain) and, unless <paramref name="testRestore"/> is
+    /// <see langword="false"/>, restores it into a temporary path and opens it read-only. Administrator only;
+    /// never touches the live database.
+    /// </summary>
+    /// <param name="database">The hosted database name.</param>
+    /// <param name="backupId">The backup id (from backup/list).</param>
+    /// <param name="testRestore">Whether to also perform the temporary test restore (default true).</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The verification facts.</returns>
+    /// <remarks>
+    /// GET, deliberately (audit #10): verification has no persistent effect — it hashes the stored backup and, at
+    /// most, test-restores into a temporary path that is always deleted — so it is a safe read; a POST would trip
+    /// CodeQL's <c>cs/web/missing-token-validation</c> because this API-only pipeline cannot run the MVC anti-forgery
+    /// filter, while the endpoint authenticates with the JWT bearer scheme only.
+    /// </remarks>
+    [HttpGet("backup/verify")]
+    [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme, Roles = "admin")]
+    [ProducesResponseType(typeof(DatabaseBackupVerification), 200)]
+    [ProducesResponseType(typeof(ErrorResponse), 400)]
+    public Task<IActionResult> VerifyBackupAsync(
+        [FromQuery] string database,
+        [FromQuery] string backupId,
+        [FromQuery] bool testRestore = true,
+        CancellationToken cancellationToken = default) =>
+        RunBackupActionAsync<DatabaseBackupVerification>(
+            database,
+            backupId,
+            "Verify",
+            "VERIFY_REJECTED",
+            "VERIFY_ERROR",
+            (service, ct) => service.VerifyAsync(database, backupId, testRestore, ct),
+            cancellationToken);
 
     /// <summary>
     /// Gets what the server is executing right now — the queries in flight and the transaction conflicts — for the

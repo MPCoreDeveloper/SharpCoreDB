@@ -1260,9 +1260,17 @@ public sealed class DatabaseService(
     /// </summary>
     public override async Task<RestoreBackupResponse> RestoreBackup(RestoreBackupRequest request, ServerCallContext context)
     {
-        var result = await new SharpCoreDB.Server.Core.Tenancy.DatabaseBackupService(_databaseRegistry)
-            .RestoreAsync(request.Database, request.BackupId, context.CancellationToken)
-            .ConfigureAwait(false);
+        SharpCoreDB.Server.Core.Tenancy.DatabaseRestoreInfo result;
+        try
+        {
+            result = await new SharpCoreDB.Server.Core.Tenancy.DatabaseBackupService(_databaseRegistry)
+                .RestoreAsync(request.Database, request.BackupId, context.CancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (SharpCoreDB.Server.Core.Tenancy.BackupIntegrityException ex)
+        {
+            throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
+        }
 
         return new RestoreBackupResponse
         {
@@ -1274,8 +1282,34 @@ public sealed class DatabaseService(
                 BytesRestored = result.BytesRestored,
                 Validated = result.Validated,
                 RolledBack = result.RolledBack,
+                ChecksumVerified = result.ChecksumVerified,
             },
         };
+    }
+
+    /// <summary>
+    /// Verifies a backup's integrity over gRPC (audit #10), mirroring <c>GET /api/v1/backup/verify</c>: checks the
+    /// stored payload's SHA-256 and, unless <c>skip_test_restore</c> is true, restores it into a temporary path and
+    /// opens it read-only. Administrator only; never touches the live database.
+    /// </summary>
+    public override async Task<VerifyBackupResponse> VerifyBackup(VerifyBackupRequest request, ServerCallContext context)
+    {
+        try
+        {
+            var result = await new SharpCoreDB.Server.Core.Tenancy.DatabaseBackupService(_databaseRegistry)
+                .VerifyAsync(request.Database, request.BackupId, testRestore: !request.SkipTestRestore, context.CancellationToken)
+                .ConfigureAwait(false);
+
+            return new VerifyBackupResponse { Result = ToProto(result) };
+        }
+        catch (SharpCoreDB.Server.Core.Tenancy.BackupIntegrityException ex)
+        {
+            throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, ex.Message));
+        }
     }
 
     private static BackupInfo ToProto(SharpCoreDB.Server.Core.Tenancy.DatabaseBackupInfo backup) =>
@@ -1285,9 +1319,21 @@ public sealed class DatabaseService(
             Database = backup.Database,
             Kind = backup.Kind,
             BaseId = backup.BaseId ?? string.Empty,
+            ContentSha256 = backup.ContentSha256 ?? string.Empty,
             CreatedUtc = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTimeOffset(backup.CreatedUtc),
             SizeBytes = backup.SizeBytes,
             Path = backup.Path,
+        };
+
+    private static BackupVerification ToProto(SharpCoreDB.Server.Core.Tenancy.DatabaseBackupVerification verification) =>
+        new()
+        {
+            Database = verification.Database,
+            BackupId = verification.BackupId,
+            Kind = verification.Kind,
+            ChecksumPresent = verification.ChecksumPresent,
+            ChecksumVerified = verification.ChecksumVerified,
+            TestRestoreValidated = verification.TestRestoreValidated,
         };
 
     private static MetricData BuildMetric(

@@ -340,7 +340,7 @@ build-enforced fact.
 | 8 | Build hygiene: nested `Directory.Build.props` import, drop no-op properties, hoist `stackalloc` (§4.6) | minutes | 274 warnings drop without touching code semantics | `dotnet build` warning count; property check |
 | 9 | `SearchValues<char>` / `FrozenSet` / `SearchValues<byte>` in parser fast paths (§4.3, §4.5) | hours | candidates; small sets so must be measured, fits P1/P2 | allocation/timing canary red→green; gate |
 | 10 | **Backup integrity** (roadmap v2.4: "checksum + test-restore") | 1–2 days | far closer than it sounds: `DatabaseBackupInfo` (`DatabaseBackupService.cs:26-34`) has `SizeBytes` but no hash; restore already reopens the database and reports `Validated` (`DatabaseRestoreInfo:41-49`). Add a SHA-256 per backup payload to the manifest, verify it before replacing the live path, and add an explicit `verifyOnly`/test-restore that restores to a temp dir and opens it | corrupt a byte in a backup → restore refuses with a checksum error; existing backup tests stay green |
-| 11 | Sealed-artifact **store** (roadmap `⬜`) | days | reader and writer exist (`ShardWriter.cs`, `SealedArtifact.cs`, `OpenShard.cs`, `ArtifactVerifier.cs`); the missing piece is persistence of shards — a real feature, not a quick hit | plan its own spec |
+| 11 | Sealed-artifact **store** (roadmap `⬜`) | days | *actually already shipped* (§8.4, session 106): `IArtifactStore` / `LocalFileStore` persist components, `ShardWriter.Seal` + `SealedArtifact.PublishManifest` write them, `OpenShard.Open` re-verifies them — docs drift, no code needed | verified shipped; see §8.4 |
 
 ### 6.3 Roadmap items that are **not** low-hanging (so they do not get picked by mistake)
 
@@ -426,8 +426,8 @@ tests/SharpCoreDB.Tests/bin/Release/net11.0/SharpCoreDB.Tests.exe -filterVSTest 
 
 ## 8. Implementation status (2026-12-16, same session)
 
-Quick hits 1–8 from §6.2 are implemented — 1–5 and 7–8 in the session that wrote this audit, 6 (the
-GZip/Brotli span encoders) in the follow-up, and 9 in session 103 (§8.1):
+Quick hits 1–8 from §6.2 are implemented — 1–5 and 7–9 in the sessions that followed (9 in session 103,
+6 in the GZip/Brotli follow-up, 8 in the audit session), and 10 (backup integrity) in session 105 (§8.3):
 
 | # | Item | Status | Evidence |
 |---|---|---|---|
@@ -440,8 +440,8 @@ GZip/Brotli span encoders) in the follow-up, and 9 in session 103 (§8.1):
 | 7 | `System.Threading.Lock` for `_engineLock` | ✅ done | `Table.cs:262` |
 | 8 | Build hygiene (props import, no-op properties, stackalloc) | ✅ done | `src/SharpCoreDB/Directory.Build.props:6`; `SharpCoreDB.csproj:38-41`; `Storage.Append.cs:1352-1353`; engine warnings 274 → 48 |
 | 9 | `SearchValues` / `FrozenSet` candidates | ✅ done (session 103) | §8.1 — static `SearchValues<char>` sets, `FrozenSet<string>` with span alternate lookups; probe: `IsKnown` 36 → 0 B/call, `TryCreate` 1,600 → 144 B/call, plain unquote 32 → 0 B/call; follow-up §8.2 — parser cache capacity gates (O(1) Interlocked counter): `FindUnknownCall` 42.6 → 1.77 µs, `TryParse` 23.7 → 1.31 µs |
-| 10 | Backup integrity | ⬜ open | roadmap v2.4 |
-| 11 | Sealed-artifact store | ⬜ open | roadmap `⬜` |
+| 10 | Backup integrity | ✅ done (session 105) | §8.3 — `contentSha256` in the manifest, verified before restore/reconstruct touches live data; `VerifyAsync` / REST `backup/verify` / gRPC `VerifyBackup` / client `VerifyBackupAsync` test-restore; corrupted payload → `BackupIntegrityException` |
+| 11 | Sealed-artifact store | ✅ verified shipped (session 106) | §8.4 — `IArtifactStore`/`LocalFileStore` + `ShardWriter.Seal` + `SealedArtifact.PublishManifest` + `OpenShard.Open` already exist; roadmap text was stale, VectorSearch suite 372/0 |
 
 Not touched on purpose: the parser `ToUpperInvariant` copies (P2, structural), `Aes.EncryptKeyWrap` (format change),
 SIMD lane APIs / VNNI (no target), memory safety preview (needs `LangVersion preview`).
@@ -528,3 +528,103 @@ distinct `TryParse` expressions cross the 4,096-entry clear); core suite **4,255
 1 skipped**; gate **PASSED on the first run**, 8/8 capability `ok` — raw INSERT 0.95× · raw READ 1.03× ·
 raw UPDATE 0.77× · raw DELETE 0.72× · default INSERT 1.02× · default READ 1.16× · default UPDATE 0.73× ·
 default DELETE 0.94×.
+
+### 8.3 Audit #10 — backup integrity: manifest checksum, verify-before-restore, test-restore (2026-12-16, session 105)
+
+Roadmap v2.4 ("Backup catalog with integrity verification — checksum + test-restore"), implemented in
+`SharpCoreDB.Server.Core` and exposed on REST, gRPC and the client:
+
+- **Manifest checksum**: `DatabaseBackupInfo.ContentSha256` (optional, JSON `contentSha256`) is written by
+  `CreateAsync` and the differential/incremental path (`CreateDeltaAsync`): SHA-256 over every payload file under
+  the backup's own directory except `manifest.json`, ordered by normalized relative path; each file contributes its
+  relative path (UTF-8, `/` separators), a zero byte, its length (int64 little-endian) and the SHA-256 of its bytes
+  (`DatabaseBackupService.ComputeContentSha256`). Legacy manifests without the field still load (`null`).
+- **Verify before restore**: `RestoreAsync` and `ReconstructAsync` verify the payload — and for a delta every link
+  of its chain (base full + deltas) — **before** anything is flushed, replaced or reconstructed; a mismatch raises
+  the new `BackupIntegrityException` with the expected/computed digests and the live database stays untouched.
+  `DatabaseRestoreInfo.ChecksumVerified` reports whether the chain was hashed and verified (`false` for a legacy
+  manifest, which still restores as before — the pinned compatibility test stays green).
+- **Verify + test restore**: `DatabaseBackupService.VerifyAsync(databaseName, backupId, testRestore = true)` returns
+  `DatabaseBackupVerification(Database, BackupId, Kind, ChecksumPresent, ChecksumVerified, TestRestoreValidated)`.
+  With `testRestore` it stages the backup (a copy for a full, a chain reconstruction for a delta) under a unique temp
+  path and opens it read-only (`DatabaseInstance`, `IsReadOnly = true`, the live database's layout and encryption
+  settings); a failure is reported as `BackupIntegrityException` and the temp path is always deleted.
+- **Surfaces**: `GET /api/v1/backup/verify?database=&backupId=&testRestore=true` (safe read — no persistent effect;
+  400 `BACKUP_INTEGRITY` on a
+  checksum/test-restore failure; restore's 400 also carries `BACKUP_INTEGRITY`), gRPC `VerifyBackup`
+  (`VerifyBackupRequest{skip_test_restore}`, `BackupVerification`; `BackupInfo.content_sha256` and
+  `RestoreInfo.checksum_verified` added; `GrpcCapabilityContract` + `GRPC_CAPABILITY_MATRIX.md` updated), and the
+  client's `VerifyBackupAsync` with typed `BackupVerificationOutcome`, `BackupDescriptor.ContentSha256`,
+  `RestoreOutcome.ChecksumVerified` and `BackupIntegrityException` (mapped from gRPC `FAILED_PRECONDITION`).
+
+Tests: `DatabaseBackupServiceTests` +6 (checksum recorded in the manifest; corrupted payload → restore refuses with a
+checksum error and the live marker row survives; a corrupted base of a differential chain refuses restore and
+reconstruct; healthy verify + checksum-only verify; corrupted verify; legacy manifest reported absent but
+test-restores); `GrpcCapabilityContractTests.VerifyBackup_WithAHealthyBackup_ReportsChecksumAndTestRestore`;
+`BackupClientTests` verify mapping + `ContentSha256`; `smoke_tests.py` exercises `backup/verify` over REST in the
+Compatibility Smoke job. Integration suite **524 / 0 failed**; core suite **4,256 / 0 failed / 0 errors / 1 skipped**
+(4,255 + 1 client test); `SharpCoreDB.CI.slnf` build 0 errors; gate **PASSED on the first run**, 8/8 capability
+`ok` — raw INSERT 1.02× · raw READ 1.13× · raw UPDATE 0.81× · raw DELETE 0.85× · default INSERT 1.04× ·
+default READ 1.05× · default UPDATE 0.78× · default DELETE 0.97×.
+
+### 8.4 Audit #11 — sealed-artifact store: already shipped; docs drift only (2026-12-17, session 106)
+
+The roadmap bullet said "A sealed-artifact **store** (the reader verifies; nothing persists the shards yet)" and the
+audit repeated it. Source + tests show the store shipped in the 2.2–2.3 artifact round: this item needed no code,
+only the status sync.
+
+- **Store contract + local implementation**: `Store/IArtifactStore.cs` is a range-capable component store
+  (`PutComponent`, `GetComponent(path, ByteRange?)`, `HeadComponent`, `Exists`); keys are normalized
+  artifact-relative component paths, and the remarks make tenant/scope prefixing the implementation's job rather
+  than a content hash. `Store/LocalFileStore.cs` roots it at a directory, re-normalizes every path through
+  `ArtifactVerifier.NormalizeComponentPath` (`Resolve`) and reads byte ranges with `FileStream.Seek` + `ReadExactly`.
+- **Writing and publishing**: `Artifacts/ShardWriter.Seal(BuildSpec, ArtifactBuildPlan, IArtifactStore)` writes each
+  component into the store and returns `SealedArtifact` (manifest + component paths);
+  `SealedArtifact.PublishManifest(store)` publishes the canonical manifest (`manifest.json`,
+  `ArtifactComponentPaths.Manifest`) **last**, so its presence is the completeness marker. `ArtifactVerifier`
+  validates manifest bytes and component SHA-256/length (`VerifyManifestBytes`, `VerifyComponent`).
+- **Reading**: `OpenShard.Open(store, artifactId, limits?, capabilities?)` reads the manifest from the store,
+  validates it against the artifact id and verifies every component before serving a chunk, lexical/vector-graph
+  candidate or probe; a sealed-only (manifest not published) artifact, a truncated component or a lying manifest is
+  refused with `ArtifactException`; limits and capabilities are enforced too.
+- **Tests** (all on `LocalFileStore` through `ShardTestData`): `ArtifactStoreTests` (local store round-trip + range
+  read, traversal refusal), `ShardWriterTests` (11 validation cases), `ShardRoundTripTests` (seal → publish → open,
+  sealed-only refusal, tampered/lying manifest refusal, limits, capabilities), `ShardLexicalTests`, `ShardGraphTests`,
+  `ShardProbeTests`; `SharpCoreDB.VectorSearch.Tests` **372 / 0 failed** (2026-12-17, session 106).
+- **Not part of the store (separate follow-ups)**: a catalog/GC of logical versions, tenant/scope-prefixed store
+  implementations beyond the store root, and remote stores (`SharpCoreDB.Backup` / remote backup targets remain
+  roadmap items).
+
+
+### 8.5 READ path follow-up — plan-cache key memoization, closure-free factory, SELECT projection fast path (2026-12-17, session 107)
+
+The audit #9 direction (per-statement parser allocations) reached the READ path next. Probe
+`%TEMP%\scdb-readprobe`: warmed indexed point lookup `SELECT * FROM docs WHERE name = @name` (500 rows, 1,000
+warm-up + 20,000 measured calls, `GC.GetAllocatedBytesForCurrentThread`; allocations deterministic across runs,
+timings on a shared box and indicative only):
+
+| subject (per call) | before | after | change |
+|---|---:|---:|---:|
+| `ExecuteQuery` param, raw | 1,743.5 B | **1,135.5 B** | −608.0 B (−34.9 %) |
+| `ExecuteQuery` param, default (encrypted) | 1,893.9 B | **1,285.9 B** | −608.0 B (−32.1 %) |
+| `ExecuteQuery` literal/no-params, raw | 1,264.0 B | **928.0 B** | −336.0 B (−26.6 %) |
+| `ExecuteQuery` literal/no-params, default | 1,392.8 B | **1,054–1,072 B** | −23…−24 % |
+| `QueryPlanCache.BuildKey` (single param) | 248.0 B, 269–335 ns | **128.0 B**, 112–180 ns | −48.4 % B |
+| `GetOrAddPlan` single-param lookup | ≈490 B/op | **0 B/op** | closure + key gone |
+
+- **Plan-cache key memoization** (`Database.PlanCaching.cs`): the key string is a pure function of (normalized
+  SQL, command type, parameter name, parameter type); a value-type `PlanCacheKey` shape memoizes it for the
+  no-parameter and single-parameter forms (bounded at 1,024 shapes, clear-on-full; multi-parameter unchanged).
+- **Closure-free factory** (`QueryPlanCache.GetOrAdd<TState>`): the capturing lambda allocated 96 B (display
+  class + delegate) on every lookup before the hit check; the state-passing overload with a static lambda
+  allocates nothing on a hit.
+- **SELECT projection fast path** (`SqlParser.Core.cs`, `SqlParser.DML.cs`): the simple-SELECT path no longer
+  slices/joins the token array per call (`ExtractSelectClause` deleted); `SELECT *` returns the scanned rows
+  directly, a single column projects from `parts[1]`, and `ApplySelectListToRows` returns early for `*`.
+- `QueryPlanCache.BuildKey`'s single-parameter path dropped `parameters.First()` (boxed enumerator) and uses the
+  span `string.Concat` overload — one 128 B string for the 52-char key; key format unchanged.
+
+Tests: new `ReadPlanCacheTests` (6) and `Net11/ReadPlanCacheAllocationTests` (2 canaries: `GetOrAddPlan`
+single-parameter ≤ 32 B/op; parameterized `ExecuteQuery` ≤ literal twin + 64 B/op). Measurements and the full
+analysis are in `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §8.
+

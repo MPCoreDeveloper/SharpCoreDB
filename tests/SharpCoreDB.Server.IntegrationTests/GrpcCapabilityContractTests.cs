@@ -162,6 +162,30 @@ public sealed class GrpcCapabilityContractTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task VerifyBackup_WithAHealthyBackup_ReportsChecksumAndTestRestore()
+    {
+        var started = await _service.StartBackup(new StartBackupRequest { Database = "testdb" }, TestServerCallContext.Create());
+        Assert.False(string.IsNullOrEmpty(started.Backup.ContentSha256));
+
+        var verified = await _service.VerifyBackup(
+            new VerifyBackupRequest { Database = "testdb", BackupId = started.Backup.Id },
+            TestServerCallContext.Create());
+
+        Assert.Equal("testdb", verified.Result.Database);
+        Assert.Equal(started.Backup.Id, verified.Result.BackupId);
+        Assert.Equal("full", verified.Result.Kind);
+        Assert.True(verified.Result.ChecksumPresent);
+        Assert.True(verified.Result.ChecksumVerified);
+        Assert.True(verified.Result.TestRestoreValidated);
+
+        var checksumOnly = await _service.VerifyBackup(
+            new VerifyBackupRequest { Database = "testdb", BackupId = started.Backup.Id, SkipTestRestore = true },
+            TestServerCallContext.Create());
+        Assert.True(checksumOnly.Result.ChecksumVerified);
+        Assert.False(checksumOnly.Result.TestRestoreValidated);
+    }
+
+    [Fact]
     public async Task StartBackup_WithDifferentialKindAndNoBase_IsRejectedAsInvalidArgument()
     {
         var exception = await Assert.ThrowsAsync<RpcException>(() => _service.StartBackup(
@@ -215,5 +239,6 @@ public sealed class GrpcCapabilityContractTests : IAsyncLifetime
         ["StartBackup"] = () => _service.StartBackup(new StartBackupRequest { Database = "testdb" }, TestServerCallContext.Create()),
         ["ListBackups"] = () => _service.ListBackups(new ListBackupsRequest { Database = "testdb" }, TestServerCallContext.Create()),
         ["RestoreBackup"] = () => _service.RestoreBackup(new RestoreBackupRequest { Database = "testdb", BackupId = "does-not-exist" }, TestServerCallContext.Create()),
+        ["VerifyBackup"] = () => _service.VerifyBackup(new VerifyBackupRequest { Database = "testdb", BackupId = "does-not-exist" }, TestServerCallContext.Create()),
     };
 }
