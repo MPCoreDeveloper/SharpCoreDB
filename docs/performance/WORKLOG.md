@@ -6672,3 +6672,37 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   WSearch only; gate **PASSED on the first run**, 8/8 capability `ok` — raw I 1.02× · raw R 1.13× · raw U 0.81× ·
   raw D 0.85× · default I 1.04× · default R 1.05× · default U 0.78× · default D 0.97×.
 - NEXT: audit #11 sealed-artifact store (roadmap `⬜`), INSERT/READ stage profiling, owner-only items unchanged.
+
+### 2026-12-17 (session 106) — audit #11: sealed-artifact store verified already shipped; docs sync only (no code)
+
+- Session: 106 — owner instruction "ga verder", straight after audit #10 merged (PR #740, merge `1581698b`).
+  Audit #11 in the roadmap/audit said "A sealed-artifact **store** (the reader verifies; nothing persists the shards
+  yet)". Reading the VectorSearch artifact code + tests showed that is stale: the store shipped in the 2.2–2.3
+  artifact round and needs no code, only the status sync.
+- Evidence (no source change):
+  - `Store/IArtifactStore.cs`: range-capable component store (`PutComponent`, `GetComponent(path, ByteRange?)`,
+    `HeadComponent`, `Exists`), normalized artifact-relative keys, tenant/scope prefixing is the implementation's job.
+  - `Store/LocalFileStore.cs`: rooted directory store, re-normalizes every path through
+    `ArtifactVerifier.NormalizeComponentPath` (`Resolve`), range reads via `FileStream.Seek` + `ReadExactly`.
+  - `Artifacts/ShardWriter.Seal(BuildSpec, ArtifactBuildPlan, IArtifactStore)` writes every component and returns
+    `SealedArtifact`; `SealedArtifact.PublishManifest(store)` publishes the canonical `manifest.json`
+    (`ArtifactComponentPaths.Manifest`) last so its presence marks completeness; `ArtifactVerifier` validates
+    manifest bytes and component SHA-256/length.
+  - `Artifacts/OpenShard.Open(store, artifactId, limits?, capabilities?)` reads the manifest from the store,
+    validates it against the artifact id, verifies every component before serving chunks/lexical/graph/probes,
+    and refuses sealed-only, truncated or lying artifacts with `ArtifactException`.
+  - Tests: `ArtifactStoreTests` (local store round-trip + range read, traversal refusal), `ShardWriterTests` (11
+    validation cases), `ShardRoundTripTests` (seal → publish → open; sealed-only, tampered and lying-manifest
+    refusals; limits; capabilities), `ShardLexicalTests`, `ShardGraphTests`, `ShardProbeTests` — all through
+    `LocalFileStore` / `ShardTestData`. `SharpCoreDB.VectorSearch.Tests` **372 / 0 failed** (2026-12-17).
+- Not part of the shipped store (recorded as follow-ups): catalog/GC of logical versions, tenant/scope-prefixed
+  store implementations beyond the store root, remote stores (`SharpCoreDB.Backup` / remote backup targets remain
+  roadmap items).
+- Docs: `ROADMAP.md` sealed-artifact bullet ticked with evidence; `docs/net11/NET11_C15_AUDIT.md` §6.2 row 11,
+  §8 row 11 and new §8.4; `docs/net11/UPGRADE.md` "Still open" revised (backup integrity done #10, store verified #11).
+- Verification: docs-only (no engine/VectorSearch code changed); VectorSearch suite 372 / 0; the last engine gate
+  and suites are the session-105 ones on master `1581698b` (PR #740, gate PASSED 8/8, integration 524/0, core 4,256/0).
+- NEXT: INSERT/READ stage profiling with `SHARPCORE…_MAIN_PROFILE_UPDATE`-style env flags (see
+  `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md`); remaining parser P2 items
+  (`ToUpperInvariant` copies / deferred-span representation, `SqlScalarExpression.FormatReal` needle);
+  owner-only items unchanged (ScdbFile fate, ACME, remote backup targets).

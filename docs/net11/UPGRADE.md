@@ -38,9 +38,13 @@ Quick hits from the .NET 11 / C# 15 audit ([`NET11_C15_AUDIT.md`](./NET11_C15_AU
 - **Internals:** `Table._engineLock` is a `System.Threading.Lock`; the `CA2014` stackalloc in
   `Storage.Append.FlushBufferedOverwrites` is hoisted out of its loop; the dead `RequiresEnhancedParser` helper is
   removed.
-- **Still open:** the parser P2 work (`ToUpperInvariant` copies / deferred-span representation), the
-  `SearchValues`/`FrozenSet` candidates (measure first), and the roadmap's backup-integrity / sealed-artifact
-  items.
+- **Backup integrity and the sealed-artifact store:** the roadmap's backup-integrity item shipped in audit #10
+  (session 105 — `contentSha256` manifests, verified restore/reconstruct, `VerifyAsync` + REST/gRPC/client
+  verify). The sealed-artifact **store** item (audit #11, session 106) was already present (`IArtifactStore`,
+  `LocalFileStore`, `ShardWriter.Seal`, `SealedArtifact.PublishManifest`, `OpenShard.Open`) — the roadmap text saying
+  "nothing persists the shards yet" was stale; the row is now ticked with test evidence.
+- **Still open:** the parser P2 work (`ToUpperInvariant` copies / deferred-span representation) and the
+  remaining `SearchValues`/`FrozenSet` candidates (measure first).
 
 ## What this is
 
