@@ -6975,3 +6975,41 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   result-row materialization, and the O(n) legacy JSON rewrite per autocommit insert (owner decision on the
   default layout); owner-only items unchanged.
 
+### 2026-12-17 (session 113) — INSERT `engine-write` buffered-append index
+
+- Session: 113 — final INSERT stage candidate: `engine-write` (raw 19.1 MB / default 32.6 MB over 10 batches;
+  `B/call` 2,002,416 raw = 200 B/row, 3,415,591 default = 342 B/row).
+- Cause: inside the batch transaction `Storage.AppendBytes` added every record to a second per-row overlay,
+  `bufferedAppendLookup` (`ConcurrentDictionary<string, ConcurrentDictionary<long, byte[]>>`), allocating a
+  node + table slot per row; `bufferedAppends[path]` also started at default capacity and grew through ~13
+  tuple-array allocations per 10,000-row batch (~52 B/row of growth arrays).
+- Changed (`src/SharpCoreDB/Services/Storage.Append.cs`):
+  - Removed `bufferedAppendLookup`. Positions in `bufferedAppends[path]` are strictly increasing, so
+    `TryGetBufferedAppend` binary-searches the ordered list under `appendLock`.
+  - `ReadBufferedAppends` copies the per-file list under `appendLock` (already append/file order — no
+    `OrderBy`) and yields outside the lock; `HasBufferedAppends` checks the list under the lock.
+  - `AppendBytes` only appends `(record, futurePosition)` to the list; `AppendBytesMultiple` initializes the
+    file buffer once and calls `fileBuffer.EnsureCapacity(fileBuffer.Count + dataBlocks.Count)` under the lock
+    before the loop.
+  - `bufferWasEmpty` now checks `bufferedAppends[path].Count == 0` after `EnsureAppendInitialized`, so the
+    pre-sized empty list does not suppress the buffered-timestamp start.
+- Measured (same `SHARPCOREDB_MAIN_PROFILE_INSERT=1 SHARPCOREDB_PHASE_DIAG=1 SHARPCOREDB_BENCH_REPS=1
+  SHARPCOREDB_WARMUP_REPS=1 dotnet run -c Release --no-build --project
+  tests/benchmarks/SharpCoreDB.Benchmarks.Comparative -- --dual-mode` command): raw `engine-write` **19.1 → 2.3
+  MB over the 10 batches (B/call 2,002,416 → 240,302; 200 → 24 B/row, −88 %)**; default **32.6 → 16.8 MB
+  (B/call 3,415,591 → 1,760,723; 342 → 176 B/row, −48 %)**; total measured raw stage allocation **~603 →
+  ~427 B/row**. Remaining raw 24 B/row = returned `long[]` offsets (8 B/row) + presized tuple list (16 B/row);
+  the default-vs-raw delta (~152 B/row) is the per-record ciphertext array the encrypted format requires.
+- Tests: targeted `BufferedAppend`, `AsyncDurabilityAppend`, `SqlInPlaceUpdate`, `InsertBatch`, `Storage`,
+  `OverflowArena`, `Transaction` via the MTP exe: **479 / 0** (8 skipped performance/manual cases). Full core
+  suite through CI's filter: **5,214 / 0 failed / 0 errors / 1 skipped** (438.152 s). Quiet-machine check:
+  NOISY only on the standing `WSearch` finding; `--gate`: **PASSED**, 8/8 capability `ok` — raw I 0.78x -
+  R 0.86x - U 0.66x - D 0.65x; default I 0.79x - R 0.89x - U 0.80x - D 0.90x.
+- Docs: `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §11; `docs/net11/NET11_C15_AUDIT.md` new
+  §8.11; `docs/performance/NET11_C15_PERFORMANCE_PLAN.md` status log.
+- NEXT: INSERT stage profile is now closed (no large unaddressed stage: final record arrays, index entries,
+  encrypted payload arrays and harness dictionaries remain); next candidates are parser **P2**
+  (`ToUpperInvariant` copies / deferred-span representation), READ result-row materialization, and the O(n)
+  legacy JSON rewrite per autocommit insert (batch/transactions recommended; default-layout change is an owner
+  decision); owner-only items unchanged.
+
