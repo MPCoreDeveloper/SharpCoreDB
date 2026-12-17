@@ -6758,3 +6758,50 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   deferred-span representation), READ result-row materialization (the remaining ~930–1,055 B/call); owner-only
   items unchanged.
 
+
+### 2026-12-17 (session 108) — incoming PR #748 handled; single-file query path: SELECT plan cache, span dispatch, guarded batch log
+
+- Session: 108 — owner instruction "ga verder met onze updates op de repos kijk wat er nog open staat". Checked
+  GitHub: one new open PR from CastleSoft (#748 "Evaluate the select list of a join as SQLite does": 2 files
+  +278/−28, all checks green, mergeable clean, 1 minor Sonar S1192) — merged it (`0ed8e49b`); no open issues and no
+  other open PRs in SharpCoreDB. Then continued with the single-file query path (the directory READ path shipped in
+  session 107; single-file is the other storage layout the SQL-compatibility tests exercise).
+- Measured before (`%TEMP%\scdb-sfprobe`, single-file `.scdb`, plaintext, two rows; allocations deterministic across
+  runs, timings on the shared box indicative):
+  - `ExecuteSQL` no-op trigger dispatch: **144.0 B/call**, 3,385 ns/call (`sql.Trim().ToUpperInvariant()` per
+    statement);
+  - `ExecuteQuery` parameterized point lookup: **207,375.9 B/call**, 358,689 ns/call — the single-file path bypassed
+    the plan cache, so a template with a parameter fell into `TryExecuteTypedSelect` and ran `EnhancedSqlParser` +
+    `AstExecutor` per call; literal lookup 2,744.0 B/call, 11,848 ns/call;
+  - single-row `INSERT` via `ExecuteSQL`: 298,245 B/call, ~1.8 ms/call (unchanged by this work — left open).
+- Changed (`src/SharpCoreDB/DatabaseExtensions.cs`, `SingleFileDatabase`):
+  - added a `Services.QueryPlanCache _planCache` (capacity `CompiledPlanCacheCapacity ??
+    BufferConstants.DEFAULT_QUERY_CACHE_SIZE`) and routed `ExecuteSelectInternal` through it: key =
+    `QueryPlanCache.BuildKey(sql, parameters)`, entry = `CachedQueryPlan(sql, SqlLiteralScanner.SplitStatement(sql))`,
+    execution = `parser.ExecuteQuery(entry.CachedPlan, parameters)` — the same plan route directory `Database` uses.
+    Repeats hit `SimpleSelectPlan`; non-simple statements reuse the cached tokenized parts;
+    `DatabaseConfig.EnableCompiledPlanCache == false` keeps the old parser call.
+  - `ExecuteSQL`: trimmed `ReadOnlySpan<char>` + `OrdinalIgnoreCase` prefix checks instead of
+    `sql.Trim().ToUpperInvariant()`; `ExecuteCatalogDdl` takes the trimmed span.
+  - `ExecuteQuery`: the two `WriteBatchLog` interpolations (one with `sql.Substring`) now run only inside
+    `if (IsBatchLogEnabled())`.
+- Measured after (same probe):
+  - `ExecuteQuery` parameterized point lookup **207,375.9 → 1,312.0 B/call (−99.4 %)** and **358,689 → 3,906 ns/call
+    (−98.9 %)**;
+  - literal point lookup **2,744.0 → 1,176.0 B/call (−57.1 %)** and **11,848 → 3,302 ns/call (−72 %)**;
+  - `ExecuteSQL` no-op dispatch **144.0 → 0.0 B/call**, 3,385 → 1,827 ns/call;
+  - single-row `INSERT` unchanged (297,982 B/call) — recorded as the next single-file target.
+- Tests: new `tests/SharpCoreDB.Tests/SingleFileQueryPlanCacheTests.cs` (6: parameterized lookup answers and sees
+  later inserts; parameterized and literal agree on the whole row; single-column projection on the cached plan;
+  non-simple COUNT select via cached parts; `EnableCompiledPlanCache = false` fallback; case-insensitive dispatch +
+  ignored trigger) and `tests/SharpCoreDB.Tests/Net11/SingleFileQueryAllocationTests.cs` (2 canaries: no-op dispatch
+  ≤ 16 B/op; parameterized lookup ≤ literal twin + 256 B/op — was ~207 KB/op heavier).
+- Verification: focused new tests **8 / 0 failed**; core suite **4,759 / 0 failed / 0 errors / 1 skipped**;
+  VectorSearch suite **372 / 0** on re-run (one unrelated `HydrationBudgetTests` timing failure on the first run,
+  passes alone and on re-run; code untouched); gate **PASSED on the first run**, 8/8 capability `ok` — raw I 1.14× ·
+  raw R 1.17× · raw U 0.78× · raw D 0.97× · default I 1.08× · default R 0.90× · default U 0.69× · default D 0.93×.
+- Docs: `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` new §9;
+  `docs/net11/NET11_C15_AUDIT.md` §8.6; `docs/performance/NET11_C15_PERFORMANCE_PLAN.md` status log.
+- NEXT: single-file single-row `INSERT` via `ExecuteSQL` (~298 KB, ~1.8 ms per statement) — find where the AST/parse
+  or catalog/store work allocates; INSERT stage profile; parser **P2**; READ result-row materialization.
+

@@ -196,6 +196,16 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     private readonly SingleFileCatalog _catalog;
     private readonly Services.QueryCache _queryCache;
 
+    /// <summary>
+    /// Parsed-plan cache for single-file SELECTs (2026-12-17): the shared <see cref="Services.SqlParser"/> keeps only
+    /// tokenized parts in <see cref="_queryCache"/>, so a parameterised call re-tokenized and — because a template with a
+    /// parameter takes the AST path — reparsed the statement with <c>EnhancedSqlParser</c> on every execution. The probe
+    /// measured 207 KB and 359 µs per parameterised point lookup on single-file storage versus 2.7 KB / 11.8 µs for the
+    /// literal form. Sourcing the plan from <see cref="Services.QueryPlanCache"/> lets <c>SqlParser.ExecuteQuery(plan, …)</c>
+    /// hit the same <c>SimpleSelectPlan</c> fast path directory storage uses, and at worst reuses the tokenized parts.
+    /// </summary>
+    private readonly Services.QueryPlanCache _planCache;
+
     /// <summary>Where this database's user store lives — the <c>sys:users</c> block of the file.</summary>
     private readonly Services.IUserStoreBacking _userStoreBacking;
 
@@ -295,6 +305,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         _tableDirectoryManager = ((SingleFileStorageProvider)storageProvider).TableDirectoryManager;
         _catalog = SingleFileCatalog.Load(storageProvider);
         _queryCache = new Services.QueryCache(options.DatabaseConfig?.QueryCacheSize ?? 1024);
+        _planCache = new Services.QueryPlanCache(
+            options.DatabaseConfig?.CompiledPlanCacheCapacity ?? BufferConstants.DEFAULT_QUERY_CACHE_SIZE);
         _vectorOptimizer = vectorOptimizer;
 
         // The user store lives in a block of the file (sys:users), encrypted with it like everything else, so the
@@ -721,7 +733,10 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     [Obsolete("SingleFileDatabase.ExecuteQuery routes DML/SELECT through SqlParser. DDL (CREATE/DROP TABLE) uses a regex path with full compatibility for standard syntax. For advanced DDL features (STORAGE mode, complex indexes), prefer the directory-mode Database class.")]
     public List<Dictionary<string, object>> ExecuteQuery(string sql, Dictionary<string, object?>? parameters = null)
     {
-        WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] ExecuteQuery: {sql.Substring(0, Math.Min(100, sql.Length))}\n");
+        if (IsBatchLogEnabled())
+        {
+            WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] ExecuteQuery: {sql.Substring(0, Math.Min(100, sql.Length))}\n");
+        }
 
         // PERF: case-insensitive span checks — the previous sql.Trim().ToUpperInvariant()
         // allocated an upper-cased copy of the SQL on every single-file query.
@@ -768,14 +783,10 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 && !StartsWithWithKeyword(sql);
             var selectSql = useTemplate ? sql : BindPreparedSql(sql, parameters);
             var results = ExecuteSelectInternal(selectSql, parameters);
-            WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] ExecuteQuery returned {results.Count} rows");
-            if (results.Count > 0)
+            if (IsBatchLogEnabled())
             {
-                WriteBatchLog(", result set contains data\n");
-            }
-            else
-            {
-                WriteBatchLog(", result set is empty\n");
+                WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] ExecuteQuery returned {results.Count} rows");
+                WriteBatchLog(results.Count > 0 ? ", result set contains data\n" : ", result set is empty\n");
             }
 
             return results;
@@ -1297,34 +1308,38 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     public void ExecuteSQL(string sql, Dictionary<string, object?> parameters)
     {
-        var upperSql = sql.Trim().ToUpperInvariant();
+        // PERF: case-insensitive span checks — the previous sql.Trim().ToUpperInvariant() allocated an
+        // upper-cased copy of the whole statement on every single-file ExecuteSQL (144 B for a no-op).
+        ReadOnlySpan<char> sqlSpan = sql.AsSpan().Trim();
 
-        if (upperSql.StartsWith("CREATE TABLE"))
+        if (sqlSpan.StartsWith("CREATE TABLE", StringComparison.OrdinalIgnoreCase))
         {
             ExecuteCreateTableInternal(sql);
             return;
         }
 
-        if (upperSql.StartsWith("DROP TABLE"))
+        if (sqlSpan.StartsWith("DROP TABLE", StringComparison.OrdinalIgnoreCase))
         {
             ExecuteDropTableInternal(sql);
             return;
         }
 
         // SharpCoreDB does not support triggers — silently ignore CREATE/DROP TRIGGER
-        if (upperSql.StartsWith("CREATE TRIGGER") || upperSql.StartsWith("DROP TRIGGER"))
+        if (sqlSpan.StartsWith("CREATE TRIGGER", StringComparison.OrdinalIgnoreCase)
+            || sqlSpan.StartsWith("DROP TRIGGER", StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
 
         // CREATE INDEX / DROP INDEX — track in-memory so IndexExists() queries work
-        if (upperSql.StartsWith("CREATE UNIQUE INDEX") || upperSql.StartsWith("CREATE INDEX"))
+        if (sqlSpan.StartsWith("CREATE UNIQUE INDEX", StringComparison.OrdinalIgnoreCase)
+            || sqlSpan.StartsWith("CREATE INDEX", StringComparison.OrdinalIgnoreCase))
         {
             ExecuteCreateIndexInternal(sql);
             return;
         }
 
-        if (upperSql.StartsWith("DROP INDEX"))
+        if (sqlSpan.StartsWith("DROP INDEX", StringComparison.OrdinalIgnoreCase))
         {
             ExecuteDropIndexInternal(sql);
             return;
@@ -1333,12 +1348,12 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // CREATE VIEW / CREATE MATERIALIZED VIEW / DROP VIEW and the procedure pair are catalog DDL: the parser owns
         // the registries, and the result is persisted to the catalog block straight after the statement, so the next
         // handle — which is what a studio's metadata route opens — sees it.
-        if (ExecuteCatalogDdl(upperSql, sql))
+        if (ExecuteCatalogDdl(sqlSpan, sql))
         {
             return;
         }
 
-        if (upperSql.StartsWith("ALTER TABLE"))
+        if (sqlSpan.StartsWith("ALTER TABLE", StringComparison.OrdinalIgnoreCase))
         {
             ExecuteAlterTableInternal(sql);
             return;
@@ -1859,21 +1874,21 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// VIEW</c>, <c>DROP VIEW</c>, <c>CREATE PROCEDURE</c> and <c>DROP PROCEDURE</c> — and persists the registries
     /// immediately, so a second handle on the same file sees the object.
     /// </summary>
-    /// <param name="upperSql">The trimmed, upper-cased statement, for prefix matching.</param>
+    /// <param name="trimmedSql">The trimmed statement, for case-insensitive prefix matching.</param>
     /// <param name="sql">The statement as written.</param>
     /// <returns><see langword="true"/> when the statement was a catalog statement and has been executed.</returns>
-    private bool ExecuteCatalogDdl(string upperSql, string sql)
+    private bool ExecuteCatalogDdl(ReadOnlySpan<char> trimmedSql, string sql)
     {
-        var isView = upperSql.StartsWith("CREATE VIEW", StringComparison.Ordinal)
-            || upperSql.StartsWith("CREATE MATERIALIZED", StringComparison.Ordinal)
-            || upperSql.StartsWith("DROP VIEW", StringComparison.Ordinal);
-        var isProcedure = upperSql.StartsWith("CREATE PROCEDURE", StringComparison.Ordinal)
-            || upperSql.StartsWith("DROP PROCEDURE", StringComparison.Ordinal);
+        var isView = trimmedSql.StartsWith("CREATE VIEW", StringComparison.OrdinalIgnoreCase)
+            || trimmedSql.StartsWith("CREATE MATERIALIZED", StringComparison.OrdinalIgnoreCase)
+            || trimmedSql.StartsWith("DROP VIEW", StringComparison.OrdinalIgnoreCase);
+        var isProcedure = trimmedSql.StartsWith("CREATE PROCEDURE", StringComparison.OrdinalIgnoreCase)
+            || trimmedSql.StartsWith("DROP PROCEDURE", StringComparison.OrdinalIgnoreCase);
 
         // A vector index is a catalog object too: the parser registers the definition on the table, and the catalog
         // block is what makes it survive this handle (single-file storage has no table-directory slot for it).
-        var isVectorIndex = upperSql.StartsWith("CREATE VECTOR", StringComparison.Ordinal)
-            || upperSql.StartsWith("DROP VECTOR", StringComparison.Ordinal);
+        var isVectorIndex = trimmedSql.StartsWith("CREATE VECTOR", StringComparison.OrdinalIgnoreCase)
+            || trimmedSql.StartsWith("DROP VECTOR", StringComparison.OrdinalIgnoreCase);
 
         if (!isView && !isProcedure && !isVectorIndex)
         {
@@ -2386,7 +2401,22 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     private List<Dictionary<string, object>> ExecuteSelectInternal(string sql, Dictionary<string, object?>? parameters)
     {
         var parser = GetSqlParser();
-        return parser.ExecuteQuery(sql, parameters);
+        if (_options.DatabaseConfig?.EnableCompiledPlanCache == false)
+        {
+            return parser.ExecuteQuery(sql, parameters);
+        }
+
+        // 2026-12-17: reuse the directory path's cached-plan route. The plan holds the tokenized parts and the
+        // lazily-built SimpleSelectPlan, so a repeated point lookup executes through the fast path instead of
+        // reparsing the statement with EnhancedSqlParser on every call (207 KB/call for a parameterised lookup).
+        var key = Services.QueryPlanCache.BuildKey(sql, parameters);
+        var entry = _planCache.GetOrAdd(key, sql, static (entryKey, statement) =>
+            new Services.QueryPlanCache.CacheEntry
+            {
+                Key = entryKey,
+                CachedPlan = new CachedQueryPlan(statement, SqlLiteralScanner.SplitStatement(statement)),
+            });
+        return parser.ExecuteQuery(entry.CachedPlan, parameters);
     }
 
     private bool EvaluateWhereClause(Dictionary<string, object> row, string whereClause)

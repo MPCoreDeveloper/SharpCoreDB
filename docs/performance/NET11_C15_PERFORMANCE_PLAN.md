@@ -137,3 +137,13 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   dictionary enumerator via `First()`. New `ReadPlanCacheTests` (6) + `Net11/ReadPlanCacheAllocationTests` (2
   canaries). **Still open:** INSERT stage profile, parser **P2** (`ToUpperInvariant` copies / deferred-span
   representation) and result-row materialization on READ.
+- 2026-12-17 (session 108): **single-file query path** (probe `scdb-sfprobe`; `docs/performance/
+  UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §9). `SingleFileDatabase.ExecuteSelectInternal` now uses the
+  directory plan-cache route (`QueryPlanCache` → `SqlParser.ExecuteQuery(plan, parameters)`), so a parameterised
+  point lookup no longer reparses through `EnhancedSqlParser`/`AstExecutor` on every call: **207,375.9 → 1,312.0
+  B/call and 358,689 → 3,906 ns/call**; literal lookups **2,744.0 → 1,176.0 B/call** (11,848 → 3,302 ns). `ExecuteSQL`
+  dispatch checks the trimmed span instead of `Trim().ToUpperInvariant()` (**144 → 0 B/call**) and the two
+  `WriteBatchLog` interpolations in `ExecuteQuery` are guarded by `IsBatchLogEnabled()`. New
+  `SingleFileQueryPlanCacheTests` (6) + `Net11/SingleFileQueryAllocationTests` (2 canaries). **Still open:**
+  single-file single-row `INSERT` via `ExecuteSQL` (~298 KB, ~1.8 ms per statement), INSERT stage profile, parser
+  **P2**.
