@@ -1358,12 +1358,17 @@ public partial class SqlParser
             results = SqlOrderBy.Sort(results, orderTerms, tableObj);
         }
 
+        // SELECT DISTINCT compares the projected rows, so the duplicates are removed after the projection, and LIMIT and
+        // OFFSET count the rows that remain. The word was skipped and nothing removed: SELECT DISTINCT aid FROM b returned
+        // every row's aid.
+        var distinct = StartsWithDistinct(selectClause.Trim());
+
         // Apply limit and offset
-        if (offset.HasValue && offset.Value > 0)
+        if (!distinct && offset.HasValue && offset.Value > 0)
             results = [.. results.Skip(offset.Value)]; // ✅ C# 15: Collection expression with spread
 
         // LIMIT 0 returns no rows, as in SQLite; up to 2.1.4 it returned every row.
-        if (limit.HasValue && limit.Value >= 0)
+        if (!distinct && limit.HasValue && limit.Value >= 0)
             results = [.. results.Take(limit.Value)];
 
         // Deduplicate by primary key
@@ -1374,6 +1379,15 @@ public partial class SqlParser
         // ordinal-based consumer read the wrong values — linq2db mapped a TEXT column as an INT and failed with
         // "The input string 'Test User' was not in a correct format", and `SELECT body` returned `id` as well.
         results = ApplySelectListToRows(results, selectClause);
+
+        if (distinct)
+        {
+            results = RemoveDuplicateRows(results);
+            if (offset is > 0)
+                results = [.. results.Skip(offset.Value)];
+            if (limit is >= 0)
+                results = [.. results.Take(limit.Value)];
+        }
 
         return results;
     }
@@ -2468,8 +2482,7 @@ public partial class SqlParser
 
             if (distinct)
             {
-                var seen = new HashSet<string>(StringComparer.Ordinal);
-                currentRows = [.. currentRows.Where(row => seen.Add(DistinctRowKey(row)))];
+                currentRows = RemoveDuplicateRows(currentRows);
             }
         }
 
@@ -2581,12 +2594,22 @@ public partial class SqlParser
         }
     }
 
+    /// <summary>
+    /// The rows with each duplicate after its first removed, as SELECT DISTINCT keeps them: two rows are the same when
+    /// every value is, a NULL equal to a NULL and 1 equal to 1.0 but not to '1'.
+    /// </summary>
+    internal static List<Dictionary<string, object>> RemoveDuplicateRows(List<Dictionary<string, object>> rows)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        return [.. rows.Where(row => seen.Add(DistinctRowKey(row)))];
+    }
+
     /// <summary>Whether a select list starts with the word DISTINCT.</summary>
-    private static bool StartsWithDistinct(string selectClause) =>
+    internal static bool StartsWithDistinct(string selectClause) =>
         selectClause.Length > 8 && selectClause.StartsWith("DISTINCT", StringComparison.OrdinalIgnoreCase) && char.IsWhiteSpace(selectClause[8]);
 
     /// <summary>A key equal for two projected rows that SELECT DISTINCT counts as the same: NULLs equal, 1 and '1' not.</summary>
-    private static string DistinctRowKey(Dictionary<string, object> row) =>
+    internal static string DistinctRowKey(Dictionary<string, object> row) =>
         string.Join('\u0001', row.Values.Select(static v => v switch
         {
             null or DBNull => "\u0000",
@@ -3457,6 +3480,13 @@ public partial class SqlParser
         // The select list, item by item. It used to be searched for one call of each of COUNT, SUM, AVG, MAX and MIN, each
         // written to a fixed key: SELECT MIN(aid), MAX(aid) answered (3, 1), a second SUM was dropped, an alias was ignored,
         // and every value went through Convert.ToDecimal, so MIN(name) over text failed with a FormatException.
+        // SELECT DISTINCT over groups: the word was read as part of the first item, which then failed to parse.
+        var distinct = StartsWithDistinct(selectClause.Trim());
+        if (distinct)
+        {
+            selectClause = selectClause.Trim()[8..].TrimStart();
+        }
+
         var items = SqlInPredicate.SplitTopLevelComma(selectClause).Select(static item => AggregateSelectItem.Parse(item.Trim())).ToList();
         // An unaliased COUNT(*) is "cnt", as the COUNT(*) fast path names it; an aliased one takes its alias.
         AggregateSelectItem.AssignOutputNames(items, "cnt");
@@ -3527,6 +3557,11 @@ public partial class SqlParser
         }
 
         IEnumerable<Dictionary<string, object>> results = grouped.Select(static g => g.Result);
+        if (distinct)
+        {
+            results = RemoveDuplicateRows([.. results]);
+        }
+
         var limitIdx = IndexOfKeyword(parts, SqlConstants.LIMIT);
         if (limitIdx > 0)
         {
@@ -3907,12 +3942,6 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             })];
         }
 
-        if (selectNode.IsDistinct)
-        {
-            sourceRows = [.. sourceRows
-                .GroupBy(static row => string.Join("|", row.OrderBy(static kv => kv.Key).Select(static kv => $"{kv.Key}:{kv.Value}")))
-                .Select(static group => group.First())];
-        }
 
         // Aggregation happens before ORDER BY / LIMIT, and produces one row per group (or one row in total when the
         // statement has no GROUP BY) — the shapes issue #685 rows 3 and 5 ask for: a correlated COUNT(*) subquery and a
@@ -3925,11 +3954,26 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         {
             var groups = ApplyAggregateProjection(sourceRows, selectNode);
             var aggregated = ApplyAggregateOrderBy(groups, selectNode.OrderBy);
+            if (selectNode.IsDistinct)
+            {
+                aggregated = SqlParser.RemoveDuplicateRows(aggregated);
+            }
+
             aggregated = ApplyWindowing(aggregated, selectNode.Offset, selectNode.Limit);
             return aggregated;
         }
 
         sourceRows = ApplyOrderBy(sourceRows, selectNode.OrderBy);
+
+        // SELECT DISTINCT compares the projected rows: the source rows were compared whole, so SELECT DISTINCT aid FROM b
+        // kept a row for every (aid, v) pair. The rows are sorted first, so the first of each set of duplicates is kept in
+        // the ORDER BY's order, and LIMIT and OFFSET count the rows that remain.
+        if (selectNode.IsDistinct)
+        {
+            var projected = SqlParser.RemoveDuplicateRows(ApplyProjection(sourceRows, selectNode.Columns, selectNode.From));
+            return ApplyWindowing(projected, selectNode.Offset, selectNode.Limit);
+        }
+
         sourceRows = ApplyWindowing(sourceRows, selectNode.Offset, selectNode.Limit);
 
         return ApplyProjection(sourceRows, selectNode.Columns, selectNode.From);
