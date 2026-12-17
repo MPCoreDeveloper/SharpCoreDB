@@ -3314,7 +3314,6 @@ public partial class SqlParser
     /// </summary>
     private List<Dictionary<string, object>> ExecuteAggregateQuery(string selectClause, string[] parts)
     {
-        var results = new List<Dictionary<string, object>>();
 
         // A statement whose select list *is* COUNT(*) was answered by the fast path before this one; reaching here
         // means COUNT(*) is one item among others (SELECT grp, COUNT(*) AS n … GROUP BY grp), so the projection and
@@ -3327,12 +3326,7 @@ public partial class SqlParser
         var tableName = fromIdx > 0 && fromIdx + 1 < parts.Length ? parts[fromIdx + 1].Trim('`', '"', '[', ']') : null;
 
         if (tableName is null || !tables.ContainsKey(tableName))
-            return results;
-
-        var groupIdx = IndexOfKeyword(parts, "GROUP");
-        var groupByColumn = groupIdx > 0 && groupIdx + 2 < parts.Length && parts[groupIdx + 1].Equals(SqlConstants.BY, StringComparison.OrdinalIgnoreCase)
-            ? ExtractBareColumn(parts[groupIdx + 2])
-            : null;
+            return [];
 
         var having = ReadHavingClause(parts);
 
@@ -3343,144 +3337,175 @@ public partial class SqlParser
         string? whereClause = null;
         if (whereIdx > 0)
         {
-            var whereEnd = parts.Length;
-            for (var i = whereIdx + 1; i < parts.Length; i++)
-            {
-                if (parts[i].Equals("GROUP", StringComparison.OrdinalIgnoreCase)
-                    || parts[i].Equals("HAVING", StringComparison.OrdinalIgnoreCase)
-                    || parts[i].Equals(SqlConstants.ORDER, StringComparison.OrdinalIgnoreCase)
-                    || parts[i].Equals(SqlConstants.LIMIT, StringComparison.OrdinalIgnoreCase))
-                {
-                    whereEnd = i;
-                    break;
-                }
-            }
-
-            whereClause = string.Join(" ", parts, whereIdx + 1, whereEnd - whereIdx - 1);
+            whereClause = string.Join(" ", parts, whereIdx + 1, ClauseEnd(parts, whereIdx, "GROUP", "HAVING", SqlConstants.ORDER, SqlConstants.LIMIT) - whereIdx - 1);
         }
 
-        var allRows = tables[tableName].Select(string.IsNullOrWhiteSpace(whereClause) ? null : whereClause);
+        var table = tables[tableName];
+        var allRows = table.Select(string.IsNullOrWhiteSpace(whereClause) ? null : whereClause);
 
-        if (groupByColumn is not null)
+        // The select list, item by item. It used to be searched for one call of each of COUNT, SUM, AVG, MAX and MIN, each
+        // written to a fixed key: SELECT MIN(aid), MAX(aid) answered (3, 1), a second SUM was dropped, an alias was ignored,
+        // and every value went through Convert.ToDecimal, so MIN(name) over text failed with a FormatException.
+        var items = SqlInPredicate.SplitTopLevelComma(selectClause).Select(static item => AggregateSelectItem.Parse(item.Trim())).ToList();
+        // An unaliased COUNT(*) is "cnt", as the COUNT(*) fast path names it; an aliased one takes its alias.
+        AggregateSelectItem.AssignOutputNames(items, "cnt");
+
+        // GROUP BY: a list of expressions, positions or select-list aliases. It used to read the single token after BY, so
+        // GROUP BY id % 2 grouped by id, and a NULL key became the text "NULL".
+        var groupIdx = IndexOfKeyword(parts, "GROUP");
+        List<Func<Dictionary<string, object>, object?>>? groupKeys = null;
+        if (groupIdx > 0 && groupIdx + 1 < parts.Length && parts[groupIdx + 1].Equals(SqlConstants.BY, StringComparison.OrdinalIgnoreCase))
         {
-            var groupedRows = allRows.GroupBy(r => r.TryGetValue(groupByColumn, out var v) ? v : null).ToList();
+            var groupText = string.Join(" ", parts, groupIdx + 2, ClauseEnd(parts, groupIdx, "HAVING", SqlConstants.ORDER, SqlConstants.LIMIT) - groupIdx - 2);
+            groupKeys = [.. SqlInPredicate.SplitTopLevelComma(groupText).Select(term => GroupKey(term.Trim(), items))];
+        }
 
-            foreach (var group in groupedRows)
-            {
-                var groupRows = group.ToList();
-                var result = new Dictionary<string, object>();
-
-                if (groupByColumn is not null)
-                    result[groupByColumn] = group.Key ?? "NULL";
-
-                var countStarMatch = CountStarRegex.IsMatch(selectClause);
-                if (countStarMatch)
-                {
-                    // COUNT(*) was not recognised here at all, so `SELECT grp, COUNT(*) AS n … GROUP BY grp` came back
-                    // without its count (the fast path only answers a select list that is exactly COUNT(*)).
-                    result[CountStarColumnName(selectClause)] = (long)groupRows.Count;
-                }
-
-                var countMatch2 = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("COUNT"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-                if (countMatch2.Success)
-                {
-                    result["count"] = groupRows.Count(r => r.TryGetValue(countMatch2.Groups[1].Value, out var cv) && cv is not null && cv is not DBNull);
-                }
-
-                var sumMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("SUM"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-                if (sumMatch.Success)
-                {
-                    var columnName = sumMatch.Groups[1].Value;
-                    result["sum"] = groupRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null && v is not DBNull)
-                        .Sum(r => Convert.ToDecimal(r[columnName]));
-                }
-
-                var avgMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("AVG"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-                if (avgMatch.Success)
-                {
-                    var columnName = avgMatch.Groups[1].Value;
-                    var vals = groupRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null && v is not DBNull)
-                        .Select(r => Convert.ToDecimal(r[columnName])).ToList();
-                    result["avg"] = vals.Count > 0 ? vals.Sum() / vals.Count : 0;
-                }
-
-                var maxMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("MAX"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-                if (maxMatch.Success)
-                {
-                    var columnName = maxMatch.Groups[1].Value;
-                    var vals = groupRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null && v is not DBNull).ToList();
-                    result["max"] = vals.Count > 0 ? vals.Max(r => Convert.ToDecimal(r[columnName])) : 0;
-                }
-
-                var minMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("MIN"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-                if (minMatch.Success)
-                {
-                    var columnName = minMatch.Groups[1].Value;
-                    var vals = groupRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null && v is not DBNull).ToList();
-                    result["min"] = vals.Count > 0 ? vals.Min(r => Convert.ToDecimal(r[columnName])) : 0;
-                }
-
-                if (having is not null && !HavingMatches(tables[tableName], having, groupRows, result))
-                    continue;
-
-                results.Add(result);
-            }
+        var groups = new List<List<Dictionary<string, object>>>();
+        if (groupKeys is null)
+        {
+            // Without GROUP BY the whole table is one group, so an aggregate over no rows still answers one row.
+            groups.Add(allRows);
         }
         else
         {
-            var result = new Dictionary<string, object>();
-
-            var countStarMatch = CountStarRegex.IsMatch(selectClause);
-            if (countStarMatch)
+            var byKey = new Dictionary<string, List<Dictionary<string, object>>>(StringComparer.Ordinal);
+            foreach (var row in allRows)
             {
-                result[CountStarColumnName(selectClause)] = (long)allRows.Count;
-            }
+                var key = string.Join('\u0001', groupKeys.Select(k => k(row) is { } v and not DBNull ? AggregateValues.GroupKey(v) : "\u0000"));
+                if (!byKey.TryGetValue(key, out var groupRows))
+                {
+                    byKey[key] = groupRows = [];
+                    groups.Add(groupRows);
+                }
 
-            var countMatch2 = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("COUNT"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            if (countMatch2.Success)
-            {
-                result["count"] = allRows.Count(r => r.TryGetValue(countMatch2.Groups[1].Value, out var cv) && cv is not null && cv is not DBNull);
+                groupRows.Add(row);
             }
-
-            var sumMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("SUM"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            if (sumMatch.Success)
-            {
-                var columnName = sumMatch.Groups[1].Value;
-                result["sum"] = allRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null && v is not DBNull)
-                    .Sum(r => Convert.ToDecimal(r[columnName]));
-            }
-
-            var avgMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("AVG"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            if (avgMatch.Success)
-            {
-                var columnName = avgMatch.Groups[1].Value;
-                var vals = allRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null && v is not DBNull)
-                    .Select(r => Convert.ToDecimal(r[columnName])).ToList();
-                result["avg"] = vals.Count > 0 ? vals.Sum() / vals.Count : 0;
-            }
-
-            var maxMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("MAX"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            if (maxMatch.Success)
-            {
-                var columnName = maxMatch.Groups[1].Value;
-                var vals = allRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null && v is not DBNull).ToList();
-                result["max"] = vals.Count > 0 ? vals.Max(r => Convert.ToDecimal(r[columnName])) : 0;
-            }
-
-            var minMatch = System.Text.RegularExpressions.Regex.Match(selectClause, AggregateArgumentPattern("MIN"), System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            if (minMatch.Success)
-            {
-                var columnName = minMatch.Groups[1].Value;
-                var vals = allRows.Where(r => r.TryGetValue(columnName, out var v) && v is not null && v is not DBNull).ToList();
-                result["min"] = vals.Count > 0 ? vals.Min(r => Convert.ToDecimal(r[columnName])) : 0;
-            }
-
-            // Without GROUP BY, SQL treats the whole table as one group, so HAVING keeps or drops the single row.
-            if (having is null || HavingMatches(tables[tableName], having, allRows, result))
-                results.Add(result);
         }
 
-        return results;
+        var grouped = new List<(Dictionary<string, object> Result, List<Dictionary<string, object>> Rows)>(groups.Count);
+        foreach (var groupRows in groups)
+        {
+            var result = new Dictionary<string, object>();
+            foreach (var item in items)
+            {
+                result[item.OutputName] = item.Evaluate(groupRows)!;
+            }
+
+            if (having is not null && !HavingMatches(table, having, groupRows, result))
+                continue;
+
+            grouped.Add((result, groupRows));
+        }
+
+        // ORDER BY and LIMIT were not applied to an aggregate query at all.
+        var orderIdx = IndexOfKeyword(parts, SqlConstants.ORDER);
+        if (orderIdx > 0 && orderIdx + 1 < parts.Length && parts[orderIdx + 1].Equals(SqlConstants.BY, StringComparison.OrdinalIgnoreCase))
+        {
+            var orderText = string.Join(" ", parts, orderIdx + 2, ClauseEnd(parts, orderIdx, SqlConstants.LIMIT) - orderIdx - 2);
+            IOrderedEnumerable<(Dictionary<string, object> Result, List<Dictionary<string, object>> Rows)>? ordered = null;
+            foreach (var term in SqlInPredicate.SplitTopLevelComma(orderText))
+            {
+                var (key, descending) = AggregateOrderKey(term.Trim(), items);
+                ordered = ordered is null
+                    ? descending ? grouped.OrderByDescending(key, AggregateValues.Comparer) : grouped.OrderBy(key, AggregateValues.Comparer)
+                    : descending ? ordered.ThenByDescending(key, AggregateValues.Comparer) : ordered.ThenBy(key, AggregateValues.Comparer);
+            }
+
+            if (ordered is not null)
+                grouped = [.. ordered];
+        }
+
+        IEnumerable<Dictionary<string, object>> results = grouped.Select(static g => g.Result);
+        var limitIdx = IndexOfKeyword(parts, SqlConstants.LIMIT);
+        if (limitIdx > 0)
+        {
+            var (limit, offset) = ParseLimitClause(parts, limitIdx);
+            if (offset is > 0)
+                results = results.Skip(offset.Value);
+            if (limit.HasValue)
+                results = results.Take(limit.Value);
+        }
+
+        return [.. results];
+    }
+
+    /// <summary>The index of the first of <paramref name="keywords"/> after <paramref name="start"/>, or the length.</summary>
+    private static int ClauseEnd(string[] parts, int start, params string[] keywords)
+    {
+        for (var i = start + 1; i < parts.Length; i++)
+        {
+            foreach (var keyword in keywords)
+            {
+                if (parts[i].Equals(keyword, StringComparison.OrdinalIgnoreCase))
+                    return i;
+            }
+        }
+
+        return parts.Length;
+    }
+
+    /// <summary>A GROUP BY term: a select-list position (GROUP BY 1), a select-list alias, or an expression.</summary>
+    private static Func<Dictionary<string, object>, object?> GroupKey(string term, List<AggregateSelectItem> items)
+    {
+        if (int.TryParse(term, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var position) &&
+            position >= 1 && position <= items.Count && items[position - 1].Aggregate is null)
+        {
+            return items[position - 1].ValueOf!;
+        }
+
+        var aliased = items.Find(i => i.Aggregate is null && i.Alias is not null && i.Alias.Equals(term.Trim('`', '"', '[', ']'), StringComparison.OrdinalIgnoreCase));
+        return aliased is not null
+            ? aliased.ValueOf!
+            : AggregateSelectItem.ValueReader(term) ?? throw new InvalidOperationException($"GROUP BY term is not supported: {term}");
+    }
+
+    /// <summary>
+    /// An ORDER BY key of an aggregate query: a position (ORDER BY 2), an aggregate call (ORDER BY COUNT(*)), an output
+    /// name or alias, or an expression over the group's first row and its output.
+    /// </summary>
+    private static (Func<(Dictionary<string, object> Result, List<Dictionary<string, object>> Rows), object?> Key, bool Descending) AggregateOrderKey(
+        string term,
+        List<AggregateSelectItem> items)
+    {
+        bool descending = false;
+        var direction = System.Text.RegularExpressions.Regex.Match(term, @"\s+(ASC|DESC)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        if (direction.Success)
+        {
+            descending = direction.Groups[1].Value.Equals("DESC", StringComparison.OrdinalIgnoreCase);
+            term = term[..direction.Index].TrimEnd();
+        }
+
+        if (int.TryParse(term, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var position) &&
+            position >= 1 && position <= items.Count)
+        {
+            var name = items[position - 1].OutputName;
+            return (g => g.Result[name], descending);
+        }
+
+        var output = items.Find(i => i.OutputName.Equals(term.Trim('`', '"', '[', ']'), StringComparison.OrdinalIgnoreCase));
+        if (output is not null)
+        {
+            return (g => g.Result[output.OutputName], descending);
+        }
+
+        if (AggregateSelectItem.TryParseAggregate(term) is { } call)
+        {
+            return (g => call.Evaluate(g.Rows), descending);
+        }
+
+        var reader = AggregateSelectItem.ValueReader(term) ?? throw new InvalidOperationException($"ORDER BY term is not supported: {term}");
+        return (g =>
+        {
+            var lookup = g.Rows.Count > 0
+                ? new Dictionary<string, object>(g.Rows[0], StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (key, value) in g.Result)
+            {
+                lookup[key] = value;
+            }
+
+            return reader(lookup);
+        }, descending);
     }
 
     /// <summary>An aggregate call inside a HAVING clause: the function, and <c>*</c> or the bare column name.</summary>
