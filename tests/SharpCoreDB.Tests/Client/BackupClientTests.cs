@@ -40,6 +40,7 @@ public sealed class BackupClientTests
         Assert.Equal(RecordingCallInvoker.BackupCreatedUtc, full.CreatedUtc);
         Assert.Equal(4096L, full.SizeBytes);
         Assert.Null(full.BaseId);
+        Assert.Equal("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", full.ContentSha256);
 
         // An unknown wire kind must not throw and must stay visible, so an older client survives a newer server.
         var delta = backups[1];
@@ -118,6 +119,37 @@ public sealed class BackupClientTests
 
         var restoreCall = Assert.Single(invoker.Calls, call => call.Method.EndsWith("/RestoreBackup", StringComparison.Ordinal));
         Assert.Equal("full-1", ((RestoreBackupRequest)restoreCall.Request!).BackupId);
+    }
+
+    [Fact]
+    public async Task VerifyBackupAsync_MapsTheVerificationFactsAndKeepsTestRestoreOnByDefault()
+    {
+        var invoker = new RecordingCallInvoker(accessToken: "token-abc");
+        await using var connection = new SharpCoreDBConnection(ConnectionString, invoker);
+        await connection.OpenAsync();
+
+        var outcome = await connection.VerifyBackupAsync("full-1");
+
+        Assert.Equal("main", outcome.Database);
+        Assert.Equal("full-1", outcome.BackupId);
+        Assert.Equal(BackupKind.Full, outcome.Kind);
+        Assert.Equal("full", outcome.RawKind);
+        Assert.True(outcome.ChecksumPresent);
+        Assert.True(outcome.ChecksumVerified);
+        Assert.True(outcome.TestRestoreValidated);
+
+        var call = Assert.Single(invoker.Calls, candidate => candidate.Method.EndsWith("/VerifyBackup", StringComparison.Ordinal));
+        var request = (VerifyBackupRequest)call.Request!;
+        Assert.Equal("full-1", request.BackupId);
+        Assert.Equal("main", request.Database);
+        Assert.False(request.SkipTestRestore);
+        Assert.Contains(call.Headers, header => header.Key == "authorization" && header.Value == "Bearer token-abc");
+
+        // The checksum-only mode is forwarded as skip_test_restore, so the server does not copy the backup.
+        var checksumOnly = await connection.VerifyBackupAsync("full-1", testRestore: false);
+        Assert.False(checksumOnly.TestRestoreValidated);
+        var secondCall = invoker.Calls.Last(candidate => candidate.Method.EndsWith("/VerifyBackup", StringComparison.Ordinal));
+        Assert.True(((VerifyBackupRequest)secondCall.Request!).SkipTestRestore);
     }
 
     [Fact]

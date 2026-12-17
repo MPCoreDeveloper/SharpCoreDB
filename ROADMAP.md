@@ -376,8 +376,9 @@ chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule
 - ✅ **Full, incremental and differential kinds (2.3.7)** — created, listed and restored as a chain (#612)
 - ✅ **REST + gRPC management endpoints (2.3.7)** — `StartBackup` / `ListBackups` / `RestoreBackup`, `/api/v1/backup/*`
 - 🗓️ Remote target support: **Azure Blob Storage**, **AWS S3**, **SFTP**
-- 🗓️ Backup catalog with integrity verification (checksum + test-restore) — the manifest is versioned and pinned by a
-  compatibility test, but nothing verifies the payload or performs a test restore yet
+- ✅ **Backup catalog with integrity verification (checksum + test-restore)** — `contentSha256` per manifest
+  (SHA-256 over the payload), verified by restore/reconstruct before the live database is touched, plus
+  `VerifyAsync` / `POST /api/v1/backup/verify` / gRPC `VerifyBackup` / client `VerifyBackupAsync` (audit #10, 2026-12-16)
 - 🗓️ `SharpCoreDB.Backup` optional NuGet package — today the service lives in `SharpCoreDB.Server.Core`
 
 ---

@@ -36,7 +36,7 @@ internal sealed class RecordingCallInvoker(string accessToken, bool failDisconne
     {
         Record(method.FullName, options, request);
 
-        if (denyBackups && method.Name is "ListBackups" or "StartBackup" or "RestoreBackup")
+        if (denyBackups && method.Name is "ListBackups" or "StartBackup" or "RestoreBackup" or "VerifyBackup")
         {
             throw new RpcException(new Status(StatusCode.PermissionDenied, "Administrator permission required"));
         }
@@ -70,6 +70,7 @@ internal sealed class RecordingCallInvoker(string accessToken, bool failDisconne
                         CreatedUtc = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTimeOffset(BackupCreatedUtc),
                         SizeBytes = 4096,
                         Path = "/backups/full-1",
+                        ContentSha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
                     },
                     new BackupInfo
                     {
@@ -106,6 +107,19 @@ internal sealed class RecordingCallInvoker(string accessToken, bool failDisconne
                     BytesRestored = 1234,
                     Validated = true,
                     RolledBack = false,
+                    ChecksumVerified = true,
+                },
+            },
+            "VerifyBackup" => new VerifyBackupResponse
+            {
+                Result = new BackupVerification
+                {
+                    Database = "main",
+                    BackupId = ((VerifyBackupRequest)(object)request!).BackupId,
+                    Kind = "full",
+                    ChecksumPresent = true,
+                    ChecksumVerified = true,
+                    TestRestoreValidated = !((VerifyBackupRequest)(object)request!).SkipTestRestore,
                 },
             },
             _ => throw new NotSupportedException(

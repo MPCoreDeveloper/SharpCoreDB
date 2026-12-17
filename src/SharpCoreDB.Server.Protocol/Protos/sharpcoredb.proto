@@ -64,6 +64,7 @@ service DatabaseService {
   rpc StartBackup(StartBackupRequest) returns (StartBackupResponse);        // issue #572: full backup over gRPC
   rpc ListBackups(ListBackupsRequest) returns (ListBackupsResponse);        // issue #572
   rpc RestoreBackup(RestoreBackupRequest) returns (RestoreBackupResponse);  // issue #572
+  rpc VerifyBackup(VerifyBackupRequest) returns (VerifyBackupResponse);     // audit #10: checksum + test-restore
 }
 
 // ============================================================================
@@ -894,6 +895,28 @@ message RestoreBackupResponse {
   RestoreInfo result = 1;
 }
 
+// Audit #10 (roadmap v2.4): verify a backup's payload checksum and, unless test_restore is false, restore it into a
+// temporary path and open it read-only; administrator only, never touches the live database.
+message VerifyBackupRequest {
+  string database = 1;
+  string backup_id = 2;
+  // False (the default) also runs the temporary test restore; true verifies the checksum only.
+  bool skip_test_restore = 3;
+}
+
+message VerifyBackupResponse {
+  BackupVerification result = 1;
+}
+
+message BackupVerification {
+  string database = 1;
+  string backup_id = 2;
+  string kind = 3;
+  bool checksum_present = 4;
+  bool checksum_verified = 5;
+  bool test_restore_validated = 6;
+}
+
 message BackupInfo {
   string id = 1;
   string database = 2;
@@ -903,6 +926,8 @@ message BackupInfo {
   string path = 6;
   // For a delta: the backup it is based on (issue #612); empty for a full.
   string base_id = 7;
+  // Lower-case hex SHA-256 of the backup's payload files (audit #10); empty for a manifest written before it.
+  string content_sha256 = 8;
 }
 
 message RestoreInfo {
@@ -912,6 +937,8 @@ message RestoreInfo {
   int64 bytes_restored = 4;
   bool validated = 5;
   bool rolled_back = 6;
+  // Whether every backup in the restored chain carried a payload checksum and it matched (audit #10).
+  bool checksum_verified = 7;
 }
 
 // ============================================================================
