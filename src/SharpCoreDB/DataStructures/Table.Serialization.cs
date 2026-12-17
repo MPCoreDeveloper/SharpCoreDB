@@ -2123,7 +2123,7 @@ public partial class Table
     /// <param name="data">The binary row data to deserialize.</param>
     /// <returns>Dictionary containing deserialized column values.</returns>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private Dictionary<string, object> DeserializeRowWithSimd(ReadOnlySpan<byte> data)
+    private Dictionary<string, object> DeserializeRowWithSimd(ReadOnlySpan<byte> data, bool includeInternalRowId = true)
     {
         // Fixed-width record layout (out-of-line overflow): variable slots reference the arena.
         if (_fixedWidthRecords)
@@ -2134,12 +2134,16 @@ public partial class Table
         if (data.IsEmpty)
             return new Dictionary<string, object>(Columns.Count);
 
+        // A single-row SELECT does not expose the hidden auto _rowid (Select strips it after the read), so that
+        // column's value is skipped instead of materialising its 26-char string + Ulid record only to remove it.
+        bool skipInternalRowId = !includeInternalRowId && HasInternalRowId;
+
         // PERF: the returned row is handed to the caller (ExecuteQuery returns
         // List<Dictionary<string, object>>) and retained by them, so a pool cannot
         // safely reuse it — the previous _dictPool.Get() leaked (nothing returned it on
         // the success path) and added pool overhead. A fresh pre-sized dictionary avoids
         // both the pool cost and hash-table resizes during deserialization.
-        var row = new Dictionary<string, object>(Columns.Count);
+        var row = new Dictionary<string, object>(skipInternalRowId ? Math.Max(0, Columns.Count - 1) : Columns.Count);
         int offset = 0;
 
         // Fallback to scalar deserialization (currently the only working implementation)
@@ -2147,6 +2151,13 @@ public partial class Table
         {
             if (offset >= data.Length)
                 throw new InvalidOperationException("Data truncated during deserialization");
+
+            if (skipInternalRowId &&
+                string.Equals(Columns[i], Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.Ordinal))
+            {
+                offset += ReadColumnEncodedSize(data, offset, ColumnTypes[i]);
+                continue;
+            }
 
             var value = ReadTypedValueFromSpan(data.Slice(offset), ColumnTypes[i], out int bytesRead);
             row[Columns[i]] = value;

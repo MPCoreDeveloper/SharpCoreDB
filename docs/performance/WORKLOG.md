@@ -7013,3 +7013,44 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   legacy JSON rewrite per autocommit insert (batch/transactions recommended; default-layout change is an owner
   decision); owner-only items unchanged.
 
+### 2026-12-17 (session 114) — READ result-row materialization: skip the hidden `_rowid` decode
+
+- Session: 114 — next open candidate: READ result-row materialization (point lookup on the docs fixture;
+  probe `%TEMP%\scdb-readprobe`, warmed, 20,000 calls, deterministic allocations).
+- Cause: `SELECT * FROM docs WHERE name = @name` (and the literal twin) returned rows without `_rowid`, but
+  the decode materialised the hidden auto `_rowid` (`Ulid`) first: 26-char string (80 B) + `Ulid` record
+  (24 B) = 104 B/call. The probe's actual path is `SimpleSelectPlan` → `TryExecuteSimpleSelect` →
+  `Table.TrySelectIndexedPointLookup`, which did not strip `_rowid` at all (hidden-`_rowid` leak on the simple
+  indexed path, including multi-row hits); `SelectInternal`'s hash/PK hits also decoded it before `Select`
+  stripped it.
+- Changed:
+  - `DataStructures/Table.Serialization.cs`: `DeserializeRowWithSimd(..., bool includeInternalRowId = true)`
+    skips the hidden `_rowid` column via `ReadColumnEncodedSize` and sizes the row dictionary
+    `Columns.Count - 1` when false + `HasInternalRowId`.
+  - `DataStructures/Table.QueryHelpers.cs`: `DeserializeRow(data, includeInternalRowId)` forwards the flag.
+  - `DataStructures/Table.CRUD.cs`: `Select` calls `SelectInternal(..., includeInternalRowId: false)`;
+    `SelectInternal` skips only for single-row hash/PK hits and when WHERE/ORDER does not mention `_rowid`
+    (`MentionsInternalRowId`), so multi-row SQL de-duplication (`DeduplicateByPrimaryKey`) still sees the key.
+    `TrySelectIndexedPointLookup` takes `includeInternalRowId` (default true), skips the decode when the hash
+    lookup has one position, and keeps `_rowid` for multi-position results.
+  - `DataStructures/SimpleSelectPlan.cs`: new `SelectColumn` (the single selected column when not `SELECT *`).
+  - `Services/SqlParser.Core.cs`: `TryExecuteSimpleSelect` requests `includeInternalRowId` only for an explicit
+    `SELECT _rowid`; after `DeduplicateByPrimaryKey` it strips `_rowid` for multi-row indexed hits when hidden.
+- Measured (same readprobe, 20,000 calls):
+  - `ExecuteQuery` param raw **1,135.5 → 1,031.5 B/call (−104.0, −9.2 %)**; default **1,285.9 → 1,181.9**
+    (−104.0, −9.2 %).
+  - `ExecuteQuery` no-params (literal) raw **928.0 → 824.0**; default **1,072.0 → 968.0**.
+  - Engine-side direct indexed point lookup raw **864.0 → 760.0 B/call**. Residual 760 B is the 5-entry row
+    dictionary, its string/boxed values, the result `List` and the record `byte[]` from `engine.Read`.
+- Tests: new `AutoRowIdTests.SelectStar_WithIndexedPointLookup_HidesRowId` and
+  `SelectExplicitRowId_WithIndexedPointLookup_IsVisible`; targeted AutoRowId/ReadPlanCache/SingleFileQuery/
+  SimpleSelect/QueryPlan suites **32 / 0**. Full core suite through CI's filter: **5,216 / 0 failed / 0 errors
+  / 1 skipped** (366.687 s). Quiet-machine check: NOISY only on the standing `WSearch` finding; `--gate`:
+  **PASSED**, 8/8 capability `ok` — raw I 0.72x - R 0.82x - U 0.65x - D 0.86x; default I 0.70x - R 0.91x -
+  U 0.72x - D 0.81x.
+- Docs: `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §8; `docs/net11/NET11_C15_AUDIT.md` new
+  §8.12; `docs/performance/NET11_C15_PERFORMANCE_PLAN.md` status log.
+- NEXT: parser **P2** remaining (`ExecuteInternal` statement-dispatch `ToUpperInvariant` copies, deferred-span
+  items), then the O(n) legacy JSON rewrite per autocommit insert (batch/transactions recommended; default
+  layout is an owner decision); owner-only items unchanged.
+

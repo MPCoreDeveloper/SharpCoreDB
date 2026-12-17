@@ -134,6 +134,46 @@ public sealed class AutoRowIdTests : IDisposable
     }
 
     [Fact]
+    public void SelectStar_WithIndexedPointLookup_HidesRowId()
+    {
+        // Arrange: the point lookup takes the simple-plan direct hash-index path.
+        var db = _factory.Create(_testDbPath, "password");
+        db.ExecuteSQL("CREATE TABLE notes (name TEXT, body TEXT)");
+        db.ExecuteSQL("CREATE INDEX idx_notes_name ON notes(name)");
+        db.ExecuteSQL("INSERT INTO notes VALUES ('Hello', 'World')");
+
+        // Act
+        var results = db.ExecuteQuery(
+            "SELECT * FROM notes WHERE name = @name",
+            new Dictionary<string, object?> { ["@name"] = "Hello" });
+
+        // Assert: hidden _rowid is neither returned nor materialised.
+        Assert.Single(results);
+        Assert.False(results[0].ContainsKey(PersistenceConstants.InternalRowIdColumnName));
+        Assert.Equal("World", results[0]["body"]);
+    }
+
+    [Fact]
+    public void SelectExplicitRowId_WithIndexedPointLookup_IsVisible()
+    {
+        // Arrange
+        var db = _factory.Create(_testDbPath, "password");
+        db.ExecuteSQL("CREATE TABLE tags (label TEXT)");
+        db.ExecuteSQL("CREATE INDEX idx_tags_label ON tags(label)");
+        db.ExecuteSQL("INSERT INTO tags VALUES ('important')");
+
+        // Act
+        var results = db.ExecuteQuery(
+            "SELECT _rowid FROM tags WHERE label = @label",
+            new Dictionary<string, object?> { ["@label"] = "important" });
+
+        // Assert: an explicit _rowid request still gets the ULID value.
+        Assert.Single(results);
+        Assert.True(results[0].ContainsKey(PersistenceConstants.InternalRowIdColumnName));
+        Assert.Equal(26, results[0][PersistenceConstants.InternalRowIdColumnName]?.ToString()?.Length);
+    }
+
+    [Fact]
     public void SelectExplicitRowId_ShouldBeVisible()
     {
         // Arrange

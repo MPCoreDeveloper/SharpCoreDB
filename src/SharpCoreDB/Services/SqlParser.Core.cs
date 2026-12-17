@@ -421,17 +421,35 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
             // biggest overhead difference vs the Direct API (FindByIndex) on point reads.
             if (TryResolveWhereValue(simple, parameters, out var whereValue) &&
                 whereValue is not null &&
-                table is DataStructures.Table concrete &&
-                concrete.TrySelectIndexedPointLookup(simple.WhereColumn, whereValue, out var indexRows))
+                table is DataStructures.Table concrete)
             {
-                if (simple.Offset.HasValue && simple.Offset.Value > 0)
-                    indexRows = [.. indexRows.Skip(simple.Offset.Value)];
+                bool includeInternalRowId = !simple.IsSelectAll &&
+                    string.Equals(simple.SelectColumn, Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase);
+                if (concrete.TrySelectIndexedPointLookup(
+                    simple.WhereColumn,
+                    whereValue,
+                    out var indexRows,
+                    includeInternalRowId: includeInternalRowId))
+                {
+                    if (simple.Offset.HasValue && simple.Offset.Value > 0)
+                        indexRows = [.. indexRows.Skip(simple.Offset.Value)];
 
-                if (simple.Limit.HasValue && simple.Limit.Value > 0)
-                    indexRows = [.. indexRows.Take(simple.Limit.Value)];
+                    if (simple.Limit.HasValue && simple.Limit.Value > 0)
+                        indexRows = [.. indexRows.Take(simple.Limit.Value)];
 
-                results = concrete.DeduplicateByPrimaryKey(indexRows);
-                return true;
+                    results = concrete.DeduplicateByPrimaryKey(indexRows);
+                    if (!includeInternalRowId && concrete.HasInternalRowId)
+                    {
+                        // Multi-row indexed lookups carry _rowid for the PK de-duplication above; hide it now,
+                        // as the general SELECT path does, before the row is returned.
+                        for (int i = 0; i < results.Count; i++)
+                        {
+                            results[i].Remove(Constants.PersistenceConstants.InternalRowIdColumnName);
+                        }
+                    }
+
+                    return true;
+                }
             }
 
             // Fallback: build the WHERE string exactly like the legacy binder and let the table
