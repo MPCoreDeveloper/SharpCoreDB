@@ -408,12 +408,13 @@ encrypted; B/call is per 10,000-row batch):
 | `engine-write` | 19.1 MB | 19.1 MB | 32.6 MB | 32.6 MB | 191 raw / 326 default B/row |
 | `index-maint` (parent; includes `hash-index`) | 20.1 MB | 20.1 MB | 20.1 MB | 20.1 MB | 201 B/row |
 | `hash-index` | 16.5 MB | 16.5 MB | 16.5 MB | 16.5 MB | 165 B/row |
-| `row-locate` (upfront PK probe) | 6.4 MB | 6.4 MB | 6.4 MB | 6.4 MB | 64 B/row |
+| `row-locate` (upfront PK probe) | 6.4 MB | **1.9 MB** | 6.4 MB | **1.9 MB** | 64 → 20 B/row (−69 %, session 111) |
 | `encode-layout` | 0.0 MB | 0.0 MB | 0.0 MB | 0.0 MB | 100,000 calls, 0 alloc |
 
-Total measured stage allocation per row on raw: **899 B/row before → 735 B/row after** (the P1 canary measures
-894 B/row, matching the pre-change sum); `validate-only` time on the same runs fell 141 → 77 ms raw and 163 → 57 ms
-default, though wall/ops/s are noisy on this shared box and no throughput claim is made.
+Total measured stage allocation per row on raw: **899 B/row before → 735 B/row after session 110 → ~691 B/row
+after the `row-locate` presize** (the P1 canary measures 894 B/row, matching the pre-change sum); `validate-only`
+time on the same runs fell 141 → 77 ms raw and 163 → 57 ms default, though wall/ops/s are noisy on this shared box
+and no throughput claim is made.
 
 **Cause and fix.** The `docs` schema has no explicit PK, so `SqlParser.DDL` injects the hidden auto `_rowid`
 column (`DataType.Ulid`) at index 0 and makes it the primary key. The dictionary batch validate loop sees the
@@ -428,11 +429,19 @@ missing column on every row and calls `ResolveAbsentColumnValue(0)` → `Generat
   `Encode(byte[])` delegates to it, keeping the public surface and byte-for-byte output.
 - Residual 104 B/row `validate-only` is the 26-char string (80 B) plus the `Ulid` record object (24 B), i.e. the
   value the row must store; any further cut would need a struct/rowid-representation change (owner-level).
+- **Session 111 — `row-locate` presize:** both `ValidateBatchPrimaryKeysUpfront` overloads created
+  `new HashSet<string>()` with default capacity, so a 10,000-row batch grew the entry and bucket arrays through
+  ~11 reallocations on its way to the final set. Both now pass the batch size (`rows.Length` / `rows.Count`) to
+  the constructor, and the dictionary overload hoists `pkColumn` out of the per-row loop. The final entry +
+  bucket arrays remain (~20 B/row; the PK strings are existing references — for the hidden ULID `ToString()`
+  returns the `Value` string itself), while the growth copies and doubled buckets disappear: `row-locate`
+  **6.4 → 1.9 MB over 10 batches (64 → 20 B/row, −69 %)** raw and default, ~44 B/row off the total.
 
 Tests: new `Net11/UlidAllocationTests` canary (`Ulid.NewUlid()` ≤ 112 B/call; measured 104 B/call, down from the
 ~230+ B the old RNG/`ToArray`/StringBuilder shape allocated); existing `UlidTests`, `LegacyUlidMigrationTests` and
-`InsertBatchAllocationTests` plus the new canary: **25 / 0**. Remaining INSERT candidates from the same profile:
-`encode` 183 B/row (final record arrays), `hash-index` 165 B/row (`Dictionary<object, List<long>>` per-key list),
-`row-locate` 64 B/row (the upfront `HashSet<string>` of PK strings — presizing/caching the PK keys is the next
-small lever), `engine-write` 191 raw / 326 default B/row, and the harness's own row dictionaries in the timed loop.
+`InsertBatchAllocationTests` plus the new canary: **25 / 0**. The session-111 presize ran the targeted batch/PK
+suites (`InsertBatch`, `StructuredBatchDml`, `DeferredDeleteIndex`, `UlidAllocationTests`): **56 / 0**. Remaining
+INSERT candidates from the same profile: `encode` 183 B/row (final record arrays), `hash-index` 165 B/row
+(`Dictionary<object, List<long>>` per-key list), `engine-write` 191 raw / 326 default B/row, and the harness's own
+row dictionaries in the timed loop. `row-locate` no longer has a meaningful allocation lever left.
 
