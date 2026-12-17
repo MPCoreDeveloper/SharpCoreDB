@@ -222,7 +222,7 @@ plus the 12.6 MB whole-file snapshot.
 
 | operation | raw ops/s | default ops/s | raw/default | main cost (where measured) | improvement candidates |
 |---|---|---|---|---|---|
-| INSERT | 197,612 | 171,058 | 1.16× | phase diag: wall 506→585 ms, **GC pause 194–211 ms (≈38 %)**, gen0 28–30 / gen1 17–18 / gen2 4–5 per phase; the timed loop builds 100k dictionaries of 5 entries in the harness (`Program.cs:1770-1798`), which dominates that GC | engine-side per-row allocation is the plan's P1 canary (894 B/row); structural cuts are P2; the array-insert dial (`useArrayInsert`) exists in the harness for a fairer view |
+| INSERT | 197,612 | 171,058 | 1.16× | phase diag: wall 506→585 ms, **GC pause 194–211 ms (≈38 %)**, gen0 28–30 / gen1 17–18 / gen2 4–5 per phase; the timed loop builds 100k dictionaries of 5 entries in the harness (`Program.cs:1770-1798`), which dominates that GC | profiled 2026-12-17 (§11): harness switch `SHARPCOREDB_MAIN_PROFILE_INSERT=1`; per-row stage allocation 899 B/row raw (`validate-only` 259, `encode` 183, `hash-index` 165, `engine-write` 191, `row-locate` 64) — hidden `_rowid` ULID generation cut `validate-only` 259 → 104 B/row; remaining candidates named in §11 |
 | READ | 109,894 | 111,028 | 0.99× | raw ≈ default (encryption is not paying here); 10k reads at 9.1 µs each; the harness allocates a `Dictionary<string,object?>` + `$"User{i}"` per read (`Program.cs:1812-1819`) — client-side cost is inside the window | measured 2026-12-17 (§8): engine-side key/projection allocations removed — parameterized `ExecuteQuery` 1,743.5 → 1,135.5 B/call raw / 1,893.9 → 1,285.9 B/call default; result-row materialization remains |
 | UPDATE | 175,625 | 156,065 | **1.13×** | §3/§4: parse 487 B/op, row-locate-index 279 B/op, in-place-patch 175 B/op, engine-write 94→246 B/op (crypto), 12.6 MB snapshot/batch | **U4 → U2 → U1 → U3 → U5** (§5) |
 | DELETE | 305,056 | 132,997 | **2.29×** | parse 222 B/op, 10k calls; `commit` 4.1–11.6 ms with **10.0–13.3 MB/batch** (whole-file snapshot in the delete resolve, `Table.CRUD.cs:4251`), engine-write 1 call 0.3 MB | D1/U5 (snapshot threshold/pool); parse strings same as U1; re-check the default-arm gap with a non-profiled DELETE run |
@@ -244,7 +244,7 @@ batch classifier** (also the DELETE parse), **whole-file snapshots per batch** (
 6. **INSERT / READ**: profile with the stage tables first; do not act on the absolute ops/s without separating the
    harness's own client-side allocations (dictionaries/strings) from engine work. READ was measured on
    2026-12-17 — see §8 (plan-cache key memoization, closure-free plan factory, SELECT projection fast path);
-   INSERT remains open.
+   INSERT was profiled on 2026-12-17 — see §11 (stage switch + hidden `_rowid` ULID allocation cut 259 → 104 B/row).
 
 **Caveats.** The stage report is taken with the profiler ON (`WritePathProfiler`) — shares are directional, not
 gate-verdict numbers; the profiler's own stamp/add runs inside the loop. All numbers are one machine (12 cores,
@@ -385,4 +385,54 @@ reopen (a parallel test run surfaced a `DatabaseInUseException` on `SingleFileCo
 Tests: new `SingleFileFlushRoundTripTests` (2: JSON table with NULL values and rows, and a fixed-width table with
 normal/overflow/NULL values, both closed and reopened) and `Net11/SingleFileJsonFlushAllocationTests`
 (1 canary: single-row autocommit JSON insert ≤ 20,000 B/op; the row-clone path was ~2–3× higher).
+
+## 11. INSERT stage profile follow-up — hidden `_rowid` ULID allocation (2026-12-17, session 110)
+
+The all-CRUD survey (§6) asked for INSERT's stage table before touching it. The harness now has a per-phase
+switch mirroring the UPDATE/DELETE overrides: `SHARPCOREDB_MAIN_PROFILE_INSERT=1` resets and enables
+`WritePathProfiler` for the INSERT phase only and disables it after printing the stage report (command:
+`SHARPCOREDB_MAIN_PROFILE_INSERT=1 SHARPCOREDB_PHASE_DIAG=1 SHARPCOREDB_BENCH_REPS=1 SHARPCOREDB_WARMUP_REPS=1
+dotnet run -c Release --no-build --project tests/benchmarks/SharpCoreDB.Benchmarks.Comparative -- --dual-mode`).
+The harness's own 100,000 row dictionaries are still built inside the timed window and dominate the phase's GC
+(wall ~0.8–0.85 s, GC pause ~255–270 ms); the profiler only attributes engine work, so read the allocation
+column, not the ops/s.
+
+Profile of the dictionary `InsertBatch` arm (10 batches × 10,000 rows; raw = `NoEncryptMode=true`, default =
+encrypted; B/call is per 10,000-row batch):
+
+| stage | raw before | raw after | default before | default after | notes |
+|---|---:|---:|---:|---:|---|
+| `validate` (parent of `validate-only` + `encode`) | 44.3 MB | **28.2 MB** | 44.2 MB | **28.2 MB** | 443 → 282 B/row raw |
+| `validate-only` | 25.9 MB | **9.9 MB** | 25.9 MB | **9.9 MB** | 259 → 104 B/row (−60 %) |
+| `encode` (record arrays) | 18.3 MB | 18.3 MB | 18.3 MB | 18.3 MB | 183 B/row, unchanged |
+| `engine-write` | 19.1 MB | 19.1 MB | 32.6 MB | 32.6 MB | 191 raw / 326 default B/row |
+| `index-maint` (parent; includes `hash-index`) | 20.1 MB | 20.1 MB | 20.1 MB | 20.1 MB | 201 B/row |
+| `hash-index` | 16.5 MB | 16.5 MB | 16.5 MB | 16.5 MB | 165 B/row |
+| `row-locate` (upfront PK probe) | 6.4 MB | 6.4 MB | 6.4 MB | 6.4 MB | 64 B/row |
+| `encode-layout` | 0.0 MB | 0.0 MB | 0.0 MB | 0.0 MB | 100,000 calls, 0 alloc |
+
+Total measured stage allocation per row on raw: **899 B/row before → 735 B/row after** (the P1 canary measures
+894 B/row, matching the pre-change sum); `validate-only` time on the same runs fell 141 → 77 ms raw and 163 → 57 ms
+default, though wall/ops/s are noisy on this shared box and no throughput claim is made.
+
+**Cause and fix.** The `docs` schema has no explicit PK, so `SqlParser.DDL` injects the hidden auto `_rowid`
+column (`DataType.Ulid`) at index 0 and makes it the primary key. The dictionary batch validate loop sees the
+missing column on every row and calls `ResolveAbsentColumnValue(0)` → `GenerateAutoValue(Ulid, 0)` →
+`Ulid.NewUlid()`. The old `NewUlid` allocated `RandomNumberGenerator.Create()` per row, copied
+`ulidBytes.ToArray()` just to call `Base32.Encode(byte[])`, and that encoder built through a `StringBuilder`:
+
+- `Ulid.NewUlid(long)` now uses the shared static `RandomNumberGenerator.Fill(span)` and encodes the 16-byte
+  stack buffer directly (`src/SharpCoreDB/DataStructures/Ulid.cs`).
+- `Base32.Encode(ReadOnlySpan<byte>)` is a new overload (`src/SharpCoreDB/Encoding/Base32.cs`) that writes into a
+  stack-allocated `char` buffer (heap array only above 128 chars) and returns only the final string; the existing
+  `Encode(byte[])` delegates to it, keeping the public surface and byte-for-byte output.
+- Residual 104 B/row `validate-only` is the 26-char string (80 B) plus the `Ulid` record object (24 B), i.e. the
+  value the row must store; any further cut would need a struct/rowid-representation change (owner-level).
+
+Tests: new `Net11/UlidAllocationTests` canary (`Ulid.NewUlid()` ≤ 112 B/call; measured 104 B/call, down from the
+~230+ B the old RNG/`ToArray`/StringBuilder shape allocated); existing `UlidTests`, `LegacyUlidMigrationTests` and
+`InsertBatchAllocationTests` plus the new canary: **25 / 0**. Remaining INSERT candidates from the same profile:
+`encode` 183 B/row (final record arrays), `hash-index` 165 B/row (`Dictionary<object, List<long>>` per-key list),
+`row-locate` 64 B/row (the upfront `HashSet<string>` of PK strings — presizing/caching the PK keys is the next
+small lever), `engine-write` 191 raw / 326 default B/row, and the harness's own row dictionaries in the timed loop.
 

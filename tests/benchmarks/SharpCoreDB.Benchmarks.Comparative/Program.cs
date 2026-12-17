@@ -844,6 +844,16 @@ class Program
     }
 
     /// <summary>
+    /// INSERT-phase profiler switch, from <c>SHARPCOREDB_MAIN_PROFILE_INSERT=1</c> (2026-12-17, session 110). The
+    /// investigation's all-CRUD survey (§6) named INSERT's own stage table as the missing measurement before acting:
+    /// the harness builds 100,000 row dictionaries inside the timed window and its GC dominates the phase, so the
+    /// question is which engine stages appear and how much of the remainder is harness text vs <c>validate</c> /
+    /// <c>encode</c> / <c>index-maint</c> / <c>engine-write</c> / <c>commit</c>. Mirrors the UPDATE/DELETE switches.
+    /// </summary>
+    static bool MainProfileInsertOverride() =>
+        Environment.GetEnvironmentVariable("SHARPCOREDB_MAIN_PROFILE_INSERT") == "1";
+
+    /// <summary>
     /// Profiles the document-CRUD job's UPDATE phase, from <c>SHARPCOREDB_MAIN_PROFILE_UPDATE=1</c> (plan §9
     /// priority 1). Mirrors <c>--pk-profile</c> for the PK-less arm: the question is whether any in-place route is
     /// taken at all on a hash-predicate update, and the <c>in-place-patch</c> stage call count answers it directly.
@@ -1763,6 +1773,14 @@ class Program
                     $"(config FixedWidthRecordLayout={config.FixedWidthRecordLayout}, AutoFixedWidthRecords={config.AutoFixedWidthRecords})");
             }
 
+            // SHARPCOREDB_MAIN_PROFILE_INSERT=1 profiles THIS phase only, mirroring the UPDATE/DELETE overrides:
+            // Reset clears any earlier stamps and Disable after the report leaves the following phases unprofiled.
+            if (MainProfileInsertOverride())
+            {
+                SharpCoreDB.Diagnostics.WritePathProfiler.Reset();
+                SharpCoreDB.Diagnostics.WritePathProfiler.Enable();
+            }
+
             var diagInsert = TakePhaseSnapshot();
             // INSERT (batched via InsertBatch API for optimal performance). Session 48: the dial/triple flag can
             // route this phase through the dictionary-free `object[]` + column-order API; see the fair arm.
@@ -1804,6 +1822,15 @@ class Program
             result.InsertOpsPerSec = (int)(InsertCount / result.InsertTime);
             Console.WriteLine($"  INSERT {InsertCount:N0}: {result.InsertTime:F2}s ({result.InsertOpsPerSec:N0} ops/sec)");
             PrintPhaseDiag("INSERT", result.InsertTime, diagInsert);
+
+            if (MainProfileInsertOverride())
+            {
+                SharpCoreDB.Diagnostics.WritePathProfiler.Disable();
+                Console.WriteLine();
+                Console.WriteLine($"  profiled INSERT pass: {result.InsertTime:F2}s "
+                    + $"({result.InsertOpsPerSec:N0} ops/sec, {result.InsertTime * 1_000_000 / InsertCount:F2} µs/insert)");
+                Console.WriteLine(SharpCoreDB.Diagnostics.WritePathProfiler.Report());
+            }
 
             // READ (SELECT by indexed name field)
             sw.Restart();

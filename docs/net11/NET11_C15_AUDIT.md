@@ -686,3 +686,30 @@ single-row JSON insert). Full analysis in `docs/performance/UPDATE_REGRESSION_AN
 Still open: the O(n) full JSON rewrite per autocommit insert on the legacy layout (batch/transactions remain the
 recommended shape).
 
+### 8.8 INSERT stage profile follow-up — hidden `_rowid` ULID allocation (2026-12-17, session 110)
+
+The INSERT phase now has the harness switch `SHARPCOREDB_MAIN_PROFILE_INSERT=1` (mirrors the UPDATE/DELETE
+overrides: `Reset` + `Enable` before the phase, `Disable` + `Report()` after it). Running the dual-mode dictionary
+arm with it attributed the path: 10 batches × 10,000 rows, raw `validate` 44.3 MB (443 B/row), `validate-only`
+25.9 MB (259 B/row), `encode` 18.3 MB (183 B/row), `hash-index` 16.5 MB (165 B/row), `engine-write` 19.1 MB raw /
+32.6 MB default (191 / 326 B/row), `row-locate` 6.4 MB (64 B/row), `encode-layout` 0 alloc over 100,000 calls.
+
+- **Cause:** a keyless schema gets the hidden auto `_rowid` (`DataType.Ulid`, `SqlParser.DDL` index 0), so the
+  dictionary batch validate loop calls `ResolveAbsentColumnValue(0)` → `GenerateAutoValue(Ulid, 0)` →
+  `Ulid.NewUlid()` once per row. The old `NewUlid` created a `RandomNumberGenerator`, copied `ulidBytes.ToArray()`
+  and built a `StringBuilder` in `Base32.Encode` per row.
+- **Fix:** `Ulid.NewUlid(long)` uses `RandomNumberGenerator.Fill(span)` and the new
+  `Base32.Encode(ReadOnlySpan<byte>)` (stackalloc `char` buffer, final string only); `Encode(byte[])` delegates to
+  it so the output and public API are unchanged (`src/SharpCoreDB/DataStructures/Ulid.cs`,
+  `src/SharpCoreDB/Encoding/Base32.cs`).
+- **Measured (same dual-mode profile):** `validate-only` **25.9 → 9.9 MB per 10,000 rows (259 → 104 B/row,
+  −60 %)**; `validate` 44.3 → 28.2 MB (443 → 282 B/row); total measured raw stage allocation 899 → 735 B/row.
+  Residual 104 B/row is the 26-char string (80 B) plus the `Ulid` record (24 B). `validate-only` time fell
+  141 → 77 ms raw / 163 → 57 ms default, but wall/ops/s are noisy on this shared box and no throughput claim is
+  made.
+- **Tests:** new `Net11/UlidAllocationTests` canary (`Ulid.NewUlid()` ≤ 112 B/call; measured 104 B/call); existing
+  `UlidTests`, `LegacyUlidMigrationTests`, `InsertBatchAllocationTests` + new canary **25 / 0**.
+- **Still open (same profile):** `encode` 183 B/row, `hash-index` 165 B/row, `row-locate` 64 B/row (upfront
+  `HashSet<string>` PK keys — presize/cache next), `engine-write` 191 raw / 326 default B/row. Full analysis in
+  `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §11.
+
