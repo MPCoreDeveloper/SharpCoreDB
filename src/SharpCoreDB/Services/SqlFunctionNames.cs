@@ -94,6 +94,78 @@ internal static class SqlFunctionNames
     }
 
     /// <summary>
+    /// Returns <see langword="true"/> when some path of the engine answers a function of this name: <see cref="IsKnown(ReadOnlySpan{char})"/>
+    /// without the keywords that may come before a parenthesis.
+    /// </summary>
+    /// <param name="name">The function name, in any case.</param>
+    internal static bool IsFunction(ReadOnlySpan<char> name) =>
+        IsKnown(name) && !Keywords.GetAlternateLookup<ReadOnlySpan<char>>().Contains(name);
+
+    /// <summary>
+    /// Writes a quoted function name bare: <c>"COUNT"(*)</c>, <c>[SUM](x)</c> and <c>`upper`(name)</c> are calls in SQLite
+    /// (a quoted name before a parenthesis is the function of that name), but every reader here took the quoted word for
+    /// a column, so an aggregate was never computed and a call was refused as trailing content. Only a name the engine
+    /// answers is unquoted, so a quoted CTE name with its column list (<c>WITH "c"("x")</c>) is left as written; a
+    /// qualified name (<c>t."count"(</c>) and anything inside a string literal are skipped.
+    /// </summary>
+    /// <param name="sql">The statement.</param>
+    /// <returns>The statement with its quoted function names bare, or <paramref name="sql"/> itself when it has none.</returns>
+    internal static string UnquoteFunctionNames(string sql)
+    {
+        if (sql.IndexOf('(') < 0 || sql.AsSpan().IndexOfAny("\"`[") < 0)
+        {
+            return sql;
+        }
+
+        System.Text.StringBuilder? builder = null;
+        int copied = 0;
+        int i = 0;
+        while (i < sql.Length)
+        {
+            char c = sql[i];
+            if (c is not ('\'' or '"' or '`' or '['))
+            {
+                i++;
+                continue;
+            }
+
+            int end = SqlParser.QuotedEnd(sql, i);
+            if (end < 0)
+            {
+                break;
+            }
+
+            if (c != '\'' && IsQuotedFunctionCall(sql, i, end))
+            {
+                builder ??= new System.Text.StringBuilder(sql.Length);
+                builder.Append(sql, copied, i - copied).Append(sql, i + 1, end - i - 2);
+                copied = end;
+            }
+
+            i = end;
+        }
+
+        return builder is null ? sql : builder.Append(sql, copied, sql.Length - copied).ToString();
+    }
+
+    /// <summary>
+    /// Whether the quoted identifier at <paramref name="start"/> (ending before <paramref name="end"/>) names a function
+    /// the engine answers and is called: a parenthesis follows, and no dot comes before it.
+    /// </summary>
+    private static bool IsQuotedFunctionCall(string sql, int start, int end)
+    {
+        int next = end;
+        while (next < sql.Length && char.IsWhiteSpace(sql[next]))
+        {
+            next++;
+        }
+
+        var name = sql.AsSpan(start + 1, end - start - 2);
+        return next < sql.Length && sql[next] == '(' && (start == 0 || sql[start - 1] != '.') &&
+               name.Length > 0 && IsFunction(name);
+    }
+
+    /// <summary>
     /// Returns the name of the first function called in <paramref name="text"/> that the engine has nowhere, or
     /// <see langword="null"/>. String literals and quoted identifiers are skipped, as are a word after a dot (a
     /// qualified name) and a word after <c>AS</c> (a type in <c>CAST(x AS DECIMAL(10, 2))</c>). Cached per text, as a
