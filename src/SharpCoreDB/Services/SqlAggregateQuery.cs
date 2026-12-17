@@ -1,0 +1,479 @@
+// <copyright file="SqlAggregateQuery.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+// </copyright>
+
+namespace SharpCoreDB.Services;
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+/// <summary>
+/// One item of an aggregate query's select list (<c>SELECT grp, COUNT(*) AS n, MAX(name) FROM t GROUP BY grp</c>): an
+/// aggregate call over a column, <c>*</c> or an expression, with or without DISTINCT, or a plain value read from the
+/// group's first row.
+/// </summary>
+internal sealed class AggregateSelectItem
+{
+    private static readonly Regex AggregateCallPattern = new(
+        @"^(?<function>COUNT|SUM|AVG|MIN|MAX|TOTAL)\s*\(",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    private static readonly Regex EmbeddedAggregatePattern = new(
+        @"(?<![\w.$@])(?:COUNT|SUM|AVG|MIN|MAX|TOTAL)\s*\(",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    private static readonly Regex TrailingAliasPattern = new(
+        @"^(?<expression>.+?)\s+(?:AS\s+)?(?<alias>[A-Za-z_]\w*|\[[^\]]+\]|""[^""]+""|`[^`]+`)$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline,
+        TimeSpan.FromSeconds(1));
+
+    private static readonly Regex ColumnReferencePattern = new(
+        @"^(?:(?:[A-Za-z_]\w*|\[[^\]]+\]|""[^""]+""|`[^`]+`)\s*\.\s*)?(?:[A-Za-z_]\w*|\[[^\]]+\]|""[^""]+""|`[^`]+`)$",
+        RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    private AggregateSelectItem(string expression, string? alias)
+    {
+        Expression = expression;
+        Alias = alias;
+        OutputName = alias ?? expression;
+    }
+
+    /// <summary>Gets the item's expression, without its alias.</summary>
+    public string Expression { get; }
+
+    /// <summary>Gets the item's alias, unquoted, or <see langword="null"/>.</summary>
+    public string? Alias { get; }
+
+    /// <summary>Gets the aggregate function in upper case, or <see langword="null"/> for a plain value.</summary>
+    public string? Aggregate { get; private set; }
+
+    /// <summary>Gets whether the aggregate reads each distinct value once.</summary>
+    public bool Distinct { get; private set; }
+
+    /// <summary>Gets the value read from a row: the aggregate's argument, or the plain value; <see langword="null"/> for <c>*</c>.</summary>
+    public Func<Dictionary<string, object>, object?>? ValueOf { get; private set; }
+
+    /// <summary>Gets the key the item is written to in the result row.</summary>
+    public string OutputName { get; private set; }
+
+    /// <summary>
+    /// Gets the aggregate calls inside an expression item (<c>MAX(id) - MIN(id)</c>), each read by <see cref="ValueOf"/>
+    /// as a column of the name given; empty for any other item.
+    /// </summary>
+    private List<(string Placeholder, AggregateSelectItem Call)> EmbeddedCalls { get; } = [];
+
+    /// <summary>Reads one select-list item.</summary>
+    /// <param name="item">The item's text.</param>
+    /// <returns>The item.</returns>
+    public static AggregateSelectItem Parse(string item)
+    {
+        // `expr AS alias` or `expr alias`, taken only when what precedes the alias reads as an expression, so `a || b`
+        // is not read as `a ||` aliased b. The scalar parser alone does not read COUNT(*), so `COUNT(*) AS n` and
+        // `COUNT(*) * 10 + aid AS score` kept their alias as part of the expression.
+        var expression = item;
+        string? alias = null;
+        var aliased = TrailingAliasPattern.Match(item);
+        if (aliased.Success && IsReadable(aliased.Groups["expression"].Value.Trim()))
+        {
+            expression = aliased.Groups["expression"].Value.Trim();
+            alias = aliased.Groups["alias"].Value.Trim('`', '"', '[', ']');
+        }
+
+        var parsed = new AggregateSelectItem(expression, alias);
+        if (IsAggregateCall(expression, out var function, out var argument))
+        {
+            parsed.Aggregate = function;
+            if (argument.StartsWith("DISTINCT", StringComparison.OrdinalIgnoreCase) &&
+                argument.Length > 8 && char.IsWhiteSpace(argument[8]))
+            {
+                parsed.Distinct = true;
+                argument = argument[8..].Trim();
+            }
+
+            parsed.ValueOf = argument == "*"
+                ? null
+                : ValueReader(argument) ?? throw new InvalidOperationException($"Aggregate argument is not supported: {argument}");
+            if (argument == "*" && function != "COUNT")
+            {
+                throw new InvalidOperationException($"{function}(*) is not an aggregate.");
+            }
+        }
+        else
+        {
+            // An expression around aggregate calls: each call is computed over the group and read back as a column.
+            var rewritten = ReplaceEmbeddedAggregates(expression, parsed.EmbeddedCalls);
+            parsed.ValueOf = ValueReader(rewritten) ?? throw new InvalidOperationException($"Select item is not supported: {expression}");
+        }
+
+        return parsed;
+    }
+
+    private static bool IsReadable(string expression) =>
+        IsAggregateCall(expression, out _, out _) || ValueReader(ReplaceEmbeddedAggregates(expression, [])) is not null;
+
+    /// <summary>Replaces each aggregate call in <paramref name="expression"/> by a placeholder column, outside literals.</summary>
+    private static string ReplaceEmbeddedAggregates(string expression, List<(string Placeholder, AggregateSelectItem Call)> calls)
+    {
+        var builder = new System.Text.StringBuilder(expression.Length);
+        int i = 0;
+        while (i < expression.Length)
+        {
+            if (expression[i] == '\'')
+            {
+                int close = expression.IndexOf('\'', i + 1);
+                int end = close < 0 ? expression.Length : close + 1;
+                builder.Append(expression, i, end - i);
+                i = end;
+                continue;
+            }
+
+            var match = EmbeddedAggregatePattern.Match(expression, i);
+            if (match.Success && match.Index == i)
+            {
+                int close = ClosingParenthesis(expression, i + match.Length - 1);
+                if (close > 0 && IsAggregateCall(expression[i..(close + 1)], out _, out _))
+                {
+                    var placeholder = $"__aggregate_{calls.Count}";
+                    calls.Add((placeholder, Parse(expression[i..(close + 1)])));
+                    builder.Append(placeholder);
+                    i = close + 1;
+                    continue;
+                }
+            }
+
+            builder.Append(expression[i]);
+            i++;
+        }
+
+        return builder.ToString();
+    }
+
+    private static int ClosingParenthesis(string text, int open)
+    {
+        int depth = 0;
+        for (int i = open; i < text.Length; i++)
+        {
+            if (text[i] == '\'')
+            {
+                i = text.IndexOf('\'', i + 1);
+                if (i < 0)
+                {
+                    return -1;
+                }
+            }
+            else if (text[i] == '(')
+            {
+                depth++;
+            }
+            else if (text[i] == ')' && --depth == 0)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>Reads <paramref name="text"/> as an aggregate call, or answers <see langword="null"/> when it is not one.</summary>
+    /// <param name="text">The text, such as an ORDER BY key.</param>
+    /// <returns>The aggregate item, or <see langword="null"/>.</returns>
+    public static AggregateSelectItem? TryParseAggregate(string text) =>
+        IsAggregateCall(text.Trim(), out _, out _) ? Parse(text.Trim()) : null;
+
+    /// <summary>
+    /// Names the items as the aggregate path always has, so a caller reading <c>row["sum"]</c> keeps working: an alias
+    /// as written, a column by its bare name, COUNT(*) as <paramref name="countStarName"/> and another aggregate by its
+    /// function in lower case. A name already taken (<c>SUM(a), SUM(b)</c>, or <c>MIN(x), MIN(y)</c>) falls back to the
+    /// item's text, as SQLite names a column without an alias; it used to overwrite the first.
+    /// </summary>
+    /// <param name="items">The select-list items.</param>
+    /// <param name="countStarName">The name of an unaliased COUNT(*).</param>
+    public static void AssignOutputNames(List<AggregateSelectItem> items, string countStarName)
+    {
+        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in items.Where(static i => i.Alias is not null || i.Aggregate is null))
+        {
+            item.OutputName = item.Alias ?? (ColumnReferencePattern.IsMatch(item.Expression) ? BareColumn(item.Expression) : item.Expression);
+            taken.Add(item.OutputName);
+        }
+
+        foreach (var item in items.Where(static i => i.Alias is null && i.Aggregate is not null))
+        {
+            var name = item.Aggregate == "COUNT" && item.ValueOf is null ? countStarName : item.Aggregate!.ToLowerInvariant();
+            item.OutputName = taken.Add(name) ? name : item.Expression;
+            taken.Add(item.OutputName);
+        }
+    }
+
+    /// <summary>The item's value for a group: the aggregate over its rows, or the plain value of its first row.</summary>
+    /// <param name="rows">The group's rows.</param>
+    /// <returns>The value, or <see cref="DBNull.Value"/> for SQL NULL.</returns>
+    public object Evaluate(List<Dictionary<string, object>> rows)
+    {
+        object? value;
+        if (Aggregate is not null)
+        {
+            value = AggregateValues.Compute(Aggregate, ValueOf, Distinct, rows);
+        }
+        else if (EmbeddedCalls.Count > 0)
+        {
+            var row = rows.Count > 0
+                ? new Dictionary<string, object>(rows[0], StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (placeholder, call) in EmbeddedCalls)
+            {
+                row[placeholder] = call.Evaluate(rows);
+            }
+
+            value = ValueOf!(row);
+        }
+        else
+        {
+            value = rows.Count > 0 ? ValueOf!(rows[0]) : null;
+        }
+
+        return value ?? DBNull.Value;
+    }
+
+    /// <summary>
+    /// A reader for <paramref name="text"/> over a row: a column, bare, quoted or qualified (linq2db writes
+    /// <c>[g_1].[body]</c>), is read by its bare name; anything else is evaluated by the scalar evaluator.
+    /// </summary>
+    /// <param name="text">The expression.</param>
+    /// <returns>The reader, or <see langword="null"/> when the expression cannot be read.</returns>
+    public static Func<Dictionary<string, object>, object?>? ValueReader(string text)
+    {
+        text = text.Trim();
+        if (ColumnReferencePattern.IsMatch(text) && !text.Equals("NULL", StringComparison.OrdinalIgnoreCase) &&
+            !text.StartsWith("CURRENT_", StringComparison.OrdinalIgnoreCase))
+        {
+            var column = BareColumn(text);
+            return row => ReadColumn(row, column);
+        }
+
+        return SqlScalarExpression.TryParse(text, out var node)
+            ? row => SqlScalarExpression.Evaluate(node, row)
+            : null;
+    }
+
+    private static object? ReadColumn(Dictionary<string, object> row, string column)
+    {
+        if (row.TryGetValue(column, out var value))
+        {
+            return value;
+        }
+
+        foreach (var (key, candidate) in row)
+        {
+            if (key.Equals(column, StringComparison.OrdinalIgnoreCase))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
+    }
+
+    private static string BareColumn(string reference)
+    {
+        var text = reference.Trim();
+        int dot = -1;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c is '[' or '"' or '`')
+            {
+                var close = text.IndexOf(c == '[' ? ']' : c, i + 1);
+                i = close < 0 ? text.Length : close;
+            }
+            else if (c == '.')
+            {
+                dot = i;
+            }
+        }
+
+        return text[(dot + 1)..].Trim().Trim('`', '"', '[', ']');
+    }
+
+    /// <summary>
+    /// Whether <paramref name="text"/> is one aggregate call as a whole: <c>SUM(aid * 2)</c> is, <c>SUM(a) - SUM(b)</c>
+    /// is not, and neither is <c>MIN(a, b)</c>, SQLite's scalar function.
+    /// </summary>
+    private static bool IsAggregateCall(string text, out string function, out string argument)
+    {
+        function = string.Empty;
+        argument = string.Empty;
+        var match = AggregateCallPattern.Match(text);
+        if (!match.Success || !text.EndsWith(')'))
+        {
+            return false;
+        }
+
+        int open = match.Length - 1;
+        int depth = 0;
+        for (int i = open; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == '\'')
+            {
+                i = text.IndexOf('\'', i + 1);
+                if (i < 0)
+                {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if (c == '(')
+            {
+                depth++;
+            }
+            else if (c == ')' && --depth == 0 && i != text.Length - 1)
+            {
+                return false;
+            }
+        }
+
+        function = match.Groups["function"].Value.ToUpperInvariant();
+        argument = text[(open + 1)..^1].Trim();
+        return !((function is "MIN" or "MAX") && SqlInPredicate.SplitTopLevelComma(argument).Count > 1);
+    }
+}
+
+/// <summary>SQLite's rules for the values an aggregate query reads, orders and groups.</summary>
+internal static class AggregateValues
+{
+    /// <summary>Gets SQLite's order: NULL, then numbers by value, then text by code point, then blobs.</summary>
+    public static IComparer<object?> Comparer { get; } = Comparer<object?>.Create(Compare);
+
+    /// <summary>The key two values share when SQLite counts them as equal: 1 and 1.0 group together, 1 and '1' do not.</summary>
+    /// <param name="value">A non-NULL value.</param>
+    /// <returns>The key.</returns>
+    public static string GroupKey(object value) => value switch
+    {
+        string text => "s:" + text,
+        byte[] blob => "b:" + Convert.ToBase64String(blob),
+        _ when IsNumber(value) => "n:" + ToDouble(value).ToString("R", CultureInfo.InvariantCulture),
+        _ => "o:" + Convert.ToString(value, CultureInfo.InvariantCulture),
+    };
+
+    /// <summary>
+    /// Computes an aggregate over a group's rows as SQLite does. COUNT is an integer; SUM is an integer when every value
+    /// is one and NULL over no value; AVG is a real and NULL over no value; TOTAL is a real and 0.0 over no value; MIN
+    /// and MAX keep the value they pick and are NULL over no value. NULLs are skipped, and DISTINCT reads each value once.
+    /// The aggregate path used to answer 0 for SUM, AVG, MAX and MIN over no row, and converted every value to decimal.
+    /// </summary>
+    /// <param name="function">The aggregate, in upper case.</param>
+    /// <param name="valueOf">The argument, or <see langword="null"/> for <c>COUNT(*)</c>.</param>
+    /// <param name="distinct">Whether each distinct value is read once.</param>
+    /// <param name="rows">The group's rows.</param>
+    /// <returns>The aggregate, or <see langword="null"/> for SQL NULL.</returns>
+    public static object? Compute(
+        string function,
+        Func<Dictionary<string, object>, object?>? valueOf,
+        bool distinct,
+        List<Dictionary<string, object>> rows)
+    {
+        if (valueOf is null)
+        {
+            return (long)rows.Count;
+        }
+
+        var values = rows.Select(valueOf).Where(static v => v is not null and not DBNull).Select(static v => v!).ToList();
+        if (distinct)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            values = [.. values.Where(v => seen.Add(GroupKey(v)))];
+        }
+
+        switch (function)
+        {
+            case "COUNT":
+                return (long)values.Count;
+            case "MIN":
+                return values.Count == 0 ? null : values.Aggregate((left, right) => Compare(left, right) <= 0 ? left : right);
+            case "MAX":
+                return values.Count == 0 ? null : values.Aggregate((left, right) => Compare(left, right) >= 0 ? left : right);
+            case "TOTAL":
+                return values.Sum(ToDouble);
+            case "SUM":
+                if (values.Count == 0)
+                {
+                    return null;
+                }
+
+                if (values.TrueForAll(IsInteger))
+                {
+                    return values.Sum(static v => Convert.ToInt64(v, CultureInfo.InvariantCulture));
+                }
+
+                // A DECIMAL column keeps its precision, as the aggregate path summed in decimal before.
+                return values.TrueForAll(static v => IsInteger(v) || v is decimal)
+                    ? values.Sum(static v => Convert.ToDecimal(v, CultureInfo.InvariantCulture))
+                    : values.Sum(ToDouble);
+            case "AVG":
+                if (values.Count == 0)
+                {
+                    return null;
+                }
+
+                return values.Exists(static v => v is decimal) && values.TrueForAll(static v => IsInteger(v) || v is decimal)
+                    ? values.Average(static v => Convert.ToDecimal(v, CultureInfo.InvariantCulture))
+                    : values.Average(ToDouble);
+            default:
+                throw new NotSupportedException($"Aggregate function '{function}' is not supported.");
+        }
+    }
+
+    private static int Compare(object? left, object? right)
+    {
+        int leftClass = TypeOrder(left);
+        int rightClass = TypeOrder(right);
+        if (leftClass != rightClass)
+        {
+            return leftClass.CompareTo(rightClass);
+        }
+
+        return leftClass switch
+        {
+            0 => 0,
+            1 => ToDouble(left!).CompareTo(ToDouble(right!)),
+            2 when left is string l && right is string r => string.CompareOrdinal(l, r),
+            3 => ((byte[])left!).AsSpan().SequenceCompareTo((byte[])right!),
+            _ when left is IComparable comparable && left.GetType() == right!.GetType() => comparable.CompareTo(right),
+            _ => string.CompareOrdinal(
+                Convert.ToString(left, CultureInfo.InvariantCulture),
+                Convert.ToString(right, CultureInfo.InvariantCulture)),
+        };
+    }
+
+    private static int TypeOrder(object? value) => value switch
+    {
+        null or DBNull => 0,
+        byte[] => 3,
+        _ when IsNumber(value) => 1,
+        _ => 2,
+    };
+
+    private static bool IsNumber(object value) =>
+        value is int or long or short or byte or sbyte or uint or ulong or ushort or double or float or decimal;
+
+    private static bool IsInteger(object value) =>
+        value is int or long or short or byte or sbyte or uint or ulong or ushort;
+
+    private static double ToDouble(object value) => value switch
+    {
+        string text => double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) ? parsed : 0,
+        bool flag => flag ? 1 : 0,
+        _ when IsNumber(value) => Convert.ToDouble(value, CultureInfo.InvariantCulture),
+        _ => 0,
+    };
+}
