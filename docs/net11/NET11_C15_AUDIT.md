@@ -38,7 +38,7 @@
 | Native AOT / trim | **Already clean.** 0 IL warnings with `IsAotCompatible=true`; contexts + `AotJsonSerializer` cover the old gaps | put `IsAotCompatible` in the csproj + update the stale roadmap item (§4.6, §6) |
 | SIMD | **Intrinsics only, standards respected** (no `System.Numerics.Vector<T>`) — but `ComputeHashCode` is not actually vectorised | fix `ComputeHashCode` (§4.1); lane APIs / VNNI have no target yet (§4.10) |
 | Parser allocations (plan P2) | **Open.** `ToUpperInvariant` copies, one dead method that does one | delete dead method now; `TryParsePartial`/span compares as part of P2 (§4.3, §4.7) |
-| API stability tooling | **Missing.** No PublicApiAnalyzers / ApiCompat / PackageValidation | add a public-API gate (§5.1) |
+| API stability tooling | **Core package done (session 116).** `EnablePackageValidation` + baseline 2.3.11 on `SharpCoreDB`; other shipping packages pending rollout | roll out to the other shipping packages if stable (§5.1) |
 | Legacy `ScdbFile` | **Public but non-functional** (roadmap §"In Progress") | `[Obsolete]` now; owner decides finish/remove (§5.2) |
 | Roadmap accuracy | **Stale in 3 places** (AOT warnings, Aspire blocker, `LangVersion preview`) | doc sync is the cheapest quick hit (§6) |
 
@@ -279,6 +279,16 @@ Two additive options, both Microsoft-backed and non-runtime:
    previous NuGet package and fails on a breaking change.
 
 Start with the core `SharpCoreDB` package only; then roll out to the other shipping packages if it works.
+
+**Status (2026-12-17, session 116):** option 2 implemented on the core package —
+`<EnablePackageValidation>true</EnablePackageValidation>` and
+`<PackageValidationBaselineVersion>2.3.11</PackageValidationBaselineVersion>` in
+`src/SharpCoreDB/SharpCoreDB.csproj`. A clean `dotnet pack -c Release src/SharpCoreDB/SharpCoreDB.csproj`
+runs ApiCompat against the cached/published 2.3.11 baseline and succeeds on the current API (only additive
+changes since 2.3.11). The pack job in `ci.yml` (`push` to `master`) runs this gate. A local pack over stale
+`bin/Release/net11.0/<rid>/SharpCoreDB.dll` outputs fails loudly (CP0001/CP0002/CP0003), which is the intended
+guard: the project's conditional RID `None Include`s must point at current outputs or be absent (clean CI
+checkouts have none). Rollout to the remaining shipping packages is still open.
 
 ### 5.2 Legacy `ScdbFile` is public API that does nothing (roadmap "In Progress")
 
@@ -821,4 +831,21 @@ arm with it attributed the path: 10 batches × 10,000 rows, raw `validate` 44.3 
   dispatch and the WHERE/logical/boolean helpers.
 - **Tests:** targeted SqlParser/WHERE/UPDATE/INSERT/AutoRowId suites **167 / 0**. Full suite and gate: see the
   session-115 WORKLOG entry.
+
+### 8.14 API stability gate — PackageValidation on the core package (2026-12-17, session 116)
+
+- **Cause:** the repo had no public-API gate (`ApiCompat` / `PublicApiAnalyzers` / `EnablePackageValidation`
+  absent from every props/csproj), so a public signature change or disappearing type could pass PR CI and be
+  noticed only by consumers of the 28-package family.
+- **Fix:** option 2 of §5.1, scoped to the core package first (`src/SharpCoreDB/SharpCoreDB.csproj`):
+  `<EnablePackageValidation>true</EnablePackageValidation>` +
+  `<PackageValidationBaselineVersion>2.3.11</PackageValidationBaselineVersion>`. No new NuGet dependency:
+  validation is built into the .NET SDK and runs during `dotnet pack` (the `ci.yml` pack job on `master` push).
+- **Verified:** clean `dotnet pack -c Release src/SharpCoreDB/SharpCoreDB.csproj --no-restore -o <temp>` with
+  the stale RID output dirs moved aside created `SharpCoreDB.2.3.12.nupkg` with no ApiCompat errors against
+  2.3.11 (current API is additive vs the baseline). The validator is demonstrably active: a local pack that
+  picked up old `bin/Release/net11.0/<rid>/SharpCoreDB.dll` files failed with CP0001/CP0002/CP0003 — those are
+  stale local build artifacts, not source; clean checkouts have no RID outputs and pack only `lib/net11.0`.
+- **Still open:** roll out package validation (and/or PublicApiAnalyzers with `PublicAPI.Shipped/Unshipped.txt`)
+  to the remaining shipping packages once the core gate has proven stable.
 

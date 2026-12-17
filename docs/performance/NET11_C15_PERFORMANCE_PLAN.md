@@ -241,3 +241,14 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   D 0.84×). **Still open:** the O(n) legacy JSON rewrite per autocommit single-file insert (batch/transactions
   recommended; default-layout change is an owner decision); no other unaddressed INSERT/READ/parser allocation
   candidate from this campaign; owner-only items unchanged.
+- 2026-12-17 (session 116): **API stability gate — PackageValidation on the core package**
+  (`docs/net11/NET11_C15_AUDIT.md` §5.1/§8.14). No public-API gate existed; `src/SharpCoreDB/SharpCoreDB.csproj`
+  now sets `<EnablePackageValidation>true</EnablePackageValidation>` with
+  `<PackageValidationBaselineVersion>2.3.11</PackageValidationBaselineVersion>` (built into the .NET SDK; no new
+  dependency). A clean `dotnet pack -c Release src/SharpCoreDB/SharpCoreDB.csproj` runs ApiCompat against the
+  2.3.11 baseline and passes on the current (additive) API; the `ci.yml` pack job on `master` runs the gate.
+  Stale local `bin/Release/net11.0/<rid>/SharpCoreDB.dll` outputs are packed conditionally and make the gate
+  fail loudly (CP0001/CP0002/CP0003) until moved/cleaned — observed and documented. No runtime code changed;
+  session-115 full suite (5,216 / 0 / 0 / 1 skipped) and gate (8/8 ok) stand; PR CI verifies this branch.
+  **Still open:** roll out package validation to the remaining shipping packages; O(n) legacy JSON rewrite
+  (owner layout decision); owner-only items unchanged.
