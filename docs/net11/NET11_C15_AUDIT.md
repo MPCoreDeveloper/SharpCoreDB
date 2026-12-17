@@ -655,3 +655,34 @@ Tests: new `SingleFileQueryPlanCacheTests` (6) and `Net11/SingleFileQueryAllocat
 `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §9. Still open: single-file single-row `INSERT` via
 `ExecuteSQL` (~298 KB, ~1.8 ms per call).
 
+
+### 8.7 Single-file INSERT / JSON flush follow-up — no per-row clone, owned block buffers, direct write batch (2026-12-17, session 109)
+
+Probe `%TEMP%\scdb-sfinsertprobe` (single-file docs table on the legacy JSON layout, plaintext):
+
+| subject | before | after | change |
+|---|---:|---:|---:|
+| `SingleFileTable.Insert` autocommit JSON flush | 94,700.7 B; ~966 µs | **19,714.9 B; ~411 µs** | −79.2 % B |
+| `ExecuteSQL` single-row INSERT | 271,715.7 B; ~2,199 µs | **57,906.1 B; ~1,194 µs** | −78.7 % B |
+| `SingleFileTable.InsertBatch` | 2,140.2 B/row; ~24.7 µs | **778.9 B/row; ~12.0 µs** | −63.6 % B |
+
+- **JSON flush without row clones** (`SingleFileTable.cs`, `SingleFileTableJsonContext.cs`): `FlushCache` cloned
+  every cached row into a fresh `Dictionary<string, object?>` (~276 B/row per flush) just to map `DBNull` to
+  `null`; `PolymorphicObjectConverter.Write` now writes `DBNull` as `null`, `ToSerializableRow` is removed and the
+  snapshot list serializes directly. `FlushCache` computes only the layout it is writing (JSON vs fixed-width).
+- **Owned block buffers** (`SingleFileStorageProvider.cs`, `SingleFileTable.cs`): fresh JSON/fixed-width/arena
+  buffers are handed over via internal `WriteBlockOwnedAsync` (exact-length fresh arrays skip `data.ToArray()`);
+  `WriteBlockAsync` keeps its defensive copy for all other callers.
+- **Direct write batch** (`WriteBatchToDiskCoreLocked`): when no block appears twice, writes `op.Data` directly and
+  reuses `op.Checksum`, skipping `CoalescedWriteBuffer`'s two full-size copies and a second SHA-256; duplicate
+  blocks still coalesce.
+- **Lock release in `finally`** (`SingleFileStorageProvider.DisposeAsync`): `_fileLock?.Dispose()` moved to the
+  `finally` block so a throwing subsystem cleanup cannot skip releasing the cross-process lock (surfaced as a
+  `DatabaseInUseException` on an immediate reopen under parallel test load).
+
+Tests: new `SingleFileFlushRoundTripTests` (2: JSON + fixed-width round-trips through close/reopen with NULLs and
+overflow values) and `Net11/SingleFileJsonFlushAllocationTests` (1 canary: ≤ 20,000 B/op for an autocommit
+single-row JSON insert). Full analysis in `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §10.
+Still open: the O(n) full JSON rewrite per autocommit insert on the legacy layout (batch/transactions remain the
+recommended shape).
+
