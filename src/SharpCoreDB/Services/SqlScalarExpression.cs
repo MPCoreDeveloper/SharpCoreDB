@@ -260,6 +260,40 @@ internal static class SqlScalarExpression
     }
 
     /// <summary>
+    /// Evaluates any WHERE condition this evaluator covers, computed operand or not: comparisons, LIKE, IS, IN with a
+    /// list, BETWEEN, AND, OR and NOT, over columns written bare or as <c>alias.column</c>. Returns <c>false</c> —
+    /// "not mine" — for syntax it does not cover (a subquery, GLOB, REGEXP, MATCH, a tuple IN).
+    /// </summary>
+    /// <param name="row">The row.</param>
+    /// <param name="condition">The condition text.</param>
+    /// <param name="result">Whether the row matches (SQL NULL counts as no match).</param>
+    internal static bool TryEvaluateAnyCondition(Dictionary<string, object> row, string condition, out bool result)
+    {
+        result = false;
+        if (string.IsNullOrWhiteSpace(condition))
+        {
+            return false;
+        }
+
+        // The CHECK cache: both compile with CompileAny, so a condition text compiles the same for either.
+        var compiled = ConcurrentCacheGate.GetOrAdd(
+            CheckCache,
+            ref CheckCacheCount,
+            CacheCapacity,
+            condition,
+            static c => ConditionCompiler.CompileAny(c));
+        if (compiled is null)
+        {
+            return SqlFunctionNames.FindUnknownCall(condition) is { } unknown
+                ? throw SqlFunctionNames.NoSuchFunction(unknown)
+                : false;
+        }
+
+        result = compiled.Evaluate(row) == true;
+        return true;
+    }
+
+    /// <summary>
     /// Returns <c>true</c> when the expression reads a column for which <paramref name="isColumn"/> holds, or calls a
     /// function or CAST — that is, when its value can differ from row to row. Constant arithmetic such as
     /// <c>2024-01-15</c> returns <c>false</c>.
@@ -1596,6 +1630,50 @@ internal static class SqlScalarExpression
         }
     }
 
+    /// <summary><c>x [NOT] IN (a, b, …)</c>: true on an equal item; else NULL when x or an item is NULL; else false.</summary>
+    private sealed class InCondition(Node value, Node[] items, bool negated) : Condition
+    {
+        public override bool? Evaluate(Dictionary<string, object> row)
+        {
+            var v = Eval(value, row);
+            if (v is null)
+            {
+                return null;
+            }
+
+            bool unknown = false;
+            foreach (var item in items)
+            {
+                if (TryCompare(v, Eval(item, row), out var c))
+                {
+                    if (c == 0)
+                    {
+                        return !negated;
+                    }
+                }
+                else
+                {
+                    unknown = true;   // a NULL item
+                }
+            }
+
+            return unknown ? null : negated;
+        }
+    }
+
+    /// <summary><c>x [NOT] BETWEEN a AND b</c>: <c>x &gt;= a AND x &lt;= b</c>, with SQL's NULL rules.</summary>
+    private sealed class BetweenCondition(Node value, Node low, Node high, bool negated) : Condition
+    {
+        public override bool? Evaluate(Dictionary<string, object> row)
+        {
+            var v = Eval(value, row);
+            bool? atLeast = TryCompare(v, Eval(low, row), out var lowCompare) ? lowCompare >= 0 : null;
+            bool? atMost = TryCompare(v, Eval(high, row), out var highCompare) ? highCompare <= 0 : null;
+            bool? within = atLeast == false || atMost == false ? false : atLeast is null || atMost is null ? null : true;
+            return negated ? !within : within;
+        }
+    }
+
     private sealed class TruthCondition(Node expression) : Condition
     {
         public override bool? Evaluate(Dictionary<string, object> row) => IsTrue(Eval(expression, row));
@@ -1621,9 +1699,9 @@ internal static class SqlScalarExpression
         private Condition? CompileCondition(string text)
         {
             text = SqlInPredicate.StripOuterParentheses(text.Trim());
-            if (text.Length == 0 || FindTopLevelKeyword(text, "BETWEEN") >= 0)
+            if (text.Length == 0)
             {
-                return null;   // BETWEEN's own AND would be split as a conjunction; leave it to the caller
+                return null;
             }
 
             var orParts = SqlInPredicate.SplitTopLevelLogical(text, "OR");
@@ -1632,7 +1710,7 @@ internal static class SqlScalarExpression
                 return CompileAll(orParts, static p => new OrCondition(p));
             }
 
-            var andParts = SqlInPredicate.SplitTopLevelLogical(text, "AND");
+            var andParts = JoinBetweenBounds(SqlInPredicate.SplitTopLevelLogical(text, "AND"));
             if (andParts.Count > 1)
             {
                 return CompileAll(andParts, static p => new AndCondition(p));
@@ -1664,16 +1742,54 @@ internal static class SqlScalarExpression
             return combine(compiled);
         }
 
+        /// <summary>
+        /// Rejoins BETWEEN's bounds after a split on AND: <c>p BETWEEN 1 AND 5 AND q = 2</c> splits into
+        /// <c>p BETWEEN 1</c>, <c>5</c> and <c>q = 2</c>, and the first two are one operand.
+        /// </summary>
+        private static List<string> JoinBetweenBounds(List<string> parts)
+        {
+            if (parts.Count < 2)
+            {
+                return parts;
+            }
+
+            var joined = new List<string>(parts.Count);
+            for (int i = 0; i < parts.Count; i++)
+            {
+                var part = parts[i];
+                if (i + 1 < parts.Count && FindTopLevelKeyword(part, "BETWEEN") >= 0)
+                {
+                    part = $"{part} AND {parts[++i]}";
+                }
+
+                joined.Add(part);
+            }
+
+            return joined;
+        }
+
         private Condition? CompileLeaf(string text)
         {
             // Keyword operators first: "a NOT LIKE b" also contains no symbol operator, but "x IS NOT NULL" must not
             // be read as a comparison.
-            foreach (var keyword in (string[])["IN", "GLOB", "REGEXP", "MATCH", "EXISTS"])
+            foreach (var keyword in (string[])["GLOB", "REGEXP", "MATCH", "EXISTS"])
             {
                 if (FindTopLevelKeyword(text, keyword) >= 0)
                 {
                     return null;
                 }
+            }
+
+            int betweenAt = FindTopLevelKeyword(text, "BETWEEN");
+            if (betweenAt >= 0)
+            {
+                return CompileBetween(text, betweenAt);
+            }
+
+            int inAt = FindTopLevelKeyword(text, "IN");
+            if (inAt >= 0)
+            {
+                return CompileIn(text, inAt);
             }
 
             int likeAt = FindTopLevelKeyword(text, "LIKE");
@@ -1729,6 +1845,71 @@ internal static class SqlScalarExpression
             var lhs = ParseOperand(text[..at]);
             var rhs = ParseOperand(text[(at + op.Length)..]);
             return lhs is null || rhs is null ? null : new CompareCondition(op, lhs, rhs);
+        }
+
+        /// <summary><c>x [NOT] BETWEEN low AND high</c>.</summary>
+        private BetweenCondition? CompileBetween(string text, int betweenAt)
+        {
+            var left = text[..betweenAt].TrimEnd();
+            bool negated = EndsWithKeyword(left, "NOT");
+            if (negated)
+            {
+                left = left[..^3].TrimEnd();
+            }
+
+            var bounds = text[(betweenAt + "BETWEEN".Length)..];
+            int andAt = FindTopLevelKeyword(bounds, "AND");
+            if (andAt < 0)
+            {
+                return null;
+            }
+
+            var value = ParseOperand(left);
+            var low = ParseOperand(bounds[..andAt]);
+            var high = ParseOperand(bounds[(andAt + "AND".Length)..]);
+            return value is null || low is null || high is null ? null : new BetweenCondition(value, low, high, negated);
+        }
+
+        /// <summary>
+        /// <c>x [NOT] IN (a, b, …)</c> with a list of values. A subquery, <c>VALUES</c> or a tuple on the left stays with
+        /// the caller.
+        /// </summary>
+        private InCondition? CompileIn(string text, int inAt)
+        {
+            var left = text[..inAt].TrimEnd();
+            bool negated = EndsWithKeyword(left, "NOT");
+            if (negated)
+            {
+                left = left[..^3].TrimEnd();
+            }
+
+            var list = text[(inAt + "IN".Length)..].Trim();
+            if (list.Length < 2 || list[0] != '(' || list[^1] != ')' || left.StartsWith('('))
+            {
+                return null;
+            }
+
+            list = list[1..^1].Trim();
+            if (list.Length == 0 || StartsWithKeyword(list, "SELECT") || StartsWithKeyword(list, "VALUES") ||
+                StartsWithKeyword(list, "WITH"))
+            {
+                return null;
+            }
+
+            var value = ParseOperand(left);
+            var itemTexts = SqlInPredicate.SplitTopLevelComma(list);
+            var items = new Node[itemTexts.Count];
+            for (int i = 0; i < items.Length; i++)
+            {
+                if (ParseOperand(itemTexts[i]) is not { } item)
+                {
+                    return null;
+                }
+
+                items[i] = item;
+            }
+
+            return value is null ? null : new InCondition(value, items, negated);
         }
 
         private Node? ParseOperand(string text)

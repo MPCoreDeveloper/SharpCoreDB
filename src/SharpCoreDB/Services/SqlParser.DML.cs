@@ -2873,6 +2873,14 @@ public partial class SqlParser
     {
         if (string.IsNullOrEmpty(where)) return true;
 
+        // The shared evaluator reads alias.column, every comparison operator, LIKE, IS, IN, BETWEEN, AND, OR, NOT,
+        // arithmetic and functions. The split below reads "column = value" only: a condition without "=" (t.id > 1,
+        // t.name IS NULL, t.id IN (7)) kept every joined row, and t.id <> 1, OR, NOT and >= matched none.
+        if (SqlScalarExpression.TryEvaluateAnyCondition(row, where, out var matched))
+        {
+            return matched;
+        }
+
         // Handle AND conditions
         var andParts = System.Text.RegularExpressions.Regex.Split(where, @"\s+AND\s+", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         foreach (var part in andParts)
