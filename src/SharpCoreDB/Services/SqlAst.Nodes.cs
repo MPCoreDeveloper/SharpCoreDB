@@ -623,6 +623,12 @@ public class SetOperationNode : SqlNode
     public SetOperationType Operation { get; set; }
 
     /// <summary>
+    /// Gets the arms after <see cref="Right"/>, each with the operation that joins it to the result so far
+    /// (<c>a UNION b EXCEPT c</c>): SQLite applies compound operators left to right, all at the same precedence.
+    /// </summary>
+    public List<(SetOperationType Operation, SelectNode Arm)> FollowingArms { get; } = [];
+
+    /// <summary>
     /// Gets or sets the optional outer ORDER BY clause applied to the combined result.
     /// </summary>
     public OrderByNode? OrderBy { get; set; }

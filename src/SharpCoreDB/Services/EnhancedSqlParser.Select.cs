@@ -39,6 +39,12 @@ public partial class EnhancedSqlParser
             Operation = setOp.Value,
         };
 
+        // A third arm and more (a UNION b UNION c) were refused as trailing content.
+        while (TryParseSetOperationType() is { } nextOperation)
+        {
+            node.FollowingArms.Add((nextOperation, ParseSelect(stopBeforeOrderBy: true)));
+        }
+
         // Outer ORDER BY applies to the combined result
         if (MatchKeyword("ORDER"))
         {
