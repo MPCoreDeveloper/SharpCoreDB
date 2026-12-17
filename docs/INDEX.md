@@ -129,6 +129,8 @@ and password change, single-file parity, the dependency policy and the projectio
 - `scdb/README.md`
 - `scdb/README_INDEX.md`
 - `scdb/ENCRYPTION.md` — full at-rest encryption, key model, password/key rotation, worked example
+- `security/CRYPTOGRAPHIC_AGILITY_PLAN.md` — proposed plan for swappable cipher suites, hybrid
+  KEM/signatures, crash-safe database-file migration and the swap test
 - `scdb/PRODUCTION_GUIDE.md`
 - `serialization/README.md`
 - `serialization/SERIALIZATION_AND_STORAGE_GUIDE.md`
