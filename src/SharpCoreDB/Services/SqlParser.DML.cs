@@ -272,6 +272,17 @@ public partial class SqlParser
             parameters = null;
         }
 
+        // A quoted function name ("COUNT"(*), [upper](name)) is a call, as in SQLite: written bare for every reader below.
+        if (parts[0].Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
+        {
+            var unquoted = SqlFunctionNames.UnquoteFunctionNames(sql);
+            if (!ReferenceEquals(unquoted, sql))
+            {
+                sql = unquoted;
+                parts = SqlLiteralScanner.SplitStatement(sql);
+            }
+        }
+
         // ─── PRAGMA table_info(name) ──────────────────────────────────────
         // SQLite's schema probe (and FluentMigrator's ColumnExists / DefaultValueExists). Issue #546: directory
         // storage threw "Unsupported SQL statement: PRAGMA TABLE_INFO('PEOPLE')" while single-file storage
