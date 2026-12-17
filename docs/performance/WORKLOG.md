@@ -7211,3 +7211,48 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   `row-locate`/`parse`/`commit`, not the lock); quiet-box 8-rep run of `--pk-default` (the archive now
   carries `PerRep` + `Paired ratios`); phase 2 publication (prepared/SQL-free cell); phase 3 (DELETE
   without payload decrypt, after its canary); phase 5 fair SQLite INSERT/READ.
+
+### 2026-12-17 (session 120) — CRUD parity phase 1 cut 3: one appendLock for the whole contiguous UPDATE batch
+
+- Session: 120 — cut 3 decision and implementation ("Replace the per-row `appendLock` plus dictionary insert
+  with thread-local lists merged once under the lock. AES stays parallel. Do this only if the phase-0
+  profile names the lock as the tail.").
+- Probe (temporary, not committed): per-thread accumulation around the `lock (appendLock)` in
+  `Storage.BufferOrWriteOverwriteInPlace`, encrypted default config, 10,000-statement `ExecuteBatchSQL`
+  UPDATE on a 20,000-row table, 12 pool threads → calls 10,000, **hold sum 3.2–3.9 ms, 320–395 ns/call**,
+  hold/wall 8–10 % on the SQL-batch arm and ≈30 % of the SQL-free UPDATE phase (10.3 ms); wait sum 57–91 ms
+  across workers. Verdict: the lock is a material serial tail → cut 3 justified. (A first probe with two
+  shared `Interlocked` counters was itself a contended cache line and was discarded.)
+- Changed (engine, cut 3):
+  - `Interfaces/IStorage.cs`: `SealInPlaceOverwritePayload(path, payload)` (DIM → payload unchanged) and
+    `TryBufferInPlaceOverwrites(path, offsets, sealedRecords)` (DIM → false).
+  - `Services/Storage.Append.cs`: seal = `EncryptRecord(payload, ShouldEncryptWrites(path))`; batch buffer
+    = ONE `lock (appendLock)` that resolves `bufferedFileBaseLengths` and `bufferedOverwrites` once,
+    validates every offset before buffering any (nothing buffered on false — the per-row rule), then
+    `EnsureCapacity` + insert, with page-cache eviction per offset outside the lock.
+  - `Interfaces/IStorageEngine.cs`: `SealInPlaceUpdatePayload(tableName, payload)` and
+    `TryUpdateInPlaceSameLengthBatch(tableName, references, sealedRecords)` (DIMs).
+  - `Storage/Engines/AppendOnlyEngine.cs`: implements both (seal → storage; batch → storage batch call +
+    `totalUpdates` / `bytesWritten` counters).
+  - `DataStructures/Table.CRUD.cs` (`TryBulkUpdateContiguousFixedWidth`): workers patch, capture the old
+    indexed-slot values and seal (`PrepareRow`); ONE `TryUpdateInPlaceSameLengthBatch(Name, positions,
+    sealedRecords)` after the loop; when the engine cannot batch (mock / non-append engine) the code falls
+    back to the per-row `TryUpdateInPlaceSameLength` with the intact plaintext payloads. The batch counters
+    (`_bulkContiguousParallelEncrypts`) are unchanged.
+- Measured (temporary timing test, not committed; encrypted, 20,000 rows, 10,000-statement UPDATE batch,
+  warm rounds 1–3): cut 1+2 `27.8 / 32.8 / 25.7` and `26.5 / 32.4 / 25.9` ms → cut 3 `24.2 / 21.7 / 21.9`
+  and `21.8 / 19.9 / 19.8` ms (≈ −20–25 % wall on that batch, two runs per state). Allocation canaries
+  unchanged (plaintext ≤ 660, encrypted ≤ 610 B/op still pass).
+- Tests: targeted, all 0 failed — canaries 1 + 1, isolation 2, `FixedWidthBulkUpdateTests` 6,
+  `FixedWidthBulkDeleteTests` 11, `FixedWidthPatchTests` 5, `FixedWidthInlineValueTests` 7,
+  `ReopenRoundTripMatrixTests` 5. Full suite on the final binary
+  (`-trait- Category=Debug/Manual/Performance`): **5,240 total, 0 errors, 1 skipped, 1 failed** — the one
+  failure is `SingleFileDirectoryParityTests.SingleFile_Matches_Directory(sql: "SELECT MIN(price) FROM
+  items")` with `DatabaseInUseException` on a freshly created `%TEMP%` `.lock` file (the same environmental
+  lock-file flake as `ProviderDiagnosticsTests` in the preceding run). Both classes pass in isolation
+  (`SingleFileDirectoryParityTests` 20/0, `ProviderDiagnosticsTests` 32/0), and the cut-3 diff touches
+  neither single-file storage nor `DatabaseFileLock`; the cut-1 and cut-2 suites were 5,240 / 0 failed.
+- Docs: this entry; `CRUD_PARITY_FEASIBILITY_REVIEW.md` §7 cut-3 bullet.
+- NEXT: quiet-box 8-rep run of `--pk-default` (the archive now carries `PerRep` + `Paired ratios`);
+  phase 2 publication (prepared/SQL-free cell); phase 3 (DELETE without payload decrypt, after its
+  canary); phase 5 fair SQLite INSERT/READ.

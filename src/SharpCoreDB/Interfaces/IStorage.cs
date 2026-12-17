@@ -267,6 +267,33 @@ public interface IStorage
     bool TryDecryptRecordPayload(byte[] buffer, int offset, int length, byte[] destination) => false;
 
     /// <summary>
+    /// Seals one in-place-overwrite payload for <paramref name="path"/> exactly as
+    /// <see cref="OverwriteRecordAtSameLength"/> would before buffering or writing it (an encrypted frame when
+    /// the file's records are encrypted, the payload itself otherwise), so a caller that seals rows on worker
+    /// threads can hand the result to <see cref="TryBufferInPlaceOverwrites"/> — one storage lock for the whole
+    /// batch instead of one per record (CRUD parity plan phase 1, cut 3). The default returns the payload
+    /// unchanged and only pairs with a <see cref="TryBufferInPlaceOverwrites"/> that returns false, in which
+    /// case the caller takes the per-row path.
+    /// </summary>
+    /// <param name="path">The table data file path.</param>
+    /// <param name="payload">The plaintext record payload (same length as the stored plaintext).</param>
+    byte[] SealInPlaceOverwritePayload(string path, byte[] payload) => payload;
+
+    /// <summary>
+    /// Buffers a batch of same-length in-place overwrites — records already sealed by
+    /// <see cref="SealInPlaceOverwritePayload"/> — under ONE lock acquisition: the base-length lookup and the
+    /// per-file dictionary lookup that <see cref="OverwriteRecordAtSameLength"/> pays per record are resolved
+    /// once for the batch (CRUD parity plan phase 1, cut 3: the measured appendLock hold tail). Returns false
+    /// — with nothing buffered — when the storage is not in a transaction, when any offset falls outside the
+    /// file's flushed boundary (the per-row rule), or when the implementation does not support a batch; the
+    /// caller then falls back to the per-row calls.
+    /// </summary>
+    /// <param name="path">The table data file path.</param>
+    /// <param name="offsets">The physical file offsets of the records' 4-byte length prefixes.</param>
+    /// <param name="sealedRecords">The sealed record payloads, aligned with <paramref name="offsets"/>.</param>
+    bool TryBufferInPlaceOverwrites(string path, long[] offsets, byte[][] sealedRecords) => false;
+
+    /// <summary>
     /// Drops (and closes) any cached file handles for <paramref name="path"/>. Callers MUST invoke this
     /// after a whole-file replacement — write a temp file, then move it over the target — because a
     /// cached handle keeps reading the REPLACED file: both the record bytes and the per-record format

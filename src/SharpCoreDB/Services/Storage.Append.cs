@@ -831,6 +831,93 @@ public partial class Storage
     }
 
     /// <summary>
+    /// Seals one in-place-overwrite payload exactly as <see cref="OverwriteRecordAtSameLength"/> would before
+    /// buffering or writing it (an encrypted frame when the file's records are encrypted, the payload itself
+    /// otherwise).
+    /// </summary>
+    /// <inheritdoc />
+    public byte[] SealInPlaceOverwritePayload(string path, byte[] payload)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        return EncryptRecord(payload, ShouldEncryptWrites(path));
+    }
+
+    /// <summary>
+    /// Buffers a batch of sealed same-length in-place overwrites under ONE lock acquisition (CRUD parity plan
+    /// phase 1, cut 3): the base-length lookup and the per-file dictionary lookup that the per-row
+    /// <see cref="BufferOrWriteOverwriteInPlace"/> pays per record are resolved once. Returns false — with
+    /// nothing buffered — when the storage is not in a transaction, when any offset falls outside the file's
+    /// flushed boundary, or on an argument mismatch; the caller then falls back to the per-row calls.
+    /// </summary>
+    /// <inheritdoc />
+    public bool TryBufferInPlaceOverwrites(string path, long[] offsets, byte[][] sealedRecords)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(offsets);
+        ArgumentNullException.ThrowIfNull(sealedRecords);
+        if (offsets.Length != sealedRecords.Length)
+        {
+            return false;
+        }
+
+        if (offsets.Length == 0)
+        {
+            return true;
+        }
+
+        if (!IsInTransaction)
+        {
+            return false;
+        }
+
+        lock (appendLock)
+        {
+            // Only records already flushed to disk (offset below the buffered-appends boundary) can be
+            // overwritten in place — same rule and same base-length cache as the per-row path, which is why
+            // the lookup has to happen inside this lock.
+            if (!bufferedFileBaseLengths.TryGetValue(path, out long baseLength))
+            {
+                baseLength = File.Exists(path) ? new FileInfo(path).Length : 0;
+                bufferedFileBaseLengths[path] = baseLength;
+            }
+
+            // Validate every row before buffering any, so a rejection leaves the buffer exactly as the
+            // caller's per-row fallback expects to find it.
+            for (int i = 0; i < offsets.Length; i++)
+            {
+                var record = sealedRecords[i];
+                if (offsets[i] < 0 || record is null || offsets[i] + 4 + record.Length > baseLength)
+                {
+                    return false;
+                }
+            }
+
+            if (!bufferedOverwrites.TryGetValue(path, out var overwrites))
+            {
+                overwrites = new Dictionary<long, byte[]>(offsets.Length);
+                bufferedOverwrites[path] = overwrites;
+            }
+
+            overwrites.EnsureCapacity(overwrites.Count + offsets.Length);
+            for (int i = 0; i < offsets.Length; i++)
+            {
+                overwrites[offsets[i]] = sealedRecords[i];
+            }
+        }
+
+        // Invalidate the app-level page cache for every touched row (mirrors BufferOrWriteOverwriteInPlace).
+        if (this.pageCache != null)
+        {
+            for (int i = 0; i < offsets.Length; i++)
+            {
+                this.pageCache.EvictPage(ComputePageId(path, offsets[i]));
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// Overwrites a length-prefixed record in place at <paramref name="offset"/> when the caller
     /// guarantees the new plaintext payload has the same length as the stored one (e.g. an in-place
     /// field patch built from the existing record bytes). Skips the length-prefix read/verification

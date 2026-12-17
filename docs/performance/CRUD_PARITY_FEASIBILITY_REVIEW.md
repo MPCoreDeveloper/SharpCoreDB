@@ -188,6 +188,11 @@ After this review the owner authorized starting the plan's first slice on branch
   per-row buffer it patches and re-seals (`ICryptoService.TryDecrypt` / `IStorage.TryDecryptRecordPayload`
   destination overloads). Encrypted allocation canary (32-row batch): **733.0 → 593.8 B/op**; the
   buffered-instance guard is `FixedWidthBulkUpdateBufferIsolationTests`.
+- **Phase 1, cut 3 (engine):** the contiguous UPDATE seals on the workers and buffers the whole batch under
+  **one** `appendLock` (`IStorage.SealInPlaceOverwritePayload` / `TryBufferInPlaceOverwrites`,
+  `IStorageEngine.SealInPlaceUpdatePayload` / `TryUpdateInPlaceSameLengthBatch`). Probe of the per-row lock:
+  3.2–3.9 ms per 10,000 updates (320–395 ns/call, ~30 % of the SQL-free UPDATE phase). Encrypted 10k SQL
+  UPDATE batch: **26.5–27.8 → 19.9–21.9 ms** (two runs per state).
 
 Evidence and the test list are in `docs/performance/WORKLOG.md` (sessions 118 and 119).
 

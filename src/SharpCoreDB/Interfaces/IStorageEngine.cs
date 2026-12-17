@@ -66,6 +66,30 @@ public interface IStorageEngine : IDisposable
         TryUpdateInPlace(tableName, storageReference, newData);
 
     /// <summary>
+    /// Seals one same-length in-place update payload for the table's data file exactly as
+    /// <see cref="TryUpdateInPlaceSameLength"/> would before storing it, so a batch caller can seal its rows on
+    /// worker threads (AES stays parallel) and hand them to <see cref="TryUpdateInPlaceSameLengthBatch"/>. The
+    /// default returns the payload unchanged and only pairs with a batch method that returns false. Added
+    /// 2026-12-17 (CRUD parity plan phase 1, cut 3).
+    /// </summary>
+    /// <param name="tableName">The table whose data file decides the encryption posture.</param>
+    /// <param name="payload">The plaintext record payload.</param>
+    byte[] SealInPlaceUpdatePayload(string tableName, byte[] payload) => payload;
+
+    /// <summary>
+    /// Batch sibling of <see cref="TryUpdateInPlaceSameLength"/>: buffers (or writes, outside a transaction) a
+    /// set of same-length in-place updates whose payloads were sealed with
+    /// <see cref="SealInPlaceUpdatePayload"/> under ONE storage lock for the whole batch instead of one per
+    /// record (CRUD parity plan phase 1, cut 3 — the measured appendLock hold tail of the contiguous UPDATE
+    /// fast path). Returns false when the engine cannot take a batch (the default) or the storage rejects the
+    /// set; nothing is written in that case, so the caller falls back to the per-row method.
+    /// </summary>
+    /// <param name="tableName">The table to update.</param>
+    /// <param name="storageReferences">The record storage references, in batch order.</param>
+    /// <param name="sealedRecords">The sealed payloads, aligned with <paramref name="storageReferences"/>.</param>
+    bool TryUpdateInPlaceSameLengthBatch(string tableName, long[] storageReferences, byte[][] sealedRecords) => false;
+
+    /// <summary>
     /// Deletes a record at the specified storage reference.
     /// </summary>
     /// <param name="tableName">Name of the table.</param>

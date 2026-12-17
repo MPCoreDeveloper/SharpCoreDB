@@ -3548,15 +3548,22 @@ public partial class Table
             }
         }
 
-        // Patch and write each record in place (buffered by the storage layer; flushed at commit).
-        // A distinct record buffer per row is required: the storage layer buffers the array REFERENCE
-        // (BufferOrWriteOverwriteInPlace stores `record`, and for plaintext EncryptRecord hands the same
-        // instance back), so a shared scratch would leave every buffered overwrite holding the last
-        // row's bytes. Patching THAT per-row buffer in place (the span overload) still removes the
-        // second allocation the array overload made (its own `new byte[]` copy) — ~one record per row.
-        // On the encrypted path the per-row buffer IS the decrypted record: the AEAD frame was opened
-        // straight into it, so neither the decrypt array nor the raw→payload copy is paid any more.
-        bool PatchAndWriteRow(int i)
+        // Patch (and, on the encrypted path, seal) each record, then buffer the whole batch under ONE
+        // storage lock (phase 1 cut 3): the per-row appendLock plus the base-length and per-file dictionary
+        // lookups that BufferOrWriteOverwriteInPlace pays per record measured 320–395 ns/call on this box —
+        // a serial tail behind the parallel AEAD seals. A distinct record buffer per row is still required:
+        // the storage layer buffers the array REFERENCE (BufferOrWriteOverwriteInPlace stores `record`, and
+        // for plaintext EncryptRecord hands the same instance back), so a shared scratch would leave every
+        // buffered overwrite holding the last row's bytes. On the encrypted path the per-row buffer IS the
+        // decrypted record: the AEAD frame was opened straight into it (cut 2), so neither the decrypt array
+        // nor the raw→payload copy is paid any more.
+        var sealedRecords = new byte[count][];
+        // The plaintext payload per row, for the per-row fallback below. On the plaintext path sealing is the
+        // identity (EncryptRecord hands the payload back), so the sealed array IS the payload array; on the
+        // encrypted path it is the decrypted row buffers cut 2 filled.
+        var rowPayloads = decryptedRows ?? sealedRecords;
+
+        bool PrepareRow(int i)
         {
             byte[] payload;
             if (decryptedRows is not null)
@@ -3579,11 +3586,17 @@ public partial class Table
                 }
             }
 
-            return TryOverwriteFixedWidthInPlaceSpan(payload, operations[i].Updates) &&
-                   engine.TryUpdateInPlaceSameLength(Name, positions[i], payload);
+            if (!TryOverwriteFixedWidthInPlaceSpan(payload, operations[i].Updates))
+            {
+                return false;
+            }
+
+            sealedRecords[i] = engine.SealInPlaceUpdatePayload(Name, payload);
+            return sealedRecords[i] is not null;
         }
 
-        if (encrypted && count >= ParallelDecryptRecordThreshold)
+        bool parallelSeal = encrypted && count >= ParallelDecryptRecordThreshold;
+        if (parallelSeal)
         {
             // The write-side half of the at-rest tax: each row owns its payload buffer and its storage
             // offset, the AEAD seal runs before the storage buffer lock, and the buffer's base-length
@@ -3596,7 +3609,7 @@ public partial class Table
                     return;
                 }
 
-                if (!PatchAndWriteRow(i))
+                if (!PrepareRow(i))
                 {
                     Volatile.Write(ref failed, 1);
                 }
@@ -3606,18 +3619,34 @@ public partial class Table
             {
                 return false;
             }
-
-            Interlocked.Increment(ref _bulkContiguousParallelEncrypts);
         }
         else
         {
             for (int i = 0; i < count; i++)
             {
-                if (!PatchAndWriteRow(i))
+                if (!PrepareRow(i))
                 {
                     return false;
                 }
             }
+        }
+
+        // One lock acquisition for the whole batch. When the engine cannot buffer a batch (a mock or a
+        // non-append-only engine), fall back to the per-row calls — the plaintext payloads are still intact.
+        if (!engine.TryUpdateInPlaceSameLengthBatch(Name, positions, sealedRecords))
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (!engine.TryUpdateInPlaceSameLength(Name, positions[i], rowPayloads[i]))
+                {
+                    return false;
+                }
+            }
+        }
+
+        if (parallelSeal)
+        {
+            Interlocked.Increment(ref _bulkContiguousParallelEncrypts);
         }
 
         foreach (var colIdx in indexedColumns)
