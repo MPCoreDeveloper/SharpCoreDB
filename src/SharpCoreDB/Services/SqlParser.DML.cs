@@ -5433,31 +5433,80 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         return GetValue(row, column.ColumnName);
     }
 
+    /// <summary>
+    /// Orders two values as SQLite does with its default BINARY collation: NULL first, then numbers by value, then text
+    /// by code point, then blobs. Text was compared without case (and judged equal first by a case-insensitive
+    /// equality), so ORDER BY put 'p' before 'X', and MIN, MAX and the range comparisons on this path did the same. A
+    /// number against text that reads as a number compares as numbers, as a column's numeric affinity does.
+    /// </summary>
     private static int CompareValues(object? left, object? right)
     {
-        if (SqlParser.AreValuesEqual(left, right))
+        left = left is DBNull ? null : left;
+        right = right is DBNull ? null : right;
+        if (left is null || right is null)
         {
-            return 0;
+            return left is null ? (right is null ? 0 : -1) : 1;
         }
 
-        if (left is null)
+        bool leftNumber = SqlParser.IsNumericTypeForComparison(left);
+        bool rightNumber = SqlParser.IsNumericTypeForComparison(right);
+        if (leftNumber && rightNumber)
         {
-            return -1;
+            return CompareNumbers(left, right);
         }
 
-        if (right is null)
+        if (leftNumber && right is string rightText && TryReadNumber(rightText, out var rightValue))
         {
-            return 1;
+            return CompareNumbers(left, rightValue);
         }
 
-        if (SqlParser.IsNumericTypeForComparison(left) && SqlParser.IsNumericTypeForComparison(right))
+        if (rightNumber && left is string leftText && TryReadNumber(leftText, out var leftValue))
         {
-            var leftDecimal = Convert.ToDecimal(left);
-            var rightDecimal = Convert.ToDecimal(right);
-            return leftDecimal.CompareTo(rightDecimal);
+            return CompareNumbers(leftValue, right);
         }
 
-        return string.Compare(left.ToString(), right.ToString(), StringComparison.OrdinalIgnoreCase);
+        int leftClass = ValueClass(left, leftNumber);
+        int rightClass = ValueClass(right, rightNumber);
+        if (leftClass != rightClass)
+        {
+            return leftClass.CompareTo(rightClass);
+        }
+
+        if (left is byte[] leftBlob && right is byte[] rightBlob)
+        {
+            return leftBlob.AsSpan().SequenceCompareTo(rightBlob);
+        }
+
+        if (left.GetType() == right.GetType() && left is IComparable comparable && left is not string)
+        {
+            return comparable.CompareTo(right);
+        }
+
+        return string.CompareOrdinal(
+            Convert.ToString(left, CultureInfo.InvariantCulture),
+            Convert.ToString(right, CultureInfo.InvariantCulture));
+
+        static int ValueClass(object value, bool isNumber) => isNumber ? 1 : value is byte[] ? 3 : 2;
+
+        static bool TryReadNumber(string text, out double value) =>
+            double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+
+        static int CompareNumbers(object a, object b)
+        {
+            if (a is not (double or float) && b is not (double or float))
+            {
+                try
+                {
+                    return Convert.ToDecimal(a, CultureInfo.InvariantCulture).CompareTo(Convert.ToDecimal(b, CultureInfo.InvariantCulture));
+                }
+                catch (OverflowException)
+                {
+                    // Out of decimal's range: compare as doubles below.
+                }
+            }
+
+            return Convert.ToDouble(a, CultureInfo.InvariantCulture).CompareTo(Convert.ToDouble(b, CultureInfo.InvariantCulture));
+        }
     }
 
     // Visitor pattern implementation stubs - all required by ISqlVisitor
