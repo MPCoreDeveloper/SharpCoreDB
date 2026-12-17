@@ -128,9 +128,10 @@ internal static class SqlScalarExpression
 
     /// <summary>
     /// Rewrites each hexadecimal integer literal outside quotes (<c>0x10</c>, <c>0XFF</c>) as its decimal value, as SQLite
-    /// reads it: a 64-bit two's-complement integer, so <c>0xFFFFFFFFFFFFFFFF</c> is <c>(-1)</c>. For the readers that
-    /// take a WHERE value as text (point lookups, the table scans), which compared 0x2 with a number as text. A literal of
-    /// more than 16 digits, which SQLite refuses, is left as written.
+    /// reads it: a 64-bit two's-complement integer, so <c>0xFFFFFFFFFFFFFFFF</c> is <c>-1</c> (in parentheses after a
+    /// sign, so <c>5 - 0xFFFFFFFFFFFFFFFF</c> does not become a <c>--</c> comment). For the readers that take a value as
+    /// text: a WHERE's point lookups and table scans, and the INSERT, UPDATE and DELETE parsers. A literal of more than
+    /// 16 digits, which SQLite refuses, is left as written.
     /// </summary>
     /// <param name="text">A SQL fragment.</param>
     /// <returns>The fragment with its hexadecimal literals in decimal, or <paramref name="text"/> when it holds none.</returns>
@@ -168,7 +169,15 @@ internal static class SqlScalarExpression
                 if (endsWord && end - i - 2 <= 16)
                 {
                     long value = unchecked((long)ulong.Parse(text.AsSpan(i + 2, end - i - 2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture));
-                    builder.Append(value < 0 ? $"({value.ToString(CultureInfo.InvariantCulture)})" : value.ToString(CultureInfo.InvariantCulture));
+                    int before = builder.Length - 1;
+                    while (before >= 0 && char.IsWhiteSpace(builder[before]))
+                    {
+                        before--;
+                    }
+
+                    bool afterSign = before >= 0 && builder[before] is '-' or '+';
+                    var digits = value.ToString(CultureInfo.InvariantCulture);
+                    builder.Append(value < 0 && afterSign ? $"({digits})" : digits);
                     i = end;
                     continue;
                 }

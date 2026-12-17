@@ -408,6 +408,14 @@ public partial class SqlParser
         // SqlLiteralScanner — the same definition every statement scanner uses. The previous form stripped
         // repeatedly, so a value that ended in a quote lost it (a parameter holding `'` stored an empty string),
         // and it never collapsed doubling, so 'it''s' reached storage as it''s. Both are known issue 7.
+        // An unquoted hexadecimal literal (0x10, -0x2) is the integer SQLite reads, so it is written in decimal for
+        // every type but a blob, which keeps reading 0x0102 as bytes (the form SQL generators write a byte[] in).
+        // Quoted, '0x10' stays text.
+        if (type != DataType.Blob && TryParseHexLiteral(val, out var hexValue))
+        {
+            val = hexValue.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
         val = SqlLiteralScanner.Unquote(val);
 
         try

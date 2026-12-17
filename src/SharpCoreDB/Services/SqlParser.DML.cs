@@ -3246,6 +3246,10 @@ public partial class SqlParser
 
         var (setList, whereClause) = SplitUpdateSetAndWhere(updateMatch.Groups[2].Value);
 
+        // A hexadecimal literal in the WHERE (id = 0x1) is read in decimal, as SQLite reads it: the table's evaluators
+        // take a value as text and matched nothing. A SET value is read by its column's type (ParseValue).
+        whereClause = SqlScalarExpression.ReplaceHexIntegerLiterals(whereClause);
+
         // Bracket-aware split: `SET embedding = [0.5, 0.25]` is one assignment, not two
         // (SqlInPredicate.SplitTopLevelComma honours quotes, parentheses and bracketed literals).
         var setClauses = SqlInPredicate.SplitTopLevelComma(setList);
@@ -3392,7 +3396,10 @@ public partial class SqlParser
         if (!tables.TryGetValue(tableName, out var table))
             throw new InvalidOperationException($"Table {tableName} does not exist");
 
-        var whereClause = deleteMatch.Groups[2].Success ? deleteMatch.Groups[2].Value.Trim() : string.Empty;
+        // A hexadecimal literal in the WHERE (id = 0x2) is read in decimal, as SQLite reads it: the table's evaluators
+        // take a value as text and matched nothing.
+        var whereClause = SqlScalarExpression.ReplaceHexIntegerLiterals(
+            deleteMatch.Groups[2].Success ? deleteMatch.Groups[2].Value.Trim() : string.Empty);
 
         // Issue #8: single-pass delete — DeleteAffectedRows deletes AND returns the affected rows,
         // so RETURNING + affected-count no longer need a separate full Select pass (the old code
