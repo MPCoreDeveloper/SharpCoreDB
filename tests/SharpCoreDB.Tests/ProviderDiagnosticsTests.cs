@@ -204,6 +204,38 @@ public sealed class ProviderDiagnosticsTests : IDisposable
     }
 
     [Fact]
+    public void Identify_DirectoryLayout_EncryptedFrameStartingWithBraceIsStillEncrypted()
+    {
+        // An encrypted metadata frame starts with a random 12-byte GCM nonce; 1 in 256 nonces starts
+        // with '{' (0x7B). The probe must not mistake that ciphertext for plaintext JSON.
+        var path = Path.Combine(_root, "directory-brace-frame");
+        Directory.CreateDirectory(path);
+        File.WriteAllBytes(
+            Path.Combine(path, "meta.dat"),
+            [(byte)'{', 0x9C, 0x7F, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC]);
+
+        var identity = DatabaseProbe.Identify(path);
+
+        Assert.True(identity.IsDatabase);
+        Assert.Equal(DatabaseLayout.Directory, identity.Layout);
+        Assert.True(identity.IsEncrypted);
+    }
+
+    [Fact]
+    public void Identify_DirectoryLayout_PlaintextJsonMetadataIsReportedUnencrypted()
+    {
+        var path = Path.Combine(_root, "directory-plain-json");
+        Directory.CreateDirectory(path);
+        File.WriteAllText(Path.Combine(path, "meta.dat"), "{\"Tables\":[]}");
+
+        var identity = DatabaseProbe.Identify(path);
+
+        Assert.True(identity.IsDatabase);
+        Assert.Equal(DatabaseLayout.Directory, identity.Layout);
+        Assert.False(identity.IsEncrypted);
+    }
+
+    [Fact]
     public void Identify_LeavesTheDatabaseUntouched()
     {
         var path = CreateProtectedDatabase();
