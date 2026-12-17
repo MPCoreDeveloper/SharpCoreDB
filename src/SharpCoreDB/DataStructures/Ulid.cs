@@ -90,12 +90,13 @@ public record Ulid(string Value)
             timestamp >>= 8;
         }
 
-        using (RandomNumberGenerator rng = RandomNumberGenerator.Create())
-        {
-            rng.GetBytes(ulidBytes[6..]);
-        }
+        // Static Fill uses the shared thread-safe generator instead of allocating a fresh
+        // RandomNumberGenerator per ULID; with a hidden _rowid on every keyless table this runs once
+        // per inserted row (session 110: the INSERT stage profile attributed 259 B/row to validate-only,
+        // almost all of it the per-row RNG + Base32 StringBuilder + ToArray round trip).
+        RandomNumberGenerator.Fill(ulidBytes[6..]);
 
-        string ulid = Base32.Encode(ulidBytes.ToArray());
+        string ulid = Base32.Encode(ulidBytes);
         return new Ulid(ulid);
     }
 

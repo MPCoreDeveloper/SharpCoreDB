@@ -158,3 +158,13 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   778.9 B/row**. New `SingleFileFlushRoundTripTests` (2) + `Net11/SingleFileJsonFlushAllocationTests` (1 canary).
   **Still open:** the O(n) full-table JSON rewrite per autocommit insert (batch/transactions recommended), INSERT
   stage profile, parser **P2**.
+- 2026-12-17 (session 110): **INSERT stage profile + hidden `_rowid` ULID allocation** (harness switch
+  `SHARPCOREDB_MAIN_PROFILE_INSERT=1`; `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §11).
+  Dictionary `InsertBatch` profile (raw): `validate` 44.3 MB (443 B/row), `validate-only` 25.9 MB (259 B/row),
+  `encode` 18.3 MB (183 B/row), `hash-index` 16.5 MB (165 B/row), `engine-write` 19.1 MB (191 B/row), `row-locate`
+  6.4 MB (64 B/row) per 10,000 rows. The keyless table's hidden auto `_rowid` calls `Ulid.NewUlid()` per row; it now
+  uses `RandomNumberGenerator.Fill` and the new `Base32.Encode(ReadOnlySpan<byte>)` (stackalloc `char` buffer; old
+  `Encode(byte[])` delegates). `validate-only` **25.9 → 9.9 MB (259 → 104 B/row, −60 %)**, `validate` 443 → 282
+  B/row, total raw stage allocation 899 → 735 B/row. New `Net11/UlidAllocationTests` canary (≤ 112 B/call;
+  measured 104). **Still open:** INSERT `encode`/`hash-index`/`row-locate`/`engine-write` candidates, parser **P2**,
+  READ result-row materialization, O(n) legacy JSON rewrite per autocommit insert.

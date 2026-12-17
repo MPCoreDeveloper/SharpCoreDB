@@ -25,13 +25,28 @@ namespace SharpCoreDB.Base32Encoding
         public static string Encode(byte[] data)
         {
             ArgumentNullException.ThrowIfNull(data);
+            return Encode(data.AsSpan());
+        }
 
+        /// <summary>
+        /// Encodes a byte span into a Crockford Base32 string with the same algorithm as
+        /// <see cref="Encode(byte[])"/>, without copying the input or building through a
+        /// <see cref="StringBuilder"/>. Used by <c>Ulid.NewUlid</c> so the per-row hidden
+        /// <c>_rowid</c> generation allocates only the final string.
+        /// </summary>
+        /// <param name="data">The bytes to encode.</param>
+        /// <returns>The Base32 encoded string.</returns>
+        public static string Encode(ReadOnlySpan<byte> data)
+        {
             if (data.Length == 0)
             {
                 return string.Empty;
             }
 
-            StringBuilder result = new((data.Length * 8 / 5) + 1);
+            // 2 leading bits + 8 per byte, rounded up to whole 5-bit characters.
+            int maxChars = ((data.Length * 8) + 6) / 5;
+            Span<char> result = maxChars <= 128 ? stackalloc char[maxChars] : new char[maxChars];
+            int written = 0;
             int hi = 0, bitsRemaining = 2, index = 0;
 
             while (index < data.Length)
@@ -49,17 +64,17 @@ namespace SharpCoreDB.Base32Encoding
 
                 while (bitsRemaining >= 5)
                 {
-                    result.Append(Base32Chars[hi >> (bitsRemaining - 5) & 0x1F]);
+                    result[written++] = Base32Chars[hi >> (bitsRemaining - 5) & 0x1F];
                     bitsRemaining -= 5;
                 }
             }
 
             if (bitsRemaining > 0)
             {
-                result.Append(Base32Chars[hi << (5 - bitsRemaining) & 0x1F]);
+                result[written++] = Base32Chars[hi << (5 - bitsRemaining) & 0x1F];
             }
 
-            return result.ToString();
+            return new string(result[..written]);
         }
 
         /// <summary>

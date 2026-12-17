@@ -6863,3 +6863,45 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   result-row materialization; the O(n) legacy JSON rewrite per autocommit insert (batch/transactions recommended;
   a default-layout change would be an owner decision); owner-only items unchanged.
 
+### 2026-12-17 (session 110) — INSERT stage profile + hidden `_rowid` ULID allocation
+
+- Session: 110 — continue the `NEXT:` candidates with the INSERT stage profile (the only CRUD op without a
+  harness phase switch), then act on what the stage table named.
+- Harness: `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/Program.cs` now honors
+  `SHARPCOREDB_MAIN_PROFILE_INSERT=1` for the document-CRUD INSERT phase only (`Reset` + `Enable` before the
+  timed loop, `Disable` + `Report()` after), mirroring the UPDATE/DELETE overrides. Run command:
+  `SHARPCOREDB_MAIN_PROFILE_INSERT=1 SHARPCOREDB_PHASE_DIAG=1 SHARPCOREDB_BENCH_REPS=1 SHARPCOREDB_WARMUP_REPS=1 dotnet run -c Release --no-build --project tests/benchmarks/SharpCoreDB.Benchmarks.Comparative -- --dual-mode`.
+- Profile (dictionary `InsertBatch`, 10 batches x 10,000 rows; raw = `NoEncryptMode=true`, default = encrypted;
+  per 10,000-row batch): `validate` 44.3 MB raw (443 B/row), `validate-only` 25.9 MB (259 B/row), `encode`
+  18.3 MB (183 B/row), `hash-index` 16.5 MB (165 B/row), `engine-write` 19.1 MB raw / 32.6 MB default
+  (191 / 326 B/row), `row-locate` 6.4 MB (64 B/row), `encode-layout` 0 alloc over 100,000 calls.
+- Cause: the `docs` schema is keyless, so `SqlParser.DDL` injects the hidden auto `_rowid` column
+  (`DataType.Ulid`, index 0, PK); the dictionary validate loop calls `ResolveAbsentColumnValue(0)` ->
+  `GenerateAutoValue(Ulid, 0)` -> `Ulid.NewUlid()` once per row. The old `NewUlid` allocated a
+  `RandomNumberGenerator` (`Create()`), copied `ulidBytes.ToArray()` just to call `Base32.Encode(byte[])`, and
+  that encoder built through a `StringBuilder` per ULID.
+- Changed (`src/SharpCoreDB`):
+  - `DataStructures/Ulid.cs`: `NewUlid(long)` now calls static `RandomNumberGenerator.Fill(ulidBytes[6..])`
+    and `Base32.Encode(ulidBytes)` directly on the 16-byte stack buffer.
+  - `Encoding/Base32.cs`: new `Encode(ReadOnlySpan<byte>)` overload writes into a stackalloc `char` buffer
+    (heap array only above 128 chars) and returns only the final string; existing `Encode(byte[])` delegates to
+    it (same bytes / public API).
+- Measured after (same profiled dual-mode run): `validate-only` **25.9 -> 9.9 MB per 10,000 rows (259 -> 104
+  B/row, -60 %)**, `validate` **44.3 -> 28.2 MB (443 -> 282 B/row)**, total measured raw stage allocation
+  **899 -> 735 B/row** (P1 canary was 894 B/row before); `validate-only` time 141 -> 77 ms raw / 163 -> 57 ms
+  default (shared noisy box; no throughput claim). Residual 104 B/row is the 26-char string (80 B) + `Ulid`
+  record (24 B).
+- Tests: new `tests/SharpCoreDB.Tests/Net11/UlidAllocationTests.cs` canary (`Ulid.NewUlid()` <= 112 B/call;
+  measured 104 B/call). Targeted `UlidTests` + `UlidAllocationTests` + `LegacyUlidMigrationTests` +
+  `InsertBatchAllocationTests`: **25 / 0**.
+- Verification: full core suite **5,071 / 0 failed / 0 errors / 1 skipped** (364.3 s); quiet-machine NOISY only on
+  the standing `WSearch` finding; `--gate` **PASSED**, 8/8 capability `ok` — raw I 0.91x - R 0.92x - U 0.66x -
+  D 0.86x; default I 0.92x - R 0.97x - U 0.76x - D 0.87x.
+- Docs: `docs/performance/UPDATE_REGRESSION_AND_CRUD_INVESTIGATION.md` §6/§7/§11; `docs/net11/NET11_C15_AUDIT.md`
+  §8.8; `docs/performance/NET11_C15_PERFORMANCE_PLAN.md` status log.
+- NEXT: remaining INSERT candidates from the profile (`row-locate` 64 B/row upfront `HashSet<string>` PK keys —
+  presize/cache; `hash-index` 165 B/row; `encode` 183 B/row; `engine-write` 191 raw / 326 default B/row);
+  parser **P2** (`ToUpperInvariant` copies / deferred-span representation); READ result-row materialization; the
+  O(n) legacy JSON rewrite per autocommit insert (batch/transactions recommended; a default-layout change would
+  be an owner decision); owner-only items unchanged.
+
