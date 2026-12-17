@@ -1654,6 +1654,12 @@ public partial class SqlParser
     /// </summary>
     internal static (string Expression, string? Alias) SplitSelectItemAlias(string item)
     {
+        // An item that reads as an expression as a whole has no alias: `b.v IS NULL` is not `b.v IS` aliased NULL.
+        if (SqlScalarExpression.TryParse(item.Trim(), out _))
+        {
+            return (item, null);
+        }
+
         var match = System.Text.RegularExpressions.Regex.Match(
             item,
             @"^(?<expr>.+?)\s+(?:AS\s+)?(?<alias>[A-Za-z_]\w*|\[[^\]]+\]|""[^""]+""|`[^`]+`)$",
@@ -2402,10 +2408,51 @@ public partial class SqlParser
             var joinSelect = System.Text.RegularExpressions.Regex.Match(
                 sql, @"SELECT\s+(.*?)\s+FROM\b",
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline, TimeSpan.FromSeconds(1));
-            var orderTerms = SqlOrderBy.TryParse(orderClause, joinSelect.Success ? joinSelect.Groups[1].Value : "*");
+            var orderSelect = joinSelect.Success ? joinSelect.Groups[1].Value.Trim() : "*";
+            if (StartsWithDistinct(orderSelect))
+            {
+                orderSelect = orderSelect[8..].TrimStart();
+            }
+
+            var orderTerms = SqlOrderBy.TryParse(orderClause, orderSelect);
             currentRows = orderTerms is null
                 ? ApplyJoinOrderBy(currentRows, orderClause)
                 : SqlOrderBy.Sort(currentRows, orderTerms, table: null);
+        }
+
+        // 4b. Apply SELECT column projection and aliases, before LIMIT, so that a DISTINCT counts toward the limit as SQLite
+        // counts it.
+        var selectMatch = System.Text.RegularExpressions.Regex.Match(
+            sql, @"SELECT\s+(.*?)\s+FROM\b",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline, TimeSpan.FromSeconds(1));
+
+        if (selectMatch.Success)
+        {
+            var selectClause = selectMatch.Groups[1].Value.Trim();
+
+            // SELECT DISTINCT kept the word as part of its first item, which then matched no column (a NULL per row),
+            // and no duplicate was removed.
+            var distinct = StartsWithDistinct(selectClause);
+            if (distinct)
+            {
+                selectClause = selectClause[8..].TrimStart();
+            }
+
+            if (selectClause != "*")
+            {
+                // A CURRENT_* keyword is not a column, so a list holding one is projected by the evaluator (as the
+                // single-table path does); any other list keeps the column projection the join path always used.
+                var items = SqlInPredicate.SplitTopLevelComma(selectClause);
+                currentRows = items.Any(static item => IsCurrentTimeKeyword(item.Trim()))
+                    ? ProjectSelectListWithExpressions(currentRows, items)
+                    : ProjectColumns(currentRows, selectClause);
+            }
+
+            if (distinct)
+            {
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                currentRows = [.. currentRows.Where(row => seen.Add(DistinctRowKey(row)))];
+            }
         }
 
         // 5. Apply LIMIT / OFFSET, in SQLite's three forms (LIMIT n, LIMIT n OFFSET m, LIMIT m, n). Up to 2.1.4 the OFFSET
@@ -2419,25 +2466,6 @@ public partial class SqlParser
                 currentRows = [.. currentRows.Skip(joinOffset.Value)];
             if (joinLimit.HasValue)
                 currentRows = [.. currentRows.Take(joinLimit.Value)];
-        }
-
-        // 6. Apply SELECT column projection and aliases
-        var selectMatch = System.Text.RegularExpressions.Regex.Match(
-            sql, @"SELECT\s+(.*?)\s+FROM\b",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline, TimeSpan.FromSeconds(1));
-
-        if (selectMatch.Success)
-        {
-            var selectClause = selectMatch.Groups[1].Value.Trim();
-            if (selectClause != "*")
-            {
-                // A CURRENT_* keyword is not a column, so a list holding one is projected by the evaluator (as the
-                // single-table path does); any other list keeps the column projection the join path always used.
-                var items = SqlInPredicate.SplitTopLevelComma(selectClause);
-                currentRows = items.Any(static item => IsCurrentTimeKeyword(item.Trim()))
-                    ? ProjectSelectListWithExpressions(currentRows, items)
-                    : ProjectColumns(currentRows, selectClause);
-            }
         }
 
         return currentRows;
@@ -2536,30 +2564,68 @@ public partial class SqlParser
         }
     }
 
+    /// <summary>Whether a select list starts with the word DISTINCT.</summary>
+    private static bool StartsWithDistinct(string selectClause) =>
+        selectClause.Length > 8 && selectClause.StartsWith("DISTINCT", StringComparison.OrdinalIgnoreCase) && char.IsWhiteSpace(selectClause[8]);
+
+    /// <summary>A key equal for two projected rows that SELECT DISTINCT counts as the same: NULLs equal, 1 and '1' not.</summary>
+    private static string DistinctRowKey(Dictionary<string, object> row) =>
+        string.Join('\u0001', row.Values.Select(static v => v switch
+        {
+            null or DBNull => "\u0000",
+            string text => "s" + text,
+            byte[] blob => "b" + Convert.ToBase64String(blob),
+            int or long or short or byte or double or float or decimal => "n" + Convert.ToDouble(v, System.Globalization.CultureInfo.InvariantCulture).ToString("R", System.Globalization.CultureInfo.InvariantCulture),
+            _ => "o" + Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture),
+        }));
+
     /// <summary>
     /// Projects joined rows to match SELECT column aliases.
-    /// Handles: "o.id as order_id", "p.method", "c.name", "*".
+    /// Handles: "o.id as order_id", "p.method", "c.name", "*", "o.*", and computed items ("o.id * 10 AS x",
+    /// "upper(c.name)", "min(a.id, b.aid)"), which are evaluated per row by <see cref="SqlScalarExpression"/> and
+    /// named by their alias, or by their text as SQLite names them. Up to now the list was split at every comma, so
+    /// <c>min(a.id, b.aid)</c> became two items, and every item was looked up as a column: a computed one answered
+    /// NULL, or its own text when it held a string literal.
     /// </summary>
     private static List<Dictionary<string, object>> ProjectColumns(
         List<Dictionary<string, object>> rows, string selectClause)
     {
         // Parse column expressions
-        var columns = selectClause.Split(',');
+        var columns = SqlInPredicate.SplitTopLevelComma(selectClause);
         var projections = new List<(string sourceExpr, string bareName, string? qualifier, string? explicitAlias)>();
+        var computed = new Dictionary<int, SqlScalarExpression.Node>();
+        var stars = new HashSet<int>();
 
         foreach (var col in columns)
         {
             var trimmed = col.Trim();
 
-            // Check for "expr AS alias" pattern
-            var asMatch = System.Text.RegularExpressions.Regex.Match(
-                trimmed, @"^(.+?)\s+(?:AS\s+)?(\w+)$",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-
-            if (asMatch.Success)
+            // `o.*`: every column of that source, by its bare name.
+            if (trimmed.EndsWith(".*", StringComparison.Ordinal) && IsPlainColumnReference(trimmed[..^2]))
             {
-                var expr = asMatch.Groups[1].Value.Trim();
-                var alias = asMatch.Groups[2].Value.Trim();
+                stars.Add(projections.Count);
+                projections.Add((trimmed[..^2].Trim('`', '"', '[', ']'), string.Empty, null, null));
+                continue;
+            }
+
+            // A computed item or a literal, with or without an alias. A literal is evaluated too, so 'it''s' and 0x10 read
+            // as SQLite reads them.
+            var (computedText, computedAlias) = SplitSelectItemAlias(trimmed);
+            computedText = computedText.Trim();
+            if (!IsPlainColumnReference(computedText) &&
+                SqlScalarExpression.TryParse(computedText, out var node) && !SqlScalarExpression.IsColumn(node))
+            {
+                computed[projections.Count] = node;
+                projections.Add((computedText, computedAlias ?? computedText, null, computedAlias));
+                continue;
+            }
+
+            // "expr AS alias" or "expr alias"; the alias may be quoted (AS "w x"), which the word-only pattern used here
+            // did not read, so the item matched no column.
+            if (computedAlias is not null)
+            {
+                var expr = computedText;
+                var alias = computedAlias;
                 var qualifier = expr.Contains('.', StringComparison.Ordinal)
                     ? expr[..expr.LastIndexOf('.')].Trim('`', '"', '[', ']')
                     : null;
@@ -2588,14 +2654,35 @@ public partial class SqlParser
             projections.Select(static p => p.explicitAlias));
 
         var outputNameCounts = ProjectionKeyNameNormalizer.BuildDuplicateCounts(
-            projections.Where(static p => string.IsNullOrWhiteSpace(p.explicitAlias)).Select(static p => p.bareName));
+            projections.Where(static p => string.IsNullOrWhiteSpace(p.explicitAlias) && p.bareName.Length > 0).Select(static p => p.bareName));
 
         var result = new List<Dictionary<string, object>>(rows.Count);
         foreach (var row in rows)
         {
             var projected = new Dictionary<string, object>(projections.Count, StringComparer.OrdinalIgnoreCase);
-            foreach (var (sourceExpr, bareName, qualifier, explicitAlias) in projections)
+            for (var index = 0; index < projections.Count; index++)
             {
+                var (sourceExpr, bareName, qualifier, explicitAlias) = projections[index];
+                if (stars.Contains(index))
+                {
+                    var prefix = sourceExpr + ".";
+                    foreach (var (key, value) in row)
+                    {
+                        if (key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                        {
+                            projected[key[prefix.Length..]] = value ?? DBNull.Value;
+                        }
+                    }
+
+                    continue;
+                }
+
+                if (computed.TryGetValue(index, out var node))
+                {
+                    projected[bareName] = SqlScalarExpression.Evaluate(node, row) ?? DBNull.Value;
+                    continue;
+                }
+
                 var outputName = ProjectionKeyNameNormalizer.ResolveOutputName(
                     bareName,
                     qualifier,
@@ -2672,9 +2759,18 @@ public partial class SqlParser
             return false;
         }
 
-        if (char.IsDigit(text[0]) || text[0] is '\'' or '-' or '+')
+        // The whole text must be the one literal: `'sum(' || b.v` and `-a.id` start like one and are expressions, which
+        // were written out as their own text.
+        if (text[0] == '\'')
         {
-            return true;
+            return SqlLiteralScanner.SkipLiteral(text, 0) == text.Length;
+        }
+
+        if (char.IsDigit(text[0]) || text[0] is '-' or '+' or '.')
+        {
+            var number = text.TrimStart('-', '+').TrimStart();
+            return double.TryParse(number, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _) ||
+                   (number.StartsWith("0x", StringComparison.OrdinalIgnoreCase) && number.Length > 2 && number[2..].All(char.IsAsciiHexDigit));
         }
 
         return text.Equals("NULL", StringComparison.OrdinalIgnoreCase) ||
