@@ -193,6 +193,14 @@ After this review the owner authorized starting the plan's first slice on branch
   `IStorageEngine.SealInPlaceUpdatePayload` / `TryUpdateInPlaceSameLengthBatch`). Probe of the per-row lock:
   3.2–3.9 ms per 10,000 updates (320–395 ns/call, ~30 % of the SQL-free UPDATE phase). Encrypted 10k SQL
   UPDATE batch: **26.5–27.8 → 19.9–21.9 ms** (two runs per state).
+- **Phase 3 (engine):** the encrypted, deferred-index contiguous DELETE is handled by
+  `TryResolveDeferredDeleteTargets` — per-key PK index position + length-prefix proof (a live ciphertext
+  prefix), with decrypt-and-verify fallback on any disagreement. `--pk`: at-rest DELETE **717,540 → 792,060
+  ops/s (+10.4 %)**, at-rest DELETE tax **1.45× → 1.27×**. Canaries:
+  `FixedWidthBulkDeleteEncryptedProofTests` (out-of-order layout, stale deferred index, no-decrypt proof,
+  byte-identical twins).
+- **Phase 5 (harness):** SQLite INSERT and READ now each hold one prepared command built outside the timed
+  window (same correction UPDATE/DELETE already had).
 
 Evidence and the test list are in `docs/performance/WORKLOG.md` (sessions 118 and 119).
 

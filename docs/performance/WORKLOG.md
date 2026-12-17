@@ -7256,3 +7256,51 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
 - NEXT: quiet-box 8-rep run of `--pk-default` (the archive now carries `PerRep` + `Paired ratios`);
   phase 2 publication (prepared/SQL-free cell); phase 3 (DELETE without payload decrypt, after its
   canary); phase 5 fair SQLite INSERT/READ.
+
+### 2026-12-17 (session 121) — CRUD parity phase 3 (DELETE without payload decrypt) and phase 5 (fair SQLite INSERT/READ)
+
+- Session: 121 — the two remaining plan items: the DELETE payload-decrypt removal (correctness change, with
+  its canaries) and the fair SQLite INSERT/READ arm.
+- Phase 3 (engine, `DataStructures/Table.CRUD.cs`, `TryBulkDeleteContiguousFixedWidth`):
+  - New `TryResolveDeferredDeleteTargets(keys, stride, layout, positions)`. For the encrypted,
+    deferred-index default (product default) it resolves every key through the PK B-tree and requires
+    (a) every key resolves, (b) the resolved offsets are the encrypted fixed-width stride apart, (c) every
+    4-byte length prefix at a resolved offset equals `FixedSize + GCM overhead` — the durable witness of a
+    live encrypted record. Tombstones (negative prefix), gaps and foreign layouts fail the prefix check.
+    On success no payload byte is decrypted and the batch-wide `raw` plaintext range is not allocated; on
+    any failure the decrypt-and-verify path (`TryReadContiguousFixedWidthRecords`) runs and its verdict
+    decides the batch exactly as before. The eager (non-deferred) delete path is unchanged (it decodes old
+    indexed columns from the plaintext range).
+  - Measured (temporary probe, not committed): 10,000 PK B-tree searches = 1.18–1.34 ms (~125 ns/key) —
+    affordable versus the decrypt; the delete batch's row-locate allocation dropped 1.4 MB → 0.8 MB per
+    10,000 deletes. `--pk` harness run (`SHARPCOREDB_WARMUP_REPS=1`, `SHARPCOREDB_BENCH_REPS=3`): at-rest
+    DELETE 717,540 → **792,060 ops/s (+10.4 %)**, at-rest DELETE tax **1.45× → 1.27×**; plaintext DELETE
+    ~1.01–1.04M in both runs. The box is NOISY; cross-run absolutes are not quotable.
+  - Tests: new `tests/SharpCoreDB.Tests/FixedWidthBulkDeleteEncryptedProofTests.cs` (4, all green):
+    1) the proof path engages without a parallel-decrypt batch (80 keys, `BulkContiguousDeleteBatches` +1,
+       `BulkContiguousParallelDecryptBatches` unchanged) and the rows survive a reopen as removed;
+    2) an out-of-order physical layout (1,5,2,6,3) rejects the proof and the decrypt-verify fallback
+       catches the slot mismatch — keys 2 and 3 deleted, row 6 kept;
+    3) a stale deferred-index entry (key 2 already tombstoned) falls back on the tombstoned prefix;
+    4) two twins copied from one seeded file and then deleted via the proof path (ascending) vs the generic
+       path (descending) reopen to identical row sets and **byte-identical data files**.
+- Phase 5 (harness only, `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/Program.cs`, `RunSQLite`):
+  INSERT and READ now use ONE prepared command built OUTSIDE the timed window with re-bound parameter
+  values per row — the correction UPDATE and DELETE already had (the old arms allocated a command and five
+  fresh parameters per inserted row and a command per read, which made the INSERT/READ ratios unquotable).
+- Temp probes removed. `--pk-default-batch` 8-rep run after phase 3 + phase 5 (NOISY box, warm-up 2,
+  archive `results/pk_default_batch_20261217_215835.json`): INSERT batch 397,817 vs SQLite 444,109 →
+  **0.90×** (0.80–1.03); READ 135,306 vs 344,688 → **0.39×** (0.36–0.44); UPDATE 1,282,824 vs 874,500 →
+  **1.47×** (0.51–2.49; the SQL-free UPDATE reps span 454k–1.86M on this box); DELETE 869,285 vs
+  1,172,841 → **0.74×** (0.65–0.86). The fair SQLite INSERT/READ arm is 2.4–2.8× faster than the old
+  unfair arm (which allocated a command and five parameters per inserted row and a command per read), so
+  the earlier 1.95× INSERT / 1.14× READ cells were harness artifacts: **INSERT falls under 1.00×** (the
+  plan names a separate INSERT phase) and **READ is a new gap at 0.39×**.
+- Tests on the final binary: full core suite (`-trait- Category=Debug/Manual/Performance`):
+  **5,244 total, 0 failed, 0 errors, 1 skipped** (382 s) — the four new phase-3 canaries included;
+  `FixedWidthBulkDeleteTests` 11 and `ReopenRoundTripMatrixTests` 5 green.
+- NEXT: quiet-box runs (`--pk-default`, `--pk`) for quotable charts; a separate INSERT phase (0.90×); a
+  READ phase (0.39× — note the harness's SQLite READ arm calls `reader.Read()` without materialising any
+  column, while SharpCoreDB's `ExecuteQuery` materialises the row); DELETE's remaining gap (0.74×) is no
+  longer the payload decrypt — the next suspect is the commit-side tombstone write; phase 2 publication
+  (keep both cells side by side, never averaged).

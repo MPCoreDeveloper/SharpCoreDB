@@ -2227,22 +2227,34 @@ class Program
 
             ConfigureSqliteReference(conn, result);
 
-            // INSERT (batched in transactions)
+            // INSERT — phase 5 (CRUD parity plan): the same fair treatment UPDATE and DELETE already
+            // received. ONE prepared command built OUTSIDE the timed window, with re-bound parameter values
+            // per row, instead of a fresh command plus five fresh parameters per row (the old arm allocated
+            // a command and five parameters for every one of the 100,000 rows, which made this cell's
+            // ratio unquotable until corrected).
+            using var insertCmd = conn.CreateCommand();
+            insertCmd.CommandText = "INSERT INTO docs (name, email, age, score, data) VALUES (@name, @email, @age, @score, @payload)";
+            var pName = insertCmd.CreateParameter(); pName.ParameterName = NameParam; insertCmd.Parameters.Add(pName);
+            var pEmail = insertCmd.CreateParameter(); pEmail.ParameterName = "@email"; insertCmd.Parameters.Add(pEmail);
+            var pAge = insertCmd.CreateParameter(); pAge.ParameterName = "@age"; insertCmd.Parameters.Add(pAge);
+            var pInsScore = insertCmd.CreateParameter(); pInsScore.ParameterName = "@score"; insertCmd.Parameters.Add(pInsScore);
+            var pPayload = insertCmd.CreateParameter(); pPayload.ParameterName = "@payload"; insertCmd.Parameters.Add(pPayload);
+            insertCmd.Prepare();
+
             var sw = Stopwatch.StartNew();
             for (int batch = 0; batch < InsertCount; batch += BatchSize)
             {
                 using var tx = conn.BeginTransaction();
+                insertCmd.Transaction = tx; // a command built outside this transaction must be bound to it
                 int end = Math.Min(batch + BatchSize, InsertCount);
                 for (int i = batch; i < end; i++)
                 {
-                    using var cmd = conn.CreateCommand();
-                    cmd.CommandText = "INSERT INTO docs (name, email, age, score, data) VALUES (@name, @email, @age, @score, @payload)";
-                    var pName = cmd.CreateParameter(); pName.ParameterName = NameParam; pName.Value = $"User{i}"; cmd.Parameters.Add(pName);
-                    var pEmail = cmd.CreateParameter(); pEmail.ParameterName = "@email"; pEmail.Value = $"user{i}@test.com"; cmd.Parameters.Add(pEmail);
-                    var pAge = cmd.CreateParameter(); pAge.ParameterName = "@age"; pAge.Value = 20 + i % 60; cmd.Parameters.Add(pAge);
-                    var pScore = cmd.CreateParameter(); pScore.ParameterName = "@score"; pScore.Value = i * 0.1; cmd.Parameters.Add(pScore);
-                    var pPayload = cmd.CreateParameter(); pPayload.ParameterName = "@payload"; pPayload.Value = $"payload-{i}"; cmd.Parameters.Add(pPayload);
-                    cmd.ExecuteNonQuery();
+                    pName.Value = $"User{i}";
+                    pEmail.Value = $"user{i}@test.com";
+                    pAge.Value = 20 + i % 60;
+                    pInsScore.Value = i * 0.1;
+                    pPayload.Value = $"payload-{i}";
+                    insertCmd.ExecuteNonQuery();
                 }
                 tx.Commit();
             }
@@ -2251,14 +2263,18 @@ class Program
             result.InsertOpsPerSec = (int)(InsertCount / result.InsertTime);
             Console.WriteLine($"  INSERT {InsertCount:N0}: {result.InsertTime:F2}s ({result.InsertOpsPerSec:N0} ops/sec)");
 
-            // READ
+            // READ — phase 5: one prepared SELECT outside the timed window, re-bound per row, instead of
+            // allocating a command and a parameter for every read.
+            using var readCmd = conn.CreateCommand();
+            readCmd.CommandText = "SELECT * FROM docs WHERE id = @id";
+            var pReadId = readCmd.CreateParameter(); pReadId.ParameterName = "@id"; readCmd.Parameters.Add(pReadId);
+            readCmd.Prepare();
+
             sw.Restart();
             for (int i = 1; i <= ReadCount; i++)
             {
-                using var cmd = conn.CreateCommand();
-                cmd.CommandText = "SELECT * FROM docs WHERE id = @id";
-                var p = cmd.CreateParameter(); p.ParameterName = "@id"; p.Value = i; cmd.Parameters.Add(p);
-                using var reader = cmd.ExecuteReader();
+                pReadId.Value = i;
+                using var reader = readCmd.ExecuteReader();
                 reader.Read();
             }
             sw.Stop();

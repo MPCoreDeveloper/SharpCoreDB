@@ -5510,23 +5510,6 @@ public partial class Table
             keyValues[i] = key;
         }
 
-        // Resolve every target record's position through the PK B-tree and read + verify the whole
-        // contiguous span (one range read) — shared by the UPDATE and DELETE contiguous fast paths.
-        // §2 instrumentation: this fast path bypassed DeleteRecordsCore entirely (measured 2026-09-14: the
-        // profiler recorded nothing for a 10K-row DELETE while 100% of the wall time was spent here).
-        long deleteLocateStart = WritePathProfiler.Stamp();
-        var deleteRange = TryReadContiguousFixedWidthRecords(keys, keyValues, stride, layout, positions, encrypted);
-        WritePathProfiler.Add(WritePathProfiler.Stage.RowLocate, deleteLocateStart);
-        if (!deleteRange.Success)
-        {
-            return false;
-        }
-
-        // The DELETE path keeps the plaintext-laid-out range: the deferred-index default only verifies
-        // the PK slots (the decrypt removal for DELETE is the plan's phase 3), and the eager path decodes
-        // the old indexed columns from it below.
-        var raw = deleteRange.Raw!;
-
         // Index maintenance — and under the product default it is SKIPPED here too, exactly as DeleteRecordsCore
         // skips it. Measured on this path (2026-09-16, --pk DELETE arm, 10,000 statements, profiled pass):
         // the PK bulk removal and the per-row hash decode+removal are 42.6 % and 26.9 % of the attributed time
@@ -5538,6 +5521,45 @@ public partial class Table
         // reason DeleteRecordsCore gives: the next DELETE's EnsureAllRegisteredIndexesLoaded would otherwise
         // rebuild it O(n) per delete.
         bool deferIndexMaintenance = _config?.EnableDeferredDeleteIndexes == true;
+
+        // Resolve every target record's position through the PK B-tree and verify the span — shared by the
+        // UPDATE and DELETE contiguous fast paths. §2 instrumentation: this fast path bypassed
+        // DeleteRecordsCore entirely (measured 2026-09-14: the profiler recorded nothing for a 10K-row
+        // DELETE while 100% of the wall time was spent here).
+        long deleteLocateStart = WritePathProfiler.Stamp();
+        byte[]? raw;
+        bool located;
+        if (encrypted && deferIndexMaintenance)
+        {
+            // Phase 3 (CRUD parity plan): the deferred-index default does not need the row payloads at all —
+            // only the offsets to tombstone. Each key is resolved through the PK B-tree and every resolved
+            // offset is verified with the record's 4-byte length prefix (a live encrypted fixed-width
+            // record). Any disagreement — a stale deferred-index entry pointing at a tombstone, keys that
+            // are not physically adjacent, a prefix of the wrong size — falls back to the decrypt-and-verify
+            // path, whose verdict decides the batch exactly as before.
+            raw = null;
+            located = TryResolveDeferredDeleteTargets(keys, stride, layout, positions);
+            if (!located)
+            {
+                var fallbackRange = TryReadContiguousFixedWidthRecords(
+                    keys, keyValues, stride, layout, positions, encrypted);
+                located = fallbackRange.Success;
+                raw = fallbackRange.Raw;
+            }
+        }
+        else
+        {
+            // The eager path decodes the old indexed columns from the plaintext-laid-out range below.
+            var deleteRange = TryReadContiguousFixedWidthRecords(keys, keyValues, stride, layout, positions, encrypted);
+            located = deleteRange.Success;
+            raw = deleteRange.Raw;
+        }
+
+        WritePathProfiler.Add(WritePathProfiler.Stage.RowLocate, deleteLocateStart);
+        if (!located)
+        {
+            return false;
+        }
 
         long deletePkIndexStart = WritePathProfiler.Stamp();
         if (deferIndexMaintenance)
@@ -5582,7 +5604,7 @@ public partial class Table
                 long decodeStart = WritePathProfiler.Stamp();
                 for (int i = 0; i < count; i++)
                 {
-                    var payload = raw.AsSpan((int)(i * stride) + 4, layout.FixedSize);
+                    var payload = raw!.AsSpan((int)(i * stride) + 4, layout.FixedSize);
                     var slot = payload.Slice(layout.Offsets[colIdx], layout.SlotSizes[colIdx]);
                     if (layout.IsVariable[colIdx])
                     {
@@ -5634,6 +5656,71 @@ public partial class Table
 
         Interlocked.Add(ref _cachedRowCount, -count);
         Interlocked.Increment(ref _bulkContiguousDeleteBatches);
+        return true;
+    }
+
+    /// <summary>
+    /// Phase 3 (CRUD parity plan): the non-decrypt proof for the encrypted, deferred-index contiguous DELETE.
+    /// Resolves every key through the PK B-tree and verifies the resulting span with the length prefixes:
+    /// each key must resolve to a position; the positions must be the constant encrypted fixed-width stride
+    /// apart (keys that are not physically adjacent fall back); and every 4-byte length prefix must equal
+    /// <c>FixedSize + GCM overhead</c> — the durable witness of a live encrypted record. A tombstone (negative
+    /// prefix), a gap or a foreign layout fails the prefix check, which is what turns a stale deferred-index
+    /// entry into a fallback instead of a wrong tombstone. On success <paramref name="positions"/> holds the
+    /// index-resolved offsets and no payload byte was decrypted; on failure the caller runs the
+    /// decrypt-and-verify path, so the batch's outcome is unchanged. Nothing is modified here.
+    /// </summary>
+    private bool TryResolveDeferredDeleteTargets(
+        string[] keys,
+        long stride,
+        FixedWidthRecordLayout layout,
+        long[] positions)
+    {
+        int count = keys.Length;
+        long physicalStride = stride + AesGcmEncryption.OverheadSize;
+        long basePosition = -1;
+
+        for (int i = 0; i < count; i++)
+        {
+            var hit = this.Index.Search(keys[i]);
+            if (!hit.Found || hit.Value < 0)
+            {
+                return false;
+            }
+
+            if (i == 0)
+            {
+                basePosition = hit.Value;
+            }
+            else if (hit.Value != basePosition + i * physicalStride)
+            {
+                return false; // keys are not physically adjacent at the fixed-width stride
+            }
+
+            positions[i] = hit.Value;
+        }
+
+        long physicalBytes = physicalStride * count;
+        if (basePosition < 0 || physicalBytes <= 0 || physicalBytes > int.MaxValue)
+        {
+            return false;
+        }
+
+        var physical = this.storage.ReadBytesRange(DataFile, basePosition, (int)physicalBytes);
+        if (physical is null || physical.Length < physicalBytes)
+        {
+            return false;
+        }
+
+        int expectedPrefix = layout.FixedSize + AesGcmEncryption.OverheadSize;
+        for (int i = 0; i < count; i++)
+        {
+            if (BinaryPrimitives.ReadInt32LittleEndian(physical.AsSpan((int)(i * physicalStride), 4)) != expectedPrefix)
+            {
+                return false; // tombstoned slot / gap / foreign layout -> decrypt-and-verify fallback
+            }
+        }
+
         return true;
     }
 
