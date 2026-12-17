@@ -7369,3 +7369,32 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
 - NEXT: INSERT is the remaining sub-1.00x cell (0.68-0.90x, noisy); READ sits at 0.77x (0.51-0.99) with the
   row materialisation now the dominant cost (dictionary + string materialisation ~1 KB/read); re-run
   `--pk-default` / `--pk-default-batch` (8 reps) on a quiet elevated box for quotable charts.
+
+### 2026-12-17 (session 123) - CRUD parity READ slice 2: encrypted-header probe memo
+
+- Session: 123 -- night continuation after commit a5d56494; one bounded engine cut on the READ path.
+- Engine (`Services/Storage.Append.cs`):
+  - `FileHasEncryptedHeader(path)` ran an 8-byte pread on every encrypted-mode record read. Measured on
+    the dev box: **1.9-2.4 us per RandomAccess.Read** (temp probe, removed) -- a quarter to a third of a
+    SQL point read. The answer is now memoised per path (`_encryptedHeaderCache`,
+    `ConcurrentDictionary<string,bool>`) under the same lifetime rule the existing per-path write decision
+    already relies on (`ShouldEncryptWrites` / `_encryptModeCache`): a brand-new file gets the magic when
+    the header is written at flush (the three `WriteEncryptedHeader` call sites record `true` in the
+    memo), a legacy plaintext file stays plaintext, and a whole-file replacement clears the memo together
+    with the cached handles in `InvalidateFileHandles` (the hook the overflow arena, fixed-width migration
+    and AppendOnly compaction already call).
+  - Probe: 10k point reads (encrypted, 100k rows, reused parameter dictionary): **108-127 ms -> 87-102
+    ms** (~15-20 %), 1,030 B/read unchanged.
+- Pre-existing observation (NOT introduced here; reproduced on HEAD with the memo stashed): within one
+  Database instance, `DROP TABLE t` followed by `CREATE TABLE t` + inserts makes a point read answer the
+  OLD row -- the cached read handle (opened with FileShare.Delete) keeps the deleted file alive and DROP
+  does not invalidate it. Two candidate canaries written for this slice were removed again: the
+  drop/recreate one fails on HEAD too, and the legacy-plaintext-reopen one fails because a database
+  created with `NoEncryptMode=true` cannot be reopened in encrypted mode at all
+  (`DatabasePasswordIncorrectException` on the metadata).
+- Tests: `PkPointReadFastPathTests` 4/4 green unchanged.
+- Full suite on the final binary: 5,248 total, 0 failed, 0 errors, 1 skipped (381 s).
+- NEXT: the quiet-box 8-rep runs for quotable charts; READ sits at 0.70-0.77x with the row materialisation
+  (dictionary + strings, ~1 KB/read) now the dominant cost; INSERT 0.95x (0.91-0.98); UPDATE and DELETE
+  are ahead (1.03-1.77x and 1.13-1.56x).
+

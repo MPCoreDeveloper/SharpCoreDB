@@ -96,6 +96,12 @@ public partial class Storage
     // repeated File.Exists + header-read stat on every AppendBytes call — the hot path.
     private readonly ConcurrentDictionary<string, bool> _encryptModeCache = new(StringComparer.OrdinalIgnoreCase);
 
+    // CRUD parity READ slice (session 123): memo of the 8-byte encrypted-table magic probe, which is a pread
+    // on every encrypted-mode record read. Same lifetime rule as _encryptModeCache: a new file is created
+    // with the magic (the three WriteEncryptedHeader call sites set the entry), a legacy plaintext file stays
+    // plaintext, and a whole-file replacement clears the entry in InvalidateFileHandles.
+    private readonly ConcurrentDictionary<string, bool> _encryptedHeaderCache = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>
     /// PERF (U4, 2026-12-16): last path decided by <see cref="ShouldEncryptWrites"/>. The write loops hit one
     /// table file repeatedly (the append-only UPDATE/DELETE path calls this once per record), so a
@@ -423,6 +429,25 @@ public partial class Storage
     /// </remarks>
     private bool FileHasEncryptedHeader(string path)
     {
+        // CRUD parity READ slice (session 123): the 8-byte magic probe is a pread (~2 us on the dev box --
+        // measured 1.9-2.4 us per RandomAccess.Read -- a quarter of a SQL point read) and the answer is
+        // stable for the lifetime of this Storage instance, exactly like the per-path write decision in
+        // ShouldEncryptWrites: a brand-new file gets the magic when the header is written at flush (the three
+        // WriteEncryptedHeader call sites record the memo), a legacy plaintext file stays plaintext forever,
+        // and a whole-file replacement clears both the cached handles and this memo in
+        // InvalidateFileHandles.
+        if (_encryptedHeaderCache.TryGetValue(path, out var cached))
+        {
+            return cached;
+        }
+
+        bool result = ProbeEncryptedHeader(path);
+        _encryptedHeaderCache[path] = result;
+        return result;
+    }
+
+    private bool ProbeEncryptedHeader(string path)
+    {
         try
         {
             Span<byte> header = stackalloc byte[PersistenceConstants.EncryptedTableMagicLength];
@@ -604,6 +629,9 @@ public partial class Storage
         {
             writeHandle.Dispose();
         }
+
+        // The file behind this path was replaced: the memoised header state belongs to the old file.
+        _encryptedHeaderCache.TryRemove(path, out _);
     }
 
     /// <inheritdoc />
@@ -680,6 +708,7 @@ public partial class Storage
         if (position == 0 && encryptWrites)
         {
             WriteEncryptedHeader(fs);
+            _encryptedHeaderCache[path] = true;
             position = fs.Position;
         }
 
@@ -1497,6 +1526,7 @@ public partial class Storage
             if (positions[i] == 0 && encryptWrites)
             {
                 WriteEncryptedHeader(fs);
+                _encryptedHeaderCache[path] = true;
                 positions[i] = fs.Position;
             }
 
@@ -1559,6 +1589,7 @@ public partial class Storage
                 if (headerPendingFiles.Contains(path))
                 {
                     WriteEncryptedHeader(fs);
+                    _encryptedHeaderCache[path] = true;
                     headerPendingFiles.Remove(path);
                 }
 

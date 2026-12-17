@@ -215,6 +215,9 @@ After this review the owner authorized starting the plan's first slice on branch
   - `Storage.ReadBytesFrom` fetches a small record (<= 508 B payload) with one pread into a stack buffer and
     decrypts straight into the returned array (one syscall + one allocation instead of two of each).
   - Probe: 10k point reads **1,446 -> 1,030 B/read**, 140-153 -> 108-127 ms.
+  - Header probe memo: `FileHasEncryptedHeader` (an 8-byte pread, measured 1.9-2.4 us on the dev box) is
+    memoised per path and invalidated in `InvalidateFileHandles`; the three header-write sites record
+    `true`. Probe: 10k point reads **108-127 -> 87-102 ms** (~15-20 %).
   - Harness: the SQLite READ arm now reads all six column values per row (`reader.Read()` alone never
     touches a column value) and the SharpCoreDB READ arm reuses one re-bound parameter dictionary.
   - Canaries: `PkPointReadFastPathTests` (4).
