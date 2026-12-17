@@ -5086,32 +5086,53 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         IOrderedEnumerable<(Dictionary<string, object> Output, List<Dictionary<string, object>> Rows, Dictionary<string, object> Lookup)>? ordered = null;
         foreach (var item in orderBy.Items)
         {
-            Func<(Dictionary<string, object> Output, List<Dictionary<string, object>> Rows, Dictionary<string, object> Lookup), object?> key;
-            if (item.OrdinalPosition is int position)
-            {
-                key = entry => position >= 1 && position <= entry.Output.Count ? entry.Output.ElementAt(position - 1).Value : null;
-            }
-            else if (item.Expression is { } expression && TryReadAggregateCall(expression, out var aggregate))
-            {
-                key = entry => EvaluateAggregate(aggregate, entry.Rows);
-            }
-            else if (item.Node is { } node)
-            {
-                // ORDER BY CASE WHEN COUNT(*) > 1 … END: the expression over the group, its aggregates over the group's rows.
-                key = entry => WithAggregateGroup(entry.Rows, () => EvaluateExpression(node, entry.Lookup));
-            }
-            else
-            {
-                var select = OrderKeySelector(item);
-                key = entry => select(entry.Lookup);
-            }
-
-            ordered = ordered is null
-                ? item.IsAscending ? keyed.OrderBy(key, comparer) : keyed.OrderByDescending(key, comparer)
-                : item.IsAscending ? ordered.ThenBy(key, comparer) : ordered.ThenByDescending(key, comparer);
+            ordered = SortBy(ordered, keyed, GroupOrderKey(item), item.IsAscending, comparer);
         }
 
         return [.. ordered!.Select(static entry => entry.Output)];
+    }
+
+    /// <summary>
+    /// The sort key of one ORDER BY item over an aggregating SELECT's groups: a position reads the output, an aggregate
+    /// call is computed over the group's rows, an expression (ORDER BY CASE WHEN COUNT(*) > 1 … END) is evaluated with its
+    /// aggregates over the group's rows, and anything else is read from the group's output over its first row.
+    /// </summary>
+    private Func<(Dictionary<string, object> Output, List<Dictionary<string, object>> Rows, Dictionary<string, object> Lookup), object?> GroupOrderKey(
+        OrderByItem item)
+    {
+        if (item.OrdinalPosition is int position)
+        {
+            return entry => position >= 1 && position <= entry.Output.Count ? entry.Output.ElementAt(position - 1).Value : null;
+        }
+
+        if (item.Expression is { } expression && TryReadAggregateCall(expression, out var aggregate))
+        {
+            return entry => EvaluateAggregate(aggregate, entry.Rows);
+        }
+
+        if (item.Node is { } node)
+        {
+            return entry => WithAggregateGroup(entry.Rows, () => EvaluateExpression(node, entry.Lookup));
+        }
+
+        var select = OrderKeySelector(item);
+        return entry => select(entry.Lookup);
+    }
+
+    /// <summary>Orders <paramref name="source"/> by <paramref name="key"/>, after the keys already in <paramref name="ordered"/>.</summary>
+    private static IOrderedEnumerable<T> SortBy<T>(
+        IOrderedEnumerable<T>? ordered,
+        IEnumerable<T> source,
+        Func<T, object?> key,
+        bool ascending,
+        IComparer<object?> comparer)
+    {
+        if (ordered is null)
+        {
+            return ascending ? source.OrderBy(key, comparer) : source.OrderByDescending(key, comparer);
+        }
+
+        return ascending ? ordered.ThenBy(key, comparer) : ordered.ThenByDescending(key, comparer);
     }
 
     /// <summary>
@@ -5428,32 +5449,31 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     /// <returns>The matching branch's value.</returns>
     private object? EvaluateCase(CaseExpressionNode node, Dictionary<string, object> row)
     {
-        if (node.Operand is not null)
+        var matched = node.Operand is null
+            ? node.Whens.Find(when => EvaluateCondition(when.Condition, row))
+            : MatchSimpleCase(node, row);
+        if (matched is not null)
         {
-            // A NULL equals nothing, so CASE NULL WHEN NULL … takes the ELSE, as in SQLite.
-            var operand = EvaluateExpression(node.Operand, row);
-            foreach (var when in node.Whens)
-            {
-                if (operand is not null and not DBNull &&
-                    EvaluateExpression(when.Condition, row) is { } candidate and not DBNull &&
-                    SqlParser.AreValuesEqual(operand, candidate))
-                {
-                    return EvaluateExpression(when.Result, row);
-                }
-            }
-        }
-        else
-        {
-            foreach (var when in node.Whens)
-            {
-                if (EvaluateCondition(when.Condition, row))
-                {
-                    return EvaluateExpression(when.Result, row);
-                }
-            }
+            return EvaluateExpression(matched.Result, row);
         }
 
         return node.Else is null ? null : EvaluateExpression(node.Else, row);
+    }
+
+    /// <summary>
+    /// The first WHEN of a simple CASE whose value equals the operand, or null. A NULL equals nothing, so
+    /// CASE NULL WHEN NULL … takes the ELSE, as in SQLite.
+    /// </summary>
+    private CaseWhenNode? MatchSimpleCase(CaseExpressionNode node, Dictionary<string, object> row)
+    {
+        var operand = EvaluateExpression(node.Operand!, row);
+        if (operand is null or DBNull)
+        {
+            return null;
+        }
+
+        return node.Whens.Find(when => EvaluateExpression(when.Condition, row) is { } candidate and not DBNull &&
+                                       SqlParser.AreValuesEqual(operand, candidate));
     }
 
     /// <summary>
@@ -5656,29 +5676,26 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         var comparer = Comparer<object?>.Create(CompareValues);
         IOrderedEnumerable<Dictionary<string, object>>? ordered = null;
 
-        for (int i = 0; i < orderBy.Items.Count; i++)
+        foreach (var item in orderBy.Items)
         {
-            var item = orderBy.Items[i];
-            var key = rowsAreProjected && item.OrdinalPosition is int position
-                ? row => position >= 1 && position <= row.Count ? row.ElementAt(position - 1).Value : null
-                : item.Node is { } node
-                    ? row => EvaluateExpression(node, row)
-                    : OrderKeySelector(item);
-            if (i == 0)
-            {
-                ordered = item.IsAscending
-                    ? rows.OrderBy(key, comparer)
-                    : rows.OrderByDescending(key, comparer);
-            }
-            else
-            {
-                ordered = item.IsAscending
-                    ? ordered.ThenBy(key, comparer)
-                    : ordered.ThenByDescending(key, comparer);
-            }
+            ordered = SortBy(ordered, rows, RowOrderKey(item, rowsAreProjected), item.IsAscending, comparer);
         }
 
-        return [.. ordered];
+        return [.. ordered!];
+    }
+
+    /// <summary>
+    /// The sort key of one ORDER BY item over rows: a position over projected rows reads that column, an expression of the
+    /// statement (ORDER BY CASE … END) is evaluated for the row, and anything else is the item's column or scalar text.
+    /// </summary>
+    private Func<Dictionary<string, object>, object?> RowOrderKey(OrderByItem item, bool rowsAreProjected)
+    {
+        if (rowsAreProjected && item.OrdinalPosition is int position)
+        {
+            return row => position >= 1 && position <= row.Count ? row.ElementAt(position - 1).Value : null;
+        }
+
+        return item.Node is { } node ? row => EvaluateExpression(node, row) : OrderKeySelector(item);
     }
 
     /// <summary>The sort key of an ORDER BY item: its expression's value (<c>LENGTH(name)</c>), else the column's.</summary>
