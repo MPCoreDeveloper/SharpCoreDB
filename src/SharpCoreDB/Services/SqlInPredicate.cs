@@ -41,7 +41,11 @@ internal static class SqlInPredicate
     /// <param name="Columns">The normalized column names (1 for scalar, N for a tuple).</param>
     /// <param name="Rows">The candidate value rows; each row has exactly <see cref="Columns"/> entries.</param>
     /// <param name="Negated">True when the clause is <c>NOT IN</c>.</param>
-    public readonly record struct ParsedInPredicate(string[] Columns, List<string[]> Rows, bool Negated)
+    /// <param name="HasNull">
+    /// True when the list holds a NULL item (<c>id IN (1, NULL)</c>). The item is not in <see cref="Rows"/>: it matches
+    /// no value, and it makes a row with no match UNKNOWN instead of false.
+    /// </param>
+    public readonly record struct ParsedInPredicate(string[] Columns, List<string[]> Rows, bool Negated, bool HasNull = false)
     {
         public bool IsScalar => Columns.Length == 1;
     }
@@ -74,13 +78,13 @@ internal static class SqlInPredicate
             return false;
         }
 
-        var rows = ParseValueRows(listPart);
-        if (rows.Count == 0)
+        var rows = ParseValueRows(listPart, columns.Length == 1, out bool hasNull);
+        if (rows.Count == 0 && !hasNull)
         {
             return false;
         }
 
-        parsed = new ParsedInPredicate(columns, rows, negated);
+        parsed = new ParsedInPredicate(columns, rows, negated, hasNull);
         return true;
     }
 
@@ -147,28 +151,40 @@ internal static class SqlInPredicate
     }
 
     /// <summary>
-    /// Evaluates IN / NOT IN for a WHERE clause with SQL's three-valued logic: a NULL subject makes both
-    /// <c>col IN (…)</c> and <c>col NOT IN (…)</c> UNKNOWN, so the row is not returned either way. This is where
-    /// <c>age NOT IN (30)</c> used to keep the NULL row (<see cref="IsMatch(Dictionary{string, object}, ParsedInPredicate)"/>
-    /// reports "no match" for a NULL, and the negation turned that into a match). Only the scalar case is
-    /// special-cased; a tuple predicate keeps the previous behaviour so a NULL slot there cannot change a result.
+    /// Evaluates IN / NOT IN for a WHERE clause with SQL's three-valued logic, keeping the row only when the
+    /// predicate is true. See <see cref="Evaluate"/>.
     /// </summary>
     /// <param name="row">The row to test.</param>
     /// <param name="parsed">The parsed predicate.</param>
     /// <returns>True when the WHERE clause keeps the row.</returns>
-    public static bool MatchesWhere(Dictionary<string, object> row, ParsedInPredicate parsed)
+    public static bool MatchesWhere(Dictionary<string, object> row, ParsedInPredicate parsed) =>
+        Evaluate(row, parsed) == true;
+
+    /// <summary>
+    /// Evaluates IN / NOT IN with SQL's three-valued logic, as SQLite does: <c>x IN (…)</c> is true on a match,
+    /// otherwise UNKNOWN when <c>x</c> or a list item is NULL, otherwise false; <c>NOT IN</c> negates that, and UNKNOWN
+    /// stays UNKNOWN. <see cref="IsMatch(Dictionary{string, object}, ParsedInPredicate)"/> reports "no match" for a
+    /// NULL, and the negation turned that into a match: <c>age NOT IN (30)</c> kept the NULL row, and
+    /// <c>id NOT IN (1, NULL)</c> kept every row but 1. Only the scalar case is three-valued; a tuple predicate keeps
+    /// the previous behaviour so a NULL slot there cannot change a result.
+    /// </summary>
+    /// <param name="row">The row to test.</param>
+    /// <param name="parsed">The parsed predicate.</param>
+    /// <returns><c>true</c> or <c>false</c>, or <c>null</c> when the predicate is UNKNOWN for the row.</returns>
+    public static bool? Evaluate(Dictionary<string, object> row, ParsedInPredicate parsed)
     {
-        if (parsed.IsScalar)
+        if (parsed.IsScalar &&
+            (!row.TryGetValue(parsed.Columns[0], out var value) || value is null or DBNull))
         {
-            var column = parsed.Columns[0];
-            if (!row.TryGetValue(column, out var value) || value is null or DBNull)
-            {
-                return false;
-            }
+            return null;
         }
 
-        var matched = IsMatch(row, parsed);
-        return parsed.Negated ? !matched : matched;
+        if (IsMatch(row, parsed))
+        {
+            return !parsed.Negated;
+        }
+
+        return parsed.HasNull ? null : parsed.Negated;
     }
 
     /// <summary>
@@ -275,6 +291,15 @@ internal static class SqlInPredicate
     public static bool IsUnknown(Dictionary<string, object> row, string condition)
     {
         var text = StripOuterParentheses(condition.Trim());
+
+        // An IN predicate meets a NULL in its subject or its list: NOT name IN ('ab') kept the row whose name is NULL.
+        // Only a whole single predicate: in a = 1 OR b IN (2) the pattern would read "a = 1 OR b" as the column.
+        if (IsSinglePredicate(text) && !TryParseNot(text, out _) &&
+            TryParsePredicate(text, out var inPredicate) && inPredicate.IsScalar)
+        {
+            return Evaluate(row, inPredicate) is null;
+        }
+
         if (TryParseNot(text, out var negated))
         {
             return IsUnknown(row, negated);
@@ -541,8 +566,9 @@ internal static class SqlInPredicate
     /// Parses the value-list part of an IN predicate (the content between the outer parentheses)
     /// into rows of values. Handles bare lists, SQLite <c>VALUES</c> rows and tuple rows.
     /// </summary>
-    private static List<string[]> ParseValueRows(string listPart)
+    private static List<string[]> ParseValueRows(string listPart, bool scalar, out bool hasNull)
     {
+        hasNull = false;
         var list = listPart.Trim();
 
         // SQLite-style: IN (VALUES (v1), (v2)) — drop the keyword, keep the rows.
@@ -557,6 +583,13 @@ internal static class SqlInPredicate
             var t = item.Trim();
             if (t.Length == 0)
             {
+                continue;
+            }
+
+            // A bare NULL item, or a one-value row (NULL) from VALUES, is SQL NULL: it equals nothing, not the text 'NULL'.
+            if (scalar && (IsNullLiteral(t) || (t.StartsWith('(') && t.EndsWith(')') && IsNullLiteral(t[1..^1]))))
+            {
+                hasNull = true;
                 continue;
             }
 
@@ -576,6 +609,13 @@ internal static class SqlInPredicate
 
         return rows;
     }
+
+    private static bool IsNullLiteral(string item) =>
+        item.Trim().Equals("NULL", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True when <paramref name="text"/> holds no top-level <c>AND</c> or <c>OR</c>.</summary>
+    private static bool IsSinglePredicate(string text) =>
+        SplitTopLevelLogical(text, "OR").Count == 1 && SplitTopLevelLogical(text, "AND").Count == 1;
 
     /// <summary>
     /// Splits <paramref name="text"/> on commas that are at the top level: a comma inside a string literal,
