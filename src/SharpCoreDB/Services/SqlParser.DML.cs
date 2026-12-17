@@ -2403,7 +2403,7 @@ public partial class SqlParser
             // Build condition from ON clause (e.g. "p.order_id = o.id"); without one, every pair matches.
             var condition = onClause.Length == 0
                 ? static (Dictionary<string, object> _, Dictionary<string, object> _) => true
-                : BuildOnCondition(onClause);
+                : BuildOnCondition(onClause, currentAlias, joinAlias);
 
             // Execute the join. The type is compared by prefix: the ON-clause pattern above accepts `LEFT OUTER`,
             // `RIGHT OUTER` and `FULL OUTER` as well as the bare keywords.
@@ -2848,13 +2848,30 @@ public partial class SqlParser
     /// Supports composite key joins with conjunctions, e.g.
     /// "o.TenantId = o1.TenantId AND o.OrderNumber = o1.OrderNumber".
     /// Orientation-agnostic: each predicate is evaluated in both left/right directions.
+    /// Any other condition (<c>b.v &lt;&gt; 'p'</c>, <c>a.id &lt; b.aid</c>, LIKE, IN, OR, parentheses, arithmetic,
+    /// functions) is answered by the shared scalar evaluator over the pair's columns, as SQLite answers it.
     /// </summary>
-    private static Func<Dictionary<string, object>, Dictionary<string, object>, bool> BuildOnCondition(string onClause)
+    /// <param name="onClause">The ON condition.</param>
+    /// <param name="leftAlias">The left rows' alias, or <see langword="null"/> when their keys are already qualified.</param>
+    /// <param name="rightAlias">The right rows' alias.</param>
+    private static Func<Dictionary<string, object>, Dictionary<string, object>, bool> BuildOnCondition(
+        string onClause, string? leftAlias, string rightAlias)
     {
-        var predicates = System.Text.RegularExpressions.Regex
-            .Split(onClause, @"\s+AND\s+", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1))
+        // Split on AND outside quotes and parentheses: 'x AND y' is one value. The regex split cut a literal holding AND.
+        var parts = SqlInPredicate.SplitTopLevelLogical(onClause, "AND")
             .Select(static part => part.Trim())
             .Where(static part => part.Length > 0)
+            .ToList();
+
+        // Only `operand = operand` conjunctions are answered by the comparison below. Anything else was refused
+        // ("Invalid ON clause": <>, <, LIKE, IN, functions) or misread as an equality and matched nothing (OR,
+        // parentheses, arithmetic: `a.id = b.aid OR b.v = 'q'` compared a.id with "b.aid OR b.v = 'q'").
+        if (parts.Count == 0 || !parts.TrueForAll(IsSimpleOnEquality))
+        {
+            return BuildEvaluatedOnCondition(onClause, leftAlias, rightAlias);
+        }
+
+        var predicates = parts
             .Select(part =>
             {
                 var eqParts = part.Split('=', 2);
@@ -2905,6 +2922,85 @@ public partial class SqlParser
             }
 
             return true;
+        };
+    }
+
+    /// <summary>
+    /// Whether an ON conjunct is <c>operand = operand</c>, each side a column reference or a literal: the shape the
+    /// comparison in <see cref="BuildOnCondition"/> answers.
+    /// </summary>
+    private static bool IsSimpleOnEquality(string part)
+    {
+        int equals = -1;
+        for (int i = 0; i < part.Length; i++)
+        {
+            char c = part[i];
+            if (c is '\'' or '"' or '`' or '[')
+            {
+                int end = c == '\'' ? SqlLiteralScanner.SkipLiteral(part, i) : part.IndexOf(c == '[' ? ']' : c, i + 1) + 1;
+                if (end <= 0)
+                {
+                    return false;
+                }
+
+                i = end - 1;
+                continue;
+            }
+
+            if (c is '<' or '>' or '!' or '(' or ')')
+            {
+                return false;
+            }
+
+            if (c == '=')
+            {
+                if (equals >= 0)
+                {
+                    return false;
+                }
+
+                equals = i;
+            }
+        }
+
+        return equals > 0 &&
+               IsSimpleOnOperand(part[..equals].Trim()) &&
+               IsSimpleOnOperand(part[(equals + 1)..].Trim());
+    }
+
+    private static bool IsSimpleOnOperand(string operand) =>
+        operand.Length > 0 &&
+        (IsLiteralProjection(operand) ||
+         System.Text.RegularExpressions.Regex.IsMatch(
+             operand, @"^(?:(?:\w+|""[^""]+""|`[^`]+`|\[[^\]]+\])\.)?(?:\w+|""[^""]+""|`[^`]+`|\[[^\]]+\])$",
+             System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1)));
+
+    /// <summary>
+    /// An ON condition answered by the shared scalar evaluator over one row holding both sides' columns, qualified by
+    /// their aliases (<c>a.id</c>, <c>b.v</c>): comparisons, LIKE, IN, IS, BETWEEN, AND, OR, NOT, arithmetic and functions.
+    /// </summary>
+    private static Func<Dictionary<string, object>, Dictionary<string, object>, bool> BuildEvaluatedOnCondition(
+        string onClause, string? leftAlias, string rightAlias)
+    {
+        if (!SqlScalarExpression.TryParse(onClause, out var predicate))
+        {
+            throw new InvalidOperationException($"Invalid ON clause: {onClause}");
+        }
+
+        return (leftRow, rightRow) =>
+        {
+            var pair = new Dictionary<string, object>(leftRow.Count + rightRow.Count);
+            foreach (var (key, value) in leftRow)
+            {
+                pair[leftAlias is null || key.Contains('.') ? key : leftAlias + "." + key] = value;
+            }
+
+            foreach (var (key, value) in rightRow)
+            {
+                pair[rightAlias + "." + key] = value;
+            }
+
+            return SqlBooleanValue.IsTrue(SqlScalarExpression.Evaluate(predicate, pair));
         };
     }
 
