@@ -293,8 +293,9 @@ internal static class SqlInPredicate
         var text = StripOuterParentheses(condition.Trim());
 
         // An IN predicate meets a NULL in its subject or its list: NOT name IN ('ab') kept the row whose name is NULL.
-        // Only a whole single predicate: in a = 1 OR b IN (2) the pattern would read "a = 1 OR b" as the column.
-        if (IsSinglePredicate(text) && !TryParseNot(text, out _) &&
+        // Only a whole single predicate over a column: in a = 1 OR b IN (2) the pattern would read "a = 1 OR b" as the
+        // column, and upper(name) IN ('AB') is no column lookup, so its row would read as NULL.
+        if (IsSinglePredicate(text) && !TryParseNot(text, out _) && IsColumnInPredicate(text) &&
             TryParsePredicate(text, out var inPredicate) && inPredicate.IsScalar)
         {
             return Evaluate(row, inPredicate) is null;
@@ -612,6 +613,13 @@ internal static class SqlInPredicate
 
     private static bool IsNullLiteral(string item) =>
         item.Trim().Equals("NULL", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True when <paramref name="text"/> is <c>column [NOT] IN (…)</c> with a bare or quoted column on the left.</summary>
+    private static bool IsColumnInPredicate(string text)
+    {
+        var match = InConditionPattern.Match(text);
+        return match.Success && SimpleColumnPattern.IsMatch(match.Groups[1].Value.Trim());
+    }
 
     /// <summary>True when <paramref name="text"/> holds no top-level <c>AND</c> or <c>OR</c>.</summary>
     private static bool IsSinglePredicate(string text) =>
