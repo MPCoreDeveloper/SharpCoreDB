@@ -7086,3 +7086,26 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   default-layout change is an owner decision. INSERT/READ/parser allocation candidates from this campaign are
   closed; owner-only items unchanged.
 
+### 2026-12-17 (session 116) — API stability gate: PackageValidation on the core package
+
+- Session: 116 — continue with the next open technical audit item: API stability tooling (§5.1 of
+  `NET11_C15_AUDIT.md`; no ApiCompat/PublicApiAnalyzers/PackageValidation existed in the repo).
+- Changed (`src/SharpCoreDB/SharpCoreDB.csproj`): option 2 of §5.1, scoped to the core package first —
+  `<EnablePackageValidation>true</EnablePackageValidation>` and
+  `<PackageValidationBaselineVersion>2.3.11</PackageValidationBaselineVersion>`. Validation ships with the
+  .NET SDK (no new package reference) and runs during `dotnet pack`, which the `ci.yml` pack job executes on
+  every `push` to `master`.
+- Verification: `dotnet pack -c Release src/SharpCoreDB/SharpCoreDB.csproj --no-restore -o <temp>` with the
+  stale local `bin/Release/net11.0/<rid>` output dirs moved aside produced `SharpCoreDB.2.3.12.nupkg` and
+  `SharpCoreDB.2.3.12.snupkg` with **no ApiCompat errors** against the 2.3.11 baseline (current API is additive
+  vs 2.3.11). The gate is active: a local pack that picked up the old RID-specific DLLs failed with
+  CP0001/CP0002/CP0003 (missing types/members and `0.0.0.0` assembly version on stale RID outputs); clean
+  checkouts have no such outputs and pack only `lib/net11.0`.
+- Tests: csproj/package-metadata only; no runtime code changed. Session-115 full suite (5,216 / 0 failed / 0
+  errors / 1 skipped) and gate (PASSED, 8/8 capability ok) stand; PR CI runs the full suite on this branch.
+- Docs: `docs/net11/NET11_C15_AUDIT.md` row 41, §5.1 status and new §8.14; `NET11_C15_PERFORMANCE_PLAN.md`
+  status log.
+- NEXT: roll out package validation (and/or PublicApiAnalyzers with `PublicAPI.Shipped/Unshipped.txt`) to the
+  remaining shipping packages once the core gate is stable; the O(n) legacy JSON rewrite remains an owner
+  layout decision; owner-only items unchanged.
+

@@ -67,6 +67,12 @@
     <!-- Visual Studio: Enable "Pack" command to create multi-RID package -->
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+
+    <!-- API compatibility gate (docs/net11/NET11_C15_AUDIT.md §5.1): dotnet pack compares the current
+         public API against the previous published package and fails on a breaking change. Start on the
+         core package only; roll out to the other shipping packages once this proves stable. -->
+    <EnablePackageValidation>true</EnablePackageValidation>
+    <PackageValidationBaselineVersion>2.3.11</PackageValidationBaselineVersion>
     
     <!-- Platform-specific optimizations -->
     <Optimize>true</Optimize>
