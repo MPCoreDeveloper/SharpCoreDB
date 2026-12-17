@@ -273,7 +273,8 @@ public partial class SqlParser
         }
 
         // A quoted function name ("COUNT"(*), [upper](name)) is a call, as in SQLite: written bare for every reader below.
-        if (parts[0].Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
+        if (parts[0].Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase) ||
+            parts[0].Equals("WITH", StringComparison.OrdinalIgnoreCase))
         {
             var unquoted = SqlFunctionNames.UnquoteFunctionNames(sql);
             if (!ReferenceEquals(unquoted, sql))
@@ -293,9 +294,17 @@ public partial class SqlParser
         }
 
         // ─── WITH [RECURSIVE] CTE ─────────────────────────────────────────
+        // Parsed in full and run by the AST executor: any number of CTEs, each a SELECT or a set operation, recursive
+        // ones included, read by the outer query and its subqueries like tables. The regex handler this replaces read
+        // one CTE with a column list and could not read a table.
         if (parts[0].Equals("WITH", StringComparison.OrdinalIgnoreCase))
         {
-            return ExecuteWithCte(sql);
+            if (ParseStrictWithEnhancedParser(sql) is not WithNode with)
+            {
+                throw new SqlSyntaxException($"Cannot parse SQL statement: expected a query after WITH: {sql}", sql);
+            }
+
+            return new AstExecutor(this.tables, noEncrypt).ExecuteWith(with);
         }
 
         if (string.Equals(parts[0], SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
@@ -3978,6 +3987,16 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     /// <summary>The group a HAVING condition is being evaluated for, so an aggregate call in it reads that group.</summary>
     private List<Dictionary<string, object>>? _aggregateGroup;
 
+    /// <summary>
+    /// The common table expressions in scope, by name: their rows (bare column names) and their columns. A CTE is read
+    /// before a table of the same name, as in SQLite.
+    /// </summary>
+    private readonly Dictionary<string, (List<Dictionary<string, object>> Rows, List<string> Columns)> _commonTables =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The most rows a recursive CTE may produce before it is refused as unbounded.</summary>
+    internal const int MaxRecursiveRows = 1_000_000;
+
     public AstExecutor(Dictionary<string, ITable> tables, bool noEncrypt, Dictionary<string, object?>? parameters = null)
     {
         _tables = tables ?? throw new ArgumentNullException(nameof(tables));
@@ -4108,6 +4127,257 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     /// Executes a set operation (UNION, UNION ALL, INTERSECT, EXCEPT) and returns the combined results.
     /// </summary>
     public List<Dictionary<string, object>> ExecuteSetOperation(SetOperationNode setOp) => ExecuteSetOperation(setOp, outerRow: null);
+
+    /// <summary>
+    /// Executes a statement with a WITH clause: each common table expression is evaluated in order (a later one, and the
+    /// outer query with its subqueries, reads the earlier ones by name), then the outer query.
+    /// </summary>
+    /// <param name="with">The statement.</param>
+    /// <returns>The outer query's rows.</returns>
+    public List<Dictionary<string, object>> ExecuteWith(WithNode with)
+    {
+        ArgumentNullException.ThrowIfNull(with);
+
+        foreach (var cte in with.CommonTableExpressions)
+        {
+            // A CTE that reads its own name is recursive with or without the RECURSIVE keyword, as in SQLite.
+            var rows = ReadsTable(cte.Query, cte.Name)
+                ? EvaluateRecursiveCte(cte)
+                : NameCteColumns(cte, ExecuteQuery(cte.Query));
+            _commonTables[cte.Name] = (rows, CteColumns(cte, rows));
+        }
+
+        return ExecuteQuery(with.OuterQuery);
+    }
+
+    private List<Dictionary<string, object>> ExecuteQuery(SqlNode query) => query switch
+    {
+        SelectNode select => ExecuteSelect(select),
+        SetOperationNode setOperation => ExecuteSetOperation(setOperation),
+        _ => throw new InvalidOperationException($"A {query.GetType().Name} is not a query."),
+    };
+
+    /// <summary>Whether a SELECT or one arm of a set operation reads <paramref name="name"/> in its FROM or a JOIN.</summary>
+    private static bool ReadsTable(SqlNode query, string name) => query switch
+    {
+        SelectNode select => SelectReadsTable(select, name),
+        SetOperationNode setOperation => CteArms(setOperation).Exists(arm => SelectReadsTable(arm.Arm, name)),
+        _ => false,
+    };
+
+    private static bool SelectReadsTable(SelectNode select, string name) =>
+        select.From is { } from &&
+        (string.Equals(from.TableName, name, StringComparison.OrdinalIgnoreCase) ||
+         from.Joins.Exists(join => string.Equals(join.Table.TableName, name, StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>The arms of a set operation, in order, each with the operator that joins it to the arms before it.</summary>
+    private static List<(SetOperationType Operation, SelectNode Arm)> CteArms(SetOperationNode setOperation)
+    {
+        var arms = new List<(SetOperationType Operation, SelectNode Arm)>
+        {
+            (SetOperationType.UnionAll, setOperation.Left),
+            (setOperation.Operation, setOperation.Right),
+        };
+        arms.AddRange(setOperation.FollowingArms);
+        return arms;
+    }
+
+    /// <summary>
+    /// A recursive CTE, evaluated as SQLite evaluates one: the arms that do not read the CTE give the first rows; each
+    /// recursive arm is then run against the rows the previous step added, until a step adds none. With UNION a row
+    /// already produced is not added again (which ends a cycle); with UNION ALL every row is kept. A LIMIT on the CTE's
+    /// query ends the recursion once that many rows are produced.
+    /// </summary>
+    private List<Dictionary<string, object>> EvaluateRecursiveCte(CommonTableExpressionNode cte)
+    {
+        var (compound, arms, firstRecursive) = RecursiveCteArms(cte);
+        bool distinct = arms[firstRecursive].Operation == SetOperationType.Union;
+
+        var result = NameCteColumns(cte, ExecuteAnchorArms(arms, firstRecursive));
+        var columns = CteColumns(cte, result);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        if (distinct)
+        {
+            result = result.FindAll(row => seen.Add(SqlParser.DistinctRowKey(row)));
+        }
+
+        int? wanted = compound.Limit + (compound.Offset ?? 0);
+        var step = result;
+        while (step.Count > 0 && (wanted is null || result.Count < wanted))
+        {
+            _commonTables[cte.Name] = (step, columns);
+            step = ExecuteRecursiveArms(arms, firstRecursive, columns);
+            if (distinct)
+            {
+                step = step.FindAll(row => seen.Add(SqlParser.DistinctRowKey(row)));
+            }
+
+            result.AddRange(step);
+            if (result.Count > MaxRecursiveRows)
+            {
+                throw new InvalidOperationException(
+                    $"The recursive common table expression '{cte.Name}' produced more than {MaxRecursiveRows} rows; " +
+                    "end the recursion with a condition in its recursive SELECT or a LIMIT in its query.");
+            }
+        }
+
+        _commonTables.Remove(cte.Name);
+        result = ApplyOrderBy(result, compound.OrderBy, rowsAreProjected: true);
+        return ApplyWindowing(result, compound.Offset, compound.Limit);
+    }
+
+    /// <summary>
+    /// A recursive CTE's set operation, its arms and the index of the first arm that reads the CTE, checked as SQLite
+    /// checks them: the anchor arms come first, every arm after them reads the CTE, and they are joined by UNION or
+    /// UNION ALL.
+    /// </summary>
+    private static (SetOperationNode Compound, List<(SetOperationType Operation, SelectNode Arm)> Arms, int FirstRecursive)
+        RecursiveCteArms(CommonTableExpressionNode cte)
+    {
+        if (cte.Query is not SetOperationNode compound)
+        {
+            throw new InvalidOperationException($"circular reference: {cte.Name}");
+        }
+
+        var arms = CteArms(compound);
+        int firstRecursive = arms.FindIndex(arm => SelectReadsTable(arm.Arm, cte.Name));
+        if (firstRecursive == 0 || arms.Skip(firstRecursive).Any(arm => !SelectReadsTable(arm.Arm, cte.Name)))
+        {
+            throw new InvalidOperationException($"circular reference: {cte.Name}");
+        }
+
+        if (arms[firstRecursive].Operation is not (SetOperationType.Union or SetOperationType.UnionAll))
+        {
+            throw new InvalidOperationException($"recursive aggregate queries not supported: {cte.Name}");
+        }
+
+        return (compound, arms, firstRecursive);
+    }
+
+    /// <summary>The anchor arms' rows, combined by their own operators, under the first arm's column names.</summary>
+    private List<Dictionary<string, object>> ExecuteAnchorArms(
+        List<(SetOperationType Operation, SelectNode Arm)> arms, int firstRecursive)
+    {
+        var rows = ExecuteSelect(arms[0].Arm).ConvertAll(BareRow);
+        var names = rows.Count > 0 ? rows[0].Keys.ToList() : null;
+        foreach (var (operation, arm) in arms.Take(firstRecursive).Skip(1))
+        {
+            var armRows = ExecuteSelect(arm).ConvertAll(BareRow);
+            names ??= armRows.Count > 0 ? armRows[0].Keys.ToList() : null;
+            rows = CombineSetOperation(operation, rows, names is null ? armRows : armRows.ConvertAll(row => RenameByPosition(row, names)));
+        }
+
+        return rows;
+    }
+
+    /// <summary>One step of a recursive CTE: every recursive arm run against the rows the previous step added.</summary>
+    private List<Dictionary<string, object>> ExecuteRecursiveArms(
+        List<(SetOperationType Operation, SelectNode Arm)> arms, int firstRecursive, List<string> columns)
+    {
+        var added = new List<Dictionary<string, object>>();
+        foreach (var (_, arm) in arms.Skip(firstRecursive))
+        {
+            added.AddRange(ExecuteSelect(arm).Select(row => RenameByPosition(BareRow(row), columns)));
+        }
+
+        return added;
+    }
+
+    /// <summary>
+    /// A CTE's rows under its column names: the bare names its query produced, or its column list by position. A column
+    /// list of another length is refused, as SQLite refuses it.
+    /// </summary>
+    private static List<Dictionary<string, object>> NameCteColumns(CommonTableExpressionNode cte, List<Dictionary<string, object>> rows)
+    {
+        var bare = rows.ConvertAll(BareRow);
+        if (cte.ColumnNames.Count == 0)
+        {
+            return bare;
+        }
+
+        if (bare.Count > 0 && bare[0].Count != cte.ColumnNames.Count)
+        {
+            throw new InvalidOperationException(
+                $"table {cte.Name} has {bare[0].Count} values for {cte.ColumnNames.Count} columns");
+        }
+
+        return bare.ConvertAll(row => RenameByPosition(row, cte.ColumnNames));
+    }
+
+    private static List<string> CteColumns(CommonTableExpressionNode cte, List<Dictionary<string, object>> rows) =>
+        cte.ColumnNames.Count > 0 ? cte.ColumnNames
+        : rows.Count > 0 ? [.. rows[0].Keys]
+        : cte.Query is SelectNode select && !select.Columns.Exists(static c => c.IsWildcard)
+            ? select.Columns.ConvertAll(static c => c.Alias ?? c.Name)
+            : [];
+
+    /// <summary>
+    /// The sources of a FROM with joins, in order, each with its alias and the columns it declares: a table's, a CTE's, or a
+    /// derived table's select list. <see langword="null"/> when a source's columns are not known (a set operation, or a
+    /// derived table that selects <c>*</c>).
+    /// </summary>
+    private List<(string Alias, IReadOnlyList<string> Columns)>? StarSources(FromNode from)
+    {
+        var sources = new List<(string Alias, IReadOnlyList<string> Columns)>();
+        foreach (var source in from.Joins.Select(static join => join.Table).Prepend(from))
+        {
+            IReadOnlyList<string>? sourceColumns = source switch
+            {
+                { CompoundSubquery: not null } => null,
+                { Subquery: { } subquery } when !subquery.Columns.Exists(static c => c.IsWildcard) =>
+                    subquery.Columns.ConvertAll(static c => c.Alias ?? c.Name),
+                { Subquery: not null } => null,
+                _ when _commonTables.TryGetValue(source.TableName, out var cte) => cte.Columns,
+                _ when _tables.TryGetValue(source.TableName, out var table) => table.Columns,
+                _ => null,
+            };
+
+            if (sourceColumns is null)
+            {
+                return null;
+            }
+
+            sources.Add((string.IsNullOrWhiteSpace(source.Alias) ? source.TableName : source.Alias, sourceColumns));
+        }
+
+        return sources;
+    }
+
+    /// <summary>A joined row's columns for <c>SELECT *</c>: each source's columns, keyed alias.column, the row id left out.</summary>
+    private static Dictionary<string, object> ProjectStarOverSources(
+        Dictionary<string, object> row, List<(string Alias, IReadOnlyList<string> Columns)> sources)
+    {
+        var output = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (alias, sourceColumns) in sources)
+        {
+            foreach (var column in sourceColumns)
+            {
+                if (column.Equals(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var key = $"{alias}.{column}";
+                output.TryAdd(key, row.TryGetValue(key, out var value) ? value : DBNull.Value);
+            }
+        }
+
+        return output;
+    }
+
+    /// <summary>A row under bare column names (<c>a.id</c> → <c>id</c>), the first of two equal names kept.</summary>
+    private static Dictionary<string, object> BareRow(Dictionary<string, object> row)
+    {
+        var bare = new Dictionary<string, object>(row.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in row)
+        {
+            var dot = key.LastIndexOf('.');
+            var name = (dot >= 0 && dot < key.Length - 1 ? key[(dot + 1)..] : key).Trim('`', '"', '[', ']');
+            bare.TryAdd(name, value);
+        }
+
+        return bare;
+    }
 
     /// <summary>Executes a set operation, its arms seeing <paramref name="outerRow"/> as a correlated subquery's do.</summary>
     /// <param name="setOp">The set operation.</param>
@@ -4256,6 +4526,15 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             leftNameForTemplate = leftAliasForTemplate;
             leftDeclaredColumns = [.. from.Subquery.Columns.Select(static c => c.Alias ?? c.Name)];
         }
+        else if (_commonTables.TryGetValue(from.TableName, out var commonTable))
+        {
+            // A common table expression of the statement's WITH clause, read before a table of the same name.
+            var cteAlias = string.IsNullOrWhiteSpace(from.Alias) ? from.TableName : from.Alias;
+            result = commonTable.Rows.ConvertAll(row => QualifyRow(row, cteAlias, from.TableName));
+            leftAliasForTemplate = cteAlias;
+            leftNameForTemplate = from.TableName;
+            leftDeclaredColumns = commonTable.Columns;
+        }
         else
         {
             if (!_tables.TryGetValue(from.TableName, out var table))
@@ -4298,17 +4577,27 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             var rightTableName = join.Table.TableName;
             var rightAlias = string.IsNullOrWhiteSpace(join.Table.Alias) ? rightTableName : join.Table.Alias;
 
-            if (!_tables.TryGetValue(rightTableName, out var rightTable))
-                throw new InvalidOperationException($"Table '{rightTableName}' does not exist.");
+            List<Dictionary<string, object>> rightRows;
+            Dictionary<string, object> rightNullTemplate;
+            if (_commonTables.TryGetValue(rightTableName, out var rightCommonTable))
+            {
+                rightRows = rightCommonTable.Rows.ConvertAll(r => QualifyRow(r, rightAlias, rightTableName));
+                rightNullTemplate = BuildNullTemplateFor([], rightAlias, rightTableName, rightCommonTable.Columns);
+            }
+            else
+            {
+                if (!_tables.TryGetValue(rightTableName, out var rightTable))
+                    throw new InvalidOperationException($"Table '{rightTableName}' does not exist.");
 
-            var rightRows = rightTable.Select(where: null, orderBy: null, asc: true, _noEncrypt)
-                .Select(r => QualifyRow(r, rightAlias, rightTableName))
-                .ToList();
+                rightRows = rightTable.Select(where: null, orderBy: null, asc: true, _noEncrypt)
+                    .Select(r => QualifyRow(r, rightAlias, rightTableName))
+                    .ToList();
 
-            // Build a null-template for unmatched LEFT/FULL join rows even when the right side
-            // has zero rows, so projection of right alias columns (e.g. v.Id) resolves to NULL
-            // instead of incorrectly falling back to left-side bare columns.
-            var rightNullTemplate = BuildQualifiedNullTemplate(rightTable, rightAlias, rightTableName);
+                // Build a null-template for unmatched LEFT/FULL join rows even when the right side
+                // has zero rows, so projection of right alias columns (e.g. v.Id) resolves to NULL
+                // instead of incorrectly falling back to left-side bare columns.
+                rightNullTemplate = BuildQualifiedNullTemplate(rightTable, rightAlias, rightTableName);
+            }
 
             result = join.Type switch
             {
@@ -4850,6 +5139,15 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     {
         if (columns.Count == 0 || columns.Any(static c => c.IsWildcard))
         {
+            // `SELECT *` over a join: every source's columns once, in FROM and JOIN order, keyed alias.column as the legacy
+            // join path keys them. The joined rows carry each column bare, alias-qualified and table-qualified, and all
+            // three came back, so `SELECT * FROM a JOIN b …` with a subquery, or over a CTE, answered each column 3 times.
+            if (columns is [{ IsWildcard: true, TableAlias: null or "" }] && from is { Joins.Count: > 0 } &&
+                StarSources(from) is { } sources)
+            {
+                return rows.ConvertAll(row => ProjectStarOverSources(row, sources));
+            }
+
             // A derived table's rows carry both the bare and the alias-qualified form of every column, so `SELECT *`
             // over one returned each column twice (`t.name, name, t.kind, kind`) — issue #685 row 6. Project the derived
             // table's own output columns instead. A derived table with joins keeps the row as-is: `*` there legitimately

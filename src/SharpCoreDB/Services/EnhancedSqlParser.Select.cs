@@ -89,62 +89,74 @@ public partial class EnhancedSqlParser
     }
 
     /// <summary>
-    /// Parses WITH [RECURSIVE] cte_name [(col1, col2, ...)] AS (anchor UNION ALL recursive) outer_query.
+    /// Parses <c>WITH [RECURSIVE] name [(columns)] AS [[NOT] MATERIALIZED] (query) [, …] outer_query</c>. Each query may be
+    /// a set operation. Only one CTE, with a column list and a SELECT or UNION body, was read before, and nothing ran the
+    /// node.
     /// </summary>
     private SqlNode ParseWithCte()
     {
+        int start = _position;
         ConsumeKeyword(); // WITH
         bool isRecursive = MatchKeyword("RECURSIVE");
 
-        var cteName = ConsumeIdentifier() ?? "";
+        var ctes = new List<CommonTableExpressionNode>();
+        do
+        {
+            ctes.Add(ParseCommonTableExpression());
+        }
+        while (MatchToken(","));
 
-        // Optional column list
-        List<string> cteColumns = [];
+        var with = new WithNode
+        {
+            Position = start,
+            IsRecursive = isRecursive,
+            OuterQuery = ParseSelectOrSetOperation(),
+        };
+        with.CommonTableExpressions.AddRange(ctes);
+        return with;
+    }
+
+    private CommonTableExpressionNode ParseCommonTableExpression()
+    {
+        var name = ConsumeIdentifier();
+        if (name is null)
+            RecordError("Expected a name for the common table expression");
+
+        List<string> columns = [];
         if (MatchToken("("))
         {
             do
             {
-                var col = ConsumeIdentifier();
-                if (col is not null)
-                    cteColumns.Add(col);
-            } while (MatchToken(","));
+                var column = ConsumeIdentifier();
+                if (column is null)
+                    RecordError("Expected a column name in the common table expression's column list");
+                else
+                    columns.Add(column);
+            }
+            while (MatchToken(","));
+
             if (!MatchToken(")"))
-                RecordError("Expected ) after CTE column list");
+                RecordError("Expected ) after the common table expression's column list");
         }
 
         if (!MatchKeyword("AS"))
-            RecordError("Expected AS after CTE name");
+            RecordError("Expected AS after the common table expression's name");
+
+        // [NOT] MATERIALIZED is a planner hint in SQLite; the answer is the same either way.
+        if (MatchKeyword("NOT") && !MatchKeyword("MATERIALIZED"))
+            RecordError("Expected MATERIALIZED after NOT");
+        else
+            MatchKeyword("MATERIALIZED");
 
         if (!MatchToken("("))
-            RecordError("Expected ( after AS");
+            RecordError("Expected ( before the common table expression's query");
 
-        // Parse anchor SELECT
-        var anchor = ParseSelect(stopBeforeOrderBy: true);
-        SelectNode? recursive = null;
-
-        // Check for UNION ALL (recursive arm)
-        if (MatchKeyword("UNION"))
-        {
-            MatchKeyword("ALL"); // Optional ALL
-            recursive = ParseSelect(stopBeforeOrderBy: true);
-        }
+        var query = ParseSelectOrSetOperation();
 
         if (!MatchToken(")"))
-            RecordError("Expected ) after CTE definition");
+            RecordError("Expected ) after the common table expression's query");
 
-        // Parse outer query
-        var outer = ParseSelectOrSetOperation();
-
-        return new WithRecursiveNode
-        {
-            Position = _position,
-            CteName = cteName,
-            ColumnNames = cteColumns,
-            IsRecursive = isRecursive,
-            AnchorSelect = anchor,
-            RecursiveSelect = recursive,
-            OuterQuery = outer,
-        };
+        return new CommonTableExpressionNode { Name = name ?? string.Empty, ColumnNames = columns, Query = query };
     }
 
     /// <summary>
@@ -817,9 +829,12 @@ public partial class EnhancedSqlParser
 
             if (remaining.TrimStart().StartsWith('('))
             {
+                // Named by its own text, as SQLite names an unaliased expression: two scalar subqueries were both
+                // "(subquery)", so the second overwrote the first and `SELECT (SELECT …), (SELECT …)` had one column.
+                int start = _position + (remaining.Length - remaining.TrimStart().Length);
                 var expr = ParsePrimaryExpression();
                 column.Expression = expr;
-                column.Name = expr is SubqueryExpressionNode ? "(subquery)" : "(expr)";
+                column.Name = _sql[start.._position].Trim();
 
                 if (MatchKeyword("AS"))
                     column.Alias = ConsumeIdentifier();
