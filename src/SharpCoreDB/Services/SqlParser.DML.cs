@@ -108,6 +108,31 @@ public partial class SqlParser
     }
 
     /// <summary>
+    /// A quoted function name (<c>"COUNT"(*)</c>, <c>[upper](name)</c>) is a call, as in SQLite: written bare, and the
+    /// statement split again, for every reader after it.
+    /// </summary>
+    private static void UnquoteFunctionNames(ref string sql, ref string[] parts)
+    {
+        var unquoted = SqlFunctionNames.UnquoteFunctionNames(sql);
+        if (!ReferenceEquals(unquoted, sql))
+        {
+            sql = unquoted;
+            parts = SqlLiteralScanner.SplitStatement(sql);
+        }
+    }
+
+    /// <summary>A statement with a WITH clause, parsed in full and run by <see cref="AstExecutor.ExecuteWith"/>.</summary>
+    private List<Dictionary<string, object>> ExecuteWithStatement(string sql, bool noEncrypt)
+    {
+        if (ParseStrictWithEnhancedParser(sql) is not WithNode with)
+        {
+            throw new SqlSyntaxException($"Cannot parse SQL statement: expected a query after WITH: {sql}", sql);
+        }
+
+        return new AstExecutor(this.tables, noEncrypt).ExecuteWith(with);
+    }
+
+    /// <summary>
     /// Internal method to execute a SQL statement.
     /// ✅ MODERNIZED: Uses C# 15 pattern matching with string equality checking.
     /// </summary>
@@ -300,16 +325,10 @@ public partial class SqlParser
             parameters = null;
         }
 
-        // A quoted function name ("COUNT"(*), [upper](name)) is a call, as in SQLite: written bare for every reader below.
-        if (parts[0].Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase) ||
-            parts[0].Equals("WITH", StringComparison.OrdinalIgnoreCase))
+        bool isWith = parts[0].Equals("WITH", StringComparison.OrdinalIgnoreCase);
+        if (isWith || parts[0].Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
         {
-            var unquoted = SqlFunctionNames.UnquoteFunctionNames(sql);
-            if (!ReferenceEquals(unquoted, sql))
-            {
-                sql = unquoted;
-                parts = SqlLiteralScanner.SplitStatement(sql);
-            }
+            UnquoteFunctionNames(ref sql, ref parts);
         }
 
         // ─── PRAGMA table_info(name) ──────────────────────────────────────
@@ -325,14 +344,9 @@ public partial class SqlParser
         // Parsed in full and run by the AST executor: any number of CTEs, each a SELECT or a set operation, recursive
         // ones included, read by the outer query and its subqueries like tables. The regex handler this replaces read
         // one CTE with a column list and could not read a table.
-        if (parts[0].Equals("WITH", StringComparison.OrdinalIgnoreCase))
+        if (isWith)
         {
-            if (ParseStrictWithEnhancedParser(sql) is not WithNode with)
-            {
-                throw new SqlSyntaxException($"Cannot parse SQL statement: expected a query after WITH: {sql}", sql);
-            }
-
-            return new AstExecutor(this.tables, noEncrypt).ExecuteWith(with);
+            return ExecuteWithStatement(sql, noEncrypt);
         }
 
         if (string.Equals(parts[0], SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
@@ -4332,12 +4346,22 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         return bare.ConvertAll(row => RenameByPosition(row, cte.ColumnNames));
     }
 
-    private static List<string> CteColumns(CommonTableExpressionNode cte, List<Dictionary<string, object>> rows) =>
-        cte.ColumnNames.Count > 0 ? cte.ColumnNames
-        : rows.Count > 0 ? [.. rows[0].Keys]
-        : cte.Query is SelectNode select && !select.Columns.Exists(static c => c.IsWildcard)
+    private static List<string> CteColumns(CommonTableExpressionNode cte, List<Dictionary<string, object>> rows)
+    {
+        if (cte.ColumnNames.Count > 0)
+        {
+            return cte.ColumnNames;
+        }
+
+        if (rows.Count > 0)
+        {
+            return [.. rows[0].Keys];
+        }
+
+        return cte.Query is SelectNode select && !select.Columns.Exists(static c => c.IsWildcard)
             ? select.Columns.ConvertAll(static c => c.Alias ?? c.Name)
             : [];
+    }
 
     /// <summary>
     /// The sources of a FROM with joins, in order, each with its alias and the columns it declares: a table's, a CTE's, or a
