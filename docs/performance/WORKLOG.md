@@ -7813,3 +7813,44 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
 - Still open: quiet-box rerun of the `--pk-default` arm for a timed claim; WSearch restore remains an owner
   action (elevated shell); READ-only lock flake (documented, untouched).
 
+### 2026-12-18 (session 133 follow-up) - quiet box engaged; interleaved A/B; the span decode reverted
+
+- Quiet box: the owner ran `scripts\quiet-machine.ps1 -Apply -BenchTempDir D:\scdb-bench-tmp` elevated;
+  WSearch is now disabled/stopped, SysMain and DiagTrack stopped, `SHARPCOREDB_BENCH_TEMP=D:\scdb-bench-tmp`
+  (user scope). The 5-round check still read 1.01x (rounds 0.64-1.34x, one 615 us outlier); re-run with
+  `-Rounds 7` read **QUIET** twice: exclusion confirmed 1.24x (6/7 rounds >= 1.10x) and 1.33x (7/7 rounds
+  >= 1.10x). Build servers shut down before each gate.
+- First 2x8-rep `--pk-default` runs of the full branch (quiet gate QUIET): READ 0.87x / 0.94x (pooled 16 reps
+  3/16 positive; sign p = 0.021 on the wrong side), INSERT 1.05x / 1.04x -- archives
+  `pk_default_20261218_153510.json`, `..._153523.json`. Worse than the 14:03 baseline (READ 0.99x), so the
+  branch was suspected rather than only the box.
+- Interleaved engine A/B, quiet gate QUIET, 6 pairs x 8 reps with the order alternated, pooled 48 reps per
+  arm; master `ebb54239` built in a worktree (`D:\scdb-bench-wt-base`) against the branch build:
+  - full branch vs master: INSERT engine ops +4.4 % (higher in 6/6 pairs), READ engine ops -4.5 % (lower in
+    5/6 pairs); INSERT cell 1.052x (30/48, p = 0.11), READ cell 0.923x (10/48, p = 0.0001). Master itself
+    read READ 0.966x (14/48) in this session -- the box drifts from the 14:03 run even after passing the gate.
+  - branch minus the inline span decode vs master: INSERT engine ops +6.7 % (higher in 6/6 pairs), READ
+    engine ops **+6.8 %** (higher in 5/6 pairs); INSERT cell **1.054x** (33/48, p = 0.013 -- pooled-rep rule
+    met), READ cell **0.991x** (22/48, p = 0.67 -- parity, +2.8 % on the ratio over the same-session master).
+  - so the inline span decode (`FixedWidthCodec.TryReadVariableSlot` + `Table.DecodeVariablePayload` span
+    overload) cost ~10 % of the READ cell (232.5k -> 260.0k engine ops/s without it) and ~4 % of INSERT, on
+    the harness's own `SELECT * ... WHERE id = @id` shape, even though the temp probe had called it a
+    0.2 us win. Reverted: both files restored to `ebb54239`, canary `FixedWidthInlineDecodeTests` (2) deleted.
+    Not diagnosed why the lower-allocation decode is slower in the harness row-after-INSERT read.
+- Final tree: PK key-string reuse (677 -> 621 B/row, INSERT) and the bare-column projection stay.
+  - Re-run 2x8 `--pk-default` (quiet gate QUIET, archives `pk_default_20261218_154613.json`,
+    `..._154629.json`): INSERT 1.25x / 1.06x, READ 1.04x / 1.27x; pooled 16 reps INSERT median 1.10x
+    (11/16, p = 0.21), READ 1.128x (11/16, p = 0.21). Both runs carry a stalled SQLite rep (run 2 rep 6:
+    SQLite READ 32k ops/s -> the 6.62x pair) and 0.66-6.62x ranges -- record only, not cell figures. The
+    gate's I/O probe passing does not mean 8-rep single-arm runs are stable on this box; the interleaved A/B
+    is the claim.
+- Docs: deep-dive 0.3 rewritten to the final state (kept / tried-and-reverted / A/B table / 2x8 record);
+  NET11_C15 status log follow-up line.
+- Tests after the revert (Release, net11.0 exe): targeted 20 classes **153/153** green (the session's 18
+  classes 144 + `InsertBatchPrimaryKeyKeyReuseTests` 5 + `SimpleSelectProjectionTests` 4; the reverted
+  `FixedWidthInlineDecodeTests` gone); core suite (`-trait- Category=Debug/Manual/Performance`)
+  **5,542 / 0 failed / 0 errors / 1 skipped** (398.0 s; 5,544 minus the 2 reverted canaries);
+  `DocumentationConsistencyTests` 9/9.
+- Still open: box drift between gate and harness (single-arm 8-rep runs keep stalling a rep); WSearch restore
+  remains an owner action.
+

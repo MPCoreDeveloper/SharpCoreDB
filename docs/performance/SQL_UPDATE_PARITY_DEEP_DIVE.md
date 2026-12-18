@@ -111,7 +111,10 @@ pre-scan and classification move under the lock together.
 
 The levers above are classifier-side and closed; the remaining cells of the same `--pk-default` chart arm were
 INSERT (~1.03x) and READ (~0.99x), which are engine paths. Session 133 profiled both before changing anything
-(branch `perf/pk-default-insert-read`).
+(branch `perf/pk-default-insert-read`), built three cuts, and then let the harness decide: two were kept and one
+(the inline fixed-width span decode) was reverted after an interleaved A/B showed it cost ~10 % of the READ
+cell. Final state on the quiet box: INSERT **1.054x** (pooled-rep rule met, p = 0.013) and READ parity
+**0.991x** (p = 0.67), against a same-session master binary that read 0.972x / 0.964x.
 
 - **INSERT profile.** The harness gained two diagnostic switches (off by default) that wire the existing
   `WritePathProfiler` to the default-config chart arm: `SHARPCOREDB_PK_DEFAULT_PROFILE_INSERT=1` and
@@ -121,35 +124,60 @@ INSERT (~1.03x) and READ (~0.99x), which are engine paths. Session 133 profiled 
   `encode-layout` 2.4, and ~47 ms (10.6 %) of unattributed time inside the critical section (the PK re-check
   loop, `ValidateUniqueValues`, the lock and the engine transaction).
 - **READ profile.** The read path stamps no profiler stages (report: "no stages recorded"), so a temporary
-  probe test measured shapes and allocations instead (deleted after use).
-- **Changes:**
+  probe test measured shapes and allocations instead (deleted after use). The harness's READ cell itself is
+  `SELECT * FROM docs WHERE id = @id` for ids 1..10,000 on the table the INSERT phase just filled (`Program.cs`
+  ~2282); the probe's isolated `SELECT *` / `SELECT id` / `SELECT name` loop is a different measurement, and
+  one of its verdicts did not survive the harness (below).
+- **Kept changes (final tree):**
   1. `Table.CRUD.cs` dictionary `InsertBatch`: the primary key's string form is built once per row
      (`ExtractBatchPrimaryKeyStrings`) and reused by `ValidateBatchPrimaryKeysUpfront`, the critical
      section's re-check and the PK B-tree insert — previously three `pkValue.ToString()` calls with two
      throwaway strings per row. INSERT probe: **677 → 621 B/row** (−56 B/row; the harness's own
      `[diag] pk INSERT engine allocated ... (621 B/row)` confirms it in the real arm).
-  2. `FixedWidthCodec.TryReadVariableSlot` (inline flag-2 branch): decode the payload straight from the
-     slot span through a new `Table.DecodeVariablePayload(DataType, ReadOnlySpan<byte>)` overload instead of
-     `slot.Slice(7, length).ToArray()` + decode — three throwaway arrays per `docs` point read.
-  3. Simple point lookup, single-column projection (`SqlParser.Core.cs` + `ProjectSimpleBareColumn` in
+  2. Simple point lookup, single-column projection (`SqlParser.Core.cs` + `ProjectSimpleBareColumn` in
      `SqlParser.DML.cs`): `SELECT id FROM docs WHERE id = @id` used to run the full `ProjectColumns`
      select-list parse on every read; a plain bare column is now copied directly (quoted, qualified,
-     wildcard and aliased tokens keep `ApplySelectListToRows`).
-- **Probe (baseline vs new, same protocol: 20k warm-up + global pre-warm, 10k reads × 5 rounds):**
+     wildcard and aliased tokens keep `ApplySelectListToRows`). The harness READ cell does not exercise this
+     route (`SELECT *` returns before it); its evidence is the canary tests and the probe (which measured
+     `SELECT id` 5.73 µs / 2,916 B → 4.41 µs / 1,158 B in the same build that also carried the reverted
+     change below — treat the µs part as indicative, the allocation drop as structural).
+- **Tried and reverted (the inline fixed-width span decode).** `FixedWidthCodec.TryReadVariableSlot`
+  decoding the inline flag-2 payload straight from the slot span (`Table.DecodeVariablePayload(DataType,
+  ReadOnlySpan<byte>)`) instead of `slot.Slice(7, length).ToArray()` + decode measured *faster* in the
+  temporary probe (`SELECT *` 4.45 → 4.26 µs, 972 → 854 B/read) and *slower* in the harness. Interleaved
+  engine A/B (6 pairs × 8 reps, order alternated, quiet box, same session): with it the READ cell read
+  0.923x (pooled 48 reps, 10/48 positive, p = 0.0001 against a 1.00x claim; engine READ median 232,505
+  ops/s) and INSERT 1.052x (30/48, p = 0.11; 440,952 ops/s); without it READ read 0.991x (22/48, p = 0.67;
+  259,964 ops/s) and INSERT 1.054x (33/48, p = 0.013; 458,604 ops/s). So the span path cost ~10 % of the
+  READ cell (232.5k → 260.0k ops/s when removed) and ~4 % of the INSERT cell (441.0k → 458.6k); it was
+  reverted together with its canary `FixedWidthInlineDecodeTests`, and its `Table.Serialization.cs` span
+  overload went with it. Why a decode that allocates less is slower in the harness is not diagnosed — the
+  harness READ runs `SELECT *` for 10,000 ids immediately after the 100k-row INSERT, not in an isolated
+  loop; recorded as measured, not explained.
+- **Final arm state — interleaved engine A/B, quiet box, 6 pairs × 8 reps (order alternated), pooled 48
+  reps per arm:**
 
-  | shape | baseline | new |
-  |---|---|---|
-  | `SELECT * FROM docs WHERE id = @id` | 4.45 µs, 972 B/read | 4.26 µs, 854 B/read (−118 B) |
-  | `SELECT id FROM docs WHERE id = @id` | 5.73 µs, 2,916 B/read | 4.41 µs, 1,158 B/read (−23 % / −60 %) |
-  | `SELECT name FROM docs WHERE id = @id` | 5.79 µs, 2,916 B/read | 4.16 µs, 1,158 B/read (−28 % / −60 %) |
+  | engine | INSERT engine ops/s | INSERT cell (median, pos/48, p) | READ engine ops/s | READ cell (median, pos/48, p) |
+  |---|---:|---|---:|---|
+  | master `ebb54239` | 429,712 | 0.972x (17/48, p = 0.060) | 243,439 | 0.964x (14/48, p = 0.006) |
+  | **final tree** (minus R1) | 458,604 | **1.054x (33/48, p = 0.013)** | 259,964 | 0.991x (22/48, p = 0.67) |
 
-- **Arm timing caveat.** The box's `quiet-machine.ps1` check returned NOISY this session (`Defender exclusion
-  not effective`; no elevation to run `-Apply`), so the two 8-rep `--pk-default` runs taken here sit inside
-  the noise: READ paired 0.90x / 0.93x with 0.56-1.20x ranges, INSERT 1.12x / 1.05x; archives
-  `pk_default_20261218_141524.json` and `pk_default_20261218_141544.json` are **not** baselines. The
-  deterministic allocation figures above are the evidence; the quiet-box rerun is pending.
-- **Canaries:** `InsertBatchPrimaryKeyKeyReuseTests` (5), `SimpleSelectProjectionTests` (4),
-  `FixedWidthInlineDecodeTests` (2).
+  Paired by A/B pair: INSERT engine ops higher in **6/6** pairs (median of pair ratios +9.2 %); READ engine
+  ops higher in **5/6** pairs (median +7.3 %). In the same-session control the untouched master binary read
+  the READ cell at 0.964x (14/48, p = 0.006 on the wrong side) — the box drifted from the 0.99x of the
+  14:03 24-rep run even though `quiet-machine.ps1 -Rounds 7` passed (QUIET, exclusion confirmed 1.33x) right
+  before the session, so the interleaved same-session A/B is the claim and single-arm 8-rep runs are not.
+  INSERT meets the pooled-rep rule (median on the claimed side of 1.00x, sign p = 0.013 < 0.05); READ is
+  parity (median 0.991x, p = 0.67), +2.8 % on the ratio over the same-session master binary and +6.8 % on
+  engine ops.
+- **The two 8-rep `--pk-default` runs of the final tree** (`quiet-machine.ps1 -Rounds 7` = QUIET, archives
+  `pk_default_20261218_154613.json`, `pk_default_20261218_154629.json`): INSERT 1.25x / 1.06x, READ 1.04x /
+  1.27x, pooled 16 reps INSERT median 1.10x (11/16, p = 0.21), READ 1.128x (11/16, p = 0.21); both runs
+  contain a stalled SQLite rep (one READ at 32k ops/s → a 6.62x pair) and ranges 0.66-6.62x, so under the
+  pooled-rep rule they prove nothing either way — kept for the record, not as cell figures. The earlier
+  8-rep runs of the full branch (`..._153510`, `..._153523`: READ 0.87x / 0.94x) and the NOISY pre-fix runs
+  (`..._141524`, `..._141544`) are not baselines.
+- **Canaries:** `InsertBatchPrimaryKeyKeyReuseTests` (5), `SimpleSelectProjectionTests` (4).
 
 ## 1. Where the remaining 2.4 ms per 10,000 statements sits
 

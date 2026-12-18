@@ -324,3 +324,17 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   `SimpleSelectProjectionTests` (4), `FixedWidthInlineDecodeTests` (2). Box check returned NOISY (Defender
   exclusion not effective, no elevation), so the 2x8-rep `--pk-default` runs sit in the noise (READ 0.90x /
   0.93x; archives not baselines) -- quiet-box rerun pending. Details: deep-dive 0.3 and WORKLOG session 133.
+- 2026-12-18 (session 133 follow-up, quiet box): owner elevated `quiet-machine.ps1 -Apply -BenchTempDir
+  D:\scdb-bench-tmp` (WSearch disabled/stopped, SysMain + DiagTrack stopped; 5-round check still read 1.01x,
+  `-Rounds 7` read QUIET, exclusion confirmed 1.33x, 7/7 rounds >= 1.10x). The 2x8-rep `--pk-default` runs of
+  the full branch (READ 0.87x / 0.94x) triggered an interleaved engine A/B (master `ebb54239` worktree build
+  vs branch build, 6 pairs x 8 reps, order alternated, pooled 48 reps per arm): with the inline fixed-width
+  span decode READ read 0.923x (10/48 positive; engine 232.5k ops/s) and INSERT 1.052x (440.9k ops/s);
+  without it READ read **0.991x** (22/48, p = 0.67; 260.0k ops/s) and INSERT **1.054x** (33/48, p = 0.013;
+  458.6k ops/s) against the same-session master binary at 0.972x (429.7k) / 0.964x (243.4k). The span decode
+  cost ~10 % of READ and ~4 % of INSERT, so it was reverted (FixedWidthCodec.cs and Table.Serialization.cs
+  back to `ebb54239`, `FixedWidthInlineDecodeTests` (2) deleted); PK key-string reuse and the bare-column
+  projection stay. Paired by pair: INSERT engine ops +9.2 % (higher in 6/6), READ +7.3 % (higher in 5/6).
+  Final-tree 2x8 runs (`..._154613`, `..._154629`, gate QUIET): INSERT 1.25x / 1.06x, READ 1.04x / 1.27x, but
+  with a stalled SQLite rep (READ 32k ops/s -> 6.62x) and pooled p = 0.21 -- record only, not cell figures.
+  Details: deep-dive 0.3 and WORKLOG session 133 follow-up.
