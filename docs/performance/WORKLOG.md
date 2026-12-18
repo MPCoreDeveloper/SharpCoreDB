@@ -7572,3 +7572,28 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   NumberStyles tweak).
 - No code changed; temp slope probe removed. Docs only.
 
+
+### 2026-12-18 (session 129) - release 2.3.14 version bump and docs sweep
+
+- Session: 129 -- owner asked to bump the version, bring all documentation in line, merge everything to
+  `master` and remove the redundant working branches.
+- Version metadata: the 28 packable projects and `Directory.Packages.props` move 2.3.13 -> 2.3.14; the core
+  package's `PackageValidationBaselineVersion` advances 2.3.12 -> 2.3.13 (the previously published package);
+  `AssemblyVersion` stays 2.3.0.0 and `FileVersion` derives from `$(Version)`.
+- Docs moved to 2.3.14 (current-version mentions replaced; historical references left as they are):
+  CHANGELOG gains `[2.3.14] - 2026-12-18` (summary block + Changed / Fixed / Documentation / Testing for the
+  CRUD-parity slices, the DROP TABLE handle fix and the DatabaseProbe JSON prefix fix #768); README banner +
+  version bullets + "What's new in v2.3.14" (v2.3.13 kept as the previous section) + package snippets; ROADMAP
+  (Last updated 2026-12-18, new v2.3.14 section); PROJECT_STATUS (version + current/previous release
+  paragraphs); FEATURE_MATRIX (release paragraph split 2.3.14 / 2.3.13, test count 5 252 at 2026-12-18); INDEX
+  (changelog entry); AGENTS; docs/README; SCDMS; TOOL_AUTHORS; docs/Vectors/README; docs/graphrag/README;
+  docs/analytics/README; docs/cqrs/README; docs/manual/quickstart; docs/scdb/PRODUCTION_GUIDE; all 21 NuGet
+  READMEs. NET11_C15_AUDIT gets the "Release bump 2.3.14" note and NET11_C15_PERFORMANCE_PLAN the session-129
+  status-log entry. Historical documents (CRUD_PARITY_PLAN / CRUD_PARITY_FEASIBILITY_REVIEW tree lines, the
+  crypto agility plan's v2.3.13 baseline, SINGLE_FILE_SQL_LIMITATIONS' "fixed 2.3.13" and date stamp) were left
+  untouched.
+- Verification: `dotnet build SharpCoreDB.CI.slnf -c Release` 0 errors; `DocumentationConsistencyTests` 9/0;
+  core suite was green on the same code at 5,252 / 0 failed / 0 errors / 1 skipped (session 127).
+- Merge/cleanup: everything is on `master`; pushed to `origin/master`; the merged working branch
+  `perf/crud-parity-phase1` and the other local branches already merged into `master` were deleted.
+

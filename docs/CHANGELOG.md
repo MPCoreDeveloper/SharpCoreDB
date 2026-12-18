@@ -5,6 +5,81 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.14] - 2026-12-18
+
+> **Fair-PK CRUD parity and a DROP TABLE handle fix; no public signature removed.** The encrypted contiguous
+> DELETE no longer decrypts the record payload, the contiguous UPDATE batch buffers under one `appendLock`, a
+> primary-key point read answers straight from the PK B-tree (single pread, memoised header probe, no per-read
+> closure), the commit-time tombstone batch writes only the touched pages, `DROP TABLE` releases the storage
+> handles and memos of the table's data file, the literal-SQL UPDATE classifier parses numeric SET literals as
+> spans behind a per-batch shape memo, and the fair SQLite INSERT/READ harness arms are in place. On the quiet
+> box (8 paired reps) the fair-PK SQL-free batch arm is ahead of SQLite on UPDATE (+72 %), DELETE (+16 %) and
+> INSERT (+11 %) and at parity on READ; the literal-SQL chart arm sits at 0.88x on UPDATE (per-statement
+> parse). `DatabaseProbe` now requires a real JSON object prefix before reading a directory `meta.dat` as
+> plaintext (#768). The core package validates against the published 2.3.13 API baseline. Full detail below.
+
+### Changed
+
+- **DELETE without a payload decrypt (encrypted, deferred-index contiguous DELETE).**
+  `TryResolveDeferredDeleteTargets` resolves every key through the PK B-tree and accepts the batch only when
+  every resolved offset sits at the encrypted fixed-width stride and every 4-byte length prefix equals the live
+  ciphertext payload size; anything else keeps the decrypt-and-verify path
+  (`TryReadContiguousFixedWidthRecords`). No payload byte is decrypted and the batch-wide plaintext range is not
+  allocated on the proof path. Canaries: `FixedWidthBulkDeleteEncryptedProofTests` (out-of-order layout, stale
+  deferred index, no-decrypt proof, byte-identical twins).
+- **One `appendLock` per contiguous UPDATE batch.** The contiguous fixed-width UPDATE opens each AEAD frame
+  straight into the row buffer it patches and re-seals (`ICryptoService.TryDecrypt`,
+  `IStorage.TryDecryptRecordPayload`), then buffers the whole batch under a single lock
+  (`IStorage.SealInPlaceOverwritePayload` / `TryBufferInPlaceOverwrites`, `IStorageEngine.SealInPlaceUpdatePayload`
+  / `TryUpdateInPlaceSameLengthBatch`). Encrypted 10k SQL UPDATE batch: 26.5-27.8 -> 19.9-21.9 ms (probe, two
+  runs per state).
+- **PK point-lookup fast path.** `Table.TrySelectIndexedPointLookup` answers a primary-key `WHERE pk = value`
+  lookup directly from the PK B-tree (a B-tree hit plus a live record read; a miss, tombstone or undecodable
+  record falls back to the legacy chain). `Storage.Append.ReadBytesFrom` fetches a small record (<= 508 bytes
+  payload) with one pread and decrypts straight into the returned array; `FileHasEncryptedHeader` is memoised
+  per path and invalidated in `InvalidateFileHandles`; `AppendOnlyEngine.GetTableFilePath` no longer allocates
+  a closure per read.
+- **Uniform-slot tombstone commit.** `IStorage.BufferTombstonesForCommit(path, offsets, slotSize)` and
+  `TombstoneRecordsWithSlotSize` write only the touched pages of a verified uniform-slot batch instead of
+  reading the whole data file back (10k-delete batch allocation 4,398 -> 2,693 KB in a 20k-row probe).
+
+- **Literal-SQL UPDATE classifier.** `SqlParser.TryParsePlainNumericLiteral(ReadOnlySpan<char>, DataType, out
+  object?)` parses bare numeric SET literals as spans (quoted text, NULL, hex, expressions and other column
+  types keep the text route); `UpdateShapeMemo` resolves the table and the SET/WHERE columns once per batch
+  shape; `Table.IsSimpleWhereValueSpan` has a numeric fast path. Classifier allocation 120 -> 56 B/statement;
+  profiled `parse` stage 18.4 -> 11.8 ms per 10,000 statements; quiet-box `--pk-default` UPDATE 0.80x -> 0.88x.
+- **Fair SQLite INSERT/READ harness arms.** SQLite INSERT and READ now hold one prepared command built outside
+  the timed window (READ consumes the row's columns); the SharpCoreDB READ arm reuses one parameter dictionary;
+  the INSERT arms build their input rows/strings before the stopwatch.
+
+### Fixed
+
+- **`DROP TABLE` releases the storage-level cached handles and per-path memos** of the table's data file
+  (`Table.InvalidateDataFileHandles` from `ExecuteDropTable`; `Storage.InvalidateFileHandles` also clears the
+  write-encryption decision memo and its single-entry fast-path copy), so a table re-created at the same path
+  no longer answers point reads with the dropped row. Canary:
+  `PkPointReadFastPathTests.PointRead_AfterDropAndRecreate_SamePath_AnswersTheNewTable`.
+- **`DatabaseProbe` requires a JSON object prefix before treating a directory `meta.dat` as plaintext (#768).**
+  An encrypted directory `meta.dat` frame whose random nonce starts with `{` (1 in 256) was read as plaintext
+  and reported `IsEncrypted=false`, flaking `ProviderDiagnosticsTests` on Linux/macOS. The probe now requires a
+  real JSON object start within a 256-byte window; deterministic tests cover both a brace-leading encrypted
+  frame and plaintext metadata.
+
+### Documentation
+
+- `docs/performance/CRUD_PARITY_FEASIBILITY_REVIEW.md` §7-8 (slices, quiet-box 8-rep results, verdict),
+  `docs/performance/SQL_UPDATE_PARITY_DEEP_DIVE.md` (the two remaining levers: WHERE-literal string / PK B-tree
+  span search and parallel batch classification, with yields, design, risks and test plan), and
+  `docs/performance/WORKLOG.md` sessions 118-128.
+
+### Testing
+
+- Core suite on the final tree: **5 252 / 0 failed / 0 errors / 1 skipped** (2026-12-18).
+- New canaries: `FixedWidthBulkDeleteEncryptedProofTests` (4), `FixedWidthBulkUpdateBufferIsolationTests` (2),
+  `Net11/FixedWidthBulkUpdatePkVerificationAllocationTests`, `Net11/FixedWidthBulkUpdateEncryptedAllocationTests`,
+  `PkPointReadFastPathTests` (5), `BatchCanonicalUpdateFastPathTests` (3), and the Manual
+  `BenchmarkProtocolArchiveTests.PkDefaultArchive_RecordsPerRepRows_AndPairedRatios`.
+
 ## [2.3.13] - 2026-12-17
 
 > **Performance, SQLite compatibility and security; no public signature removed.** The two published security

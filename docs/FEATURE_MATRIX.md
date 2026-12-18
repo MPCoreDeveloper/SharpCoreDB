@@ -1,13 +1,19 @@
-# SharpCoreDB Feature Matrix (2.3.13)
+# SharpCoreDB Feature Matrix (2.3.14)
 
-> Consolidated feature coverage by package. The **published** release is **2.3.13** (`master`, net11.0 / C# 15); the
+> Consolidated feature coverage by package. The **published** release is **2.3.14** (`master`, net11.0 / C# 15); the
 > v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
 > Status measured 2026-12-15 on `master`: core suite **3 783 / 0 failed / 1 skipped**, server integration
 > **467 / 0 / 0**, VectorSearch **372 / 0**, EF Core **116 / 0**, linq2db **99 / 0**, plus 12 further test projects
 > (Analytics, CQRS, EventSourcing, Functional.*, Graph.Advanced, HybridSearch, Identity, Projections, Provider.Sync,
 > Search — **1 264 / 0**): **6 101 tests, 0 failed**; `SharpCoreDB.CI.slnf` **0 errors** ·
 > Native AOT smoke verified (exit 0) · no deprecated, vulnerable or outdated package in `SharpCoreDB.sln`.
-> **2.3.13** is the performance, SQLite-compatibility and security release: the two published security advisories
+> **2.3.14** is the fair-PK CRUD parity release: DELETE without a payload decrypt (prefix proof), one-lock
+> contiguous UPDATE commit, the PK point-lookup READ fast path (single pread, header-probe memo, no per-read
+> closure), the uniform-slot tombstone commit, the literal-SQL UPDATE classifier's span fast paths, `DROP TABLE`
+> releasing the storage handles/memos of the table's file, and the fair SQLite INSERT/READ harness arms — see
+> [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.14]`. On the quiet box (8 paired reps) the SQL-free batch arm is ahead of
+> SQLite on UPDATE (+72 %), DELETE (+16 %) and INSERT (+11 %) and at parity on READ.
+> **2.3.13** was the performance, SQLite-compatibility and security release: the two published security advisories
 > (#686 — GHSA-86xv plaintext single file, GHSA-64x6 pool key), the strict parser and the SQL it refused or dropped
 > silently (#685/#688), the tool surface for database tools (#676: `GetSchema("Indexes"|"DataTypes")`,
 > `SharpCoreDBErrorCode`, `DatabaseProbe.Identify`, `docs/DATABASE_FILES.md`, `docs/TOOL_AUTHORS.md`,
@@ -162,11 +168,11 @@
 
 ## Quality and compatibility summary
 
-- **5 216 core tests / 0 failures / 0 errors / 1 skipped** through the CI filter on `master` (2026-12-17) at 2.3.13
+- **5 252 core tests / 0 failures / 0 errors / 1 skipped** through the CI filter on `master` (2026-12-18) at 2.3.14
 - **Native AOT smoke test** publishes and runs successfully (CREATE/INSERT/query/StructRow/reopen, exit 0)
 - 2.x is **drop-in backward compatible** with 1.9.x — no public API breaking changes; 2.3.x add
   members and proto fields, they remove none
-- **.NET 11 / C# 15 is the `master` line (2.3.13)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
+- **.NET 11 / C# 15 is the `master` line (2.3.14)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
 - **A studio consumes it end to end:** SCDMS pins the 2.3.x packages and every contract it advertises is verified —
   see [`SCDMS.md`](SCDMS.md)
 
