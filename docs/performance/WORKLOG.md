@@ -7506,3 +7506,43 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   straddle 1.00x (the plan's "range does not straddle" bar is not cleared even on the quiet box: the phases
   are 10-20 ms batches, so single reps still collapse -- e.g. UPDATE 0.61-2.17 on the batch arm).
 
+
+### 2026-12-18 (session 127) - SQL chart-arm UPDATE: canonical classifier span fast paths
+
+- Session: 127 -- the SQL-UPDATE parse slice the owner picked after session 126 (the `--pk-default` chart arm's
+  UPDATE cell sat at 0.80x). Profile first (temp probe, removed, WritePathProfiler around `ExecuteBatchSQL`
+  in the default-config 100k-row shape): the classifier's `parse` stage was **15.6-18.4 ms of ~31 ms
+  measured over 10,000 statements, 120 B/statement** -- half of the SQL UPDATE arm; the SQL-free batch arm has
+  no parse stage at all.
+- Cut 1 (engine, `Services/SqlParser.Helpers.cs` + `Database/Execution/Database.Batch.cs`): new
+  `SqlParser.TryParsePlainNumericLiteral(ReadOnlySpan<char>, DataType, out object?)` -- a span fast path for a
+  bare numeric body of a numeric column type (Real/Long/RowRef/Integer/Decimal, ParseValue's own
+  InvariantCulture styles). It replaces `IsPlainSetLiteral`'s probe plus `ParseValue`'s string parse and the
+  SET-literal string itself, and a parsed numeric literal skips the computed-value gate (it can never be
+  computed). Quoted text, NULL, hex (`0x..`, which ParseValue rewrites to decimal), expressions and other
+  column types keep the text route unchanged. Probe: parse allocation **120 -> 56 B/statement** (the remainder
+  is the WHERE literal string 32 B + the boxed SET double 24 B); raw batch allocation 438 -> 377 B/statement.
+- Cut 2 (engine, same files + `DataStructures/Table.QueryHelpers.cs`): `UpdateShapeMemo` -- a per-batch memo of
+  the last canonical UPDATE shape (table, SET column, WHERE column + bare-identifier verdict) threaded through
+  `TryParseUpdateForBatch`, so the span-keyed table lookup and the two column scans collapse to one span
+  compare each on the repeated shape; a last-bucket fast path in `ClassifyBatchStatements`; and a numeric
+  fast path in `Table.IsSimpleWhereValueSpan` (a bare numeric body cannot contain '=' or a top-level AND/OR).
+  Nothing is keyed by SQL text and nothing outlives the classification call -- every statement is still
+  scanned. Profiled `parse` stage: **18.4 -> 11.8 ms** per 10,000 statements.
+- Measured on the quiet box (`--pk-default`, 8 paired reps, warm-up 2): UPDATE median **0.80x -> 0.89x**
+  (range 0.32-0.96 -> 0.56-1.65; archive `pk_default_20261218_082754.json`), and 0.88x (0.58-1.53) on the
+  confirmation run (`pk_default_20261218_082941.json`; SQL 759,555 vs SQLite 922,909 ops/s). Not shipped: a
+  `NumberStyles.Float` fast path for `double.TryParse` measured the same (profiled parse 11.8 vs 12.8 ms)
+  and was reverted.
+- Remaining gap: ~0.24 us/statement. The fair arms are unaffected (SQL-free batch UPDATE stays 1.72x; the
+  prepared API is 13.19x faster than raw). Plan phase 2 stance: the literal SQL cell stays beside the
+  prepared/SQL-free cell.
+- Tests: new `tests/SharpCoreDB.Tests/BatchCanonicalUpdateFastPathTests.cs` (3, green): literal shapes
+  (decimal, signed, exponent, hex 0x10 -> 16, NULL) parse like the text route; a mixed batch of alternating
+  tables/SET columns/WHERE columns never answers with the previous statement's shape; a computed SET value
+  (`n = n + 1`) is still evaluated per row after a canonical statement. Existing
+  `BatchCanonicalParseTests` 10, `BatchUpdateClassificationTests` 4, `BatchStatementOrderTests` 5,
+  `AsyncBatchDispatcherParityTests` 4 -- all green. Temp probe removed.
+- Full suite on the final binary: 5,252 total (the three new classifier canaries included), 0 failed,
+  0 errors, 1 skipped (371 s).
+

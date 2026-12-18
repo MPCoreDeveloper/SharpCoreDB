@@ -358,3 +358,28 @@ the quiet box: the timed phases are 10-20 ms batches and single reps still colla
 runs; a clean-range claim would need more reps (e.g. 16-24) or a rep-level outlier rule, not more engine
 work on the fair arm.
 
+### 8.3 SQL chart-arm UPDATE: canonical classifier span fast paths (session 127)
+
+The `--pk-default` UPDATE cell (literal SQL statements) sat at 0.80x. The classifier's `parse` stage was
+measured with `WritePathProfiler` (temp probe, removed) at **15.6-18.4 ms of ~31 ms over 10,000 statements,
+120 B/statement** on the default-config 100k-row shape -- half the arm; the SQL-free batch arm has no parse
+stage.
+
+- **Cut 1:** `SqlParser.TryParsePlainNumericLiteral(ReadOnlySpan<char>, DataType, out object?)` -- a span
+  fast path for a bare numeric body of a numeric column type (ParseValue's own styles). Replaces
+  `IsPlainSetLiteral`'s probe plus `ParseValue`'s string parse and the SET-literal string; a parsed numeric
+  literal skips the computed-value gate. Quoted text, NULL, hex (`0x..`), expressions and other column types
+  keep the text route. Parse allocation **120 -> 56 B/statement**; raw batch 438 -> 377 B/statement.
+- **Cut 2:** `UpdateShapeMemo` -- per-batch memo of the last canonical shape (table, SET column, WHERE column
+  + bare verdict); table lookup and column scans become one span compare each on the repeated shape; last
+  bucket fast path in `ClassifyBatchStatements`; numeric fast path in `Table.IsSimpleWhereValueSpan`.
+  Nothing keyed by SQL text, nothing outlives the classification call. Profiled `parse`:
+  **18.4 -> 11.8 ms** per 10,000 statements.
+- **Measured (quiet box, `--pk-default`, 8 paired reps):** UPDATE median **0.80x -> 0.89x** (range
+  0.32-0.96 -> 0.56-1.65; `pk_default_20261218_082754.json`) and 0.88x (0.58-1.53) on the confirmation run
+  (`pk_default_20261218_082941.json`; SQL 759,555 vs SQLite 922,909 ops/s). A `NumberStyles.Float` tweak
+  measured the same and was reverted.
+- **Remaining:** ~0.24 us/statement. Fair arms unchanged (SQL-free batch UPDATE 1.72x; prepared API 13.19x
+  faster than raw). Canaries: `BatchCanonicalUpdateFastPathTests` (literal shapes incl. hex/NULL, mixed
+  shapes in one batch, computed SET after a canonical statement).
+

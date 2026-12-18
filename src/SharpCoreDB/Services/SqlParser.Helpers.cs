@@ -1,4 +1,4 @@
-// <copyright file="SqlParser.Helpers.cs" company="MPCoreDeveloper">
+﻿// <copyright file="SqlParser.Helpers.cs" company="MPCoreDeveloper">
 // Copyright (c) 2025-2026 MPCoreDeveloper and GitHub Copilot. All rights reserved.
 // Licensed under the MIT License. See LICENSE file in the project root for full license information.
 // </copyright>
@@ -16,8 +16,8 @@ using System.Text.RegularExpressions;
 public partial class SqlParser
 {
     /// <summary>
-    /// True when the statement uses SQLite's <c>IN (VALUES (…))</c> list form. The AST evaluator does not read that form
-    /// yet, so such a statement keeps the binder — the documented fallback of issue #674 step 1 — instead of being
+    /// True when the statement uses SQLite's <c>IN (VALUES (â€¦))</c> list form. The AST evaluator does not read that form
+    /// yet, so such a statement keeps the binder â€” the documented fallback of issue #674 step 1 â€” instead of being
     /// parsed into an empty list, which is how <c>WHERE node_type IN (VALUES (@p0))</c> returned no rows.
     /// </summary>
     /// <param name="sql">The statement text.</param>
@@ -160,7 +160,7 @@ public partial class SqlParser
 
     /// <summary>
     /// True when the statement carries a top-level set operation (<c>UNION</c> / <c>UNION ALL</c> / <c>INTERSECT</c> /
-    /// <c>EXCEPT</c>) — the keyword outside string literals, quoted identifiers and parentheses. The routing in
+    /// <c>EXCEPT</c>) â€” the keyword outside string literals, quoted identifiers and parentheses. The routing in
     /// <c>ExecuteSelectQuery</c> uses it to send the statement to <c>AstExecutor.ExecuteSetOperation</c> instead of letting
     /// the legacy single-table path treat the second arm as part of the first arm's WHERE clause (measured 2026-12-15:
     /// <c>SELECT id FROM t WHERE id = 1 UNION SELECT id FROM t WHERE id = 2</c> answered one row in directory mode and
@@ -302,7 +302,7 @@ public partial class SqlParser
         }
         
         // Extract identifier (table name): stops at whitespace or special characters.
-        // PERF: single span scan + one Substring — the previous StringBuilder.Append-per-char
+        // PERF: single span scan + one Substring â€” the previous StringBuilder.Append-per-char
         // loop was allocation-heavy on the legacy SELECT path.
         int end = fromPosition;
         while (end < sql.Length && !char.IsWhiteSpace(sql[end]) && sql[end] != ',' && sql[end] != '(' && sql[end] != ')' && sql[end] != ';')
@@ -377,7 +377,7 @@ public partial class SqlParser
     /// </summary>
     private static List<string> ParseWhereColumns(string where)
     {
-        var columns = new HashSet<string>(); // ✅ Auto-dedup, no Distinct() needed
+        var columns = new HashSet<string>(); // âœ… Auto-dedup, no Distinct() needed
         var tokens = where.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         for (int i = 0; i < tokens.Length; i++)
         {
@@ -389,6 +389,84 @@ public partial class SqlParser
             }
         }
         return [.. columns]; // C# 12 collection expression
+    }
+
+    /// <summary>
+    /// Span fast path for a plain numeric literal of <paramref name="type"/>: no string materialisation, no
+    /// NULL/hex/unquote pass, and one parse instead of two (the text route ran <see cref="IsPlainSetLiteral(ReadOnlySpan{char})"/>'s
+    /// double.TryParse for the computed-value gate and then <see cref="ParseValue"/>'s own parse). The number
+    /// styles are ParseValue's own (InvariantCulture), so the value is identical. Returns false for anything
+    /// that is not a bare numeric body â€” quoted text, NULL, a hex literal (0x.., which ParseValue rewrites to
+    /// decimal), an expression, or any other column type â€” and the caller keeps the text route and its exact
+    /// semantics.
+    /// </summary>
+    /// <param name="raw">The literal text as scanned (may carry surrounding whitespace).</param>
+    /// <param name="type">The target column's data type.</param>
+    /// <param name="value">The parsed value when the span was a plain numeric literal.</param>
+    /// <returns>True when the literal was parsed here; false means "use ParseValue".</returns>
+    internal static bool TryParsePlainNumericLiteral(ReadOnlySpan<char> raw, DataType type, out object? value)
+    {
+        value = null;
+        var span = raw.Trim();
+        if (span.IsEmpty)
+        {
+            return false;
+        }
+
+        char first = span[0];
+        if (!(char.IsAsciiDigit(first) || first is '-' or '+' or '.'))
+        {
+            return false;
+        }
+
+        var magnitude = first is '-' or '+' ? span[1..].TrimStart() : span;
+        if (magnitude.Length >= 2 && magnitude[0] == '0' && magnitude[1] is 'x' or 'X')
+        {
+            return false; // a hex literal: ParseValue rewrites it to decimal, keep that route
+        }
+
+        switch (type)
+        {
+            case DataType.Real:
+                if (double.TryParse(span, System.Globalization.NumberStyles.Float | System.Globalization.NumberStyles.AllowThousands, System.Globalization.CultureInfo.InvariantCulture, out var real))
+                {
+                    value = real;
+                    return true;
+                }
+
+                return false;
+
+            case DataType.Long:
+            case DataType.RowRef:
+                if (long.TryParse(span, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var longValue))
+                {
+                    value = longValue;
+                    return true;
+                }
+
+                return false;
+
+            case DataType.Integer:
+                if (int.TryParse(span, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var intValue))
+                {
+                    value = intValue;
+                    return true;
+                }
+
+                return false;
+
+            case DataType.Decimal:
+                if (decimal.TryParse(span, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var decimalValue))
+                {
+                    value = decimalValue;
+                    return true;
+                }
+
+                return false;
+
+            default:
+                return false;
+        }
     }
 
     /// <summary>
@@ -404,8 +482,8 @@ public partial class SqlParser
             return null;
         }
 
-        // Exactly one pair of quotes is removed and SQL quote doubling is collapsed ('it''s' → it's), through
-        // SqlLiteralScanner — the same definition every statement scanner uses. The previous form stripped
+        // Exactly one pair of quotes is removed and SQL quote doubling is collapsed ('it''s' â†’ it's), through
+        // SqlLiteralScanner â€” the same definition every statement scanner uses. The previous form stripped
         // repeatedly, so a value that ended in a quote lost it (a parameter holding `'` stored an empty string),
         // and it never collapsed doubling, so 'it''s' reached storage as it''s. Both are known issue 7.
         // An unquoted hexadecimal literal (0x10, -0x2) is the integer SQLite reads, so it is written in decimal for
@@ -435,10 +513,10 @@ public partial class SqlParser
 
             return type switch
             {
-                // ✅ FIX (Known Issue 6): Actionable overflow message instead of the generic
+                // âœ… FIX (Known Issue 6): Actionable overflow message instead of the generic
                 // "Value was either too large or too small for an Int32". Values like
                 // DateTime.UtcNow.Ticks (~6.4e17) exceed Int32; point the user to BIGINT/LONG
-                // or the opt-in DatabaseConfig.UseSqliteIntegerAffinity (SQLite INTEGER → Int64).
+                // or the opt-in DatabaseConfig.UseSqliteIntegerAffinity (SQLite INTEGER â†’ Int64).
                 DataType.Integer => ParseInt32Checked(val),
                 DataType.String => val,
                 DataType.Real => double.Parse(val, System.Globalization.CultureInfo.InvariantCulture),
@@ -462,7 +540,7 @@ public partial class SqlParser
     /// <summary>
     /// Parses a blob literal. Three forms reach this method and all three are accepted: SharpCoreDB's own
     /// parameter renderer writes base64, SQLite's hex blob literal is <c>X'0102'</c>, and SQL generators that
-    /// render binary as SQL — linq2db's SQLite dialect among them — write <c>0x0102</c>. Accepting only base64
+    /// render binary as SQL â€” linq2db's SQLite dialect among them â€” write <c>0x0102</c>. Accepting only base64
     /// made a bound <c>byte[]</c> impossible to express through generated SQL.
     /// </summary>
     /// <param name="val">The literal text (one pair of surrounding quotes already removed).</param>
@@ -484,7 +562,7 @@ public partial class SqlParser
 
     /// <summary>
     /// Parses a Guid literal. SQLite has no Guid type: providers store it as text or as a 16-byte blob, and
-    /// linq2db's SQLite dialect renders it as a hex blob literal (<c>0x…</c>), exactly like <c>byte[]</c>. The
+    /// linq2db's SQLite dialect renders it as a hex blob literal (<c>0xâ€¦</c>), exactly like <c>byte[]</c>. The
     /// blob form is read back with .NET's byte order, which is the order the provider wrote it in.
     /// </summary>
     /// <param name="val">The literal text.</param>
@@ -506,7 +584,7 @@ public partial class SqlParser
 
     /// <summary>
     /// Parses an Int32 from string with an actionable overflow message.
-    /// ✅ FIX (Known Issue 6): When the value exceeds Int32, tell the user how to resolve it
+    /// âœ… FIX (Known Issue 6): When the value exceeds Int32, tell the user how to resolve it
     /// (use BIGINT/LONG or enable DatabaseConfig.UseSqliteIntegerAffinity for SQLite semantics).
     /// </summary>
     private static int ParseInt32Checked(string val)
@@ -544,7 +622,7 @@ public partial class SqlParser
             System.Globalization.DateTimeStyles.None, 
             out var result))
         {
-            // ✅ FIX: Always specify UTC kind for consistent storage
+            // âœ… FIX: Always specify UTC kind for consistent storage
             return DateTime.SpecifyKind(result, DateTimeKind.Utc);
         }
 
@@ -554,8 +632,8 @@ public partial class SqlParser
     }
 
     /// <summary>
-    /// Parses a vector value. Delegates to <see cref="DataStructures.VectorBinaryCodec.TryParse"/> — the single
-    /// definition of the accepted textual forms (JSON float array, base64 blob, 0x hex blob) — so the SQL path
+    /// Parses a vector value. Delegates to <see cref="DataStructures.VectorBinaryCodec.TryParse"/> â€” the single
+    /// definition of the accepted textual forms (JSON float array, base64 blob, 0x hex blob) â€” so the SQL path
     /// and the parameter binder cannot disagree about what a vector literal is.
     /// </summary>
     /// <param name="val">The literal text.</param>
@@ -581,7 +659,7 @@ public partial class SqlParser
             return true;
         }
 
-        // ✅ Issue #348: strip redundant outer parentheses so "(a = 1 OR b = 2)" evaluates
+        // âœ… Issue #348: strip redundant outer parentheses so "(a = 1 OR b = 2)" evaluates
         // like "a = 1 OR b = 2" (a leading "(" would otherwise stick to the column name).
         where = SqlInPredicate.StripOuterParentheses(where);
 
@@ -614,7 +692,7 @@ public partial class SqlParser
         var key = parts[0].Trim();
         var op = parts[1].Trim();
 
-        // ✅ Parity (BETWEEN): "price BETWEEN 10 AND 16" -> parts = [price, BETWEEN, 10, AND, 16]
+        // âœ… Parity (BETWEEN): "price BETWEEN 10 AND 16" -> parts = [price, BETWEEN, 10, AND, 16]
         if (op.Equals("BETWEEN", StringComparison.OrdinalIgnoreCase) && parts.Length >= 5)
         {
             var low = parts[2].Trim().Trim('\'', '"');
@@ -720,7 +798,7 @@ public partial class SqlParser
             }
             else
             {
-                // ✅ Parity (BETWEEN): "price BETWEEN 10 AND 16" -> 5 tokens: key BETWEEN low AND high
+                // âœ… Parity (BETWEEN): "price BETWEEN 10 AND 16" -> 5 tokens: key BETWEEN low AND high
                 if (op.Equals("BETWEEN", StringComparison.OrdinalIgnoreCase) && i + 4 < parts.Length)
                 {
                     var low = parts[i + 2].Trim().Trim('\'');
@@ -737,8 +815,8 @@ public partial class SqlParser
                         value = null;
                     }
 
-                    // SQLite's ESCAPE clause — `col LIKE 'p~_%' ESCAPE '~'`, which is what linq2db's SQLite
-                    // dialect emits for string.StartsWith — makes the next character literal.
+                    // SQLite's ESCAPE clause â€” `col LIKE 'p~_%' ESCAPE '~'`, which is what linq2db's SQLite
+                    // dialect emits for string.StartsWith â€” makes the next character literal.
                     char? likeEscape = null;
                     if ((op.Equals("LIKE", StringComparison.OrdinalIgnoreCase) || op.Equals("NOT LIKE", StringComparison.OrdinalIgnoreCase))
                         && i + 4 < parts.Length
@@ -807,7 +885,7 @@ public partial class SqlParser
 
     /// <summary>
     /// Compares two string values using the specified collation.
-    /// ✅ COLLATE Phase 3: Hot path — uses Span-based comparison for NOCASE to avoid allocations.
+    /// âœ… COLLATE Phase 3: Hot path â€” uses Span-based comparison for NOCASE to avoid allocations.
     /// </summary>
     /// <param name="left">Left string to compare.</param>
     /// <param name="right">Right string to compare.</param>
@@ -832,7 +910,7 @@ public partial class SqlParser
 
     /// <summary>
     /// Equality comparison using collation rules.
-    /// ✅ COLLATE Phase 3: Used by WHERE clause evaluation.
+    /// âœ… COLLATE Phase 3: Used by WHERE clause evaluation.
     /// </summary>
     /// <param name="left">Left string.</param>
     /// <param name="right">Right string.</param>
@@ -856,7 +934,7 @@ public partial class SqlParser
 
     /// <summary>
     /// Evaluates an operator comparison.
-    /// ✅ COLLATE Phase 3: Now supports collation-aware string comparisons.
+    /// âœ… COLLATE Phase 3: Now supports collation-aware string comparisons.
     /// OPTIMIZED: Cache ToString() result to avoid repeated conversions.
     /// </summary>
     /// <param name="rowValue">The row value to compare.</param>
@@ -887,7 +965,7 @@ public partial class SqlParser
             }
         }
         
-        // ✅ COLLATE Phase 3: Collation-aware comparison function
+        // âœ… COLLATE Phase 3: Collation-aware comparison function
         int Compare(object? a, object? b)
         {
             if (a is IComparable ca && b is not null && a.GetType() == b.GetType())
@@ -907,14 +985,14 @@ public partial class SqlParser
         
         return op switch
         {
-            // ✅ COLLATE Phase 3: Use collation-aware equality
+            // âœ… COLLATE Phase 3: Use collation-aware equality
             "=" => EqualsWithCollation(rowValueStr, value, collation),
             "!=" => !EqualsWithCollation(rowValueStr, value, collation),
             "<" => Compare(rowValue, rhs) < 0,
             "<=" => Compare(rowValue, rhs) <= 0,
             ">" => Compare(rowValue, rhs) > 0,
             ">=" => Compare(rowValue, rhs) >= 0,
-            // ✅ Parity: NULL matches nothing (SQL) and %/_ patterns are honored, with an optional ESCAPE char
+            // âœ… Parity: NULL matches nothing (SQL) and %/_ patterns are honored, with an optional ESCAPE char
             "LIKE" => rowValueStr is not null && value is not null && LikeMatch(rowValueStr, value, likeEscape),
             "NOT LIKE" => rowValueStr is not null && value is not null && !LikeMatch(rowValueStr, value, likeEscape),
             "REGEXP" => rowValueStr is not null && value is not null && Regex.IsMatch(rowValueStr, value, RegexOptions.None, TimeSpan.FromSeconds(1)),
@@ -927,7 +1005,7 @@ public partial class SqlParser
 
     /// <summary>
     /// Evaluates a BETWEEN condition: key >= low AND key <= high (numeric or string).
-    /// ✅ Parity with single-file mode.
+    /// âœ… Parity with single-file mode.
     /// </summary>
     private static bool EvaluateBetween(Dictionary<string, object> row, string key, string low, string high)
     {
@@ -936,8 +1014,8 @@ public partial class SqlParser
             return false;
         }
 
-        // ✅ Parity (culture-neutral): numeric comparison. Do NOT round-trip through
-        // ToString() + InvariantCulture parse — on e.g. nl-NL, 10.5.ToString() yields
+        // âœ… Parity (culture-neutral): numeric comparison. Do NOT round-trip through
+        // ToString() + InvariantCulture parse â€” on e.g. nl-NL, 10.5.ToString() yields
         // "10,5" which fails InvariantCulture parsing and breaks BETWEEN. Converting the
         // boxed numeric value directly is culture-independent and matches SQL semantics.
         if (rowVal is not string)
@@ -989,11 +1067,11 @@ public partial class SqlParser
 
     /// <summary>
     /// Parses a COLLATE clause and returns (CollationType, localeName) tuple.
-    /// ✅ Phase 9: Supports LOCALE("xx_XX") syntax for culture-specific collations.
+    /// âœ… Phase 9: Supports LOCALE("xx_XX") syntax for culture-specific collations.
     /// Examples:
-    /// - "BINARY" → (Binary, null)
-    /// - "NOCASE" → (NoCase, null)
-    /// - "LOCALE(\"tr_TR\")" → (Locale, "tr_TR")
+    /// - "BINARY" â†’ (Binary, null)
+    /// - "NOCASE" â†’ (NoCase, null)
+    /// - "LOCALE(\"tr_TR\")" â†’ (Locale, "tr_TR")
     /// </summary>
     /// <param name="collateSpec">The remainder after COLLATE keyword.</param>
     /// <returns>Tuple of (CollationType, localeName). localeName is non-null only for Locale type.</returns>
@@ -1063,3 +1141,4 @@ public partial class SqlParser
         };
     }
 }
+
