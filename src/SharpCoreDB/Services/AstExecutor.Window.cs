@@ -227,7 +227,7 @@ internal sealed partial class AstExecutor
     }
 
     /// <summary>Evaluates one window call for each of <paramref name="count"/> rows.</summary>
-    private object?[] EvaluateWindowCall(
+    private static object?[] EvaluateWindowCall(
         WindowFunctionNode call,
         WindowSpecification window,
         int count,
