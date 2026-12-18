@@ -1,0 +1,254 @@
+# SQL chart-arm UPDATE parity — deep dive (the two remaining levers)
+
+**Status:** analysis only — no engine change. Written after the session-127 classifier slice
+(`be95e454`, SQL chart-arm UPDATE 0.80x -> 0.88x, quiet box, 8 paired reps).
+**Question it answers:** can the literal-SQL `--pk-default` UPDATE cell (`UPDATE docs SET score = <v> WHERE
+id = <i>`, 10,000 statements, default encrypted config) reach or beat SQLite (currently 0.88x), and what
+exactly would the two candidate levers — (A) removing the WHERE-literal string via a span search in the PK
+B-tree, and (B) parallel classification of large batches — buy, cost and risk?
+
+**Context / plan position.** `CRUD_PARITY_PLAN.md` phase 2 says the SQL cell stays the literal workload and
+the prepared / SQL-free batch cell is the fair engine comparison. Both fair cells already clear SQLite:
+SQL-free batch UPDATE **1.72x** (1,569,636 vs 913,333 ops/s, session 126, archive
+`pk_default_batch_20261218_072114.json`), and `--pk-prepared` runs the same UPDATE at 13.19x the speed of the
+raw statement batch (1,044,790 vs 79,197 ops/s, session 126, quiet box). So the work below is optional:
+it only matters if the literal SQL cell itself must also be >= 1.00x.
+
+## 0. TL;DR
+
+| Lever | What it removes | Expected yield on the SQL UPDATE cell | Effort / risk | Verdict |
+|---|---|---|---|---|
+| **C. Streamline the wrapper passes + skip classification for mixed-verb batches** | per-statement `SELECT` pre-scan and `IsSchemaChangingCommand` pass; classification entirely for mixed batches | ~0.4-0.8 ms per 10k (~3-6 %; 0.88x -> ~0.92x) | small / low | do first |
+| **B. Parallel classification of large batches** | classifier wall time (~6.9 ms of 13.3 ms per 10k) spread over cores | 13.3 ms -> ~7.6-9.2 ms -> **~1.0-1.35x** (est.) | 1-2 days / medium | the only lever that can clear the cell |
+| **A. No WHERE-literal string / span search in the PK B-tree** | 32 B string + copy per statement, per-op `long.TryParse`; per-op B-tree search string only on the *generic* (non-contiguous) path | ~0.5-0.8 ms per 10k (~4-6 %; 0.88x -> ~0.92-0.93x); B-tree span search buys nothing on the contiguous benchmark path | high blast radius (shared operation tuple) | not the parity lever; cleanup only |
+
+Recommendation: **C, then B** if the literal cell must reach 1.00x. A pays only ~4-6 % and touches a
+contract shared by 8+ signatures; the span search in the B-tree is relevant to random-order (non-contiguous)
+UPDATE batches, not to this benchmark shape.
+
+## 1. Where the remaining 2.4 ms per 10,000 statements sits
+
+Quiet box (owner stopped WSearch; `quiet-machine.ps1` = QUIET), 8 paired reps, warm-up 2:
+
+| Arm | UPDATE ops/s | ms per 10k | paired ratio vs SQLite | archive |
+|---|---:|---:|---|---|
+| SQL-free batch (`--pk-default-batch`) | 1,569,636 | 6.37 | 1.72x (0.61-2.17) | `pk_default_batch_20261218_072114.json` |
+| SQL chart arm (`--pk-default`), run 1 | 769,805 | 12.99 | 0.89x (0.56-1.65) | `pk_default_20261218_082754.json` |
+| SQL chart arm (`--pk-default`), run 2 | 759,555 | 13.17 | 0.88x (0.58-1.53) | `pk_default_20261218_082941.json` |
+| SQLite reference (prepared, per-batch tx) | 859,985-922,909 | 10.8-11.6 | 1.00x | same archives |
+
+Derived budget (per 10,000 statements):
+
+- engine work shared with the batch arm: **~6.4 ms**
+- classification + statement passes (SQL arm only): **~6.6-6.9 ms (0.66-0.69 us/statement)**
+- gap to SQLite: **~2.4 ms (0.24 us/statement)**
+
+What the classifier does per canonical statement after session 127 (all in `Database.Batch.cs`,
+`ClassifyBatchStatements` -> `TryParseUpdateForBatch`, plus `SqlParser.TryParsePlainNumericLiteral`):
+
+1. `TryScanCanonicalDml` — quotes-aware span scan of the whole statement (~45-50 chars, 3-4 keyword compares).
+2. per-batch shape memo compare (table span vs registry name, SET column span vs name) — one span compare each.
+3. `TryParsePlainNumericLiteral` — one span `double.TryParse`, boxed into `object` (**24 B**).
+4. `whereValRaw.ToString()` — the WHERE literal string (**32 B**) — kept as both `KeyValue` and `KeyLiteral`.
+5. `IsSimpleWhereValueSpan` (numeric fast path) + `UnquoteSqlLiteral` (same instance when nothing trimmed).
+6. operation tuple (64 B struct incl. `UpdateSet`) appended to the pooled `BatchOperationList`.
+7. wrapper passes in `ExecuteBatchSQL` / `ExecuteClassifiedBatch`: `statements.Any(...SELECT...)`
+   (Trim + 6-char prefix per statement) and `statements.Any(IsSchemaChangingCommand)` (TrimStart + 3
+   StartsWith per statement; the profiler's `classify` stage recorded 0.9 ms / 10,000 calls).
+
+Measured footprint after session 127: classifier allocation **56 B/statement** (120 before cut 1); raw-SQL
+batch total 377-380 B/statement vs SQL-free batch 396-413 B/statement (a temp slope probe, removed; its
+timing is GC-noisy because 10k-20k statements allocate 4-8 MB per call, so only the allocation columns are
+quoted here). The profiled classifier stage dropped 18.4 -> 11.8 ms per 10k; profiled stage times are
+inflated (the profiler takes an allocation checkpoint per stamp when enabled) and are used only for before
+
+## 2. Lever A — drop the WHERE-literal string; span search in the PK B-tree
+
+### 2.1 What happens today (code walk)
+
+- **Classifier** (`Database/Execution/Database.Batch.cs`, `TryParseUpdateForBatch`): a canonical statement
+  materialises `whereValText = whereValRaw.ToString()`; `KeyValue = Table.UnquoteSqlLiteral(whereValText)`
+  (`DataStructures/Table.CRUD.cs:4793` — returns the *same instance* when trimming/unquoting removed
+  nothing, so there is no second string); `KeyLiteral = whereValText`. Both land in the five-part operation
+  tuple `(Where, KeyColumn, KeyValue, KeyLiteral, UpdateSet)`.
+- **Contiguous UPDATE path** (`Table.CRUD.cs:3379`, `TryBulkUpdateContiguousFixedWidth`) — the path the
+  benchmark takes:
+  - per op: `whereVal = structuredKeyValue`, `keyStr = whereVal.ToString()` (a no-op on a string),
+    `long.TryParse(keyStr, ...)` for the strictly-increasing gate, fills `keys[i] = keyStr` and
+    `keyValues[i] = key`;
+  - `TryReadContiguousFixedWidthRecords` (`Table.CRUD.cs:5109`): **one** `Index.Search(keys[0])` per batch,
+    then per record `PrimaryKeySlotMatches(pkSlot, pkType, keyValues[i], keys[i])`
+    (`Table.CRUD.cs:5366`) = numeric slot compare + `IsCanonicalKeyText(key, keyValue)`
+    (`Table.CRUD.cs:5397`), which only checks the *shape* of the string (digit count, optional sign, no
+    leading zeros) — it never compares the string text itself.
+- **Generic path** (`UpdateMultipleCore`, ~`Table.CRUD.cs:2807`): per op
+  `this.Index.Search(keyValue?.ToString() ?? string.Empty)` — with `KeyValue` being the string already, that
+  is one search per op and no extra copy. Hash-index branch: `CoerceStructuredKeyForHashLookup(keyValue,
+  type)`. Fallback predicate when the key is not found: `keyColumn + " = " + KeyLiteral`, or
+  `BuildStructuredWhereText(keyColumn, keyValue)`.
+- **PK B-tree** (`DataStructures/BTree.cs:20/68/239`): `BTree<string, long>`, generic, collation-aware
+  `CompareKeys` (`_collation`, binary by default), `Search(TKey key)`; the PK index is built with the PK
+  column's collation (`Table.cs:471`).
+
+### 2.2 What removing the string would take
+
+1. Classifier emits the **parsed long** (via `long.TryParse` of the span, once) plus a "canonical numeric"
+   verdict (same rule as `IsCanonicalKeyText`, evaluated on the span) instead of the literal string.
+2. The **operation tuple changes shape** (or gains a field). It is the shared contract of: `UpdateMultiple`
+   (text adapter), `UpdateMultipleStructured` (SQL-free API), `UpdateMultiplePrepared` (SQL batch),
+   `UpdateMultipleCore`, `TryBulkUpdateContiguousFixedWidth`, `ValidateBatchKeyChanges`, the unique-key
+   validation in `Table.UniqueKeys.cs`, `BatchOperationList<T>` instantiations and the async twin. Eight+
+   signatures and their tests; no behaviour change intended, but a large regression surface.
+3. Contiguous path: replace `string[] keys` with the numeric keys + the canonical verdict:
+   - `IsCanonicalKeyText` becomes the span check done once at classification (no per-record string needed);
+   - `Index.Search(keys[0])` becomes `Index.Search(keyValues[0].ToString(CultureInfo.InvariantCulture))` —
+     **one string per batch**, negligible — or a new `BTree<string,long>.Search(ReadOnlySpan<char>)`
+     (`TKey == typeof(string)` special case, same `_collation` compare; only safe for binary collation, keep
+     the string search otherwise).
+4. Fallback predicate: for a **canonical numeric** key, `BuildStructuredWhereText(col, longValue)` produces
+   byte-identical text to `col = <KeyLiteral>` (`"id = 7"`); a non-canonical literal (`"007"`, `" 7"`,
+   `"'7'"`) already fails the canonical check today and must keep the text route, so `KeyLiteral` stays for
+   those. `UnquoteSqlLiteral` stays for the text adapters.
+
+### 2.3 Yield and why it is not the parity lever
+
+- Saves per statement: the 32 B string + ~20-35 ns copy, plus the per-op `long.TryParse` (~30-50 ns) if the
+  classifier hands the long. The boxed double (SET value, 24 B) stays; a boxed long (24 B) replaces the
+  string (32 B) — a partial wash on allocation.
+- **~0.5-0.8 ms per 10,000 statements = ~4-6 % of the 13.3 ms SQL UPDATE arm** (0.88x -> ~0.92-0.93x).
+  Not enough to reach 1.00x on its own.
+- **Span search in the B-tree buys nothing on this benchmark shape**: the contiguous path performs one
+  `Index.Search` per *batch* already. It only matters for the generic path (random-order / non-contiguous
+  UPDATE batches), where each operation searches with `keyValue.ToString()`; that is a separate, smaller
+  win on a different workload.
+- Semantic trap to pin with a canary if it is ever done: searching a numeric PK by `long` would find row 7
+  for a literal `"007"` where the string key search does not — the canonical-text rule must gate the numeric
+  fast path exactly as `IsCanonicalKeyText` does today.
+
+Verdict: **cleanup only**, worth doing when another change touches the tuple; not a parity lever.
+
+
+
+## 3. Lever B — parallel classification of large batches
+
+### 3.1 Design sketch
+
+- **Trigger:** `statements.Length >= P` (candidates: 512-1024) and `Environment.ProcessorCount > 1`; below P
+  the sequential loop stays (no task overhead on the common small batch). Both `ExecuteBatchSQL` and
+  `ExecuteBatchSQLAsync` share `ClassifyBatchStatements`, so one change covers both and the async parity
+  test keeps them aligned.
+- **Chunking:** contiguous blocks of e.g. 1024-2048 statements, `Parallel.For` over chunks. **Each chunk
+  runs the existing sequential classifier into its own local `BatchClassification`-like result** (own
+  `UpdateShapeMemo`, own `preparedStatements` dictionary, own bucket lists) — no shared mutable state, the
+  same code path per chunk.
+- **Ordered merge:** chunks are merged in chunk-index order into the final pooled structures:
+  - `BatchOperationList<T>` gets an `AddRange(ReadOnlySpan<T>)` (or an internal array copy) so the pooled
+    bucket is filled without intermediate growth; chunk buckets can rent from `ArrayPool<T>` like the final
+    one (the type already exists, `internal sealed class BatchOperationList<T>` with `MaxInitialCapacity =
+    32_768`).
+  - INSERT buckets: merge `Rows` lists per `bucketKey`; the `PreparedInsertStatement` carried by an
+    `InsertBucket` must be the first chunk's instance for that key and the others must agree (bucket key is
+    derived from the schema/column shape; assert-or-keep-first; `BatchCanonicalParseTests` and the batch
+    INSERT order tests pin this).
+  - DELETE buckets and `NonInserts` merge in chunk order. Mixed batches still fall back to per-statement
+    `ExecuteSQL` in caller order — unchanged.
+- **Profiler stamps:** `WritePathProfiler.Stamp/Add` are thread-safe (`Interlocked`) but a per-statement
+  stamp inside parallel chunks would contend; either leave them (disabled cost ~3-5 ns; enabled profiling is
+  a diagnostic mode) or stamp per chunk in the parallel path and note the difference in the stage report.
+- **Risk notes:**
+  - `tables` (`Dictionary<string, ITable>`, OrdinalIgnoreCase, `Database.Core.cs:43`) is read during
+    classification **outside `_walLock`** today (the lock opens after `ClassifyBatchStatements`). Parallel
+    reads do not break the existing contract, but they widen any pre-existing race with concurrent DDL on
+    another thread; taking the read lock or documenting the assumption belongs in the change.
+  - Thread-pool oversubscription when several queries classify at once: `Parallel.For` with default
+    scheduling is acceptable; `ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }`
+    keeps it bounded.
+  - Transient allocation: per-chunk buckets (the pooled tuple copy) rented from `ArrayPool` plus chunk
+    result objects; the final bucket copy is the same data moved once.
+
+### 3.2 Expected yield (estimate, to be verified by the probe below)
+
+- Classifier + passes is ~6.6-6.9 ms of the 13.3 ms SQL arm per 10,000 statements. Chunked over 8-12
+  workers with a ~0.3-0.5 ms merge: 6.9 ms -> **~1.2-2.0 ms**, SQL arm 13.3 -> **~7.6-8.4 ms** =
+  **1.2-1.3M ops/s = ~1.3-1.4x SQLite**. Even a conservative 4x on the classifier lands at 13.3 -> 9.2 ms
+  = ~1.0x.
+- The wrapper passes are scalar and per-statement, so they do not parallelise by themselves — pair with
+  Lever C, and note that for small batches (< P) neither lever changes anything.
+- On the SQL-free batch arm (`UpdateBatch`) classification does not exist; no effect expected there
+  (sanity check only).
+
+### 3.3 Measurement and test plan before shipping
+
+1. **Probe first (no engine change):** a temp test that runs the classification loop in `Parallel.For`
+   over chunks vs the sequential loop on the 10k/20k-statement default-config shape (the removed session-127
+   probe harness is the base); measure ms and allocation. Gate: parallel classification <= 40 % of the
+   sequential wall time at N = 10,000 on this box.
+2. **Canaries:** homogeneous canonical UPDATE order (`BatchStatementOrderTests`), async parity
+   (`AsyncBatchDispatcherParityTests`), canonical parse (`BatchCanonicalParseTests`), classification edge
+   cases (`BatchUpdateClassificationTests`, `BatchCanonicalUpdateFastPathTests`), INSERT bucket merge with
+   two shapes in one large batch, mixed-batch caller order, DELETE bucket order.
+3. **Quiet-box arms:** `--pk-default` 8 paired reps before/after; `--pk-default-batch` unchanged; watch the
+   UPDATE range and the rep-collapse behaviour.
+4. **Full suite** (`-trait- Category=Debug/Manual/Performance`) — 5,252 tests at session 127.
+
+
+
+## 4. Lever C — wrapper passes and mixed batches (cheap; do before B)
+
+- `ExecuteBatchSQL` scans the whole batch twice before/after classification:
+  - `statements.Any(sql => { var trimmed = sql.AsSpan().Trim(); return trimmed.Length >= 6 &&
+    trimmed[..6].Equals("SELECT", ...); })` right at the top (per statement: Trim + 6-char compare);
+  - `statements.Any(IsSchemaChangingCommand)` at the end of `ExecuteClassifiedBatch`
+    (`TrimStart` + `StartsWith("CREATE ")`, `"ALTER "`, `"DROP "` — first-char mismatch rejects `UPDATE`
+    cheaply, but it still runs per statement and stamps the profiler's `classify` stage: 0.9 ms / 10,000
+    calls in the profiled run).
+- For a homogeneous canonical DML batch neither can be true: canonical UPDATE/INSERT/DELETE statements cannot
+  be SELECTs and cannot change the schema. Fold both into one verb pre-scan, or skip the schema pass when
+  `batch.NonInserts.Count == 0` and the batch is homogeneous (canonical DML only). Keep the existing paths
+  for anything that lands in `NonInserts`.
+- **Mixed-verb batches:** today the full classification runs and is then *discarded* (`!batch.IsHomogeneous`
+  -> per-statement `ExecuteSQL`). A cheap first-keyword check (same verb for every statement?) lets mixed
+  batches skip classification entirely — a real win for mixed workloads, neutral on the benchmark arms.
+- Also noted (negligible): `sqlStatements as string[] ?? [.. sqlStatements]` copies an `IEnumerable<string>`
+  input (the harness passes a `List<string>`), one array copy of ~10,000 references per batch.
+- Est. yield on the SQL UPDATE arm: ~0.4-0.8 ms per 10k = **~3-6 %**.
+
+## 5. Ranked recommendations
+
+1. **C first** (cheap, low risk, helps mixed workloads too).
+2. **B second**, only if the literal SQL cell itself must reach >= 1.00x: with C it is the lever that can
+   land the cell at ~1.2-1.35x. Probe the classification speed-up before touching the engine code; the
+   merge/order canaries are the risk to budget for.
+3. **A not for parity.** 4-6 % at best and a broad tuple-contract change; the B-tree span search is only
+   relevant to the non-contiguous/random-order UPDATE path, not to this benchmark shape. Revisit it only if
+   the tuple is refactored for another reason.
+4. **Publication:** keep the SQL cell and the prepared / SQL-free cell side by side, never averaged (plan
+   phase 2). The fair cells already win (SQL-free batch UPDATE 1.72x; `--pk-prepared` 13.19x faster than
+   raw).
+5. **Not on the table** (already refuted, do not reopen): a per-SQL-text shape cache (`specs/003`), a
+   `NumberStyles.Float` tweak for `double.TryParse` (measured the same, reverted in session 127), and
+   anything that changes the default durability or encryption posture.
+
+## 6. Sources and references
+
+- Measurements: `docs/performance/WORKLOG.md` sessions 126-127 and `CRUD_PARITY_FEASIBILITY_REVIEW.md`
+  sections 8.2-8.3; archives `pk_default_batch_20261218_072114.json`,
+  `pk_default_20261218_082754.json`, `pk_default_20261218_082941.json` under
+  `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/results/`.
+- Charts: `docs/performance/sharpcoredb-crud-parity-quiet-8rep-2026-12-18.png` (SQL-free batch arm),
+  `docs/performance/sharpcoredb-pk-default-sql-quiet-8rep-2026-12-18.png` (SQL chart arm, post-session-127).
+- Session-127 code (all shipped, suite green 5,252 / 0 failed / 1 skipped):
+  - `src/SharpCoreDB/Services/SqlParser.Helpers.cs` — `TryParsePlainNumericLiteral(ReadOnlySpan<char>,
+    DataType, out object?)`;
+  - `src/SharpCoreDB/Database/Execution/Database.Batch.cs` — `UpdateShapeMemo`, canonical branch of
+    `TryParseUpdateForBatch`, last-bucket fast path in `ClassifyBatchStatements`;
+  - `src/SharpCoreDB/DataStructures/Table.QueryHelpers.cs` — numeric fast path in `IsSimpleWhereValueSpan`;
+  - `tests/SharpCoreDB.Tests/BatchCanonicalUpdateFastPathTests.cs` — 3 canaries (literal shapes incl. hex
+    and NULL; mixed shapes in one batch; computed SET after a canonical statement).
+- Key code locations for the levers: `Database.Batch.cs` `ClassifyBatchStatements` / `ExecuteBatchSQL` /
+  `ExecuteClassifiedBatch`; `Table.CRUD.cs` `UpdateMultipleCore` (~2807), `TryBulkUpdateContiguousFixedWidth`
+  (3379), `TryReadContiguousFixedWidthRecords` (5109), `PrimaryKeySlotMatches` (5366), `IsCanonicalKeyText`
+  (5397), `UnquoteSqlLiteral` (4793); `DataStructures/BTree.cs` (20/68/239); `Database.Core.cs:43`
+  (`tables` dictionary comparer), `Database.Core.cs:767` (`IsSchemaChangingCommand`).
+
+/ after ratios.

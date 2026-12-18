@@ -101,6 +101,25 @@ public partial class Table
             return false;
         }
 
+        // Fast path: a bare numeric body (digits, sign, decimal point, exponent — the predicate a canonical
+        // `WHERE id = 12345` carries) contains neither '=' nor the letters of a top-level " AND " / " OR "
+        // keyword, so the three scans below are skipped.
+        bool numeric = true;
+        for (int i = 0; i < valSpan.Length; i++)
+        {
+            char c = valSpan[i];
+            if (!(char.IsAsciiDigit(c) || c is '+' or '-' or '.' or 'e' or 'E'))
+            {
+                numeric = false;
+                break;
+            }
+        }
+
+        if (numeric)
+        {
+            return true;
+        }
+
         if (valSpan.IndexOf('=') >= 0)
         {
             return false;

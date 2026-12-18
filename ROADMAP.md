@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**Last updated: 2.3.13 · 2026-12-17 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
+**Last updated: 2.3.14 · 2026-12-18 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
 
 </div>
 
@@ -172,6 +172,26 @@
   open — every session-removal path rolls it back, and a reaper now runs the expiry sweep that nothing
   scheduled before.
 
+### v2.3.14 — fair-PK CRUD parity and a DROP TABLE handle fix (2026-12-18)
+
+Fair-PK CRUD parity and a DROP TABLE handle fix; no public signature removed. **DELETE no longer decrypts the
+record payload** on the encrypted, deferred-index contiguous path (PK B-tree position + 4-byte length-prefix
+proof, decrypt-verify fallback), the contiguous UPDATE batch buffers under one `appendLock`, a primary-key
+point READ answers straight from the PK B-tree (one pread, straight-into-result decrypt, memoised
+encrypted-header probe, no per-read closure), the commit-time tombstone batch writes only the touched pages
+(uniform-slot slot size), the literal-SQL UPDATE classifier parses numeric SET literals as spans behind a
+per-batch shape memo, `DROP TABLE` releases the storage-level cached handles and per-path memos of the
+table's file, `DatabaseProbe` requires a JSON object prefix before reading a directory `meta.dat` as plaintext
+(#768), and the SQLite INSERT/READ harness arms hold one prepared command. On the quiet box (8 paired reps) the
+fair-PK SQL-free batch arm is ahead of SQLite on UPDATE (+72 %), DELETE (+16 %) and INSERT (+11 %) and at
+parity on READ; the literal-SQL chart arm is 0.88x on UPDATE (per-statement parse). The core package is
+validated against the published 2.3.13 API baseline. Core suite **5 252 / 0 failed / 0 errors / 1 skipped**
+(2026-12-18).
+
+> Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.14]`; analysis in
+> [`docs/performance/CRUD_PARITY_FEASIBILITY_REVIEW.md`](docs/performance/CRUD_PARITY_FEASIBILITY_REVIEW.md)
+> and [`docs/performance/SQL_UPDATE_PARITY_DEEP_DIVE.md`](docs/performance/SQL_UPDATE_PARITY_DEEP_DIVE.md).
+
 ### v2.3.13 — performance, SQLite compatibility and security (2026-12-17)
 
 Performance, SQLite compatibility and security; no public signature removed. **The two published security advisories
@@ -183,7 +203,7 @@ performance campaign trims INSERT/READ/parser allocations (#758–#763). The cor
 published 2.3.12 API on every pack (#764). The pre-release core suite was **5 216 / 0 failed / 0 errors / 1 skipped**
 (2026-12-17).
 
-> Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.13]`.
+> Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.14]`.
 
 ### v2.3.12 — the password-rotation fix and the security sinks (2026-12-12)
 
@@ -340,9 +360,9 @@ chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule
   `ShardRoundTripTests`, `ShardLexicalTests`, `ShardGraphTests` and `ShardProbeTests`; VectorSearch suite 372/0.
   Not included (separate follow-ups): catalog/GC, tenant-scope prefixing beyond the store root, remote stores.
 
-### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.13)
+### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.14)
 >> **Branch model:** **`master` is the net11.0 / C# 15 line** (promoted 2026-10-10 —
->> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.13**. The v2.0 stable packages stay on
+>> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.14**. The v2.0 stable packages stay on
 >> **net10.0 / C# 14**, parked on `release/v2.0` and built by `ci-net10.yml`.
 
 - ✅ Runtime Async enabled on **every** net11.0 project (one definition in `Directory.Build.targets`)

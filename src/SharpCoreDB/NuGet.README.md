@@ -1,8 +1,8 @@
-# SharpCoreDB 2.3.13 — Performance-First Database Engine
+# SharpCoreDB 2.3.14 — Performance-First Database Engine
 
 **High-Performance Embedded AND Networked Database for .NET 11 (C# 15)**
 
-> **This is the 2.3.x release line (current: 2.3.13)** — it targets **net11.0 only** with
+> **This is the 2.3.x release line (current: 2.3.14)** — it targets **net11.0 only** with
 > **C# 15** (`LangVersion=15.0`, GA). The net10.0 / C# 14 packages are the v2.0 stable
 > line, parked on `release/v2.0`. See `docs/net11/UPGRADE.md` for what the .NET 11 line adds.
 
@@ -19,7 +19,7 @@ SharpCoreDB is a modern, encrypted, file-based database engine with SQL support,
 The 2.3 line is what a database studio actually needs from the engine. Everything below is released on
 NuGet.org; the per-version notes live in `docs/CHANGELOG.md`.
 
-- **2.3.13 — performance, SQLite compatibility and security.** The two published security advisories are closed
+- **2.3.14 — performance, SQLite compatibility and security.** The two published security advisories are closed
   (a single-file database created with a password is encrypted and a plaintext `.scdb` is refused when a password is
   supplied; the ADO.NET instance pool is keyed by database path and exact password), the strict parser refuses SQL it
   cannot read (#685), and SQLite parity reaches scalar functions, `CASE`, `NOT EXISTS`, `group_concat`, correlated
@@ -419,16 +419,16 @@ db.Flush(); // Persist to disk
 ## 📦 Installation
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.13
+dotnet add package SharpCoreDB --version 2.3.14
 ```
 
 **Optional companion packages:**
 
 ```bash
-dotnet add package SharpCoreDB.Functional --version 2.3.13
-dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.13
-dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.13
-dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.13
+dotnet add package SharpCoreDB.Functional --version 2.3.14
+dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.14
+dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.14
+dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.14
 ```
 
 ## 🔄 Upgrading from v1.9
@@ -456,10 +456,10 @@ We welcome contributions! Check the repository for contribution guidelines.
 
 ---
 
-**Latest Version:** 2.3.13 (December 2026)  
+**Latest Version:** 2.3.14 (December 2026)  
 **Target:** .NET 11 GA / C# 15 (GA)  
 **Tests:** core suite 5,216 / 0 failed / 0 errors / 1 skipped (2026-12-17) · full CI suites run on release  
-**Status:** ✅ Released — 2.3.13 (net11.0-only performance line)  
+**Status:** ✅ Released — 2.3.14 (net11.0-only performance line)  
 **Versioning:** SharpCoreDB now uses 4-part versions (`n.n.n.n`).
 
 

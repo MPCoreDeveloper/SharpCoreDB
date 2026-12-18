@@ -391,7 +391,7 @@ internal static class SqlScalarExpression
     internal static bool ReferencesColumnOrFunction(Node node, Func<string, bool> isColumn) => node switch
     {
         Column column => isColumn(column.Name),
-        Call or Cast => true,
+        Call or Cast or CaseExpression => true,
         Binary binary => ReferencesColumnOrFunction(binary.Left, isColumn) || ReferencesColumnOrFunction(binary.Right, isColumn),
         Negate negate => ReferencesColumnOrFunction(negate.Operand, isColumn),
         _ => false,
@@ -412,6 +412,7 @@ internal static class SqlScalarExpression
         Cast cast => AllColumnRefsAreKnown(cast.Operand, isColumn),
         Binary binary => AllColumnRefsAreKnown(binary.Left, isColumn) && AllColumnRefsAreKnown(binary.Right, isColumn),
         Negate negate => AllColumnRefsAreKnown(negate.Operand, isColumn),
+        CaseExpression caseExpression => caseExpression.Parts().All(part => AllColumnRefsAreKnown(part, isColumn)),
         _ => true,
     };
 
@@ -484,6 +485,36 @@ internal static class SqlScalarExpression
         public Node Operand { get; } = operand;
     }
 
+    /// <summary>
+    /// <c>CASE [operand] WHEN … THEN … [ELSE …] END</c>. Without an operand the first WHEN that is true is taken; with one,
+    /// the first WHEN equal to it (a NULL equals nothing). No match and no ELSE is NULL.
+    /// </summary>
+    private sealed class CaseExpression(Node? operand, (Node When, Node Then)[] arms, Node? otherwise) : Node
+    {
+        public Node? Operand { get; } = operand;
+        public (Node When, Node Then)[] Arms { get; } = arms;
+        public Node? Otherwise { get; } = otherwise;
+
+        public IEnumerable<Node> Parts()
+        {
+            if (Operand is not null)
+            {
+                yield return Operand;
+            }
+
+            foreach (var (when, then) in Arms)
+            {
+                yield return when;
+                yield return then;
+            }
+
+            if (Otherwise is not null)
+            {
+                yield return Otherwise;
+            }
+        }
+    }
+
     // ── Parser ──────────────────────────────────────────────────────────────────────────────────
 
     /// <summary>
@@ -539,7 +570,7 @@ internal static class SqlScalarExpression
         {
             condition = condition.Trim();
             bool hasOperator = ConditionCompiler.StartsWithKeyword(condition, "NOT");
-            foreach (var keyword in (string[])["IS", "BETWEEN", "IN", "LIKE", "AND", "OR"])
+            foreach (var keyword in (string[])["IS", "BETWEEN", "IN", "LIKE", "GLOB", "AND", "OR"])
             {
                 hasOperator |= ConditionCompiler.FindTopLevelKeyword(condition, keyword) >= 0;
             }
@@ -731,6 +762,8 @@ internal static class SqlScalarExpression
 
                 switch (word.ToUpperInvariant())
                 {
+                    case "CASE":
+                        return ReadCase();
                     case "NULL":
                         return new Literal(null);
                     case "TRUE":
@@ -889,6 +922,159 @@ internal static class SqlScalarExpression
             return text[start.._pos];
         }
 
+        /// <summary>
+        /// Reads a CASE expression after its CASE keyword, to and past its END. Each part (the operand, each WHEN and
+        /// THEN, the ELSE) is the text up to the next keyword of this CASE, read as an expression or a condition. CASE was
+        /// not read, so an item holding one was left to callers that do not evaluate it: `CASE … END AS s … GROUP BY s`
+        /// grouped every row together.
+        /// </summary>
+        private CaseExpression ReadCase()
+        {
+            SkipWhitespace();
+            Node? operand = ReadKeyword("WHEN") ? null : ReadCasePart("WHEN", out _);
+            if (operand is not null && !ReadKeyword("WHEN"))
+            {
+                throw new ParseFailure();
+            }
+
+            var arms = new List<(Node When, Node Then)>();
+            Node? otherwise = null;
+            while (true)
+            {
+                var when = ReadCasePart("THEN", out _);
+                ReadKeyword("THEN");
+                var then = ReadCasePart("WHEN|ELSE|END", out var next);
+                arms.Add((when, then));
+                ReadKeyword(next);
+                if (next == "WHEN")
+                {
+                    continue;
+                }
+
+                if (next == "ELSE")
+                {
+                    otherwise = ReadCasePart("END", out _);
+                    ReadKeyword("END");
+                }
+
+                return new CaseExpression(operand, [.. arms], otherwise);
+            }
+        }
+
+        /// <summary>
+        /// Reads the text from here to the first of <paramref name="stops"/> (keywords separated by <c>|</c>) that belongs
+        /// to this CASE: outside quotes, parentheses and any nested CASE … END. Stops there, without consuming it.
+        /// </summary>
+        private Node ReadCasePart(string stops, out string stop)
+        {
+            var keywords = stops.Split('|');
+            int start = _pos;
+            int nested = 0;
+            int i = _pos;
+            while (NextCaseWord(ref i) is { } word)
+            {
+                if (word == "CASE")
+                {
+                    nested++;
+                }
+                else if (nested > 0 && word == "END")
+                {
+                    nested--;
+                }
+                else if (nested == 0 && Array.IndexOf(keywords, word) >= 0)
+                {
+                    var part = text[start..(i - word.Length)].Trim();
+                    if (part.Length == 0 || !TryParse(part, out var node))
+                    {
+                        throw new ParseFailure();
+                    }
+
+                    stop = word;
+                    _pos = i - word.Length;
+                    return node;
+                }
+            }
+
+            throw new ParseFailure();
+        }
+
+        /// <summary>
+        /// The next word at parenthesis depth zero from <paramref name="i"/>, in upper case, skipping quotes and what is
+        /// in parentheses; <paramref name="i"/> moves past it. <see langword="null"/> at the end of the text or at a
+        /// closing parenthesis that ends the enclosing expression.
+        /// </summary>
+        private string? NextCaseWord(ref int i)
+        {
+            int depth = 0;
+            while (i < text.Length)
+            {
+                if (TrySkipNonWord(ref i, ref depth, out bool closed))
+                {
+                    if (closed)
+                    {
+                        return null;
+                    }
+
+                    continue;
+                }
+
+                int end = WordEnd(i);
+                var word = text[i..end];
+                i = end;
+                if (depth == 0 && char.IsLetter(word[0]))
+                {
+                    return word.ToUpperInvariant();
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Steps <paramref name="i"/> past what does not start a word: a quoted literal or identifier, a parenthesis
+        /// (counted in <paramref name="depth"/>; <paramref name="closed"/> when it closes the enclosing expression), or
+        /// any other character. <see langword="false"/> at a word, which is left for the caller.
+        /// </summary>
+        private bool TrySkipNonWord(ref int i, ref int depth, out bool closed)
+        {
+            closed = false;
+            int at = i;
+            if (ConditionCompiler.SkipQuoted(text, ref at))
+            {
+                i = at + 1;
+                return true;
+            }
+
+            char c = text[i];
+            if (c is '(' or ')')
+            {
+                depth += c == '(' ? 1 : -1;
+                closed = depth < 0;
+                i++;
+                return true;
+            }
+
+            if (WordEnd(i) == i)
+            {
+                i++;
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>The end of the word (letters, digits, <c>_ . $</c>) starting at <paramref name="start"/>.</summary>
+        private int WordEnd(int start)
+        {
+            int end = start;
+            while (end < text.Length && (char.IsLetterOrDigit(text[end]) || text[end] is '_' or '.' or '$'))
+            {
+                end++;
+            }
+
+            return end;
+        }
+
         private bool ReadKeyword(string keyword)
         {
             if (_pos + keyword.Length <= text.Length &&
@@ -1015,6 +1201,7 @@ internal static class SqlScalarExpression
         Cast cast => CastValue(Eval(cast.Operand, row), cast.TypeName),
         Binary binary => EvalBinary(binary.Op, Eval(binary.Left, row), Eval(binary.Right, row)),
         Negate negate => EvalBinary("-", 0L, Eval(negate.Operand, row)),
+        CaseExpression caseExpression => EvalCase(caseExpression, row),
         Predicate predicate => predicate.Condition.Evaluate(row) switch
         {
             true => 1L,
@@ -1023,6 +1210,25 @@ internal static class SqlScalarExpression
         },
         _ => null,
     };
+
+    private static object? EvalCase(CaseExpression caseExpression, Dictionary<string, object> row)
+    {
+        bool hasOperand = caseExpression.Operand is not null;
+        var operand = hasOperand ? Eval(caseExpression.Operand!, row) : null;
+        foreach (var (when, then) in caseExpression.Arms)
+        {
+            var test = Eval(when, row);
+            bool matched = hasOperand
+                ? operand is not null && TryCompare(operand, test, out var comparison) && comparison == 0
+                : SqlBooleanValue.IsTrue(test);
+            if (matched)
+            {
+                return Eval(then, row);
+            }
+        }
+
+        return caseExpression.Otherwise is null ? null : Eval(caseExpression.Otherwise, row);
+    }
 
     private static object? ResolveColumn(Dictionary<string, object> row, Column column)
     {
@@ -1846,7 +2052,7 @@ internal static class SqlScalarExpression
         }
     }
 
-    private sealed class LikeCondition(Node value, Node pattern, Node? escape, bool negated) : Condition
+    private sealed class LikeCondition(Node value, Node pattern, Node? escape, bool negated, bool glob = false) : Condition
     {
         public override bool? Evaluate(Dictionary<string, object> row)
         {
@@ -1864,7 +2070,10 @@ internal static class SqlScalarExpression
                 esc = e.Length == 1 ? e[0] : null;
             }
 
-            bool matched = SqlLikePattern.IsMatch(ToText(v), ToText(p), esc);
+            // GLOB (glob: true) is case-sensitive and reads * ? and [...]; it has no ESCAPE.
+            bool matched = glob
+                ? SqlGlobPattern.IsMatch(ToText(v), ToText(p))
+                : SqlLikePattern.IsMatch(ToText(v), ToText(p), esc);
             return negated ? !matched : matched;
         }
     }
@@ -2011,13 +2220,11 @@ internal static class SqlScalarExpression
         private Condition? CompileLeaf(string text)
         {
             // Keyword operators first: "a NOT LIKE b" also contains no symbol operator, but "x IS NOT NULL" must not
-            // be read as a comparison.
-            foreach (var keyword in (string[])["GLOB", "REGEXP", "MATCH", "EXISTS"])
+            // be read as a comparison. GLOB is read below (a LikeCondition with glob); it was declined here, and no other reader
+            // answered it as a value or in a WHERE.
+            if (((string[])["REGEXP", "MATCH", "EXISTS"]).Any(keyword => FindTopLevelKeyword(text, keyword) >= 0))
             {
-                if (FindTopLevelKeyword(text, keyword) >= 0)
-                {
-                    return null;
-                }
+                return null;
             }
 
             int betweenAt = FindTopLevelKeyword(text, "BETWEEN");
@@ -2058,6 +2265,24 @@ internal static class SqlScalarExpression
                 return value is null || pattern is null || (escapeText is not null && escape is null)
                     ? null
                     : new LikeCondition(value, pattern, escape, negated);
+            }
+
+            // x [NOT] GLOB pattern: case-sensitive, with * ? and [...]. It was not read, so `SELECT 'abc' GLOB 'ABC'`
+            // answered its own text and `SELECT name GLOB 'x'` the row.
+            int globAt = FindTopLevelKeyword(text, "GLOB");
+            if (globAt >= 0)
+            {
+                var left = text[..globAt].TrimEnd();
+                bool negated = EndsWithKeyword(left, "NOT");
+                if (negated)
+                {
+                    left = left[..^3].TrimEnd();
+                }
+
+                var value = ParseOperand(left);
+                var pattern = ParseOperand(text[(globAt + 4)..]);
+                _needsThisEvaluator |= IsNullLiteral(value) || IsNullLiteral(pattern);
+                return value is null || pattern is null ? null : new LikeCondition(value, pattern, escape: null, negated, glob: true);
             }
 
             int isAt = FindTopLevelKeyword(text, "IS");
