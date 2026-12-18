@@ -346,3 +346,16 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   246.0k / 248.3k), so the vector drifted with box state; INSERT moved up (SharpCoreDB 442.2k -> 461.3k /
   454.6k ops/s, SQLite ~flat). The interleaved A/B (READ +7.3 %, INSERT +9.2 % engine ops over `ebb54239`)
   stays the branch claim; the READ cell needs further engine work to clear 1.00x under the pooled rule.
+- 2026-12-18 (session 134): **READ cell root cause + record read cache (R3)** on branch
+  `perf/pk-default-read-cache` (from `de339746`, **held unmerged**). Probe: `Storage.ReadBytesFrom` (one
+  `RandomAccess.Read` per record) is 3.0-3.1 µs of the 4.3 µs SQL read. R3 adds `Storage.RecordReadCache.cs`
+  (per-Storage page cache of raw file pages, generation-invalidated on every mutation, pooled buffers,
+  writable handles only, `SHARPCOREDB_RECORD_READ_CACHE=0` dial): probe `ReadBytesFrom` 0.70 µs, point lookup
+  1.35 µs, SQL read 1.93-2.12 µs, allocation unchanged. Arm (quiet gate QUIET, 2x24-rep, archives
+  `pk_default_20261218_161133.json`, `..._161201.json`, 48 pooled reps): READ **1.313x** (45/48,
+  p < 0.0001), UPDATE 1.355x (40/48), DELETE 1.246x (30/48, p = 0.11), INSERT **0.945x** (15/48, p = 0.013).
+  A/B vs `de339746` (6 pairs): engine ops READ +38.2 %, INSERT **-9.8 %**, UPDATE +11.2 %, DELETE +14.0 %.
+  The INSERT cost is reproducible in same-binary on/off A/Bs (0.84-0.95, 6/6 pairs) with identical
+  allocations, gen counts and GC pause inside the INSERT; the profile puts it in encode (55 vs 41 ms/rep)
+  and engine-write (81 vs 64 ms/rep); not diagnosed. Not merged: READ 1.313x is won but INSERT would drop
+  below parity -- owner's call (merge as documented trade, or hold). Details: deep-dive 0.4, WORKLOG 134.

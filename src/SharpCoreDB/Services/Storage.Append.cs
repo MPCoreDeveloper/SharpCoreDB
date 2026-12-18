@@ -581,6 +581,9 @@ public partial class Storage
         // that whole-file replacement drops handles (IStorage.InvalidateFileHandles, called by the arena
         // compaction, the table compaction and the fixed-width migration), which is what the special case
         // was presumably guarding against.
+        // Session 134: the bytes at this offset are about to change — every page the record read cache holds
+        // for the file is stale from here (Storage.RecordReadCache.cs).
+        InvalidateRecordReadCache(path);
         SafeFileHandle writeHandle = GetOrOpenWriteHandle(path);
         RandomAccess.Write(writeHandle, lengthPrefix, offset);
         RandomAccess.Write(writeHandle, record, offset + 4);
@@ -614,6 +617,9 @@ public partial class Storage
             }
         }
 
+        // Session 134: the record read cache's page buffers go back to the shared pool here — after this call
+        // no reader can hold one (the same contract that lets the cached read handles be disposed below).
+        ReleaseRecordReadCaches();
         CloseWriteHandles();
     }
 
@@ -640,12 +646,20 @@ public partial class Storage
         {
             Volatile.Write(ref _lastEncryptDecision, null);
         }
+
+        // Session 134: the file behind this path was replaced or removed, so the record read cache's pages
+        // for it can never match again.
+        DropRecordReadCache(path);
     }
 
     /// <inheritdoc />
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public long AppendBytes(string path, byte[] data)
     {
+        // Session 134: an append extends the file (and may fill a cached tail page), so pages cached before
+        // it must not be served after it.
+        InvalidateRecordReadCache(path);
+
         // ✅ Known Issue 1 FIX: Encrypt the record BEFORE buffering/writing so the payload
         // never reaches disk as plaintext (unless NoEncryptMode is active, OR the target is
         // a legacy plaintext file that predates this upgrade — those keep plaintext forever
@@ -816,6 +830,7 @@ public partial class Storage
     /// </summary>
     private bool BufferOrWriteOverwriteInPlace(string path, long offset, byte[] record)
     {
+        InvalidateRecordReadCache(path);
         bool inTransaction = IsInTransaction;
         int recordLength = record.Length;
 
@@ -901,6 +916,8 @@ public partial class Storage
         {
             return false;
         }
+
+        InvalidateRecordReadCache(path);
 
         if (offsets.Length == 0)
         {
@@ -1012,6 +1029,8 @@ public partial class Storage
             return;
         }
 
+        InvalidateRecordReadCache(path);
+
         lock (appendLock)
         {
             if (!bufferedTombstones.TryGetValue(path, out var list))
@@ -1031,6 +1050,8 @@ public partial class Storage
         {
             return;
         }
+
+        InvalidateRecordReadCache(path);
 
         lock (appendLock)
         {
@@ -1146,6 +1167,8 @@ public partial class Storage
             return;
         }
 
+        InvalidateRecordReadCache(path);
+
         HashSet<int>? pagesToEvict = this.pageCache != null ? new HashSet<int>() : null;
 
         try
@@ -1228,6 +1251,8 @@ public partial class Storage
     /// </summary>
     private void TombstoneRecordsWithSlotSize(string path, List<long> offsets, int slotSize)
     {
+        InvalidateRecordReadCache(path);
+
         if (path.EndsWith(".ovf", StringComparison.OrdinalIgnoreCase))
         {
             TombstoneRecords(path, offsets.ToArray()); // overflow arenas keep the general stream path
@@ -1388,6 +1413,8 @@ public partial class Storage
     /// </remarks>
     private void WriteTombstoneMarkersBatched(string path, long[] offsets, byte[] wholeFile, HashSet<int>? pagesToEvict)
     {
+        InvalidateRecordReadCache(path);
+
         int pageSizeInt = this.pageSize > 0 ? this.pageSize : 4096;
         long pageBytes = pageSizeInt;
 
@@ -1429,6 +1456,8 @@ public partial class Storage
     /// </summary>
     private void FlushTombstonedPages(string path, HashSet<int>? pagesToEvict, byte[] wholeFile, HashSet<long> pages, long pageBytes)
     {
+        InvalidateRecordReadCache(path);
+
         bool isOvf = path.EndsWith(".ovf", StringComparison.OrdinalIgnoreCase);
         SafeFileHandle? writeHandle = isOvf ? null : GetOrOpenWriteHandle(path);
         FileStream? ovfStream = null;
@@ -1475,6 +1504,9 @@ public partial class Storage
     {
         if (dataBlocks == null || dataBlocks.Count == 0)
             return Array.Empty<long>();
+
+        // Session 134: see AppendBytes.
+        InvalidateRecordReadCache(path);
 
         // ✅ CRITICAL FIX: Check if in transaction - if so, BUFFER all appends!
         if (IsInTransaction || BuffersAppends)
@@ -1609,6 +1641,7 @@ public partial class Storage
                 }
 
                 fs.Flush(flushToDisk: false);
+                InvalidateRecordReadCache(path);
             }
 
             bufferedAppends.Clear();
@@ -1773,6 +1806,8 @@ public partial class Storage
             {
                 continue;
             }
+
+            InvalidateRecordReadCache(path);
 
             try
             {
@@ -1943,6 +1978,8 @@ public partial class Storage
     /// </summary>
     private bool FlushOverwritePages(string path, long fileLength, int pageBytes, Dictionary<long, List<(int RelOffset, byte[] Payload)>> pages, List<long> pageStarts)
     {
+        InvalidateRecordReadCache(path);
+
         SafeFileHandle readHandle = GetOrOpenReadHandle(path);
         SafeFileHandle writeHandle = GetOrOpenWriteHandle(path);
         byte[]? pageBuffer = null;
@@ -2053,6 +2090,15 @@ public partial class Storage
             }
 
             return bufferedPayload;
+        }
+
+        // Session 134: serve a small record from the file's cached page (Storage.RecordReadCache.cs) before
+        // paying a pread per point read. The buffered-append and buffered-overwrite checks above stay first:
+        // unflushed records are the truth for their offsets, and every mutation bumps the path's cache
+        // generation so a page cached before a write is never served after it.
+        if (this.recordReadCacheEnabled && TryReadRecordFromCache(path, offset, out var cachedRecord))
+        {
+            return cachedRecord;
         }
 
         // PERF: Use cached SafeFileHandle + RandomAccess instead of opening a new

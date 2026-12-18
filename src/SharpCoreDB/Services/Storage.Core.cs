@@ -68,11 +68,26 @@ public partial class Storage : IStorage
     /// <param name="key">The encryption key.</param>
     /// <param name="config">Optional database configuration.</param>
     /// <param name="pageCache">Optional page cache for high-performance caching.</param>
-    public Storage(ICryptoService crypto, byte[] key, DatabaseConfig? config = null, PageCache? pageCache = null)
+    /// <param name="enableRecordReadCache">
+    /// Whether point reads may be served from the record page cache (see Storage.RecordReadCache.cs). The
+    /// database passes true for a writable handle only: a read-only handle can live beside a writer in the
+    /// same process, and a cache of its own could not see that writer's invalidation.
+    /// </param>
+    public Storage(
+        ICryptoService crypto,
+        byte[] key,
+        DatabaseConfig? config = null,
+        PageCache? pageCache = null,
+        bool enableRecordReadCache = false)
     {
         this.crypto = crypto;
         this.key = key;
         this.noEncryption = config?.NoEncryptMode ?? false;
+        // Diagnostic dial (session 134): SHARPCOREDB_RECORD_READ_CACHE=0 turns the record read cache off
+        // for an A/B against itself; unset (the product default) leaves it on.
+        this.recordReadCacheEnabled = enableRecordReadCache && (config?.EnablePageCache ?? false)
+            && !string.Equals(Environment.GetEnvironmentVariable("SHARPCOREDB_RECORD_READ_CACHE"), "0", StringComparison.Ordinal);
+        this.maxRecordReadCachePages = Math.Max(16, config?.PageCacheCapacity ?? 0);
         // ✅ Known Issue 1 FIX (opt-in): per-record at-rest encryption is gated behind
         // DatabaseConfig.EnableAtRestRecordEncryption (default false) for full backward
         // compatibility with existing databases and storage-engine behavior.

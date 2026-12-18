@@ -206,7 +206,9 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         }
         
         // ✅ UNIFIED: Create IStorage instance (underlying low-level storage with WAL)
-        storage = new Services.Storage(crypto, masterKey, this.config, pageCache);
+        // Session 134: the record read cache is offered to writable handles only — a read-only handle beside a
+        // writer cannot see that writer's invalidations (see Storage.RecordReadCache.cs).
+        storage = new Services.Storage(crypto, masterKey, this.config, pageCache, enableRecordReadCache: !isReadOnly);
         userService = new UserService(crypto, storage, _dbPath);
 
         // Initialize query cache if enabled

@@ -7864,3 +7864,49 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   vs `ebb54239`) remains the branch evidence. The branch was merged to master (`2604d6bc`, pushed) before
   this run; these numbers go into deep-dive 0.3 and the status log on top of it.
 
+### 2026-12-18 (session 134) - READ cell: append-only record read cache (branch held on an INSERT trade)
+
+- Session: 134 -- the READ cell of `--pk-default` (`SELECT * FROM docs WHERE id = @id`, ids 1..10,000 on the
+  freshly inserted 100k table; 0.939x-0.991x). Branch `perf/pk-default-read-cache` from master `de339746`.
+- Root cause first (temp probe, deleted): the READ cell is ~4.3 µs end to end and **3.0-3.1 µs of it is
+  `Storage.ReadBytesFrom`**, i.e. one `RandomAccess.Read` syscall per record (single-pread stackalloc path);
+  GCM decrypt ~0.13 µs; PK B-tree search 0.16-0.24 µs; int->string 0.01-0.03 µs; per-read allocation 974 B
+  (row dictionary + strings + boxes) unchanged. SQLite answers from its page cache; the append-only record
+  path had no read cache.
+- R3: `Storage.RecordReadCache.cs` -- per-Storage cache of raw file pages (page-aligned `config.PageSize`
+  blocks, capacity `config.PageCacheCapacity`, `config.EnablePageCache`, writable handles only). Checked in
+  `ReadBytesFrom` after the buffered-append/overwrite checks; a record wholly inside one cached page is
+  served from the page (decrypted per read as before -- cache stores ciphertext); straddling/large records
+  fall through to the pread path. Pages carry the file's cache generation; every mutating Storage entry
+  bumps it (`AppendBytes`, `AppendBytesMultiple`, `WriteRecordInPlace`, `BufferOrWriteOverwriteInPlace`,
+  `TryBufferInPlaceOverwrites`, tombstone/buffer/flush helpers, `Write`/`WriteBytes`); `InvalidateFileHandles`
+  drops the pages. Page buffers rented from `ArrayPool<byte>.Shared`, returned in `CloseReadHandles`.
+  `SHARPCOREDB_RECORD_READ_CACHE=0` dial for the on/off A/B.
+- Probe after R3: `ReadBytesFrom` 0.70-0.71 µs (at-rest; 0.38 plaintext), point lookup 1.35 µs, SQL read
+  1.93-2.12 µs; allocation still 974 B/read. Pooled buffers: READ on/off 1.38-1.62x vs 1.28-1.49x for plain
+  arrays (pooling kept).
+- Arm (quiet gate QUIET, 2x24-rep `--pk-default`, archives `pk_default_20261218_161133.json`,
+  `..._161201.json`, 48 pooled reps): READ **1.313x** (45/48, p < 0.0001; SharpCoreDB 349,968 / 349,636
+  ops/s vs SQLite 265,746 / 267,378), UPDATE 1.355x (40/48), DELETE 1.246x (30/48, p = 0.11), **INSERT
+  0.945x (15/48, p = 0.013)** -- SharpCoreDB 434,093 / 423,988 vs SQLite 468,593 / 460,906.
+- Interleaved A/B vs master `de339746` (6 pairs x 8 reps, order alternated, worktree build): engine ops READ
+  250,961 -> 346,933 (+38.2 %), INSERT 461,247 -> 416,233 (-9.8 %), UPDATE 820,856 -> 913,025 (+11.2 %),
+  DELETE 1,173,860 -> 1,338,741 (+14.0 %); cells 0.972->1.333 / 1.089->0.936 / 1.000->1.109 / 1.187->1.253.
+- The INSERT cost is real and not explained yet: same binary, `SHARPCOREDB_RECORD_READ_CACHE=0` vs unset,
+  three 6-pair A/Bs all put INSERT at 0.84-0.95 (6/6 pairs lower) while allocations (621 B/row), gen counts
+  (g0 6-9, g1 3-5, g2 0-1) and GC pause (30-54 ms; temporary `SHARPCOREDB_PK_GC_DIAG=1` harness diag,
+  reverted) inside the timed INSERT are identical. Stage profile: encode 55 vs 41 ms/rep, engine-write 81 vs
+  64 ms/rep; validate-only 16 vs 16, row-locate 8 vs 8, hash-index 21 vs 21. Survives pooled page buffers and
+  a 4-page capacity (a temporary PAGES env dial, removed); already present in the first warm-up rep before
+  any read has run. Reads like a process/power-state effect (the cache-on run packs the same work into less
+  wall time), not an INSERT-path cost.
+- Decision: branch `perf/pk-default-read-cache` stays on the branch, **not merged** -- measured INSERT would
+  drop from 1.040x to 0.945x, which fails the all-axes-parity bar. READ 1.313x, UPDATE 1.355x, DELETE 1.246x
+  are documented in deep-dive 0.4 for the owner's call (merge as a documented trade, or hold until the
+  INSERT effect is understood or offset).
+- Tests after the change (Release, net11.0 exe): canary `RecordReadCacheTests` 9/9; targeted 20 classes
+  **158/158** green (incl. `RecordReadCacheTests` 9, `PkPointReadFastPathTests` 5, `ReadOnlyModeTests` 13,
+  `BufferedAppendTests` 14, `SqlInPlaceUpdateTests` 11, the FixedWidth set, `DeleteInsertSameKeyTests` 4,
+  `BTreeIndexTests` 16, batch classifier classes); core suite (`-trait- Category=Debug/Manual/Performance`)
+  **5,551 / 0 failed / 0 errors / 1 skipped** (408.3 s; 5,542 + 9 new canaries); `DocumentationConsistencyTests`
+  9/9.

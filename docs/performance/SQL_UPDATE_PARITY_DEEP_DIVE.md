@@ -190,6 +190,80 @@ cell. Final state on the quiet box: INSERT **1.054x** (pooled-rep rule met, p = 
   over the pre-merge binary) remains the branch's claim.
 - **Canaries:** `InsertBatchPrimaryKeyKeyReuseTests` (5), `SimpleSelectProjectionTests` (4).
 
+### 0.4 The READ cell — append-only record read cache (session 134)
+
+Where the READ cell's ~4 µs went (temporary probe, deleted after use; 20k warm-up + 10k reads × 5 rounds,
+median; default config: AppendOnly engine, fixed-width records, at-rest encryption on, so a `docs` record is
+144 B on disk = 4-byte prefix + 140 B ciphertext / 112 B plaintext):
+
+| piece | median |
+|---|---:|
+| `Storage.ReadBytesFrom` (one record, one pread; plaintext file) | 2.99 µs |
+| same, at-rest encrypted file (record 144 B; the GCM decrypt inside it costs ~0.13 µs) | 3.12 µs |
+| `Table.TrySelectIndexedPointLookup` (B-tree search + read + decode) | 3.26 µs |
+| `SELECT * FROM docs WHERE id = @id` end to end | 4.30 µs |
+| PK B-tree search alone / int→string + search | 0.16-0.24 / 0.18-0.20 µs |
+
+So ~70 % of the READ cell was one `RandomAccess.Read` syscall per record (the single-pread stackalloc path
+in `ReadBytesFrom`), while SQLite answers from its page cache; the decrypt costs ~0.13 µs and the per-read
+allocation (974 B/read: row dictionary, three strings, two boxes) was untouched.
+
+**Change (R3, `Storage.RecordReadCache.cs`):** a per-Storage cache of raw table-file pages, consulted by
+`ReadBytesFrom` after the buffered-append / buffered-overwrite checks and before the single-pread path.
+Page-aligned blocks of `config.PageSize` (4 KiB), capacity `config.PageCacheCapacity` pages, gated by
+`config.EnablePageCache`, and enabled only for a writable handle (`Database` passes
+`enableRecordReadCache: !isReadOnly` — a read-only handle beside a writer stays on the direct pread path so it
+can never hold a stale page). A record wholly inside one cached page is served from the page (prefix +
+payload; decrypted per read into the returned array exactly as before — the cache stores ciphertext, so no
+encryption property changes); a record that straddles a page boundary, is larger than a page, or whose page
+cannot be loaded falls through to the existing pread path unchanged. Each cached page carries the file's
+cache generation; every mutating entry point bumps it (`AppendBytes`, `AppendBytesMultiple`,
+`WriteRecordInPlace`, `BufferOrWriteOverwriteInPlace`, `TryBufferInPlaceOverwrites`, the tombstone / buffer /
+flush helpers, `Write` and `WriteBytes`), and `InvalidateFileHandles` drops the pages (compaction, migration,
+DROP TABLE). Page buffers are rented from `ArrayPool<byte>.Shared` and returned in `CloseReadHandles`
+(database dispose); a capacity-overflow clear or a mid-life drop lets the GC take them instead, because a
+reader on another thread may still hold one. `SHARPCOREDB_RECORD_READ_CACHE=0` turns the cache off for an
+A/B against itself.
+
+Probe after R3 (same protocol): `ReadBytesFrom` **0.70-0.71 µs** (plaintext 0.38), point lookup **1.35 µs**,
+SQL read **1.93-2.12 µs**; allocation unchanged at 974 B/read. Pooled page buffers read **1.38-1.62x** faster
+than cache-off in their A/B, against **1.28-1.49x** for plain `new byte[]` pages (pooling was kept).
+
+**Arm result — quiet gate QUIET, 2×24-rep `--pk-default` of the branch (archives
+`pk_default_20261218_161133.json`, `..._161201.json`; 48 pooled reps):**
+
+| cell | median paired | pos/48 | p | SharpCoreDB ops/s | SQLite ops/s |
+|---|---:|---:|---:|---:|---:|
+| INSERT | 0.945x | 15/48 | 0.013 | 434,093 / 423,988 | 468,593 / 460,906 |
+| READ | **1.313x** | 45/48 | < 0.0001 | 349,968 / 349,636 | 265,746 / 267,378 |
+| UPDATE | 1.355x | 40/48 | < 0.0001 | 1,194,215 / 1,107,174 | 859,549 / 838,012 |
+| DELETE | 1.246x | 30/48 | 0.11 | 1,386,135 / 1,452,411 | 1,104,813 / 1,066,370 |
+
+**Interleaved A/B vs the previous master `de339746`** (6 pairs × 8 reps, order alternated, quiet gate QUIET,
+worktree build, 48 pooled reps per arm): engine ops READ 250,961 → 346,933 (**+38.2 %**; cell 0.972x →
+1.333x), INSERT 461,247 → 416,233 (**−9.8 %**; cell 1.089x → 0.936x), UPDATE 820,856 → 913,025 (+11.2 %;
+cell 1.000x → 1.109x), DELETE 1,173,860 → 1,338,741 (+14.0 %; cell 1.187x → 1.253x).
+
+**The INSERT cost — open.** INSERT engine ops run 7-10 % lower in every cache-on comparison (three
+same-binary on/off A/Bs, 6/6 pairs each, `SHARPCOREDB_RECORD_READ_CACHE=0` for off) although the INSERT code
+path is unchanged. Inside the timed INSERT the allocation is identical (621 B/row), the collection counts
+are identical (gen0 6-9, gen1 3-5, gen2 0-1) and the GC pause is identical (30-54 ms, measured with a
+temporary `SHARPCOREDB_PK_GC_DIAG=1` harness diagnostic, reverted). The stage profile
+(`SHARPCOREDB_PK_DEFAULT_PROFILE_INSERT=1`, medians of the 8 measured reps) puts the loss in the CPU-bound
+`encode` (55 vs 41 ms/rep) and `engine-write` (81 vs 64 ms/rep) stages, not in allocation (`validate-only`
+16 vs 16, `row-locate` 8 vs 8, `hash-index` 21 vs 21). It survives renting page buffers from the shared pool
+(returned at dispose) and a 4-page cache capacity (16 KiB retained), and it is already present in the first
+warm-up rep of a process, before any read has run. Not diagnosed; it behaves like a process/power-state
+effect (the cache-on run packs the same work into less wall time) rather than a cost in the INSERT path.
+On the pooled-rep rule the branch fixes READ (1.313x) but turns INSERT from 1.040x to 0.945x, so branch
+`perf/pk-default-read-cache` is held unmerged pending that investigation.
+
+**Canaries:** `RecordReadCacheTests` (9): repeated point reads at-rest and plaintext, same-length in-place
+UPDATE visible after a warm read, DELETE + re-INSERT of the same key, buffered transaction update visible
+inside the transaction and after commit with rollback restoring the pre-transaction row, compaction after
+warm reads, the bounded cache under capacity pressure (16 pages, 600 rows), `EnablePageCache=false`, and a
+read-only handle beside a writer seeing the writer's update.
+
 ## 1. Where the remaining 2.4 ms per 10,000 statements sits
 
 Quiet box (owner stopped WSearch; `quiet-machine.ps1` = QUIET), 8 paired reps, warm-up 2:
