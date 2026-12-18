@@ -88,6 +88,91 @@ public sealed class BenchmarkProtocolArchiveTests
     }
 
     /// <summary>
+    /// Plan phase 0 (CRUD parity): the archive must carry the per-rep rows and the paired ratios the
+    /// console printed, so a collapsed rep is visible in the JSON rather than only in a terminal that was
+    /// scrolled past. Red on the pre-change binary (the archive held the median and the rep count only).
+    /// </summary>
+    [Fact]
+    public void PkDefaultArchive_RecordsPerRepRows_AndPairedRatios()
+    {
+        // Arrange
+        const int reps = 2;
+        var root = FindRepositoryRoot();
+        var executable = root is null ? null : FindHarnessExecutable(root);
+        if (root is null || executable is null)
+        {
+            Assert.Skip("SharpCoreDB.Benchmarks.Comparative is not built; build it in Release/net11.0 to run this guard.");
+        }
+
+        var resultsDir = HarnessResultsDirectory(executable!);
+        Directory.CreateDirectory(resultsDir);
+        var startedAt = DateTime.UtcNow;
+        var tempDir = Path.Combine(Path.GetTempPath(), $"SCDB_BenchPerRep_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var output = new List<string>();
+        try
+        {
+            using var process = StartHarness(executable!, tempDir, reps, output, "--pk-default");
+            var exited = process.WaitForExit(TimeSpan.FromMinutes(5));
+            Assert.True(exited, $"The benchmark harness did not finish within 5 minutes:{Environment.NewLine}{Joined(output)}");
+
+            var archive = NewestArchive(resultsDir, startedAt, "pk_default_*.json");
+            Assert.True(
+                archive is not null,
+                $"No pk_default_*.json was written after {startedAt:O} into {resultsDir}. Harness output:{Environment.NewLine}{Joined(output)}");
+
+            // Assert — every arm carries one row per measured rep.
+            using var document = JsonDocument.Parse(File.ReadAllText(archive!.FullName));
+            var rootElement = document.RootElement;
+            foreach (var armName in new[] { "SharpCoreDB (SQL, PK, default config)", "SQLite" })
+            {
+                Assert.True(rootElement.TryGetProperty(armName, out var arm), $"Archived arm '{armName}' is missing from {archive.Name}.");
+                Assert.True(arm.TryGetProperty("PerRep", out var perRep), $"Arm '{armName}' in {archive.Name} has no PerRep rows.");
+                Assert.Equal(reps, perRep.GetArrayLength());
+                var rep = 0;
+                foreach (var row in perRep.EnumerateArray())
+                {
+                    rep++;
+                    Assert.Equal(rep, row.GetProperty("Rep").GetInt32());
+                    Assert.Equal(JsonValueKind.Number, row.GetProperty("InsertOpsPerSec").ValueKind);
+                    Assert.Equal(JsonValueKind.Number, row.GetProperty("ReadOpsPerSec").ValueKind);
+                    Assert.Equal(JsonValueKind.Number, row.GetProperty("UpdateOpsPerSec").ValueKind);
+                    Assert.Equal(JsonValueKind.Number, row.GetProperty("DeleteOpsPerSec").ValueKind);
+                }
+            }
+
+            // Assert — the paired report carries one row per paired rep, both arms' rows and the four ratios.
+            Assert.True(rootElement.TryGetProperty("Paired ratios", out var paired), $"{archive.Name} has no 'Paired ratios' entry.");
+            Assert.Equal(reps, paired.GetProperty("Reps").GetInt32());
+            var pairedRows = paired.GetProperty("Rows");
+            Assert.Equal(reps, pairedRows.GetArrayLength());
+            foreach (var row in pairedRows.EnumerateArray())
+            {
+                Assert.Equal(JsonValueKind.Number, row.GetProperty("A").GetProperty("UpdateOpsPerSec").ValueKind);
+                Assert.Equal(JsonValueKind.Number, row.GetProperty("B").GetProperty("UpdateOpsPerSec").ValueKind);
+                Assert.True(row.GetProperty("InsertRatio").GetDouble() > 0, "Paired INSERT ratio must be positive for this run.");
+                Assert.True(row.GetProperty("ReadRatio").GetDouble() > 0, "Paired READ ratio must be positive for this run.");
+                Assert.True(row.GetProperty("UpdateRatio").GetDouble() > 0, "Paired UPDATE ratio must be positive for this run.");
+                Assert.True(row.GetProperty("DeleteRatio").GetDouble() > 0, "Paired DELETE ratio must be positive for this run.");
+            }
+
+            foreach (var phase in new[] { "Insert", "Read", "Update", "Delete" })
+            {
+                var spread = paired.GetProperty(phase);
+                var median = spread.GetProperty("Median").GetDouble();
+                Assert.True(median > 0, $"Paired {phase} spread has no median.");
+                Assert.True(
+                    spread.GetProperty("Min").GetDouble() <= median && median <= spread.GetProperty("Max").GetDouble(),
+                    $"Paired {phase} spread's median is outside its own range.");
+            }
+        }
+        finally
+        {
+            TryDeleteDirectory(tempDir);
+        }
+    }
+
+    /// <summary>
     /// The arm the harness reports as <c>legacy variable-length</c> must actually run variable-length
     /// records.
     /// <para>
@@ -137,9 +222,9 @@ public sealed class BenchmarkProtocolArchiveTests
         }
     }
 
-    private static Process StartHarness(string executable, string tempDir, int reps, List<string> output)
+    private static Process StartHarness(string executable, string tempDir, int reps, List<string> output, string mode = "--pk")
     {
-        var info = new ProcessStartInfo(executable, "--pk")
+        var info = new ProcessStartInfo(executable, mode)
         {
             WorkingDirectory = Path.GetDirectoryName(executable)!,
             RedirectStandardOutput = true,
@@ -199,10 +284,10 @@ public sealed class BenchmarkProtocolArchiveTests
         return null;
     }
 
-    /// <summary>The newest <c>pk_comparative_*.json</c> written by the run this test just started.</summary>
-    private static FileInfo? NewestArchive(string resultsDir, DateTime startedAt) =>
+    /// <summary>The newest archive matching <paramref name="pattern"/> written by the run this test just started.</summary>
+    private static FileInfo? NewestArchive(string resultsDir, DateTime startedAt, string pattern = "pk_comparative_*.json") =>
         new DirectoryInfo(resultsDir)
-            .GetFiles("pk_comparative_*.json")
+            .GetFiles(pattern)
             .Where(f => f.LastWriteTimeUtc >= startedAt.AddSeconds(-1))
             .OrderByDescending(f => f.LastWriteTimeUtc)
             .FirstOrDefault();

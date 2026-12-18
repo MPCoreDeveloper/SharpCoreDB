@@ -1205,10 +1205,40 @@ public partial class Database
     }
 
     /// <summary>
+    /// Per-batch memo of the last canonical UPDATE shape the classifier resolved: the table, the SET column
+    /// (name, ordinal, type) and the WHERE column (when its scanned spelling matched a column ordinally) with
+    /// the bare-identifier verdict. A batch's statements normally differ only in their two literals, so the
+    /// span-keyed table lookup and the column scans become one span compare each. Only the PREVIOUS
+    /// statement's resolution is held: nothing is keyed by SQL text and nothing outlives the classification
+    /// call (the statement is still scanned every time).
+    /// </summary>
+    private struct UpdateShapeMemo
+    {
+        /// <summary>Gets or sets the registry's table name the last lookup resolved.</summary>
+        public string? TableName;
+
+        /// <summary>Gets or sets the resolved table.</summary>
+        public ITable? Table;
+
+        /// <summary>Gets or sets the SET column's registered name.</summary>
+        public string? SetColumnName;
+
+        /// <summary>Gets or sets the SET column's ordinal.</summary>
+        public int SetColumnIndex;
+
+        /// <summary>Gets or sets the WHERE column's registered name, or null when the last WHERE spelling was not an ordinal column match.</summary>
+        public string? WhereColumnName;
+
+        /// <summary>Gets or sets a value indicating whether the memoised WHERE column spelling is a bare identifier.</summary>
+        public bool WhereColumnBare;
+    }
+
+    /// <summary>
     /// Attempts to parse an UPDATE statement for batch execution.
     /// Extracts the table name and the operation in the shared UPDATE core's own shape.
     /// </summary>
     /// <param name="sql">The SQL statement to parse.</param>
+    /// <param name="shape">The per-batch canonical-shape memo (in/out).</param>
     /// <param name="tableName">The parsed table name — the batch's grouping key.</param>
     /// <param name="operation">
     /// The classified operation. A canonical statement carries its resolved key (column, value, raw literal)
@@ -1217,6 +1247,7 @@ public partial class Database
     /// <returns>True if the statement was successfully parsed as an UPDATE.</returns>
     private bool TryParseUpdateForBatch(
         string sql,
+        ref UpdateShapeMemo shape,
         out string tableName,
         out (string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, DataStructures.UpdateSet Updates) operation)
     {
@@ -1232,25 +1263,58 @@ public partial class Database
             // U1 (2026-12-16): the table and column lookups run on the scanned spans and the operation
             // carries the registry's own name strings, so neither the table name nor the SET/WHERE column
             // names are materialised per statement (≈78 B of the parse stage's remaining string copies).
-            if (!tables.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(fastTable, out var fastTableMeta))
+            //
+            // Session 127: a batch repeats one shape (only the two literals change), so the span-keyed table
+            // lookup and the SET-column scan collapse to one span compare each when the scanned shape matches
+            // the previous statement's resolution. The statement is still scanned every time; nothing is
+            // keyed by SQL text or kept beyond this classification pass.
+            ITable fastTableMeta;
+            int colIdx;
+            if (shape.Table is not null &&
+                fastTable.Equals(shape.TableName.AsSpan(), StringComparison.OrdinalIgnoreCase) &&
+                setCol.Equals(shape.SetColumnName.AsSpan(), StringComparison.Ordinal))
             {
-                return false;
+                fastTableMeta = shape.Table;
+                colIdx = shape.SetColumnIndex;
+            }
+            else
+            {
+                if (!tables.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(fastTable, out fastTableMeta))
+                {
+                    return false;
+                }
+
+                colIdx = IndexOfColumnOrdinal(fastTableMeta.Columns, setCol);
+                if (colIdx < 0)
+                {
+                    return false;
+                }
+
+                shape.Table = fastTableMeta;
+                shape.TableName = fastTableMeta.Name;
+                shape.SetColumnName = fastTableMeta.Columns[colIdx];
+                shape.SetColumnIndex = colIdx;
+                shape.WhereColumnName = null;
+                shape.WhereColumnBare = false;
             }
 
-            int colIdx = IndexOfColumnOrdinal(fastTableMeta.Columns, setCol);
-            if (colIdx < 0)
+            // Span fast path for a plain numeric literal: one span parse instead of IsPlainSetLiteral's probe
+            // plus ParseValue's string parse, and no SET literal string at all (the profiled `parse` stage
+            // was 50 % of the SQL UPDATE arm at 120 B/statement, session 126). A parsed plain numeric literal
+            // is certain not to be a computed value, so the computed gate is skipped with it. Everything else
+            // — quoted text, NULL, a hex literal, an expression, another column type — keeps the text route.
+            if (!SqlParser.TryParsePlainNumericLiteral(setValRaw, fastTableMeta.ColumnTypes[colIdx], out var parsed))
             {
-                return false;
+                string setValText = setValRaw.ToString();
+                if (SqlParser.IsComputedSetValue(setValText, fastTableMeta.Columns, out _))
+                {
+                    // A computed SET value (`SET n = n + 1`) is evaluated per row by the shared parser's UPDATE path.
+                    return false;
+                }
+
+                parsed = SqlParser.ParseValue(setValText, fastTableMeta.ColumnTypes[colIdx]);
             }
 
-            string setValText = setValRaw.ToString();
-            if (SqlParser.IsComputedSetValue(setValText, fastTableMeta.Columns, out _))
-            {
-                // A computed SET value (`SET n = n + 1`) is evaluated per row by the shared parser's UPDATE path.
-                return false;
-            }
-
-            var parsed = SqlParser.ParseValue(setValText, fastTableMeta.ColumnTypes[colIdx]);
             // U1 (2026-12-16, plan §5): a canonical statement has exactly one assignment, so it is carried
             // inline in UpdateSet instead of a per-statement Dictionary — the profiled `parse` stage measured
             // that dictionary at ≈220 B of the 487 B per statement, the largest piece of the stage.
@@ -1266,9 +1330,32 @@ public partial class Database
             // normalizes quoted/bracketed/alias-qualified ones) and a value half it accepts
             // (Table.IsSimpleWhereValueSpan — the shared definition, not a copy of it). Anything else keeps
             // the predicate text and the text route's exact behaviour.
-            string whereColName = ResolveColumnName(fastTableMeta.Columns, whereCol);
+            string whereColName;
+            bool whereColBare;
+            if (shape.WhereColumnName is not null &&
+                whereCol.Equals(shape.WhereColumnName.AsSpan(), StringComparison.Ordinal))
+            {
+                whereColName = shape.WhereColumnName;
+                whereColBare = shape.WhereColumnBare;
+            }
+            else
+            {
+                whereColName = ResolveColumnName(fastTableMeta.Columns, whereCol);
+                whereColBare = IsBareColumnIdent(whereCol);
+                if (IndexOfColumnOrdinal(fastTableMeta.Columns, whereCol) >= 0)
+                {
+                    shape.WhereColumnName = whereColName;
+                    shape.WhereColumnBare = whereColBare;
+                }
+                else
+                {
+                    shape.WhereColumnName = null;
+                    shape.WhereColumnBare = false;
+                }
+            }
+
             string whereValText = whereValRaw.ToString();
-            if (IsBareColumnIdent(whereCol) && DataStructures.Table.IsSimpleWhereValueSpan(whereValRaw))
+            if (whereColBare && DataStructures.Table.IsSimpleWhereValueSpan(whereValRaw))
             {
                 // Raw literal kept as the predicate's text half so the core's SelectInternal fallback gets
                 // byte-for-byte the string the text route would have carried; the value is the same
@@ -1690,6 +1777,12 @@ public partial class Database
         // ✅ PHASE 3: Track prepared statement per table for fast repeated parsing
         Dictionary<string, PreparedInsertStatement?> preparedStatements = [];
 
+        // Session 127: per-batch memo of the last canonical UPDATE shape and its bucket, so a batch of
+        // same-shape statements resolves the table, the two columns and the bucket once.
+        UpdateShapeMemo updateShape = default;
+        string? lastUpdateTable = null;
+        BatchOperationList<(string, string?, object?, string?, DataStructures.UpdateSet)>? lastUpdateList = null;
+
         foreach (var sql in statements)
         {
             // §2 instrumentation (2026-09-14): the batch dispatcher's own cost — statement classification and
@@ -1719,17 +1812,23 @@ public partial class Database
                     batch.NonInserts.Add(sql);
                 }
             }
-            else if (TryParseUpdateForBatch(sql, out var updTableName, out var updOperation))
+            else if (TryParseUpdateForBatch(sql, ref updateShape, out var updTableName, out var updOperation))
             {
-                if (!batch.UpdatesByTable.TryGetValue(updTableName, out var updList))
+                if (!string.Equals(updTableName, lastUpdateTable, StringComparison.Ordinal))
                 {
-                    // Capacity hint = the batch's statement count: this table's bucket can never hold more,
-                    // and on a homogeneous batch it is exactly what the bucket ends up needing (session 79).
-                    updList = new BatchOperationList<(string, string?, object?, string?, DataStructures.UpdateSet)>(statements.Length);
-                    batch.UpdatesByTable[updTableName] = updList;
+                    if (!batch.UpdatesByTable.TryGetValue(updTableName, out var updList))
+                    {
+                        // Capacity hint = the batch's statement count: this table's bucket can never hold more,
+                        // and on a homogeneous batch it is exactly what the bucket ends up needing (session 79).
+                        updList = new BatchOperationList<(string, string?, object?, string?, DataStructures.UpdateSet)>(statements.Length);
+                        batch.UpdatesByTable[updTableName] = updList;
+                    }
+
+                    lastUpdateTable = updTableName;
+                    lastUpdateList = updList;
                 }
 
-                updList.Add(updOperation);
+                lastUpdateList!.Add(updOperation);
             }
             else if (TryParseDeleteForBatch(sql, out var delTableName, out var delWhere, out var delCol, out var delLiteral))
             {

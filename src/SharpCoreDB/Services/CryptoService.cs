@@ -266,6 +266,35 @@ public sealed class CryptoService : ICryptoService, IDisposable
     }
 
     /// <inheritdoc />
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    public bool TryDecrypt(byte[] key, ReadOnlySpan<byte> encryptedData, Span<byte> destination)
+    {
+        var cipherLength = encryptedData.Length - CryptoConstants.GCM_NONCE_SIZE - CryptoConstants.GCM_TAG_SIZE;
+        if (cipherLength < 0 || destination.Length < cipherLength)
+        {
+            return false;
+        }
+
+        var aes = GetCipher(key);
+
+        // Same [nonce(12)][cipher][tag(16)] slicing as Decrypt, written straight into the caller's buffer
+        // (CRUD parity plan phase 1, cut 2: the record buffer that is patched and then re-sealed).
+        ReadOnlySpan<byte> nonce = encryptedData[..CryptoConstants.GCM_NONCE_SIZE];
+        ReadOnlySpan<byte> cipher = encryptedData.Slice(CryptoConstants.GCM_NONCE_SIZE, cipherLength);
+        ReadOnlySpan<byte> tag = encryptedData.Slice(CryptoConstants.GCM_NONCE_SIZE + cipherLength, CryptoConstants.GCM_TAG_SIZE);
+
+        try
+        {
+            aes.Decrypt(nonce, cipher, tag, destination[..cipherLength]);
+            return true;
+        }
+        catch (CryptographicException)
+        {
+            return false;
+        }
+    }
+
+    /// <inheritdoc />
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void EncryptPage(Span<byte> page)
     {

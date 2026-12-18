@@ -1,8 +1,8 @@
 # SharpCoreDB Project Status
 
-**Version:** 2.3.13 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
-**Status:** ✅ v2.3.13 release on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
-**Last Updated:** December 17, 2026
+**Version:** 2.3.14 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
+**Status:** ✅ v2.3.14 release on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
+**Last Updated:** December 18, 2026
 
 **Definition of done:** this project — like every project in this repository — is finished only when **Sonar is green**:
 the SonarCloud quality gate `OK` on every condition, `security` / `reliability` / `maintainability` all at **A**, **0
@@ -24,13 +24,24 @@ all four are fixed at the sink (the metadata path oracle in `Database.ResolveDat
 see the *Definition of done* block above and [`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md) ›
 *State 2026-12-12*.
 
-The **current release is `2.3.13` (2026-12-17)** — **performance, SQLite compatibility and security**. The two
+The **current release is `2.3.14` (2026-12-18)** — **fair-PK CRUD parity and a DROP TABLE handle fix**. The
+encrypted contiguous DELETE no longer decrypts the record payload (PK B-tree position plus 4-byte length-prefix
+proof, with the decrypt-verify fallback), the contiguous UPDATE batch buffers under one `appendLock`, a
+primary-key point READ answers straight from the PK B-tree (one pread, straight-into-result decrypt, memoised
+encrypted-header probe, no per-read closure), the commit-time tombstone batch writes only the touched pages, the
+literal-SQL UPDATE classifier parses numeric SET literals as spans behind a per-batch shape memo, `DROP TABLE`
+releases the storage-level cached handles and per-path memos of the table's file, and the SQLite INSERT/READ
+harness arms hold one prepared command. On the quiet box (8 paired reps) the fair-PK SQL-free batch arm is ahead
+of SQLite on UPDATE (+72 %), DELETE (+16 %) and INSERT (+11 %) and at parity on READ. The core package now
+validates against the published 2.3.13 baseline. Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.14]`.
+
+The **previous release was `2.3.13` (2026-12-17)** — **performance, SQLite compatibility and security**. The two
 published advisories are closed (GHSA-86xv single-file encryption / plaintext refusal and GHSA-64x6 ADO.NET pool
 key), the strict parser refuses unreadable SQL instead of running it truncated (#685), SQLite function/expression
 parity and PostgreSQL transactions with Npgsql parity land (#704–#708, #709–#723), the tool surface (#676) and the
 both-layout process lock (#675) are in, parameters no longer travel through SQL text (#674), and the .NET 11 / C# 15
 performance campaign trims INSERT/READ/parser allocations (#758–#763) under the core PackageValidation gate (#764),
-now validated against the published 2.3.12 baseline. Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.13]`.
+validated against the published 2.3.12 baseline. Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.13]`.
 
 The **previous release was `2.3.12` (2026-12-12)** — **the password-rotation fix and the security sinks**. A directory
 database is now fully released by `DisposeAsync`: the async teardown never closed `Services.Storage`'s cached
@@ -272,7 +283,7 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
   `SharpCoreDB.HybridSearch` and `SharpCoreDB.Aspire.Hosting` ship on this line for the first time
 - ✅ **2.1.0 was published from `master`, and `2.1.1` followed as a patch (2026-10-25)** — the publish
   trigger is the `push: branches: [master]` job in `.github/workflows/ci.yml`, which packs and pushes the
-  28 packages; `2.3.13` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
+  28 packages; `2.3.14` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
 - ✅ **Linux/macOS data-integrity defect fixed** — the AES-GCM cipher caches were shared across threads,
   which is only safe on Windows (dotnet/runtime#53320); they are thread-affine now, so concurrent
   encryption cannot corrupt a cipher's native state or repeat a nonce off Windows

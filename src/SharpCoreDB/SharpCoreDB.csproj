@@ -42,7 +42,7 @@
     
     <!-- NuGet Package Properties -->
     <PackageId>SharpCoreDB</PackageId>
-    <Version>2.3.13</Version>
+    <Version>2.3.14</Version>
     <!-- AssemblyVersion is the binding identity: it stays on the major.minor line (2.2.0.0 was the 2.2 line and had gone
          stale) so a patch release does not change what a consumer's reference resolves to. FileVersion tracks the release
          itself and is derived, so it cannot drift behind the package version again. -->
@@ -72,7 +72,7 @@
          public API against the previous published package and fails on a breaking change. Start on the
          core package only; roll out to the other shipping packages once this proves stable. -->
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion>2.3.12</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>2.3.13</PackageValidationBaselineVersion>
     
     <!-- Platform-specific optimizations -->
     <Optimize>true</Optimize>

@@ -108,6 +108,31 @@ public partial class SqlParser
     }
 
     /// <summary>
+    /// A quoted function name (<c>"COUNT"(*)</c>, <c>[upper](name)</c>) is a call, as in SQLite: written bare, and the
+    /// statement split again, for every reader after it.
+    /// </summary>
+    private static void UnquoteFunctionNames(ref string sql, ref string[] parts)
+    {
+        var unquoted = SqlFunctionNames.UnquoteFunctionNames(sql);
+        if (!ReferenceEquals(unquoted, sql))
+        {
+            sql = unquoted;
+            parts = SqlLiteralScanner.SplitStatement(sql);
+        }
+    }
+
+    /// <summary>A statement with a WITH clause, parsed in full and run by <see cref="AstExecutor.ExecuteWith"/>.</summary>
+    private List<Dictionary<string, object>> ExecuteWithStatement(string sql, bool noEncrypt)
+    {
+        if (ParseStrictWithEnhancedParser(sql) is not WithNode with)
+        {
+            throw new SqlSyntaxException($"Cannot parse SQL statement: expected a query after WITH: {sql}", sql);
+        }
+
+        return new AstExecutor(this.tables, noEncrypt).ExecuteWith(with);
+    }
+
+    /// <summary>
     /// Internal method to execute a SQL statement.
     /// ✅ MODERNIZED: Uses C# 15 pattern matching with string equality checking.
     /// </summary>
@@ -300,16 +325,10 @@ public partial class SqlParser
             parameters = null;
         }
 
-        // A quoted function name ("COUNT"(*), [upper](name)) is a call, as in SQLite: written bare for every reader below.
-        if (parts[0].Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase) ||
-            parts[0].Equals("WITH", StringComparison.OrdinalIgnoreCase))
+        bool isWith = parts[0].Equals("WITH", StringComparison.OrdinalIgnoreCase);
+        if (isWith || parts[0].Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
         {
-            var unquoted = SqlFunctionNames.UnquoteFunctionNames(sql);
-            if (!ReferenceEquals(unquoted, sql))
-            {
-                sql = unquoted;
-                parts = SqlLiteralScanner.SplitStatement(sql);
-            }
+            UnquoteFunctionNames(ref sql, ref parts);
         }
 
         // ─── PRAGMA table_info(name) ──────────────────────────────────────
@@ -325,14 +344,9 @@ public partial class SqlParser
         // Parsed in full and run by the AST executor: any number of CTEs, each a SELECT or a set operation, recursive
         // ones included, read by the outer query and its subqueries like tables. The regex handler this replaces read
         // one CTE with a column list and could not read a table.
-        if (parts[0].Equals("WITH", StringComparison.OrdinalIgnoreCase))
+        if (isWith)
         {
-            if (ParseStrictWithEnhancedParser(sql) is not WithNode with)
-            {
-                throw new SqlSyntaxException($"Cannot parse SQL statement: expected a query after WITH: {sql}", sql);
-            }
-
-            return new AstExecutor(this.tables, noEncrypt).ExecuteWith(with);
+            return ExecuteWithStatement(sql, noEncrypt);
         }
 
         if (string.Equals(parts[0], SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
@@ -1297,7 +1311,8 @@ public partial class SqlParser
         else if (selectCode.Contains("COUNT(", StringComparison.OrdinalIgnoreCase) ||
                  selectCode.Contains("SUM(", StringComparison.OrdinalIgnoreCase) ||
                  selectCode.Contains("AVG(", StringComparison.OrdinalIgnoreCase) ||
-                 HasMinMaxAggregate(selectCode))
+                 HasMinMaxAggregate(selectCode) ||
+                 GroupsWithoutAggregateItems(parts, fromIdx, selectCode))
             return ExecuteAggregateQuery(selectClause, parts);
 
         // ✅ Handle derived tables (subqueries in FROM): the first token after FROM is "(".
@@ -3656,7 +3671,13 @@ public partial class SqlParser
             selectClause = selectClause.Trim()[8..].TrimStart();
         }
 
-        var items = SqlInPredicate.SplitTopLevelComma(selectClause).Select(static item => AggregateSelectItem.Parse(item.Trim())).ToList();
+        // `*` is each of the table's columns, read from the group's first row: SELECT * … GROUP BY returned every row.
+        var items = SqlInPredicate.SplitTopLevelComma(selectClause)
+            .SelectMany(item => item.Trim() == "*"
+                ? table.Columns.Where(static c => !c.Equals(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase))
+                : [item.Trim()])
+            .Select(static item => AggregateSelectItem.Parse(item))
+            .ToList();
         // An unaliased COUNT(*) is "cnt", as the COUNT(*) fast path names it; an aliased one takes its alias.
         AggregateSelectItem.AssignOutputNames(items, "cnt");
 
@@ -3833,6 +3854,17 @@ public partial class SqlParser
     /// The HAVING clause of an aggregate query: the tokens after HAVING up to ORDER or LIMIT, or <c>null</c> when there
     /// is none.
     /// </summary>
+    /// <summary>
+    /// Whether a SELECT over one table groups (GROUP BY or HAVING) with no aggregate in its select list, so the aggregate
+    /// path must answer it: it went to the plain scan, which ignored both, so <c>SELECT aid FROM b GROUP BY aid</c> came
+    /// back with every row and <c>HAVING MAX(v) = 'q'</c> filtered nothing. A derived table and <c>alias.*</c> keep
+    /// their paths.
+    /// </summary>
+    private static bool GroupsWithoutAggregateItems(string[] parts, int fromIdx, string selectCode) =>
+        (IndexOfKeyword(parts, "GROUP") > fromIdx || IndexOfKeyword(parts, "HAVING") > fromIdx) &&
+        fromIdx + 1 < parts.Length && !parts[fromIdx + 1].StartsWith('(') &&
+        !SqlInPredicate.SplitTopLevelComma(selectCode).Exists(static item => item.Trim().EndsWith(".*", StringComparison.Ordinal));
+
     private static string? ReadHavingClause(string[] parts)
     {
         var havingIdx = IndexOfKeyword(parts, "HAVING");
@@ -3884,33 +3916,15 @@ public partial class SqlParser
         return table.MatchesPredicate(row, condition);
     }
 
-    /// <summary>One aggregate over a group's rows, with SQL's NULL rules: NULLs are skipped, and SUM, AVG, MAX and MIN
-    /// of no values are NULL.</summary>
-    private static object? HavingAggregate(string function, string? column, List<Dictionary<string, object>> rows)
-    {
-        if (column is null)
-            return (long)rows.Count;
-
-        var values = rows
-            .Select(r => r.TryGetValue(column, out var v) ? v : null)
-            .Where(v => v is not null and not DBNull)
-            .ToList();
-
-        if (function.Equals("COUNT", StringComparison.OrdinalIgnoreCase))
-            return (long)values.Count;
-
-        if (values.Count == 0)
-            return null;
-
-        var numbers = values.Select(v => Convert.ToDecimal(v, System.Globalization.CultureInfo.InvariantCulture)).ToList();
-        return function.ToUpperInvariant() switch
-        {
-            "SUM" => numbers.Sum(),
-            "AVG" => numbers.Average(),
-            "MAX" => numbers.Max(),
-            _ => numbers.Min(),
-        };
-    }
+    /// <summary>One aggregate over a group's rows, as the select list computes it: NULLs are skipped, SUM, AVG, MAX and MIN
+    /// of no values are NULL, and MAX and MIN keep the value they pick. Every value was converted to a number, so
+    /// <c>HAVING MAX(v) > 'p'</c> over text failed with a FormatException.</summary>
+    private static object? HavingAggregate(string function, string? column, List<Dictionary<string, object>> rows) =>
+        AggregateValues.Compute(
+            function.ToUpperInvariant(),
+            column is null ? null : r => r.TryGetValue(column, out var v) ? v : null,
+            distinct: false,
+            rows);
 
     /// <summary>
     /// Tracks column usage for statistics and optimization.
@@ -4145,7 +4159,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
         // Window functions read the rows the WHERE kept, before ORDER BY, DISTINCT and LIMIT.
         sourceRows = ApplyWindowFunctions(sourceRows, selectNode);
-        sourceRows = ApplyOrderBy(sourceRows, selectNode.OrderBy);
+        sourceRows = ApplyOrderBy(sourceRows, selectNode.OrderBy, keyFor: item => AliasOrderKey(item, selectNode.Columns));
 
         // SELECT DISTINCT compares the projected rows: the source rows were compared whole, so SELECT DISTINCT aid FROM b
         // kept a row for every (aid, v) pair. The rows are sorted first, so the first of each set of duplicates is kept in
@@ -4342,12 +4356,39 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         return bare.ConvertAll(row => RenameByPosition(row, cte.ColumnNames));
     }
 
-    private static List<string> CteColumns(CommonTableExpressionNode cte, List<Dictionary<string, object>> rows) =>
-        cte.ColumnNames.Count > 0 ? cte.ColumnNames
-        : rows.Count > 0 ? [.. rows[0].Keys]
-        : cte.Query is SelectNode select && !select.Columns.Exists(static c => c.IsWildcard)
+    private static List<string> CteColumns(CommonTableExpressionNode cte, List<Dictionary<string, object>> rows)
+    {
+        if (cte.ColumnNames.Count > 0)
+        {
+            return cte.ColumnNames;
+        }
+
+        if (rows.Count > 0)
+        {
+            return [.. rows[0].Keys];
+        }
+
+        return cte.Query is SelectNode select && !select.Columns.Exists(static c => c.IsWildcard)
             ? select.Columns.ConvertAll(static c => c.Alias ?? c.Name)
             : [];
+    }
+
+    /// <summary>
+    /// A row's value for one GROUP BY term: the column, or — when the term names a select-list alias and no column of
+    /// the row — that item's expression, as SQLite reads it. `CASE … END AS s … GROUP BY s` read a column s that no row
+    /// has, so every row fell into one group.
+    /// </summary>
+    private object? GroupValue(Dictionary<string, object> row, ColumnReferenceNode column, List<ColumnNode> selectColumns)
+    {
+        if (string.IsNullOrWhiteSpace(column.TableAlias) && !SqlParser.RowHasKey(row, column.ColumnName) &&
+            selectColumns.Find(c => c.Expression is not null &&
+                                    string.Equals(c.Alias, column.ColumnName, StringComparison.OrdinalIgnoreCase)) is { } aliased)
+        {
+            return EvaluateExpression(aliased.Expression!, row);
+        }
+
+        return GetValue(row, column);
+    }
 
     /// <summary>
     /// The sources of a FROM with joins, in order, each with its alias and the columns it declares: a table's, a CTE's, or a
@@ -4824,7 +4865,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             {
                 var key = string.Join(
                     '\u0001',
-                    groupColumns.Select(column => Convert.ToString(GetValue(row, column), CultureInfo.InvariantCulture) ?? "\u0000"));
+                    groupColumns.Select(column => Convert.ToString(GroupValue(row, column, selectNode.Columns), CultureInfo.InvariantCulture) ?? "\u0000"));
                 if (!byKey.TryGetValue(key, out var rows))
                 {
                     byKey[key] = rows = [];
@@ -5557,10 +5598,12 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// Whether <paramref name="rows"/> are already the result columns, in order, as a compound SELECT's are: an ORDER BY
     /// position (<c>ORDER BY 2</c>) then names the row's column at that position. It was read as the constant 2.
     /// </param>
+    /// <param name="keyFor">The key of an item it answers (else <see langword="null"/>), before the item's own.</param>
     private static List<Dictionary<string, object>> ApplyOrderBy(
         List<Dictionary<string, object>> rows,
         OrderByNode? orderBy,
-        bool rowsAreProjected = false)
+        bool rowsAreProjected = false,
+        Func<OrderByItem, Func<Dictionary<string, object>, object?>?>? keyFor = null)
     {
         if (orderBy?.Items.Count is not > 0)
         {
@@ -5575,7 +5618,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             var item = orderBy.Items[i];
             var key = rowsAreProjected && item.OrdinalPosition is int position
                 ? row => position >= 1 && position <= row.Count ? row.ElementAt(position - 1).Value : null
-                : OrderKeySelector(item);
+                : keyFor?.Invoke(item) ?? OrderKeySelector(item);
             if (i == 0)
             {
                 ordered = item.IsAscending
@@ -5591,6 +5634,24 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         }
 
         return [.. ordered];
+    }
+
+    /// <summary>
+    /// The sort key of an ORDER BY item that names a select-list alias of an expression (a subquery, a CASE), which the
+    /// source rows do not hold: the expression's value for the row. The item read a column no row has, so every row
+    /// had the same key and `ORDER BY n DESC, id` sorted by id alone. A name the row holds stays the column's.
+    /// </summary>
+    private Func<Dictionary<string, object>, object?>? AliasOrderKey(OrderByItem item, List<ColumnNode> columns)
+    {
+        if (item.Expression is not null || item.OrdinalPosition is not null || !string.IsNullOrWhiteSpace(item.Column.TableAlias) ||
+            columns.Find(c => c.Expression is not null &&
+                              string.Equals(c.Alias, item.Column.ColumnName, StringComparison.OrdinalIgnoreCase)) is not { } aliased)
+        {
+            return null;
+        }
+
+        var name = item.Column.ColumnName;
+        return row => SqlParser.RowHasKey(row, name) ? GetValue(row, item.Column) : EvaluateExpression(aliased.Expression!, row);
     }
 
     /// <summary>The sort key of an ORDER BY item: its expression's value (<c>LENGTH(name)</c>), else the column's.</summary>

@@ -256,3 +256,9 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   packable projects + `Directory.Packages.props` move 2.3.12 -> 2.3.13; core PackageValidation baseline advances
   2.3.11 -> 2.3.12; docs/CHANGELOG `[Unreleased]` -> `[2.3.13]`; clean pack 2.3.13 passes ApiCompat against 2.3.12;
   `SharpCoreDB.CI.slnf` build 0 errors; DocumentationConsistencyTests 9 / 0. No runtime code changed.
+- 2026-12-18 (session 129): **release 2.3.14 version bump (fair-PK CRUD parity + DROP TABLE handle fix).** All 28
+  packable projects + `Directory.Packages.props` move 2.3.13 -> 2.3.14; core PackageValidation baseline advances
+  2.3.12 -> 2.3.13; docs/CHANGELOG gains `[2.3.14]` (Changed / Fixed / Documentation / Testing); README banner +
+  what is new + version bullets, ROADMAP, PROJECT_STATUS, FEATURE_MATRIX, INDEX, AGENTS, SCDMS, TOOL_AUTHORS, the
+  NuGet READMEs and the docs package snippets move to 2.3.14. Core suite on the final tree 5,252 / 0 failed /
+  0 errors / 1 skipped (session 127); DocumentationConsistencyTests 9 / 0.

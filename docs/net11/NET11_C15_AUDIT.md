@@ -849,6 +849,9 @@ arm with it attributed the path: 10 batches × 10,000 rows, raw `validate` 44.3 
   stale local build artifacts, not source; clean checkouts have no RID outputs and pack only `lib/net11.0`.
 - **Release bump 2.3.13:** the baseline advanced from 2.3.11 to 2.3.12 — the package that is now the previous
   published version — so the 2.3.13 pack compares against 2.3.12; no source code changed in that bump.
+- **Release bump 2.3.14:** the baseline advanced from 2.3.12 to 2.3.13 — the package that is now the previous
+  published version — so the 2.3.14 pack compares against 2.3.13; the 2.3.14 API is additive over 2.3.13 (the
+  CRUD-parity changes are internal or additive), and no public signature was removed in that bump.
 - **Still open:** roll out package validation (and/or PublicApiAnalyzers with `PublicAPI.Shipped/Unshipped.txt`)
   to the remaining shipping packages once the core gate has proven stable.
 

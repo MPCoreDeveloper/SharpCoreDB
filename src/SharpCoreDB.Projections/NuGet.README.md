@@ -1,6 +1,6 @@
-# SharpCoreDB.Projections 2.3.13
+# SharpCoreDB.Projections 2.3.14
 
-> Current package version **2.3.13**; the release notes below describe the version they name.
+> Current package version **2.3.14**; the release notes below describe the version they name.
 Projection primitives for `SharpCoreDB.EventSourcing`.
 
 

@@ -122,22 +122,7 @@ public partial class EnhancedSqlParser
         if (name is null)
             RecordError("Expected a name for the common table expression");
 
-        List<string> columns = [];
-        if (MatchToken("("))
-        {
-            do
-            {
-                var column = ConsumeIdentifier();
-                if (column is null)
-                    RecordError("Expected a column name in the common table expression's column list");
-                else
-                    columns.Add(column);
-            }
-            while (MatchToken(","));
-
-            if (!MatchToken(")"))
-                RecordError("Expected ) after the common table expression's column list");
-        }
+        var columns = MatchToken("(") ? ParseCteColumnList() : [];
 
         if (!MatchKeyword("AS"))
             RecordError("Expected AS after the common table expression's name");
@@ -157,6 +142,26 @@ public partial class EnhancedSqlParser
             RecordError("Expected ) after the common table expression's query");
 
         return new CommonTableExpressionNode { Name = name ?? string.Empty, ColumnNames = columns, Query = query };
+    }
+
+    /// <summary>A CTE's column list, after its opening parenthesis.</summary>
+    private List<string> ParseCteColumnList()
+    {
+        List<string> columns = [];
+        do
+        {
+            var column = ConsumeIdentifier();
+            if (column is null)
+                RecordError("Expected a column name in the common table expression's column list");
+            else
+                columns.Add(column);
+        }
+        while (MatchToken(","));
+
+        if (!MatchToken(")"))
+            RecordError("Expected ) after the common table expression's column list");
+
+        return columns;
     }
 
     /// <summary>

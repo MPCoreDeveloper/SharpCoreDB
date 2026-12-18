@@ -1,6 +1,6 @@
-# SharpCoreDB.Serilog.Sinks 2.3.13
+# SharpCoreDB.Serilog.Sinks 2.3.14
 
-> Current package version **2.3.13**; the release notes below describe the version they name.
+> Current package version **2.3.14**; the release notes below describe the version they name.
 **Serilog Sink for SharpCoreDB**
 
 Efficient batch logging to SharpCoreDB with AES-256-GCM encryption and AppendOnly storage for maximum write speed.

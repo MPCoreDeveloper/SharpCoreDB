@@ -775,6 +775,12 @@ public partial class SqlParser
         {
             disposable.Dispose();
         }
+
+        // The storage layer caches per-path handles and memos (a FileShare.Delete read handle, the header
+        // probe, the write-encryption decision). They outlive this Table object, and on Windows the cached
+        // handle keeps the file being deleted below alive - so a later CREATE TABLE + INSERT at the same path
+        // read the dropped row (measured; the handle must go before the delete).
+        (table as Table)?.InvalidateDataFileHandles();
         
         // ✅ OPTIMIZED: Same retry pattern as CREATE TABLE for consistency
         // PageManager.Dispose() now guarantees synchronous file handle closure

@@ -778,6 +778,22 @@ public partial class Table : ITable, IDisposable
     }
 
     /// <summary>
+    /// Drops the storage-level cached handles and per-path memos for this table's data file. Called by
+    /// DROP TABLE right before it deletes the file: a cached read handle is opened with FileShare.Delete, so
+    /// the delete succeeds while the handle keeps the deleted file alive on Windows and a later read at the
+    /// same path still serves the old bytes (measured: DROP TABLE t + CREATE TABLE t + INSERT answered the
+    /// dropped row). Point reads only; a no-op for storages that cache nothing.
+    /// </summary>
+    internal void InvalidateDataFileHandles()
+    {
+        var file = DataFile;
+        if (!string.IsNullOrEmpty(file))
+        {
+            storage?.InvalidateFileHandles(file);
+        }
+    }
+
+    /// <summary>
     /// Flushes all pending writes to disk.
     /// Ensures INSERT/UPDATE/DELETE operations are persisted.
     /// </summary>
