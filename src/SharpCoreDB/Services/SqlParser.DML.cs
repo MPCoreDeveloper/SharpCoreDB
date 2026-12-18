@@ -1214,6 +1214,13 @@ public partial class SqlParser
         hasAstOnlySelectItem |= IndexOfKeyword(parts, SqlConstants.FROM) >= 0 &&
             parts.Any(static part => part.StartsWith("TOTAL(", StringComparison.OrdinalIgnoreCase));
 
+        // A window function (… OVER (…), … OVER w) is evaluated by the AST path alone: the legacy paths answered the
+        // plain column for ROW_NUMBER() OVER (…), and refused SUM(x) OVER (…).
+        hasAstOnlySelectItem |= parts.Any(static part =>
+            part.Equals("OVER", StringComparison.OrdinalIgnoreCase) ||
+            part.StartsWith("OVER(", StringComparison.OrdinalIgnoreCase) ||
+            part.Contains(")OVER", StringComparison.OrdinalIgnoreCase));
+
         // Issue #674 step 1: a parameterised SELECT that is not a JOIN is evaluated from the TEMPLATE with the
         // dictionary, so no value ever becomes parser input. A statement the parser cannot read falls back to the
         // rendered text below (the documented fallback), and a JOIN keeps the legacy path. A positional `?` also keeps
@@ -4025,7 +4032,7 @@ internal static class ProjectionKeyNameNormalizer
 /// Provides integration between the parser and the query engine.
 /// Supports parameterized queries for EF Core compatibility.
 /// </summary>
-internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>>
+internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>>
 {
     private readonly Dictionary<string, ITable> _tables;
     private readonly bool _noEncrypt;
@@ -4146,6 +4153,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             selectNode.GroupBy?.Columns is { Count: > 0 } ||
             selectNode.Having is not null)
         {
+            DeclareWindowCalls(selectNode);
             var groups = ApplyAggregateProjection(sourceRows, selectNode);
             var aggregated = ApplyAggregateOrderBy(groups, selectNode.OrderBy);
             if (selectNode.IsDistinct)
@@ -4157,6 +4165,8 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             return aggregated;
         }
 
+        // Window functions read the rows the WHERE kept, before ORDER BY, DISTINCT and LIMIT.
+        sourceRows = ApplyWindowFunctions(sourceRows, selectNode);
         sourceRows = ApplyOrderBy(sourceRows, selectNode.OrderBy, keyFor: item => AliasOrderKey(item, selectNode.Columns));
 
         // SELECT DISTINCT compares the projected rows: the source rows were compared whole, so SELECT DISTINCT aid FROM b
@@ -4938,6 +4948,8 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             projected.Add((output, group));
         }
 
+        // Window functions over the groups HAVING kept: SELECT aid, COUNT(*), RANK() OVER (ORDER BY COUNT(*) DESC).
+        ApplyGroupWindowFunctions(projected, selectNode, outputNames);
         return projected;
     }
 
@@ -5472,6 +5484,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             SubqueryExpressionNode subquery => EvaluateScalarSubquery(subquery, row),
             // Issue #685 row 4: CASE in the select list.
             CaseExpressionNode caseExpression => EvaluateCase(caseExpression, row),
+            WindowFunctionNode window => WindowValue(window, row),
             _ => null
         };
     }
@@ -6046,6 +6059,8 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             FunctionCallNode func => EvaluateFunctionCallInRow(func, row),
             // Arithmetic and concatenation in a comparison: id + 1 = 2, (id * 2) > 5.
             BinaryExpressionNode binary => EvaluateBinaryValueExpression(binary, row),
+            // A window function in a WHERE is SQLite's "misuse of window function".
+            WindowFunctionNode window => WindowValue(window, row),
             // CASE … END = 1 and id > (SELECT COUNT(*) …) in a condition were refused.
             CaseExpressionNode caseExpression => EvaluateCase(caseExpression, row),
             SubqueryExpressionNode subquery => EvaluateScalarSubquery(subquery, row),

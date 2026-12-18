@@ -167,33 +167,11 @@ public partial class EnhancedSqlParser(ISqlDialect? dialect = null)
             "OPTIONALLY", "SOME", "NONE",
             "UNION", "INTERSECT", "EXCEPT",
             "RETURNING", "RECURSIVE", "SAVEPOINT", "RELEASE", "ROLLBACK",
-            "BEGIN", "IMMEDIATE", "EXCLUSIVE", "EXPLAIN"
+            "BEGIN", "IMMEDIATE", "EXCLUSIVE", "EXPLAIN",
+            // FROM a WINDOW w AS (…): read as the table's alias, the WINDOW clause was refused.
+            "WINDOW"
         ];
         return reserved.Contains(keyword.ToUpperInvariant());
     }
 
-    /// <summary>
-    /// Consumes a frame bound expression (e.g., "UNBOUNDED PRECEDING", "CURRENT ROW", "3 PRECEDING").
-    /// </summary>
-    private string ConsumeFrameBound()
-    {
-        if (MatchKeyword("UNBOUNDED"))
-        {
-            var dir = MatchKeyword("PRECEDING") ? "PRECEDING" : MatchKeyword("FOLLOWING") ? "FOLLOWING" : "PRECEDING";
-            return $"UNBOUNDED {dir}";
-        }
-        if (MatchKeyword("CURRENT"))
-        {
-            MatchKeyword("ROW");
-            return "CURRENT ROW";
-        }
-        // Numeric offset: N PRECEDING or N FOLLOWING
-        var n = ParseInteger();
-        if (n is not null)
-        {
-            var dir2 = MatchKeyword("PRECEDING") ? "PRECEDING" : MatchKeyword("FOLLOWING") ? "FOLLOWING" : "PRECEDING";
-            return $"{n} {dir2}";
-        }
-        return "CURRENT ROW";
-    }
 }

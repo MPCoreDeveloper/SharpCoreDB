@@ -76,6 +76,12 @@ public class SelectNode : SqlNode
     public HavingNode? Having { get; set; }
 
     /// <summary>
+    /// Gets or sets the windows the <c>WINDOW name AS (…)</c> clause defines, which a window function names with
+    /// <c>OVER name</c> or extends with <c>OVER (name …)</c>.
+    /// </summary>
+    public Dictionary<string, WindowSpecification> Windows { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
     /// Gets or sets the optional GRAPH_RAG clause.
     /// </summary>
     public GraphRagClauseNode? GraphRag { get; set; }
