@@ -91,6 +91,32 @@ public sealed class PkPointReadFastPathTests : IDisposable
     }
 
     [Fact]
+    public void PointRead_AfterDropAndRecreate_SamePath_AnswersTheNewTable()
+    {
+        var db = CreateDb(noEncrypt: false);
+        try
+        {
+            db.ExecuteSQL("CREATE TABLE docs (id INTEGER PRIMARY KEY, name TEXT, email TEXT, age INTEGER, score REAL, data TEXT)");
+            db.ExecuteSQL("INSERT INTO docs VALUES (1, 'first', 'first@test.com', 30, 1.5, 'payload-first')");
+            db.Flush();
+            Assert.Single(ReadById(db, 1));
+
+            // DROP TABLE must drop the storage-level cached handles with the table: the cached read handle is
+            // opened with FileShare.Delete, so the delete succeeds while the handle keeps the deleted file
+            // alive and a later read at the same path would still serve the dropped row.
+            db.ExecuteSQL("DROP TABLE docs");
+            db.ExecuteSQL("CREATE TABLE docs (id INTEGER PRIMARY KEY, name TEXT, email TEXT, age INTEGER, score REAL, data TEXT)");
+            db.ExecuteSQL("INSERT INTO docs VALUES (1, 'second', 'second@test.com', 31, 2.5, 'payload-second')");
+            db.Flush();
+
+            var row = Assert.Single(ReadById(db, 1));
+            Assert.Equal("second", row["name"]);
+            Assert.Equal("payload-second", row["data"]);
+        }
+        finally { (db as IDisposable)?.Dispose(); }
+    }
+
+    [Fact]
     public void PointRead_RecordLargerThanSingleReadBudget_RoundTrips()
     {
         var db = CreateDb(noEncrypt: false);

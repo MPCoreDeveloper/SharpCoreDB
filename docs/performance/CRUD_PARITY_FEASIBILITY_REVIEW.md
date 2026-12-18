@@ -260,3 +260,50 @@ Remaining known headroom: the READ result row (dictionary + string materialisati
 dominant READ cost; INSERT's validate+encode is ~60 % of its stage profile (profile pass, plaintext
 fixed-width: `--pk-profile-insert`), and the PK B-tree/hash-index maintenance is ~19 %.
 
+### 8.1 The chart arm (literal SQL), the labelled arms, and the quiet-box status (session 125)
+
+**`--pk-default` (the chart arm: default config, literal SQL statements), 8 paired reps**, archive
+`results/pk_default_20261218_052945.json`, chart `docs/performance/sharpcoredb-pk-default-sql-8rep-2026-12-18.png`:
+
+| Op     | SharpCoreDB (median ops/s) | SQLite (median ops/s) | paired ratio (median) | min-max       |
+|--------|---------------------------:|----------------------:|----------------------:|:-------------:|
+| INSERT | 392,762 | 429,520 | 0.94x (-6 %)  | 0.79-1.04 |
+| READ   | 235,452 | 258,644 | 0.94x (-6 %)  | 0.63-1.12 |
+| UPDATE | 602,056 | 799,233 | 0.81x (-19 %) | 0.32-0.89 |
+| DELETE | 972,736 | 1,051,062 | 0.97x (-3 %) | 0.40-1.16 |
+
+The literal-SQL arm sits at 0.81-0.97x: INSERT/READ/DELETE are inside the noisy band, UPDATE pays the
+per-statement classify/parse (session 118: ~2 us and 211 B per UPDATE statement in
+`ClassifyBatchStatements`). That is the plan's phase-2 boundary: the SQL cell stays the literal workload,
+the prepared/SQL-free cell is the fair engine comparison (`--pk-prepared`: RAW 71,578 vs PREPARED 775,783
+ops/s = **10.84x**; SQL-free batch UPDATE 1.20x of SQLite).
+
+**`--pk` fair-PK comparative, 8 reps** (archive `results/pk_comparative_20261218_053347.json`; ratio =
+arm / SQLite per rep, median, min-max):
+
+| Arm                          | INSERT | READ | UPDATE | DELETE |
+|------------------------------|--------|------|--------|--------|
+| legacy variable-length, plaintext | 1.08x | 0.93x | 0.71x | 0.47x |
+| fixed-width, plaintext       | 1.32x (1.10-1.51) | 1.02x (0.93-1.42) | 0.78x (0.44-1.48) | 1.41x (0.55-1.96) |
+| fixed-width, at-rest default | 0.94x (0.80-1.05) | 0.94x (0.58-1.04) | 0.99x (0.56-1.17) | 1.06x (0.71-1.35) |
+
+The plaintext fixed-width arm is ahead on INSERT and DELETE, at parity on READ and noisy on UPDATE
+(ranges 0.44-1.48); the plan's "range does not straddle 1.00x" bar is not cleared on this box.
+
+**`--pk-default` with `SHARPCOREDB_PK_DEFAULT_VARIANT=async`** (`WalDurabilityMode = Async`, the labelled
+opt-out arm -- NOT the product default), 8 reps, archive `results/pk_default_20261218_053437.json`:
+INSERT 1.12x (0.88-1.23), READ 1.07x (0.92-1.28), UPDATE 1.00x (0.34-1.49), DELETE 1.10x (0.37-1.52).
+
+**Quiet-box status:** after `dotnet build-server shutdown`, `scripts/quiet-machine.ps1 -BenchTempDir
+D:\scdb-bench-tmp` reports power plan High performance, MaxFreq 100 %, idle CPU 10.7 %, disk queue 0, the
+Defender-exclusion probe INCONCLUSIVE (median 1.12x, the probe's own 1.08-1.15x band) and ONE verified
+finding: **WSearch running**. The shell is not elevated; `Stop-Service WSearch` is refused ("Cannot open
+WSearch service"), so the quiet-box confirmation run stays blocked on an elevated shell (owner action).
+
+**Fixed in session 125 (was a pre-existing defect noted in session 123):** `DROP TABLE` now drops the
+storage-level cached handles/memos for the table's data file (`Table.InvalidateDataFileHandles()` called
+from `ExecuteDropTable`; `Storage.InvalidateFileHandles` also clears the write-decision memo and its
+single-entry fast-path copy). Canary:
+`PkPointReadFastPathTests.PointRead_AfterDropAndRecreate_SamePath_AnswersTheNewTable` (DROP + re-CREATE at
+the same path answers the new row, not the dropped one).
+

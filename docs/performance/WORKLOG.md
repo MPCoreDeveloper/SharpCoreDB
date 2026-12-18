@@ -7420,3 +7420,45 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   stage profile plus ~19 % PK B-tree / hash-index maintenance.
 - Docs: `CRUD_PARITY_FEASIBILITY_REVIEW.md` section 8 (tables + verdict).
 
+
+### 2026-12-18 (session 125) - closing the open plan points: chart arm, labelled arms, quiet-box check, DROP fix
+
+- Session: 125 -- executes the remaining open items from the CRUD parity plan: the `--pk-default` chart arm
+  re-measure, the `--pk` comparative arms, the async labelled variant, `--pk-prepared`, the quiet-machine
+  check, and the pre-existing DROP TABLE stale-handle defect.
+- `--pk-default` (chart arm: default config, literal SQL statements), 8 paired reps, warm-up 2, archive
+  `results/pk_default_20261218_052945.json`, chart
+  `docs/performance/sharpcoredb-pk-default-sql-8rep-2026-12-18.png`:
+  - INSERT 0.94x (-6 %), 0.79-1.04 (A 392,762 vs SQLite 429,520 ops/s);
+  - READ 0.94x (-6 %), 0.63-1.12 (235,452 vs 258,644);
+  - UPDATE 0.81x (-19 %), 0.32-0.89 (602,056 vs 799,233);
+  - DELETE 0.97x (-3 %), 0.40-1.16 (972,736 vs 1,051,062).
+  - The literal-SQL UPDATE cell pays the per-statement classify/parse (session 118: ~2 us, 211 B/statement);
+    plan phase 2 keeps that cell literal and treats the prepared/SQL-free cell as the fair engine comparison.
+- `--pk-prepared` refreshed: RAW `ExecuteBatchSQL` 139.7 ms (71,578 ops/s) vs PREPARED
+  `ExecuteBatchPrepared` 12.9 ms (775,783 ops/s) = **10.84x** (session 118: 6.74x cold).
+- `--pk` fair-PK comparative, 8 reps (archive `results/pk_comparative_20261218_053347.json`), per-rep ratio
+  arm/SQLite, median (min-max):
+  - legacy variable-length plaintext: I 1.08x, R 0.93x, U 0.71x, D 0.47x;
+  - fixed-width plaintext: I 1.32x (1.10-1.51), R 1.02x (0.93-1.42), U 0.78x (0.44-1.48), D 1.41x (0.55-1.96);
+  - fixed-width at-rest default: I 0.94x (0.80-1.05), R 0.94x (0.58-1.04), U 0.99x (0.56-1.17), D 1.06x (0.71-1.35).
+- `--pk-default` with `SHARPCOREDB_PK_DEFAULT_VARIANT=async` (`WalDurabilityMode = Async`, the labelled
+  opt-out arm -- NOT the product default), 8 reps, archive `results/pk_default_20261218_053437.json`:
+  I 1.12x (0.88-1.23), R 1.07x (0.92-1.28), U 1.00x (0.34-1.49), D 1.10x (0.37-1.52).
+- Quiet-box check: `dotnet build-server shutdown` + `pwsh scripts/quiet-machine.ps1 -BenchTempDir
+  D:\scdb-bench-tmp` -> power plan High performance, MaxFreq 100 %, idle CPU 10.7 %, disk queue 0, Defender
+  probe INCONCLUSIVE (median 1.12x inside its own 1.08-1.15x band), ONE verified finding: WSearch running.
+  `Stop-Service WSearch` -> "Cannot open WSearch service" (shell not elevated): the quiet-box confirmation
+  run remains blocked on an elevated shell (owner action).
+- Fixed (pre-existing defect from session 123): `DROP TABLE` now drops the storage-level cached handles and
+  per-path memos for the table's data file before deleting it -- `Table.InvalidateDataFileHandles()` called
+  from `SqlParser.DDL.ExecuteDropTable`, and `Storage.InvalidateFileHandles` also clears `_encryptModeCache`
+  and the `_lastEncryptDecision` fast-path copy. Canary:
+  `PkPointReadFastPathTests.PointRead_AfterDropAndRecreate_SamePath_AnswersTheNewTable` (DROP + re-CREATE at
+  the same path answers the new row instead of the dropped one) -- `PkPointReadFastPathTests` 5/5 green.
+- Docs: `CRUD_PARITY_FEASIBILITY_REVIEW.md` section 8.1.
+- Full suite on the final binary: 5,249 total (the new DROP/recreate canary included), 0 failed, 0 errors,
+  1 skipped (402 s).
+- Remaining open: only the elevated quiet-box confirmation run (and the plan's "range does not straddle
+  1.00x" bar, which needs that box); the SQL arm's UPDATE cell stays a literal-workload publication decision.
+

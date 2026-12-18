@@ -630,8 +630,16 @@ public partial class Storage
             writeHandle.Dispose();
         }
 
-        // The file behind this path was replaced: the memoised header state belongs to the old file.
+        // The file behind this path was replaced (compaction, fixed-width migration, DROP TABLE): every
+        // per-path memo describes the OLD file -- the header state, the write-encryption decision and its
+        // single-entry fast-path copy.
         _encryptedHeaderCache.TryRemove(path, out _);
+        _encryptModeCache.TryRemove(path, out _);
+        var last = Volatile.Read(ref _lastEncryptDecision);
+        if (last is not null && string.Equals(last.Path, path, StringComparison.OrdinalIgnoreCase))
+        {
+            Volatile.Write(ref _lastEncryptDecision, null);
+        }
     }
 
     /// <inheritdoc />
