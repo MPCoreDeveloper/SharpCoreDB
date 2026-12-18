@@ -7597,3 +7597,90 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
 - Merge/cleanup: everything is on `master`; pushed to `origin/master`; the merged working branch
   `perf/crud-parity-phase1` and the other local branches already merged into `master` were deleted.
 
+
+### 2026-12-18 (session 130) - SQL chart-arm UPDATE parity: Lever C (pre-scan fold + mixed early stop) and Lever B (chunked parallel classification)
+
+- Session: 130 -- the owner's next optimization round: the two SQL-UPDATE parity levers from
+  `SQL_UPDATE_PARITY_DEEP_DIVE.md` §5, C first and then B after the probe gate (branch
+  `perf/sql-update-lever-c`).
+- Lever C (engine, `Database.Batch.cs` + `Database.Core.cs`):
+  - one leading-verb pre-scan (`PreScanBatchStatements`) computes the SELECT route and the schema-change
+    verdict in a single span pass (one `classify` profiler stamp per batch) and replaces the SELECT `Any`
+    before classification and the `IsSchemaChangingCommand` `Any` at the end of `ExecuteClassifiedBatch`
+    (which re-trimmed every statement of a canonical UPDATE batch; `IsSchemaChangingStart` in
+    `Database.Core.cs` is the shared span test, `IsSchemaChangingCommand` keeps its own stamp);
+  - `ClassifyBatchStatements` stops at the second statement kind of a mixed batch and releases its rented
+    buckets (`ReleaseRentedBuckets`): two kinds already make the batch non-homogeneous, the grouped executor
+    is off the table and the remaining buckets would be discarded — same verdict, no work on the rest. Only
+    a second *kind* stops it: an all-`NonInserts` verb-mixed batch keeps the single-transaction grouped path
+    (pinned by a canary).
+  - Canaries: `tests/SharpCoreDB.Tests/BatchPreScanAndMixedTests.cs` (6: large mixed-verb order, async
+    parity, all-unclaimed mixed verbs, claimed+unclaimed mixed, SELECT in batch, DDL-only batch persists
+    across reopen).
+  - Measured (quiet box, `--pk-default`, 8 reps, warm-up 2): UPDATE paired ratio 1.07x (0.74-1.72, archive
+    `pk_default_20261218_113902.json`) and 0.89x (0.59-1.62, `..._113915.json`) — inside the per-rep noise
+    band. The real saving is one span pass over 10,000 statements (~1-2 %): the disabled profiler's `Stamp()`
+    is ~ns work, and the deep dive's 0.9 ms / 10,000 calls was the profiler-enabled `classify` stamp. The
+    mixed-batch early stop is a real win for mixed workloads and neutral on the homogeneous benchmark arm.
+- Lever B probe (temp test, removed after use; output `D:\scdb-bench-tmp\leverb-probe.txt`): sequential vs
+  chunked parallel classification of the 10,000-statement canonical UPDATE batch (12 cores, 7 rounds,
+  warm-up 4): sequential median **9.98 ms**; parallel 512 = 3.72 ms (37 %), parallel 1024 = 3.89 ms (39 %),
+  task-per-chunk 1024 = 3.84 ms (38 %), parallel 2048 = 5.76 ms (58 %). Gate (deep dive §3.3: parallel
+  <= 40 % of sequential at N = 10,000) met with 1,024-statement chunks.
+- Lever B (engine, `Database.Batch.cs` + `Database.Execution/BatchOperationList.cs`):
+  - `ClassifyBatchStatements` now dispatches: below `ParallelClassificationThreshold` (2,048 statements) or
+    on a single core it calls `ClassifyBatchStatementsRange` sequentially (the old loop, now range-indexed);
+    a larger batch calls `ClassifyBatchStatementsParallel` — contiguous 1,024-statement chunks through
+    `Parallel.For` (bounded to `Environment.ProcessorCount`), each chunk classifying into its own
+    classification, prepared-statement dictionary and shape memo — and `MergeClassifications` appends the
+    chunks in chunk order (INSERT buckets by schema key, first chunk's `PreparedInsertStatement` kept and
+    the rows appended; UPDATE/DELETE buckets by table and `NonInserts` appended in order; each chunk bucket
+    released once copied; a chunk's early-stopped released bucket keeps its dictionary key so the merged
+    `IsHomogeneous` reads false exactly as the sequential pass would). Bucket capacity hints use the range
+    length (chunk length in parallel). `BatchOperationList<T>` gains `AddRange` + `EnsureCapacity` for the
+    merge. The profiler's `parse` stage is stamped once per chunk in the parallel path (an enabled profiler
+    takes a process-wide allocation checkpoint and an atomic add per stamp, which the chunks would contend
+    on). A single failing chunk rethrows its inner exception (no `AggregateException` wrapper).
+  - Canaries: `tests/SharpCoreDB.Tests/BatchParallelClassificationTests.cs` (6: 2,500-statement canonical
+    UPDATE batch over a 2,500-statement INSERT seed with 1,024/2,048 boundary checks, 4,600-statement
+    two-shape INSERT batch, 2,400-statement DELETE batch, 2,120-statement mixed batch with ten recycled-key
+    caller-order canaries, async/sync parity on 2,200-statement batches, 2,000-statement below-threshold
+    batch).
+  - Measured (quiet box — `quiet-machine.ps1 -BenchTempDir D:\scdb-bench-tmp` VERDICT QUIET after
+    `dotnet build-server shutdown` — `--pk-default`, 8 reps, warm-up 2): UPDATE paired ratio **1.40x**
+    (0.59-2.46, archive `pk_default_20261218_114651.json`, SQL median 1,163,670 ops/s vs SQLite 829,551)
+    and **1.29x** (0.55-2.09, `..._114703.json`, 1,013,232 vs 809,618). Pre-Lever-B on the same box in this
+    session: 1.07x / 0.89x (SQL median 772,976 / 726,628); session 127: 0.89x / 0.88x. The literal-SQL
+    UPDATE cell is above 1.00x in every post-Lever-B run (~8.6-11.8 ms per 10k).
+  - 16-rep run (`pk_default_20261218_115310.json`, warm-up 2): UPDATE paired 1.05x (0.42-1.89, SQL median
+    845,351 vs SQLite 783,772); INSERT 1.00x (0.73-1.20), READ 0.97x (0.65-1.10), DELETE 1.06x (0.42-1.55).
+    The per-rep range still straddles 1.00x at 16 reps — the plan's "range does not straddle" bar still
+    needs a documented rep-outlier rule or more reps on an otherwise idle box.
+  - `--pk-default-batch` (SQL-free arm sanity, 8 reps, archive `pk_default_batch_20261218_115247.json`):
+    UPDATE medians SQL 937,084 / batch 1,508,227 / SQLite 790,263 -> SQL/SQLite 1.20x (0.36-2.13),
+    batch/SQLite **1.96x** (0.48-2.31), batch/SQL 1.79x (0.52-5.42); INSERT batch/SQLite 1.08x (0.85-1.15),
+    READ 1.09x (0.95-1.21), DELETE 1.20x (0.39-1.92). No regression on the SQL-free arm; the SQL arm inside
+    that comparison is ahead on UPDATE too.
+- Pre-existing defect found while writing the mixed-batch canary (NOT from this change; reproduced on
+  master `07bb8493` without Lever C/B and with a plain `ExecuteSQL` loop — no batch, no classifier):
+  deleting a row by PK and re-inserting the same PK in sequence loses every 63rd recycled row. Repro:
+  `CREATE TABLE t (id INTEGER PRIMARY KEY, score REAL)`; seed ids 2000..2299; then per X in 2000..2299
+  `DELETE FROM t WHERE id = X; INSERT INTO t (id, score) VALUES (X, 42)` (with or without a following
+  `UPDATE`) -> 297 of 300 rows remain (ids 2063, 2126, 2189 missing; 700 recycled -> 690, ids 2063+63k).
+  Recorded as a separate follow-up; the large mixed-batch canary keeps its recycled keys below the trigger
+  and says so.
+- Tests on the final binary: full core suite (`-trait- Category=Debug/Manual/Performance`): **5,526 /
+  0 failed / 0 errors / 1 skipped** (386.3 s) — 5,252 from session 127 plus the suites of the PRs merged
+  since (#769-#772, 262 tests: CaseExpressionAstPathTests, CaseExpressionGroupByTests, GlobConditionTests,
+  GroupByHavingTests, OrderBySelectAliasTests, WindowFunctionTests, WindowFunctionErrorTests) and the 12
+  new canaries (`BatchPreScanAndMixedTests` 6, `BatchParallelClassificationTests` 6). Targeted batch
+  suites green: `BatchStatementOrderTests` 5, `AsyncBatchDispatcherParityTests` 4,
+  `BatchUpdateClassificationTests` 4, `BatchCanonicalParseTests` 10, `BatchCanonicalUpdateFastPathTests` 3,
+  `BatchOperationsTests` 8, `BatchTransactionFlushTests` 2, `BatchOperationListTests` 3,
+  `WritePathEntryPointCoverageTests` 3, `ExecuteBatchPreparedTests` 5, `StructuredBatchDmlTests` 18.
+- Docs: `SQL_UPDATE_PARITY_DEEP_DIVE.md` status + new §0.1 (outcome table + probe numbers + open points);
+  `NET11_C15_PERFORMANCE_PLAN.md` status log (this session).
+- Still open: the plan's range criterion (16-24 reps or a documented rep-outlier rule), the 63rd-row
+  DELETE+INSERT defect, and the `tables` memory-model note for parallel classification (reads, as today,
+  outside `_walLock`; concurrent DDL was and remains outside the dispatcher's contract).
+
