@@ -275,7 +275,7 @@ internal sealed partial class AstExecutor
         value is null or DBNull ? "\u0000" : AggregateValues.GroupKey(value);
 
     /// <summary>Evaluates a window function for the row at <paramref name="position"/> of its sorted partition.</summary>
-    private object? EvaluateInPartition(
+    private static object? EvaluateInPartition(
         string function,
         WindowFunctionNode call,
         WindowPartition partition,
@@ -378,17 +378,14 @@ internal sealed partial class AstExecutor
     {
         var arguments = call.Call.Arguments;
         var argument = arguments.Count > 0 && arguments[0] is not ColumnReferenceNode { ColumnName: "*" } ? arguments[0] : null;
-        var rows = new List<Dictionary<string, object>>();
-        foreach (var member in partition.Frame(position, evaluate).Select(index => partition.Items[index]))
-        {
-            if (call.Filter is null || IsTruthy(evaluate(member, call.Filter)))
+        var rows = partition.Frame(position, evaluate)
+            .Select(index => partition.Items[index])
+            .Where(member => call.Filter is null || IsTruthy(evaluate(member, call.Filter)))
+            .Select(member => new Dictionary<string, object>(StringComparer.Ordinal)
             {
-                rows.Add(new Dictionary<string, object>(StringComparer.Ordinal)
-                {
-                    ["v"] = argument is null ? 1L : evaluate(member, argument) ?? DBNull.Value,
-                });
-            }
-        }
+                ["v"] = argument is null ? 1L : evaluate(member, argument) ?? DBNull.Value,
+            })
+            .ToList();
 
         var separator = arguments.Count > 1 ? Convert.ToString(evaluate(partition.Items[position], arguments[1]), CultureInfo.InvariantCulture) : null;
         return EvaluateAggregate(function, argument is null ? null : static row => row["v"], distinct: false, separator, rows);
