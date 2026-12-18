@@ -7764,3 +7764,52 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   shell). Next optimisation candidates: the SQL chart arm's INSERT (~1.00x) and READ (~1.0x) cells, which are
   engine paths rather than classifier paths.
 
+### 2026-12-18 (session 133) - SQL chart arm: INSERT and READ cells (engine paths)
+
+- Session: 133 -- the two remaining cells of the `--pk-default` chart arm (INSERT ~1.03x, READ ~0.99x; engine
+  paths, not classifier paths), on branch `perf/pk-default-insert-read` from master `ebb54239`.
+- Profiled before changing code. The harness gained two diagnostic switches, off by default, that wire
+  `WritePathProfiler` to the default-config arm (`SHARPCOREDB_PK_DEFAULT_PROFILE_INSERT=1` /
+  `..._READ=1`). INSERT pass (100,000 rows, 10 dictionary batches, 0.44 s profiled): `encode` 132.8 ms
+  (30.4 %), `index-maint` 93.9 (21.5 %, `hash-index` 44.0 inside), `engine-write` 84.8 (19.4 %),
+  `validate-only` 41.4 (9.5 %), `row-locate` 32.6 (7.5 %), `commit-overwrites` 5.5, `encode-layout` 2.4,
+  ~47 ms (10.6 %) unattributed inside the critical section (PK re-check loop, `ValidateUniqueValues`, lock,
+  engine transaction). READ path stamps no stages ("no stages recorded"), so a temp probe measured shapes.
+- Changes:
+  1. `Table.CRUD.cs` dictionary `InsertBatch`: `ExtractBatchPrimaryKeyStrings` builds each PK string once per
+     row and reuses it for `ValidateBatchPrimaryKeysUpfront`, the critical section's re-check and the PK
+     B-tree insert (was three `pkValue.ToString()` calls, two throwaway strings per row). INSERT probe:
+     **677 -> 621 B/row** (-56 B/row); harness diag in the arm confirms `621 B/row`.
+  2. `FixedWidthCodec.TryReadVariableSlot` inline flag-2 branch decodes straight from the slot span through a
+     new `Table.DecodeVariablePayload(DataType, ReadOnlySpan<byte>)` overload (was `slice.ToArray()` + decode:
+     three throwaway arrays per docs point read).
+  3. Simple point lookup single-column projection: `SqlParser.Core.cs` routes a plain bare `SELECT col` to
+     `ProjectSimpleBareColumn` (`SqlParser.DML.cs`) instead of the full `ProjectColumns` select-list parse
+     per read; quoted/qualified/wildcard tokens keep `ApplySelectListToRows`. `SimpleSelectPlan.IsSimpleIdentifier`
+     is now internal so the route uses the plan's own test.
+- Temp probes (`TempReadProbeTests`, `TempInsertProbeTests`; removed) with 20k warm-up + global pre-warm,
+  10k reads x 5 rounds, baseline (stashed) vs new: `SELECT * ... @id` 4.45 us / 972 B -> 4.26 us / 854 B
+  (-118 B/read); `SELECT id ... @id` 5.73 us / 2,916 B -> 4.41 us / 1,158 B (-23 % / -60 %);
+  `SELECT name ... @id` 5.79 us / 2,916 B -> 4.16 us / 1,158 B (-28 % / -60 %).
+- Arm timing caveat: `quiet-machine.ps1` returned NOISY this session (Defender exclusion not effective; no
+  elevation to run `-Apply`). The two 8-rep `--pk-default` runs are inside the noise (READ paired 0.90x /
+  0.93x, ranges 0.56-1.20x; INSERT 1.12x / 1.05x; archives `pk_default_20261218_141524.json`,
+  `pk_default_20261218_141544.json`, not baselines). Deterministic allocation figures are the evidence; the
+  quiet-box rerun is pending.
+- Canaries: `InsertBatchPrimaryKeyKeyReuseTests` (5), `SimpleSelectProjectionTests` (4),
+  `FixedWidthInlineDecodeTests` (2) -- all green.
+- Tests (Release, net11.0 exe): targeted 18 classes 144/144 green (`DirectoryFixedWidthDefaultTests` 7,
+  `FixedWidthInlineValueTests` 7, `FixedWidthRecordLayoutTests` 14, `FixedWidthPatchTests` 5,
+  `FixedWidthUpdateIndexMaintenanceTests` 2, `FixedWidthBulkUpdateTests` 6, `FixedWidthBulkDeleteTests` 11,
+  `FixedWidthMigrationTests` 8, `SingleFileFixedWidthTests` 5, `PkPointReadFastPathTests` 5,
+  `SingleFileQueryPlanCacheTests` 6, `MultiRowInsertBatchingTests` 13, `StructuredBatchDmlTests` 18,
+  `ExecuteBatchPreparedTests` 5, `DeleteInsertSameKeyTests` 4, `BTreeIndexTests` 16,
+  `BatchPreScanAndMixedTests` 6, `BatchParallelClassificationTests` 6). Core suite
+  (`-trait- Category=Debug/Manual/Performance`): **5,544 / 0 failed / 0 errors / 1 skipped** (389.3 s) --
+  5,533 from session 132 plus the 11 new canaries. Full unfiltered suite (all traits): 5,650 / 0 failed /
+  0 errors / 17 skipped (performance-trait benchmarks), 464.0 s. `DocumentationConsistencyTests` 9/9.
+- Docs: `SQL_UPDATE_PARITY_DEEP_DIVE.md` new §0.3 (also removes a stray trailing "/ after ratios." line
+  committed in session 132); `NET11_C15_PERFORMANCE_PLAN.md` status log (this session).
+- Still open: quiet-box rerun of the `--pk-default` arm for a timed claim; WSearch restore remains an owner
+  action (elevated shell); READ-only lock flake (documented, untouched).
+

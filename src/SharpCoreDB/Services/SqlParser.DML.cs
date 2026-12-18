@@ -1659,6 +1659,48 @@ public partial class SqlParser
     }
 
     /// <summary>
+    /// Projects one plain, unqualified SELECT column over the rows a simple point lookup returned: the
+    /// <c>SELECT id FROM t WHERE id = @p</c> shape. Mirrors <see cref="ProjectColumns"/> for a single bare
+    /// identifier — output key = the identifier as written, value = <see cref="FindValue"/> (NULL → DBNull), a
+    /// column the row does not have throws "no such column: x", result dictionary is OrdinalIgnoreCase with
+    /// capacity 1 — without the per-call select-list parse: <see cref="ProjectColumns"/> parsed the clause on
+    /// every single-column read (session 133 probe, baseline vs this route: <c>SELECT id</c> 5.73 µs and
+    /// 2,916 B per read -> 4.41 µs and 1,158 B; <c>SELECT *</c> 4.45 µs and 972 B -> 4.26 µs and 854 B). The
+    /// caller only routes a bare identifier here (<see
+    /// cref="DataStructures.SimpleSelectPlan.IsSimpleIdentifier"/>); quoted, qualified, wildcard and aliased
+    /// items keep <see cref="ApplySelectListToRows"/>.
+    /// </summary>
+    /// <param name="rows">The rows the point lookup returned.</param>
+    /// <param name="column">The bare column identifier.</param>
+    /// <returns>The projected rows.</returns>
+    private static List<Dictionary<string, object>> ProjectSimpleBareColumn(
+        List<Dictionary<string, object>> rows,
+        string column)
+    {
+        if (rows.Count == 0)
+        {
+            return rows;
+        }
+
+        var projected = new List<Dictionary<string, object>>(rows.Count);
+        foreach (var row in rows)
+        {
+            var value = FindValue(row, column);
+            if (value is null && row.Count > 0 && !RowHasKey(row, column))
+            {
+                throw new InvalidOperationException($"no such column: {column}");
+            }
+
+            projected.Add(new Dictionary<string, object>(1, StringComparer.OrdinalIgnoreCase)
+            {
+                [column] = value ?? DBNull.Value,
+            });
+        }
+
+        return projected;
+    }
+
+    /// <summary>
     /// Whether a SELECT-list item is <c>CURRENT_TIMESTAMP</c>, <c>CURRENT_DATE</c> or <c>CURRENT_TIME</c>, with or
     /// without an alias: SQL keywords that <see cref="SqlScalarExpression"/> evaluates, not columns.
     /// </summary>

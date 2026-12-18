@@ -307,3 +307,20 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   42/56 positive, median 1.37x, p = 0.0002 (pre: 4/16, median 0.88x). §0.2 also carries the parallel
   classifier's memory-model note. **Still open:** the SQL chart arm's INSERT/READ cells (engine paths) and the
   owner-action WSearch restore.
+- 2026-12-18 (session 133): **SQL chart-arm INSERT / READ cells (engine paths)** (branch
+  `perf/pk-default-insert-read`, from master `ebb54239`). Harness diagnostic switches
+  `SHARPCOREDB_PK_DEFAULT_PROFILE_INSERT=1` / `..._READ=1` wire the profiler to the default-config arm
+  (off by default). Profiled INSERT (100k rows, 10 dict batches, 0.44 s): encode 132.8 ms (30.4 %),
+  index-maint 93.9 (21.5 %, hash-index 44.0), engine-write 84.8 (19.4 %), validate-only 41.4 (9.5 %),
+  row-locate 32.6 (7.5 %), ~47 ms (10.6 %) unattributed in the critical section; the READ path stamps no
+  stages, so a temp probe measured shapes. Changes: (1) dictionary `InsertBatch` builds each PK string once
+  (`ExtractBatchPrimaryKeyStrings`) and reuses it for upfront validation, the critical-section re-check and
+  the PK B-tree insert -- **677 -> 621 B/row** in the INSERT probe and in the harness diag; (2) inline
+  fixed-width variable slots decode from the slot span (`DecodeVariablePayload(DataType, ReadOnlySpan<byte>)`)
+  instead of `ToArray()` + decode; (3) plain-bare-column `SELECT col` point lookups use
+  `ProjectSimpleBareColumn` instead of the full `ProjectColumns` parse. Probe (baseline vs new): `SELECT *`
+  4.45 -> 4.26 us & 972 -> 854 B/read; `SELECT id` 5.73 -> 4.41 us & 2,916 -> 1,158 B/read; `SELECT name`
+  5.79 -> 4.16 us & 2,916 -> 1,158 B/read. Canaries: `InsertBatchPrimaryKeyKeyReuseTests` (5),
+  `SimpleSelectProjectionTests` (4), `FixedWidthInlineDecodeTests` (2). Box check returned NOISY (Defender
+  exclusion not effective, no elevation), so the 2x8-rep `--pk-default` runs sit in the noise (READ 0.90x /
+  0.93x; archives not baselines) -- quiet-box rerun pending. Details: deep-dive 0.3 and WORKLOG session 133.

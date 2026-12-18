@@ -573,6 +573,29 @@ public partial class Table
         };
     }
 
+    /// <summary>
+    /// Decodes a variable-length payload that lives in a slot span (the inline encoding of a fixed-width
+    /// record) without copying it into a temporary byte[] first.
+    /// <para>
+    /// The inline variable slot used to do <c>slot.Slice(7, length).ToArray()</c> and decode that array, so
+    /// every variable column of every fixed-width point read allocated and copied a throwaway array (three
+    /// arrays per <c>docs</c> row read; session 133). Blob keeps the array-copy semantics of the byte[]
+    /// overload — the returned value is the row's own copy, as the old ToArray produced it.
+    /// </para>
+    /// </summary>
+    /// <param name="type">The column type.</param>
+    /// <param name="payload">The encoded payload, already sliced to its length.</param>
+    /// <returns>The decoded value.</returns>
+    internal static object DecodeVariablePayload(DataType type, ReadOnlySpan<byte> payload)
+    {
+        return type switch
+        {
+            DataType.Blob => payload.ToArray(),
+            DataType.Vector => VectorBinaryCodec.Deserialize(payload),
+            _ => System.Text.Encoding.UTF8.GetString(payload),
+        };
+    }
+
     /// <summary>Serializes a row using the fixed-width record layout (variable values → overflow arena).</summary>
     private byte[] SerializeRowFixedWidth(Dictionary<string, object> row)
     {

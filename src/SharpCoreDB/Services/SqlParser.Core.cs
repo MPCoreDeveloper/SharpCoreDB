@@ -370,9 +370,16 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
             // The point-lookup fast path scans the whole row; the SELECT list still has to be applied, or a
             // consumer that maps by ordinal reads the wrong column (parity with the general path below).
             // The simple plan admits only `SELECT *` or one bare column, so `SELECT *` needs no projection
-            // at all and a single column is `parts[1]` — the per-call ExtractSelectClause (array slice +
-            // string.Join) is gone (2026-12-17, READ allocation probe).
-            return simple.IsSelectAll ? fastResults : ApplySelectListToRows(fastResults, plan.Parts[1]);
+            // at all, a plain bare column is copied by the one-column projection below, and anything else
+            // (`o.*`, quoted or qualified tokens) goes through the general select-list projection.
+            if (simple.IsSelectAll)
+                return fastResults;
+
+            var selectColumn = simple.SelectColumn;
+            if (selectColumn is not null && DataStructures.SimpleSelectPlan.IsSimpleIdentifier(selectColumn))
+                return ProjectSimpleBareColumn(fastResults, selectColumn);
+
+            return ApplySelectListToRows(fastResults, plan.Parts[1]);
         }
 
         string sql;

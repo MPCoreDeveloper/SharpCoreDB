@@ -107,6 +107,50 @@ and `_insertStatementCache` is a `ConcurrentDictionary`. Concurrent DDL while `E
 caller that serialises DDL against batches sees no change. If DDL-during-batch is ever supported, the
 pre-scan and classification move under the lock together.
 
+### 0.3 The INSERT and READ cells — engine paths (session 133)
+
+The levers above are classifier-side and closed; the remaining cells of the same `--pk-default` chart arm were
+INSERT (~1.03x) and READ (~0.99x), which are engine paths. Session 133 profiled both before changing anything
+(branch `perf/pk-default-insert-read`).
+
+- **INSERT profile.** The harness gained two diagnostic switches (off by default) that wire the existing
+  `WritePathProfiler` to the default-config chart arm: `SHARPCOREDB_PK_DEFAULT_PROFILE_INSERT=1` and
+  `..._READ=1`. The profiled INSERT pass (100,000 rows in 10 dictionary batches, 0.44 s) attributed:
+  `encode` 132.8 ms (30.4 %), `index-maint` 93.9 (21.5 %; `hash-index` 44.0 inside), `engine-write` 84.8
+  (19.4 %), `validate-only` 41.4 (9.5 %), `row-locate` 32.6 (7.5 %), `commit-overwrites` 5.5,
+  `encode-layout` 2.4, and ~47 ms (10.6 %) of unattributed time inside the critical section (the PK re-check
+  loop, `ValidateUniqueValues`, the lock and the engine transaction).
+- **READ profile.** The read path stamps no profiler stages (report: "no stages recorded"), so a temporary
+  probe test measured shapes and allocations instead (deleted after use).
+- **Changes:**
+  1. `Table.CRUD.cs` dictionary `InsertBatch`: the primary key's string form is built once per row
+     (`ExtractBatchPrimaryKeyStrings`) and reused by `ValidateBatchPrimaryKeysUpfront`, the critical
+     section's re-check and the PK B-tree insert — previously three `pkValue.ToString()` calls with two
+     throwaway strings per row. INSERT probe: **677 → 621 B/row** (−56 B/row; the harness's own
+     `[diag] pk INSERT engine allocated ... (621 B/row)` confirms it in the real arm).
+  2. `FixedWidthCodec.TryReadVariableSlot` (inline flag-2 branch): decode the payload straight from the
+     slot span through a new `Table.DecodeVariablePayload(DataType, ReadOnlySpan<byte>)` overload instead of
+     `slot.Slice(7, length).ToArray()` + decode — three throwaway arrays per `docs` point read.
+  3. Simple point lookup, single-column projection (`SqlParser.Core.cs` + `ProjectSimpleBareColumn` in
+     `SqlParser.DML.cs`): `SELECT id FROM docs WHERE id = @id` used to run the full `ProjectColumns`
+     select-list parse on every read; a plain bare column is now copied directly (quoted, qualified,
+     wildcard and aliased tokens keep `ApplySelectListToRows`).
+- **Probe (baseline vs new, same protocol: 20k warm-up + global pre-warm, 10k reads × 5 rounds):**
+
+  | shape | baseline | new |
+  |---|---|---|
+  | `SELECT * FROM docs WHERE id = @id` | 4.45 µs, 972 B/read | 4.26 µs, 854 B/read (−118 B) |
+  | `SELECT id FROM docs WHERE id = @id` | 5.73 µs, 2,916 B/read | 4.41 µs, 1,158 B/read (−23 % / −60 %) |
+  | `SELECT name FROM docs WHERE id = @id` | 5.79 µs, 2,916 B/read | 4.16 µs, 1,158 B/read (−28 % / −60 %) |
+
+- **Arm timing caveat.** The box's `quiet-machine.ps1` check returned NOISY this session (`Defender exclusion
+  not effective`; no elevation to run `-Apply`), so the two 8-rep `--pk-default` runs taken here sit inside
+  the noise: READ paired 0.90x / 0.93x with 0.56-1.20x ranges, INSERT 1.12x / 1.05x; archives
+  `pk_default_20261218_141524.json` and `pk_default_20261218_141544.json` are **not** baselines. The
+  deterministic allocation figures above are the evidence; the quiet-box rerun is pending.
+- **Canaries:** `InsertBatchPrimaryKeyKeyReuseTests` (5), `SimpleSelectProjectionTests` (4),
+  `FixedWidthInlineDecodeTests` (2).
+
 ## 1. Where the remaining 2.4 ms per 10,000 statements sits
 
 Quiet box (owner stopped WSearch; `quiet-machine.ps1` = QUIET), 8 paired reps, warm-up 2:
@@ -331,5 +375,3 @@ Verdict: **cleanup only**, worth doing when another change touches the tuple; no
   (3379), `TryReadContiguousFixedWidthRecords` (5109), `PrimaryKeySlotMatches` (5366), `IsCanonicalKeyText`
   (5397), `UnquoteSqlLiteral` (4793); `DataStructures/BTree.cs` (20/68/239); `Database.Core.cs:43`
   (`tables` dictionary comparer), `Database.Core.cs:767` (`IsSchemaChangingCommand`).
-
-/ after ratios.

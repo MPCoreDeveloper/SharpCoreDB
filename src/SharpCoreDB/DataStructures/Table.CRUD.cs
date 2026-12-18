@@ -353,15 +353,21 @@ public partial class Table
 
             // ✅ PHASE 2A FRIDAY: Batch validate primary keys BEFORE critical section
             // This improves cache locality and fails fast on duplicates
+            // Session 133: the primary key's string form is built ONCE per row here and reused by the upfront
+            // validation, the critical section's re-check and the PK B-tree insert. Those three sites each
+            // called pkValue.ToString() (two throwaway strings and two extra calls per row; a boxed int's
+            // ToString allocates a fresh string each time).
+            string?[]? pkKeys = ExtractBatchPrimaryKeyStrings(validatedRows);
+
             long pkProbeStart = Diagnostics.WritePathProfiler.Stamp();
-            ValidateBatchPrimaryKeysUpfront(validatedRows);
+            ValidateBatchPrimaryKeysUpfront(validatedRows, pkKeys);
             Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.RowLocate, pkProbeStart);
 
             // ✅ MINIMAL LOCK: Only for PK check, engine insert, and index updates
             this.rwLock.EnterWriteLock();
             try
             {
-                return InsertBatchCriticalSection(validatedRows, serializedRows);
+                return InsertBatchCriticalSection(validatedRows, serializedRows, pkKeys);
             }
             finally
             {
@@ -736,6 +742,31 @@ public partial class Table
     }
 
      /// <summary>
+     /// The primary key's string form for every row of a dictionary batch — the key the PK B-tree, the
+     /// duplicate check and the uniqueness probe all compare — built once per row so those three sites do
+     /// not call <c>ToString()</c> each (session 133). <see langword="null"/> when the table has no primary
+     /// key; an entry is <see langword="null"/> for a row whose key is NULL/DBNull (the callers skip those,
+     /// as they always have).
+     /// </summary>
+     /// <param name="rows">The batch rows.</param>
+     /// <returns>The key strings, or <see langword="null"/> without a primary key.</returns>
+     private string?[]? ExtractBatchPrimaryKeyStrings(List<Dictionary<string, object>> rows)
+     {
+         if (this.PrimaryKeyIndex < 0)
+             return null;
+
+         var pkColumn = this.Columns[this.PrimaryKeyIndex];
+         var keys = new string?[rows.Count];
+         for (int i = 0; i < rows.Count; i++)
+         {
+             var pkValue = rows[i][pkColumn];
+             keys[i] = pkValue is null || pkValue == DBNull.Value ? null : pkValue.ToString() ?? string.Empty;
+         }
+
+         return keys;
+     }
+
+     /// <summary>
      /// ✅ PHASE 2A FRIDAY: Batch validates primary keys BEFORE critical section
      /// Checks for duplicates within the batch AND against existing index.
      /// This reduces per-row overhead and improves cache locality.
@@ -744,8 +775,13 @@ public partial class Table
      /// Previous approach: Per-row PK check during index insertion (cold cache)
      /// New approach: Batch validation upfront (warm cache, fail fast)
      /// </summary>
+     /// <param name="rows">The batch rows.</param>
+     /// <param name="pkKeys">
+     /// The key strings from <see cref="ExtractBatchPrimaryKeyStrings"/> (session 133: reused instead of
+     /// calling <c>ToString()</c> again); <see langword="null"/> falls back to building them here.
+     /// </param>
      [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-     private void ValidateBatchPrimaryKeysUpfront(List<Dictionary<string, object>> rows)
+     private void ValidateBatchPrimaryKeysUpfront(List<Dictionary<string, object>> rows, string?[]? pkKeys = null)
      {
          // Only validate if table has unique primary key index
          if (this.PrimaryKeyIndex < 0)
@@ -758,15 +794,13 @@ public partial class Table
 
          for (int i = 0; i < rows.Count; i++)
          {
-             var row = rows[i];
-             var pkValue = row[pkColumn];
-
-
-             // Skip null PKs (null values don't participate in unique constraints)
-             if (pkValue == null || pkValue == DBNull.Value)
+             // Skip null PKs (null values don't participate in unique constraints); the key string is the
+             // one ExtractBatchPrimaryKeyStrings already built when it was passed in (session 133).
+             var pkString = pkKeys is not null
+                 ? pkKeys[i]
+                 : rows[i][pkColumn] is { } pkValue && pkValue is not DBNull ? pkValue.ToString() ?? string.Empty : null;
+             if (pkString is null)
                  continue;
-             
-             var pkString = pkValue.ToString() ?? string.Empty;
              
              // Check for duplicate within batch
              if (!incomingPks.Add(pkString))
@@ -876,7 +910,8 @@ public partial class Table
     /// </summary>
     private long[] InsertBatchCriticalSection(
         List<Dictionary<string, object>> validatedRows, 
-        List<byte[]> serializedRows)
+        List<byte[]> serializedRows,
+        string?[]? pkKeys = null)
     {
         // UNIQUE columns and unique indexes: up to 2.1.4 the batched path checked neither.
         ValidateUniqueValues(validatedRows);
@@ -886,8 +921,11 @@ public partial class Table
         {
             for (int rowIdx = 0; rowIdx < validatedRows.Count; rowIdx++)
             {
-                var row = validatedRows[rowIdx];
-                var pkVal = row[this.Columns[this.PrimaryKeyIndex]]?.ToString() ?? string.Empty;
+                // Session 133: the key string built once for the batch (ExtractBatchPrimaryKeyStrings) is
+                // reused here; a null entry is a row with a NULL key.
+                var pkVal = pkKeys is not null
+                    ? pkKeys[rowIdx] ?? string.Empty
+                    : validatedRows[rowIdx][this.Columns[this.PrimaryKeyIndex]]?.ToString() ?? string.Empty;
                 if (IsPrimaryKeyTaken(pkVal))
                     throw new InvalidOperationException($"Primary key violation in row {rowIdx}: {pkVal}");
             }
@@ -943,7 +981,10 @@ public partial class Table
             {
                 for (int i = 0; i < validatedRows.Count; i++)
                 {
-                    var pkVal = validatedRows[i][this.Columns[this.PrimaryKeyIndex]]?.ToString() ?? string.Empty;
+                    // Session 133: reuse the key string built once per batch (see ExtractBatchPrimaryKeyStrings).
+                    var pkVal = pkKeys is not null
+                        ? pkKeys[i] ?? string.Empty
+                        : validatedRows[i][this.Columns[this.PrimaryKeyIndex]]?.ToString() ?? string.Empty;
                     this.Index.Insert(pkVal, positions[i]);
                 }
             }

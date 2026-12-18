@@ -246,8 +246,10 @@ public static class FixedWidthCodec
         if (slot[0] == 2 && layout.InlineValueBytes > 0)
         {
             var length = BinaryPrimitives.ReadInt16LittleEndian(slot[5..]);
-            var payload = length > 0 ? slot.Slice(7, length).ToArray() : [];
-            value = Table.DecodeVariablePayload(type, payload);
+            // Decode the inline payload straight from the slot span (session 133): the previous
+            // `slot.Slice(7, length).ToArray()` + decode allocated and copied a throwaway byte[] per
+            // variable column of every fixed-width point read.
+            value = Table.DecodeVariablePayload(type, length > 0 ? slot.Slice(7, length) : ReadOnlySpan<byte>.Empty);
             return true;
         }
 
