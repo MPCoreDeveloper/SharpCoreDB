@@ -1,0 +1,96 @@
+{
+  "SharpCoreDB (SQL, PK, default config)": {
+    "Reps": 1,
+    "SqlitePragmas": null,
+    "InsertTime": 0,
+    "InsertOpsPerSec": 226716,
+    "ReadTime": 0,
+    "ReadOpsPerSec": 127434,
+    "UpdateTime": 0,
+    "UpdateOpsPerSec": 393256,
+    "DeleteTime": 0,
+    "DeleteOpsPerSec": 457525,
+    "UpdateMeasured": true,
+    "DeleteMeasured": true,
+    "PerRep": [
+      {
+        "Rep": 1,
+        "InsertOpsPerSec": 226716,
+        "ReadOpsPerSec": 127434,
+        "UpdateOpsPerSec": 393256,
+        "DeleteOpsPerSec": 457525
+      }
+    ]
+  },
+  "SQLite": {
+    "Reps": 1,
+    "SqlitePragmas": "journal_mode=wal, synchronous=1",
+    "InsertTime": 0,
+    "InsertOpsPerSec": 235048,
+    "ReadTime": 0,
+    "ReadOpsPerSec": 184255,
+    "UpdateTime": 0,
+    "UpdateOpsPerSec": 730855,
+    "DeleteTime": 0,
+    "DeleteOpsPerSec": 964069,
+    "UpdateMeasured": true,
+    "DeleteMeasured": true,
+    "PerRep": [
+      {
+        "Rep": 1,
+        "InsertOpsPerSec": 235048,
+        "ReadOpsPerSec": 184255,
+        "UpdateOpsPerSec": 730855,
+        "DeleteOpsPerSec": 964069
+      }
+    ]
+  },
+  "Paired ratios": {
+    "ArmA": "SharpCoreDB (default cfg)",
+    "ArmB": "SQLite (reference)",
+    "Reps": 1,
+    "Rows": [
+      {
+        "Rep": 1,
+        "A": {
+          "Rep": 1,
+          "InsertOpsPerSec": 226716,
+          "ReadOpsPerSec": 127434,
+          "UpdateOpsPerSec": 393256,
+          "DeleteOpsPerSec": 457525
+        },
+        "B": {
+          "Rep": 1,
+          "InsertOpsPerSec": 235048,
+          "ReadOpsPerSec": 184255,
+          "UpdateOpsPerSec": 730855,
+          "DeleteOpsPerSec": 964069
+        },
+        "InsertRatio": 0.9645519213096899,
+        "ReadRatio": 0.6916175951805921,
+        "UpdateRatio": 0.53807663626848,
+        "DeleteRatio": 0.47457702716299355
+      }
+    ],
+    "Insert": {
+      "Median": 0.9645519213096899,
+      "Min": 0.9645519213096899,
+      "Max": 0.9645519213096899
+    },
+    "Read": {
+      "Median": 0.6916175951805921,
+      "Min": 0.6916175951805921,
+      "Max": 0.6916175951805921
+    },
+    "Update": {
+      "Median": 0.53807663626848,
+      "Min": 0.53807663626848,
+      "Max": 0.53807663626848
+    },
+    "Delete": {
+      "Median": 0.47457702716299355,
+      "Min": 0.47457702716299355,
+      "Max": 0.47457702716299355
+    }
+  }
+}
