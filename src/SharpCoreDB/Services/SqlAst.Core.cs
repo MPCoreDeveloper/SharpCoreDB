@@ -81,6 +81,16 @@ public interface ISqlVisitor<out TResult>
     TResult VisitCase(CaseExpressionNode node) =>
         throw new NotSupportedException($"Visitor '{this.GetType().Name}' does not support CASE expressions.");
 
+    /// <summary>
+    /// Visits a window function call. A default body is provided, as for <see cref="VisitCase"/>, so a visitor that
+    /// predates window functions keeps compiling and says so at the point of use.
+    /// </summary>
+    /// <param name="node">The window function node.</param>
+    /// <returns>The visitor's result.</returns>
+    /// <exception cref="NotSupportedException">This visitor does not handle window functions.</exception>
+    TResult VisitWindowFunction(WindowFunctionNode node) =>
+        throw new NotSupportedException($"Visitor '{this.GetType().Name}' does not support window functions.");
+
     /// <summary>Visits a GRAPH_TRAVERSE node.</summary>
     TResult VisitGraphTraverse(GraphTraverseNode node);
 

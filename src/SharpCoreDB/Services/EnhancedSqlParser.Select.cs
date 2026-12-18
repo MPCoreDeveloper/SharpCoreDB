@@ -321,6 +321,10 @@ public partial class EnhancedSqlParser
             if (MatchKeyword("HAVING"))
                 node.Having = ParseHaving();
 
+            // WINDOW w AS (…), …: the windows OVER w names.
+            if (MatchKeyword("WINDOW"))
+                node.Windows = ParseWindowClause();
+
             if (!stopBeforeOrderBy)
             {
                 // Parse ORDER BY clause
@@ -494,6 +498,14 @@ public partial class EnhancedSqlParser
                 return column;
             }
 
+            // A window function (ROW_NUMBER() OVER (…), SUM(x) OVER w, id * 10 + RANK() OVER (…)) is an expression item.
+            // It was read by a branch of its own that kept the function's name and window and nothing evaluated them,
+            // so the item answered the plain column, or nothing, and an aggregate with OVER was refused.
+            if (ItemHasWindowCall() && TryParseExpressionItem(column))
+            {
+                return column;
+            }
+
             // ✅ Issue #685 row 4: a CASE expression in the select list. Before this it reached the column path below,
             // which read `CASE` as a column name.
             if (MatchKeyword("CASE"))
@@ -592,198 +604,6 @@ public partial class EnhancedSqlParser
 
                 if (!MatchToken(")"))
                     RecordError("Expected ) after aggregate function");
-
-                if (MatchKeyword("AS"))
-                    column.Alias = ConsumeIdentifier();
-
-                return column;
-            }
-
-            // Check for window function
-            var windowFuncMatch = Regex.Match(
-                _sql.Substring(_position),
-                @"^\s*(ROW_NUMBER|RANK|DENSE_RANK|LAG|LEAD|FIRST_VALUE|LAST_VALUE|NTILE|PERCENT_RANK|CUME_DIST)\s*\(",
-                RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            if (windowFuncMatch.Success)
-            {
-                column.WindowFunction = windowFuncMatch.Groups[1].Value.ToUpperInvariant();
-                _position += windowFuncMatch.Length;
-
-                // Parse function arguments
-                if (column.WindowFunction is "LAG" or "LEAD")
-                {
-                    // LAG/LEAD take column and optional offset
-                    var tableAlias = ConsumeIdentifier();
-                    if (tableAlias != null && MatchToken("."))
-                    {
-                        var columnName = ConsumeIdentifier();
-                        if (columnName != null)
-                        {
-                            column.TableAlias = tableAlias;
-                            column.Name = columnName;
-                        }
-                        else
-                        {
-                            column.Name = tableAlias;
-                        }
-                    }
-                    else
-                    {
-                        column.Name = tableAlias ?? "";
-                    }
-
-                    if (MatchToken(","))
-                    {
-                        var offsetLiteral = ParseLiteral();
-                        if (offsetLiteral?.Value is int offset)
-                        {
-                            column.AggregateArgument = offset;
-                        }
-                        else
-                        {
-                            RecordError("Expected integer offset for LAG/LEAD");
-                        }
-                    }
-                }
-                else if (column.WindowFunction is "NTILE")
-                {
-                    // NTILE takes an integer bucket count
-                    var literal = ParseLiteral();
-                    if (literal?.Value is int n)
-                    {
-                        column.AggregateArgument = n;
-                    }
-                    else
-                    {
-                        RecordError("Expected integer argument for NTILE");
-                    }
-                    column.Name = "";
-                }
-                else if (column.WindowFunction is "PERCENT_RANK" or "CUME_DIST")
-                {
-                    // No arguments
-                    column.Name = "";
-                }
-                else
-                {
-                    // Other window functions take a column
-                    var tableAlias = ConsumeIdentifier();
-                    if (tableAlias != null && MatchToken("."))
-                    {
-                        var columnName = ConsumeIdentifier();
-                        if (columnName != null)
-                        {
-                            column.TableAlias = tableAlias;
-                            column.Name = columnName;
-                        }
-                        else
-                        {
-                            column.Name = tableAlias;
-                        }
-                    }
-                    else
-                    {
-                        column.Name = tableAlias ?? "";
-                    }
-                }
-
-                if (!MatchToken(")"))
-                    RecordError("Expected ) after window function");
-
-                // Parse OVER clause
-                if (!MatchKeyword("OVER"))
-                    RecordError("Expected OVER clause for window function");
-
-                if (!MatchToken("("))
-                    RecordError("Expected ( after OVER");
-
-                // Parse PARTITION BY
-                if (MatchKeyword("PARTITION"))
-                {
-                    if (!MatchKeyword("BY"))
-                        RecordError("Expected BY after PARTITION");
-
-                    column.WindowPartitionBy = [];
-                    do
-                    {
-                        var partCol = ConsumeIdentifier();
-                        if (partCol != null)
-                        {
-                            column.WindowPartitionBy.Add(partCol);
-                        }
-                    } while (MatchToken(","));
-                }
-
-                // Parse ORDER BY
-                if (MatchKeyword("ORDER"))
-                {
-                    if (!MatchKeyword("BY"))
-                        RecordError("Expected BY after ORDER");
-
-                    column.WindowOrderBy = [];
-                    do
-                    {
-                        var orderCol = ConsumeIdentifier();
-                        if (orderCol != null)
-                        {
-                            var isDescending = MatchKeyword("DESC");
-                            if (!isDescending && !MatchKeyword("ASC"))
-                            {
-                                // Default to ASC
-                            }
-                            column.WindowOrderBy.Add(new OrderByItem
-                            {
-                                Column = new ColumnReferenceNode { ColumnName = orderCol },
-                                IsAscending = !isDescending
-                            });
-                        }
-                    } while (MatchToken(","));
-                }
-
-                // Parse optional FRAME clause (ROWS BETWEEN ... AND ... / RANGE BETWEEN ... AND ...)
-                if (MatchKeyword("ROWS") || MatchKeyword("RANGE"))
-                {
-                    var frameType = _sql.Substring(_position - 5, 5).Trim().ToUpperInvariant().StartsWith("RANG") ? "RANGE" : "ROWS";
-                    var frameParts = new System.Text.StringBuilder(frameType);
-                    frameParts.Append(' ');
-
-                    if (MatchKeyword("BETWEEN"))
-                    {
-                        frameParts.Append("BETWEEN ");
-                        // Parse start bound
-                        frameParts.Append(ConsumeFrameBound());
-                        frameParts.Append(' ');
-                        if (MatchKeyword("AND"))
-                        {
-                            frameParts.Append("AND ");
-                            frameParts.Append(ConsumeFrameBound());
-                        }
-                    }
-                    else
-                    {
-                        // Single bound like ROWS UNBOUNDED PRECEDING
-                        frameParts.Append(ConsumeFrameBound());
-                    }
-                    column.WindowFrame = frameParts.ToString();
-                }
-
-                if (!MatchToken(")"))
-                    RecordError("Expected ) after OVER clause");
-
-                // Parse optional FILTER clause
-                if (MatchKeyword("FILTER"))
-                {
-                    if (!MatchToken("("))
-                        RecordError("Expected ( after FILTER");
-
-                    if (!MatchKeyword("WHERE"))
-                        RecordError("FILTER clause must use WHERE");
-
-                    column.WindowFilter = ParseExpression();
-
-                    if (!MatchToken(")"))
-                        RecordError("Expected ) after FILTER clause");
-                }
 
                 if (MatchKeyword("AS"))
                     column.Alias = ConsumeIdentifier();
