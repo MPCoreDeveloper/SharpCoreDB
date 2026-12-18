@@ -1888,21 +1888,6 @@ public partial class Table
         this._autoIncrementCounters.AddOrUpdate(columnIndex, lastUsed, (_, current) => Math.Max(current, lastUsed));
     }
 
-    private static object? GetDefaultValue(DataType type) => type switch
-    {
-        DataType.Integer => 0,
-        DataType.String => string.Empty,
-        DataType.Real => 0.0,
-        DataType.Boolean => false,
-        DataType.DateTime => DateTime.UtcNow, // ✅ FIX: Use UtcNow instead of Now to ensure valid Kind
-        DataType.Long => 0L,
-        DataType.Decimal => 0m,
-        DataType.Ulid => Ulid.NewUlid(),
-        DataType.Guid => Guid.NewGuid(),
-        DataType.RowRef => 0L,
-        _ => null,
-    };
-
     private static bool IsValidType(object value, DataType type)
     {
         if (value == DBNull.Value || value == null) return true;
