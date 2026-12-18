@@ -7686,3 +7686,38 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   and remains outside the dispatcher's contract). The 63rd-row DELETE+INSERT defect was fixed in session 131
   (branch `fix/delete-insert-same-key`).
 
+### 2026-12-18 (session 131) - fix: B+ tree insert descent lost separator keys from scans (DELETE + INSERT of the same primary key)
+
+- Session: 131 -- fixes the pre-existing defect the session-130 mixed-batch canary exposed (branch
+  `fix/delete-insert-same-key`, branched from master `07bb8493`): deleting a row by primary key and
+  re-inserting the same key silently lost every 63rd recycled row from table scans (300 recycled ids ->
+  297 rows; missing 2063, 2126, 2189 for the 2000..2299 range; 700 -> 690).
+- Root cause (`DataStructures/BTree.cs`, `InsertNonFull`): `BTree<TKey, TValue>` is a B+ tree —
+  `SplitChild` keeps the middle key in the right leaf and promotes a copy as the separator, so a separator is
+  the smallest key of its right child and `Search` descends right on equality. The insert descent
+  (`FindInsertIndex`, a lower bound) only stepped right when a split had just happened AND the key was
+  strictly greater than the separator; for a key equal to an existing separator it descended into the LEFT
+  leaf, found no equal key there and added a second entry, while `Search` (and the scan's
+  `IsCurrentRecordVersion` filter, which compares the record's position with `Index.Search(pk).Value`) kept
+  answering with the old, now-tombstoned position. The re-inserted record was therefore filtered out of
+  every scan while the PK/hash index lookup still found it (`byKey=1`, `id=2063;score=42`), and a reopen
+  (index rebuilt from the file) showed all rows. `degree = 64` -> `maxKeys = 127` -> leaf split 63/64, which
+  is the 63rd-row stride: the affected ids are exactly the tree's separator keys.
+- Fix: step over an equal separator in the descent (first separator strictly greater than the key, as
+  `Search` routes) and move right on equality after a split as well (`>= 0`).
+- Temp debug probes (scenario matrix: default / plaintext / fixed-width off / deferred index off /
+  page-based / single-file; removed after use): the defect reproduced only on the append-only directory
+  engine paths that use the PK B-tree (page-based and single-file were clean) and with a plain `ExecuteSQL`
+  loop (no batch, no classifier).
+- Canaries: `tests/SharpCoreDB.Tests/BTreeSeparatorKeyTests.cs` (3: separator update; 600-key tree where
+  every key is re-inserted and the traversal holds 600 unique keys with RangeScan intact; string-key
+  `BTree<string,long>` shaped like the PK index) and `tests/SharpCoreDB.Tests/DeleteInsertSameKeyTests.cs`
+  (4: the 300-row separator repro with deferred DELETE indexes on and off via ExecuteSQL, a mixed batch of
+  DELETE/INSERT pairs, and the reopen round trip).
+- Tests on the final binary: new canaries 7 (3 + 4), `BTreeIndexTests` 16, batch canaries 13
+  (`BatchStatementOrderTests` 5, `AsyncBatchDispatcherParityTests` 4, `BatchUpdateClassificationTests` 4)
+  and the full core suite **5,521 / 0 failed / 0 errors / 1 skipped** (399.1 s) — 5,252 from session 127
+  plus the 262 tests of the PRs merged since (#769-#772) and the 7 new canaries.
+- Docs: this entry; `NET11_C15_PERFORMANCE_PLAN.md` status log. No performance measurement: correctness
+  fix only.
+

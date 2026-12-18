@@ -129,11 +129,24 @@ public class BTree<TKey, TValue> : IIndex<TKey, TValue>
                 return;
             }
 
+            // B+ tree routing (session 131): a separator is the smallest key of its RIGHT child — SplitChild
+            // keeps the middle key in the right leaf and promotes a copy — so a key equal to a separator belongs
+            // to the right child, exactly as Search descends on equality. FindInsertIndex is a lower bound, so an
+            // equal separator has to be stepped over here; the old check ran only after a split and only for a
+            // strictly greater key, so re-inserting a key that happened to be a separator descended into the
+            // left leaf and added a second entry there, while Search kept answering with the old (tombstoned)
+            // value. A DELETE + INSERT of the same primary key therefore lost every separator key from scans
+            // (IsCurrentRecordVersion compared the old position) — WORKLOG session 131.
             int childIndex = FindInsertIndex(node, key);
+            if (childIndex < node.keysCount && CompareKeys(key, node.keysArray[childIndex]) == 0)
+            {
+                childIndex++;
+            }
+
             if (node.childrenArray[childIndex].keysCount == maxKeys)
             {
                 this.SplitChild(node, childIndex);
-                if (CompareKeys(key, node.keysArray[childIndex]) > 0)
+                if (CompareKeys(key, node.keysArray[childIndex]) >= 0)
                 {
                     childIndex++;
                 }
