@@ -4206,9 +4206,17 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
 
             // A CTE that reads its own name is recursive with or without the RECURSIVE keyword, as in SQLite. The last
             // one may be read only as far as the outer query's LIMIT needs (OuterLimitReached).
-            var rows = ReadsTable(cte.Query, cte.Name)
-                ? EvaluateRecursiveCte(cte, i == ctes.Count - 1 ? OuterLimitReached(with.OuterQuery, cte) : null)
-                : NameCteColumns(cte, ExecuteQuery(cte.Query));
+            List<Dictionary<string, object>> rows;
+            if (ReadsTable(cte.Query, cte.Name))
+            {
+                var outerLimitReached = i == ctes.Count - 1 ? OuterLimitReached(with.OuterQuery, cte) : null;
+                rows = EvaluateRecursiveCte(cte, outerLimitReached);
+            }
+            else
+            {
+                rows = NameCteColumns(cte, ExecuteQuery(cte.Query));
+            }
+
             _commonTables[cte.Name] = (rows, CteColumns(cte, rows));
         }
 
