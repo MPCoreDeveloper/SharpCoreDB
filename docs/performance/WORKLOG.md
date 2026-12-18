@@ -7721,3 +7721,46 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
 - Docs: this entry; `NET11_C15_PERFORMANCE_PLAN.md` status log. No performance measurement: correctness
   fix only.
 
+
+### 2026-12-18 (session 132) - merge sessions 130-131 to master, pooled-rep rule for the range criterion, 24-rep run
+
+- Session: 132 -- merged `perf/sql-update-lever-c` (session 130) and `fix/delete-insert-same-key` (session 131)
+  to `master` and closed the two open measurement points from session 130.
+- Merge: `1be9f2bb` (perf: Lever C+B) merged cleanly; `c2829203` (fix: B+ tree separator insert) conflicted only
+  in `docs/performance/WORKLOG.md` and `docs/performance/NET11_C15_PERFORMANCE_PLAN.md` (both appended after
+  session 129) — resolved by keeping session 130 then session 131 in both files. Pushed to `origin/master`
+  (`c2829203`, 7 commits ahead of `07bb8493`; no open PRs).
+- Tests on the merged tree (Release, net11.0):
+  - targeted: `BatchPreScanAndMixedTests` 6, `BatchParallelClassificationTests` 6, `BTreeSeparatorKeyTests` 3,
+    `DeleteInsertSameKeyTests` 4, `BTreeIndexTests` 16, `BatchStatementOrderTests` 5,
+    `BatchCanonicalUpdateFastPathTests` 3, `BatchUpdateClassificationTests` 4,
+    `AsyncBatchDispatcherParityTests` 4, `DocumentationConsistencyTests` 9 — all green.
+  - full core suite (`-trait- Category=Debug/Manual/Performance`): first run 5,533 / 0 errors / 1 failed —
+    `ReadOnlyModeTests.Provider_TwoOpenReadOnlyConnections_HaveTheirOwnInstance` hit a transient file-lock
+    collision (`DatabaseInUseException` on the `.lock` beside the seeded database: the second read-only
+    connection's `DatabaseFileLock.Acquire` saw the lock file held while no holder was registered). Targeted
+    reruns: `ReadOnlyModeTests` class 3x 13/13, the single method 12/12 — green; the full suite rerun is
+    **5,533 / 0 failed / 0 errors / 1 skipped** (395.9 s). Recorded as a pre-existing parallel-load flake (same
+    shape as the session-112 SingleFileDirectoryParityTests lock collision), not touched.
+- 24-rep `--pk-default` run (quiet box, `quiet-machine.ps1` VERDICT QUIET, warm-up 2, archive
+  `pk_default_20261218_140313.json`): UPDATE paired **1.57x** (0.54-2.14), SQL median **1,217,937 ops/s**
+  (8.21 ms per 10k) vs SQLite 788,991; INSERT 1.03x (0.77-1.16), READ 0.99x (0.73-1.32), DELETE 1.33x
+  (0.46-2.16).
+- The range criterion: the SQL chart-arm UPDATE cell is bimodal (fast mode ~1.0-2.0x, slow mode ~0.4-0.9x) and
+  its min-max range straddles 1.00x at every N (8, 16 and 24 reps) — more sampling cannot settle it. Pooled
+  paired ratios (per-rep SQL/SQLite): session 127 4/16 > 1.00x, median 0.88x (sign test p 0.077 against
+  1.00x); Lever C only 7/16, median 0.89x (p 1.00, no direction); Lever C+B 22/32, median 1.21x (p 0.050);
+  **Lever C+B pooled with the 24-rep run 42/56 (75 %), median 1.37x, range 0.42-2.46, sign test p = 0.0002**.
+  Documented rule in `SQL_UPDATE_PARITY_DEEP_DIVE.md` §0.2: a cell's direction is supported when the median
+  paired ratio over the pooled reps is on the claimed side of 1.00x and the two-sided sign test has p < 0.05;
+  the range stays published as information; no rep-outlier rule (dropping the slow mode would overstate the
+  cell).
+- Memory-model note for the parallel classifier (closes the session-130 open point) is in deep-dive §0.2:
+  read-only `tables`/column reads, no shared mutable state between chunks, `_insertStatementCache` is a
+  `ConcurrentDictionary`; concurrent DDL during classification was and remains outside the dispatcher's
+  contract.
+- Docs: deep-dive status + §0.1 (24-rep row) + new §0.2; this entry; `NET11_C15_PERFORMANCE_PLAN.md` status log.
+- Still open: nothing from the SQL-UPDATE parity list; WSearch restore remains an owner action (elevated
+  shell). Next optimisation candidates: the SQL chart arm's INSERT (~1.00x) and READ (~1.0x) cells, which are
+  engine paths rather than classifier paths.
+

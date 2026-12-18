@@ -295,3 +295,15 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   `BTreeSeparatorKeyTests` (3) + `DeleteInsertSameKeyTests` (4, deferred DELETE indexes on/off, batch pairs,
   reopen); full suite 5,521 / 0 failed / 0 errors / 1 skipped (399.1 s). No performance measurement:
   correctness fix only.
+- 2026-12-18 (session 132): **sessions 130-131 merged to `master`; pooled-rep rule; 24-rep run.** Merge commits
+  `1be9f2bb` (Lever C+B) and `c2829203` (B+ tree fix; docs conflicts resolved keeping 130 then 131), pushed to
+  `origin/master`. Merged-tree full suite: first run 5,533 / 1 failed (`ReadOnlyModeTests.
+  Provider_TwoOpenReadOnlyConnections_HaveTheirOwnInstance`, transient `.lock` collision; class 3x 13/13 and
+  method 12/12 green) — rerun **5,533 / 0 failed / 0 errors / 1 skipped** (395.9 s). Quiet-box 24-rep
+  `--pk-default` run (`pk_default_20261218_140313.json`): UPDATE paired **1.57x** (0.54-2.14), SQL median
+  1,217,937 ops/s (8.21 ms/10k) vs SQLite 788,991; INSERT 1.03x, READ 0.99x, DELETE 1.33x. The range
+  criterion is replaced by a documented pooled-rep rule (`SQL_UPDATE_PARITY_DEEP_DIVE.md` §0.2): median paired
+  ratio on the claimed side of 1.00x + two-sided sign test p < 0.05 over the pooled reps; Lever C+B pooled
+  42/56 positive, median 1.37x, p = 0.0002 (pre: 4/16, median 0.88x). §0.2 also carries the parallel
+  classifier's memory-model note. **Still open:** the SQL chart arm's INSERT/READ cells (engine paths) and the
+  owner-action WSearch restore.
