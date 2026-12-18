@@ -363,24 +363,25 @@ public partial class SqlParser
     /// <param name="source">The text after the table name and column list.</param>
     private List<Dictionary<string, object>>? ReadInsertSourceRows(string source)
     {
-        if (source.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase) ||
+        bool isSelect = source.StartsWith(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase);
+        if (isSelect ||
             (source.StartsWith("WITH", StringComparison.OrdinalIgnoreCase) && source.Length > 4 && char.IsWhiteSpace(source[4])))
         {
             // A WITH query runs through ExecuteQueryInternal like any other. It fell through to the VALUES path, which
             // found no VALUES keyword and inserted nothing.
-            return source.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase)
+            return isSelect
                 ? ExecuteSelectQuery(source, source.Split(' ', StringSplitOptions.RemoveEmptyEntries), noEncrypt: false)
                 : ExecuteQueryInternal(source, SqlLiteralScanner.SplitStatement(source));
         }
 
-        if (!source.StartsWith("VALUES", StringComparison.OrdinalIgnoreCase) || !ContainsSubquery(source) ||
+        if (!source.StartsWith(SqlConstants.VALUES, StringComparison.OrdinalIgnoreCase) || !ContainsSubquery(source) ||
             FirstTopLevelKeyword(source, 0, "ON") >= 0)
         {
             return null;
         }
 
         var rows = new List<Dictionary<string, object>>();
-        foreach (var tuple in SqlInPredicate.SplitTopLevelComma(source["VALUES".Length..].Trim()))
+        foreach (var tuple in SqlInPredicate.SplitTopLevelComma(source[SqlConstants.VALUES.Length..].Trim()))
         {
             var text = tuple.Trim();
             if (text.Length < 2 || text[0] != '(' || text[^1] != ')')
@@ -390,7 +391,7 @@ public partial class SqlParser
 
             // Each item is aliased by position, so two equal items stay two columns.
             var items = SqlInPredicate.SplitTopLevelComma(text[1..^1]);
-            var select = "SELECT " + string.Join(", ", items.Select(static (item, i) => $"{item.Trim()} AS c{i}"));
+            var select = SqlConstants.SELECT + " " + string.Join(", ", items.Select(static (item, i) => $"{item.Trim()} AS c{i}"));
             rows.AddRange(ExecuteSelectQuery(select, select.Split(' ', StringSplitOptions.RemoveEmptyEntries), noEncrypt: false));
         }
 
@@ -4326,42 +4327,80 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             return false;
         }
 
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "*" };
+        var scope = new InnerScope();
         foreach (var source in from.Joins.Select(static join => join.Table).Prepend(from))
         {
-            if (source.Subquery is not null || source.CompoundSubquery is not null || !AddSourceColumns(source.TableName, columns))
+            if (source.Subquery is not null || source.CompoundSubquery is not null || !AddSourceColumns(source.TableName, scope.Columns))
             {
                 return false;
             }
 
             // An alias replaces the table's name, as in SQLite: in `FROM a AS a2`, `a.id` is the outer row's.
-            names.Add(string.IsNullOrEmpty(source.Alias) ? source.TableName : source.Alias);
+            scope.Names.Add(string.IsNullOrEmpty(source.Alias) ? source.TableName : source.Alias);
         }
 
-        bool Inner(ColumnReferenceNode column) =>
-            string.IsNullOrEmpty(column.TableAlias) ? columns.Contains(column.ColumnName) : names.Contains(column.TableAlias);
+        return query.Columns.TrueForAll(column => column.Expression is not null
+                ? scope.Covers(column.Expression)
+                : scope.Covers(new ColumnReferenceNode { TableAlias = column.TableAlias, ColumnName = column.Name })) &&
+            from.Joins.TrueForAll(join => scope.Covers(join.OnCondition)) &&
+            scope.Covers(query.Where?.Condition) &&
+            (query.GroupBy?.Columns ?? []).TrueForAll(scope.Covers) &&
+            scope.Covers(query.Having?.Condition) &&
+            (query.OrderBy?.Items ?? []).TrueForAll(item => item.Expression is null && scope.Covers(item.Column));
+    }
 
-        bool InnerExpression(ExpressionNode? expression) => expression switch
+    /// <summary>The names and columns a subquery's own sources make visible, for <see cref="IsUncorrelated"/>.</summary>
+    private sealed class InnerScope
+    {
+        public HashSet<string> Names { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public HashSet<string> Columns { get; } = new(StringComparer.OrdinalIgnoreCase) { "*" };
+
+        /// <summary>Whether an expression names only what the scope makes visible, with no nested subquery.</summary>
+        public bool Covers(ExpressionNode? expression) => expression switch
         {
             null or LiteralNode or ParameterNode => true,
-            ColumnReferenceNode column => Inner(column),
-            BinaryExpressionNode binary => InnerExpression(binary.Left) && InnerExpression(binary.Right),
-            InExpressionNode inList => inList.Subquery is null && InnerExpression(inList.Expression) && inList.Values.TrueForAll(InnerExpression),
-            CaseExpressionNode caseNode => InnerExpression(caseNode.Operand) && InnerExpression(caseNode.Else) &&
-                caseNode.Whens.TrueForAll(when => InnerExpression(when.Condition) && InnerExpression(when.Result)),
-            FunctionCallNode call => call.Arguments.TrueForAll(InnerExpression),
+            ColumnReferenceNode column => string.IsNullOrEmpty(column.TableAlias)
+                ? Columns.Contains(column.ColumnName)
+                : Names.Contains(column.TableAlias),
+            BinaryExpressionNode binary => Covers(binary.Left) && Covers(binary.Right),
+            InExpressionNode inList => inList.Subquery is null && Covers(inList.Expression) && inList.Values.TrueForAll(Covers),
+            CaseExpressionNode caseNode => Covers(caseNode.Operand) && Covers(caseNode.Else) &&
+                caseNode.Whens.TrueForAll(when => Covers(when.Condition) && Covers(when.Result)),
+            FunctionCallNode call => call.Arguments.TrueForAll(Covers),
             _ => false,
         };
+    }
 
-        return query.Columns.TrueForAll(column => column.Expression is not null
-                ? InnerExpression(column.Expression)
-                : Inner(new ColumnReferenceNode { TableAlias = column.TableAlias, ColumnName = column.Name })) &&
-            from.Joins.TrueForAll(join => InnerExpression(join.OnCondition)) &&
-            InnerExpression(query.Where?.Condition) &&
-            (query.GroupBy?.Columns ?? []).TrueForAll(Inner) &&
-            InnerExpression(query.Having?.Condition) &&
-            (query.OrderBy?.Items ?? []).TrueForAll(item => item.Expression is null && Inner(item.Column));
+    /// <summary>
+    /// The rows that satisfy a WHERE condition; in a correlated subquery each row is evaluated together with the outer row.
+    /// An unqualified name is the inner row's first, as in SQLite. A qualified one is the outer row's whenever its
+    /// qualifier names nothing inside: an inner row read <c>FROM a AS a2</c> also carries <c>a.id</c>, and that key hid
+    /// the outer row's <c>a.id</c>, so <c>a2.id &lt; a.id</c> compared each row with itself.
+    /// </summary>
+    private List<Dictionary<string, object>> FilterByWhere(
+        List<Dictionary<string, object>> rows, ExpressionNode condition, FromNode? from, Dictionary<string, object>? outerRow)
+    {
+        if (outerRow is null)
+        {
+            return rows.FindAll(row => EvaluateCondition(condition, row));
+        }
+
+        var innerNames = VisibleSourceNames(from);
+        return rows.FindAll(row =>
+        {
+            var evaluationRow = new Dictionary<string, object>(row, StringComparer.OrdinalIgnoreCase);
+            foreach (var (key, value) in outerRow)
+            {
+                int dot = key.LastIndexOf('.');
+                if (!evaluationRow.ContainsKey(key) || (dot > 0 && !innerNames.Contains(key[..dot])))
+                {
+                    evaluationRow[key] = value;
+                }
+            }
+
+            return EvaluateCondition(condition, evaluationRow);
+        });
     }
 
     /// <summary>The names a query's FROM and joins make visible: each source's alias, or its table name when it has none.</summary>
@@ -4405,27 +4444,9 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
         var sourceRows = ResolveSourceRows(selectNode.From, selectNode.Columns, outerRow);
 
-        if (selectNode.Where?.Condition is not null)
+        if (selectNode.Where?.Condition is { } condition)
         {
-            var innerNames = outerRow is null ? null : VisibleSourceNames(selectNode.From);
-            sourceRows = [.. sourceRows.Where(row =>
-            {
-                if (outerRow is null)
-                    return EvaluateCondition(selectNode.Where.Condition, row);
-
-                // An unqualified name is the inner row's first, as in SQLite. A qualified one is the outer row's
-                // whenever its qualifier names nothing inside: an inner row read `FROM a AS a2` also carries `a.id`,
-                // and that key hid the outer row's `a.id`, so `a2.id < a.id` compared each row with itself.
-                var evaluationRow = new Dictionary<string, object>(row, StringComparer.OrdinalIgnoreCase);
-                foreach (var (key, value) in outerRow)
-                {
-                    int dot = key.LastIndexOf('.');
-                    if (!evaluationRow.ContainsKey(key) || (dot > 0 && !innerNames!.Contains(key[..dot])))
-                        evaluationRow[key] = value;
-                }
-
-                return EvaluateCondition(selectNode.Where.Condition, evaluationRow);
-            })];
+            sourceRows = FilterByWhere(sourceRows, condition, selectNode.From, outerRow);
         }
 
 

@@ -29,21 +29,24 @@ public partial class SqlParser
     /// <returns><see langword="true"/> when the text holds a subquery.</returns>
     internal static bool ContainsSubquery(string text)
     {
-        for (int i = 0; i < text.Length; i++)
+        int i = 0;
+        while (i < text.Length)
         {
             char c = text[i];
             if (c is '\'' or '"' or '`' or '[')
             {
-                i = SkipQuoted(text, i) - 1; // SkipQuoted returns the index after the closing quote
-                continue;
+                i = SkipQuoted(text, i); // the index after the closing quote
             }
-
-            if ((c is 'S' or 's') &&
+            else if ((c is 'S' or 's') &&
                 (i == 0 || !IsIdentifierChar(text[i - 1])) &&
-                string.Compare(text, i, "SELECT", 0, 6, StringComparison.OrdinalIgnoreCase) == 0 &&
+                string.Compare(text, i, SqlConstants.SELECT, 0, 6, StringComparison.OrdinalIgnoreCase) == 0 &&
                 (i + 6 == text.Length || !IsIdentifierChar(text[i + 6])))
             {
                 return true;
+            }
+            else
+            {
+                i++;
             }
         }
 
