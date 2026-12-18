@@ -307,3 +307,34 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   42/56 positive, median 1.37x, p = 0.0002 (pre: 4/16, median 0.88x). §0.2 also carries the parallel
   classifier's memory-model note. **Still open:** the SQL chart arm's INSERT/READ cells (engine paths) and the
   owner-action WSearch restore.
+- 2026-12-18 (session 133): **SQL chart-arm INSERT / READ cells (engine paths)** (branch
+  `perf/pk-default-insert-read`, from master `ebb54239`). Harness diagnostic switches
+  `SHARPCOREDB_PK_DEFAULT_PROFILE_INSERT=1` / `..._READ=1` wire the profiler to the default-config arm
+  (off by default). Profiled INSERT (100k rows, 10 dict batches, 0.44 s): encode 132.8 ms (30.4 %),
+  index-maint 93.9 (21.5 %, hash-index 44.0), engine-write 84.8 (19.4 %), validate-only 41.4 (9.5 %),
+  row-locate 32.6 (7.5 %), ~47 ms (10.6 %) unattributed in the critical section; the READ path stamps no
+  stages, so a temp probe measured shapes. Changes: (1) dictionary `InsertBatch` builds each PK string once
+  (`ExtractBatchPrimaryKeyStrings`) and reuses it for upfront validation, the critical-section re-check and
+  the PK B-tree insert -- **677 -> 621 B/row** in the INSERT probe and in the harness diag; (2) inline
+  fixed-width variable slots decode from the slot span (`DecodeVariablePayload(DataType, ReadOnlySpan<byte>)`)
+  instead of `ToArray()` + decode; (3) plain-bare-column `SELECT col` point lookups use
+  `ProjectSimpleBareColumn` instead of the full `ProjectColumns` parse. Probe (baseline vs new): `SELECT *`
+  4.45 -> 4.26 us & 972 -> 854 B/read; `SELECT id` 5.73 -> 4.41 us & 2,916 -> 1,158 B/read; `SELECT name`
+  5.79 -> 4.16 us & 2,916 -> 1,158 B/read. Canaries: `InsertBatchPrimaryKeyKeyReuseTests` (5),
+  `SimpleSelectProjectionTests` (4), `FixedWidthInlineDecodeTests` (2). Box check returned NOISY (Defender
+  exclusion not effective, no elevation), so the 2x8-rep `--pk-default` runs sit in the noise (READ 0.90x /
+  0.93x; archives not baselines) -- quiet-box rerun pending. Details: deep-dive 0.3 and WORKLOG session 133.
+- 2026-12-18 (session 133 follow-up, quiet box): owner elevated `quiet-machine.ps1 -Apply -BenchTempDir
+  D:\scdb-bench-tmp` (WSearch disabled/stopped, SysMain + DiagTrack stopped; 5-round check still read 1.01x,
+  `-Rounds 7` read QUIET, exclusion confirmed 1.33x, 7/7 rounds >= 1.10x). The 2x8-rep `--pk-default` runs of
+  the full branch (READ 0.87x / 0.94x) triggered an interleaved engine A/B (master `ebb54239` worktree build
+  vs branch build, 6 pairs x 8 reps, order alternated, pooled 48 reps per arm): with the inline fixed-width
+  span decode READ read 0.923x (10/48 positive; engine 232.5k ops/s) and INSERT 1.052x (440.9k ops/s);
+  without it READ read **0.991x** (22/48, p = 0.67; 260.0k ops/s) and INSERT **1.054x** (33/48, p = 0.013;
+  458.6k ops/s) against the same-session master binary at 0.972x (429.7k) / 0.964x (243.4k). The span decode
+  cost ~10 % of READ and ~4 % of INSERT, so it was reverted (FixedWidthCodec.cs and Table.Serialization.cs
+  back to `ebb54239`, `FixedWidthInlineDecodeTests` (2) deleted); PK key-string reuse and the bare-column
+  projection stay. Paired by pair: INSERT engine ops +9.2 % (higher in 6/6), READ +7.3 % (higher in 5/6).
+  Final-tree 2x8 runs (`..._154613`, `..._154629`, gate QUIET): INSERT 1.25x / 1.06x, READ 1.04x / 1.27x, but
+  with a stalled SQLite rep (READ 32k ops/s -> 6.62x) and pooled p = 0.21 -- record only, not cell figures.
+  Details: deep-dive 0.3 and WORKLOG session 133 follow-up.

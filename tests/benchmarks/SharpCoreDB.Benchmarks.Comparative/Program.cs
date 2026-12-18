@@ -4005,6 +4005,17 @@ class Program
             // driven by SQL statements), while this arm is db.InsertBatch over 10,000-row batches. Turn the
             // profiler on for exactly the region that is timed (the loop plus Flush) so the report and the
             // ops/sec describe the same work.
+            // Session 133: profiling switches for the default-config chart arm, so its INSERT and READ cells can
+            // be attributed the same way --pk-profile-insert attributes the plaintext --pk arm. Diagnostic only:
+            // neither switch changes the timed work, and both are off unless the environment asks for them.
+            if (useDefaultConfig && Environment.GetEnvironmentVariable("SHARPCOREDB_PK_DEFAULT_PROFILE_INSERT") == "1")
+            {
+                profileInsertArm = true;
+            }
+
+            bool profileReadArm = useDefaultConfig &&
+                Environment.GetEnvironmentVariable("SHARPCOREDB_PK_DEFAULT_PROFILE_READ") == "1";
+
             if (profileInsertArm)
             {
                 SharpCoreDB.Diagnostics.WritePathProfiler.Reset();
@@ -4127,6 +4138,12 @@ class Program
             // SQLite arm re-binds a prepared parameter; a fresh dictionary per read was harness allocation
             // charged to this arm).
             var readParameters = new Dictionary<string, object?> { ["@id"] = 0 };
+            if (profileReadArm)
+            {
+                SharpCoreDB.Diagnostics.WritePathProfiler.Reset();
+                SharpCoreDB.Diagnostics.WritePathProfiler.Enable();
+            }
+
             sw.Restart();
             for (int i = 1; i <= ReadCount; i++)
             {
@@ -4138,6 +4155,14 @@ class Program
             result.ReadTime = sw.Elapsed.TotalSeconds;
             result.ReadOpsPerSec = (int)(ReadCount / result.ReadTime);
             Console.WriteLine($"  READ   {ReadCount:N0}: {result.ReadTime:F2}s ({result.ReadOpsPerSec:N0} ops/sec)");
+            if (profileReadArm)
+            {
+                SharpCoreDB.Diagnostics.WritePathProfiler.Disable();
+                Console.WriteLine();
+                Console.WriteLine($"  profiled READ pass: {result.ReadTime:F2}s "
+                    + $"({result.ReadOpsPerSec:N0} ops/sec, {result.ReadTime * 1_000_000 / ReadCount:F2} µs/read)");
+                Console.WriteLine(SharpCoreDB.Diagnostics.WritePathProfiler.Report());
+            }
 
             // Correctness gate, AFTER the timed loop. Rows were inserted as id = i + 1 with name = $"User{i}", and
             // the READ loop walks id = 1..ReadCount, so sample index i must come back as name = $"User{i}".

@@ -7764,3 +7764,93 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   shell). Next optimisation candidates: the SQL chart arm's INSERT (~1.00x) and READ (~1.0x) cells, which are
   engine paths rather than classifier paths.
 
+### 2026-12-18 (session 133) - SQL chart arm: INSERT and READ cells (engine paths)
+
+- Session: 133 -- the two remaining cells of the `--pk-default` chart arm (INSERT ~1.03x, READ ~0.99x; engine
+  paths, not classifier paths), on branch `perf/pk-default-insert-read` from master `ebb54239`.
+- Profiled before changing code. The harness gained two diagnostic switches, off by default, that wire
+  `WritePathProfiler` to the default-config arm (`SHARPCOREDB_PK_DEFAULT_PROFILE_INSERT=1` /
+  `..._READ=1`). INSERT pass (100,000 rows, 10 dictionary batches, 0.44 s profiled): `encode` 132.8 ms
+  (30.4 %), `index-maint` 93.9 (21.5 %, `hash-index` 44.0 inside), `engine-write` 84.8 (19.4 %),
+  `validate-only` 41.4 (9.5 %), `row-locate` 32.6 (7.5 %), `commit-overwrites` 5.5, `encode-layout` 2.4,
+  ~47 ms (10.6 %) unattributed inside the critical section (PK re-check loop, `ValidateUniqueValues`, lock,
+  engine transaction). READ path stamps no stages ("no stages recorded"), so a temp probe measured shapes.
+- Changes:
+  1. `Table.CRUD.cs` dictionary `InsertBatch`: `ExtractBatchPrimaryKeyStrings` builds each PK string once per
+     row and reuses it for `ValidateBatchPrimaryKeysUpfront`, the critical section's re-check and the PK
+     B-tree insert (was three `pkValue.ToString()` calls, two throwaway strings per row). INSERT probe:
+     **677 -> 621 B/row** (-56 B/row); harness diag in the arm confirms `621 B/row`.
+  2. `FixedWidthCodec.TryReadVariableSlot` inline flag-2 branch decodes straight from the slot span through a
+     new `Table.DecodeVariablePayload(DataType, ReadOnlySpan<byte>)` overload (was `slice.ToArray()` + decode:
+     three throwaway arrays per docs point read).
+  3. Simple point lookup single-column projection: `SqlParser.Core.cs` routes a plain bare `SELECT col` to
+     `ProjectSimpleBareColumn` (`SqlParser.DML.cs`) instead of the full `ProjectColumns` select-list parse
+     per read; quoted/qualified/wildcard tokens keep `ApplySelectListToRows`. `SimpleSelectPlan.IsSimpleIdentifier`
+     is now internal so the route uses the plan's own test.
+- Temp probes (`TempReadProbeTests`, `TempInsertProbeTests`; removed) with 20k warm-up + global pre-warm,
+  10k reads x 5 rounds, baseline (stashed) vs new: `SELECT * ... @id` 4.45 us / 972 B -> 4.26 us / 854 B
+  (-118 B/read); `SELECT id ... @id` 5.73 us / 2,916 B -> 4.41 us / 1,158 B (-23 % / -60 %);
+  `SELECT name ... @id` 5.79 us / 2,916 B -> 4.16 us / 1,158 B (-28 % / -60 %).
+- Arm timing caveat: `quiet-machine.ps1` returned NOISY this session (Defender exclusion not effective; no
+  elevation to run `-Apply`). The two 8-rep `--pk-default` runs are inside the noise (READ paired 0.90x /
+  0.93x, ranges 0.56-1.20x; INSERT 1.12x / 1.05x; archives `pk_default_20261218_141524.json`,
+  `pk_default_20261218_141544.json`, not baselines). Deterministic allocation figures are the evidence; the
+  quiet-box rerun is pending.
+- Canaries: `InsertBatchPrimaryKeyKeyReuseTests` (5), `SimpleSelectProjectionTests` (4),
+  `FixedWidthInlineDecodeTests` (2) -- all green.
+- Tests (Release, net11.0 exe): targeted 18 classes 144/144 green (`DirectoryFixedWidthDefaultTests` 7,
+  `FixedWidthInlineValueTests` 7, `FixedWidthRecordLayoutTests` 14, `FixedWidthPatchTests` 5,
+  `FixedWidthUpdateIndexMaintenanceTests` 2, `FixedWidthBulkUpdateTests` 6, `FixedWidthBulkDeleteTests` 11,
+  `FixedWidthMigrationTests` 8, `SingleFileFixedWidthTests` 5, `PkPointReadFastPathTests` 5,
+  `SingleFileQueryPlanCacheTests` 6, `MultiRowInsertBatchingTests` 13, `StructuredBatchDmlTests` 18,
+  `ExecuteBatchPreparedTests` 5, `DeleteInsertSameKeyTests` 4, `BTreeIndexTests` 16,
+  `BatchPreScanAndMixedTests` 6, `BatchParallelClassificationTests` 6). Core suite
+  (`-trait- Category=Debug/Manual/Performance`): **5,544 / 0 failed / 0 errors / 1 skipped** (389.3 s) --
+  5,533 from session 132 plus the 11 new canaries. Full unfiltered suite (all traits): 5,650 / 0 failed /
+  0 errors / 17 skipped (performance-trait benchmarks), 464.0 s. `DocumentationConsistencyTests` 9/9.
+- Docs: `SQL_UPDATE_PARITY_DEEP_DIVE.md` new §0.3 (also removes a stray trailing "/ after ratios." line
+  committed in session 132); `NET11_C15_PERFORMANCE_PLAN.md` status log (this session).
+- Still open: quiet-box rerun of the `--pk-default` arm for a timed claim; WSearch restore remains an owner
+  action (elevated shell); READ-only lock flake (documented, untouched).
+
+### 2026-12-18 (session 133 follow-up) - quiet box engaged; interleaved A/B; the span decode reverted
+
+- Quiet box: the owner ran `scripts\quiet-machine.ps1 -Apply -BenchTempDir D:\scdb-bench-tmp` elevated;
+  WSearch is now disabled/stopped, SysMain and DiagTrack stopped, `SHARPCOREDB_BENCH_TEMP=D:\scdb-bench-tmp`
+  (user scope). The 5-round check still read 1.01x (rounds 0.64-1.34x, one 615 us outlier); re-run with
+  `-Rounds 7` read **QUIET** twice: exclusion confirmed 1.24x (6/7 rounds >= 1.10x) and 1.33x (7/7 rounds
+  >= 1.10x). Build servers shut down before each gate.
+- First 2x8-rep `--pk-default` runs of the full branch (quiet gate QUIET): READ 0.87x / 0.94x (pooled 16 reps
+  3/16 positive; sign p = 0.021 on the wrong side), INSERT 1.05x / 1.04x -- archives
+  `pk_default_20261218_153510.json`, `..._153523.json`. Worse than the 14:03 baseline (READ 0.99x), so the
+  branch was suspected rather than only the box.
+- Interleaved engine A/B, quiet gate QUIET, 6 pairs x 8 reps with the order alternated, pooled 48 reps per
+  arm; master `ebb54239` built in a worktree (`D:\scdb-bench-wt-base`) against the branch build:
+  - full branch vs master: INSERT engine ops +4.4 % (higher in 6/6 pairs), READ engine ops -4.5 % (lower in
+    5/6 pairs); INSERT cell 1.052x (30/48, p = 0.11), READ cell 0.923x (10/48, p = 0.0001). Master itself
+    read READ 0.966x (14/48) in this session -- the box drifts from the 14:03 run even after passing the gate.
+  - branch minus the inline span decode vs master: INSERT engine ops +6.7 % (higher in 6/6 pairs), READ
+    engine ops **+6.8 %** (higher in 5/6 pairs); INSERT cell **1.054x** (33/48, p = 0.013 -- pooled-rep rule
+    met), READ cell **0.991x** (22/48, p = 0.67 -- parity, +2.8 % on the ratio over the same-session master).
+  - so the inline span decode (`FixedWidthCodec.TryReadVariableSlot` + `Table.DecodeVariablePayload` span
+    overload) cost ~10 % of the READ cell (232.5k -> 260.0k engine ops/s without it) and ~4 % of INSERT, on
+    the harness's own `SELECT * ... WHERE id = @id` shape, even though the temp probe had called it a
+    0.2 us win. Reverted: both files restored to `ebb54239`, canary `FixedWidthInlineDecodeTests` (2) deleted.
+    Not diagnosed why the lower-allocation decode is slower in the harness row-after-INSERT read.
+- Final tree: PK key-string reuse (677 -> 621 B/row, INSERT) and the bare-column projection stay.
+  - Re-run 2x8 `--pk-default` (quiet gate QUIET, archives `pk_default_20261218_154613.json`,
+    `..._154629.json`): INSERT 1.25x / 1.06x, READ 1.04x / 1.27x; pooled 16 reps INSERT median 1.10x
+    (11/16, p = 0.21), READ 1.128x (11/16, p = 0.21). Both runs carry a stalled SQLite rep (run 2 rep 6:
+    SQLite READ 32k ops/s -> the 6.62x pair) and 0.66-6.62x ranges -- record only, not cell figures. The
+    gate's I/O probe passing does not mean 8-rep single-arm runs are stable on this box; the interleaved A/B
+    is the claim.
+- Docs: deep-dive 0.3 rewritten to the final state (kept / tried-and-reverted / A/B table / 2x8 record);
+  NET11_C15 status log follow-up line.
+- Tests after the revert (Release, net11.0 exe): targeted 20 classes **153/153** green (the session's 18
+  classes 144 + `InsertBatchPrimaryKeyKeyReuseTests` 5 + `SimpleSelectProjectionTests` 4; the reverted
+  `FixedWidthInlineDecodeTests` gone); core suite (`-trait- Category=Debug/Manual/Performance`)
+  **5,542 / 0 failed / 0 errors / 1 skipped** (398.0 s; 5,544 minus the 2 reverted canaries);
+  `DocumentationConsistencyTests` 9/9.
+- Still open: box drift between gate and harness (single-arm 8-rep runs keep stalling a rep); WSearch restore
+  remains an owner action.
+
