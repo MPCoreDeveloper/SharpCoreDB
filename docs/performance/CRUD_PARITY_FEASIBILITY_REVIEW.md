@@ -307,3 +307,54 @@ single-entry fast-path copy). Canary:
 `PkPointReadFastPathTests.PointRead_AfterDropAndRecreate_SamePath_AnswersTheNewTable` (DROP + re-CREATE at
 the same path answers the new row, not the dropped one).
 
+
+### 8.2 Quiet-box results (WSearch stopped by the owner) and READ slice 3 (session 126)
+
+The owner stopped Windows Search in an elevated shell; `scripts/quiet-machine.ps1 -BenchTempDir
+D:\scdb-bench-tmp` then reported **VERDICT: QUIET** (High performance, MaxFreq 100 %, idle CPU 2.7 %,
+Defender-exclusion probe 1.19x confirmed: range 1.02-1.36, 4/5 rounds >= 1.10x, disk queue 0). All arms
+were re-run there, 8 paired reps, warm-up 2.
+
+**READ slice 3 (engine):** `AppendOnlyEngine.GetTableFilePath` used a capturing lambda in
+`ConcurrentDictionary.GetOrAdd` (closure + delegate per call) and runs on every point read; replaced by a
+`TryGetValue` fast path and the static state overload.
+
+**`--pk-default-batch` (SQL-free batch arm), quiet box, 8 reps** -- chart
+`docs/performance/sharpcoredb-crud-parity-quiet-8rep-2026-12-18.png`, archive
+`results/pk_default_batch_20261218_072114.json` (post-slice-3):
+
+| Op     | SharpCoreDB (median ops/s) | SQLite (median ops/s) | paired ratio (median) | min-max       |
+|--------|---------------------------:|----------------------:|----------------------:|:-------------:|
+| INSERT | 494,494 | 453,598 | **1.11x (+11 %)** | 0.96-1.35 |
+| READ   | 260,937 | 265,049 | **1.00x (+0.1 %)** | 0.88-1.12 |
+| UPDATE | 1,569,636 | 913,333 | **1.72x (+72 %)** | 0.61-2.17 |
+| DELETE | 1,282,692 | 1,103,180 | **1.16x (+16 %)** | 0.80-1.60 |
+
+Two pre-slice-3 quiet runs for comparison: READ 0.92x and 0.94x (the closure was worth ~6-8 % on READ),
+INSERT 1.13x / 1.06x, UPDATE 1.51x / 1.71x, DELETE 1.56x / 1.28x.
+
+**`--pk-default` (SQL chart arm), quiet box, post-slice-3, 8 reps** -- chart
+`docs/performance/sharpcoredb-pk-default-sql-quiet-8rep-2026-12-18.png`, archive
+`results/pk_default_20261218_072133.json`: INSERT 0.99x (0.91-1.18), READ **1.01x** (0.60-1.11), UPDATE
+0.80x (0.32-0.96), DELETE **1.19x** (0.42-1.39). Medians 439,221 / 263,309 / 651,568 / 1,188,600 vs
+SQLite 448,075 / 257,962 / 822,297 / 1,048,858.
+
+**Other quiet-box arms (post-slice-3, 8 reps):**
+
+| Arm | INSERT | READ | UPDATE | DELETE |
+|-----|--------|------|--------|--------|
+| `--pk-default` async (`WalDurabilityMode=Async`, labelled) | 1.00x (0.95-1.10) | 1.13x (0.75-1.23) | 0.86x (0.50-0.97) | 1.29x (0.51-1.42) |
+| `--pk` FW plaintext | 1.30x (1.15-1.46) | 1.07x (0.99-1.31) | 0.94x (0.51-1.40) | 1.44x (0.37-1.73) |
+| `--pk` FW at-rest default | 0.99x (0.94-1.21) | 1.01x (0.93-1.28) | 0.99x (0.31-1.24) | 1.17x (0.31-1.30) |
+
+`--pk-prepared` (quiet): RAW 126.3 ms (79,197 ops/s) vs PREPARED 9.6 ms (1,044,790 ops/s) = **13.19x**.
+
+**Verdict.** On the quiet box the tracked SQL-free batch arm is ahead on INSERT (+11 %), UPDATE (+72 %)
+and DELETE (+16 %) and at parity on READ (+0.1 %); the literal-SQL chart arm is at parity on READ (+1 %)
+and DELETE (+19 %), -1 % on INSERT and -20 % on UPDATE (the per-statement parse; the prepared API is 13.19x
+faster than raw). The plan's "range does not straddle 1.00x" bar is still not cleared on any cell even on
+the quiet box: the timed phases are 10-20 ms batches and single reps still collapse (batch-arm UPDATE
+0.61-2.17, DELETE 0.80-1.60). The median separation is now consistent and repeatable across three quiet
+runs; a clean-range claim would need more reps (e.g. 16-24) or a rep-level outlier rule, not more engine
+work on the fair arm.
+

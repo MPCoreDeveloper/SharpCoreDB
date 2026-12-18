@@ -7462,3 +7462,47 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
 - Remaining open: only the elevated quiet-box confirmation run (and the plan's "range does not straddle
   1.00x" bar, which needs that box); the SQL arm's UPDATE cell stays a literal-workload publication decision.
 
+
+### 2026-12-18 (session 126) - quiet-box confirmation, READ slice 3 (GetTableFilePath closure), final arms
+
+- Session: 126 -- the owner stopped Windows Search in an elevated shell and confirmed
+  `scripts/quiet-machine.ps1 -BenchTempDir D:\scdb-bench-tmp`: VERDICT QUIET (High performance, MaxFreq
+  100 %, idle CPU 2.7 %, Defender exclusion probe 1.19x confirmed (1.02-1.36, 4/5 rounds >= 1.10x), disk
+  queue 0, WSearch stopped). All 8-rep arms were then re-run on the quiet box (warm-up 2).
+- READ slice 3 (engine, `Storage/Engines/AppendOnlyEngine.cs`): `GetTableFilePath` called
+  `tableFilePaths.GetOrAdd(tableName, name => Path.Combine(databasePath, $"{name}.dat"))` -- the capturing
+  lambda allocates a closure + delegate on EVERY call, and the method runs on every point read
+  (`Read` -> `GetTableFilePath`). Now a `TryGetValue` fast path plus the static state overload; only the
+  first call per table name allocates.
+- `--pk-default-batch` (SQL-free batch arm), 8 paired reps, quiet box:
+  - before slice 3, run 1 (`pk_default_batch_20261218_070710.json`): INSERT 1.13x (0.91-1.20), READ 0.92x
+    (0.49-1.36), UPDATE 1.51x (0.38-2.22), DELETE 1.56x (0.46-1.93);
+  - before slice 3, run 2 (`pk_default_batch_20261218_071440.json`): INSERT 1.06x (0.82-1.09), READ 0.94x
+    (0.82-1.11), UPDATE 1.71x (0.54-2.04), DELETE 1.28x (0.75-1.55);
+  - after slice 3 (`pk_default_batch_20261218_072114.json`), chart
+    `docs/performance/sharpcoredb-crud-parity-quiet-8rep-2026-12-18.png`: INSERT **1.11x (+11 %)** (0.96-1.35),
+    READ **1.00x (+0.1 %)** (0.88-1.12), UPDATE **1.72x (+72 %)** (0.61-2.17), DELETE **1.16x (+16 %)**
+    (0.80-1.60). Medians: batch 494,494 / 260,937 / 1,569,636 / 1,282,692 vs SQLite 453,598 / 265,049 /
+    913,333 / 1,103,180.
+- `--pk-default` (SQL chart arm), post-slice-3, 8 reps, archive `pk_default_20261218_072133.json`, chart
+  `docs/performance/sharpcoredb-pk-default-sql-quiet-8rep-2026-12-18.png`: INSERT 0.99x (0.91-1.18),
+  READ **1.01x** (0.60-1.11), UPDATE 0.80x (0.32-0.96), DELETE **1.19x** (0.42-1.39). Medians 439,221 /
+  263,309 / 651,568 / 1,188,600 vs SQLite 448,075 / 257,962 / 822,297 / 1,048,858. SQL UPDATE stays the
+  per-statement parse cell (prepared API: 13.19x faster than raw, see below).
+- `--pk-default` async variant (`WalDurabilityMode = Async`, labelled arm), post-slice-3, 8 reps, archive
+  `pk_default_20261218_072146.json`: INSERT 1.00x (0.95-1.10), READ 1.13x (0.75-1.23), UPDATE 0.86x
+  (0.50-0.97), DELETE 1.29x (0.51-1.42).
+- `--pk` comparative, post-slice-3, 8 reps, archive `pk_comparative_20261218_072211.json` (per-rep ratio
+  arm/SQLite, median (min-max)): FW plaintext I 1.30x (1.15-1.46), R 1.07x (0.99-1.31), U 0.94x
+  (0.51-1.40), D 1.44x (0.37-1.73); FW at-rest I 0.99x (0.94-1.21), R 1.01x (0.93-1.28), U 0.99x
+  (0.31-1.24), D 1.17x (0.31-1.30); legacy plaintext I 1.14x, R 0.97x, U 0.64x, D 0.46x.
+- `--pk-prepared` (quiet): RAW `ExecuteBatchSQL` 126.3 ms (79,197 ops/s) vs PREPARED
+  `ExecuteBatchPrepared` 9.6 ms (1,044,790 ops/s) = **13.19x**.
+- Tests: `PkPointReadFastPathTests` 5/5; full suite on the final binary: 5,249 total, 0 failed, 0 errors,
+  1 skipped (375 s).
+- Verdict (quiet box, 8 paired reps, post-slice-3): the tracked SQL-free batch arm is ahead on INSERT
+  (+11 %), UPDATE (+72 %) and DELETE (+16 %), and at parity on READ (+0.1 %); the SQL chart arm is at parity
+  on READ (+1 %) and DELETE (+19 %), -1 % on INSERT, and -20 % on UPDATE (parse). Per-rep ranges still
+  straddle 1.00x (the plan's "range does not straddle" bar is not cleared even on the quiet box: the phases
+  are 10-20 ms batches, so single reps still collapse -- e.g. UPDATE 0.61-2.17 on the batch arm).
+

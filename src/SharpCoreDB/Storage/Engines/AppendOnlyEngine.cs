@@ -379,8 +379,19 @@ public class AppendOnlyEngine : IStorageEngine
     /// </summary>
     private string GetTableFilePath(string tableName)
     {
-        return tableFilePaths.GetOrAdd(tableName, name => 
-            Path.Combine(databasePath, $"{name}.dat"));  // ✅ Changed from .data to .dat
+        // PERF (CRUD parity READ slice 3): a capturing lambda in GetOrAdd allocates a closure + delegate on
+        // EVERY call (the lambda reads this.databasePath), and this method runs on every point read through
+        // Read -> GetTableFilePath. A TryGetValue fast path plus the static state overload allocates only
+        // on the first call per table name.
+        if (tableFilePaths.TryGetValue(tableName, out var cached))
+        {
+            return cached;
+        }
+
+        return tableFilePaths.GetOrAdd(
+            tableName,
+            static (name, dbPath) => Path.Combine(dbPath, name + ".dat"),
+            databasePath);
     }
 
     /// <summary>
