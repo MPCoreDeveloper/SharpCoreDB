@@ -124,7 +124,18 @@ public partial class SqlParser
     /// <summary>A statement with a WITH clause, parsed in full and run by <see cref="AstExecutor.ExecuteWith"/>.</summary>
     private List<Dictionary<string, object>> ExecuteWithStatement(string sql, bool noEncrypt)
     {
-        if (ParseStrictWithEnhancedParser(sql) is not WithNode with)
+        SqlNode? parsed;
+        try
+        {
+            parsed = ParseStrictWithEnhancedParser(sql);
+        }
+        catch (SqlSyntaxException) when (FirstTopLevelKeyword(sql, 0, "INSERT", "UPDATE", "DELETE") >= 0)
+        {
+            // WITH before INSERT, UPDATE or DELETE is named rather than reported as the parser's trailing content.
+            throw new InvalidOperationException($"Unsupported SQL statement: WITH before INSERT, UPDATE or DELETE: {sql}");
+        }
+
+        if (parsed is not WithNode with)
         {
             throw new SqlSyntaxException($"Cannot parse SQL statement: expected a query after WITH: {sql}", sql);
         }
@@ -161,6 +172,14 @@ public partial class SqlParser
         if (first.Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
         {
             ExecuteSelect(sql, parts, noEncrypt);
+            return;
+        }
+
+        // A WITH query through ExecuteSQL / ExecuteNonQuery runs as a SELECT does there, its rows left unread, as in
+        // SQLite. It was refused as "Unsupported SQL statement: WITH <name>".
+        if (first.Equals("WITH", StringComparison.OrdinalIgnoreCase))
+        {
+            _ = ExecuteQueryInternal(sql, parts, noEncrypt);
             return;
         }
 
@@ -4180,11 +4199,15 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     {
         ArgumentNullException.ThrowIfNull(with);
 
-        foreach (var cte in with.CommonTableExpressions)
+        var ctes = with.CommonTableExpressions;
+        for (int i = 0; i < ctes.Count; i++)
         {
-            // A CTE that reads its own name is recursive with or without the RECURSIVE keyword, as in SQLite.
+            var cte = ctes[i];
+
+            // A CTE that reads its own name is recursive with or without the RECURSIVE keyword, as in SQLite. The last
+            // one may be read only as far as the outer query's LIMIT needs (OuterLimitReached).
             var rows = ReadsTable(cte.Query, cte.Name)
-                ? EvaluateRecursiveCte(cte)
+                ? EvaluateRecursiveCte(cte, i == ctes.Count - 1 ? OuterLimitReached(with.OuterQuery, cte) : null)
                 : NameCteColumns(cte, ExecuteQuery(cte.Query));
             _commonTables[cte.Name] = (rows, CteColumns(cte, rows));
         }
@@ -4204,6 +4227,51 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     {
         SelectNode select => SelectReadsTable(select, name),
         SetOperationNode setOperation => CteArms(setOperation).Exists(arm => SelectReadsTable(arm.Arm, name)),
+        _ => false,
+    };
+
+    /// <summary>
+    /// For an outer query that ends a recursive CTE's rows as SQLite does when it reads the CTE lazily, a test of whether
+    /// the rows produced so far already give the outer query all its rows; otherwise null. That holds when the outer
+    /// query has a LIMIT and keeps the CTE's row order: it reads the CTE alone, and has no ORDER BY, grouping,
+    /// aggregate, window or subquery, any of which may need every row. Its answer over the first rows is then the start
+    /// of its answer over all of them, so <c>WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT n
+    /// FROM r LIMIT 5</c> ends after five rows. It was refused at the row limit.
+    /// </summary>
+    /// <param name="outer">The statement's outer query.</param>
+    /// <param name="cte">The recursive CTE, the statement's last.</param>
+    private Func<List<Dictionary<string, object>>, List<string>, bool>? OuterLimitReached(SqlNode outer, CommonTableExpressionNode cte)
+    {
+        if (cte.Query is SetOperationNode { OrderBy.Items.Count: > 0 } ||
+            outer is not SelectNode { Limit: int limit, GraphRag: null, Having: null, From: { Subquery: null, CompoundSubquery: null, Joins.Count: 0 } from } select ||
+            select.OrderBy is { Items.Count: > 0 } ||
+            select.GroupBy is { Columns.Count: > 0 } ||
+            !string.Equals(from.TableName, cte.Name, StringComparison.OrdinalIgnoreCase) ||
+            !select.Columns.TrueForAll(static column => column.AggregateFunction is null && column.WindowFunction is null && IsRowLocal(column.Expression)) ||
+            !IsRowLocal(select.Where?.Condition))
+        {
+            return null;
+        }
+
+        return (rows, columns) =>
+        {
+            _commonTables[cte.Name] = (rows, columns);
+            return ExecuteSelect(select).Count >= limit;
+        };
+    }
+
+    /// <summary>
+    /// Whether an expression reads only the current row: no aggregate, subquery or graph traversal, which may read the
+    /// whole table.
+    /// </summary>
+    private static bool IsRowLocal(ExpressionNode? expression) => expression switch
+    {
+        null or LiteralNode or ColumnReferenceNode or ParameterNode => true,
+        BinaryExpressionNode binary => IsRowLocal(binary.Left) && IsRowLocal(binary.Right),
+        InExpressionNode inList => inList.Subquery is null && IsRowLocal(inList.Expression) && inList.Values.TrueForAll(IsRowLocal),
+        CaseExpressionNode caseNode => IsRowLocal(caseNode.Operand) && IsRowLocal(caseNode.Else) &&
+            caseNode.Whens.TrueForAll(static when => IsRowLocal(when.Condition) && IsRowLocal(when.Result)),
+        FunctionCallNode call => !IsAggregateCall(call) && call.Arguments.TrueForAll(IsRowLocal),
         _ => false,
     };
 
@@ -4228,9 +4296,12 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     /// A recursive CTE, evaluated as SQLite evaluates one: the arms that do not read the CTE give the first rows; each
     /// recursive arm is then run against the rows the previous step added, until a step adds none. With UNION a row
     /// already produced is not added again (which ends a cycle); with UNION ALL every row is kept. A LIMIT on the CTE's
-    /// query ends the recursion once that many rows are produced.
+    /// query ends the recursion once that many rows are produced, and so does <paramref name="outerLimitReached"/>: it is
+    /// asked when the row count reaches 1, 2, 4, 8 and so on, so the outer query runs a handful of times.
     /// </summary>
-    private List<Dictionary<string, object>> EvaluateRecursiveCte(CommonTableExpressionNode cte)
+    private List<Dictionary<string, object>> EvaluateRecursiveCte(
+        CommonTableExpressionNode cte,
+        Func<List<Dictionary<string, object>>, List<string>, bool>? outerLimitReached = null)
     {
         var (compound, arms, firstRecursive) = RecursiveCteArms(cte);
         bool distinct = arms[firstRecursive].Operation == SetOperationType.Union;
@@ -4244,9 +4315,19 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
         }
 
         int? wanted = compound.Limit + (compound.Offset ?? 0);
+        int nextCheck = 1;
         var step = result;
         while (step.Count > 0 && (wanted is null || result.Count < wanted))
         {
+            if (outerLimitReached is not null && result.Count >= nextCheck)
+            {
+                nextCheck = result.Count * 2;
+                if (outerLimitReached(result, columns))
+                {
+                    break;
+                }
+            }
+
             _commonTables[cte.Name] = (step, columns);
             step = ExecuteRecursiveArms(arms, firstRecursive, columns);
             if (distinct)

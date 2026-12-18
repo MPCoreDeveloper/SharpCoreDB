@@ -11,11 +11,13 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using Xunit;
 
 /// <summary>
 /// The refusals and parameters of a WITH clause: a column list of another length is refused as SQLite refuses it, a
-/// recursion that never ends is refused once it passes the row limit, and a parameter in a CTE is bound.
+/// recursion that never ends is refused once it passes the row limit unless the outer query's LIMIT ends it, WITH before
+/// INSERT, UPDATE or DELETE is refused by name, and a parameter in a CTE is bound.
 /// </summary>
 public sealed class CommonTableExpressionEdgeTests : IDisposable
 {
@@ -56,6 +58,38 @@ public sealed class CommonTableExpressionEdgeTests : IDisposable
             "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n FROM r UNION ALL SELECT n FROM r) SELECT COUNT(*) FROM r"));
 
         Assert.Contains("produced more than", Innermost(error).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ExecuteQuery_UnboundedRecursiveCteUnderOrderBy_IsRefused()
+    {
+        // The outer LIMIT cannot end the recursion: ORDER BY needs every row. SQLite never finishes this statement.
+        var error = Assert.ThrowsAny<Exception>(() => _db.ExecuteQuery(
+            "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r UNION ALL SELECT n + 1 FROM r) SELECT n FROM r ORDER BY n LIMIT 3"));
+
+        Assert.Contains("produced more than", Innermost(error).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ExecuteQuery_UnboundedRecursiveCteUnderOuterLimit_StopsAtTheOuterLimit()
+    {
+        // Two recursive arms double the rows at each step: read in full, this passes the row limit in about 20 steps.
+        var rows = _db.ExecuteQuery(
+            "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r UNION ALL SELECT n + 1 FROM r) SELECT n FROM r LIMIT 3");
+
+        Assert.Equal([1L, 2L, 2L], rows.Select(static r => Convert.ToInt64(r["n"], CultureInfo.InvariantCulture)));
+    }
+
+    [Theory]
+    [InlineData("WITH c AS (SELECT id FROM a WHERE id > 1) DELETE FROM a WHERE id IN (SELECT id FROM c)")]
+    [InlineData("WITH c AS (SELECT 9 AS x) UPDATE a SET id = 9 WHERE id = 1")]
+    [InlineData("WITH c(i, n) AS (SELECT 7, 'q') INSERT INTO a (id, name) SELECT i, n FROM c")]
+    public void ExecuteSql_WithBeforeDml_IsRefusedByName(string sql)
+    {
+        var error = Assert.ThrowsAny<Exception>(() => _db.ExecuteSQL(sql));
+
+        Assert.Contains("WITH before INSERT, UPDATE or DELETE", Innermost(error).Message, StringComparison.Ordinal);
+        Assert.Equal(3, _db.ExecuteQuery("SELECT id FROM a").Count);
     }
 
     [Fact]
