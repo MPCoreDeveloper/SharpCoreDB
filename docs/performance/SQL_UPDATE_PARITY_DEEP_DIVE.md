@@ -229,34 +229,48 @@ Probe after R3 (same protocol): `ReadBytesFrom` **0.70-0.71 µs** (plaintext 0.3
 SQL read **1.93-2.12 µs**; allocation unchanged at 974 B/read. Pooled page buffers read **1.38-1.62x** faster
 than cache-off in their A/B, against **1.28-1.49x** for plain `new byte[]` pages (pooling was kept).
 
-**Arm result — quiet gate QUIET, 2×24-rep `--pk-default` of the branch (archives
-`pk_default_20261218_161133.json`, `..._161201.json`; 48 pooled reps):**
+**First arm run (before the fix — kept for the record).** Quiet gate QUIET, 2×24-rep `--pk-default`,
+archives `pk_default_20261218_161133.json`, `..._161201.json` (48 pooled reps): INSERT 0.945x (15/48,
+p = 0.013), READ 1.313x (45/48, p < 0.0001), UPDATE 1.355x (40/48, p < 0.0001), DELETE 1.246x (30/48,
+p = 0.11). Interleaved A/B vs master `de339746` (6 pairs): engine ops READ 250,961 → 346,933 (+38.2 %),
+INSERT 461,247 → 416,233 (−9.8 %), UPDATE 820,856 → 913,025 (+11.2 %), DELETE 1,173,860 → 1,338,741
+(+14.0 %).
+
+**The INSERT cost — root cause and fix.** The INSERT drop was not noise: same-binary on/off A/Bs
+(`SHARPCOREDB_RECORD_READ_CACHE=0` for off) put the cache-on side 7-10 % lower (0.84-0.95, 6/6 pairs, three
+times) although the INSERT code path was unchanged. Inside the timed INSERT the allocation (621 B/row), the
+collection counts (gen0 6-9, gen1 3-5, gen2 0-1) and the GC pause (30-54 ms; temporary
+`SHARPCOREDB_PK_GC_DIAG=1` harness diagnostic, reverted) were identical, and an in-process per-rep
+alternation (temporary harness plans toggling the dial inside one process, reverted) put the whole loss in
+one stage: `engine-write` **89 vs 69 ms/rep**, while `encode` 53 vs 50, `validate-only` 17 vs 17,
+`row-locate` 9 vs 9, `hash-index` 22 vs 23 and `index-maint` 55 vs 49 were equal. The cause was the
+invalidation hook's guard: the dictionary INSERT path starts an engine transaction, so
+`AppendBytesMultiple` takes its buffered branch and calls `AppendBytes` **once per record** (100,000 calls
+per rep), and `InvalidateRecordReadCache` opened with `recordReadCaches.IsEmpty` —
+`ConcurrentDictionary.IsEmpty` acquires **every lock of the dictionary** (like `Count`), ~0.2 µs per call,
+~20 ms per rep, whether or not a page had ever been cached. Fix: a plain `volatile bool
+recordReadCachePopulated` flag (set before the first page is stored, cleared in `ReleaseRecordReadCaches`)
+gates the invalidation entry points and `DropRecordReadCache`; the per-record path pays one volatile read.
+Same-binary on/off A/B after the fix (6 pairs): INSERT on/off **0.96-1.06** (median 1.02; A/B-vs-SQLite
+ratio 1.039 vs 1.042 — equal), READ 1.30-2.04 (median 1.44).
+
+**Final arm result — quiet gate QUIET, 2×24-rep `--pk-default` (archives `pk_default_20261218_173237.json`,
+`..._173305.json`; 48 pooled reps):**
 
 | cell | median paired | pos/48 | p | SharpCoreDB ops/s | SQLite ops/s |
 |---|---:|---:|---:|---:|---:|
-| INSERT | 0.945x | 15/48 | 0.013 | 434,093 / 423,988 | 468,593 / 460,906 |
-| READ | **1.313x** | 45/48 | < 0.0001 | 349,968 / 349,636 | 265,746 / 267,378 |
-| UPDATE | 1.355x | 40/48 | < 0.0001 | 1,194,215 / 1,107,174 | 859,549 / 838,012 |
-| DELETE | 1.246x | 30/48 | 0.11 | 1,386,135 / 1,452,411 | 1,104,813 / 1,066,370 |
+| INSERT | **1.090x** | 42/48 | < 0.0001 | 424,982 / 471,565 | 402,374 / 427,309 |
+| READ | **1.495x** | 43/48 | < 0.0001 | 344,785 / 350,421 | 227,440 / 239,431 |
+| UPDATE | **1.451x** | 38/48 | 0.0001 | 1,131,349 / 1,149,583 | 761,643 / 813,444 |
+| DELETE | 1.197x | 25/48 | 0.89 | 1,061,830 / 1,232,635 | 979,518 / 1,055,910 |
 
-**Interleaved A/B vs the previous master `de339746`** (6 pairs × 8 reps, order alternated, quiet gate QUIET,
-worktree build, 48 pooled reps per arm): engine ops READ 250,961 → 346,933 (**+38.2 %**; cell 0.972x →
-1.333x), INSERT 461,247 → 416,233 (**−9.8 %**; cell 1.089x → 0.936x), UPDATE 820,856 → 913,025 (+11.2 %;
-cell 1.000x → 1.109x), DELETE 1,173,860 → 1,338,741 (+14.0 %; cell 1.187x → 1.253x).
-
-**The INSERT cost — open.** INSERT engine ops run 7-10 % lower in every cache-on comparison (three
-same-binary on/off A/Bs, 6/6 pairs each, `SHARPCOREDB_RECORD_READ_CACHE=0` for off) although the INSERT code
-path is unchanged. Inside the timed INSERT the allocation is identical (621 B/row), the collection counts
-are identical (gen0 6-9, gen1 3-5, gen2 0-1) and the GC pause is identical (30-54 ms, measured with a
-temporary `SHARPCOREDB_PK_GC_DIAG=1` harness diagnostic, reverted). The stage profile
-(`SHARPCOREDB_PK_DEFAULT_PROFILE_INSERT=1`, medians of the 8 measured reps) puts the loss in the CPU-bound
-`encode` (55 vs 41 ms/rep) and `engine-write` (81 vs 64 ms/rep) stages, not in allocation (`validate-only`
-16 vs 16, `row-locate` 8 vs 8, `hash-index` 21 vs 21). It survives renting page buffers from the shared pool
-(returned at dispose) and a 4-page cache capacity (16 KiB retained), and it is already present in the first
-warm-up rep of a process, before any read has run. Not diagnosed; it behaves like a process/power-state
-effect (the cache-on run packs the same work into less wall time) rather than a cost in the INSERT path.
-On the pooled-rep rule the branch fixes READ (1.313x) but turns INSERT from 1.040x to 0.945x, so branch
-`perf/pk-default-read-cache` is held unmerged pending that investigation.
+**Final interleaved A/B vs master `de339746`** (6 pairs × 8 reps, order alternated, quiet gate QUIET,
+worktree build, 48 pooled reps per arm): engine ops READ 236,924 → 355,899 (**+50.2 %**, higher in 6/6
+pairs, median pair ratio 1.53; cell 1.030x → 1.507x), INSERT 446,868 → 443,423 (equal — median pair ratio
+1.02, 4/6 pairs; cell 1.081x → 1.106x), UPDATE 827,143 → 986,786 (+19.3 %; cell 1.058x → 1.349x), DELETE
+915,910 → 1,024,422 (cell 0.958x → 1.014x; noisy, pair ratios 0.79-1.26). On the pooled-rep rule every
+axis is at or above parity after the fix: INSERT 1.090x (p < 0.0001), READ 1.495x (p < 0.0001), UPDATE
+1.451x (p = 0.0001), DELETE 1.197x (not significant).
 
 **Canaries:** `RecordReadCacheTests` (9): repeated point reads at-rest and plaintext, same-length in-place
 UPDATE visible after a warm read, DELETE + re-INSERT of the same key, buffered transaction update visible

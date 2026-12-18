@@ -359,3 +359,14 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   allocations, gen counts and GC pause inside the INSERT; the profile puts it in encode (55 vs 41 ms/rep)
   and engine-write (81 vs 64 ms/rep); not diagnosed. Not merged: READ 1.313x is won but INSERT would drop
   below parity -- owner's call (merge as documented trade, or hold). Details: deep-dive 0.4, WORKLOG 134.
+- 2026-12-18 (session 134 follow-up): the INSERT cost was **not noise** -- the dictionary `InsertBatch` runs
+  inside an engine transaction, so `AppendBytesMultiple`'s buffered branch calls `AppendBytes` per record
+  (100k/rep) and the invalidation guard `recordReadCaches.IsEmpty` (`ConcurrentDictionary.IsEmpty` takes
+  every lock, ~0.2 us) cost ~20 ms/rep (in-process per-rep alternation: engine-write 89 vs 69 ms/rep, all
+  other stages equal). Fix: `volatile bool recordReadCachePopulated` gates the invalidation hooks (and
+  `DropRecordReadCache`). After the fix (quiet gate QUIET, 2x24-rep, archives
+  `pk_default_20261218_173237.json`, `..._173305.json`, 48 pooled reps): INSERT **1.090x** (42/48,
+  p < 0.0001), READ **1.495x** (43/48, p < 0.0001), UPDATE **1.451x** (38/48, p = 0.0001), DELETE 1.197x
+  (25/48, p = 0.89). A/B vs master `de339746` (6 pairs): engine ops READ +50.2 %, INSERT equal (median pair
+  ratio 1.02), UPDATE +19.3 %, DELETE cell 0.958x -> 1.014x. Core suite 5,551 / 0 failed / 0 errors /
+  1 skipped; canary 9/9; merged to master. Details: deep-dive 0.4, WORKLOG session 134 follow-up.

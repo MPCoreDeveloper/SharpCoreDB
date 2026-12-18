@@ -52,6 +52,15 @@ public partial class Storage
     /// <summary>Approximate count of cached pages, for the capacity bound (races only over-clear).</summary>
     private int recordReadCachePageCount;
 
+    /// <summary>
+    /// True once any page has been stored (or was stored before a capacity clear). Guards the invalidation
+    /// entry points: <see cref="System.Collections.Concurrent.ConcurrentDictionary{TKey, TValue}.IsEmpty"/>
+    /// acquires every lock of the dictionary (like <c>Count</c>), and the invalidation hooks run once per
+    /// record on the buffered INSERT/UPDATE write path — a plain volatile flag keeps a cache that has not
+    /// been used yet off that path completely.
+    /// </summary>
+    private volatile bool recordReadCachePopulated;
+
     /// <summary>One table file's read cache: a generation counter and the cached pages.</summary>
     private sealed class ReadCacheForPath
     {
@@ -81,7 +90,7 @@ public partial class Storage
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void InvalidateRecordReadCache(string path)
     {
-        if (!this.recordReadCacheEnabled || this.recordReadCaches.IsEmpty)
+        if (!this.recordReadCacheEnabled || !this.recordReadCachePopulated)
         {
             return;
         }
@@ -99,6 +108,11 @@ public partial class Storage
     /// <param name="path">The table file path.</param>
     private void DropRecordReadCache(string path)
     {
+        if (!this.recordReadCacheEnabled || !this.recordReadCachePopulated)
+        {
+            return;
+        }
+
         if (this.recordReadCaches.TryRemove(path, out var cache))
         {
             cache.Invalidate();
@@ -114,7 +128,7 @@ public partial class Storage
     /// </summary>
     private void ReleaseRecordReadCaches()
     {
-        if (!this.recordReadCacheEnabled || this.recordReadCaches.IsEmpty)
+        if (!this.recordReadCacheEnabled || !this.recordReadCachePopulated)
         {
             return;
         }
@@ -130,6 +144,7 @@ public partial class Storage
         }
 
         this.recordReadCaches.Clear();
+        this.recordReadCachePopulated = false;
         Interlocked.Exchange(ref this.recordReadCachePageCount, 0);
     }
 
@@ -260,6 +275,10 @@ public partial class Storage
         }
 
         page = new CachedRecordPage(buffer, read, generation);
+        // Publish the "cache has pages" flag BEFORE the page becomes reachable, so a concurrent mutation that
+        // starts after this store sees it and bumps the generation (a mutation that already passed its check
+        // is a pread-path race the cache does not make worse).
+        this.recordReadCachePopulated = true;
         cache.Pages[pageIndex] = page;
 
         if (Interlocked.Increment(ref this.recordReadCachePageCount) > this.maxRecordReadCachePages)

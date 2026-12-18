@@ -7864,7 +7864,7 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   vs `ebb54239`) remains the branch evidence. The branch was merged to master (`2604d6bc`, pushed) before
   this run; these numbers go into deep-dive 0.3 and the status log on top of it.
 
-### 2026-12-18 (session 134) - READ cell: append-only record read cache (branch held on an INSERT trade)
+### 2026-12-18 (session 134) - READ cell: append-only record read cache (INSERT cost root-caused and fixed)
 
 - Session: 134 -- the READ cell of `--pk-default` (`SELECT * FROM docs WHERE id = @id`, ids 1..10,000 on the
   freshly inserted 100k table; 0.939x-0.991x). Branch `perf/pk-default-read-cache` from master `de339746`.
@@ -7910,3 +7910,23 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   `BTreeIndexTests` 16, batch classifier classes); core suite (`-trait- Category=Debug/Manual/Performance`)
   **5,551 / 0 failed / 0 errors / 1 skipped** (408.3 s; 5,542 + 9 new canaries); `DocumentationConsistencyTests`
   9/9.
+- Follow-up (same session): **the INSERT cost was not noise -- root cause found and fixed.** Cross-process
+  on/off A/Bs held (0.84-0.95, 6/6 pairs, three times); inside the timed INSERT allocation (621 B/row), gen
+  counts (g0 6-9, g1 3-5, g2 0-1) and GC pause (30-54 ms) were identical; an in-process per-rep alternation
+  (temporary harness `SHARPCOREDB_PK_CACHE_PLAN=alt|warmon|warmoff`, reverted) isolated the loss to
+  `engine-write`: 89 vs 69 ms/rep, every other stage equal (encode 53 vs 50, validate-only 17 vs 17,
+  row-locate 9 vs 9, hash-index 22 vs 23, index-maint 55 vs 49). **Cause:** the dictionary `InsertBatch` runs
+  inside an engine transaction, so `AppendBytesMultiple` takes the buffered branch and calls `AppendBytes`
+  **once per record** (100,000 calls per rep), and `InvalidateRecordReadCache` opened with
+  `recordReadCaches.IsEmpty` -- `ConcurrentDictionary.IsEmpty` acquires every lock (like `Count`), ~0.2 us
+  per call, ~20 ms per rep, even with an empty cache. **Fix:** a `volatile bool recordReadCachePopulated`
+  flag (set before the first page is stored, cleared in `ReleaseRecordReadCaches`) gates the invalidation
+  hooks and `DropRecordReadCache`; the per-record path pays one volatile read. Same-binary on/off A/B after
+  the fix (6 pairs, quiet gate QUIET): INSERT on/off 0.96-1.06 (median 1.02; A/B-vs-SQLite ratio 1.039 vs
+  1.042 -- equal), READ 1.30-2.04 (median 1.44). Re-measured arm (quiet gate QUIET, 2x24-rep, archives
+  `pk_default_20261218_173237.json`, `..._173305.json`, 48 pooled reps): INSERT **1.090x** (42/48,
+  p < 0.0001), READ **1.495x** (43/48, p < 0.0001), UPDATE **1.451x** (38/48, p = 0.0001), DELETE 1.197x
+  (25/48, p = 0.89). Interleaved A/B vs master `de339746` (6 pairs): engine ops READ +50.2 % (6/6 pairs,
+  median pair ratio 1.53), INSERT equal (median pair ratio 1.02), UPDATE +19.3 %, DELETE cell 0.958x ->
+  1.014x. Final tests: core suite 5,551 / 0 failed / 0 errors / 1 skipped (522.0 s); canaries
+  `RecordReadCacheTests` 9/9 and `PkPointReadFastPathTests` 5/5. Branch merged to master.
