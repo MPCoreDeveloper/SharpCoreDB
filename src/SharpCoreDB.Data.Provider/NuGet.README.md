@@ -1,6 +1,6 @@
-# SharpCoreDB.Data.Provider 2.3.14
+# SharpCoreDB.Data.Provider 2.3.15
 
-> Current package version **2.3.14**; the release notes below describe the version they name.
+> Current package version **2.3.15**; the release notes below describe the version they name.
 **ADO.NET Data Provider for SharpCoreDB**
 
 Complete ADO.NET provider enabling standard database connectivity patterns with SharpCoreDB's encryption and performance.

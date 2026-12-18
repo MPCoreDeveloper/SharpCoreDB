@@ -383,3 +383,30 @@ stage.
   faster than raw). Canaries: `BatchCanonicalUpdateFastPathTests` (literal shapes incl. hex/NULL, mixed
   shapes in one batch, computed SET after a canonical statement).
 
+## 9. Milestone — ahead of SQLite on all four CRUD axes (release 2.3.15, session 134/135)
+
+**For the first time every CRUD cell of the fair-PK `--pk-default` chart arm reads above parity in one
+release.** This was never the goal of the campaign — the work was about closing the remaining parity gaps, and
+this outcome was not expected to be reachable. It is a bonus on top of the parity work.
+
+| cell | median paired | pos/48 | p | SharpCoreDB ops/s | SQLite ops/s |
+|---|---:|---:|---:|---:|---:|
+| INSERT | **1.090x** | 42/48 | < 0.0001 | 424,982 / 471,565 | 402,374 / 427,309 |
+| READ | **1.495x** | 43/48 | < 0.0001 | 344,785 / 350,421 | 227,440 / 239,431 |
+| UPDATE | **1.451x** | 38/48 | 0.0001 | 1,131,349 / 1,149,583 | 761,643 / 813,444 |
+| DELETE | 1.197x | 25/48 | 0.89 | 1,061,830 / 1,232,635 | 979,518 / 1,055,910 |
+
+- **Run:** quiet gate QUIET, 2×24-rep `--pk-default`, archives `pk_default_20261218_173237.json`,
+  `..._173305.json`, 48 pooled reps. **DELETE** is ahead on the point estimate but not yet statistically
+  significant (p = 0.89); INSERT, READ and UPDATE clear the pooled-rep rule of §0.2 / deep-dive §0.2.
+- **What closed the READ gap:** the append-only record read cache (`Storage.RecordReadCache.cs`), a
+  generation-invalidated cache of raw table-file pages consulted by `ReadBytesFrom` — a point read no longer
+  pays one `RandomAccess.Read` per record. The INSERT drop the cache first caused (0.945x) was root-caused to
+  `ConcurrentDictionary.IsEmpty` acquiring every lock on the buffered per-record `AppendBytes` path and fixed
+  with one `volatile bool` guard. Details: `SQL_UPDATE_PARITY_DEEP_DIVE.md` §0.4, WORKLOG session 134.
+- **Same-session A/B vs `de339746`** (6 pairs, engine ops): READ +50.2 % (6/6 pairs), INSERT equal (median pair
+  ratio 1.02), UPDATE +19.3 %, DELETE cell 0.958x → 1.014x. Cross-session absolute ops/s are not comparable
+  (box drift); the interleaved A/B is the claim.
+- **Chart:** [`sharpcoredb-pk-default-prev-vs-curr-2026-12-18.png`](sharpcoredb-pk-default-prev-vs-curr-2026-12-18.png).
+  **Tests:** core suite 5,551 / 0 failed / 0 errors / 1 skipped (522.0 s); `RecordReadCacheTests` 9/9.
+

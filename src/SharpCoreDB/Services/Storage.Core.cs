@@ -68,6 +68,18 @@ public partial class Storage : IStorage
     /// <param name="key">The encryption key.</param>
     /// <param name="config">Optional database configuration.</param>
     /// <param name="pageCache">Optional page cache for high-performance caching.</param>
+    public Storage(ICryptoService crypto, byte[] key, DatabaseConfig? config = null, PageCache? pageCache = null)
+        : this(crypto, key, config, pageCache, enableRecordReadCache: false)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="Storage"/> class, optionally enabling the record read cache.
+    /// </summary>
+    /// <param name="crypto">The crypto service.</param>
+    /// <param name="key">The encryption key.</param>
+    /// <param name="config">Optional database configuration.</param>
+    /// <param name="pageCache">Optional page cache for high-performance caching.</param>
     /// <param name="enableRecordReadCache">
     /// Whether point reads may be served from the record page cache (see Storage.RecordReadCache.cs). The
     /// database passes true for a writable handle only: a read-only handle can live beside a writer in the
@@ -76,9 +88,9 @@ public partial class Storage : IStorage
     public Storage(
         ICryptoService crypto,
         byte[] key,
-        DatabaseConfig? config = null,
-        PageCache? pageCache = null,
-        bool enableRecordReadCache = false)
+        DatabaseConfig? config,
+        PageCache? pageCache,
+        bool enableRecordReadCache)
     {
         this.crypto = crypto;
         this.key = key;

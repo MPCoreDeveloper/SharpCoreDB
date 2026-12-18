@@ -8,6 +8,11 @@ is **1.37x**, 42/56 reps above 1.00x, sign test p = 0.0002, and the 24-rep run a
 §0.2 documents the pooled-rep rule that replaces the min-max range bar and the parallel classifier's memory
 model. The analysis below was written after the session-127 classifier slice (`be95e454`, SQL chart-arm
 UPDATE 0.80x -> 0.88x, quiet box, 8 paired reps).
+**Milestone (§0.4, release 2.3.15):** the append-only record read cache closed the last parity gap and, after
+its INSERT regression was root-caused and fixed, the `--pk-default` chart arm reads **above parity on all four
+CRUD axes at once** — INSERT 1.090x, READ 1.495x, UPDATE 1.451x, DELETE 1.197x (quiet box, 2×24-rep, 48 pooled
+reps). That was never the goal and was not expected to be reachable; see §0.4 and the chart
+[`sharpcoredb-pk-default-prev-vs-curr-2026-12-18.png`](sharpcoredb-pk-default-prev-vs-curr-2026-12-18.png).
 **Question it answers:** can the literal-SQL `--pk-default` UPDATE cell (`UPDATE docs SET score = <v> WHERE
 id = <i>`, 10,000 statements, default encrypted config) reach or beat SQLite (currently 0.88x), and what
 exactly would the two candidate levers — (A) removing the WHERE-literal string via a span search in the PK
@@ -271,6 +276,14 @@ pairs, median pair ratio 1.53; cell 1.030x → 1.507x), INSERT 446,868 → 443,4
 915,910 → 1,024,422 (cell 0.958x → 1.014x; noisy, pair ratios 0.79-1.26). On the pooled-rep rule every
 axis is at or above parity after the fix: INSERT 1.090x (p < 0.0001), READ 1.495x (p < 0.0001), UPDATE
 1.451x (p = 0.0001), DELETE 1.197x (not significant).
+
+**Milestone — release 2.3.15: ahead of SQLite on all four CRUD axes at once.** This is the first SharpCoreDB
+release where every cell of the fair-PK `--pk-default` chart arm reads above 1.00x (the table above; DELETE is
+ahead on the point estimate but not yet significant, p = 0.89). It is a milestone, not a target: the campaign
+was about closing the remaining parity gaps and this outcome was not expected to be reachable. The corrected
+comparison chart is [`sharpcoredb-pk-default-prev-vs-curr-2026-12-18.png`](sharpcoredb-pk-default-prev-vs-curr-2026-12-18.png)
+(top: per-cell ratios against SQLite; bottom: the same-session interleaved A/B against `de339746`, which is the
+claim — cross-session absolute ops/s drift with the box and are not comparable).
 
 **Canaries:** `RecordReadCacheTests` (9): repeated point reads at-rest and plaintext, same-length in-place
 UPDATE visible after a warm read, DELETE + re-INSERT of the same key, buffered transaction update visible

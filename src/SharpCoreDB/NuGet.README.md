@@ -1,8 +1,8 @@
-# SharpCoreDB 2.3.14 — Performance-First Database Engine
+# SharpCoreDB 2.3.15 — Performance-First Database Engine
 
 **High-Performance Embedded AND Networked Database for .NET 11 (C# 15)**
 
-> **This is the 2.3.x release line (current: 2.3.14)** — it targets **net11.0 only** with
+> **This is the 2.3.x release line (current: 2.3.15)** — it targets **net11.0 only** with
 > **C# 15** (`LangVersion=15.0`, GA). The net10.0 / C# 14 packages are the v2.0 stable
 > line, parked on `release/v2.0`. See `docs/net11/UPGRADE.md` for what the .NET 11 line adds.
 
@@ -19,7 +19,20 @@ SharpCoreDB is a modern, encrypted, file-based database engine with SQL support,
 The 2.3 line is what a database studio actually needs from the engine. Everything below is released on
 NuGet.org; the per-version notes live in `docs/CHANGELOG.md`.
 
-- **2.3.14 — performance, SQLite compatibility and security.** The two published security advisories are closed
+- **2.3.15 — milestone: ahead of SQLite on all four CRUD axes of the fair-PK `--pk-default` chart arm.** The
+  append-only record read cache (`Storage.RecordReadCache.cs`: generation-invalidated table-file pages, ciphertext
+  pages, pooled buffers, writable handles only) answers a point-read record from a cached page instead of one
+  `RandomAccess.Read` per record, and the INSERT regression it first caused (`ConcurrentDictionary.IsEmpty`
+  acquiring every lock on the buffered per-record `AppendBytes` path) was fixed with one `volatile bool` guard.
+  Quiet box, 2×24-rep, 48 pooled reps: INSERT **1.090x** (42/48, p < 0.0001), READ **1.495x** (43/48,
+  p < 0.0001), UPDATE **1.451x** (38/48, p = 0.0001), DELETE 1.197x (25/48, p = 0.89 — ahead on the point
+  estimate, not yet significant). The milestone was never the goal and was not expected to be reachable.
+- **2.3.14 — fair-PK CRUD parity and a DROP TABLE handle fix.** DELETE without a payload decrypt (PK B-tree
+  position + length-prefix proof), one-lock contiguous UPDATE commit, the PK point-lookup READ fast path (single
+  pread, memoised header probe, no per-read closure), the uniform-slot tombstone commit, the literal-SQL UPDATE
+  classifier's span fast paths, the `DROP TABLE` handle fix, the `DatabaseProbe` JSON prefix fix (#768), and the
+  fair SQLite INSERT/READ harness arms.
+- **2.3.13 — performance, SQLite compatibility and security.** The two published security advisories are closed
   (a single-file database created with a password is encrypted and a plaintext `.scdb` is refused when a password is
   supplied; the ADO.NET instance pool is keyed by database path and exact password), the strict parser refuses SQL it
   cannot read (#685), and SQLite parity reaches scalar functions, `CASE`, `NOT EXISTS`, `group_concat`, correlated
@@ -419,16 +432,16 @@ db.Flush(); // Persist to disk
 ## 📦 Installation
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.14
+dotnet add package SharpCoreDB --version 2.3.15
 ```
 
 **Optional companion packages:**
 
 ```bash
-dotnet add package SharpCoreDB.Functional --version 2.3.14
-dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.14
-dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.14
-dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.14
+dotnet add package SharpCoreDB.Functional --version 2.3.15
+dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.15
+dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.15
+dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.15
 ```
 
 ## 🔄 Upgrading from v1.9
@@ -456,10 +469,10 @@ We welcome contributions! Check the repository for contribution guidelines.
 
 ---
 
-**Latest Version:** 2.3.14 (December 2026)  
+**Latest Version:** 2.3.15 (December 2026)  
 **Target:** .NET 11 GA / C# 15 (GA)  
-**Tests:** core suite 5,216 / 0 failed / 0 errors / 1 skipped (2026-12-17) · full CI suites run on release  
-**Status:** ✅ Released — 2.3.14 (net11.0-only performance line)  
+**Tests:** core suite 5,551 / 0 failed / 0 errors / 1 skipped (2026-12-18) · full CI suites run on release  
+**Status:** ✅ Released — 2.3.15 (net11.0-only performance line)  
 **Versioning:** SharpCoreDB now uses 4-part versions (`n.n.n.n`).
 
 

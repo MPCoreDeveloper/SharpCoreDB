@@ -370,3 +370,18 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   (25/48, p = 0.89). A/B vs master `de339746` (6 pairs): engine ops READ +50.2 %, INSERT equal (median pair
   ratio 1.02), UPDATE +19.3 %, DELETE cell 0.958x -> 1.014x. Core suite 5,551 / 0 failed / 0 errors /
   1 skipped; canary 9/9; merged to master. Details: deep-dive 0.4, WORKLOG session 134 follow-up.
+- 2026-12-18 (session 135): **release 2.3.15 version bump — milestone: ahead of SQLite on all four CRUD axes.**
+  All 28 packable projects + `Directory.Packages.props` move 2.3.14 -> 2.3.15; core PackageValidation baseline
+  advances 2.3.13 -> 2.3.14 (published on NuGet); docs/CHANGELOG gains `[2.3.15]` (Added record read cache,
+  Fixed INSERT regression, Changed milestone numbers, Documentation, Testing); README banner + what is new +
+  version bullets + chart link, ROADMAP, PROJECT_STATUS, FEATURE_MATRIX, INDEX, AGENTS, SCDMS, TOOL_AUTHORS,
+  NET11_C15_AUDIT release-bump note, deep-dive status + 0.4 milestone paragraph, CRUD review section 9, the
+  NuGet READMEs and the docs package snippets move to 2.3.15. Milestone recorded in all of them: for the first
+  time every CRUD cell of the fair-PK `--pk-default` chart arm reads above parity (INSERT 1.090x, READ 1.495x,
+  UPDATE 1.451x, DELETE 1.197x; quiet box, 2x24-rep, 48 pooled reps) — never a target, a bonus on top of the
+  parity work. No runtime code changed in the bump; core suite 5,551 / 0 failed / 0 errors / 1 skipped (session
+  134) stands; DocumentationConsistencyTests 9 / 0; build SharpCoreDB.CI.slnf -c Release 0 errors; clean pack
+  validates against 2.3.14. The first pack against 2.3.14 flagged CP0002 on `Storage`'s constructor (session
+  134 had added the optional `enableRecordReadCache` parameter to the 4-param public signature); fixed by
+  restoring the 4-param overload and adding the 5-param overload, then re-pack (ApiCompat green). Targeted
+  regression set on the rebuilt binary: 20 classes **158/158**; DocumentationConsistencyTests 9 / 0.

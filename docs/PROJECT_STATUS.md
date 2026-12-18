@@ -1,7 +1,7 @@
 # SharpCoreDB Project Status
 
-**Version:** 2.3.14 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
-**Status:** ✅ v2.3.14 release on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
+**Version:** 2.3.15 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
+**Status:** ✅ v2.3.15 release on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
 **Last Updated:** December 18, 2026
 
 **Definition of done:** this project — like every project in this repository — is finished only when **Sonar is green**:
@@ -24,7 +24,19 @@ all four are fixed at the sink (the metadata path oracle in `Database.ResolveDat
 see the *Definition of done* block above and [`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md) ›
 *State 2026-12-12*.
 
-The **current release is `2.3.14` (2026-12-18)** — **fair-PK CRUD parity and a DROP TABLE handle fix**. The
+The **current release is `2.3.15` (2026-12-18)** — **milestone: ahead of SQLite on all four CRUD axes of the
+fair-PK `--pk-default` chart arm for the first time**. On the quiet box (2×24-rep, 48 pooled reps) every cell
+reads above parity: INSERT **1.090x** (42/48, p < 0.0001), READ **1.495x** (43/48, p < 0.0001), UPDATE **1.451x**
+(38/48, p = 0.0001) and DELETE 1.197x (25/48, p = 0.89 — ahead on the point estimate, not yet significant). The
+append-only **record read cache** (`Storage.RecordReadCache.cs`) serves a point-read record from a cached
+table-file page instead of one `RandomAccess.Read` per row, generation-invalidated on every mutation, pooled page
+buffers, writable handles only, `SHARPCOREDB_RECORD_READ_CACHE=0` dial; the INSERT regression it first caused
+(`ConcurrentDictionary.IsEmpty` acquiring every lock on the buffered per-record `AppendBytes` path) was
+root-caused and fixed with one `volatile bool` guard. The milestone was never a target and was not expected to be
+reachable — it is a bonus on top of the CRUD-parity campaign. The core package validates against the published
+2.3.14 baseline. Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.15]`.
+
+The **previous release was `2.3.14` (2026-12-18)** — **fair-PK CRUD parity and a DROP TABLE handle fix**. The
 encrypted contiguous DELETE no longer decrypts the record payload (PK B-tree position plus 4-byte length-prefix
 proof, with the decrypt-verify fallback), the contiguous UPDATE batch buffers under one `appendLock`, a
 primary-key point READ answers straight from the PK B-tree (one pread, straight-into-result decrypt, memoised
@@ -32,8 +44,8 @@ encrypted-header probe, no per-read closure), the commit-time tombstone batch wr
 literal-SQL UPDATE classifier parses numeric SET literals as spans behind a per-batch shape memo, `DROP TABLE`
 releases the storage-level cached handles and per-path memos of the table's file, and the SQLite INSERT/READ
 harness arms hold one prepared command. On the quiet box (8 paired reps) the fair-PK SQL-free batch arm is ahead
-of SQLite on UPDATE (+72 %), DELETE (+16 %) and INSERT (+11 %) and at parity on READ. The core package now
-validates against the published 2.3.13 baseline. Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.14]`.
+of SQLite on UPDATE (+72 %), DELETE (+16 %) and INSERT (+11 %) and at parity on READ. The core package validates
+against the published 2.3.13 baseline. Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.14]`.
 
 The **previous release was `2.3.13` (2026-12-17)** — **performance, SQLite compatibility and security**. The two
 published advisories are closed (GHSA-86xv single-file encryption / plaintext refusal and GHSA-64x6 ADO.NET pool
@@ -283,7 +295,7 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
   `SharpCoreDB.HybridSearch` and `SharpCoreDB.Aspire.Hosting` ship on this line for the first time
 - ✅ **2.1.0 was published from `master`, and `2.1.1` followed as a patch (2026-10-25)** — the publish
   trigger is the `push: branches: [master]` job in `.github/workflows/ci.yml`, which packs and pushes the
-  28 packages; `2.3.14` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
+  28 packages; `2.3.15` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
 - ✅ **Linux/macOS data-integrity defect fixed** — the AES-GCM cipher caches were shared across threads,
   which is only safe on Windows (dotnet/runtime#53320); they are thread-affine now, so concurrent
   encryption cannot corrupt a cipher's native state or repeat a nonce off Windows

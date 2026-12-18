@@ -1,6 +1,6 @@
-# SharpCoreDB.Provider.Sync 2.3.14
+# SharpCoreDB.Provider.Sync 2.3.15
 
-> Current package version **2.3.14**; the release notes below describe the version they name.
+> Current package version **2.3.15**; the release notes below describe the version they name.
 **Dotmim.Sync Provider for SharpCoreDB**
 
 Bidirectional synchronization with SQL Server, PostgreSQL, MySQL, and SQLite - Phase 10.1 complete with enterprise conflict resolution.

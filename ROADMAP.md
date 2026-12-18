@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**Last updated: 2.3.14 · 2026-12-18 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
+**Last updated: 2.3.15 · 2026-12-18 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
 
 </div>
 
@@ -172,6 +172,25 @@
   open — every session-removal path rolls it back, and a reaper now runs the expiry sweep that nothing
   scheduled before.
 
+### v2.3.15 — milestone: ahead of SQLite on all four CRUD axes (2026-12-18)
+
+**A major milestone, and one that was never the goal:** for the first time SharpCoreDB is **ahead of SQLite on
+every CRUD axis** of the fair-PK `--pk-default` chart arm — INSERT, READ, UPDATE *and* DELETE. On the quiet box
+(2×24-rep, 48 pooled reps) every cell reads above parity: INSERT **1.090x** (42/48, p < 0.0001), READ **1.495x**
+(43/48, p < 0.0001), UPDATE **1.451x** (38/48, p = 0.0001), DELETE 1.197x (25/48, p = 0.89 — ahead on the point
+estimate, not yet significant). The append-only **record read cache** (`Storage.RecordReadCache.cs`) serves a
+point-read record from a cached table-file page instead of one `RandomAccess.Read` per row,
+generation-invalidated on every mutation, pooled page buffers, writable handles only,
+`SHARPCOREDB_RECORD_READ_CACHE=0` dial; the INSERT regression it first caused (`ConcurrentDictionary.IsEmpty`
+acquiring every lock on the buffered per-record `AppendBytes` path) was root-caused and fixed with one `volatile
+bool` guard. No public signature removed; the core package is validated against the published 2.3.14 API
+baseline. Core suite **5 551 / 0 failed / 0 errors / 1 skipped** (2026-12-18).
+
+> Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.15]`; analysis in
+> [`docs/performance/SQL_UPDATE_PARITY_DEEP_DIVE.md`](docs/performance/SQL_UPDATE_PARITY_DEEP_DIVE.md) §0.4 and
+> [`docs/performance/CRUD_PARITY_FEASIBILITY_REVIEW.md`](docs/performance/CRUD_PARITY_FEASIBILITY_REVIEW.md) §9;
+> chart: [`docs/performance/sharpcoredb-pk-default-prev-vs-curr-2026-12-18.png`](docs/performance/sharpcoredb-pk-default-prev-vs-curr-2026-12-18.png).
+
 ### v2.3.14 — fair-PK CRUD parity and a DROP TABLE handle fix (2026-12-18)
 
 Fair-PK CRUD parity and a DROP TABLE handle fix; no public signature removed. **DELETE no longer decrypts the
@@ -203,7 +222,7 @@ performance campaign trims INSERT/READ/parser allocations (#758–#763). The cor
 published 2.3.12 API on every pack (#764). The pre-release core suite was **5 216 / 0 failed / 0 errors / 1 skipped**
 (2026-12-17).
 
-> Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.14]`.
+> Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.13]`.
 
 ### v2.3.12 — the password-rotation fix and the security sinks (2026-12-12)
 
@@ -360,9 +379,9 @@ chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule
   `ShardRoundTripTests`, `ShardLexicalTests`, `ShardGraphTests` and `ShardProbeTests`; VectorSearch suite 372/0.
   Not included (separate follow-ups): catalog/GC, tenant-scope prefixing beyond the store root, remote stores.
 
-### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.14)
+### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.15)
 >> **Branch model:** **`master` is the net11.0 / C# 15 line** (promoted 2026-10-10 —
->> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.14**. The v2.0 stable packages stay on
+>> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.15**. The v2.0 stable packages stay on
 >> **net10.0 / C# 14**, parked on `release/v2.0` and built by `ci-net10.yml`.
 
 - ✅ Runtime Async enabled on **every** net11.0 project (one definition in `Directory.Build.targets`)

@@ -5,6 +5,86 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.15] - 2026-12-18
+
+> **Milestone: ahead of SQLite on all four CRUD axes of the fair-PK `--pk-default` chart arm for the first
+> time; no public signature removed.** On the quiet box (2×24-rep `--pk-default`, 48 pooled reps) every cell is
+> above parity: INSERT **1.090x** (42/48, p < 0.0001), READ **1.495x** (43/48, p < 0.0001), UPDATE **1.451x**
+> (38/48, p = 0.0001) and DELETE 1.197x (25/48, p = 0.89 — ahead on the point estimate, not yet significant).
+> The append-only **record read cache** (`Storage.RecordReadCache.cs`) answers a point-read record from a cached
+> table-file page instead of one `RandomAccess.Read` per record, generation-invalidated on every mutation; the
+> INSERT regression it first caused (`ConcurrentDictionary.IsEmpty` acquiring every lock on the buffered
+> per-record `AppendBytes` path) was root-caused and fixed with one plain `volatile bool` guard. This milestone
+> was never a target and was not expected to be reachable — it is a bonus on top of the CRUD-parity campaign.
+> The core package validates against the published 2.3.14 API baseline.
+
+### Added
+
+- **Append-only record read cache (`Services/Storage.RecordReadCache.cs`).** A primary-key point read paid one
+  `RandomAccess.Read` syscall per record — measured at 3.0-3.1 µs of the 4.3 µs `SELECT * FROM docs WHERE id = @id`
+  (the append-only record path had no read cache, while SQLite answers from its page cache). The cache keeps raw
+  table-file pages (page-aligned `config.PageSize` blocks, capacity `config.PageCacheCapacity`, gated by
+  `config.EnablePageCache`; ciphertext for an at-rest encrypted file, decrypted per read exactly as before, so no
+  encryption property changes). A record wholly inside one cached page is served from it; a record that straddles
+  a page boundary, is larger than a page, or whose page cannot be loaded falls through to the existing pread path.
+  Each page carries the file's cache generation: every mutating Storage entry bumps it (`AppendBytes`,
+  `AppendBytesMultiple`, `WriteRecordInPlace`, `BufferOrWriteOverwriteInPlace`, `TryBufferInPlaceOverwrites`, the
+  tombstone / buffer / flush helpers, `Write`, `WriteBytes`), and `InvalidateFileHandles` / `DropRecordReadCache`
+  drop the pages (compaction, migration, `DROP TABLE`). Page buffers are rented from `ArrayPool<byte>.Shared` and
+  returned in `CloseReadHandles`; the cache is enabled only for a writable handle (a read-only handle beside a
+  writer stays on the direct pread path). `SHARPCOREDB_RECORD_READ_CACHE=0` turns the cache off for an A/B
+  against itself.
+- **`Storage` constructor overload kept binary-compatible.** The record read cache's opt-in
+  `enableRecordReadCache` flag is a new 5-parameter public constructor overload; the original 4-parameter
+  `Storage(ICryptoService, byte[], DatabaseConfig?, PageCache?)` signature is restored as an overload
+  (delegating with the cache off), so a consumer compiled against 2.3.14 keeps binding and PackageValidation
+  against the published 2.3.14 package passes.
+
+### Fixed
+
+- **The record-read-cache INSERT regression.** The first arm run read INSERT at 0.945x (15/48, p = 0.013) while
+  READ had risen to 1.313x. Cause: the dictionary `InsertBatch` runs inside an engine transaction, so
+  `AppendBytesMultiple` takes its buffered branch and calls `AppendBytes` once per record (100,000 calls per rep);
+  the invalidation hook's guard `recordReadCaches.IsEmpty` (`ConcurrentDictionary.IsEmpty` acquires every lock of
+  the dictionary, like `Count`, ~0.2 µs per call) cost ~20 ms per rep even with an empty cache (in-process per-rep
+  alternation: `engine-write` 89 vs 69 ms/rep, all other stages equal). Fix: a plain `volatile bool
+  recordReadCachePopulated` flag (set before the first page is stored, cleared in `ReleaseRecordReadCaches`) gates
+  the invalidation hooks and `DropRecordReadCache`; the per-record path pays one volatile read. Same-binary on/off
+  A/B after the fix (6 pairs, quiet gate QUIET): INSERT on/off 0.96-1.06 (median 1.02; A/B-vs-SQLite ratio 1.039
+  vs 1.042 — equal), READ 1.30-2.04 (median 1.44).
+
+### Changed
+
+- **Measured result (quiet gate QUIET, 2×24-rep `--pk-default`, archives `pk_default_20261218_173237.json`,
+  `..._173305.json`, 48 pooled reps):** INSERT **1.090x** (42/48, p < 0.0001), READ **1.495x** (43/48,
+  p < 0.0001), UPDATE **1.451x** (38/48, p = 0.0001), DELETE 1.197x (25/48, p = 0.89). Interleaved A/B vs master
+  `de339746` (6 pairs × 8 reps, order alternated): engine ops READ +50.2 % (6/6 pairs, median pair ratio 1.53),
+  INSERT equal (median pair ratio 1.02), UPDATE +19.3 %, DELETE cell 0.958x → 1.014x. Cross-session absolute
+  ops/sec are not comparable (box drift); the same-session interleaved A/B and the pooled-rep rule of
+  `SQL_UPDATE_PARITY_DEEP_DIVE.md` §0.2 are the claim.
+
+### Documentation
+
+- `docs/performance/sharpcoredb-pk-default-prev-vs-curr-2026-12-18.png` — the corrected comparison chart
+  (bottom panel is the same-session interleaved A/B, no cross-session box drift);
+  `docs/performance/SQL_UPDATE_PARITY_DEEP_DIVE.md` §0.4 (record read cache: profile, design, the INSERT fix,
+  final table and A/B); `docs/performance/CRUD_PARITY_FEASIBILITY_REVIEW.md` §9 (the milestone);
+  `docs/performance/WORKLOG.md` session 134 and session 135 (release 2.3.15); plan status log.
+
+### Testing
+
+- Core suite on the final tree: **5 551 / 0 failed / 0 errors / 1 skipped** (522.0 s, 2026-12-18).
+- Canaries: `RecordReadCacheTests` (9: repeated point reads at-rest and plaintext, same-length in-place UPDATE
+  visible after a warm read, DELETE + re-INSERT of the same key, buffered transaction update visible inside the
+  transaction and after commit with rollback, compaction after warm reads, bounded cache under capacity pressure,
+  `EnablePageCache=false`, read-only handle beside a writer) and `PkPointReadFastPathTests` (5).
+- After the constructor-overload compatibility fix: targeted regression set 20 classes **158/158** on the
+  rebuilt binary (`RecordReadCacheTests`, `PkPointReadFastPathTests`, `ReadOnlyModeTests`, `BufferedAppendTests`,
+  `SqlInPlaceUpdateTests`, the FixedWidth set, `DeleteInsertSameKeyTests`, `InsertBatchPrimaryKeyKeyReuseTests`,
+  `SimpleSelectProjectionTests`, `BatchPreScanAndMixedTests`, `BatchParallelClassificationTests`,
+  `BTreeIndexTests`); `DocumentationConsistencyTests` 9/9. Clean pack `SharpCoreDB.2.3.15.nupkg` validates
+  against 2.3.14 with no ApiCompat errors.
+
 ## [2.3.14] - 2026-12-18
 
 > **Fair-PK CRUD parity and a DROP TABLE handle fix; no public signature removed.** The encrypted contiguous

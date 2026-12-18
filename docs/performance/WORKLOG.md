@@ -7930,3 +7930,42 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   median pair ratio 1.53), INSERT equal (median pair ratio 1.02), UPDATE +19.3 %, DELETE cell 0.958x ->
   1.014x. Final tests: core suite 5,551 / 0 failed / 0 errors / 1 skipped (522.0 s); canaries
   `RecordReadCacheTests` 9/9 and `PkPointReadFastPathTests` 5/5. Branch merged to master.
+
+### 2026-12-18 (session 135) - release 2.3.15: milestone — ahead of SQLite on all four CRUD axes
+
+- Session: 135 (owner-authorized release bump, owner present). **Milestone recorded in the docs and the
+  release**: for the first time every CRUD cell of the fair-PK `--pk-default` chart arm reads above parity in
+  one release — INSERT **1.090x** (42/48, p < 0.0001), READ **1.495x** (43/48, p < 0.0001), UPDATE **1.451x**
+  (38/48, p = 0.0001), DELETE 1.197x (25/48, p = 0.89 — ahead on the point estimate, not yet significant);
+  quiet gate QUIET, 2x24-rep, archives `pk_default_20261218_173237.json`, `..._173305.json`, 48 pooled reps.
+  **A major milestone that was never the goal** — the campaign was about closing the remaining parity gaps and
+  this outcome was not expected to be reachable; it is a bonus on top of the parity work.
+- Version metadata: the 28 packable projects and `Directory.Packages.props` move 2.3.14 -> 2.3.15
+  (AssemblyVersion stays 2.3.0.0, FileVersion 2.3.15.0, informational version carries the commit).
+  PackageValidation on the core package advances its baseline from 2.3.13 to the published 2.3.14, so the
+  2.3.15 pack validates against the current NuGet release.
+- Docs moved to 2.3.15 (current-version mentions replaced; historical references left as they are):
+  CHANGELOG gains `[2.3.15] - 2026-12-18` (summary block with the milestone, Added: append-only record read
+  cache, Fixed: the `ConcurrentDictionary.IsEmpty` INSERT regression, Changed: milestone numbers + same-session
+  A/B, Documentation, Testing); README banner (milestone lead) + what changed bullets + "What's new in v2.3.15
+  (current release)" (v2.3.14 becomes a dated section) + suite count 5 551 + package snippets + chart link;
+  ROADMAP (Last updated 2.3.15, new v2.3.15 section, v2.3.13 notes link fixed); PROJECT_STATUS (version,
+  current/previous release paragraphs, suite-independent 5,551 noted); FEATURE_MATRIX (header, release
+  paragraph split 2.3.15 / 2.3.14, test count 5 551 at 2026-12-18); INDEX (status, changelog pointer, roadmap
+  version); AGENTS, docs/README, SCDMS, TOOL_AUTHORS, the NuGet READMEs (core: new 2.3.15 bullet, 2.3.14
+  mislabelled 2.3.13 bullet fixed and real 2.3.14 bullet added, 5,551 footer) and the docs package snippets.
+  Performance docs: `SQL_UPDATE_PARITY_DEEP_DIVE.md` status header + §0.4 milestone paragraph (chart link),
+  `CRUD_PARITY_FEASIBILITY_REVIEW.md` §9 (milestone table, A/B, caveats), plan status log (this entry),
+  `NET11_C15_AUDIT.md` release-bump 2.3.15 note, WORKLOG (this session).
+- Verified: `dotnet build SharpCoreDB.CI.slnf -c Release` 0 errors; first clean `dotnet pack -c Release
+  src/SharpCoreDB/SharpCoreDB.csproj` against the 2.3.14 baseline failed CP0002 on `Storage`'s constructor
+  (session 134 had added the optional `enableRecordReadCache` parameter to the 4-param public signature, a
+  binary break). Fixed in this session: the original 4-param `Storage(ICryptoService, byte[], DatabaseConfig?,
+  PageCache?)` constructor is restored as an overload (delegating with the cache off) and the 5-param overload
+  carries `enableRecordReadCache` (additive); re-pack produced SharpCoreDB.2.3.15.nupkg with no ApiCompat
+  errors against 2.3.14. `DocumentationConsistencyTests` 9 / 0; canaries `RecordReadCacheTests` 9/9 and
+  `PkPointReadFastPathTests` 5/5 on the rebuilt binary; targeted regression set 20 classes **158/158**; core
+  suite 5,551 / 0 failed / 0 errors / 1 skipped (session 134; the overload change is additive and the 4-param
+  path delegates to the same body with the cache off). Pushed to `origin/master`.
+- Also produced for the owner: an English LinkedIn promo post with the corrected chart
+  (`docs/performance/sharpcoredb-pk-default-prev-vs-curr-2026-12-18.png`) to celebrate the milestone.
