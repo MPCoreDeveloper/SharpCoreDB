@@ -166,6 +166,7 @@ and password change, single-file parity, the dependency policy and the projectio
 - `performance/NET11_C15_PERFORMANCE_PLAN.md` — ⭐ **.NET 11 GA / C# 15 performance plan** (measured per-stage costs, the refuted-dial list, the UPDATE-mode blocker, phases P0–P3 and the zero-regression rails)
 - `performance/CRUD_PARITY_PLAN.md` — draft plan to reach SQLite parity on fair-PK CRUD (phase 0 measurement first, 4–5 day critical path, 8–12 day ceiling)
 - `performance/CRUD_PARITY_FEASIBILITY_REVIEW.md` — read-only feasibility evidence against the plan (existing harness arms: SQL-free UPDATE already 1.30× SQLite encrypted, DELETE 0.83× with a 1.47× at-rest tax, second flush 0.0 ms)
+- `performance/SQL_UPDATE_PARITY_DEEP_DIVE.md` — deep dive on the two remaining levers for the literal-SQL UPDATE cell: (A) dropping the WHERE-literal string / B-tree span search, (B) parallel classification of large batches, (C) wrapper-pass streamlining — yields, design, risks, test plan
 
 ## 7c. Lexical & hybrid search (2.1.0)
 

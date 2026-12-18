@@ -7546,3 +7546,29 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
 - Full suite on the final binary: 5,252 total (the three new classifier canaries included), 0 failed,
   0 errors, 1 skipped (371 s).
 
+
+### 2026-12-18 (session 128) - deep-dive report: SQL-UPDATE parity levers (docs only, no engine change)
+
+- Session: 128 -- the owner is testing/releasing `be95e454` first and asked for a thorough investigation of
+  the two deeper levers named at the end of session 127.
+- New doc: `docs/performance/SQL_UPDATE_PARITY_DEEP_DIVE.md` (referenced from `docs/INDEX.md`).
+- Findings (quiet box, 8 paired reps; SQL UPDATE 13.0-13.2 ms per 10k, SQL-free batch 6.4 ms, SQLite
+  10.8-11.6 ms -> classifier + statement passes ~6.6-6.9 ms = 0.66-0.69 us/statement; gap to SQLite
+  2.4 ms = 0.24 us/statement):
+  - Lever A (no WHERE-literal string / PK B-tree span search): the contiguous UPDATE path does ONE
+    `Index.Search(keys[0])` per batch and reads `keys[i]` only for `IsCanonicalKeyText` (a shape check), so
+    the string removal saves ~0.5-0.8 ms per 10k (~4-6 %; 0.88x -> ~0.92-0.93x) at the cost of changing the
+    shared operation tuple (8+ signatures). Span search in the B-tree only matters for the generic
+    (non-contiguous) path. Not the parity lever.
+  - Lever B (parallel classification of large batches): the only lever that can clear the cell -- classifier
+    6.9 ms -> ~1.2-2.0 ms over 8-12 workers; estimate ~1.0-1.4x SQLite on the SQL arm; design (chunk-local
+    classifications, ordered merge, `BatchOperationList.AddRange`, Prepared identity in merged INSERT
+    buckets, profiler-stamp contention, `tables` read outside `_walLock`), probe-first gate and canary list
+    in the doc.
+  - Lever C (streamline the two wrapper passes; skip classification for mixed-verb batches): ~0.4-0.8 ms per
+    10k (~3-6 %) and a real win on mixed workloads; do before B.
+- Recommendation in the doc: C then B if the literal cell must reach 1.00x; A only as a cleanup; keep the SQL
+  and prepared/SQL-free cells side by side (plan phase 2). Refuted items stay closed (shape cache,
+  NumberStyles tweak).
+- No code changed; temp slope probe removed. Docs only.
+
