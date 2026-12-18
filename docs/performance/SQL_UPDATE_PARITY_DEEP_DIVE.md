@@ -59,7 +59,9 @@ Both levers are implemented on `perf/sql-update-lever-c`; Lever A was not done (
   **1.20x** (0.36-2.13).
 - A pre-existing engine defect was found while writing the mixed-batch canary (reproduced on master
   `07bb8493` and without any batch: a plain `ExecuteSQL` loop): deleting a row by PK and re-inserting the
-  same PK loses every 63rd recycled row. Recorded in `WORKLOG.md` session 130 as a separate follow-up.
+  same PK loses every 63rd recycled row. Recorded in `WORKLOG.md` session 130 as a separate follow-up and
+  **fixed in session 131** (branch `fix/delete-insert-same-key`): the B+ tree insert descent routed a key
+  equal to a separator into the left leaf — see WORKLOG session 131.
 
 ## 1. Where the remaining 2.4 ms per 10,000 statements sits
 

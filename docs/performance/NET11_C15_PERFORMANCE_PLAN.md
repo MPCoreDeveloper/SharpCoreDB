@@ -280,6 +280,6 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   suites; full suite 5,526 / 0 failed / 0 errors / 1 skipped (386.3 s; 5,252 + the 262 tests of the PRs merged
   since session 127 + the 12 new canaries). Pre-existing defect recorded (not this change):
   DELETE + INSERT on the same PK in sequence loses every 63rd recycled row — reproduced on master `07bb8493` and
-  with a plain `ExecuteSQL` loop. **Still open:** the plan's range criterion (16-24 reps or a documented
-  rep-outlier rule), the 63rd-row DELETE+INSERT defect, and the memory-model note for `tables` reads during
-  classification.
+  with a plain `ExecuteSQL` loop; **fixed in session 131** (branch `fix/delete-insert-same-key`, B+ tree insert
+  descent). **Still open:** the plan's range criterion (16-24 reps or a documented rep-outlier rule) and the
+  memory-model note for `tables` reads during classification.

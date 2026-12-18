@@ -7667,8 +7667,9 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   `CREATE TABLE t (id INTEGER PRIMARY KEY, score REAL)`; seed ids 2000..2299; then per X in 2000..2299
   `DELETE FROM t WHERE id = X; INSERT INTO t (id, score) VALUES (X, 42)` (with or without a following
   `UPDATE`) -> 297 of 300 rows remain (ids 2063, 2126, 2189 missing; 700 recycled -> 690, ids 2063+63k).
-  Recorded as a separate follow-up; the large mixed-batch canary keeps its recycled keys below the trigger
-  and says so.
+  Recorded as a separate follow-up and fixed in session 131 on branch `fix/delete-insert-same-key` (the
+  B+ tree insert descent routed a key equal to a separator into the left leaf — WORKLOG session 131); the
+  large mixed-batch canary keeps its recycled keys below the trigger and says so.
 - Tests on the final binary: full core suite (`-trait- Category=Debug/Manual/Performance`): **5,526 /
   0 failed / 0 errors / 1 skipped** (386.3 s) — 5,252 from session 127 plus the suites of the PRs merged
   since (#769-#772, 262 tests: CaseExpressionAstPathTests, CaseExpressionGroupByTests, GlobConditionTests,
@@ -7680,7 +7681,8 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   `WritePathEntryPointCoverageTests` 3, `ExecuteBatchPreparedTests` 5, `StructuredBatchDmlTests` 18.
 - Docs: `SQL_UPDATE_PARITY_DEEP_DIVE.md` status + new §0.1 (outcome table + probe numbers + open points);
   `NET11_C15_PERFORMANCE_PLAN.md` status log (this session).
-- Still open: the plan's range criterion (16-24 reps or a documented rep-outlier rule), the 63rd-row
-  DELETE+INSERT defect, and the `tables` memory-model note for parallel classification (reads, as today,
-  outside `_walLock`; concurrent DDL was and remains outside the dispatcher's contract).
+- Still open: the plan's range criterion (16-24 reps or a documented rep-outlier rule), and the `tables`
+  memory-model note for parallel classification (reads, as today, outside `_walLock`; concurrent DDL was
+  and remains outside the dispatcher's contract). The 63rd-row DELETE+INSERT defect was fixed in session 131
+  (branch `fix/delete-insert-same-key`).
 
