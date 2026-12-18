@@ -262,3 +262,24 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   what is new + version bullets, ROADMAP, PROJECT_STATUS, FEATURE_MATRIX, INDEX, AGENTS, SCDMS, TOOL_AUTHORS, the
   NuGet READMEs and the docs package snippets move to 2.3.14. Core suite on the final tree 5,252 / 0 failed /
   0 errors / 1 skipped (session 127); DocumentationConsistencyTests 9 / 0.
+- 2026-12-18 (session 130): **CRUD-parity follow-up — SQL chart-arm UPDATE levers C and B**
+  (`docs/performance/SQL_UPDATE_PARITY_DEEP_DIVE.md` §0.1, branch `perf/sql-update-lever-c`). Lever C: one
+  leading-verb pre-scan in both batch dispatchers (`PreScanBatchStatements`: SELECT route + schema-change flag,
+  `IsSchemaChangingStart` shared with `IsSchemaChangingCommand`) and the classifier stops at the second statement
+  kind of a mixed batch, releasing its rented buckets. Lever B: `ClassifyBatchStatements` splits into
+  `ClassifyBatchStatementsRange` (the shared loop), `ClassifyBatchStatementsParallel` (`ParallelClassificationThreshold`
+  2,048, 1,024-statement chunks, `Parallel.For` bounded by core count, per-chunk `parse` stamp) and an ordered
+  `MergeClassifications`; `BatchOperationList<T>` gains `AddRange`/`EnsureCapacity`. The temp probe measured the
+  chunked classification at 37-39 % of the sequential wall time (10k statements, 12 cores, 7 rounds; 2,048-statement
+  chunks 58 %), clearing the deep-dive's 40 % gate. Quiet box (`quiet-machine.ps1` VERDICT QUIET), `--pk-default`
+  8 paired reps: UPDATE paired ratio **1.40x** (0.59-2.46, SQL median 1,163,670 ops/s vs SQLite 829,551) and
+  **1.29x** (0.55-2.09, 1,013,232 vs 809,618); 16 reps: 1.05x (0.42-1.89). The cell is above 1.00x in every
+  post-Lever-B run (pre: 0.88-0.89x session 127; 1.07x / 0.89x with Lever C only); the per-rep range still
+  straddles 1.00x. `--pk-default-batch` 8 reps: SQL-free batch UPDATE **1.96x** (0.48-2.31), SQL arm inside it
+  1.20x (0.36-2.13). Canaries: `BatchPreScanAndMixedTests` (6) + `BatchParallelClassificationTests` (6) + the batch
+  suites; full suite 5,526 / 0 failed / 0 errors / 1 skipped (386.3 s; 5,252 + the 262 tests of the PRs merged
+  since session 127 + the 12 new canaries). Pre-existing defect recorded (not this change):
+  DELETE + INSERT on the same PK in sequence loses every 63rd recycled row — reproduced on master `07bb8493` and
+  with a plain `ExecuteSQL` loop; **fixed in session 131** (branch `fix/delete-insert-same-key`, B+ tree insert
+  descent). **Still open:** the plan's range criterion (16-24 reps or a documented rep-outlier rule) and the
+  memory-model note for `tables` reads during classification.

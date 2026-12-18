@@ -1,7 +1,11 @@
 # SQL chart-arm UPDATE parity — deep dive (the two remaining levers)
 
-**Status:** analysis only — no engine change. Written after the session-127 classifier slice
-(`be95e454`, SQL chart-arm UPDATE 0.80x -> 0.88x, quiet box, 8 paired reps).
+**Status:** both recommended levers implemented (session 130, branch `perf/sql-update-lever-c`) — see §0.1
+for the outcome: Lever C (pre-scan fold + mixed-batch early stop) measured inside the per-rep noise band on
+the SQL arm, Lever B (chunked parallel classification) took the literal-SQL `--pk-default` UPDATE cell from
+0.88x to 1.40x / 1.29x (8 paired reps) and 1.05x on a 16-rep run; the plan's "range does not straddle 1.00x"
+bar is still open. The analysis below was written after the session-127 classifier slice (`be95e454`, SQL
+chart-arm UPDATE 0.80x -> 0.88x, quiet box, 8 paired reps).
 **Question it answers:** can the literal-SQL `--pk-default` UPDATE cell (`UPDATE docs SET score = <v> WHERE
 id = <i>`, 10,000 statements, default encrypted config) reach or beat SQLite (currently 0.88x), and what
 exactly would the two candidate levers — (A) removing the WHERE-literal string via a span search in the PK
@@ -25,6 +29,39 @@ it only matters if the literal SQL cell itself must also be >= 1.00x.
 Recommendation: **C, then B** if the literal cell must reach 1.00x. A pays only ~4-6 % and touches a
 contract shared by 8+ signatures; the span search in the B-tree is relevant to random-order (non-contiguous)
 UPDATE batches, not to this benchmark shape.
+
+### 0.1 Outcome (session 130)
+
+Both levers are implemented on `perf/sql-update-lever-c`; Lever A was not done (cleanup only, as ranked).
+
+| Step | Quiet-box `--pk-default` UPDATE paired ratio (8 reps) | SQL median ops/s | Archive |
+|---|---|---|---|
+| session 127 (before either lever) | 0.89x (0.56-1.65) / 0.88x (0.58-1.53) | 769,805 / 759,555 | `pk_default_20261218_082754.json`, `..._082941.json` |
+| **Lever C only** (pre-scan fold + mixed early stop) | 1.07x (0.74-1.72) / 0.89x (0.59-1.62) | 772,976 / 726,628 | `pk_default_20261218_113902.json`, `..._113915.json` |
+| **Lever C + B** (chunked parallel classification) | **1.40x (0.59-2.46)** / **1.29x (0.55-2.09)** | 1,163,670 / 1,013,232 | `pk_default_20261218_114651.json`, `..._114703.json` |
+| Lever C + B, 16 reps | 1.05x (0.42-1.89) | 845,351 | `pk_default_20261218_115310.json` |
+
+- **Lever C measured inside the noise band** (1.07x / 0.89x). Its real saving is one span pass over 10,000
+  statements (~1-2 %): the disabled profiler's `Stamp()` is ~ns work, and the 0.9 ms / 10,000 calls in §1 was
+  the profiler-enabled `classify` stamp, not the unprofiled cost. What shipped: one leading-verb pre-scan
+  (`PreScanBatchStatements`) computing the SELECT route and the schema-change verdict, and the classifier
+  stopping at the second statement kind of a mixed batch (the result is discarded there anyway) — a real win
+  for mixed workloads, neutral on the homogeneous benchmark arm.
+- **Lever B is the parity lever.** The temp probe (12 cores, 10,000 canonical UPDATE statements, 7 rounds,
+  warm-up 4) measured the sequential classification at 9.98 ms median and the chunked pass at 3.72 ms
+  (512-chunks, 37 %), 3.89 ms (1,024-chunks, 39 %), 3.84 ms (task-per-chunk, 38 %) and 5.76 ms (2,048-chunks,
+  58 %) — the 40 % gate cleared with 1,024-statement chunks, which is what shipped (threshold 2,048
+  statements). Every post-Lever-B run has the cell at or above 1.00x (1.40x, 1.29x, 1.05x); the per-rep range
+  still straddles 1.00x at 16 reps, so the plan's "range does not straddle" criterion still needs 16-24 reps
+  on a very quiet box or a documented rep-outlier rule.
+- The SQL-free batch arm (`--pk-default-batch`, 8 reps, archive `pk_default_batch_20261218_115247.json`)
+  is unchanged by construction and measured UPDATE **1.96x** (0.48-2.31); the SQL arm inside that run is
+  **1.20x** (0.36-2.13).
+- A pre-existing engine defect was found while writing the mixed-batch canary (reproduced on master
+  `07bb8493` and without any batch: a plain `ExecuteSQL` loop): deleting a row by PK and re-inserting the
+  same PK loses every 63rd recycled row. Recorded in `WORKLOG.md` session 130 as a separate follow-up and
+  **fixed in session 131** (branch `fix/delete-insert-same-key`): the B+ tree insert descent routed a key
+  equal to a separator into the left leaf — see WORKLOG session 131.
 
 ## 1. Where the remaining 2.4 ms per 10,000 statements sits
 
