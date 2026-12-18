@@ -177,6 +177,17 @@ cell. Final state on the quiet box: INSERT **1.054x** (pooled-rep rule met, p = 
   pooled-rep rule they prove nothing either way — kept for the record, not as cell figures. The earlier
   8-rep runs of the full branch (`..._153510`, `..._153523`: READ 0.87x / 0.94x) and the NOISY pre-fix runs
   (`..._141524`, `..._141544`) are not baselines.
+- **Quiet-box 24-rep runs of the merged tree** (after the box settled; quiet gate QUIET; archives
+  `pk_default_20261218_160022.json`, `..._160050.json`; 48 pooled reps): INSERT **1.040x** (32/48 positive,
+  p = 0.029 — pooled-rep rule met), READ **0.939x** (17/48, p = 0.060 — median below 1.00x, not
+  significant), UPDATE 1.350x (37/48, p = 0.0002), DELETE 1.209x (33/48, p = 0.013). Engine medians, 14:03
+  24-rep run vs these two: SharpCoreDB INSERT 442.2k → 461.3k / 454.6k ops/s, READ 258.7k → 246.0k /
+  248.3k; SQLite INSERT 438.1k → 451.4k / 437.5k, READ 258.0k → 260.7k / 271.8k. UPDATE — a path this
+  branch does not touch — fell from 1.57x to 1.35x (SharpCoreDB 1,217.9k → 1,113.1k / 1,125.0k, SQLite
+  789.0k → 830.8k / 833.7k), so the whole SharpCoreDB/SQLite vector moved with the box state between the
+  two sessions: the READ cell's 0.94x sits inside that drift, the INSERT cell's move up (SC +3-4 %, SQLite
+  ~flat) is the PK key-reuse cut, and the interleaved A/B above (READ +7.3 %, INSERT +9.2 % engine ops
+  over the pre-merge binary) remains the branch's claim.
 - **Canaries:** `InsertBatchPrimaryKeyKeyReuseTests` (5), `SimpleSelectProjectionTests` (4).
 
 ## 1. Where the remaining 2.4 ms per 10,000 statements sits

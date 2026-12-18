@@ -7853,4 +7853,14 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   `DocumentationConsistencyTests` 9/9.
 - Still open: box drift between gate and harness (single-arm 8-rep runs keep stalling a rep); WSearch restore
   remains an owner action.
+- Second quiet-box pass (owner reported the box settled; gate QUIET again): 2x24-rep `--pk-default` on the
+  merged master (`2604d6bc`; archives `pk_default_20261218_160022.json`, `..._160050.json`), pooled 48 reps:
+  INSERT **1.040x** (32/48, p = 0.029 -- pooled-rep rule met; SharpCoreDB INSERT 461.3k / 454.6k ops/s vs
+  SQLite 451.4k / 437.5k, up from 442.2k at 14:03), READ 0.939x (17/48, p = 0.060; SharpCoreDB READ 246.0k
+  / 248.3k vs SQLite 260.7k / 271.8k), UPDATE 1.350x (37/48, p = 0.0002), DELETE 1.209x (33/48, p = 0.013).
+  UPDATE -- no code of this branch touches it -- dropped from 1.57x to 1.35x (SharpCoreDB 1,217.9k ->
+  1,113.1k / 1,125.0k, SQLite 789.0k -> 830.8k / 833.7k), so the vector moved with box state, not with the
+  branch; READ's 0.94x is inside that drift and the interleaved A/B (READ +7.3 %, INSERT +9.2 % engine ops
+  vs `ebb54239`) remains the branch evidence. The branch was merged to master (`2604d6bc`, pushed) before
+  this run; these numbers go into deep-dive 0.3 and the status log on top of it.
 

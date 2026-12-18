@@ -338,3 +338,11 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   Final-tree 2x8 runs (`..._154613`, `..._154629`, gate QUIET): INSERT 1.25x / 1.06x, READ 1.04x / 1.27x, but
   with a stalled SQLite rep (READ 32k ops/s -> 6.62x) and pooled p = 0.21 -- record only, not cell figures.
   Details: deep-dive 0.3 and WORKLOG session 133 follow-up.
+- 2026-12-18 (session 133 follow-up, second quiet-box pass): 2x24-rep `--pk-default` on merged master
+  (`2604d6bc`; gate QUIET; archives `pk_default_20261218_160022.json`, `..._160050.json`, 48 pooled reps):
+  INSERT **1.040x** (32/48, p = 0.029 -- rule met), READ 0.939x (17/48, p = 0.060), UPDATE 1.350x (37/48,
+  p = 0.0002), DELETE 1.209x (33/48, p = 0.013). UPDATE (untouched by the branch) fell from 1.57x at 14:03 to
+  1.35x and SQLite's READ ops rose (258.0k -> 260.7k / 271.8k) while SharpCoreDB's READ ops fell (258.7k ->
+  246.0k / 248.3k), so the vector drifted with box state; INSERT moved up (SharpCoreDB 442.2k -> 461.3k /
+  454.6k ops/s, SQLite ~flat). The interleaved A/B (READ +7.3 %, INSERT +9.2 % engine ops over `ebb54239`)
+  stays the branch claim; the READ cell needs further engine work to clear 1.00x under the pooled rule.
