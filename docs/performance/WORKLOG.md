@@ -7398,3 +7398,25 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   (dictionary + strings, ~1 KB/read) now the dominant cost; INSERT 0.95x (0.91-0.98); UPDATE and DELETE
   are ahead (1.03-1.77x and 1.13-1.56x).
 
+
+### 2026-12-17 (session 124) - final 8-rep fair-PK run, chart and verdict
+
+- Session: 124 -- the final measurement after sessions 118-123 on branch `perf/crud-parity-phase1`.
+- Run: `SHARPCOREDB_WARMUP_REPS=2 SHARPCOREDB_BENCH_REPS=8 --pk-default-batch`, archive
+  `results/pk_default_batch_20261217_225504.json`. Chart (Python + Pillow, script in the temp dir, not
+  committed): `docs/performance/sharpcoredb-crud-parity-8rep-2026-12-17.png`.
+- Medians over the 8 paired reps (ops/sec, median ratio, min-max; NOISY box):
+  - INSERT: batch 455,706 / SQL 428,722 / SQLite 450,537 -> **1.04x (+4 %)**, 0.91-1.16; SQL/SQLite 0.95x.
+  - READ:   batch 280,488 / SQL 281,999 / SQLite 258,905 -> **1.07x (+7 %)**, 0.93-1.22; SQL/SQLite 1.09x.
+  - UPDATE: batch 970,826 / SQL 670,861 / SQLite 876,178 -> **1.20x (+20 %)**, 0.42-1.77; SQL/SQLite 0.82x.
+  - DELETE: batch 1,531,792 / SQL 1,171,481 / SQLite 1,123,267 -> **1.26x (+26 %)**, 0.71-1.74; SQL/SQLite 1.07x.
+- Against the session-121 baseline (0.90x / 0.39x / 1.47x / 0.74x): INSERT +16 % relative, READ +174 %
+  relative (0.52x after the fair SQLite READ arm, before the READ cuts), UPDATE within the noisy range,
+  DELETE +70 % relative.
+- Verdict: every CRUD operation now has a paired median at or above SQLite parity on the tracked fair-PK
+  SQL-free batch arm; the ranges still straddle 1.00x on the noisy box (UPDATE 0.42-1.77, DELETE 0.71-1.74),
+  so clear wins on UPDATE/DELETE and the INSERT/READ parity need the quiet-box re-run for publication.
+  Remaining headroom: READ result row materialisation (~1 KB/read); INSERT validate+encode ~60 % of its
+  stage profile plus ~19 % PK B-tree / hash-index maintenance.
+- Docs: `CRUD_PARITY_FEASIBILITY_REVIEW.md` section 8 (tables + verdict).
+

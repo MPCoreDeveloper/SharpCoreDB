@@ -222,5 +222,41 @@ After this review the owner authorized starting the plan's first slice on branch
     touches a column value) and the SharpCoreDB READ arm reuses one re-bound parameter dictionary.
   - Canaries: `PkPointReadFastPathTests` (4).
 
-Evidence and the test list are in `docs/performance/WORKLOG.md` (sessions 118-122).
+Evidence and the test list are in `docs/performance/WORKLOG.md` (sessions 118-123).
+
+## 8. Result after the parity slices (8 paired reps, `--pk-default-batch`)
+
+Run: `SHARPCOREDB_WARMUP_REPS=2 SHARPCOREDB_BENCH_REPS=8 --pk-default-batch`, archive
+`results/pk_default_batch_20261217_225504.json`; chart `docs/performance/sharpcoredb-crud-parity-8rep-2026-12-17.png`.
+Ratio = SharpCoreDB ops/sec / SQLite ops/sec on the same paired rep; **median over the 8 paired reps**,
+parentheses = min-max. SQLite runs its fair arms (prepared command per operation, ready transaction per
+batch, READ reads all six column values). The box is NOISY (WSearch/SysMain/DiagTrack; the shell is not
+elevated), so the ranges are wide and the medians are directionals, not quotable headlines.
+
+| Op     | SharpCoreDB SQL-free batch | SQL | SQLite    | batch / SQLite (median) | min-max       | SQL / SQLite |
+|--------|---------------------------:|----:|----------:|------------------------:|:-------------:|-------------:|
+| INSERT | 455,706 | 428,722 | 450,537 | **1.04x (+4 %)**  | 0.91-1.16 | 0.95x (-5 %)  |
+| READ   | 280,488 | 281,999 | 258,905 | **1.07x (+7 %)**  | 0.93-1.22 | 1.09x (+9 %)  |
+| UPDATE | 970,826 | 670,861 | 876,178 | **1.20x (+20 %)** | 0.42-1.77 | 0.82x (-18 %) |
+| DELETE | 1,531,792 | 1,171,481 | 1,123,267 | **1.26x (+26 %)** | 0.71-1.74 | 1.07x (+7 %) |
+
+Progress against the session-121 baseline (8 reps, same arm, archive
+`results/pk_default_batch_20261217_215835.json`; note its READ cell used the then-unfair SQLite READ arm):
+
+| Op     | session 121 (median) | now (median) | change |
+|--------|---------------------:|-------------:|-------:|
+| INSERT | 0.90x (-10 %) | 1.04x (+4 %)  | +16 % relative |
+| READ   | 0.39x (-61 %) | 1.07x (+7 %)  | +174 % relative (0.52x after the fair READ arm, before the READ cuts) |
+| UPDATE | 1.47x (+47 %) | 1.20x (+20 %) | within the noisy range (SQL-free UPDATE reps span 0.42-1.77x) |
+| DELETE | 0.74x (-26 %) | 1.26x (+26 %) | +70 % relative |
+
+**Verdict.** On the tracked fair-PK SQL-free batch arm every CRUD operation now has a paired median at or
+above SQLite parity: INSERT +4 %, READ +7 %, UPDATE +20 %, DELETE +26 %. The individual paired reps still
+straddle 1.00x (INSERT 0.91-1.16, READ 0.93-1.22, UPDATE 0.42-1.77, DELETE 0.71-1.74) because the box is
+noisy, so the honest status is "median parity on every axis, clear wins on UPDATE and DELETE confirmed only
+by the quiet-box re-run". The SQL-statement arms are also at parity for READ (+9 %) and DELETE (+7 %), while
+SQL UPDATE stays behind (-18 %) -- UPDATE is the SQL-free batch arm's domain; INSERT SQL sits at -5 %.
+Remaining known headroom: the READ result row (dictionary + string materialisation, ~1 KB/read) is now the
+dominant READ cost; INSERT's validate+encode is ~60 % of its stage profile (profile pass, plaintext
+fixed-width: `--pk-profile-insert`), and the PK B-tree/hash-index maintenance is ~19 %.
 
