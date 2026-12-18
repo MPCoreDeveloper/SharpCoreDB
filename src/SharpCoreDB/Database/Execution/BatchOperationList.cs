@@ -74,6 +74,25 @@ internal sealed class BatchOperationList<T> : IReadOnlyList<T>
     }
 
     /// <summary>
+    /// Appends every operation of <paramref name="other"/> to this bucket, in the other bucket's order: the
+    /// parallel classifier's merge (session 130, Lever B) fills one bucket from the per-chunk buckets without
+    /// the repeated growth a one-by-one <see cref="Add"/> would pay.
+    /// </summary>
+    /// <param name="other">The bucket to copy from.</param>
+    public void AddRange(BatchOperationList<T> other)
+    {
+        int count = other._count;
+        if (count == 0)
+        {
+            return;
+        }
+
+        EnsureCapacity(_count + count);
+        Array.Copy(other._items, 0, _items, _count, count);
+        _count += count;
+    }
+
+    /// <summary>
     /// Empties the bucket and returns its backing array to the pool. Every bucket built by a
     /// classification pass must be released once its batch has executed.
     /// </summary>
@@ -103,6 +122,25 @@ internal sealed class BatchOperationList<T> : IReadOnlyList<T>
         ReturnBackingArray();
         _items = next;
         _count = count;
+    }
+
+    private void EnsureCapacity(int required)
+    {
+        if (required <= _items.Length)
+        {
+            return;
+        }
+
+        int next = _items.Length == 0 ? 16 : _items.Length * 2;
+        while (next < required)
+        {
+            next *= 2;
+        }
+
+        var grown = ArrayPool<T>.Shared.Rent(next);
+        Array.Copy(_items, grown, _count);
+        ReturnBackingArray();
+        _items = grown;
     }
 
     private void ReturnBackingArray()
