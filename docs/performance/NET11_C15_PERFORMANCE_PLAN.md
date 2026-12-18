@@ -262,3 +262,15 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   what is new + version bullets, ROADMAP, PROJECT_STATUS, FEATURE_MATRIX, INDEX, AGENTS, SCDMS, TOOL_AUTHORS, the
   NuGet READMEs and the docs package snippets move to 2.3.14. Core suite on the final tree 5,252 / 0 failed /
   0 errors / 1 skipped (session 127); DocumentationConsistencyTests 9 / 0.
+- 2026-12-18 (session 131): **fix — B+ tree insert descent lost separator keys from scans** (branch
+  `fix/delete-insert-same-key`, from master `07bb8493`; the pre-existing defect the session-130 mixed-batch
+  canary exposed). `DataStructures/BTree.cs` `InsertNonFull`: a key equal to a B+ tree separator used to
+  descend into the left leaf and add a duplicate entry there (`FindInsertIndex` is a lower bound; the right
+  step only ran after a split and only for a strictly greater key), while `Search` kept answering with the
+  old position — the scan's `IsCurrentRecordVersion` filter then dropped the re-inserted row. A DELETE +
+  INSERT of the same primary key lost every separator key from scans (300 recycled ids -> 297 rows; ids
+  2063, 2126, 2189 for 2000..2299; `degree = 64` -> leaf split 63/64 is the 63-stride). Fix steps over an
+  equal separator in the descent and moves right on equality after a split (`>= 0`). Canaries:
+  `BTreeSeparatorKeyTests` (3) + `DeleteInsertSameKeyTests` (4, deferred DELETE indexes on/off, batch pairs,
+  reopen); full suite 5,521 / 0 failed / 0 errors / 1 skipped (399.1 s). No performance measurement:
+  correctness fix only.
