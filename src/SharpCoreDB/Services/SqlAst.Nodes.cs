@@ -417,6 +417,12 @@ public class OrderByItem
     /// (<c>ORDER BY LENGTH(name)</c>, <c>ORDER BY price * qty</c>); null for a column or an ordinal.
     /// </summary>
     public string? Expression { get; set; }
+
+    /// <summary>
+    /// Gets or sets the key parsed as an expression of the statement when the scalar reader does not read its text
+    /// (<c>ORDER BY CASE WHEN … END</c>); null otherwise. The executor evaluates it for each row.
+    /// </summary>
+    public ExpressionNode? Node { get; set; }
 }
 
 /// <summary>
@@ -430,6 +436,12 @@ public class GroupByNode : SqlNode
     /// ✅ C# 15: Collection expression.
     /// </summary>
     public List<ColumnReferenceNode> Columns { get; set; } = [];
+
+    /// <summary>
+    /// Gets or sets, for each entry of <see cref="Columns"/>, the term's expression when it is not a column
+    /// (<c>GROUP BY CASE WHEN … END</c>, <c>GROUP BY id % 2</c>), else null. The column entry then holds the term's text.
+    /// </summary>
+    public List<ExpressionNode?> Expressions { get; set; } = [];
 
     /// <inheritdoc/>
     public override TResult Accept<TResult>(ISqlVisitor<TResult> visitor) => visitor.VisitGroupBy(this);
