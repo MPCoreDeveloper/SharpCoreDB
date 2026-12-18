@@ -164,6 +164,8 @@ and password change, single-file parity, the dependency policy and the projectio
 - `Vectors/PERFORMANCE_NOTES.md` — measured vector-search numbers + open performance work
 - `performance/INSERT_UPDATE_PERFORMANCE_PLAN.md` — ⭐ **Insert & Update Performance Plan** (write-path phased plan: measurement protocol, encryption-tax removal, in-place records, targets, owner decisions)
 - `performance/NET11_C15_PERFORMANCE_PLAN.md` — ⭐ **.NET 11 GA / C# 15 performance plan** (measured per-stage costs, the refuted-dial list, the UPDATE-mode blocker, phases P0–P3 and the zero-regression rails)
+- `performance/CRUD_PARITY_PLAN.md` — draft plan to reach SQLite parity on fair-PK CRUD (phase 0 measurement first, 4–5 day critical path, 8–12 day ceiling)
+- `performance/CRUD_PARITY_FEASIBILITY_REVIEW.md` — read-only feasibility evidence against the plan (existing harness arms: SQL-free UPDATE already 1.30× SQLite encrypted, DELETE 0.83× with a 1.47× at-rest tax, second flush 0.0 ms)
 
 ## 7c. Lexical & hybrid search (2.1.0)
 

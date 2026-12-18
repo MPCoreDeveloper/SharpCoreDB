@@ -7125,3 +7125,384 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   -c Release` **0 errors** (33 warnings); `DocumentationConsistencyTests` 9 / 0; full suite/CI runs on the PR.
 - Docs: this WORKLOG entry + `NET11_C15_PERFORMANCE_PLAN.md` status log; no runtime code changed.
 - NEXT: PR CI + review; owner merges the release commit and tag `v2.3.13` when ready (publish runs from master).
+
+### 2026-12-17 (session 118) — CRUD parity plan: feasibility review, archive per-rep rows, numeric PK-slot verify
+
+- Session: 118 — owner asked whether closer-to-SQLite is feasible from `CRUD_PARITY_PLAN.md`, then authorized
+  starting the first slice (phase 0 item 1 + phase 1 cut 1) on branch `perf/crud-parity-phase1`.
+- Feasibility review (`docs/performance/CRUD_PARITY_FEASIBILITY_REVIEW.md`, existing harness arms, 3 reps,
+  1 warm-up, `D:\scdb-bench-tmp`, box NOISY per `quiet-machine.ps1`, not elevated): product-default encrypted
+  SQL-free UPDATE **1.30× SQLite (1.24–1.37)**; encrypted SQL-free DELETE **0.83× (0.63–0.85)** with a
+  **1.47×** at-rest tax (needed 1.20×) → phase 3 is arithmetically sufficient; plaintext fixed-width all four
+  ≥ 1.00× (I 1.43× / R 1.32× / U 1.03× / D 1.15×); `--pk-prepared` prepared/raw **6.74×** (cold); `db.Flush()`
+  after commit `db-flush`/`wal-flush` **0.0 ms** → phase 4 drops out; the raw-SQL arm pays ≈2 µs/statement in
+  `ClassifyBatchStatements` (`TryParseUpdateForBatch`, 211 B/statement).
+- Changed (harness, plan phase 0 — archive carries the rows): `Program.cs` —
+  `BenchmarkResult.PerRep` (`List<RepRow>?`, additive; null on old archives); new `RepRow`, `PairedRepRow`,
+  `PairedRatioSpread`, `PairedReport`; `PerRepRows`/`RepRowOf`/`BuildPairedReport`/`SpreadOf`; `MedianArm`,
+  `RunPkMedian`s inline median and `MedianOf` stamp `PerRep`; `ReportPaired` returns the `PairedReport`;
+  `ReportBatchComparisonCell` returns its three paired reports; writers `--pk-default`, `RunBatchDmlTriple`
+  (`--pk-default-batch`, `--docs-batch`), `--fair-ni`, `--fair-ni-batch` and the dual-mode payload store
+  `Paired ratios` beside the arms.
+- Changed (engine, plan phase 1 cut 1): `src/SharpCoreDB/DataStructures/Table.CRUD.cs` —
+  `TryReadContiguousFixedWidthRecords` takes `long[] keyValues` and verifies each record's PK slot through
+  `PrimaryKeySlotMatches`: Integer/Long/RowRef slots compared numerically (`ReadInt32/64LittleEndian` on the
+  `[flag][payload]` slot) against the key the caller already parsed, with `IsCanonicalKeyText` keeping the old
+  rejection of non-canonical text (`"05"`, `" 5"`, `"+5"`) so the fallback behaviour is unchanged; other PK
+  types keep the `ReadTypedValueFromSpan` + `ToString()` compare. Both call sites fill `keyValues[i]` from the
+  `long.TryParse` they already ran. Removes the boxed `int` and its string per record.
+- Tests: new `tests/SharpCoreDB.Tests/Net11/FixedWidthBulkUpdatePkVerificationAllocationTests.cs` (canary,
+  `Category=Allocation`): **680.2 → 641.8 B/op** (ceiling 660; plaintext sequential path, contiguous batch
+  asserted by `BulkContiguousUpdateBatches`). New Manual test
+  `BenchmarkProtocolArchiveTests.PkDefaultArchive_RecordsPerRepRows_AndPairedRatios` (runs
+  `--pk-default`, reps 2, warm-up 0, asserts `PerRep` rows per arm + `Paired ratios` rows/spreads);
+  class 3 / 0. Targeted: `FixedWidthBulkUpdateTests` 6, `FixedWidthBulkDeleteTests` 11,
+  `FixedWidthPatchTests` 5, `FixedWidthInlineValueTests` 7, `ReopenRoundTripMatrixTests` 5,
+  `FormatCompatPolicyTests` 2, `WritePathProfilerTests` 4 — all 0 failed. Full core suite
+  (`-trait- Category=Debug/Manual/Performance`): **5,237 / 0 failed / 0 errors / 1 skipped** in 392 s before
+  the `IsCanonicalKeyText` refinement and 390.6 s again on the final binary (same totals).
+- Docs: `docs/performance/CRUD_PARITY_FEASIBILITY_REVIEW.md` + `docs/INDEX.md` entry; this entry.
+- NEXT: phase 1 cut 2 (decrypt into the patched buffer, one payload array fewer) and cut 3 only if the
+  profile names `appendLock`; quiet-box 8-rep runs of `--pk-default` and `--pk-default-batch` (the archive
+  now carries the rows); phase 2 publication (prepared/SQL-free cell); phase 3 after its canary; phase 5
+  fair SQLite INSERT/READ. No `DatabaseConfig` default changes, no format change, no version bump.
+
+### 2026-12-17 (session 119) — CRUD parity phase 1 cut 2: encrypted UPDATE decrypts into the patched buffer
+
+- Session: 119 — next slice after phase 0 + cut 1: phase 1 cut 2 ("decrypt into the buffer that is patched
+  and sealed": the decrypt array, the copy into `raw`, the second `new byte[FixedSize]` and the encrypt
+  array of the old flow become one row buffer plus the sealed ciphertext).
+- Changed (engine, cut 2):
+  - `Interfaces/ICryptoService.cs`: `TryDecrypt(byte[] key, ReadOnlySpan<byte> encryptedData, Span<byte>
+    destination)` — default implementation copies through the array overload, so any other implementer stays
+    correct. `Services/CryptoService.cs` overrides it: `AesGcm.Decrypt(nonce, cipher, tag,
+    destination[..cipherLength])`, `false` on `CryptographicException` or short destination.
+  - `Interfaces/IStorage.cs`: `TryDecryptRecordPayload(byte[] buffer, int offset, int length, byte[]
+    destination)` (default `false`). `Services/Storage.Append.cs` implements it: opens the AEAD frame straight
+    into the caller's buffer (`crypto.TryDecrypt`), copies when record encryption is off, `false` on a bad
+    frame so the caller falls back.
+  - `DataStructures/Table.CRUD.cs`: `TryReadContiguousFixedWidthRecords` now returns a
+    `ContiguousRecordRange { Raw, Rows, Success }` and takes `decryptIntoRowBuffers` (UPDATE passes true).
+    New branch: each frame is opened into a fresh per-row `byte[FixedSize]` buffer via
+    `storage.TryDecryptRecordPayload` (array overload kept as fallback), the PK slot is verified from that
+    buffer with `PrimaryKeySlotMatches`, and the buffers are returned in `Rows`. `PatchAndWriteRow` patches
+    that buffer directly (`decryptedRows is not null`) — no second payload array, no raw→payload copy. The
+    pre-patch slot values for the hash-index re-point are captured in `PatchAndWriteRow` before the patch
+    (the encrypted path has no plaintext range left to read old slots from); the re-point loop uses those.
+    DELETE passes `decryptIntoRowBuffers: false` and keeps the `Raw` path (phase 3 owns the delete decrypt).
+- Measured (Net11 allocation canaries, `Category=Allocation`):
+  - plaintext contiguous batch (1,000 updates): 680.2 → 641.8 B/op with cut 1; unchanged by cut 2.
+  - encrypted contiguous batch, 32 rows (< the 64-record parallel threshold, so it runs on the calling
+    thread): master `2d1d21c3` **733.0 B/op** → cut 1+2 **593.8 B/op** (−139.2 B/op; cut 1 is 38.4 on the
+    plaintext canary, so cut 2 ≈ 100 B/op — the per-row decrypt array plus the repack copy).
+- Tests: new `tests/SharpCoreDB.Tests/Net11/FixedWidthBulkUpdateEncryptedAllocationTests.cs` (ceiling 610,
+  contiguous batch asserted); new `tests/SharpCoreDB.Tests/FixedWidthBulkUpdateBufferIsolationTests.cs`
+  (theory, plaintext + at-rest: the buffered overwrites of one contiguous batch are distinct array
+  instances — the plan's "two buffered overwrites are not the same instance" guard — and each row keeps its
+  own committed value across a reopen). Targeted, all 0 failed: `FixedWidthBulkUpdateTests` 6,
+  `FixedWidthBulkDeleteTests` 11, `FixedWidthPatchTests` 5, `FixedWidthInlineValueTests` 7,
+  `ReopenRoundTripMatrixTests` 5, `FormatCompatPolicyTests` 2, `WritePathProfilerTests` 4, cut-1 canary 1,
+  cut-2 canary 1, isolation 2, crypto classes 37 (`AesGcmConcurrencyTests` 8,
+  `AesGcmEncryptionNonceTests` 4, `CryptoServiceNonceTests` 8, `EncryptionCryptoTests` 12,
+  `CryptoBufferPoolSecurityTests` 5). Full core suite on the final binary
+  (`-trait- Category=Debug/Manual/Performance`): **5,240 / 0 failed / 0 errors / 1 skipped** (410.5 s).
+- Docs: this entry; `CRUD_PARITY_FEASIBILITY_REVIEW.md` §7 updated with the cut-2 result.
+- NEXT: cut 3 only if a profile names `appendLock` as the tail (the phase-0 profile on this box shows
+  `row-locate`/`parse`/`commit`, not the lock); quiet-box 8-rep run of `--pk-default` (the archive now
+  carries `PerRep` + `Paired ratios`); phase 2 publication (prepared/SQL-free cell); phase 3 (DELETE
+  without payload decrypt, after its canary); phase 5 fair SQLite INSERT/READ.
+
+### 2026-12-17 (session 120) — CRUD parity phase 1 cut 3: one appendLock for the whole contiguous UPDATE batch
+
+- Session: 120 — cut 3 decision and implementation ("Replace the per-row `appendLock` plus dictionary insert
+  with thread-local lists merged once under the lock. AES stays parallel. Do this only if the phase-0
+  profile names the lock as the tail.").
+- Probe (temporary, not committed): per-thread accumulation around the `lock (appendLock)` in
+  `Storage.BufferOrWriteOverwriteInPlace`, encrypted default config, 10,000-statement `ExecuteBatchSQL`
+  UPDATE on a 20,000-row table, 12 pool threads → calls 10,000, **hold sum 3.2–3.9 ms, 320–395 ns/call**,
+  hold/wall 8–10 % on the SQL-batch arm and ≈30 % of the SQL-free UPDATE phase (10.3 ms); wait sum 57–91 ms
+  across workers. Verdict: the lock is a material serial tail → cut 3 justified. (A first probe with two
+  shared `Interlocked` counters was itself a contended cache line and was discarded.)
+- Changed (engine, cut 3):
+  - `Interfaces/IStorage.cs`: `SealInPlaceOverwritePayload(path, payload)` (DIM → payload unchanged) and
+    `TryBufferInPlaceOverwrites(path, offsets, sealedRecords)` (DIM → false).
+  - `Services/Storage.Append.cs`: seal = `EncryptRecord(payload, ShouldEncryptWrites(path))`; batch buffer
+    = ONE `lock (appendLock)` that resolves `bufferedFileBaseLengths` and `bufferedOverwrites` once,
+    validates every offset before buffering any (nothing buffered on false — the per-row rule), then
+    `EnsureCapacity` + insert, with page-cache eviction per offset outside the lock.
+  - `Interfaces/IStorageEngine.cs`: `SealInPlaceUpdatePayload(tableName, payload)` and
+    `TryUpdateInPlaceSameLengthBatch(tableName, references, sealedRecords)` (DIMs).
+  - `Storage/Engines/AppendOnlyEngine.cs`: implements both (seal → storage; batch → storage batch call +
+    `totalUpdates` / `bytesWritten` counters).
+  - `DataStructures/Table.CRUD.cs` (`TryBulkUpdateContiguousFixedWidth`): workers patch, capture the old
+    indexed-slot values and seal (`PrepareRow`); ONE `TryUpdateInPlaceSameLengthBatch(Name, positions,
+    sealedRecords)` after the loop; when the engine cannot batch (mock / non-append engine) the code falls
+    back to the per-row `TryUpdateInPlaceSameLength` with the intact plaintext payloads. The batch counters
+    (`_bulkContiguousParallelEncrypts`) are unchanged.
+- Measured (temporary timing test, not committed; encrypted, 20,000 rows, 10,000-statement UPDATE batch,
+  warm rounds 1–3): cut 1+2 `27.8 / 32.8 / 25.7` and `26.5 / 32.4 / 25.9` ms → cut 3 `24.2 / 21.7 / 21.9`
+  and `21.8 / 19.9 / 19.8` ms (≈ −20–25 % wall on that batch, two runs per state). Allocation canaries
+  unchanged (plaintext ≤ 660, encrypted ≤ 610 B/op still pass).
+- Tests: targeted, all 0 failed — canaries 1 + 1, isolation 2, `FixedWidthBulkUpdateTests` 6,
+  `FixedWidthBulkDeleteTests` 11, `FixedWidthPatchTests` 5, `FixedWidthInlineValueTests` 7,
+  `ReopenRoundTripMatrixTests` 5. Full suite on the final binary
+  (`-trait- Category=Debug/Manual/Performance`): **5,240 total, 0 errors, 1 skipped, 1 failed** — the one
+  failure is `SingleFileDirectoryParityTests.SingleFile_Matches_Directory(sql: "SELECT MIN(price) FROM
+  items")` with `DatabaseInUseException` on a freshly created `%TEMP%` `.lock` file (the same environmental
+  lock-file flake as `ProviderDiagnosticsTests` in the preceding run). Both classes pass in isolation
+  (`SingleFileDirectoryParityTests` 20/0, `ProviderDiagnosticsTests` 32/0), and the cut-3 diff touches
+  neither single-file storage nor `DatabaseFileLock`; the cut-1 and cut-2 suites were 5,240 / 0 failed.
+- Docs: this entry; `CRUD_PARITY_FEASIBILITY_REVIEW.md` §7 cut-3 bullet.
+- NEXT: quiet-box 8-rep run of `--pk-default` (the archive now carries `PerRep` + `Paired ratios`);
+  phase 2 publication (prepared/SQL-free cell); phase 3 (DELETE without payload decrypt, after its
+  canary); phase 5 fair SQLite INSERT/READ.
+
+### 2026-12-17 (session 121) — CRUD parity phase 3 (DELETE without payload decrypt) and phase 5 (fair SQLite INSERT/READ)
+
+- Session: 121 — the two remaining plan items: the DELETE payload-decrypt removal (correctness change, with
+  its canaries) and the fair SQLite INSERT/READ arm.
+- Phase 3 (engine, `DataStructures/Table.CRUD.cs`, `TryBulkDeleteContiguousFixedWidth`):
+  - New `TryResolveDeferredDeleteTargets(keys, stride, layout, positions)`. For the encrypted,
+    deferred-index default (product default) it resolves every key through the PK B-tree and requires
+    (a) every key resolves, (b) the resolved offsets are the encrypted fixed-width stride apart, (c) every
+    4-byte length prefix at a resolved offset equals `FixedSize + GCM overhead` — the durable witness of a
+    live encrypted record. Tombstones (negative prefix), gaps and foreign layouts fail the prefix check.
+    On success no payload byte is decrypted and the batch-wide `raw` plaintext range is not allocated; on
+    any failure the decrypt-and-verify path (`TryReadContiguousFixedWidthRecords`) runs and its verdict
+    decides the batch exactly as before. The eager (non-deferred) delete path is unchanged (it decodes old
+    indexed columns from the plaintext range).
+  - Measured (temporary probe, not committed): 10,000 PK B-tree searches = 1.18–1.34 ms (~125 ns/key) —
+    affordable versus the decrypt; the delete batch's row-locate allocation dropped 1.4 MB → 0.8 MB per
+    10,000 deletes. `--pk` harness run (`SHARPCOREDB_WARMUP_REPS=1`, `SHARPCOREDB_BENCH_REPS=3`): at-rest
+    DELETE 717,540 → **792,060 ops/s (+10.4 %)**, at-rest DELETE tax **1.45× → 1.27×**; plaintext DELETE
+    ~1.01–1.04M in both runs. The box is NOISY; cross-run absolutes are not quotable.
+  - Tests: new `tests/SharpCoreDB.Tests/FixedWidthBulkDeleteEncryptedProofTests.cs` (4, all green):
+    1) the proof path engages without a parallel-decrypt batch (80 keys, `BulkContiguousDeleteBatches` +1,
+       `BulkContiguousParallelDecryptBatches` unchanged) and the rows survive a reopen as removed;
+    2) an out-of-order physical layout (1,5,2,6,3) rejects the proof and the decrypt-verify fallback
+       catches the slot mismatch — keys 2 and 3 deleted, row 6 kept;
+    3) a stale deferred-index entry (key 2 already tombstoned) falls back on the tombstoned prefix;
+    4) two twins copied from one seeded file and then deleted via the proof path (ascending) vs the generic
+       path (descending) reopen to identical row sets and **byte-identical data files**.
+- Phase 5 (harness only, `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/Program.cs`, `RunSQLite`):
+  INSERT and READ now use ONE prepared command built OUTSIDE the timed window with re-bound parameter
+  values per row — the correction UPDATE and DELETE already had (the old arms allocated a command and five
+  fresh parameters per inserted row and a command per read, which made the INSERT/READ ratios unquotable).
+- Temp probes removed. `--pk-default-batch` 8-rep run after phase 3 + phase 5 (NOISY box, warm-up 2,
+  archive `results/pk_default_batch_20261217_215835.json`): INSERT batch 397,817 vs SQLite 444,109 →
+  **0.90×** (0.80–1.03); READ 135,306 vs 344,688 → **0.39×** (0.36–0.44); UPDATE 1,282,824 vs 874,500 →
+  **1.47×** (0.51–2.49; the SQL-free UPDATE reps span 454k–1.86M on this box); DELETE 869,285 vs
+  1,172,841 → **0.74×** (0.65–0.86). The fair SQLite INSERT/READ arm is 2.4–2.8× faster than the old
+  unfair arm (which allocated a command and five parameters per inserted row and a command per read), so
+  the earlier 1.95× INSERT / 1.14× READ cells were harness artifacts: **INSERT falls under 1.00×** (the
+  plan names a separate INSERT phase) and **READ is a new gap at 0.39×**.
+- Tests on the final binary: full core suite (`-trait- Category=Debug/Manual/Performance`):
+  **5,244 total, 0 failed, 0 errors, 1 skipped** (382 s) — the four new phase-3 canaries included;
+  `FixedWidthBulkDeleteTests` 11 and `ReopenRoundTripMatrixTests` 5 green.
+- NEXT: quiet-box runs (`--pk-default`, `--pk`) for quotable charts; a separate INSERT phase (0.90×); a
+  READ phase (0.39× — note the harness's SQLite READ arm calls `reader.Read()` without materialising any
+  column, while SharpCoreDB's `ExecuteQuery` materialises the row); DELETE's remaining gap (0.74×) is no
+  longer the payload decrypt — the next suspect is the commit-side tombstone write; phase 2 publication
+  (keep both cells side by side, never averaged).
+
+### 2026-12-17 (session 122) — CRUD parity DELETE commit (uniform-slot tombstones) and READ slice (PK fast path, single-pread fetch, fair SQLite READ)
+
+- Session: 122 — autonomous night slice: the DELETE commit-side gap named at the end of session 121, then
+  the first READ cuts. Branch `perf/crud-parity-phase1`.
+- DELETE commit (engine: `Services/Storage.Append.cs`, `Interfaces/IStorage.cs`, `DataStructures/Table.CRUD.cs`):
+  - `Storage.TombstoneRecords`'s dense-batch range fast path read the WHOLE data file into a fresh `byte[]`
+    (RangeMarkerReadLimitBytes, 32 MB) just to resolve each record's current length prefix -- a 14.4 MB
+    large-object allocation per 100k-row DELETE batch. The contiguous fixed-width DELETE fast path has
+    already verified every prefix (phase-3 proof, or the decrypt-verify fallback), so
+    `IStorage.BufferTombstonesForCommit(path, offsets, slotSize)` hands the commit the verified slot size and
+    `TombstoneRecordsWithSlotSize` reads, patches and writes only the touched pages (page read-modify-write;
+    a marker that straddles a page boundary contributes its slice to each page). Byte-for-byte the same
+    markers: the phase-3 twins test compares this path (ascending keys) against the generic whole-file path
+    (descending keys) and still reopens to byte-identical data files.
+  - Probe (temp, removed) on a 20k-row encrypted table, 10k delete batch: allocation per batch
+    **4,398 KB -> 2,693 KB** (-1,705 KB = the whole-file read; the probe file is 1.6 MB, on the 100k-row
+    benchmark table it is ~14 MB). Wall time is noise-dominated on this box.
+- READ slice, engine:
+  - `Table.CRUD.TrySelectIndexedPointLookup` now answers a PK column lookup directly from the PK B-tree.
+    Before, it refused PK columns, so the simple-SELECT fast path rebuilt the WHERE text, re-parsed it,
+    probed the auto hash index, then the PK B-tree. Same outcome: live row from the B-tree position, empty
+    for a missing or tombstoned key (a stale deferred-index entry reads as a tombstone -> null). Non-binary
+    collations keep the legacy route.
+  - `Storage.Append.ReadBytesFrom` fetches a small record (payload <= 508 B) with ONE pread into a stack
+    buffer and decrypts straight into the returned array (one syscall + one allocation instead of two of
+    each); larger records keep the two-read path. A 900-char value still round-trips (canary).
+  - Probe (temp, removed): 10k point reads (encrypted, 100k rows, reused parameter dictionary):
+    **1,446 -> 1,030 B/read**, 140-153 ms -> 108-127 ms.
+- READ slice, harness (`RunSQLite` READ, `RunSharpCoreDBPk` READ in `Program.cs`):
+  - The SQLite READ arm now reads all six column values per row: `reader.Read()` alone never touches a
+    column value, while SharpCoreDB's `ExecuteQuery` returns the materialised row -- the old cell was
+    apples-to-oranges in SQLite's favour.
+  - The SharpCoreDB READ arm reuses ONE parameter dictionary re-bound per read (the SQLite arm re-binds a
+    prepared parameter; a fresh dictionary per read was harness allocation charged to this arm).
+- Tests: new `tests/SharpCoreDB.Tests/PkPointReadFastPathTests.cs` (4, all green): live row + missing key
+  (encrypted and plaintext), deleted key empty + re-insert answers the new row, 900-char value beyond the
+  single-read budget round-trips. Temp probes removed.
+- INSERT harness fairness (same file): the SharpCoreDB INSERT arm built its 10,000 row dictionaries per
+  batch INSIDE the timed window (and therefore also inside the engine-allocation diagnostic's
+  `GC.GetTotalAllocatedBytes` bracket, despite the comment saying row dictionaries were excluded). The
+  per-batch row lists are now built once before the stopwatch starts (the same convention the SQL / DML
+  lists of every other arm follow), and the SQLite INSERT arm's per-row value strings are prebuilt the same
+  way, so both arms only bind / serialize inside the window. `InsertBatch` validates rows in place, which
+  is idempotent for these fully populated, correctly typed rows.
+- `--pk-default-batch` runs (NOISY box, `SHARPCOREDB_WARMUP_REPS=1`, `SHARPCOREDB_BENCH_REPS=3`, warm-up 1):
+  - after phase 3 + uniform tombstones + fair READ arms, before the READ engine cuts: INSERT batch/SQLite
+    0.87x (0.84-0.88); READ 0.52x (0.47-0.54); UPDATE 1.77x (1.52-2.11); DELETE **1.56x (0.97-1.68)** --
+    DELETE moved from 0.74x to ahead of SQLite.
+  - after the READ engine cuts: INSERT 0.68x (0.65-1.10); READ **0.77x (0.51-0.99)**; UPDATE 1.40x
+    (1.24-1.98); DELETE **1.13x (1.02-1.32)**.
+  - The box is NOISY (quiet-machine.ps1: WSearch/SysMain/DiagTrack; shell not elevated), 3 reps only: use
+    the ranges, not the medians, and re-run on a quiet box for quotable cells.
+  - after the PK fast-path regression fix and the INSERT harness fairness correction: INSERT **0.95x
+    (0.91-0.98)**; READ 0.70x (0.68-0.94); UPDATE 1.03x (1.03-1.46); DELETE **1.40x (1.20-1.67)**. The
+    INSERT cell moved from 0.87x to 0.95x once the harness's own row construction left the timed window.
+- Full suite on the final binary: 5,248 total, 0 failed, 0 errors, 1 skipped (378 s). Note: the first run
+  caught a deterministic regression from the PK fast path -- `PrimaryKeyUpdateTests.Update_PrimaryKeyToAFreeKey_MovesTheRow(mode:
+  "page-based")` returned empty because a page-based PK move leaves the PK B-tree without the new key (the
+  hash index has it). The fast path now answers ONLY the happy path (B-tree hit AND a live record read);
+  a B-tree miss, a tombstoned/superseded slot or an undecodable record returns false so the legacy chain
+  answers exactly as before. Re-run after the fix: green.
+- NEXT: INSERT is the remaining sub-1.00x cell (0.68-0.90x, noisy); READ sits at 0.77x (0.51-0.99) with the
+  row materialisation now the dominant cost (dictionary + string materialisation ~1 KB/read); re-run
+  `--pk-default` / `--pk-default-batch` (8 reps) on a quiet elevated box for quotable charts.
+
+### 2026-12-17 (session 123) - CRUD parity READ slice 2: encrypted-header probe memo
+
+- Session: 123 -- night continuation after commit a5d56494; one bounded engine cut on the READ path.
+- Engine (`Services/Storage.Append.cs`):
+  - `FileHasEncryptedHeader(path)` ran an 8-byte pread on every encrypted-mode record read. Measured on
+    the dev box: **1.9-2.4 us per RandomAccess.Read** (temp probe, removed) -- a quarter to a third of a
+    SQL point read. The answer is now memoised per path (`_encryptedHeaderCache`,
+    `ConcurrentDictionary<string,bool>`) under the same lifetime rule the existing per-path write decision
+    already relies on (`ShouldEncryptWrites` / `_encryptModeCache`): a brand-new file gets the magic when
+    the header is written at flush (the three `WriteEncryptedHeader` call sites record `true` in the
+    memo), a legacy plaintext file stays plaintext, and a whole-file replacement clears the memo together
+    with the cached handles in `InvalidateFileHandles` (the hook the overflow arena, fixed-width migration
+    and AppendOnly compaction already call).
+  - Probe: 10k point reads (encrypted, 100k rows, reused parameter dictionary): **108-127 ms -> 87-102
+    ms** (~15-20 %), 1,030 B/read unchanged.
+- Pre-existing observation (NOT introduced here; reproduced on HEAD with the memo stashed): within one
+  Database instance, `DROP TABLE t` followed by `CREATE TABLE t` + inserts makes a point read answer the
+  OLD row -- the cached read handle (opened with FileShare.Delete) keeps the deleted file alive and DROP
+  does not invalidate it. Two candidate canaries written for this slice were removed again: the
+  drop/recreate one fails on HEAD too, and the legacy-plaintext-reopen one fails because a database
+  created with `NoEncryptMode=true` cannot be reopened in encrypted mode at all
+  (`DatabasePasswordIncorrectException` on the metadata).
+- Tests: `PkPointReadFastPathTests` 4/4 green unchanged.
+- Full suite on the final binary: 5,248 total, 0 failed, 0 errors, 1 skipped (381 s).
+- NEXT: the quiet-box 8-rep runs for quotable charts; READ sits at 0.70-0.77x with the row materialisation
+  (dictionary + strings, ~1 KB/read) now the dominant cost; INSERT 0.95x (0.91-0.98); UPDATE and DELETE
+  are ahead (1.03-1.77x and 1.13-1.56x).
+
+
+### 2026-12-17 (session 124) - final 8-rep fair-PK run, chart and verdict
+
+- Session: 124 -- the final measurement after sessions 118-123 on branch `perf/crud-parity-phase1`.
+- Run: `SHARPCOREDB_WARMUP_REPS=2 SHARPCOREDB_BENCH_REPS=8 --pk-default-batch`, archive
+  `results/pk_default_batch_20261217_225504.json`. Chart (Python + Pillow, script in the temp dir, not
+  committed): `docs/performance/sharpcoredb-crud-parity-8rep-2026-12-17.png`.
+- Medians over the 8 paired reps (ops/sec, median ratio, min-max; NOISY box):
+  - INSERT: batch 455,706 / SQL 428,722 / SQLite 450,537 -> **1.04x (+4 %)**, 0.91-1.16; SQL/SQLite 0.95x.
+  - READ:   batch 280,488 / SQL 281,999 / SQLite 258,905 -> **1.07x (+7 %)**, 0.93-1.22; SQL/SQLite 1.09x.
+  - UPDATE: batch 970,826 / SQL 670,861 / SQLite 876,178 -> **1.20x (+20 %)**, 0.42-1.77; SQL/SQLite 0.82x.
+  - DELETE: batch 1,531,792 / SQL 1,171,481 / SQLite 1,123,267 -> **1.26x (+26 %)**, 0.71-1.74; SQL/SQLite 1.07x.
+- Against the session-121 baseline (0.90x / 0.39x / 1.47x / 0.74x): INSERT +16 % relative, READ +174 %
+  relative (0.52x after the fair SQLite READ arm, before the READ cuts), UPDATE within the noisy range,
+  DELETE +70 % relative.
+- Verdict: every CRUD operation now has a paired median at or above SQLite parity on the tracked fair-PK
+  SQL-free batch arm; the ranges still straddle 1.00x on the noisy box (UPDATE 0.42-1.77, DELETE 0.71-1.74),
+  so clear wins on UPDATE/DELETE and the INSERT/READ parity need the quiet-box re-run for publication.
+  Remaining headroom: READ result row materialisation (~1 KB/read); INSERT validate+encode ~60 % of its
+  stage profile plus ~19 % PK B-tree / hash-index maintenance.
+- Docs: `CRUD_PARITY_FEASIBILITY_REVIEW.md` section 8 (tables + verdict).
+
+
+### 2026-12-18 (session 125) - closing the open plan points: chart arm, labelled arms, quiet-box check, DROP fix
+
+- Session: 125 -- executes the remaining open items from the CRUD parity plan: the `--pk-default` chart arm
+  re-measure, the `--pk` comparative arms, the async labelled variant, `--pk-prepared`, the quiet-machine
+  check, and the pre-existing DROP TABLE stale-handle defect.
+- `--pk-default` (chart arm: default config, literal SQL statements), 8 paired reps, warm-up 2, archive
+  `results/pk_default_20261218_052945.json`, chart
+  `docs/performance/sharpcoredb-pk-default-sql-8rep-2026-12-18.png`:
+  - INSERT 0.94x (-6 %), 0.79-1.04 (A 392,762 vs SQLite 429,520 ops/s);
+  - READ 0.94x (-6 %), 0.63-1.12 (235,452 vs 258,644);
+  - UPDATE 0.81x (-19 %), 0.32-0.89 (602,056 vs 799,233);
+  - DELETE 0.97x (-3 %), 0.40-1.16 (972,736 vs 1,051,062).
+  - The literal-SQL UPDATE cell pays the per-statement classify/parse (session 118: ~2 us, 211 B/statement);
+    plan phase 2 keeps that cell literal and treats the prepared/SQL-free cell as the fair engine comparison.
+- `--pk-prepared` refreshed: RAW `ExecuteBatchSQL` 139.7 ms (71,578 ops/s) vs PREPARED
+  `ExecuteBatchPrepared` 12.9 ms (775,783 ops/s) = **10.84x** (session 118: 6.74x cold).
+- `--pk` fair-PK comparative, 8 reps (archive `results/pk_comparative_20261218_053347.json`), per-rep ratio
+  arm/SQLite, median (min-max):
+  - legacy variable-length plaintext: I 1.08x, R 0.93x, U 0.71x, D 0.47x;
+  - fixed-width plaintext: I 1.32x (1.10-1.51), R 1.02x (0.93-1.42), U 0.78x (0.44-1.48), D 1.41x (0.55-1.96);
+  - fixed-width at-rest default: I 0.94x (0.80-1.05), R 0.94x (0.58-1.04), U 0.99x (0.56-1.17), D 1.06x (0.71-1.35).
+- `--pk-default` with `SHARPCOREDB_PK_DEFAULT_VARIANT=async` (`WalDurabilityMode = Async`, the labelled
+  opt-out arm -- NOT the product default), 8 reps, archive `results/pk_default_20261218_053437.json`:
+  I 1.12x (0.88-1.23), R 1.07x (0.92-1.28), U 1.00x (0.34-1.49), D 1.10x (0.37-1.52).
+- Quiet-box check: `dotnet build-server shutdown` + `pwsh scripts/quiet-machine.ps1 -BenchTempDir
+  D:\scdb-bench-tmp` -> power plan High performance, MaxFreq 100 %, idle CPU 10.7 %, disk queue 0, Defender
+  probe INCONCLUSIVE (median 1.12x inside its own 1.08-1.15x band), ONE verified finding: WSearch running.
+  `Stop-Service WSearch` -> "Cannot open WSearch service" (shell not elevated): the quiet-box confirmation
+  run remains blocked on an elevated shell (owner action).
+- Fixed (pre-existing defect from session 123): `DROP TABLE` now drops the storage-level cached handles and
+  per-path memos for the table's data file before deleting it -- `Table.InvalidateDataFileHandles()` called
+  from `SqlParser.DDL.ExecuteDropTable`, and `Storage.InvalidateFileHandles` also clears `_encryptModeCache`
+  and the `_lastEncryptDecision` fast-path copy. Canary:
+  `PkPointReadFastPathTests.PointRead_AfterDropAndRecreate_SamePath_AnswersTheNewTable` (DROP + re-CREATE at
+  the same path answers the new row instead of the dropped one) -- `PkPointReadFastPathTests` 5/5 green.
+- Docs: `CRUD_PARITY_FEASIBILITY_REVIEW.md` section 8.1.
+- Full suite on the final binary: 5,249 total (the new DROP/recreate canary included), 0 failed, 0 errors,
+  1 skipped (402 s).
+- Remaining open: only the elevated quiet-box confirmation run (and the plan's "range does not straddle
+  1.00x" bar, which needs that box); the SQL arm's UPDATE cell stays a literal-workload publication decision.
+
+
+### 2026-12-18 (session 126) - quiet-box confirmation, READ slice 3 (GetTableFilePath closure), final arms
+
+- Session: 126 -- the owner stopped Windows Search in an elevated shell and confirmed
+  `scripts/quiet-machine.ps1 -BenchTempDir D:\scdb-bench-tmp`: VERDICT QUIET (High performance, MaxFreq
+  100 %, idle CPU 2.7 %, Defender exclusion probe 1.19x confirmed (1.02-1.36, 4/5 rounds >= 1.10x), disk
+  queue 0, WSearch stopped). All 8-rep arms were then re-run on the quiet box (warm-up 2).
+- READ slice 3 (engine, `Storage/Engines/AppendOnlyEngine.cs`): `GetTableFilePath` called
+  `tableFilePaths.GetOrAdd(tableName, name => Path.Combine(databasePath, $"{name}.dat"))` -- the capturing
+  lambda allocates a closure + delegate on EVERY call, and the method runs on every point read
+  (`Read` -> `GetTableFilePath`). Now a `TryGetValue` fast path plus the static state overload; only the
+  first call per table name allocates.
+- `--pk-default-batch` (SQL-free batch arm), 8 paired reps, quiet box:
+  - before slice 3, run 1 (`pk_default_batch_20261218_070710.json`): INSERT 1.13x (0.91-1.20), READ 0.92x
+    (0.49-1.36), UPDATE 1.51x (0.38-2.22), DELETE 1.56x (0.46-1.93);
+  - before slice 3, run 2 (`pk_default_batch_20261218_071440.json`): INSERT 1.06x (0.82-1.09), READ 0.94x
+    (0.82-1.11), UPDATE 1.71x (0.54-2.04), DELETE 1.28x (0.75-1.55);
+  - after slice 3 (`pk_default_batch_20261218_072114.json`), chart
+    `docs/performance/sharpcoredb-crud-parity-quiet-8rep-2026-12-18.png`: INSERT **1.11x (+11 %)** (0.96-1.35),
+    READ **1.00x (+0.1 %)** (0.88-1.12), UPDATE **1.72x (+72 %)** (0.61-2.17), DELETE **1.16x (+16 %)**
+    (0.80-1.60). Medians: batch 494,494 / 260,937 / 1,569,636 / 1,282,692 vs SQLite 453,598 / 265,049 /
+    913,333 / 1,103,180.
+- `--pk-default` (SQL chart arm), post-slice-3, 8 reps, archive `pk_default_20261218_072133.json`, chart
+  `docs/performance/sharpcoredb-pk-default-sql-quiet-8rep-2026-12-18.png`: INSERT 0.99x (0.91-1.18),
+  READ **1.01x** (0.60-1.11), UPDATE 0.80x (0.32-0.96), DELETE **1.19x** (0.42-1.39). Medians 439,221 /
+  263,309 / 651,568 / 1,188,600 vs SQLite 448,075 / 257,962 / 822,297 / 1,048,858. SQL UPDATE stays the
+  per-statement parse cell (prepared API: 13.19x faster than raw, see below).
+- `--pk-default` async variant (`WalDurabilityMode = Async`, labelled arm), post-slice-3, 8 reps, archive
+  `pk_default_20261218_072146.json`: INSERT 1.00x (0.95-1.10), READ 1.13x (0.75-1.23), UPDATE 0.86x
+  (0.50-0.97), DELETE 1.29x (0.51-1.42).
+- `--pk` comparative, post-slice-3, 8 reps, archive `pk_comparative_20261218_072211.json` (per-rep ratio
+  arm/SQLite, median (min-max)): FW plaintext I 1.30x (1.15-1.46), R 1.07x (0.99-1.31), U 0.94x
+  (0.51-1.40), D 1.44x (0.37-1.73); FW at-rest I 0.99x (0.94-1.21), R 1.01x (0.93-1.28), U 0.99x
+  (0.31-1.24), D 1.17x (0.31-1.30); legacy plaintext I 1.14x, R 0.97x, U 0.64x, D 0.46x.
+- `--pk-prepared` (quiet): RAW `ExecuteBatchSQL` 126.3 ms (79,197 ops/s) vs PREPARED
+  `ExecuteBatchPrepared` 9.6 ms (1,044,790 ops/s) = **13.19x**.
+- Tests: `PkPointReadFastPathTests` 5/5; full suite on the final binary: 5,249 total, 0 failed, 0 errors,
+  1 skipped (375 s).
+- Verdict (quiet box, 8 paired reps, post-slice-3): the tracked SQL-free batch arm is ahead on INSERT
+  (+11 %), UPDATE (+72 %) and DELETE (+16 %), and at parity on READ (+0.1 %); the SQL chart arm is at parity
+  on READ (+1 %) and DELETE (+19 %), -1 % on INSERT, and -20 % on UPDATE (parse). Per-rep ranges still
+  straddle 1.00x (the plan's "range does not straddle" bar is not cleared even on the quiet box: the phases
+  are 10-20 ms batches, so single reps still collapse -- e.g. UPDATE 0.61-2.17 on the batch arm).
+

@@ -250,6 +250,50 @@ public interface IStorage
     byte[]? DecryptRecordPayload(byte[] buffer, int offset, int length) => null;
 
     /// <summary>
+    /// Destination-buffer variant of <see cref="DecryptRecordPayload(byte[] buffer, int offset, int length)"/>:
+    /// opens the AEAD frame at <paramref name="offset"/> (starting at the frame's nonce, i.e. the bytes after
+    /// the 4-byte length prefix) straight into <paramref name="destination"/>, so the caller can decrypt into
+    /// the very record buffer it will patch and re-seal — one plaintext array per row instead of two, and no
+    /// repack copy (CRUD parity plan phase 1, cut 2). <paramref name="destination"/> receives the plaintext at
+    /// offset 0; the frame's plaintext length is <paramref name="length"/> minus the GCM overhead. Returns
+    /// <see langword="false"/> when the frame is invalid, does not fit, fails authentication, or the
+    /// implementation does not support a caller-supplied destination — callers keep the array overload as the
+    /// fallback, so a mock or alternate storage stays correct.
+    /// </summary>
+    /// <param name="buffer">The buffer holding the AEAD frame.</param>
+    /// <param name="offset">The frame's start offset inside <paramref name="buffer"/>.</param>
+    /// <param name="length">The frame's length (including nonce and tag).</param>
+    /// <param name="destination">The caller's record buffer that receives the plaintext.</param>
+    bool TryDecryptRecordPayload(byte[] buffer, int offset, int length, byte[] destination) => false;
+
+    /// <summary>
+    /// Seals one in-place-overwrite payload for <paramref name="path"/> exactly as
+    /// <see cref="OverwriteRecordAtSameLength"/> would before buffering or writing it (an encrypted frame when
+    /// the file's records are encrypted, the payload itself otherwise), so a caller that seals rows on worker
+    /// threads can hand the result to <see cref="TryBufferInPlaceOverwrites"/> — one storage lock for the whole
+    /// batch instead of one per record (CRUD parity plan phase 1, cut 3). The default returns the payload
+    /// unchanged and only pairs with a <see cref="TryBufferInPlaceOverwrites"/> that returns false, in which
+    /// case the caller takes the per-row path.
+    /// </summary>
+    /// <param name="path">The table data file path.</param>
+    /// <param name="payload">The plaintext record payload (same length as the stored plaintext).</param>
+    byte[] SealInPlaceOverwritePayload(string path, byte[] payload) => payload;
+
+    /// <summary>
+    /// Buffers a batch of same-length in-place overwrites — records already sealed by
+    /// <see cref="SealInPlaceOverwritePayload"/> — under ONE lock acquisition: the base-length lookup and the
+    /// per-file dictionary lookup that <see cref="OverwriteRecordAtSameLength"/> pays per record are resolved
+    /// once for the batch (CRUD parity plan phase 1, cut 3: the measured appendLock hold tail). Returns false
+    /// — with nothing buffered — when the storage is not in a transaction, when any offset falls outside the
+    /// file's flushed boundary (the per-row rule), or when the implementation does not support a batch; the
+    /// caller then falls back to the per-row calls.
+    /// </summary>
+    /// <param name="path">The table data file path.</param>
+    /// <param name="offsets">The physical file offsets of the records' 4-byte length prefixes.</param>
+    /// <param name="sealedRecords">The sealed record payloads, aligned with <paramref name="offsets"/>.</param>
+    bool TryBufferInPlaceOverwrites(string path, long[] offsets, byte[][] sealedRecords) => false;
+
+    /// <summary>
     /// Drops (and closes) any cached file handles for <paramref name="path"/>. Callers MUST invoke this
     /// after a whole-file replacement — write a temp file, then move it over the target — because a
     /// cached handle keeps reading the REPLACED file: both the record bytes and the per-record format
@@ -277,6 +321,26 @@ public interface IStorage
     /// The default is a no-op (unsupported layout / mock storage).
     /// </summary>
     void BufferTombstoneForCommit(string path, long offset) { }
+
+    /// <summary>
+    /// Batch sibling of <see cref="BufferTombstoneForCommit(string, long)"/> for a set of records that all
+    /// have the <b>same</b> slot size — 4-byte length prefix + <paramref name="slotSize"/> payload bytes — and
+    /// whose length prefixes the caller has already verified. The commit then knows every marker's value
+    /// (<c>-slotSize</c>) and can write the touched storage pages instead of reading the whole data file back
+    /// to resolve each record's current length (the contiguous fixed-width DELETE fast path validates every
+    /// prefix before it buffers the batch). The default applies the per-offset overload, so storages without
+    /// the batched form stay correct.
+    /// </summary>
+    /// <param name="path">The data file path.</param>
+    /// <param name="offsets">The physical offsets of the records' 4-byte length prefixes.</param>
+    /// <param name="slotSize">The verified stored payload length (prefix excluded).</param>
+    void BufferTombstonesForCommit(string path, long[] offsets, int slotSize)
+    {
+        for (int i = 0; i < offsets.Length; i++)
+        {
+            BufferTombstoneForCommit(path, offsets[i]);
+        }
+    }
 
     /// <summary>
     /// Bulk <see cref="TombstoneRecord"/>: marks every listed record offset as deleted. The default

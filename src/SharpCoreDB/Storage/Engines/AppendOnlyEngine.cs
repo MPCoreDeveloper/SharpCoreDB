@@ -155,6 +155,52 @@ public class AppendOnlyEngine : IStorageEngine
 
 
     /// <inheritdoc />
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public byte[] SealInPlaceUpdatePayload(string tableName, byte[] payload)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+
+        // Same sealing decision the per-row in-place overwrite makes (Storage.OverwriteRecordAtSameLength).
+        var filePath = GetTableFilePath(tableName);
+        return storage.SealInPlaceOverwritePayload(filePath, payload);
+    }
+
+    /// <inheritdoc />
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public bool TryUpdateInPlaceSameLengthBatch(string tableName, long[] storageReferences, byte[][] sealedRecords)
+    {
+        ArgumentNullException.ThrowIfNull(storageReferences);
+        ArgumentNullException.ThrowIfNull(sealedRecords);
+        if (storageReferences.Length != sealedRecords.Length)
+        {
+            return false;
+        }
+
+        if (storageReferences.Length == 0)
+        {
+            return true;
+        }
+
+        var filePath = GetTableFilePath(tableName);
+        if (!storage.TryBufferInPlaceOverwrites(filePath, storageReferences, sealedRecords))
+        {
+            return false;
+        }
+
+        // Same counters the per-row method advances. The byte figure is the buffered payload length — the
+        // plaintext length plus the GCM overhead on an encrypted file.
+        long bytes = 0;
+        for (int i = 0; i < sealedRecords.Length; i++)
+        {
+            bytes += sealedRecords[i].Length;
+        }
+
+        Interlocked.Add(ref totalUpdates, sealedRecords.Length);
+        Interlocked.Add(ref bytesWritten, bytes);
+        return true;
+    }
+
+    /// <inheritdoc />
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Delete(string tableName, long storageReference)
     {
@@ -333,8 +379,19 @@ public class AppendOnlyEngine : IStorageEngine
     /// </summary>
     private string GetTableFilePath(string tableName)
     {
-        return tableFilePaths.GetOrAdd(tableName, name => 
-            Path.Combine(databasePath, $"{name}.dat"));  // ✅ Changed from .data to .dat
+        // PERF (CRUD parity READ slice 3): a capturing lambda in GetOrAdd allocates a closure + delegate on
+        // EVERY call (the lambda reads this.databasePath), and this method runs on every point read through
+        // Read -> GetTableFilePath. A TryGetValue fast path plus the static state overload allocates only
+        // on the first call per table name.
+        if (tableFilePaths.TryGetValue(tableName, out var cached))
+        {
+            return cached;
+        }
+
+        return tableFilePaths.GetOrAdd(
+            tableName,
+            static (name, dbPath) => Path.Combine(dbPath, name + ".dat"),
+            databasePath);
     }
 
     /// <summary>
