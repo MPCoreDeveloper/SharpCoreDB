@@ -4002,14 +4002,26 @@ public partial class Table
     /// DELETE path previously materialized matching rows twice — once in ExecuteDelete and once in
     /// <see cref="Delete"/>). The returned rows are the exact rows that were deleted.
     /// </summary>
-    public List<Dictionary<string, object>> DeleteAffectedRows(string? where)
+    public List<Dictionary<string, object>> DeleteAffectedRows(string? where) =>
+        DeleteCollected(() => CollectDeleteRecords(where));
+
+    /// <inheritdoc />
+    public List<Dictionary<string, object>> DeleteAffectedRows(Func<Dictionary<string, object>, bool> rowPredicate)
+    {
+        ArgumentNullException.ThrowIfNull(rowPredicate);
+        return DeleteCollected(() => CollectDeleteRecords(rowPredicate));
+    }
+
+    /// <summary>Deletes the records <paramref name="collect"/> resolves under the write lock and returns their rows.</summary>
+    private List<Dictionary<string, object>> DeleteCollected(
+        Func<List<(long storagePosition, Dictionary<string, object> row)>> collect)
     {
         if (this.isReadOnly) throw new InvalidOperationException(ReadOnlyDeleteError);
 
         this.rwLock.EnterWriteLock();
         try
         {
-            var records = CollectDeleteRecords(where);
+            var records = collect();
             DeleteRecordsCore(records);
 
             var rows = new List<Dictionary<string, object>>(records.Count);
@@ -4024,6 +4036,44 @@ public partial class Table
         {
             this.rwLock.ExitWriteLock();
         }
+    }
+
+    /// <summary>
+    /// Collects the storage positions and rows to delete for <paramref name="rowPredicate"/> without deleting anything:
+    /// the predicate form, for a DELETE whose WHERE the AST evaluator answers (a subquery).
+    /// </summary>
+    private List<(long storagePosition, Dictionary<string, object> row)> CollectDeleteRecords(
+        Func<Dictionary<string, object>, bool> rowPredicate)
+    {
+        var engine = GetOrCreateStorageEngine();
+        EnsureAllRegisteredIndexesLoaded();
+
+        var recordsToDelete = new List<(long storagePosition, Dictionary<string, object> row)>();
+        if (StorageMode != StorageMode.PageBased && this.PrimaryKeyIndex >= 0)
+        {
+            // Columnar with a key (the declared one or the hidden _rowid): the rows as SelectInternal reads them, each
+            // located through the key index, as the WHERE-text overload's fallback does.
+            foreach (var (position, row) in ResolveUpdateRows(rowPredicate))
+            {
+                if (position >= 0)
+                {
+                    recordsToDelete.Add((position, row));
+                }
+            }
+
+            return recordsToDelete;
+        }
+
+        foreach (var (storageRef, data) in engine.GetAllRecords(Name))
+        {
+            var row = DeserializeRowFromSpan(data);
+            if (row != null && rowPredicate(row))
+            {
+                recordsToDelete.Add((storageRef, row));
+            }
+        }
+
+        return recordsToDelete;
     }
 
     /// <summary>

@@ -343,6 +343,47 @@ public partial class SqlParser
     }
 
     /// <summary>
+    /// The rows an INSERT takes from a query: its SELECT or WITH query's rows, or, for VALUES whose items hold a subquery,
+    /// each row's items read as a SELECT. Null for any other INSERT, which the VALUES path reads.
+    /// </summary>
+    /// <param name="source">The text after the table name and column list.</param>
+    private List<Dictionary<string, object>>? ReadInsertSourceRows(string source)
+    {
+        if (source.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase) ||
+            (source.StartsWith("WITH", StringComparison.OrdinalIgnoreCase) && source.Length > 4 && char.IsWhiteSpace(source[4])))
+        {
+            // A WITH query runs through ExecuteQueryInternal like any other. It fell through to the VALUES path, which
+            // found no VALUES keyword and inserted nothing.
+            return source.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase)
+                ? ExecuteSelectQuery(source, source.Split(' ', StringSplitOptions.RemoveEmptyEntries), noEncrypt: false)
+                : ExecuteQueryInternal(source, SqlLiteralScanner.SplitStatement(source));
+        }
+
+        if (!source.StartsWith("VALUES", StringComparison.OrdinalIgnoreCase) || !ContainsSubquery(source) ||
+            FirstTopLevelKeyword(source, 0, "ON") >= 0)
+        {
+            return null;
+        }
+
+        var rows = new List<Dictionary<string, object>>();
+        foreach (var tuple in SqlInPredicate.SplitTopLevelComma(source["VALUES".Length..].Trim()))
+        {
+            var text = tuple.Trim();
+            if (text.Length < 2 || text[0] != '(' || text[^1] != ')')
+            {
+                return null;
+            }
+
+            // Each item is aliased by position, so two equal items stay two columns.
+            var items = SqlInPredicate.SplitTopLevelComma(text[1..^1]);
+            var select = "SELECT " + string.Join(", ", items.Select(static (item, i) => $"{item.Trim()} AS c{i}"));
+            rows.AddRange(ExecuteSelectQuery(select, select.Split(' ', StringSplitOptions.RemoveEmptyEntries), noEncrypt: false));
+        }
+
+        return rows;
+    }
+
+    /// <summary>
     /// Executes INSERT statement with modern C# 15 patterns.
     /// Uses StringBuilder and modern null-coalescing patterns.
     /// ✅ FIXED: Now properly handles multi-row INSERT like VALUES (1, 'a'), (2, 'b')
@@ -377,30 +418,34 @@ public partial class SqlParser
             rest = rest[(colEnd + 1)..];
         }
 
-        // ─── INSERT INTO … SELECT (no VALUES keyword) ─────────────────────
+        // ─── INSERT INTO … SELECT / WITH (no VALUES keyword) ──────────────
+        // Also VALUES whose items hold a subquery: each row is read as a SELECT of its items, which the SELECT path
+        // evaluates; the VALUES path below reads literals and refused `((SELECT MAX(id) FROM a), 'v')`.
         var restTrimmed = rest.Trim();
-        if (restTrimmed.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase))
+        var sourceRows = ReadInsertSourceRows(restTrimmed);
+        if (sourceRows is not null)
         {
-            var selectSql = restTrimmed;
-            var selectParts = selectSql.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            var sourceRows = ExecuteSelectQuery(selectSql, selectParts, noEncrypt: false);
+            // The values go to the columns by position, as in SQLite: to the column list, or to the table's columns
+            // (the hidden _rowid aside). Without a column list they were matched by name, so `SELECT id + 10, name`
+            // inserted no id.
+            var destColumns = insertColumns ??
+                [.. table.Columns.Where(static c => !c.Equals(PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase))];
             var insertedFromSelect = new List<Dictionary<string, object>>();
             foreach (var sourceRow in sourceRows)
             {
                 var newRow = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-                if (insertColumns is not null)
+                for (int ci = 0; ci < destColumns.Count; ci++)
                 {
-                    for (int ci = 0; ci < insertColumns.Count; ci++)
+                    var destCol = destColumns[ci];
+                    var srcKey = sourceRow.Keys.ElementAtOrDefault(ci);
+                    if (srcKey is not null && sourceRow.TryGetValue(srcKey, out var sv))
                     {
-                        var destCol = insertColumns[ci];
-                        var srcKey = sourceRow.Keys.ElementAtOrDefault(ci) ?? destCol;
-                        newRow[destCol] = sourceRow.TryGetValue(srcKey, out var sv) ? sv : DBNull.Value;
+                        newRow[destCol] = sv;
                     }
-                }
-                else
-                {
-                    foreach (var kv in sourceRow)
-                        newRow[kv.Key] = kv.Value;
+                    else if (insertColumns is not null)
+                    {
+                        newRow[destCol] = DBNull.Value;
+                    }
                 }
                 FireTriggers(tableName, TriggerTiming.Before, TriggerEvent.Insert, newRow: newRow);
                 table.Insert(newRow);
@@ -3394,6 +3439,18 @@ public partial class SqlParser
 
         var (setList, whereClause) = SplitUpdateSetAndWhere(updateMatch.Groups[2].Value);
 
+        // A subquery in the WHERE or a SET value is answered by the AST evaluator (SqlParser.DML.Subqueries).
+        if (ContainsSubquery(setList) || ContainsSubquery(whereClause))
+        {
+            if (returningColumns is not null)
+            {
+                throw new NotSupportedException($"RETURNING is not supported on an UPDATE that holds a subquery: {sql}");
+            }
+
+            ExecuteUpdateThroughAst(sqlWithoutReturning, tableName, table, wal);
+            return;
+        }
+
         // A hexadecimal literal in the WHERE (id = 0x1) is read in decimal, as SQLite reads it: the table's evaluators
         // take a value as text and matched nothing. A SET value is read by its column's type (ParseValue).
         whereClause = SqlScalarExpression.ReplaceHexIntegerLiterals(whereClause);
@@ -3552,7 +3609,10 @@ public partial class SqlParser
         // Issue #8: single-pass delete — DeleteAffectedRows deletes AND returns the affected rows,
         // so RETURNING + affected-count no longer need a separate full Select pass (the old code
         // materialized matching rows twice: once here and once inside Table.Delete).
-        var affectedRows = table.DeleteAffectedRows(whereClause);
+        // A subquery in the WHERE is answered by the AST evaluator (SqlParser.DML.Subqueries).
+        var affectedRows = ContainsSubquery(whereClause)
+            ? DeleteThroughAst(sqlWithoutReturning, tableName, table)
+            : table.DeleteAffectedRows(whereClause);
         var affectedCount = affectedRows.Count;
 
         if (returningColumns is not null)
@@ -4075,9 +4135,26 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             return true;
         }
 
+        return EvaluateCondition(where.Condition, Qualify(row, tableAlias));
+    }
+
+    /// <summary>
+    /// Evaluates a value expression against one table row: a SET value of an UPDATE that holds a subquery. The row is
+    /// qualified as <see cref="MatchesWhere"/> qualifies it, so a correlated subquery reads the row being updated.
+    /// </summary>
+    /// <param name="expression">The expression.</param>
+    /// <param name="row">The row, with bare keys.</param>
+    /// <param name="tableAlias">The table the statement names.</param>
+    /// <returns>The expression's value.</returns>
+    internal object? EvaluateRowValue(ExpressionNode expression, Dictionary<string, object> row, string? tableAlias) =>
+        EvaluateValue(expression, Qualify(row, tableAlias));
+
+    /// <summary>A table row with each key also written <c>table.column</c>, or the row itself when there is no table name.</summary>
+    private static Dictionary<string, object> Qualify(Dictionary<string, object> row, string? tableAlias)
+    {
         if (string.IsNullOrEmpty(tableAlias))
         {
-            return EvaluateCondition(where.Condition, row);
+            return row;
         }
 
         var qualified = new Dictionary<string, object>(row.Count * 2, StringComparer.OrdinalIgnoreCase);
@@ -4087,7 +4164,170 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             qualified[$"{tableAlias}.{key}"] = value;
         }
 
-        return EvaluateCondition(where.Condition, qualified);
+        return qualified;
+    }
+
+    /// <summary>
+    /// Whether the executor reads within one statement that writes nothing until every row is evaluated: a subquery that
+    /// reads nothing from the enclosing row is run once and its rows reused for every outer row, and a table is read once
+    /// and its rows reused by every subquery that reads it. Set for an UPDATE or DELETE whose WHERE or SET holds a
+    /// subquery, which the table evaluates in full before it writes: <c>DELETE FROM a WHERE id IN (SELECT aid FROM b)</c>
+    /// would otherwise run the subquery once for every row of a, and <c>SET name = (SELECT v FROM b WHERE b.aid =
+    /// a.id)</c> read b from storage once for every row of a.
+    /// </summary>
+    internal bool ReadOncePerStatement { get; init; }
+
+    /// <summary>The rows of each table read under <see cref="ReadOncePerStatement"/>, by table name.</summary>
+    private readonly Dictionary<string, List<Dictionary<string, object>>> _tableRows = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The qualified rows of each table read under <see cref="ReadOncePerStatement"/>, by alias and table name.</summary>
+    private readonly Dictionary<(string Alias, string Table), List<Dictionary<string, object>>> _qualifiedTableRows = [];
+
+    /// <summary>
+    /// A table's rows qualified by its alias and name; under <see cref="ReadOncePerStatement"/> qualified once per
+    /// statement (a new list each time, so a caller's filtering never changes the shared one).
+    /// </summary>
+    private List<Dictionary<string, object>> QualifiedTableRows(
+        List<Dictionary<string, object>> rows, string alias, string tableName, bool cacheable)
+    {
+        if (!ReadOncePerStatement || !cacheable)
+        {
+            return rows.ConvertAll(row => QualifyRow(row, alias, tableName));
+        }
+
+        var key = (alias.ToUpperInvariant(), tableName.ToUpperInvariant());
+        if (!_qualifiedTableRows.TryGetValue(key, out var qualified))
+        {
+            qualified = rows.ConvertAll(row => QualifyRow(row, alias, tableName));
+            _qualifiedTableRows[key] = qualified;
+        }
+
+        return [.. qualified];
+    }
+
+    /// <summary>A table's rows: from storage, or under <see cref="ReadOncePerStatement"/> from the statement's first read.</summary>
+    private List<Dictionary<string, object>> ReadTableRows(string name, ITable table)
+    {
+        if (!ReadOncePerStatement)
+        {
+            return table.Select(where: null, orderBy: null, asc: true, _noEncrypt);
+        }
+
+        if (!_tableRows.TryGetValue(name, out var rows))
+        {
+            rows = table.Select(where: null, orderBy: null, asc: true, _noEncrypt);
+            _tableRows[name] = rows;
+        }
+
+        return rows;
+    }
+
+    /// <summary>The rows of each subquery found to be uncorrelated, and null for one found to be correlated.</summary>
+    private readonly Dictionary<SelectNode, List<Dictionary<string, object>>?> _subqueryRows = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>
+    /// Runs a subquery for one outer row: once in all when <see cref="ReadOncePerStatement"/> is set and the
+    /// subquery reads nothing from the outer row, otherwise for this row.
+    /// </summary>
+    private List<Dictionary<string, object>> ExecuteSubquery(SelectNode query, Dictionary<string, object> outerRow)
+    {
+        if (!ReadOncePerStatement)
+        {
+            return ExecuteSelect(query, outerRow);
+        }
+
+        if (!_subqueryRows.TryGetValue(query, out var rows))
+        {
+            rows = IsUncorrelated(query) ? ExecuteSelect(query, outerRow: null) : null;
+            _subqueryRows[query] = rows;
+        }
+
+        return rows ?? ExecuteSelect(query, outerRow);
+    }
+
+    /// <summary>
+    /// Whether a subquery certainly reads nothing from an enclosing row: it reads tables or CTEs only (no derived table
+    /// or nested subquery), and every column it names is qualified by one of them or, unqualified, is a column of one
+    /// of them, which is how SQLite resolves a name to the innermost query first. Anything else counts as correlated.
+    /// </summary>
+    private bool IsUncorrelated(SelectNode query)
+    {
+        if (query.From is not { Subquery: null, CompoundSubquery: null } from || query.GraphRag is not null)
+        {
+            return false;
+        }
+
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "*" };
+        foreach (var source in from.Joins.Select(static join => join.Table).Prepend(from))
+        {
+            if (source.Subquery is not null || source.CompoundSubquery is not null || !AddSourceColumns(source.TableName, columns))
+            {
+                return false;
+            }
+
+            // An alias replaces the table's name, as in SQLite: in `FROM a AS a2`, `a.id` is the outer row's.
+            names.Add(string.IsNullOrEmpty(source.Alias) ? source.TableName : source.Alias);
+        }
+
+        bool Inner(ColumnReferenceNode column) =>
+            string.IsNullOrEmpty(column.TableAlias) ? columns.Contains(column.ColumnName) : names.Contains(column.TableAlias);
+
+        bool InnerExpression(ExpressionNode? expression) => expression switch
+        {
+            null or LiteralNode or ParameterNode => true,
+            ColumnReferenceNode column => Inner(column),
+            BinaryExpressionNode binary => InnerExpression(binary.Left) && InnerExpression(binary.Right),
+            InExpressionNode inList => inList.Subquery is null && InnerExpression(inList.Expression) && inList.Values.TrueForAll(InnerExpression),
+            CaseExpressionNode caseNode => InnerExpression(caseNode.Operand) && InnerExpression(caseNode.Else) &&
+                caseNode.Whens.TrueForAll(when => InnerExpression(when.Condition) && InnerExpression(when.Result)),
+            FunctionCallNode call => call.Arguments.TrueForAll(InnerExpression),
+            _ => false,
+        };
+
+        return query.Columns.TrueForAll(column => column.Expression is not null
+                ? InnerExpression(column.Expression)
+                : Inner(new ColumnReferenceNode { TableAlias = column.TableAlias, ColumnName = column.Name })) &&
+            from.Joins.TrueForAll(join => InnerExpression(join.OnCondition)) &&
+            InnerExpression(query.Where?.Condition) &&
+            (query.GroupBy?.Columns ?? []).TrueForAll(Inner) &&
+            InnerExpression(query.Having?.Condition) &&
+            (query.OrderBy?.Items ?? []).TrueForAll(item => item.Expression is null && Inner(item.Column));
+    }
+
+    /// <summary>The names a query's FROM and joins make visible: each source's alias, or its table name when it has none.</summary>
+    private static HashSet<string> VisibleSourceNames(FromNode? from)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (from is null)
+        {
+            return names;
+        }
+
+        foreach (var source in from.Joins.Select(static join => join.Table).Prepend(from))
+        {
+            names.Add(string.IsNullOrWhiteSpace(source.Alias) ? source.TableName : source.Alias);
+        }
+
+        return names;
+    }
+
+    /// <summary>Adds the columns of a table or CTE in scope to <paramref name="columns"/>; false when there is none of that name.</summary>
+    private bool AddSourceColumns(string name, HashSet<string> columns)
+    {
+        if (_commonTables.TryGetValue(name, out var commonTable))
+        {
+            columns.UnionWith(commonTable.Columns);
+            return true;
+        }
+
+        if (_tables.TryGetValue(name, out var table))
+        {
+            columns.UnionWith(table.Columns);
+            return true;
+        }
+
+        return false;
     }
 
     private List<Dictionary<string, object>> ExecuteSelect(SelectNode selectNode, Dictionary<string, object>? outerRow)
@@ -4098,15 +4338,20 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
 
         if (selectNode.Where?.Condition is not null)
         {
+            var innerNames = outerRow is null ? null : VisibleSourceNames(selectNode.From);
             sourceRows = [.. sourceRows.Where(row =>
             {
                 if (outerRow is null)
                     return EvaluateCondition(selectNode.Where.Condition, row);
 
+                // An unqualified name is the inner row's first, as in SQLite. A qualified one is the outer row's
+                // whenever its qualifier names nothing inside: an inner row read `FROM a AS a2` also carries `a.id`,
+                // and that key hid the outer row's `a.id`, so `a2.id < a.id` compared each row with itself.
                 var evaluationRow = new Dictionary<string, object>(row, StringComparer.OrdinalIgnoreCase);
                 foreach (var (key, value) in outerRow)
                 {
-                    if (!evaluationRow.ContainsKey(key))
+                    int dot = key.LastIndexOf('.');
+                    if (!evaluationRow.ContainsKey(key) || (dot > 0 && !innerNames!.Contains(key[..dot])))
                         evaluationRow[key] = value;
                 }
 
@@ -4584,12 +4829,12 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             }
             else
             {
-                tableRows = table.Select(where: null, orderBy: null, asc: true, _noEncrypt);
+                tableRows = ReadTableRows(from.TableName, table);
             }
 
             var tableAlias = string.IsNullOrWhiteSpace(from.Alias) ? from.TableName : from.Alias;
 
-            result = tableRows.Select(row => QualifyRow(row, tableAlias, from.TableName)).ToList();
+            result = QualifiedTableRows(tableRows, tableAlias, from.TableName, cacheable: !requestsRowId);
             leftAliasForTemplate = tableAlias;
             leftNameForTemplate = from.TableName;
             leftTable = table;
@@ -4617,9 +4862,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
                 if (!_tables.TryGetValue(rightTableName, out var rightTable))
                     throw new InvalidOperationException($"Table '{rightTableName}' does not exist.");
 
-                rightRows = rightTable.Select(where: null, orderBy: null, asc: true, _noEncrypt)
-                    .Select(r => QualifyRow(r, rightAlias, rightTableName))
-                    .ToList();
+                rightRows = QualifiedTableRows(ReadTableRows(rightTableName, rightTable), rightAlias, rightTableName, cacheable: true);
 
                 // Build a null-template for unmatched LEFT/FULL join rows even when the right side
                 // has zero rows, so projection of right alias columns (e.g. v.Id) resolves to NULL
@@ -5313,7 +5556,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     /// <returns>The first column of the subquery's first row.</returns>
     private object? EvaluateScalarSubquery(SubqueryExpressionNode subquery, Dictionary<string, object> outerRow)
     {
-        var rows = ExecuteSelect(subquery.Query, outerRow);
+        var rows = ExecuteSubquery(subquery.Query, outerRow);
         if (rows.Count == 0 || rows[0].Count == 0)
         {
             return null;
@@ -5698,7 +5941,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
     {
         // EXISTS(subquery) semantics: true when subquery yields at least one row.
         // Pass outer row so correlated predicates can resolve outer references.
-        var subqueryRows = ExecuteSelect(subqueryExpression.Query, outerRow);
+        var subqueryRows = ExecuteSubquery(subqueryExpression.Query, outerRow);
         return subqueryRows.Count > 0;
     }
 
@@ -5795,7 +6038,7 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
 
         if (inExpr.Subquery is not null)
         {
-            var subqueryRows = ExecuteSelect(inExpr.Subquery, row);
+            var subqueryRows = ExecuteSubquery(inExpr.Subquery, row);
             foreach (var subRow in subqueryRows)
             {
                 if (subRow.Count == 0)
@@ -5840,6 +6083,10 @@ internal sealed class AstExecutor : ISqlVisitor<List<Dictionary<string, object>>
             FunctionCallNode func => EvaluateFunctionCallInRow(func, row),
             // Arithmetic and concatenation in a comparison: id + 1 = 2, (id * 2) > 5.
             BinaryExpressionNode binary => EvaluateBinaryValueExpression(binary, row),
+            // A scalar subquery or CASE as an operand (id = (SELECT MAX(aid) FROM b)) was refused as an unsupported
+            // expression type.
+            SubqueryExpressionNode subquery => EvaluateScalarSubquery(subquery, row),
+            CaseExpressionNode caseExpression => EvaluateCase(caseExpression, row),
             _ => throw new NotSupportedException($"Expression type '{expression.GetType().Name}' is not supported for value extraction.")
         };
     }
