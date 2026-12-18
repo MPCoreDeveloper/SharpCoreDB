@@ -33,6 +33,7 @@ public partial class Storage
         if (IsInTransaction)
         {
             InvalidateReadEncryption(path);
+            InvalidateRecordReadCache(path);
             this.transactionBuffer.BufferWrite(path, plain);
             return;
         }
@@ -49,6 +50,7 @@ public partial class Storage
         }
 
         InvalidateReadEncryption(path);
+        InvalidateRecordReadCache(path);
     }
 
     /// <inheritdoc />
@@ -303,6 +305,7 @@ public partial class Storage
         if (IsInTransaction)
         {
             InvalidateReadEncryption(path);
+            InvalidateRecordReadCache(path);
             this.transactionBuffer.BufferWrite(path, data);
             return;
         }
@@ -320,6 +323,7 @@ public partial class Storage
         
         // Invalidate all cached pages for this file, and re-decide what the file is on the next read.
         InvalidateReadEncryption(path);
+        InvalidateRecordReadCache(path);
         if (this.pageCache != null)
         {
             this.pageCache.Clear(flushDirty: false);
