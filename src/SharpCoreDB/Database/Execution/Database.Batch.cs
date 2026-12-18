@@ -13,6 +13,7 @@ namespace SharpCoreDB;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Text.RegularExpressions;
 using SharpCoreDB.Interfaces;
 using SharpCoreDB.Services;
@@ -1205,10 +1206,40 @@ public partial class Database
     }
 
     /// <summary>
+    /// Per-batch memo of the last canonical UPDATE shape the classifier resolved: the table, the SET column
+    /// (name, ordinal, type) and the WHERE column (when its scanned spelling matched a column ordinally) with
+    /// the bare-identifier verdict. A batch's statements normally differ only in their two literals, so the
+    /// span-keyed table lookup and the column scans become one span compare each. Only the PREVIOUS
+    /// statement's resolution is held: nothing is keyed by SQL text and nothing outlives the classification
+    /// call (the statement is still scanned every time).
+    /// </summary>
+    private struct UpdateShapeMemo
+    {
+        /// <summary>Gets or sets the registry's table name the last lookup resolved.</summary>
+        public string? TableName;
+
+        /// <summary>Gets or sets the resolved table.</summary>
+        public ITable? Table;
+
+        /// <summary>Gets or sets the SET column's registered name.</summary>
+        public string? SetColumnName;
+
+        /// <summary>Gets or sets the SET column's ordinal.</summary>
+        public int SetColumnIndex;
+
+        /// <summary>Gets or sets the WHERE column's registered name, or null when the last WHERE spelling was not an ordinal column match.</summary>
+        public string? WhereColumnName;
+
+        /// <summary>Gets or sets a value indicating whether the memoised WHERE column spelling is a bare identifier.</summary>
+        public bool WhereColumnBare;
+    }
+
+    /// <summary>
     /// Attempts to parse an UPDATE statement for batch execution.
     /// Extracts the table name and the operation in the shared UPDATE core's own shape.
     /// </summary>
     /// <param name="sql">The SQL statement to parse.</param>
+    /// <param name="shape">The per-batch canonical-shape memo (in/out).</param>
     /// <param name="tableName">The parsed table name — the batch's grouping key.</param>
     /// <param name="operation">
     /// The classified operation. A canonical statement carries its resolved key (column, value, raw literal)
@@ -1217,6 +1248,7 @@ public partial class Database
     /// <returns>True if the statement was successfully parsed as an UPDATE.</returns>
     private bool TryParseUpdateForBatch(
         string sql,
+        ref UpdateShapeMemo shape,
         out string tableName,
         out (string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, DataStructures.UpdateSet Updates) operation)
     {
@@ -1232,25 +1264,58 @@ public partial class Database
             // U1 (2026-12-16): the table and column lookups run on the scanned spans and the operation
             // carries the registry's own name strings, so neither the table name nor the SET/WHERE column
             // names are materialised per statement (≈78 B of the parse stage's remaining string copies).
-            if (!tables.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(fastTable, out var fastTableMeta))
+            //
+            // Session 127: a batch repeats one shape (only the two literals change), so the span-keyed table
+            // lookup and the SET-column scan collapse to one span compare each when the scanned shape matches
+            // the previous statement's resolution. The statement is still scanned every time; nothing is
+            // keyed by SQL text or kept beyond this classification pass.
+            ITable fastTableMeta;
+            int colIdx;
+            if (shape.Table is not null &&
+                fastTable.Equals(shape.TableName.AsSpan(), StringComparison.OrdinalIgnoreCase) &&
+                setCol.Equals(shape.SetColumnName.AsSpan(), StringComparison.Ordinal))
             {
-                return false;
+                fastTableMeta = shape.Table;
+                colIdx = shape.SetColumnIndex;
+            }
+            else
+            {
+                if (!tables.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(fastTable, out fastTableMeta))
+                {
+                    return false;
+                }
+
+                colIdx = IndexOfColumnOrdinal(fastTableMeta.Columns, setCol);
+                if (colIdx < 0)
+                {
+                    return false;
+                }
+
+                shape.Table = fastTableMeta;
+                shape.TableName = fastTableMeta.Name;
+                shape.SetColumnName = fastTableMeta.Columns[colIdx];
+                shape.SetColumnIndex = colIdx;
+                shape.WhereColumnName = null;
+                shape.WhereColumnBare = false;
             }
 
-            int colIdx = IndexOfColumnOrdinal(fastTableMeta.Columns, setCol);
-            if (colIdx < 0)
+            // Span fast path for a plain numeric literal: one span parse instead of IsPlainSetLiteral's probe
+            // plus ParseValue's string parse, and no SET literal string at all (the profiled `parse` stage
+            // was 50 % of the SQL UPDATE arm at 120 B/statement, session 126). A parsed plain numeric literal
+            // is certain not to be a computed value, so the computed gate is skipped with it. Everything else
+            // — quoted text, NULL, a hex literal, an expression, another column type — keeps the text route.
+            if (!SqlParser.TryParsePlainNumericLiteral(setValRaw, fastTableMeta.ColumnTypes[colIdx], out var parsed))
             {
-                return false;
+                string setValText = setValRaw.ToString();
+                if (SqlParser.IsComputedSetValue(setValText, fastTableMeta.Columns, out _))
+                {
+                    // A computed SET value (`SET n = n + 1`) is evaluated per row by the shared parser's UPDATE path.
+                    return false;
+                }
+
+                parsed = SqlParser.ParseValue(setValText, fastTableMeta.ColumnTypes[colIdx]);
             }
 
-            string setValText = setValRaw.ToString();
-            if (SqlParser.IsComputedSetValue(setValText, fastTableMeta.Columns, out _))
-            {
-                // A computed SET value (`SET n = n + 1`) is evaluated per row by the shared parser's UPDATE path.
-                return false;
-            }
-
-            var parsed = SqlParser.ParseValue(setValText, fastTableMeta.ColumnTypes[colIdx]);
             // U1 (2026-12-16, plan §5): a canonical statement has exactly one assignment, so it is carried
             // inline in UpdateSet instead of a per-statement Dictionary — the profiled `parse` stage measured
             // that dictionary at ≈220 B of the 487 B per statement, the largest piece of the stage.
@@ -1266,9 +1331,32 @@ public partial class Database
             // normalizes quoted/bracketed/alias-qualified ones) and a value half it accepts
             // (Table.IsSimpleWhereValueSpan — the shared definition, not a copy of it). Anything else keeps
             // the predicate text and the text route's exact behaviour.
-            string whereColName = ResolveColumnName(fastTableMeta.Columns, whereCol);
+            string whereColName;
+            bool whereColBare;
+            if (shape.WhereColumnName is not null &&
+                whereCol.Equals(shape.WhereColumnName.AsSpan(), StringComparison.Ordinal))
+            {
+                whereColName = shape.WhereColumnName;
+                whereColBare = shape.WhereColumnBare;
+            }
+            else
+            {
+                whereColName = ResolveColumnName(fastTableMeta.Columns, whereCol);
+                whereColBare = IsBareColumnIdent(whereCol);
+                if (IndexOfColumnOrdinal(fastTableMeta.Columns, whereCol) >= 0)
+                {
+                    shape.WhereColumnName = whereColName;
+                    shape.WhereColumnBare = whereColBare;
+                }
+                else
+                {
+                    shape.WhereColumnName = null;
+                    shape.WhereColumnBare = false;
+                }
+            }
+
             string whereValText = whereValRaw.ToString();
-            if (IsBareColumnIdent(whereCol) && DataStructures.Table.IsSimpleWhereValueSpan(whereValRaw))
+            if (whereColBare && DataStructures.Table.IsSimpleWhereValueSpan(whereValRaw))
             {
                 // Raw literal kept as the predicate's text half so the core's SelectInternal fallback gets
                 // byte-for-byte the string the text route would have carried; the value is the same
@@ -1500,6 +1588,47 @@ public partial class Database
     }
 
     /// <summary>
+    /// The leading-verb pre-scan both batch dispatchers run before classification: whether any statement is a
+    /// SELECT (the whole batch then takes the per-statement path) and whether any statement changes the schema
+    /// (the classified path sets the schema-dirty flag and saves the metadata once at the end, where the
+    /// per-statement path lets each DDL statement do it for itself).
+    /// <para>
+    /// One span-only pass with one profiler stamp replaces the two per-statement scans the dispatchers used to
+    /// make: the SELECT <c>Any</c> before classification and the <c>IsSchemaChangingCommand</c> <c>Any</c> at the
+    /// end of <see cref="ExecuteClassifiedBatch"/>, which re-trimmed every statement of a canonical UPDATE batch
+    /// even though a canonical statement can never be a schema change (session 130, Lever C).
+    /// </para>
+    /// </summary>
+    /// <param name="statements">The batch, already materialised to an array.</param>
+    /// <returns>Whether the batch holds a SELECT, and whether it holds a schema-changing command.</returns>
+    private static (bool HasSelect, bool HasSchemaChange) PreScanBatchStatements(string[] statements)
+    {
+        long preScanStart = Diagnostics.WritePathProfiler.Stamp();
+        bool hasSelect = false;
+        bool hasSchemaChange = false;
+        foreach (var sql in statements)
+        {
+            // The same trimmed prefix the SELECT scan has always read; the schema test matches the trimmed start
+            // of IsSchemaChangingCommand (a trailing trim does not change a StartsWith).
+            var trimmed = sql.AsSpan().Trim();
+            if (trimmed.Length >= 6 && trimmed[..6].Equals("SELECT", StringComparison.OrdinalIgnoreCase))
+            {
+                // The SELECT route returns before classification, so the schema verdict is never read.
+                hasSelect = true;
+                break;
+            }
+
+            if (!hasSchemaChange && IsSchemaChangingStart(trimmed))
+            {
+                hasSchemaChange = true;
+            }
+        }
+
+        Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.Classify, preScanStart);
+        return (hasSelect, hasSchemaChange);
+    }
+
+    /// <summary>
     /// ✅ PHASE 3: Optimized batch SQL execution with prepared statement caching.
     /// Uses cached parsers for repeated INSERT schemas, reducing parsing overhead by ~40%.
     /// ✅ FIX: Always use outer transaction to prevent concurrent write corruption.
@@ -1512,12 +1641,7 @@ public partial class Database
         var statements = sqlStatements as string[] ?? [.. sqlStatements];
         if (statements.Length == 0) return;
 
-        var hasSelect = statements.Any(sql =>
-        {
-            var trimmed = sql.AsSpan().Trim();
-            return trimmed.Length >= 6 && trimmed[..6].Equals("SELECT", StringComparison.OrdinalIgnoreCase);
-        });
-
+        var (hasSelect, hasSchemaChange) = PreScanBatchStatements(statements);
         if (hasSelect)
         {
             foreach (var sql in statements)
@@ -1564,7 +1688,7 @@ public partial class Database
                 // The DML half is shared with the async dispatcher — one implementation, so the two cannot
                 // drift apart again (session 75: they had, and the async twin paid 2,9× the classification
                 // time and 6,2× the allocation per statement for it — plan §5.5 (ii)).
-                ExecuteClassifiedBatch(batch, statements);
+                ExecuteClassifiedBatch(batch, hasSchemaChange);
                 
                 // Only commit if we started the transaction
                 if (!isInTransactionBefore)
@@ -1675,28 +1799,125 @@ public partial class Database
     }
 
     /// <summary>
+    /// Threshold at which the batch classifier fans out over worker threads (session 130, Lever B): the
+    /// session-130 probe on the 12-core box measured 1024-statement chunks at 37-39 % of the sequential wall
+    /// time for 10,000 statements (512 and 1024 equal within noise, 2048-statement chunks 58 %). Below the
+    /// threshold the sequential pass stays: the per-chunk task overhead would dominate a few hundred statements.
+    /// </summary>
+    private const int ParallelClassificationThreshold = 2048;
+
+    /// <summary>Statements per worker chunk in <see cref="ClassifyBatchStatementsParallel"/>.</summary>
+    private const int ParallelClassificationChunkSize = 1024;
+
+    /// <summary>
     /// Classifies a batch of statements into the four buckets both batch dispatchers execute. Extracted
     /// (2026-09-27, session 75) so the sync and async dispatchers cannot drift apart again — their two
     /// copies had, and the async one still classified through the dictionary-based
     /// <c>ParseInsertStatement</c> and inserted one dictionary row at a time, which cost the same batch
     /// 2,9× the classification time and 6,2× the allocation per statement (plan §5.5 (ii), session 73).
+    /// <para>
+    /// A batch of at least <see cref="ParallelClassificationThreshold"/> statements is classified in contiguous
+    /// chunks on worker threads (session 130, Lever B) and merged in chunk order; smaller batches — and
+    /// everything on a single-core box — take the sequential pass, which is the same code path per chunk.
+    /// </para>
     /// </summary>
     /// <param name="statements">The batch, already materialised to an array.</param>
-    /// <returns>The classification, with the <c>parse</c> stage stamped per statement.</returns>
+    /// <returns>The classification, with the <c>parse</c> stage stamped per statement (once per chunk when parallel).</returns>
     private BatchClassification ClassifyBatchStatements(string[] statements)
+    {
+        if (statements.Length < ParallelClassificationThreshold || Environment.ProcessorCount < 2)
+        {
+            return ClassifyBatchStatementsRange(statements, 0, statements.Length, stampPerStatement: true);
+        }
+
+        return ClassifyBatchStatementsParallel(statements);
+    }
+
+    /// <summary>
+    /// Classifies <paramref name="statements"/> in contiguous chunks on worker threads — each chunk runs
+    /// <see cref="ClassifyBatchStatementsRange"/> into its own classification, with its own prepared-statement
+    /// dictionary and shape memo, so no classifier state is shared between chunks — and merges them in chunk
+    /// order (<see cref="MergeClassifications"/>). The chunks' reads of the table registry and of a table's
+    /// columns are the same read-only lookups the sequential pass makes; concurrent DDL during a classification
+    /// was and remains outside the batch dispatcher's contract.
+    /// <para>
+    /// The profiler's <c>parse</c> stage is stamped once per chunk here instead of once per statement: an
+    /// enabled profiler takes a process-wide allocation checkpoint and an atomic add per stamp, which parallel
+    /// chunks would contend on (and a diagnostic run is not the benchmark).
+    /// </para>
+    /// </summary>
+    /// <param name="statements">The batch, already materialised to an array.</param>
+    /// <returns>The merged classification.</returns>
+    private BatchClassification ClassifyBatchStatementsParallel(string[] statements)
+    {
+        const int chunkSize = ParallelClassificationChunkSize;
+        int chunkCount = (statements.Length + chunkSize - 1) / chunkSize;
+        var chunks = new BatchClassification[chunkCount];
+        try
+        {
+            Parallel.For(
+                0,
+                chunkCount,
+                new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount },
+                chunkIndex =>
+                {
+                    int start = chunkIndex * chunkSize;
+                    int length = Math.Min(chunkSize, statements.Length - start);
+                    chunks[chunkIndex] = ClassifyBatchStatementsRange(statements, start, length, stampPerStatement: false);
+                });
+        }
+        catch (AggregateException aggregate) when (aggregate.InnerExceptions.Count == 1)
+        {
+            // Keep the sequential classifier's exception contract: one failing statement throws that
+            // statement's exception, not a Parallel.For wrapper around it.
+            ExceptionDispatchInfo.Throw(aggregate.InnerExceptions[0]);
+            throw;
+        }
+
+        return MergeClassifications(chunks);
+    }
+
+    /// <summary>
+    /// The classifier over one contiguous range of the batch — the sequential pass when the range is the whole
+    /// batch, and one worker's share of a parallel classification otherwise (session 130, Lever B).
+    /// </summary>
+    /// <param name="statements">The batch, already materialised to an array.</param>
+    /// <param name="start">The first statement index of the range.</param>
+    /// <param name="length">The number of statements in the range.</param>
+    /// <param name="stampPerStatement">
+    /// Whether the profiler's <c>parse</c> stage is stamped per statement (the sequential pass) or once for the
+    /// whole range (a parallel chunk — see <see cref="ClassifyBatchStatementsParallel"/>).
+    /// </param>
+    /// <returns>The classification of the range.</returns>
+    private BatchClassification ClassifyBatchStatementsRange(string[] statements, int start, int length, bool stampPerStatement)
     {
         var batch = new BatchClassification();
 
         // ✅ PHASE 3: Track prepared statement per table for fast repeated parsing
         Dictionary<string, PreparedInsertStatement?> preparedStatements = [];
 
-        foreach (var sql in statements)
+        // Session 127: per-batch memo of the last canonical UPDATE shape and its bucket, so a batch of
+        // same-shape statements resolves the table, the two columns and the bucket once.
+        UpdateShapeMemo updateShape = default;
+        string? lastUpdateTable = null;
+        BatchOperationList<(string, string?, object?, string?, DataStructures.UpdateSet)>? lastUpdateList = null;
+
+        // Session 130 (Lever C): the four statement kinds a classification can hold. Once two of them have been
+        // seen the batch cannot be homogeneous — the grouped executor is off the table and the dispatcher runs
+        // the statements one by one — so the buckets built so far are released and the rest of the batch is not
+        // classified at all. The kinds only ever accumulate, so stopping at the second one reaches the same
+        // IsHomogeneous verdict the full pass would have reached, without its work.
+        bool sawInsert = false, sawUpdate = false, sawDelete = false, sawNonInsert = false;
+
+        long rangeParseStart = stampPerStatement ? 0L : Diagnostics.WritePathProfiler.Stamp();
+        for (int i = start; i < start + length; i++)
         {
+            var sql = statements[i];
             // §2 instrumentation (2026-09-14): the batch dispatcher's own cost — statement classification and
             // the per-table parse passes below — was invisible, so a stage report looked complete while a
             // large share of the wall time was spent here. Only the classification, not the DML (which the
             // table layer stamps itself), so nothing is double counted.
-            long batchParseStart = Diagnostics.WritePathProfiler.Stamp();
+            long batchParseStart = stampPerStatement ? Diagnostics.WritePathProfiler.Stamp() : 0L;
 
             if (IsInsertStatement(sql))
             {
@@ -1713,43 +1934,159 @@ public partial class Database
                     }
 
                     bucket.Rows.Add(values);
+                    sawInsert = true;
                 }
                 else
                 {
                     batch.NonInserts.Add(sql);
+                    sawNonInsert = true;
                 }
             }
-            else if (TryParseUpdateForBatch(sql, out var updTableName, out var updOperation))
+            else if (TryParseUpdateForBatch(sql, ref updateShape, out var updTableName, out var updOperation))
             {
-                if (!batch.UpdatesByTable.TryGetValue(updTableName, out var updList))
+                if (!string.Equals(updTableName, lastUpdateTable, StringComparison.Ordinal))
                 {
-                    // Capacity hint = the batch's statement count: this table's bucket can never hold more,
-                    // and on a homogeneous batch it is exactly what the bucket ends up needing (session 79).
-                    updList = new BatchOperationList<(string, string?, object?, string?, DataStructures.UpdateSet)>(statements.Length);
-                    batch.UpdatesByTable[updTableName] = updList;
+                    if (!batch.UpdatesByTable.TryGetValue(updTableName, out var updList))
+                    {
+                        // Capacity hint = the range's statement count: this table's bucket can never hold more,
+                        // and on a homogeneous sequential batch it is exactly what the bucket ends up needing
+                        // (session 79); a parallel chunk hints its own chunk length instead of the whole batch.
+                        updList = new BatchOperationList<(string, string?, object?, string?, DataStructures.UpdateSet)>(length);
+                        batch.UpdatesByTable[updTableName] = updList;
+                    }
+
+                    lastUpdateTable = updTableName;
+                    lastUpdateList = updList;
                 }
 
-                updList.Add(updOperation);
+                lastUpdateList!.Add(updOperation);
+                sawUpdate = true;
             }
             else if (TryParseDeleteForBatch(sql, out var delTableName, out var delWhere, out var delCol, out var delLiteral))
             {
                 if (!batch.DeletesByTable.TryGetValue(delTableName, out var delList))
                 {
-                    delList = new BatchOperationList<(string, string?, string?)>(statements.Length);
+                    delList = new BatchOperationList<(string, string?, string?)>(length);
                     batch.DeletesByTable[delTableName] = delList;
                 }
 
                 delList.Add((delWhere, delCol, delLiteral));
+                sawDelete = true;
             }
             else
             {
                 batch.NonInserts.Add(sql);
+                sawNonInsert = true;
             }
 
-            Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.Parse, batchParseStart);
+            if (stampPerStatement)
+            {
+                Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.Parse, batchParseStart);
+            }
+
+            if ((sawInsert ? 1 : 0) + (sawUpdate ? 1 : 0) + (sawDelete ? 1 : 0) + (sawNonInsert ? 1 : 0) >= 2)
+            {
+                // Mixed batch: two kinds are present, so IsHomogeneous reads false and the dispatcher runs the
+                // statements one by one; the rented arrays go back to the pool now rather than lingering until
+                // GC, and the remaining statements are left unclassified — their buckets would be discarded too.
+                ReleaseRentedBuckets(batch);
+                break;
+            }
+        }
+
+        if (!stampPerStatement)
+        {
+            Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.Parse, rangeParseStart);
         }
 
         return batch;
+    }
+
+    /// <summary>
+    /// Merges the per-chunk classifications of <see cref="ClassifyBatchStatementsParallel"/> into the one
+    /// classification the dispatcher consumes, in chunk order so the caller's statement order is preserved
+    /// (session 130, Lever B).
+    /// <para>
+    /// INSERT buckets are keyed by their schema key: the first chunk's <see cref="InsertBucket.Prepared"/> is
+    /// kept — the key fixes the column list, and <c>_insertStatementCache</c> hands out one prepared statement
+    /// per key — and the rows are appended in chunk order. UPDATE and DELETE buckets and <c>NonInserts</c> are
+    /// appended in chunk order, and each chunk's rented bucket is released once it was copied. A chunk that
+    /// stopped early on a mixed batch left its released (empty) buckets in its dictionaries on purpose: the
+    /// merged dictionary keeps the key, so <see cref="BatchClassification.IsHomogeneous"/> still counts that
+    /// kind and reads false exactly as the sequential pass would.
+    /// </para>
+    /// </summary>
+    /// <param name="chunks">The per-chunk classifications, in statement order.</param>
+    /// <returns>The merged classification.</returns>
+    private static BatchClassification MergeClassifications(BatchClassification[] chunks)
+    {
+        var merged = new BatchClassification();
+        foreach (var chunk in chunks)
+        {
+            foreach (var (key, bucket) in chunk.InsertsByShape)
+            {
+                if (!merged.InsertsByShape.TryGetValue(key, out var target))
+                {
+                    target = new InsertBucket(bucket.TableName, bucket.Prepared);
+                    merged.InsertsByShape[key] = target;
+                    target.Rows.Capacity = bucket.Rows.Count;
+                }
+
+                target.Rows.AddRange(bucket.Rows);
+            }
+
+            foreach (var (tableName, ops) in chunk.UpdatesByTable)
+            {
+                if (!merged.UpdatesByTable.TryGetValue(tableName, out var target))
+                {
+                    target = new BatchOperationList<(string, string?, object?, string?, DataStructures.UpdateSet)>(ops.Count);
+                    merged.UpdatesByTable[tableName] = target;
+                }
+
+                target.AddRange(ops);
+                ops.Release();
+            }
+
+            foreach (var (tableName, deletes) in chunk.DeletesByTable)
+            {
+                if (!merged.DeletesByTable.TryGetValue(tableName, out var target))
+                {
+                    target = new BatchOperationList<(string, string?, string?)>(deletes.Count);
+                    merged.DeletesByTable[tableName] = target;
+                }
+
+                target.AddRange(deletes);
+                deletes.Release();
+            }
+
+            if (chunk.NonInserts.Count > 0)
+            {
+                merged.NonInserts.AddRange(chunk.NonInserts);
+            }
+        }
+
+        return merged;
+    }
+
+    /// <summary>
+    /// Returns the backing arrays of the classified UPDATE and DELETE buckets to <see cref="ArrayPool{T}"/>.
+    /// The executor calls <see cref="BatchOperationList{T}.Release"/> for every bucket it runs; a classification
+    /// that stopped early because the batch is mixed (session 130) never reaches the executor, so it returns the
+    /// arrays here. The buckets stay in their dictionaries (empty after release), which is what keeps
+    /// <see cref="BatchClassification.IsHomogeneous"/> reading false.
+    /// </summary>
+    /// <param name="batch">The classification that stopped early.</param>
+    private static void ReleaseRentedBuckets(BatchClassification batch)
+    {
+        foreach (var ops in batch.UpdatesByTable.Values)
+        {
+            ops.Release();
+        }
+
+        foreach (var deletes in batch.DeletesByTable.Values)
+        {
+            deletes.Release();
+        }
     }
 
     /// <summary>
@@ -1759,8 +2096,12 @@ public partial class Database
     /// rollback, and calls <see cref="FinishClassifiedBatch"/> once the commit succeeded.
     /// </summary>
     /// <param name="batch">The classification to execute.</param>
-    /// <param name="statements">The original batch, for the schema-change check.</param>
-    private void ExecuteClassifiedBatch(BatchClassification batch, string[] statements)
+    /// <param name="hasSchemaChange">
+    /// Whether the batch holds a schema-changing command, as the dispatcher's pre-scan decided: the classified
+    /// path sets the schema-dirty flag and saves the metadata once at the end instead of re-testing every
+    /// statement for it.
+    /// </param>
+    private void ExecuteClassifiedBatch(BatchClassification batch, bool hasSchemaChange)
     {
         foreach (var bucket in batch.InsertsByShape.Values)
         {
@@ -1863,7 +2204,7 @@ public partial class Database
             }
         }
 
-        if (!isReadOnly && statements.Any(IsSchemaChangingCommand))
+        if (!isReadOnly && hasSchemaChange)
         {
             _schemaDirty = true;
             SaveMetadata();
@@ -2235,12 +2576,7 @@ public partial class Database
         var statements = sqlStatements as string[] ?? [.. sqlStatements];
         if (statements.Length == 0) return;
 
-        var hasSelect = statements.Any(sql =>
-        {
-            var trimmed = sql.AsSpan().Trim();
-            return trimmed.Length >= 6 && trimmed[..6].Equals("SELECT", StringComparison.OrdinalIgnoreCase);
-        });
-
+        var (hasSelect, hasSchemaChange) = PreScanBatchStatements(statements);
         if (hasSelect)
         {
             foreach (var sql in statements)
@@ -2287,7 +2623,7 @@ public partial class Database
 
             try
             {
-                ExecuteClassifiedBatch(batch, statements);
+                ExecuteClassifiedBatch(batch, hasSchemaChange);
 
                 // §5.5 instrumentation (2026-09-27): the async commit, from the launch to the await. This path
                 // has no separate transaction-buffer flush, so it has no CommitBuffer twin of the sync one.

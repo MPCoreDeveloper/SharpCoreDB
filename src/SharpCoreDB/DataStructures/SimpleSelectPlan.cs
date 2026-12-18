@@ -297,9 +297,10 @@ internal sealed class SimpleSelectPlan
     }
 
     /// <summary>
-    /// Validates that a token is a bare SQL identifier (letters, digits, underscore).
+    /// Validates that a token is a bare SQL identifier (letters, digits, underscore). Internal so the
+    /// single-column projection fast path can reuse the same test the plan detection uses (session 133).
     /// </summary>
-    private static bool IsSimpleIdentifier(string token)
+    internal static bool IsSimpleIdentifier(string token)
     {
         if (token.Length == 0)
             return false;

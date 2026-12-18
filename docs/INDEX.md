@@ -1,6 +1,6 @@
 # SharpCoreDB Documentation Index
 
-**Status:** Active documentation set (`2.3.13` published — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
+**Status:** Active documentation set (`2.3.15` published — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
 
 ## 0. Manual (start here)
 
@@ -23,9 +23,15 @@ guide explaining when SharpCoreDB is fastest.
 
 ## 0b. Release notes
 
-- `CHANGELOG.md` — **authoritative release history**; `[2.3.13]` (performance, SQLite compatibility and security:
-the two advisories closed, strict parser, PostgreSQL transactions/Npgsql, the tool surface, both-layout lock,
-parameter binding and the INSERT/READ/parser allocation campaign under the PackageValidation gate),
+- `CHANGELOG.md` — **authoritative release history**; `[2.3.15]` (milestone: ahead of SQLite on all four CRUD
+axes of the fair-PK `--pk-default` chart arm — the append-only record read cache, generation-invalidated
+table-file pages, the `ConcurrentDictionary.IsEmpty` INSERT regression root-caused and fixed with one volatile
+`bool` guard; INSERT 1.090x, READ 1.495x, UPDATE 1.451x, DELETE 1.197x), `[2.3.14]` (fair-PK CRUD parity: DELETE without a payload
+decrypt, one-lock contiguous UPDATE commit, the PK point-lookup READ fast path, the uniform-slot tombstone
+commit, the literal-SQL UPDATE classifier's span fast paths, the DROP TABLE handle fix, the DatabaseProbe JSON
+prefix fix and the fair SQLite INSERT/READ harness arms), `[2.3.13]` (performance, SQLite compatibility and
+security: the two advisories closed, strict parser, PostgreSQL transactions/Npgsql, the tool surface, both-layout
+lock, parameter binding and the INSERT/READ/parser allocation campaign under the PackageValidation gate),
 `[2.3.12]` (a directory database is fully released on
 `DisposeAsync`, so `ChangePassword` can rotate its password in-process — issue #663 — plus the four SonarCloud sinks),
 `[2.3.11]` (procedure metadata everywhere, the embedded backup
@@ -38,14 +44,14 @@ and password change, single-file parity, the dependency policy and the projectio
   the v2.1 line below
 - `SCDMS.md` — **what the official studio consumes**, verified contract by contract (gRPC surface, capability ids,
   standing limits)
-- `../ROADMAP.md` — **what shipped** (v1.x → 2.3.13) and what is planned (v2.4 / v2.5)
+- `../ROADMAP.md` — **what shipped** (v1.x → 2.3.15) and what is planned (v2.4 / v2.5)
 - Per-release reports: the `CHANGELOG.md` sections are the canonical history (`[2.3.x]`, `[2.1.0]`, `[2.0.0.x]`); the
   four superseded `*_WHAT_CHANGED.md` reports were removed on 2026-12-15
 
 ## 1. Project Entry Points
 
 - `../README.md`
-- `../ROADMAP.md` — shipped vs planned (current line 2.3.13)
+- `../ROADMAP.md` — shipped vs planned (current line 2.3.15)
 - `../Examples/README.md` — runnable end-to-end samples (CQRS, EventSourcing, EF Core, FluentMigrator, multi-tenant server, OrchardCore/CRUD web, GraphRAG AI assistant)
 - `README.md`
 - `FEATURE_MATRIX.md`
@@ -164,6 +170,9 @@ and password change, single-file parity, the dependency policy and the projectio
 - `Vectors/PERFORMANCE_NOTES.md` — measured vector-search numbers + open performance work
 - `performance/INSERT_UPDATE_PERFORMANCE_PLAN.md` — ⭐ **Insert & Update Performance Plan** (write-path phased plan: measurement protocol, encryption-tax removal, in-place records, targets, owner decisions)
 - `performance/NET11_C15_PERFORMANCE_PLAN.md` — ⭐ **.NET 11 GA / C# 15 performance plan** (measured per-stage costs, the refuted-dial list, the UPDATE-mode blocker, phases P0–P3 and the zero-regression rails)
+- `performance/CRUD_PARITY_PLAN.md` — draft plan to reach SQLite parity on fair-PK CRUD (phase 0 measurement first, 4–5 day critical path, 8–12 day ceiling)
+- `performance/CRUD_PARITY_FEASIBILITY_REVIEW.md` — read-only feasibility evidence against the plan (existing harness arms: SQL-free UPDATE already 1.30× SQLite encrypted, DELETE 0.83× with a 1.47× at-rest tax, second flush 0.0 ms)
+- `performance/SQL_UPDATE_PARITY_DEEP_DIVE.md` — deep dive on the two remaining levers for the literal-SQL UPDATE cell: (A) dropping the WHERE-literal string / B-tree span search, (B) parallel classification of large batches, (C) wrapper-pass streamlining — yields, design, risks, test plan
 
 ## 7c. Lexical & hybrid search (2.1.0)
 

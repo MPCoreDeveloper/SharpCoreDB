@@ -1,0 +1,31 @@
+{
+  "timestamp": "2026-12-17T13:22:18.3106142Z",
+  "engine": "AppendOnly",
+  "reps": 1,
+  "inserts": 100000,
+  "reads": 10000,
+  "updates": 10000,
+  "deletes": 10000,
+  "arms": {
+    "raw": "NoEncryptMode=true (opt-out; plaintext everywhere)",
+    "default": "product default (EnableAtRestRecordEncryption=True)"
+  },
+  "raw": [
+    {
+      "InsertOpsPerSec": 209674,
+      "ReadOpsPerSec": 139912,
+      "UpdateOpsPerSec": 210694,
+      "DeleteOpsPerSec": 361799,
+      "SqlitePragmas": null
+    }
+  ],
+  "default": [
+    {
+      "InsertOpsPerSec": 208729,
+      "ReadOpsPerSec": 126260,
+      "UpdateOpsPerSec": 375869,
+      "DeleteOpsPerSec": 164742,
+      "SqlitePragmas": null
+    }
+  ]
+}

@@ -1,6 +1,6 @@
-# SharpCoreDB.Graph.Advanced 2.3.13
+# SharpCoreDB.Graph.Advanced 2.3.15
 
-> Current package version **2.3.13**; the release notes below describe the version they name.
+> Current package version **2.3.15**; the release notes below describe the version they name.
 Advanced graph analytics and GraphRAG package for `SharpCoreDB`.
 
 

@@ -122,22 +122,7 @@ public partial class EnhancedSqlParser
         if (name is null)
             RecordError("Expected a name for the common table expression");
 
-        List<string> columns = [];
-        if (MatchToken("("))
-        {
-            do
-            {
-                var column = ConsumeIdentifier();
-                if (column is null)
-                    RecordError("Expected a column name in the common table expression's column list");
-                else
-                    columns.Add(column);
-            }
-            while (MatchToken(","));
-
-            if (!MatchToken(")"))
-                RecordError("Expected ) after the common table expression's column list");
-        }
+        var columns = MatchToken("(") ? ParseCteColumnList() : [];
 
         if (!MatchKeyword("AS"))
             RecordError("Expected AS after the common table expression's name");
@@ -157,6 +142,26 @@ public partial class EnhancedSqlParser
             RecordError("Expected ) after the common table expression's query");
 
         return new CommonTableExpressionNode { Name = name ?? string.Empty, ColumnNames = columns, Query = query };
+    }
+
+    /// <summary>A CTE's column list, after its opening parenthesis.</summary>
+    private List<string> ParseCteColumnList()
+    {
+        List<string> columns = [];
+        do
+        {
+            var column = ConsumeIdentifier();
+            if (column is null)
+                RecordError("Expected a column name in the common table expression's column list");
+            else
+                columns.Add(column);
+        }
+        while (MatchToken(","));
+
+        if (!MatchToken(")"))
+            RecordError("Expected ) after the common table expression's column list");
+
+        return columns;
     }
 
     /// <summary>
@@ -320,6 +325,10 @@ public partial class EnhancedSqlParser
             // Parse HAVING clause
             if (MatchKeyword("HAVING"))
                 node.Having = ParseHaving();
+
+            // WINDOW w AS (…), …: the windows OVER w names.
+            if (MatchKeyword("WINDOW"))
+                node.Windows = ParseWindowClause();
 
             if (!stopBeforeOrderBy)
             {
@@ -494,6 +503,21 @@ public partial class EnhancedSqlParser
                 return column;
             }
 
+            // A window function (ROW_NUMBER() OVER (…), SUM(x) OVER w, id * 10 + RANK() OVER (…)) is an expression item.
+            // It was read by a branch of its own that kept the function's name and window and nothing evaluated them,
+            // so the item answered the plain column, or nothing, and an aggregate with OVER was refused.
+            if (ItemHasWindowCall() && TryParseExpressionItem(column))
+            {
+                return column;
+            }
+
+            // A CASE item, or an aggregate over an expression (SUM(CASE WHEN … END), COUNT(id + 1)), is an expression
+            // item too: the item paths below read one operand or a column argument only (see TryParseLeadingExpressionItem).
+            if (TryParseLeadingExpressionItem(column))
+            {
+                return column;
+            }
+
             // ✅ Issue #685 row 4: a CASE expression in the select list. Before this it reached the column path below,
             // which read `CASE` as a column name.
             if (MatchKeyword("CASE"))
@@ -592,198 +616,6 @@ public partial class EnhancedSqlParser
 
                 if (!MatchToken(")"))
                     RecordError("Expected ) after aggregate function");
-
-                if (MatchKeyword("AS"))
-                    column.Alias = ConsumeIdentifier();
-
-                return column;
-            }
-
-            // Check for window function
-            var windowFuncMatch = Regex.Match(
-                _sql.Substring(_position),
-                @"^\s*(ROW_NUMBER|RANK|DENSE_RANK|LAG|LEAD|FIRST_VALUE|LAST_VALUE|NTILE|PERCENT_RANK|CUME_DIST)\s*\(",
-                RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            if (windowFuncMatch.Success)
-            {
-                column.WindowFunction = windowFuncMatch.Groups[1].Value.ToUpperInvariant();
-                _position += windowFuncMatch.Length;
-
-                // Parse function arguments
-                if (column.WindowFunction is "LAG" or "LEAD")
-                {
-                    // LAG/LEAD take column and optional offset
-                    var tableAlias = ConsumeIdentifier();
-                    if (tableAlias != null && MatchToken("."))
-                    {
-                        var columnName = ConsumeIdentifier();
-                        if (columnName != null)
-                        {
-                            column.TableAlias = tableAlias;
-                            column.Name = columnName;
-                        }
-                        else
-                        {
-                            column.Name = tableAlias;
-                        }
-                    }
-                    else
-                    {
-                        column.Name = tableAlias ?? "";
-                    }
-
-                    if (MatchToken(","))
-                    {
-                        var offsetLiteral = ParseLiteral();
-                        if (offsetLiteral?.Value is int offset)
-                        {
-                            column.AggregateArgument = offset;
-                        }
-                        else
-                        {
-                            RecordError("Expected integer offset for LAG/LEAD");
-                        }
-                    }
-                }
-                else if (column.WindowFunction is "NTILE")
-                {
-                    // NTILE takes an integer bucket count
-                    var literal = ParseLiteral();
-                    if (literal?.Value is int n)
-                    {
-                        column.AggregateArgument = n;
-                    }
-                    else
-                    {
-                        RecordError("Expected integer argument for NTILE");
-                    }
-                    column.Name = "";
-                }
-                else if (column.WindowFunction is "PERCENT_RANK" or "CUME_DIST")
-                {
-                    // No arguments
-                    column.Name = "";
-                }
-                else
-                {
-                    // Other window functions take a column
-                    var tableAlias = ConsumeIdentifier();
-                    if (tableAlias != null && MatchToken("."))
-                    {
-                        var columnName = ConsumeIdentifier();
-                        if (columnName != null)
-                        {
-                            column.TableAlias = tableAlias;
-                            column.Name = columnName;
-                        }
-                        else
-                        {
-                            column.Name = tableAlias;
-                        }
-                    }
-                    else
-                    {
-                        column.Name = tableAlias ?? "";
-                    }
-                }
-
-                if (!MatchToken(")"))
-                    RecordError("Expected ) after window function");
-
-                // Parse OVER clause
-                if (!MatchKeyword("OVER"))
-                    RecordError("Expected OVER clause for window function");
-
-                if (!MatchToken("("))
-                    RecordError("Expected ( after OVER");
-
-                // Parse PARTITION BY
-                if (MatchKeyword("PARTITION"))
-                {
-                    if (!MatchKeyword("BY"))
-                        RecordError("Expected BY after PARTITION");
-
-                    column.WindowPartitionBy = [];
-                    do
-                    {
-                        var partCol = ConsumeIdentifier();
-                        if (partCol != null)
-                        {
-                            column.WindowPartitionBy.Add(partCol);
-                        }
-                    } while (MatchToken(","));
-                }
-
-                // Parse ORDER BY
-                if (MatchKeyword("ORDER"))
-                {
-                    if (!MatchKeyword("BY"))
-                        RecordError("Expected BY after ORDER");
-
-                    column.WindowOrderBy = [];
-                    do
-                    {
-                        var orderCol = ConsumeIdentifier();
-                        if (orderCol != null)
-                        {
-                            var isDescending = MatchKeyword("DESC");
-                            if (!isDescending && !MatchKeyword("ASC"))
-                            {
-                                // Default to ASC
-                            }
-                            column.WindowOrderBy.Add(new OrderByItem
-                            {
-                                Column = new ColumnReferenceNode { ColumnName = orderCol },
-                                IsAscending = !isDescending
-                            });
-                        }
-                    } while (MatchToken(","));
-                }
-
-                // Parse optional FRAME clause (ROWS BETWEEN ... AND ... / RANGE BETWEEN ... AND ...)
-                if (MatchKeyword("ROWS") || MatchKeyword("RANGE"))
-                {
-                    var frameType = _sql.Substring(_position - 5, 5).Trim().ToUpperInvariant().StartsWith("RANG") ? "RANGE" : "ROWS";
-                    var frameParts = new System.Text.StringBuilder(frameType);
-                    frameParts.Append(' ');
-
-                    if (MatchKeyword("BETWEEN"))
-                    {
-                        frameParts.Append("BETWEEN ");
-                        // Parse start bound
-                        frameParts.Append(ConsumeFrameBound());
-                        frameParts.Append(' ');
-                        if (MatchKeyword("AND"))
-                        {
-                            frameParts.Append("AND ");
-                            frameParts.Append(ConsumeFrameBound());
-                        }
-                    }
-                    else
-                    {
-                        // Single bound like ROWS UNBOUNDED PRECEDING
-                        frameParts.Append(ConsumeFrameBound());
-                    }
-                    column.WindowFrame = frameParts.ToString();
-                }
-
-                if (!MatchToken(")"))
-                    RecordError("Expected ) after OVER clause");
-
-                // Parse optional FILTER clause
-                if (MatchKeyword("FILTER"))
-                {
-                    if (!MatchToken("("))
-                        RecordError("Expected ( after FILTER");
-
-                    if (!MatchKeyword("WHERE"))
-                        RecordError("FILTER clause must use WHERE");
-
-                    column.WindowFilter = ParseExpression();
-
-                    if (!MatchToken(")"))
-                        RecordError("Expected ) after FILTER clause");
-                }
 
                 if (MatchKeyword("AS"))
                     column.Alias = ConsumeIdentifier();
@@ -894,6 +726,49 @@ public partial class EnhancedSqlParser
     /// quotes and parentheses, before the next top-level comma, <c>AS</c> or <c>FROM</c>. A cheap test, so a plain item
     /// is not parsed twice.
     /// </summary>
+    private static readonly Regex ColumnAggregateArgument = new(
+        @"^\s*(?:DISTINCT\s+)?(?:\*|(?:(?:[A-Za-z_]\w*|""[^""]+""|\[[^\]]+\]|`[^`]+`)\s*\.\s*)?(?:[A-Za-z_]\w*|""[^""]+""|\[[^\]]+\]|`[^`]+`))\s*[,)]",
+        RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    private static readonly Regex AggregateCallHead = new(
+        @"^\s*(?:COUNT|SUM|AVG|MIN|MAX|TOTAL|GROUP_CONCAT|STRING_AGG)\s*\(",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    /// <summary>
+    /// Reads a select item that starts as an expression the item paths below do not read whole, named by its text as
+    /// SQLite names it. A CASE item was read up to its END, so `CASE … END || '!'` left "|| '!'" as trailing content,
+    /// and every CASE was named "(case)", so `SELECT CASE …, CASE …` kept only the last. An aggregate over an expression
+    /// (SUM(CASE WHEN … END), COUNT(id + 1)) was refused: the aggregate path reads a column or * as its argument.
+    /// Returns <c>false</c>, with the position restored, for any other item.
+    /// </summary>
+    private bool TryParseLeadingExpressionItem(ColumnNode column)
+    {
+        bool startsWithCase = PeekKeyword()?.ToUpperInvariant() == "CASE";
+        var aggregate = startsWithCase ? Match.Empty : AggregateCallHead.Match(_sql[_position..]);
+        return (startsWithCase || (aggregate.Success && !AggregateArgumentIsColumn(aggregate.Length))) &&
+               TryParseExpressionItem(column);
+    }
+
+    /// <summary>
+    /// Whether the aggregate call whose name and opening parenthesis take <paramref name="headLength"/> characters from
+    /// here has a column or <c>*</c> as its argument (<c>COUNT(*)</c>, <c>SUM(DISTINCT b.aid)</c>), the form the aggregate
+    /// column reads. A CASE keyword is not a column.
+    /// </summary>
+    private bool AggregateArgumentIsColumn(int headLength)
+    {
+        var argument = _sql.AsSpan(_position + headLength);
+        var trimmed = argument.TrimStart();
+        if (trimmed.StartsWith("CASE", StringComparison.OrdinalIgnoreCase) &&
+            (trimmed.Length == 4 || !(char.IsLetterOrDigit(trimmed[4]) || trimmed[4] == '_')))
+        {
+            return false;
+        }
+
+        return ColumnAggregateArgument.IsMatch(_sql[(_position + headLength)..]);
+    }
+
     private bool ItemHasOperator()
     {
         int depth = 0;
@@ -1142,16 +1017,25 @@ public partial class EnhancedSqlParser
         {
             do
             {
+                int termStart = _position;
                 var tableAlias = ConsumeIdentifier();
-                if (tableAlias is not null && MatchToken("."))
+                bool qualified = tableAlias is not null && MatchToken(".");
+                var columnName = qualified ? ConsumeIdentifier() ?? "" : tableAlias;
+
+                // A term that is not a column (CASE … END, id % 2, upper(name)) is an expression: only the column was
+                // read, so the rest was refused as trailing content.
+                bool isCase = !qualified && tableAlias is not null && tableAlias.Equals("CASE", StringComparison.OrdinalIgnoreCase);
+                if (columnName is null || isCase || ContinuesAsExpression())
                 {
-                    var columnName = ConsumeIdentifier() ?? "";
-                    node.Columns.Add(new ColumnReferenceNode { TableAlias = tableAlias, ColumnName = columnName });
+                    _position = termStart;
+                    var expression = ParseExpression();
+                    node.Columns.Add(new ColumnReferenceNode { ColumnName = _sql[termStart.._position].Trim() });
+                    node.Expressions.Add(expression);
+                    continue;
                 }
-                else if (tableAlias is not null)
-                {
-                    node.Columns.Add(new ColumnReferenceNode { ColumnName = tableAlias });
-                }
+
+                node.Columns.Add(new ColumnReferenceNode { TableAlias = qualified ? tableAlias : null, ColumnName = columnName });
+                node.Expressions.Add(null);
             } while (MatchToken(","));
         }
         catch (Exception ex)
@@ -1209,8 +1093,16 @@ public partial class EnhancedSqlParser
 
         // An aggregate call (ORDER BY COUNT(*) DESC) is a key of a grouped SELECT that the executor answers per group; the
         // scalar parser does not read one, so the statement was refused with "Unexpected trailing content: '(*) …'".
-        if (text.Length == 0 ||
-            (!SqlScalarExpression.TryParse(text, out _) && !AstExecutor.TryReadAggregateCall(text, out _)))
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        // A key the scalar reader does not read (CASE, an aggregate inside an expression) is parsed as an expression of
+        // the statement, which the executor evaluates.
+        ExpressionNode? node = null;
+        if (!SqlScalarExpression.TryParse(text, out _) && !AstExecutor.TryReadAggregateCall(text, out _) &&
+            !TryParseWholeExpression(itemStart, text, out node))
         {
             return false;
         }
@@ -1218,11 +1110,39 @@ public partial class EnhancedSqlParser
         item = new OrderByItem
         {
             Column = new ColumnReferenceNode { ColumnName = text },
-            Expression = text,
+            Expression = node is null ? text : null,
+            Node = node,
             IsAscending = ascending,
         };
         _position = end;
         return true;
+    }
+
+    /// <summary>
+    /// Parses <paramref name="text"/>, which starts at or after <paramref name="start"/>, as one expression of the
+    /// statement. Returns <c>false</c>, with the position and errors restored, unless the parse reads exactly the text.
+    /// </summary>
+    private bool TryParseWholeExpression(int start, string text, out ExpressionNode? node)
+    {
+        int position = _position;
+        int errors = _errors.Count;
+        _position = _sql.IndexOf(text, start, StringComparison.Ordinal);
+        int textStart = _position;
+        node = _position < 0 ? null : ParseExpression();
+        bool whole = node is not null && _errors.Count == errors &&
+                     _sql[textStart.._position].Trim().Length == text.Length;
+        if (_errors.Count > errors)
+        {
+            _errors.RemoveRange(errors, _errors.Count - errors);
+        }
+
+        _position = position;
+        if (!whole)
+        {
+            node = null;
+        }
+
+        return whole;
     }
 
     /// <summary>The end of the ORDER BY key starting at <paramref name="start"/>: a top-level comma, a closing parenthesis
@@ -1296,6 +1216,15 @@ public partial class EnhancedSqlParser
                 {
                     int itemStart = _position;
                     var tableAlias = ConsumeIdentifier();
+
+                    // ORDER BY CASE … END: the keyword was read as a column named CASE and the rest refused.
+                    if (tableAlias is not null && tableAlias.Equals("CASE", StringComparison.OrdinalIgnoreCase) &&
+                        _sql[itemStart.._position].Trim().Equals("CASE", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _position = itemStart;
+                        tableAlias = null;
+                    }
+
                     if (tableAlias is null)
                     {
                         if (TryParseExpressionOrderItem(itemStart, out var startsWithExpression))

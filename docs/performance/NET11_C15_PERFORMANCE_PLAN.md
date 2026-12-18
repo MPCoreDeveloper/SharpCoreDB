@@ -256,3 +256,132 @@ per `.github/SIMD_STANDARDS.md`); no version/pack/publish metadata (owner action
   packable projects + `Directory.Packages.props` move 2.3.12 -> 2.3.13; core PackageValidation baseline advances
   2.3.11 -> 2.3.12; docs/CHANGELOG `[Unreleased]` -> `[2.3.13]`; clean pack 2.3.13 passes ApiCompat against 2.3.12;
   `SharpCoreDB.CI.slnf` build 0 errors; DocumentationConsistencyTests 9 / 0. No runtime code changed.
+- 2026-12-18 (session 129): **release 2.3.14 version bump (fair-PK CRUD parity + DROP TABLE handle fix).** All 28
+  packable projects + `Directory.Packages.props` move 2.3.13 -> 2.3.14; core PackageValidation baseline advances
+  2.3.12 -> 2.3.13; docs/CHANGELOG gains `[2.3.14]` (Changed / Fixed / Documentation / Testing); README banner +
+  what is new + version bullets, ROADMAP, PROJECT_STATUS, FEATURE_MATRIX, INDEX, AGENTS, SCDMS, TOOL_AUTHORS, the
+  NuGet READMEs and the docs package snippets move to 2.3.14. Core suite on the final tree 5,252 / 0 failed /
+  0 errors / 1 skipped (session 127); DocumentationConsistencyTests 9 / 0.
+- 2026-12-18 (session 130): **CRUD-parity follow-up — SQL chart-arm UPDATE levers C and B**
+  (`docs/performance/SQL_UPDATE_PARITY_DEEP_DIVE.md` §0.1, branch `perf/sql-update-lever-c`). Lever C: one
+  leading-verb pre-scan in both batch dispatchers (`PreScanBatchStatements`: SELECT route + schema-change flag,
+  `IsSchemaChangingStart` shared with `IsSchemaChangingCommand`) and the classifier stops at the second statement
+  kind of a mixed batch, releasing its rented buckets. Lever B: `ClassifyBatchStatements` splits into
+  `ClassifyBatchStatementsRange` (the shared loop), `ClassifyBatchStatementsParallel` (`ParallelClassificationThreshold`
+  2,048, 1,024-statement chunks, `Parallel.For` bounded by core count, per-chunk `parse` stamp) and an ordered
+  `MergeClassifications`; `BatchOperationList<T>` gains `AddRange`/`EnsureCapacity`. The temp probe measured the
+  chunked classification at 37-39 % of the sequential wall time (10k statements, 12 cores, 7 rounds; 2,048-statement
+  chunks 58 %), clearing the deep-dive's 40 % gate. Quiet box (`quiet-machine.ps1` VERDICT QUIET), `--pk-default`
+  8 paired reps: UPDATE paired ratio **1.40x** (0.59-2.46, SQL median 1,163,670 ops/s vs SQLite 829,551) and
+  **1.29x** (0.55-2.09, 1,013,232 vs 809,618); 16 reps: 1.05x (0.42-1.89). The cell is above 1.00x in every
+  post-Lever-B run (pre: 0.88-0.89x session 127; 1.07x / 0.89x with Lever C only); the per-rep range still
+  straddles 1.00x. `--pk-default-batch` 8 reps: SQL-free batch UPDATE **1.96x** (0.48-2.31), SQL arm inside it
+  1.20x (0.36-2.13). Canaries: `BatchPreScanAndMixedTests` (6) + `BatchParallelClassificationTests` (6) + the batch
+  suites; full suite 5,526 / 0 failed / 0 errors / 1 skipped (386.3 s; 5,252 + the 262 tests of the PRs merged
+  since session 127 + the 12 new canaries). Pre-existing defect recorded (not this change):
+  DELETE + INSERT on the same PK in sequence loses every 63rd recycled row — reproduced on master `07bb8493` and
+  with a plain `ExecuteSQL` loop; **fixed in session 131** (branch `fix/delete-insert-same-key`, B+ tree insert
+  descent). **Still open:** the plan's range criterion (16-24 reps or a documented rep-outlier rule) and the
+  memory-model note for `tables` reads during classification.
+- 2026-12-18 (session 131): **fix — B+ tree insert descent lost separator keys from scans** (branch
+  `fix/delete-insert-same-key`, from master `07bb8493`; the pre-existing defect the session-130 mixed-batch
+  canary exposed). `DataStructures/BTree.cs` `InsertNonFull`: a key equal to a B+ tree separator used to
+  descend into the left leaf and add a duplicate entry there (`FindInsertIndex` is a lower bound; the right
+  step only ran after a split and only for a strictly greater key), while `Search` kept answering with the
+  old position — the scan's `IsCurrentRecordVersion` filter then dropped the re-inserted row. A DELETE +
+  INSERT of the same primary key lost every separator key from scans (300 recycled ids -> 297 rows; ids
+  2063, 2126, 2189 for 2000..2299; `degree = 64` -> leaf split 63/64 is the 63-stride). Fix steps over an
+  equal separator in the descent and moves right on equality after a split (`>= 0`). Canaries:
+  `BTreeSeparatorKeyTests` (3) + `DeleteInsertSameKeyTests` (4, deferred DELETE indexes on/off, batch pairs,
+  reopen); full suite 5,521 / 0 failed / 0 errors / 1 skipped (399.1 s). No performance measurement:
+  correctness fix only.
+- 2026-12-18 (session 132): **sessions 130-131 merged to `master`; pooled-rep rule; 24-rep run.** Merge commits
+  `1be9f2bb` (Lever C+B) and `c2829203` (B+ tree fix; docs conflicts resolved keeping 130 then 131), pushed to
+  `origin/master`. Merged-tree full suite: first run 5,533 / 1 failed (`ReadOnlyModeTests.
+  Provider_TwoOpenReadOnlyConnections_HaveTheirOwnInstance`, transient `.lock` collision; class 3x 13/13 and
+  method 12/12 green) — rerun **5,533 / 0 failed / 0 errors / 1 skipped** (395.9 s). Quiet-box 24-rep
+  `--pk-default` run (`pk_default_20261218_140313.json`): UPDATE paired **1.57x** (0.54-2.14), SQL median
+  1,217,937 ops/s (8.21 ms/10k) vs SQLite 788,991; INSERT 1.03x, READ 0.99x, DELETE 1.33x. The range
+  criterion is replaced by a documented pooled-rep rule (`SQL_UPDATE_PARITY_DEEP_DIVE.md` §0.2): median paired
+  ratio on the claimed side of 1.00x + two-sided sign test p < 0.05 over the pooled reps; Lever C+B pooled
+  42/56 positive, median 1.37x, p = 0.0002 (pre: 4/16, median 0.88x). §0.2 also carries the parallel
+  classifier's memory-model note. **Still open:** the SQL chart arm's INSERT/READ cells (engine paths) and the
+  owner-action WSearch restore.
+- 2026-12-18 (session 133): **SQL chart-arm INSERT / READ cells (engine paths)** (branch
+  `perf/pk-default-insert-read`, from master `ebb54239`). Harness diagnostic switches
+  `SHARPCOREDB_PK_DEFAULT_PROFILE_INSERT=1` / `..._READ=1` wire the profiler to the default-config arm
+  (off by default). Profiled INSERT (100k rows, 10 dict batches, 0.44 s): encode 132.8 ms (30.4 %),
+  index-maint 93.9 (21.5 %, hash-index 44.0), engine-write 84.8 (19.4 %), validate-only 41.4 (9.5 %),
+  row-locate 32.6 (7.5 %), ~47 ms (10.6 %) unattributed in the critical section; the READ path stamps no
+  stages, so a temp probe measured shapes. Changes: (1) dictionary `InsertBatch` builds each PK string once
+  (`ExtractBatchPrimaryKeyStrings`) and reuses it for upfront validation, the critical-section re-check and
+  the PK B-tree insert -- **677 -> 621 B/row** in the INSERT probe and in the harness diag; (2) inline
+  fixed-width variable slots decode from the slot span (`DecodeVariablePayload(DataType, ReadOnlySpan<byte>)`)
+  instead of `ToArray()` + decode; (3) plain-bare-column `SELECT col` point lookups use
+  `ProjectSimpleBareColumn` instead of the full `ProjectColumns` parse. Probe (baseline vs new): `SELECT *`
+  4.45 -> 4.26 us & 972 -> 854 B/read; `SELECT id` 5.73 -> 4.41 us & 2,916 -> 1,158 B/read; `SELECT name`
+  5.79 -> 4.16 us & 2,916 -> 1,158 B/read. Canaries: `InsertBatchPrimaryKeyKeyReuseTests` (5),
+  `SimpleSelectProjectionTests` (4), `FixedWidthInlineDecodeTests` (2). Box check returned NOISY (Defender
+  exclusion not effective, no elevation), so the 2x8-rep `--pk-default` runs sit in the noise (READ 0.90x /
+  0.93x; archives not baselines) -- quiet-box rerun pending. Details: deep-dive 0.3 and WORKLOG session 133.
+- 2026-12-18 (session 133 follow-up, quiet box): owner elevated `quiet-machine.ps1 -Apply -BenchTempDir
+  D:\scdb-bench-tmp` (WSearch disabled/stopped, SysMain + DiagTrack stopped; 5-round check still read 1.01x,
+  `-Rounds 7` read QUIET, exclusion confirmed 1.33x, 7/7 rounds >= 1.10x). The 2x8-rep `--pk-default` runs of
+  the full branch (READ 0.87x / 0.94x) triggered an interleaved engine A/B (master `ebb54239` worktree build
+  vs branch build, 6 pairs x 8 reps, order alternated, pooled 48 reps per arm): with the inline fixed-width
+  span decode READ read 0.923x (10/48 positive; engine 232.5k ops/s) and INSERT 1.052x (440.9k ops/s);
+  without it READ read **0.991x** (22/48, p = 0.67; 260.0k ops/s) and INSERT **1.054x** (33/48, p = 0.013;
+  458.6k ops/s) against the same-session master binary at 0.972x (429.7k) / 0.964x (243.4k). The span decode
+  cost ~10 % of READ and ~4 % of INSERT, so it was reverted (FixedWidthCodec.cs and Table.Serialization.cs
+  back to `ebb54239`, `FixedWidthInlineDecodeTests` (2) deleted); PK key-string reuse and the bare-column
+  projection stay. Paired by pair: INSERT engine ops +9.2 % (higher in 6/6), READ +7.3 % (higher in 5/6).
+  Final-tree 2x8 runs (`..._154613`, `..._154629`, gate QUIET): INSERT 1.25x / 1.06x, READ 1.04x / 1.27x, but
+  with a stalled SQLite rep (READ 32k ops/s -> 6.62x) and pooled p = 0.21 -- record only, not cell figures.
+  Details: deep-dive 0.3 and WORKLOG session 133 follow-up.
+- 2026-12-18 (session 133 follow-up, second quiet-box pass): 2x24-rep `--pk-default` on merged master
+  (`2604d6bc`; gate QUIET; archives `pk_default_20261218_160022.json`, `..._160050.json`, 48 pooled reps):
+  INSERT **1.040x** (32/48, p = 0.029 -- rule met), READ 0.939x (17/48, p = 0.060), UPDATE 1.350x (37/48,
+  p = 0.0002), DELETE 1.209x (33/48, p = 0.013). UPDATE (untouched by the branch) fell from 1.57x at 14:03 to
+  1.35x and SQLite's READ ops rose (258.0k -> 260.7k / 271.8k) while SharpCoreDB's READ ops fell (258.7k ->
+  246.0k / 248.3k), so the vector drifted with box state; INSERT moved up (SharpCoreDB 442.2k -> 461.3k /
+  454.6k ops/s, SQLite ~flat). The interleaved A/B (READ +7.3 %, INSERT +9.2 % engine ops over `ebb54239`)
+  stays the branch claim; the READ cell needs further engine work to clear 1.00x under the pooled rule.
+- 2026-12-18 (session 134): **READ cell root cause + record read cache (R3)** on branch
+  `perf/pk-default-read-cache` (from `de339746`, **held unmerged**). Probe: `Storage.ReadBytesFrom` (one
+  `RandomAccess.Read` per record) is 3.0-3.1 µs of the 4.3 µs SQL read. R3 adds `Storage.RecordReadCache.cs`
+  (per-Storage page cache of raw file pages, generation-invalidated on every mutation, pooled buffers,
+  writable handles only, `SHARPCOREDB_RECORD_READ_CACHE=0` dial): probe `ReadBytesFrom` 0.70 µs, point lookup
+  1.35 µs, SQL read 1.93-2.12 µs, allocation unchanged. Arm (quiet gate QUIET, 2x24-rep, archives
+  `pk_default_20261218_161133.json`, `..._161201.json`, 48 pooled reps): READ **1.313x** (45/48,
+  p < 0.0001), UPDATE 1.355x (40/48), DELETE 1.246x (30/48, p = 0.11), INSERT **0.945x** (15/48, p = 0.013).
+  A/B vs `de339746` (6 pairs): engine ops READ +38.2 %, INSERT **-9.8 %**, UPDATE +11.2 %, DELETE +14.0 %.
+  The INSERT cost is reproducible in same-binary on/off A/Bs (0.84-0.95, 6/6 pairs) with identical
+  allocations, gen counts and GC pause inside the INSERT; the profile puts it in encode (55 vs 41 ms/rep)
+  and engine-write (81 vs 64 ms/rep); not diagnosed. Not merged: READ 1.313x is won but INSERT would drop
+  below parity -- owner's call (merge as documented trade, or hold). Details: deep-dive 0.4, WORKLOG 134.
+- 2026-12-18 (session 134 follow-up): the INSERT cost was **not noise** -- the dictionary `InsertBatch` runs
+  inside an engine transaction, so `AppendBytesMultiple`'s buffered branch calls `AppendBytes` per record
+  (100k/rep) and the invalidation guard `recordReadCaches.IsEmpty` (`ConcurrentDictionary.IsEmpty` takes
+  every lock, ~0.2 us) cost ~20 ms/rep (in-process per-rep alternation: engine-write 89 vs 69 ms/rep, all
+  other stages equal). Fix: `volatile bool recordReadCachePopulated` gates the invalidation hooks (and
+  `DropRecordReadCache`). After the fix (quiet gate QUIET, 2x24-rep, archives
+  `pk_default_20261218_173237.json`, `..._173305.json`, 48 pooled reps): INSERT **1.090x** (42/48,
+  p < 0.0001), READ **1.495x** (43/48, p < 0.0001), UPDATE **1.451x** (38/48, p = 0.0001), DELETE 1.197x
+  (25/48, p = 0.89). A/B vs master `de339746` (6 pairs): engine ops READ +50.2 %, INSERT equal (median pair
+  ratio 1.02), UPDATE +19.3 %, DELETE cell 0.958x -> 1.014x. Core suite 5,551 / 0 failed / 0 errors /
+  1 skipped; canary 9/9; merged to master. Details: deep-dive 0.4, WORKLOG session 134 follow-up.
+- 2026-12-18 (session 135): **release 2.3.15 version bump — milestone: ahead of SQLite on all four CRUD axes.**
+  All 28 packable projects + `Directory.Packages.props` move 2.3.14 -> 2.3.15; core PackageValidation baseline
+  advances 2.3.13 -> 2.3.14 (published on NuGet); docs/CHANGELOG gains `[2.3.15]` (Added record read cache,
+  Fixed INSERT regression, Changed milestone numbers, Documentation, Testing); README banner + what is new +
+  version bullets + chart link, ROADMAP, PROJECT_STATUS, FEATURE_MATRIX, INDEX, AGENTS, SCDMS, TOOL_AUTHORS,
+  NET11_C15_AUDIT release-bump note, deep-dive status + 0.4 milestone paragraph, CRUD review section 9, the
+  NuGet READMEs and the docs package snippets move to 2.3.15. Milestone recorded in all of them: for the first
+  time every CRUD cell of the fair-PK `--pk-default` chart arm reads above parity (INSERT 1.090x, READ 1.495x,
+  UPDATE 1.451x, DELETE 1.197x; quiet box, 2x24-rep, 48 pooled reps) — never a target, a bonus on top of the
+  parity work. No runtime code changed in the bump; core suite 5,551 / 0 failed / 0 errors / 1 skipped (session
+  134) stands; DocumentationConsistencyTests 9 / 0; build SharpCoreDB.CI.slnf -c Release 0 errors; clean pack
+  validates against 2.3.14. The first pack against 2.3.14 flagged CP0002 on `Storage`'s constructor (session
+  134 had added the optional `enableRecordReadCache` parameter to the 4-param public signature); fixed by
+  restoring the 4-param overload and adding the 5-param overload, then re-pack (ApiCompat green). Targeted
+  regression set on the rebuilt binary: 20 classes **158/158**; DocumentationConsistencyTests 9 / 0.

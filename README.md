@@ -24,25 +24,39 @@ Use it when you need:
 - Fast embedded storage with **AES-256-GCM encryption** and ACID guarantees
 - A secure network database via **gRPC (HTTP/2 + HTTP/3)**
 - Built-in **vector search**, **advanced analytics**, and **GraphRAG/graph algorithms**
-- A production-focused stack validated by the core suite (**5 216 / 0 failed / 0 errors / 1 skipped**) and the
+- A production-focused stack validated by the core suite (**5 551 / 0 failed / 0 errors / 1 skipped**) and the
   server integration suite — including the write-path regression gate and the reopen round-trip matrix
 
-> **Current release: v2.3.13 (2026-12-17) — the .NET 11 / C# 15 line, on `master`.** A **performance,
-> SQLite-compatibility and security release**, validated against the published 2.3.12 API on every pack. The two
-> published security advisories are closed (GHSA-86xv — a single-file database created with a password is encrypted
-> and a plaintext `.scdb` is refused when a password is supplied; GHSA-64x6 — the ADO.NET instance pool is keyed by
-> database path and exact password), the strict parser refuses unreadable SQL instead of running it truncated (#685),
-> and SQLite parity extends through scalar functions, `CASE`, `NOT EXISTS`, `group_concat`, correlated scalar
-> subqueries, set operations and Npgsql-driven PostgreSQL transactions (#704–#708, #709–#723). A tool-facing surface
-> lands alongside it (#676: typed `SharpCoreDBErrorCode`, `DatabaseProbe.Identify`, `GetSchema("Indexes"|"DataTypes")`,
-> `SampleDatabase.Seed`, `docs/TOOL_AUTHORS.md`, `docs/DATABASE_FILES.md`, read-only guarantees), both storage layouts
-> take a cross-process lock (#675), parameters no longer travel through SQL text (#674), and the .NET 11/C# 15
-> performance campaign trims INSERT/READ/parser allocations (#758–#763) under a new PackageValidation gate (#764).
-> Full notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.13]` · studio contract: [`docs/SCDMS.md`](docs/SCDMS.md).
+> **Current release: v2.3.15 (2026-12-18) — the .NET 11 / C# 15 line, on `master`.** A **milestone release:
+> SharpCoreDB is ahead of SQLite on all four CRUD axes of the fair-PK `--pk-default` chart arm for the first
+> time** — quiet box, 2×24-rep, 48 pooled reps: INSERT **1.090x** (42/48, p < 0.0001), READ **1.495x** (43/48,
+> p < 0.0001), UPDATE **1.451x** (38/48, p = 0.0001), DELETE 1.197x (25/48, p = 0.89 — ahead on the point
+> estimate, not yet significant). The append-only **record read cache** (`Storage.RecordReadCache.cs`) serves a
+> point-read record from a cached table-file page instead of one `RandomAccess.Read` per row,
+> generation-invalidated on every mutation, pooled page buffers, writable handles only,
+> `SHARPCOREDB_RECORD_READ_CACHE=0` dial; the INSERT regression it first caused
+> (`ConcurrentDictionary.IsEmpty` taking every lock on the buffered per-record append path) was root-caused and
+> fixed with one `volatile bool` guard. Ahead on every axis was never the goal and was not expected to be
+> reachable — it is a bonus on top of the parity campaign. Validated against the published 2.3.14 API on every
+> pack.
+> Full notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.15]` ·
+> chart: [`docs/performance/sharpcoredb-pk-default-prev-vs-curr-2026-12-18.png`](docs/performance/sharpcoredb-pk-default-prev-vs-curr-2026-12-18.png) ·
+> studio contract: [`docs/SCDMS.md`](docs/SCDMS.md).
 >
 > **What changed between the 2.3.x versions** (per-version detail in
 > [`docs/CHANGELOG.md`](docs/CHANGELOG.md) and the release history in [`ROADMAP.md`](ROADMAP.md)):
 >
+> - **2.3.15 (2026-12-18) — milestone: ahead of SQLite on all four CRUD axes.** The append-only record read
+>   cache (`Storage.RecordReadCache.cs`: cached table-file pages, generation-invalidated on every mutation,
+>   ciphertext pages, pooled buffers, writable handles only) answers point reads from a cached page instead of
+>   one pread per record, and the INSERT regression it first caused (`ConcurrentDictionary.IsEmpty` taking
+>   every lock on the buffered per-record append path) was fixed with a single `volatile` guard. On the quiet
+>   box (2×24-rep `--pk-default`, 48 pooled reps): INSERT 1.090x, READ 1.495x, UPDATE 1.451x, DELETE 1.197x
+>   — the first release ahead of SQLite on every CRUD cell of the chart arm.
+> - **2.3.14 (2026-12-18) — fair-PK CRUD parity and a DROP TABLE handle fix.** DELETE without a payload decrypt,
+>   one-lock contiguous UPDATE commit, PK point-lookup READ fast path (single pread, header-probe memo, no
+>   per-read closure), uniform-slot tombstone commit, the literal-SQL UPDATE classifier's span fast paths, the
+>   `DatabaseProbe` JSON prefix fix (#768), and the fair SQLite INSERT/READ harness arms.
 > - **2.3.13 (2026-12-17) — performance, SQLite compatibility and security.** The two published advisories are
 >   closed, the strict parser refuses what it cannot read, PostgreSQL transactions and Npgsql parity land, the tool
 >   surface (#676) and both-layout process lock (#675) are in, and INSERT/READ/parser allocations are trimmed.
@@ -198,13 +212,13 @@ Use it when you need:
 
 ## Requirements and the two release lines
 
-| | **v2.3.13 — this line (`master`)** | **v2.0.0.3 — parked line (`release/v2.0`)** |
+| | **v2.3.15 — this line (`master`)** | **v2.0.0.3 — parked line (`release/v2.0`)** |
 |---|---|---|
 | Target framework | `net11.0` only (every project under `src`) | `net10.0` |
 | Language | C# 15 (`LangVersion=15.0`, GA) | C# 14 |
 | SDK | .NET 11 GA, pinned in `global.json` (`11.0.100`, `rollForward: latestPatch`) | .NET 10 (`10.0.x`) |
 | Pipeline | `.github/workflows/ci.yml` | `.github/workflows/ci-net10.yml` |
-| Packages | `2.3.13` — the 28 packable projects under `src` | `2.0.0.3` |
+| Packages | `2.3.15` — the 28 packable projects under `src` | `2.0.0.3` |
 | Status | current release, receives new work | servicing only |
 
 - **Pick one line per solution.** The package references are line-specific: a `net10.0` project uses the
@@ -240,7 +254,69 @@ Use it when you need:
 
 ---
 
-## What's new in v2.3.13 (current release)
+## What's new in v2.3.15 (current release)
+
+**Milestone: SharpCoreDB is ahead of SQLite on every CRUD axis of the fair-PK `--pk-default` chart arm — the
+first time all four cells read above parity in one release.** That was never the goal (the work was about
+closing the remaining parity gaps, not passing SQLite everywhere) and it is a bonus on top of the parity
+campaign. No public signature removed; the core package is validated against the published 2.3.14 API on
+every pack.
+
+- **Append-only record read cache (`Storage.RecordReadCache.cs`).** A primary-key point read used to pay one
+  `RandomAccess.Read` per record (~3.0 µs of the 4.3 µs `SELECT * ... WHERE id = @id`); the cache keeps raw
+  table-file pages (4 KiB blocks, `config.PageCacheCapacity`, ciphertext for an at-rest encrypted file — the
+  existing per-read decrypt is unchanged) and serves a record wholly inside one page from it. Every mutating
+  Storage entry bumps the file's cache generation, so a page loaded before a write is never served after it;
+  buffers are rented from `ArrayPool<byte>.Shared`; the cache is enabled only for a writable handle (a
+  read-only handle beside a writer stays on the direct pread path); `SHARPCOREDB_RECORD_READ_CACHE=0` turns it
+  off for an A/B against itself.
+- **The INSERT regression, root-caused and fixed.** The first arm read INSERT at 0.945x while READ had jumped
+  to 1.313x. The dictionary `InsertBatch` runs inside an engine transaction, so `AppendBytesMultiple` takes the
+  buffered branch and calls `AppendBytes` once per record; the invalidation hook's guard
+  `recordReadCaches.IsEmpty` (`ConcurrentDictionary.IsEmpty` acquires every lock, ~0.2 µs per call, 100,000
+  calls per rep) cost ~20 ms per rep. A plain `volatile bool recordReadCachePopulated` guard keeps a cache
+  that has not been used yet off that path completely — same-binary on/off A/B after the fix: INSERT 0.96-1.06
+  (median 1.02), READ 1.30-2.04 (median 1.44).
+- **The milestone numbers (quiet gate QUIET, 2×24-rep `--pk-default`, archives `pk_default_20261218_173237.json`,
+  `..._173305.json`, 48 pooled reps):** INSERT **1.090x** (42/48, p < 0.0001), READ **1.495x** (43/48,
+  p < 0.0001), UPDATE **1.451x** (38/48, p = 0.0001), DELETE 1.197x (25/48, p = 0.89 — ahead on the point
+  estimate, not yet significant). Interleaved A/B vs `de339746` (6 pairs): engine ops READ +50.2 % (6/6
+  pairs), INSERT equal (median pair ratio 1.02), UPDATE +19.3 %, DELETE cell 0.958x → 1.014x. Cross-session
+  absolute ops/s are not comparable (box drift); the same-session A/B and the pooled-rep rule are the claim.
+- **Verification.** Core suite **5 551 / 0 failed / 0 errors / 1 skipped** (2026-12-18, 522.0 s);
+  `RecordReadCacheTests` (9) + `PkPointReadFastPathTests` (5) + `DocumentationConsistencyTests` (9). Chart:
+  [`docs/performance/sharpcoredb-pk-default-prev-vs-curr-2026-12-18.png`](docs/performance/sharpcoredb-pk-default-prev-vs-curr-2026-12-18.png);
+  analysis in `docs/performance/SQL_UPDATE_PARITY_DEEP_DIVE.md` §0.4. Notes:
+  [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.15]`.
+
+### v2.3.14 — fair-PK CRUD parity and a DROP TABLE handle fix (2026-12-18)
+
+**Fair-PK CRUD parity and a DROP TABLE handle fix; no public signature removed.** The core package is validated
+against the published 2.3.13 API on every pack.
+
+- **DELETE without a payload decrypt.** The encrypted, deferred-index contiguous DELETE resolves every key
+  through the PK B-tree and proves each record with its 4-byte length prefix (a live ciphertext size); only a
+  disagreement falls back to the decrypt-and-verify path. The commit-time tombstone batch writes only the touched
+  pages instead of reading the whole data file, and the durable delete stays byte-identical (the twins test).
+- **READ: PK point lookup straight from the PK B-tree.** A `SELECT ... WHERE pk = @p` point read no longer
+  rebuilds and re-parses a WHERE string; a small record is fetched with one pread and decrypted straight into the
+  returned array, the encrypted-header probe is memoised per path, and the per-read closure in the storage engine's
+  path lookup is gone.
+- **One lock per contiguous UPDATE batch.** The encrypted contiguous UPDATE opens each AEAD frame into the row
+  buffer it patches, seals on the workers and buffers the whole batch under a single `appendLock`.
+- **Literal-SQL UPDATE classifier.** Bare numeric SET literals parse as spans (no literal string, one parse), and
+  a per-batch shape memo resolves the table and columns once for a same-shape batch.
+- **`DROP TABLE` releases the storage handles.** The cached read/write handles and per-path memos for the table's
+  data file are dropped with the table, so a re-created table at the same path no longer serves the dropped row.
+- **`DatabaseProbe` requires a JSON object prefix (#768)** before reading a directory `meta.dat` as plaintext (a
+  brace-leading encrypted frame could flake the probe).
+- **Harness fairness.** The SQLite INSERT and READ arms hold one prepared command (and READ consumes the row's
+  columns), matching the arms UPDATE and DELETE already had.
+- **Verification.** Core suite **5 252 / 0 failed / 0 errors / 1 skipped** (2026-12-18); the quiet-box 8-rep
+  numbers are in `docs/performance/CRUD_PARITY_FEASIBILITY_REVIEW.md` §8 and the follow-up analysis in
+  `docs/performance/SQL_UPDATE_PARITY_DEEP_DIVE.md`. Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.14]`.
+
+### v2.3.13 — performance, SQLite compatibility and security (2026-12-17)
 
 **Performance, SQLite compatibility and security; no public signature removed.** The core package is validated
 against the published 2.3.12 API on every pack.
@@ -697,7 +773,7 @@ Headline changes, grouped by area. Everything below is in the shipped `2.1.0` pa
 ### 1) Embedded mode
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.13
+dotnet add package SharpCoreDB --version 2.3.15
 ```
 
 ```csharp
@@ -734,8 +810,8 @@ gRPC endpoint: `https://localhost:5001`
 Install client/server packages:
 
 ```bash
-dotnet add package SharpCoreDB.Server.Core --version 2.3.13
-dotnet add package SharpCoreDB.Client --version 2.3.13
+dotnet add package SharpCoreDB.Server.Core --version 2.3.15
+dotnet add package SharpCoreDB.Client --version 2.3.15
 ```
 
 > The server host is a standalone executable (`src/SharpCoreDB.Server`), distributed as the
@@ -766,47 +842,47 @@ dotnet add package SharpCoreDB.Client --version 2.3.13
 
 ## Available NuGet packages
 
-### v2.3.13 — current release (`master`, net11.0 / C# 15)
+### v2.3.15 — current release (`master`, net11.0 / C# 15)
 
 ```bash
 # Core
-dotnet add package SharpCoreDB --version 2.3.13
+dotnet add package SharpCoreDB --version 2.3.15
 
 # Server/client
-dotnet add package SharpCoreDB.Server.Core --version 2.3.13
-dotnet add package SharpCoreDB.Server.Protocol --version 2.3.13
-dotnet add package SharpCoreDB.Client --version 2.3.13
-dotnet add package SharpCoreDB.Client.Protocol --version 2.3.13
-dotnet add package SharpCoreDB.Data.Provider --version 2.3.13
+dotnet add package SharpCoreDB.Server.Core --version 2.3.15
+dotnet add package SharpCoreDB.Server.Protocol --version 2.3.15
+dotnet add package SharpCoreDB.Client --version 2.3.15
+dotnet add package SharpCoreDB.Client.Protocol --version 2.3.15
+dotnet add package SharpCoreDB.Data.Provider --version 2.3.15
 
 # Engines and extensions
-dotnet add package SharpCoreDB.Analytics --version 2.3.13
-dotnet add package SharpCoreDB.VectorSearch --version 2.3.13
-dotnet add package SharpCoreDB.Search --version 2.3.13
-dotnet add package SharpCoreDB.HybridSearch --version 2.3.13
-dotnet add package SharpCoreDB.Graph --version 2.3.13
-dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.13
-dotnet add package SharpCoreDB.Distributed --version 2.3.13
-dotnet add package SharpCoreDB.Provider.Sync --version 2.3.13
-dotnet add package SharpCoreDB.Provider.YesSql --version 2.3.13
-dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.13
-dotnet add package SharpCoreDB.Extensions --version 2.3.13
-dotnet add package SharpCoreDB.Identity --version 2.3.13
-dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.13
+dotnet add package SharpCoreDB.Analytics --version 2.3.15
+dotnet add package SharpCoreDB.VectorSearch --version 2.3.15
+dotnet add package SharpCoreDB.Search --version 2.3.15
+dotnet add package SharpCoreDB.HybridSearch --version 2.3.15
+dotnet add package SharpCoreDB.Graph --version 2.3.15
+dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.15
+dotnet add package SharpCoreDB.Distributed --version 2.3.15
+dotnet add package SharpCoreDB.Provider.Sync --version 2.3.15
+dotnet add package SharpCoreDB.Provider.YesSql --version 2.3.15
+dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.15
+dotnet add package SharpCoreDB.Extensions --version 2.3.15
+dotnet add package SharpCoreDB.Identity --version 2.3.15
+dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.15
 
 # Optional architecture packages
-dotnet add package SharpCoreDB.EventSourcing --version 2.3.13
-dotnet add package SharpCoreDB.Projections --version 2.3.13
-dotnet add package SharpCoreDB.CQRS --version 2.3.13
+dotnet add package SharpCoreDB.EventSourcing --version 2.3.15
+dotnet add package SharpCoreDB.Projections --version 2.3.15
+dotnet add package SharpCoreDB.CQRS --version 2.3.15
 
 # Optional functional adapters
-dotnet add package SharpCoreDB.Functional --version 2.3.13
-dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.13
-dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.13
-dotnet add package SharpCoreDB.Functional.Linq2DB --version 2.3.13
+dotnet add package SharpCoreDB.Functional --version 2.3.15
+dotnet add package SharpCoreDB.Functional.Dapper --version 2.3.15
+dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.15
+dotnet add package SharpCoreDB.Functional.Linq2DB --version 2.3.15
 
 # Hosting and tooling
-dotnet add package SharpCoreDB.Aspire.Hosting --version 2.3.13
+dotnet add package SharpCoreDB.Aspire.Hosting --version 2.3.15
 ```
 
 > The 28 commands above are the complete packable set of this line. **`2.3.0` is a stable release**, so

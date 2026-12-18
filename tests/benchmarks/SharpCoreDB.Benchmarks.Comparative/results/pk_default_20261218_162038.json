@@ -1,0 +1,341 @@
+{
+  "SharpCoreDB (SQL, PK, default config)": {
+    "Reps": 8,
+    "SqlitePragmas": null,
+    "InsertTime": 0,
+    "InsertOpsPerSec": 420727,
+    "ReadTime": 0,
+    "ReadOpsPerSec": 359241,
+    "UpdateTime": 0,
+    "UpdateOpsPerSec": 1180400,
+    "DeleteTime": 0,
+    "DeleteOpsPerSec": 1401050,
+    "UpdateMeasured": true,
+    "DeleteMeasured": true,
+    "PerRep": [
+      {
+        "Rep": 1,
+        "InsertOpsPerSec": 436980,
+        "ReadOpsPerSec": 222836,
+        "UpdateOpsPerSec": 584559,
+        "DeleteOpsPerSec": 518263
+      },
+      {
+        "Rep": 2,
+        "InsertOpsPerSec": 411911,
+        "ReadOpsPerSec": 355496,
+        "UpdateOpsPerSec": 1458470,
+        "DeleteOpsPerSec": 427063
+      },
+      {
+        "Rep": 3,
+        "InsertOpsPerSec": 425973,
+        "ReadOpsPerSec": 353262,
+        "UpdateOpsPerSec": 842013,
+        "DeleteOpsPerSec": 1406707
+      },
+      {
+        "Rep": 4,
+        "InsertOpsPerSec": 420727,
+        "ReadOpsPerSec": 350754,
+        "UpdateOpsPerSec": 539464,
+        "DeleteOpsPerSec": 1621481
+      },
+      {
+        "Rep": 5,
+        "InsertOpsPerSec": 400014,
+        "ReadOpsPerSec": 359241,
+        "UpdateOpsPerSec": 1185873,
+        "DeleteOpsPerSec": 1375988
+      },
+      {
+        "Rep": 6,
+        "InsertOpsPerSec": 445602,
+        "ReadOpsPerSec": 364837,
+        "UpdateOpsPerSec": 1585389,
+        "DeleteOpsPerSec": 945161
+      },
+      {
+        "Rep": 7,
+        "InsertOpsPerSec": 412221,
+        "ReadOpsPerSec": 477206,
+        "UpdateOpsPerSec": 884407,
+        "DeleteOpsPerSec": 1401050
+      },
+      {
+        "Rep": 8,
+        "InsertOpsPerSec": 408638,
+        "ReadOpsPerSec": 412975,
+        "UpdateOpsPerSec": 1180400,
+        "DeleteOpsPerSec": 1530057
+      }
+    ]
+  },
+  "SQLite": {
+    "Reps": 8,
+    "SqlitePragmas": "journal_mode=wal, synchronous=1",
+    "InsertTime": 0,
+    "InsertOpsPerSec": 449460,
+    "ReadTime": 0,
+    "ReadOpsPerSec": 265485,
+    "UpdateTime": 0,
+    "UpdateOpsPerSec": 818712,
+    "DeleteTime": 0,
+    "DeleteOpsPerSec": 1029208,
+    "UpdateMeasured": true,
+    "DeleteMeasured": true,
+    "PerRep": [
+      {
+        "Rep": 1,
+        "InsertOpsPerSec": 394561,
+        "ReadOpsPerSec": 243059,
+        "UpdateOpsPerSec": 777109,
+        "DeleteOpsPerSec": 980998
+      },
+      {
+        "Rep": 2,
+        "InsertOpsPerSec": 427445,
+        "ReadOpsPerSec": 264609,
+        "UpdateOpsPerSec": 831725,
+        "DeleteOpsPerSec": 1015950
+      },
+      {
+        "Rep": 3,
+        "InsertOpsPerSec": 455640,
+        "ReadOpsPerSec": 275452,
+        "UpdateOpsPerSec": 818712,
+        "DeleteOpsPerSec": 1008969
+      },
+      {
+        "Rep": 4,
+        "InsertOpsPerSec": 431458,
+        "ReadOpsPerSec": 256241,
+        "UpdateOpsPerSec": 783042,
+        "DeleteOpsPerSec": 1029208
+      },
+      {
+        "Rep": 5,
+        "InsertOpsPerSec": 449460,
+        "ReadOpsPerSec": 208337,
+        "UpdateOpsPerSec": 592132,
+        "DeleteOpsPerSec": 985678
+      },
+      {
+        "Rep": 6,
+        "InsertOpsPerSec": 455118,
+        "ReadOpsPerSec": 266213,
+        "UpdateOpsPerSec": 795893,
+        "DeleteOpsPerSec": 1030885
+      },
+      {
+        "Rep": 7,
+        "InsertOpsPerSec": 461631,
+        "ReadOpsPerSec": 270103,
+        "UpdateOpsPerSec": 838447,
+        "DeleteOpsPerSec": 1031012
+      },
+      {
+        "Rep": 8,
+        "InsertOpsPerSec": 444955,
+        "ReadOpsPerSec": 265485,
+        "UpdateOpsPerSec": 826405,
+        "DeleteOpsPerSec": 1034907
+      }
+    ]
+  },
+  "Paired ratios": {
+    "ArmA": "SharpCoreDB (default cfg)",
+    "ArmB": "SQLite (reference)",
+    "Reps": 8,
+    "Rows": [
+      {
+        "Rep": 1,
+        "A": {
+          "Rep": 1,
+          "InsertOpsPerSec": 436980,
+          "ReadOpsPerSec": 222836,
+          "UpdateOpsPerSec": 584559,
+          "DeleteOpsPerSec": 518263
+        },
+        "B": {
+          "Rep": 1,
+          "InsertOpsPerSec": 394561,
+          "ReadOpsPerSec": 243059,
+          "UpdateOpsPerSec": 777109,
+          "DeleteOpsPerSec": 980998
+        },
+        "InsertRatio": 1.1075093585022342,
+        "ReadRatio": 0.9167979790914963,
+        "UpdateRatio": 0.7522226611710842,
+        "DeleteRatio": 0.5283017906254651
+      },
+      {
+        "Rep": 2,
+        "A": {
+          "Rep": 2,
+          "InsertOpsPerSec": 411911,
+          "ReadOpsPerSec": 355496,
+          "UpdateOpsPerSec": 1458470,
+          "DeleteOpsPerSec": 427063
+        },
+        "B": {
+          "Rep": 2,
+          "InsertOpsPerSec": 427445,
+          "ReadOpsPerSec": 264609,
+          "UpdateOpsPerSec": 831725,
+          "DeleteOpsPerSec": 1015950
+        },
+        "InsertRatio": 0.9636584823778498,
+        "ReadRatio": 1.343476601324974,
+        "UpdateRatio": 1.7535483483122427,
+        "DeleteRatio": 0.4203582853486884
+      },
+      {
+        "Rep": 3,
+        "A": {
+          "Rep": 3,
+          "InsertOpsPerSec": 425973,
+          "ReadOpsPerSec": 353262,
+          "UpdateOpsPerSec": 842013,
+          "DeleteOpsPerSec": 1406707
+        },
+        "B": {
+          "Rep": 3,
+          "InsertOpsPerSec": 455640,
+          "ReadOpsPerSec": 275452,
+          "UpdateOpsPerSec": 818712,
+          "DeleteOpsPerSec": 1008969
+        },
+        "InsertRatio": 0.9348893863576507,
+        "ReadRatio": 1.2824811582417264,
+        "UpdateRatio": 1.028460557558702,
+        "DeleteRatio": 1.3942023986861836
+      },
+      {
+        "Rep": 4,
+        "A": {
+          "Rep": 4,
+          "InsertOpsPerSec": 420727,
+          "ReadOpsPerSec": 350754,
+          "UpdateOpsPerSec": 539464,
+          "DeleteOpsPerSec": 1621481
+        },
+        "B": {
+          "Rep": 4,
+          "InsertOpsPerSec": 431458,
+          "ReadOpsPerSec": 256241,
+          "UpdateOpsPerSec": 783042,
+          "DeleteOpsPerSec": 1029208
+        },
+        "InsertRatio": 0.9751285177236255,
+        "ReadRatio": 1.3688441740392834,
+        "UpdateRatio": 0.6889336715016564,
+        "DeleteRatio": 1.5754648234370505
+      },
+      {
+        "Rep": 5,
+        "A": {
+          "Rep": 5,
+          "InsertOpsPerSec": 400014,
+          "ReadOpsPerSec": 359241,
+          "UpdateOpsPerSec": 1185873,
+          "DeleteOpsPerSec": 1375988
+        },
+        "B": {
+          "Rep": 5,
+          "InsertOpsPerSec": 449460,
+          "ReadOpsPerSec": 208337,
+          "UpdateOpsPerSec": 592132,
+          "DeleteOpsPerSec": 985678
+        },
+        "InsertRatio": 0.8899879855826992,
+        "ReadRatio": 1.7243264518544474,
+        "UpdateRatio": 2.002717299521053,
+        "DeleteRatio": 1.3959812433675094
+      },
+      {
+        "Rep": 6,
+        "A": {
+          "Rep": 6,
+          "InsertOpsPerSec": 445602,
+          "ReadOpsPerSec": 364837,
+          "UpdateOpsPerSec": 1585389,
+          "DeleteOpsPerSec": 945161
+        },
+        "B": {
+          "Rep": 6,
+          "InsertOpsPerSec": 455118,
+          "ReadOpsPerSec": 266213,
+          "UpdateOpsPerSec": 795893,
+          "DeleteOpsPerSec": 1030885
+        },
+        "InsertRatio": 0.9790911368040816,
+        "ReadRatio": 1.3704702625341363,
+        "UpdateRatio": 1.9919624874197914,
+        "DeleteRatio": 0.9168442648792058
+      },
+      {
+        "Rep": 7,
+        "A": {
+          "Rep": 7,
+          "InsertOpsPerSec": 412221,
+          "ReadOpsPerSec": 477206,
+          "UpdateOpsPerSec": 884407,
+          "DeleteOpsPerSec": 1401050
+        },
+        "B": {
+          "Rep": 7,
+          "InsertOpsPerSec": 461631,
+          "ReadOpsPerSec": 270103,
+          "UpdateOpsPerSec": 838447,
+          "DeleteOpsPerSec": 1031012
+        },
+        "InsertRatio": 0.8929664602247249,
+        "ReadRatio": 1.766755645068733,
+        "UpdateRatio": 1.0548156293719222,
+        "DeleteRatio": 1.3589075587869006
+      },
+      {
+        "Rep": 8,
+        "A": {
+          "Rep": 8,
+          "InsertOpsPerSec": 408638,
+          "ReadOpsPerSec": 412975,
+          "UpdateOpsPerSec": 1180400,
+          "DeleteOpsPerSec": 1530057
+        },
+        "B": {
+          "Rep": 8,
+          "InsertOpsPerSec": 444955,
+          "ReadOpsPerSec": 265485,
+          "UpdateOpsPerSec": 826405,
+          "DeleteOpsPerSec": 1034907
+        },
+        "InsertRatio": 0.918380510388691,
+        "ReadRatio": 1.555549277736972,
+        "UpdateRatio": 1.4283553463495502,
+        "DeleteRatio": 1.4784487881519788
+      }
+    ],
+    "Insert": {
+      "Median": 0.9636584823778498,
+      "Min": 0.8899879855826992,
+      "Max": 1.1075093585022342
+    },
+    "Read": {
+      "Median": 1.3704702625341363,
+      "Min": 0.9167979790914963,
+      "Max": 1.766755645068733
+    },
+    "Update": {
+      "Median": 1.4283553463495502,
+      "Min": 0.6889336715016564,
+      "Max": 2.002717299521053
+    },
+    "Delete": {
+      "Median": 1.3942023986861836,
+      "Min": 0.4203582853486884,
+      "Max": 1.5754648234370505
+    }
+  }
+}

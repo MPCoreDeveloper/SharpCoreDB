@@ -206,7 +206,9 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         }
         
         // ✅ UNIFIED: Create IStorage instance (underlying low-level storage with WAL)
-        storage = new Services.Storage(crypto, masterKey, this.config, pageCache);
+        // Session 134: the record read cache is offered to writable handles only — a read-only handle beside a
+        // writer cannot see that writer's invalidations (see Storage.RecordReadCache.cs).
+        storage = new Services.Storage(crypto, masterKey, this.config, pageCache, enableRecordReadCache: !isReadOnly);
         userService = new UserService(crypto, storage, _dbPath);
 
         // Initialize query cache if enabled
@@ -775,14 +777,28 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         // uppercased copy of the statement on every ExecuteSQL call (measured as part of the
         // per-statement SQL overhead; the statement text itself is already case-preserved).
         var span = sql.AsSpan().TrimStart();
-        var result = span.StartsWith("CREATE ", StringComparison.OrdinalIgnoreCase)
-            || span.StartsWith("ALTER ", StringComparison.OrdinalIgnoreCase)
-            || span.StartsWith("DROP ", StringComparison.OrdinalIgnoreCase);
+        var result = IsSchemaChangingStart(span);
 
         SharpCoreDB.Diagnostics.WritePathProfiler.Add(
             SharpCoreDB.Diagnostics.WritePathProfiler.Stage.Classify, classifyStart);
         return result;
     }
+
+    /// <summary>
+    /// Whether a statement whose leading whitespace is already removed changes the schema: <c>CREATE </c>,
+    /// <c>ALTER </c> or <c>DROP </c>.
+    /// <para>
+    /// The batch dispatchers' pre-scan (session 130) calls this once per statement for the whole batch instead of
+    /// re-trimming every statement after the classified batch ran; the single-statement path
+    /// (<see cref="IsSchemaChangingCommand"/>) keeps its own profiler stamp around the same test.
+    /// </para>
+    /// </summary>
+    /// <param name="trimmedStart">The statement with its leading whitespace removed.</param>
+    /// <returns>True if the statement changes the schema.</returns>
+    internal static bool IsSchemaChangingStart(ReadOnlySpan<char> trimmedStart) =>
+        trimmedStart.StartsWith("CREATE ", StringComparison.OrdinalIgnoreCase)
+        || trimmedStart.StartsWith("ALTER ", StringComparison.OrdinalIgnoreCase)
+        || trimmedStart.StartsWith("DROP ", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Gets or creates the database-specific salt for key derivation.

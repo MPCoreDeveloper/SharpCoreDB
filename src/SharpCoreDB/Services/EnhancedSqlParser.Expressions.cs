@@ -480,7 +480,9 @@ public partial class EnhancedSqlParser
             {
                 return ParseGraphTraverse();
             }
-            return ParseFunctionCall();
+
+            // f(…) OVER (…) is a window function.
+            return ParseWindowSuffix(ParseFunctionCall());
         }
 
         // Check for column reference

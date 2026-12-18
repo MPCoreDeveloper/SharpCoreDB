@@ -1,0 +1,30 @@
+{
+  "SharpCoreDB (SQL, PK, default config)": {
+    "Reps": 3,
+    "SqlitePragmas": null,
+    "InsertTime": 0,
+    "InsertOpsPerSec": 246484,
+    "ReadTime": 0,
+    "ReadOpsPerSec": 116154,
+    "UpdateTime": 0,
+    "UpdateOpsPerSec": 630171,
+    "DeleteTime": 0,
+    "DeleteOpsPerSec": 795336,
+    "UpdateMeasured": true,
+    "DeleteMeasured": true
+  },
+  "SQLite": {
+    "Reps": 3,
+    "SqlitePragmas": "journal_mode=wal, synchronous=1",
+    "InsertTime": 0,
+    "InsertOpsPerSec": 158214,
+    "ReadTime": 0,
+    "ReadOpsPerSec": 104160,
+    "UpdateTime": 0,
+    "UpdateOpsPerSec": 736214,
+    "DeleteTime": 0,
+    "DeleteOpsPerSec": 963799,
+    "UpdateMeasured": true,
+    "DeleteMeasured": true
+  }
+}
