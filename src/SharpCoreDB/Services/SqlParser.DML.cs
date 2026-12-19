@@ -22,6 +22,12 @@ using System.Text.RegularExpressions;
 /// </summary>
 public partial class SqlParser
 {
+    /// <summary>The <c>NATURAL</c> join keyword.</summary>
+    private const string NaturalKeyword = "NATURAL";
+
+    /// <summary>The <c>USING</c> join keyword.</summary>
+    private const string UsingKeyword = "USING";
+
     // The WHERE clause is OPTIONAL, as for DELETE: SQLite's `UPDATE t SET n = 0` changes every row, and this regex
     // required a WHERE, so the statement threw "Invalid UPDATE syntax". The SET list and the WHERE clause are split by
     // SplitUpdateSetAndWhere, at the first WHERE outside a quoted literal or parentheses — the regex split at the first
@@ -1516,6 +1522,10 @@ public partial class SqlParser
             p.Equals("FULL", StringComparison.OrdinalIgnoreCase) ||
             p.Equals("CROSS", StringComparison.OrdinalIgnoreCase));
 
+        // A comma join (`FROM a, b`) is a join without a condition. It carries no JOIN word for the check above, so the
+        // legacy single-table path read only the first table and silently answered its rows.
+        hasJoin |= !hasJoin && HasCommaJoinInFromClause(sql);
+
         // A JOIN that aggregates or groups goes to the AST path, which joins, groups and aggregates in one tree. The legacy
         // join executor has no aggregation: SELECT COUNT(*) FROM a JOIN b ON ... answered one NULL per joined row, and
         // GROUP BY and HAVING were ignored.
@@ -2673,7 +2683,7 @@ public partial class SqlParser
                 return (limit, null);
 
             // Handle OFFSET X shorthand
-            if (limitParts[0].StartsWith("OFFSET", StringComparison.OrdinalIgnoreCase))
+            if (limitParts[0].StartsWith(SqlConstants.OFFSET, StringComparison.OrdinalIgnoreCase))
             {
                 var offsetValue = limitParts[0][6..].Trim();
                 if (int.TryParse(offsetValue, out var offset))
@@ -2798,33 +2808,39 @@ public partial class SqlParser
         // ([orders] [o] ... ON [p].[order_id] = [o].[id]), so FROM did not match and the join was refused.
         sql = UnquoteSimpleIdentifiers(sql);
 
-        // 1. Parse first table from FROM
-        var fromMatch = System.Text.RegularExpressions.Regex.Match(
-            sql, @"\bFROM\s+(\w+)(?:\s+(?:AS\s+)?(\w+))?",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-
-        if (!fromMatch.Success)
+        var fromPos = IndexOfTopLevelKeyword(sql, SqlConstants.FROM, 0);
+        if (fromPos < 0)
             throw new InvalidOperationException("Cannot parse FROM clause in JOIN query");
 
-        var firstTableName = fromMatch.Groups[1].Value;
-        var firstAlias = fromMatch.Groups[2].Success && fromMatch.Groups[2].Value.Length > 0
-            ? fromMatch.Groups[2].Value
-            : firstTableName;
+        // The clauses after the joins, found at the top level only: outside string literals and parentheses. A plain word
+        // search found them inside a literal, so WHERE b.v = 'ORDER' ended the WHERE at the quote and matched no row,
+        // WHERE b.v = 'LIMIT 1' failed with "Invalid LIMIT clause", and ON ... = 'LIMIT 1' cut the ON clause short. A
+        // subquery's own ORDER BY or LIMIT is inside parentheses, so it no longer ends the outer clause either.
+        var wherePos = IndexOfTopLevelKeyword(sql, "WHERE", 0);
+        var orderPos = IndexOfTopLevelKeyword(sql, "ORDER", 0);
+        var limitPos = IndexOfTopLevelKeyword(sql, SqlConstants.LIMIT, 0);
 
-        // Ensure the alias word is not a SQL keyword
-        if (IsJoinKeyword(firstAlias))
-            firstAlias = firstTableName;
+        // 1. Parse the FROM clause: its first table and every join — `JOIN … ON`, `JOIN … USING (…)`,
+        // `NATURAL [LEFT/RIGHT/FULL] JOIN`, comma joins `FROM a, b` and bare/CROSS joins without a condition — up to
+        // the first clause that follows them. A regex read the joins before, so NATURAL was taken for the first
+        // table's alias (a cross join), USING did not match at all, and a comma join was never seen.
+        var joinsEnd = FirstTopLevelKeyword(sql, 0, "WHERE", "GROUP", "HAVING", "ORDER", SqlConstants.LIMIT);
+        var (firstSource, joinSources) = ParseLegacyFromSources(
+            sql, fromPos + SqlConstants.FROM.Length, joinsEnd >= 0 ? joinsEnd : sql.Length);
 
-        if (!this.tables.TryGetValue(firstTableName, out var firstTable))
-            throw new InvalidOperationException($"Table '{firstTableName}' does not exist");
+        if (!this.tables.TryGetValue(firstSource.TableName, out var firstTable))
+            throw new InvalidOperationException($"Table '{firstSource.TableName}' does not exist");
 
         var currentRows = firstTable.Select(null, null, true, false);
-        var currentAlias = firstAlias;
+        var currentAlias = firstSource.Alias;
+
+        // The right side's copies of NATURAL/USING join columns: SQLite's `SELECT *` answers each shared column once.
+        var hiddenStarColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // The sources merged into `currentRows` so far. A chained RIGHT/FULL join needs their columns as NULL
         // placeholders when the merged left side has no rows at all; `MergeRows` receives a null left alias there, so the
         // keys have to be handed over already qualified.
-        var joinedSources = new List<(string Alias, ITable Table)> { (firstAlias, firstTable) };
+        var joinedSources = new List<(string Alias, ITable Table)> { (currentAlias, firstTable) };
 
         List<string> LeftKeysForNulls()
         {
@@ -2848,57 +2864,52 @@ public partial class SqlParser
             return keys;
         }
 
-        // The clauses after the joins, found at the top level only: outside string literals and parentheses. A plain word
-        // search found them inside a literal, so WHERE b.v = 'ORDER' ended the WHERE at the quote and matched no row,
-        // WHERE b.v = 'LIMIT 1' failed with "Invalid LIMIT clause", and ON ... = 'LIMIT 1' cut the ON clause short. A
-        // subquery's own ORDER BY or LIMIT is inside parentheses, so it no longer ends the outer clause either.
-        var wherePos = IndexOfTopLevelKeyword(sql, "WHERE", 0);
-        var orderPos = IndexOfTopLevelKeyword(sql, "ORDER", 0);
-        var limitPos = IndexOfTopLevelKeyword(sql, SqlConstants.LIMIT, 0);
-
-        // 2. Parse each JOIN clause, in the text before the first clause that follows the joins
-        var joinsEnd = FirstTopLevelKeyword(sql, 0, "WHERE", "GROUP", "HAVING", "ORDER", SqlConstants.LIMIT);
-        // The ON clause is optional: `a CROSS JOIN b`, or a JOIN without ON, pairs every row of each side, as in SQLite.
-        // The pattern required ON, so such a join matched nothing and the statement answered no row.
-        var joinPattern = @"((?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?)?\s*JOIN\s+(\w+)(?:\s+(?:AS\s+)?(\w+))?(?:\s+ON\s+(.*?))?\s*(?=(?:(?:LEFT|RIGHT|FULL|INNER|CROSS)(?:\s+OUTER)?)?\s*JOIN\b|$)";
-        var joinMatches = System.Text.RegularExpressions.Regex.Matches(
-            joinsEnd >= 0 ? sql[..joinsEnd] : sql, joinPattern,
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline, TimeSpan.FromSeconds(1));
-
-        foreach (System.Text.RegularExpressions.Match jm in joinMatches)
+        // 2. Execute each join in FROM order.
+        foreach (var source in joinSources)
         {
-            var joinTypeStr = jm.Groups[1].Value.Trim().ToUpperInvariant();
-            var joinTableName = jm.Groups[2].Value.Trim();
-            var joinAlias = jm.Groups[3].Success && jm.Groups[3].Value.Length > 0
-                ? jm.Groups[3].Value.Trim()
-                : joinTableName;
+            if (!this.tables.TryGetValue(source.TableName, out var joinTable))
+                throw new InvalidOperationException($"Table '{source.TableName}' does not exist");
 
-            if (IsJoinKeyword(joinAlias))
-                joinAlias = joinTableName;
-
-            var onClause = jm.Groups[4].Value.Trim();
-
-            if (!this.tables.TryGetValue(joinTableName, out var joinTable))
-                throw new InvalidOperationException($"Table '{joinTableName}' does not exist");
-
+            var joinAlias = source.Alias;
             var rightRows = joinTable.Select(null, null, true, false);
 
-            // Build condition from ON clause (e.g. "p.order_id = o.id"); without one, every pair matches.
-            var condition = onClause.Length == 0
-                ? static (Dictionary<string, object> _, Dictionary<string, object> _) => true
-                : BuildOnCondition(onClause, currentAlias, joinAlias);
-
-            // Execute the join. The type is compared by prefix: the ON-clause pattern above accepts `LEFT OUTER`,
-            // `RIGHT OUTER` and `FULL OUTER` as well as the bare keywords.
-            IEnumerable<Dictionary<string, object>> joined = joinTypeStr switch
+            // Build the condition: an ON clause, a NATURAL/USING column equality (SQLite's rule), or none — a join
+            // without a condition pairs every row of each side, as SQLite does.
+            Func<Dictionary<string, object>, Dictionary<string, object>, bool> condition;
+            bool conditioned;
+            if (source.IsNatural || source.UsingColumns.Count > 0)
             {
-                var s when s.StartsWith("LEFT", StringComparison.Ordinal)
+                var leftSources = joinedSources.ConvertAll(static s => (s.Alias, (IReadOnlyList<string>)s.Table.Columns));
+                var pairs = JoinColumns.Resolve(source.IsNatural, source.UsingColumns, leftSources, joinTable.Columns);
+                foreach (var pair in pairs)
+                {
+                    hiddenStarColumns.Add($"{joinAlias}.{pair.RightColumn}");
+                }
+
+                condition = BuildColumnEqualityJoinCondition(pairs, leftRowsAreBare: currentAlias is not null);
+                conditioned = true;
+            }
+            else if (source.OnClause.Length > 0)
+            {
+                condition = BuildOnCondition(source.OnClause, currentAlias, joinAlias);
+                conditioned = true;
+            }
+            else
+            {
+                condition = static (_, _) => true;
+                conditioned = false;
+            }
+
+            IEnumerable<Dictionary<string, object>> joined = source.Kind switch
+            {
+                LegacyJoinKind.Left
                     => JoinExecutor.ExecuteLeftJoin(currentRows, rightRows, currentAlias, joinAlias, condition, joinTable.Columns),
-                var s when s.StartsWith("RIGHT", StringComparison.Ordinal)
+                LegacyJoinKind.Right
                     => JoinExecutor.ExecuteRightJoin(currentRows, rightRows, currentAlias, joinAlias, condition, LeftKeysForNulls()),
-                var s when s.StartsWith("FULL", StringComparison.Ordinal)
+                LegacyJoinKind.Full
                     => JoinExecutor.ExecuteFullJoin(currentRows, rightRows, currentAlias, joinAlias, condition, LeftKeysForNulls(), joinTable.Columns),
-                "CROSS" => JoinExecutor.ExecuteCrossJoin(currentRows, rightRows, currentAlias, joinAlias),
+                LegacyJoinKind.Cross when !conditioned
+                    => JoinExecutor.ExecuteCrossJoin(currentRows, rightRows, currentAlias, joinAlias),
                 _ => JoinExecutor.ExecuteInnerJoin(currentRows, rightRows, currentAlias, joinAlias, condition),
             };
 
@@ -2969,6 +2980,23 @@ public partial class SqlParser
                     ? ProjectSelectListWithExpressions(currentRows, items)
                     : ProjectColumns(currentRows, selectClause);
             }
+            else if (hiddenStarColumns.Count > 0)
+            {
+                // NATURAL/USING: the shared column is answered once, from the left side (SQLite's `SELECT *`).
+                currentRows = [.. currentRows.Select(row =>
+                {
+                    var visible = new Dictionary<string, object>(row.Count, StringComparer.OrdinalIgnoreCase);
+                    foreach (var (key, value) in row)
+                    {
+                        if (!hiddenStarColumns.Contains(key))
+                        {
+                            visible[key] = value;
+                        }
+                    }
+
+                    return visible;
+                })];
+            }
 
             if (distinct)
             {
@@ -2991,6 +3019,608 @@ public partial class SqlParser
         return currentRows;
     }
 
+    /// <summary>The kind of a join in the legacy join path (see <see cref="ParseLegacyFromSources"/>).</summary>
+    private enum LegacyJoinKind
+    {
+        Inner,
+        Left,
+        Right,
+        Full,
+        Cross,
+    }
+
+    /// <summary>
+    /// One source of the legacy join path's FROM clause: its table and alias, and the join that brings it in.
+    /// </summary>
+    private sealed record LegacyJoinSource(
+        string TableName, string Alias, LegacyJoinKind Kind, bool IsNatural, string OnClause, List<string> UsingColumns);
+
+    /// <summary>
+    /// Parses the FROM clause of a join statement for <see cref="ExecuteJoinQueryDirect"/>: the first table, then each
+    /// join in order — <c>JOIN</c>, <c>[INNER|LEFT|RIGHT|FULL|CROSS] [OUTER] JOIN</c>,
+    /// <c>NATURAL [LEFT|RIGHT|FULL|CROSS] [OUTER] JOIN</c>, with an optional <c>ON</c> condition or <c>USING (cols)</c>
+    /// list — and the comma join <c>FROM a, b</c>, which is a join without a condition. The text is scanned rather than
+    /// matched by a regex, so a keyword inside an ON literal or a subquery no longer ends the clause, and NATURAL, USING
+    /// and the comma are all read.
+    /// </summary>
+    /// <param name="sql">The statement, after <see cref="UnquoteSimpleIdentifiers"/>.</param>
+    /// <param name="start">The index just after FROM.</param>
+    /// <param name="end">The index where the clause after the joins starts, or the statement's length.</param>
+    /// <returns>The first source and the joins in FROM order.</returns>
+    private static (LegacyJoinSource First, List<LegacyJoinSource> Joins) ParseLegacyFromSources(string sql, int start, int end)
+    {
+        int position = start;
+        var (firstTable, firstAlias) = ReadLegacyTable(sql, ref position, end);
+        var first = new LegacyJoinSource(firstTable, firstAlias, LegacyJoinKind.Inner, false, string.Empty, []);
+        var joins = new List<LegacyJoinSource>();
+
+        while (TryReadLegacyJoin(sql, ref position, end, out var join))
+        {
+            joins.Add(join);
+        }
+
+        return (first, joins);
+    }
+
+    /// <summary>
+    /// Reads the next join of a legacy FROM clause into <paramref name="join"/>: a comma join, or
+    /// <c>[NATURAL] [LEFT|RIGHT|FULL|INNER|CROSS] [OUTER] JOIN table [alias] [ON condition | USING (columns)]</c>.
+    /// </summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="position">The scan position; advanced past the join.</param>
+    /// <param name="end">The end of the FROM clause.</param>
+    /// <param name="join">The join read.</param>
+    /// <returns><see langword="false"/> when no join starts at <paramref name="position"/>.</returns>
+    private static bool TryReadLegacyJoin(string sql, ref int position, int end, out LegacyJoinSource join)
+    {
+        join = null!;
+        SkipLegacyWhitespace(sql, ref position, end);
+        if (position >= end)
+        {
+            return false;
+        }
+
+        if (sql[position] == ',')
+        {
+            position++;
+            var (table, alias) = ReadLegacyTable(sql, ref position, end);
+            join = new LegacyJoinSource(table, alias, LegacyJoinKind.Cross, false, string.Empty, []);
+            return true;
+        }
+
+        bool isNatural = MatchLegacyWord(sql, ref position, end, NaturalKeyword);
+        var kind = ReadLegacyJoinKind(sql, ref position, end);
+        var (tableName, aliasName) = ReadLegacyTable(sql, ref position, end);
+        var (onClause, usingColumns) = ReadLegacyJoinConstraint(sql, ref position, end, isNatural);
+        join = new LegacyJoinSource(tableName, aliasName, kind, isNatural, onClause, usingColumns);
+        return true;
+    }
+
+    /// <summary>Reads the join type at <paramref name="position"/>: JOIN, or a type word with optional OUTER and JOIN.</summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="position">The scan position; advanced past the join type.</param>
+    /// <param name="end">The end of the FROM clause.</param>
+    /// <returns>The join kind.</returns>
+    private static LegacyJoinKind ReadLegacyJoinKind(string sql, ref int position, int end)
+    {
+        var word = PeekLegacyWord(sql, position, end, out int afterWord);
+        if (word is not null && word.Equals("JOIN", StringComparison.OrdinalIgnoreCase))
+        {
+            position = afterWord;
+            return LegacyJoinKind.Inner;
+        }
+
+        if (word is not null && LegacyJoinKindOf(word) is { } kind)
+        {
+            position = afterWord;
+            MatchLegacyWord(sql, ref position, end, "OUTER");
+            if (!MatchLegacyWord(sql, ref position, end, "JOIN"))
+            {
+                throw new InvalidOperationException($"Expected JOIN after {word} in FROM clause");
+            }
+
+            return kind;
+        }
+
+        throw new InvalidOperationException(
+            $"Cannot parse FROM clause in JOIN query near '{sql[position..Math.Min(end, position + 24)].Trim()}'");
+    }
+
+    /// <summary>Reads the ON or USING clause of a join, when present. A NATURAL join may not carry one (SQLite's message).</summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="position">The scan position; advanced past the constraint.</param>
+    /// <param name="end">The end of the FROM clause.</param>
+    /// <param name="isNatural">Whether the join is NATURAL.</param>
+    /// <returns>The ON condition text and the USING columns (both empty when the join has neither).</returns>
+    private static (string OnClause, List<string> UsingColumns) ReadLegacyJoinConstraint(
+        string sql, ref int position, int end, bool isNatural)
+    {
+        if (isNatural)
+        {
+            if (MatchLegacyWord(sql, ref position, end, "ON") ||
+                MatchLegacyWord(sql, ref position, end, UsingKeyword))
+            {
+                throw new InvalidOperationException("a NATURAL join may not have an ON or USING clause");
+            }
+
+            return (string.Empty, []);
+        }
+
+        if (MatchLegacyWord(sql, ref position, end, "ON"))
+        {
+            return (ReadLegacyOnClause(sql, ref position, end), []);
+        }
+
+        if (MatchLegacyWord(sql, ref position, end, UsingKeyword))
+        {
+            return (string.Empty, ReadLegacyUsingColumns(sql, ref position, end));
+        }
+
+        return (string.Empty, []);
+    }
+
+    /// <summary>Consumes the word <paramref name="keyword"/> at <paramref name="position"/> when it is next; false otherwise.</summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="position">The scan position; advanced past the keyword when it matches.</param>
+    /// <param name="end">The end of the FROM clause.</param>
+    /// <param name="keyword">The word to match, without case.</param>
+    /// <returns><see langword="true"/> when the word was consumed.</returns>
+    private static bool MatchLegacyWord(string sql, ref int position, int end, string keyword)
+    {
+        var word = PeekLegacyWord(sql, position, end, out int afterWord);
+        if (word is null || !word.Equals(keyword, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        position = afterWord;
+        return true;
+    }
+
+    /// <summary>Map a join-type word to its kind: LEFT, RIGHT, FULL, INNER or CROSS; null for any other word.</summary>
+    /// <param name="word">The word to map.</param>
+    /// <returns>The join kind, or <see langword="null"/>.</returns>
+    private static LegacyJoinKind? LegacyJoinKindOf(string word) => word.ToUpperInvariant() switch
+    {
+        "LEFT" => LegacyJoinKind.Left,
+        "RIGHT" => LegacyJoinKind.Right,
+        "FULL" => LegacyJoinKind.Full,
+        "INNER" => LegacyJoinKind.Inner,
+        "CROSS" => LegacyJoinKind.Cross,
+        _ => null,
+    };
+
+    /// <summary>Reads a table name and its optional alias (<c>AS name</c> or a bare word that is not a clause keyword).</summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="position">The scan position; advanced past the table and its alias.</param>
+    /// <param name="end">The end of the FROM clause.</param>
+    /// <returns>The table name and the alias (the table name when no alias is written).</returns>
+    private static (string Table, string Alias) ReadLegacyTable(string sql, ref int position, int end)
+    {
+        var table = ReadLegacyIdentifier(sql, ref position, end)
+            ?? throw new InvalidOperationException("Cannot parse FROM clause in JOIN query");
+        var alias = table;
+
+        var word = PeekLegacyWord(sql, position, end, out int afterWord);
+        if (word is not null && word.Equals("AS", StringComparison.OrdinalIgnoreCase))
+        {
+            position = afterWord;
+            alias = ReadLegacyIdentifier(sql, ref position, end)
+                ?? throw new InvalidOperationException("Expected an alias after AS in FROM clause");
+        }
+        else if (word is not null && !IsJoinKeyword(word))
+        {
+            position = afterWord;
+            alias = word;
+        }
+
+        return (table, alias);
+    }
+
+    /// <summary>Skips whitespace in <paramref name="sql"/> up to <paramref name="end"/>.</summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="position">The scan position; advanced past the whitespace.</param>
+    /// <param name="end">The end of the FROM clause.</param>
+    private static void SkipLegacyWhitespace(string sql, ref int position, int end)
+    {
+        while (position < end && char.IsWhiteSpace(sql[position]))
+        {
+            position++;
+        }
+    }
+
+    /// <summary>The word at <paramref name="position"/> without consuming it, with the index just after it.</summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="position">The scan position (whitespace before the word is skipped).</param>
+    /// <param name="end">The end of the FROM clause.</param>
+    /// <param name="afterWord">The index after the word, or after the skipped whitespace when there is none.</param>
+    /// <returns>The word, or <see langword="null"/> when no identifier starts there.</returns>
+    private static string? PeekLegacyWord(string sql, int position, int end, out int afterWord)
+    {
+        SkipLegacyWhitespace(sql, ref position, end);
+        int start = position;
+        while (position < end && IsLegacyWordCharacter(sql[position]))
+        {
+            position++;
+        }
+
+        afterWord = position;
+        return position > start ? sql[start..position] : null;
+    }
+
+    /// <summary>Reads the word at <paramref name="position"/>, advancing past it and the whitespace before it.</summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="position">The scan position; advanced past the word.</param>
+    /// <param name="end">The end of the FROM clause.</param>
+    /// <returns>The word, or <see langword="null"/> when no identifier starts there.</returns>
+    private static string? ReadLegacyWord(string sql, ref int position, int end)
+    {
+        var word = PeekLegacyWord(sql, position, end, out int afterWord);
+        if (word is not null)
+        {
+            position = afterWord;
+        }
+
+        return word;
+    }
+
+    /// <summary>Whether a character can appear in a bare identifier of the legacy join path.</summary>
+    /// <param name="c">The character.</param>
+    /// <returns><see langword="true"/> for a letter, digit or underscore.</returns>
+    private static bool IsLegacyWordCharacter(char c) => char.IsLetterOrDigit(c) || c == '_';
+
+    /// <summary>
+    /// Reads an identifier of the legacy join path: a bare word, or a quoted name (<c>"x"</c>, <c>`x`</c>, <c>[x]</c>)
+    /// returned without its quotes.
+    /// </summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="position">The scan position; advanced past the identifier.</param>
+    /// <param name="end">The end of the FROM clause.</param>
+    /// <returns>The name, or <see langword="null"/> when no identifier starts there.</returns>
+    private static string? ReadLegacyIdentifier(string sql, ref int position, int end)
+    {
+        SkipLegacyWhitespace(sql, ref position, end);
+        if (position >= end)
+        {
+            return null;
+        }
+
+        char c = sql[position];
+        if (c is '"' or '`' or '[')
+        {
+            int quotedEnd = QuotedEnd(sql, position);
+            if (quotedEnd < 0)
+            {
+                return null;
+            }
+
+            var name = sql[(position + 1)..(quotedEnd - 1)];
+            position = quotedEnd;
+            return name;
+        }
+
+        return ReadLegacyWord(sql, ref position, end);
+    }
+
+    /// <summary>
+    /// Whether a join construct starts at <paramref name="position"/>: JOIN, NATURAL JOIN, or a join-type word with an
+    /// optional OUTER before JOIN. LEFT(name, 1) is a function call, not a join: the word after LEFT is not JOIN.
+    /// </summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="position">The position to test.</param>
+    /// <param name="end">The end of the FROM clause.</param>
+    /// <returns><see langword="true"/> when a join starts there.</returns>
+    private static bool LegacyJoinFollows(string sql, int position, int end)
+    {
+        var word = PeekLegacyWord(sql, position, end, out int afterWord);
+        if (word is null)
+        {
+            return false;
+        }
+
+        if (word.Equals("JOIN", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (word.Equals(NaturalKeyword, StringComparison.OrdinalIgnoreCase))
+        {
+            return LegacyJoinFollows(sql, afterWord, end);
+        }
+
+        if (LegacyJoinKindOf(word) is null)
+        {
+            return false;
+        }
+
+        var next = PeekLegacyWord(sql, afterWord, end, out int afterOuter);
+        if (next is not null && next.Equals("OUTER", StringComparison.OrdinalIgnoreCase))
+        {
+            afterWord = afterOuter;
+        }
+
+        var joinWord = PeekLegacyWord(sql, afterWord, end, out _);
+        return joinWord is not null && joinWord.Equals("JOIN", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Reads an ON condition for the legacy join path: from <paramref name="position"/> to the next top-level comma or
+    /// join that starts a following source, outside string literals and parentheses. Quoted identifiers and literals are
+    /// copied as they are, so a keyword inside one does not end the condition.
+    /// </summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="position">The scan position; advanced to the end of the condition.</param>
+    /// <param name="end">The end of the FROM clause.</param>
+    /// <returns>The condition text, trimmed.</returns>
+    private static string ReadLegacyOnClause(string sql, ref int position, int end)
+    {
+        int start = position;
+        int depth = 0;
+        while (position < end && !LegacyOnClauseEndsAt(sql, position, end, ref depth, out int nextPosition))
+        {
+            position = nextPosition;
+        }
+
+        return sql[start..position].Trim();
+    }
+
+    /// <summary>
+    /// Steps over one atom of a legacy ON condition at <paramref name="position"/> — a literal, a quoted identifier, a
+    /// parenthesis, a word or a single character — and reports whether the condition ends there (at a top-level comma,
+    /// an unclosed quote or the join that starts the next source).
+    /// </summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="position">The current position.</param>
+    /// <param name="end">The end of the FROM clause.</param>
+    /// <param name="depth">The parenthesis depth so far.</param>
+    /// <param name="nextPosition">The position after the atom, or <paramref name="position"/> when the condition ends.</param>
+    /// <returns><see langword="true"/> when the condition ends at <paramref name="position"/>.</returns>
+    private static bool LegacyOnClauseEndsAt(
+        string sql, int position, int end, ref int depth, out int nextPosition)
+    {
+        char c = sql[position];
+        nextPosition = position + 1;
+        if (c is '\'' or '"' or '`' or '[')
+        {
+            int atomEnd = LegacyQuotedAtomEnd(sql, position);
+            if (atomEnd < 0)
+            {
+                nextPosition = position;
+                return true;
+            }
+
+            nextPosition = atomEnd;
+            return false;
+        }
+
+        if (c == '(')
+        {
+            depth++;
+            return false;
+        }
+
+        if (c == ')')
+        {
+            depth = Math.Max(0, depth - 1);
+            return false;
+        }
+
+        if (depth != 0)
+        {
+            return false;
+        }
+
+        if (c == ',')
+        {
+            nextPosition = position;
+            return true;
+        }
+
+        return (char.IsLetter(c) || c == '_') && LegacyOnWordEndsAt(sql, position, end, out nextPosition);
+    }
+
+    /// <summary>
+    /// Steps over the word of a legacy ON condition at <paramref name="position"/> and reports whether it starts the
+    /// join of the next source (which ends the condition).
+    /// </summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="position">The position of the word.</param>
+    /// <param name="end">The end of the FROM clause.</param>
+    /// <param name="nextPosition">The position after the word, or <paramref name="position"/> when a join starts there.</param>
+    /// <returns><see langword="true"/> when the condition ends at <paramref name="position"/>.</returns>
+    private static bool LegacyOnWordEndsAt(string sql, int position, int end, out int nextPosition)
+    {
+        if (LegacyJoinFollows(sql, position, end))
+        {
+            nextPosition = position;
+            return true;
+        }
+
+        int wordEnd = position;
+        while (wordEnd < end && IsLegacyWordCharacter(sql[wordEnd]))
+        {
+            wordEnd++;
+        }
+
+        nextPosition = wordEnd;
+        return false;
+    }
+
+    /// <summary>
+    /// The index just after the string literal or quoted identifier that opens at <paramref name="position"/>; -1 when
+    /// it is not closed.
+    /// </summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="position">The position of the opening quote.</param>
+    /// <returns>The index after the closing quote, or -1.</returns>
+    private static int LegacyQuotedAtomEnd(string sql, int position)
+    {
+        char c = sql[position];
+        return c == '\'' ? SqlLiteralScanner.SkipLiteral(sql, position) : QuotedEnd(sql, position);
+    }
+
+    /// <summary>Reads the column list of a USING clause for the legacy join path: <c>(col, …)</c>, after USING.</summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="position">The scan position; advanced past the closing parenthesis.</param>
+    /// <param name="end">The end of the FROM clause.</param>
+    /// <returns>The column names in the list.</returns>
+    private static List<string> ReadLegacyUsingColumns(string sql, ref int position, int end)
+    {
+        SkipLegacyWhitespace(sql, ref position, end);
+        if (position >= end || sql[position] != '(')
+        {
+            throw new InvalidOperationException("Expected ( after USING in JOIN clause");
+        }
+
+        position++;
+        var columns = new List<string>();
+        while (true)
+        {
+            var column = ReadLegacyIdentifier(sql, ref position, end)
+                ?? throw new InvalidOperationException("Expected a column name in USING column list");
+            columns.Add(column);
+            SkipLegacyWhitespace(sql, ref position, end);
+            if (position < end && sql[position] == ',')
+            {
+                position++;
+                continue;
+            }
+
+            break;
+        }
+
+        if (position >= end || sql[position] != ')')
+        {
+            throw new InvalidOperationException("Expected ) after USING column list");
+        }
+
+        position++;
+
+        var next = PeekLegacyWord(sql, position, end, out _);
+        if (next is not null && next.Equals("ON", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("a USING clause may not be followed by ON");
+        }
+
+        return columns;
+    }
+
+    /// <summary>
+    /// Builds the condition of a NATURAL or USING join in the legacy join path from its resolved column pairs: every
+    /// pair must hold an equal, non-NULL value on both sides, as SQLite compares join columns.
+    /// </summary>
+    /// <param name="pairs">The resolved column pairs of the join.</param>
+    /// <param name="leftRowsAreBare">
+    /// Whether the left rows still carry bare column names (the first join) rather than alias-qualified ones (a chained
+    /// join, whose rows the previous join already prefixed).
+    /// </param>
+    /// <returns>The condition evaluator.</returns>
+    private static Func<Dictionary<string, object>, Dictionary<string, object>, bool> BuildColumnEqualityJoinCondition(
+        List<JoinColumns.Pair> pairs, bool leftRowsAreBare)
+    {
+        if (pairs.Count == 0)
+        {
+            return static (_, _) => true;
+        }
+
+        return (leftRow, rightRow) =>
+        {
+            foreach (var pair in pairs)
+            {
+                var leftKey = leftRowsAreBare ? pair.LeftColumn : $"{pair.LeftAlias}.{pair.LeftColumn}";
+                var leftValue = LookupColumnValue(leftRow, leftKey);
+                var rightValue = LookupColumnValue(rightRow, pair.RightColumn);
+                if (leftValue is null or DBNull || rightValue is null or DBNull ||
+                    !SqlParser.AreValuesEqual(leftValue, rightValue))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        };
+    }
+
+    /// <summary>A row's value for a column key, matched without case (a table's scan may key its columns in any casing).</summary>
+    /// <param name="row">The row to look in.</param>
+    /// <param name="key">The column key.</param>
+    /// <returns>The value, or <see langword="null"/> when the row has no such column.</returns>
+    private static object? LookupColumnValue(Dictionary<string, object> row, string key)
+    {
+        if (row.TryGetValue(key, out var value))
+        {
+            return value;
+        }
+
+        foreach (var (existing, existingValue) in row)
+        {
+            if (string.Equals(existing, key, StringComparison.OrdinalIgnoreCase))
+            {
+                return existingValue;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Whether the FROM clause of <paramref name="sql"/> names more than one source with a top-level comma (a comma
+    /// join: <c>FROM a, b</c>). Commas inside a function call, a subquery or a string literal do not count.
+    /// </summary>
+    /// <param name="sql">The statement.</param>
+    /// <returns><see langword="true"/> when the FROM clause holds a top-level comma.</returns>
+    private static bool HasCommaJoinInFromClause(string sql)
+    {
+        int from = IndexOfTopLevelKeyword(sql, SqlConstants.FROM, 0);
+        if (from < 0)
+        {
+            return false;
+        }
+
+        int start = from + SqlConstants.FROM.Length;
+        int end = FirstTopLevelKeyword(
+            sql, start, "WHERE", "GROUP", "HAVING", "ORDER", SqlConstants.LIMIT, SqlConstants.OFFSET, "UNION", "INTERSECT", "EXCEPT");
+        if (end < 0)
+        {
+            end = sql.Length;
+        }
+
+        int depth = 0;
+        int i = start;
+        while (i < end)
+        {
+            char c = sql[i];
+            if (c is '\'' or '"' or '`' or '[')
+            {
+                int atomEnd = LegacyQuotedAtomEnd(sql, i);
+                if (atomEnd < 0)
+                {
+                    return false;
+                }
+
+                i = atomEnd;
+                continue;
+            }
+
+            if (c == '(')
+            {
+                depth++;
+            }
+            else if (c == ')')
+            {
+                depth = Math.Max(0, depth - 1);
+            }
+            else if (c == ',' && depth == 0)
+            {
+                return true;
+            }
+
+            i++;
+        }
+
+        return false;
+    }
+
     /// <summary>
     /// Words the JOIN path searches for, so a quoted identifier spelled like one keeps its quotes. Frozen with
     /// the same comparer (audit #9, 2026-12-16); the unquote scan reads it through the span alternate lookup so a
@@ -2999,7 +3629,8 @@ public partial class SqlParser
     private static readonly FrozenSet<string> JoinClauseKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "SELECT", "FROM", "WHERE", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "OUTER", "ON", "AS",
-        "AND", "OR", "NOT", "ORDER", "BY", "GROUP", "HAVING", "LIMIT", "OFFSET", "UNION", "DISTINCT",
+        NaturalKeyword, UsingKeyword,
+        "AND", "OR", "NOT", "ORDER", "BY", "GROUP", "HAVING", "LIMIT", SqlConstants.OFFSET, "UNION", "DISTINCT",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -3329,115 +3960,22 @@ public partial class SqlParser
     /// <summary>
     /// Builds a condition evaluator from an ON clause like "p.order_id = o.id".
     /// Supports composite key joins with conjunctions, e.g.
-    /// "o.TenantId = o1.TenantId AND o.OrderNumber = o1.OrderNumber".
-    /// Orientation-agnostic: each predicate is evaluated in both left/right directions.
-    /// Any other condition (<c>b.v &lt;&gt; 'p'</c>, <c>a.id &lt; b.aid</c>, LIKE, IN, OR, parentheses, arithmetic,
-    /// functions) is answered by the shared scalar evaluator over the pair's columns, as SQLite answers it.
+    /// "o.TenantId = o1.TenantId AND o.OrderNumber = o1.OrderNumber", and any other condition the shared scalar
+    /// evaluator reads: <c>b.v &lt;&gt; 'p'</c>, <c>a.id &lt; b.aid</c>, LIKE, IN, IS, BETWEEN, OR, parentheses,
+    /// arithmetic and functions.
     /// </summary>
+    /// <remarks>
+    /// Every condition is evaluated by the shared scalar evaluator over one row holding both sides' columns, qualified
+    /// by their aliases. The old fast path for <c>operand = operand</c> conjunctions compared each side's value in both
+    /// orientations against either row and fell back to a bare column name on the wrong row, so a self-join
+    /// (<c>FROM a x JOIN a y ON y.b_id = x.id</c>) also compared x's b_id with y's id and matched rows SQLite does not.
+    /// </remarks>
     /// <param name="onClause">The ON condition.</param>
     /// <param name="leftAlias">The left rows' alias, or <see langword="null"/> when their keys are already qualified.</param>
     /// <param name="rightAlias">The right rows' alias.</param>
     private static Func<Dictionary<string, object>, Dictionary<string, object>, bool> BuildOnCondition(
-        string onClause, string? leftAlias, string rightAlias)
-    {
-        // Split on AND outside quotes and parentheses: 'x AND y' is one value. The regex split cut a literal holding AND.
-        var parts = SqlInPredicate.SplitTopLevelLogical(onClause, "AND")
-            .Select(static part => part.Trim())
-            .Where(static part => part.Length > 0)
-            .ToList();
-
-        // Only `operand = operand` conjunctions are answered by the comparison below. Anything else was refused
-        // ("Invalid ON clause": <>, <, LIKE, IN, functions) or misread as an equality and matched nothing (OR,
-        // parentheses, arithmetic: `a.id = b.aid OR b.v = 'q'` compared a.id with "b.aid OR b.v = 'q'").
-        if (parts.Count == 0 || !parts.TrueForAll(IsSimpleOnEquality))
-        {
-            return BuildEvaluatedOnCondition(onClause, leftAlias, rightAlias);
-        }
-
-        return BuildEqualityOnCondition(parts);
-    }
-
-    /// <summary>One side of an ON equality: a column reference, or a literal compared as its value.</summary>
-    private sealed record OnOperand(string Expression, string Column, bool IsLiteral, object? Literal)
-    {
-        public static OnOperand Parse(string expression)
-        {
-            bool isLiteral = IsLiteralProjection(expression);
-            return new(expression, ExtractBareColumn(expression), isLiteral, isLiteral ? ParseLiteralScalarValue(expression) : null);
-        }
-
-        public object? ValueIn(Dictionary<string, object> row) =>
-            IsLiteral ? Literal : FindValue(row, Expression) ?? FindValue(row, Column);
-    }
-
-    /// <summary>
-    /// Conjunctions of <c>operand = operand</c> (<see cref="IsSimpleOnEquality"/>), each tried in both orientations.
-    /// A literal on either side is compared as a value: <c>ON c.id = 1</c> and <c>ON c.name = 'Acme'</c> used to resolve
-    /// <c>1</c> or <c>'Acme'</c> as a column name on both rows, so the join silently returned no rows.
-    /// </summary>
-    private static Func<Dictionary<string, object>, Dictionary<string, object>, bool> BuildEqualityOnCondition(List<string> parts)
-    {
-        var predicates = parts
-            .Select(static part =>
-            {
-                int equals = part.IndexOf('=');
-                return (A: OnOperand.Parse(part[..equals].Trim()), B: OnOperand.Parse(part[(equals + 1)..].Trim()));
-            })
-            .ToList();
-
-        return (leftRow, rightRow) => predicates.TrueForAll(predicate =>
-            OperandsMatch(predicate.A, predicate.B, leftRow, rightRow) ||
-            OperandsMatch(predicate.B, predicate.A, leftRow, rightRow));
-    }
-
-    private static bool OperandsMatch(
-        OnOperand left, OnOperand right, Dictionary<string, object> leftRow, Dictionary<string, object> rightRow)
-    {
-        var lVal = left.ValueIn(leftRow);
-        var rVal = right.ValueIn(rightRow);
-        return lVal is not null and not DBNull && rVal is not null and not DBNull &&
-               string.Equals(lVal.ToString(), rVal.ToString(), StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Whether an ON conjunct is <c>operand = operand</c>, each side a column reference or a literal: the shape
-    /// <see cref="BuildEqualityOnCondition"/> answers.
-    /// </summary>
-    private static bool IsSimpleOnEquality(string part)
-    {
-        int equals = -1;
-        int i = 0;
-        while (i < part.Length)
-        {
-            char c = part[i];
-            if (c is '\'' or '"' or '`' or '[')
-            {
-                i = QuotedEnd(part, i);
-                if (i < 0)
-                {
-                    return false;
-                }
-
-                continue;
-            }
-
-            if (c is '<' or '>' or '!' or '(' or ')' || (c == '=' && equals >= 0))
-            {
-                return false;
-            }
-
-            if (c == '=')
-            {
-                equals = i;
-            }
-
-            i++;
-        }
-
-        return equals > 0 &&
-               IsSimpleOnOperand(part[..equals].Trim()) &&
-               IsSimpleOnOperand(part[(equals + 1)..].Trim());
-    }
+        string onClause, string? leftAlias, string rightAlias) =>
+        BuildEvaluatedOnCondition(onClause, leftAlias, rightAlias);
 
     /// <summary>
     /// The index after a quoted part that opens at <paramref name="start"/>: a string literal (<c>'it''s'</c>) or a quoted
@@ -3455,16 +3993,11 @@ public partial class SqlParser
         return close < 0 ? -1 : close + 1;
     }
 
-    private static bool IsSimpleOnOperand(string operand) =>
-        operand.Length > 0 &&
-        (IsLiteralProjection(operand) ||
-         System.Text.RegularExpressions.Regex.IsMatch(
-             operand, @"^(?:(?:\w+|""[^""]+""|`[^`]+`|\[[^\]]+\])\.)?(?:\w+|""[^""]+""|`[^`]+`|\[[^\]]+\])$",
-             System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1)));
-
     /// <summary>
     /// An ON condition answered by the shared scalar evaluator over one row holding both sides' columns, qualified by
     /// their aliases (<c>a.id</c>, <c>b.v</c>): comparisons, LIKE, IN, IS, BETWEEN, AND, OR, NOT, arithmetic and functions.
+    /// A column that only one side declares is also exposed under its bare name, which is how SQLite resolves an
+    /// unqualified name in an ON clause; a name both sides declare stays ambiguous and is reachable only qualified.
     /// </summary>
     private static Func<Dictionary<string, object>, Dictionary<string, object>, bool> BuildEvaluatedOnCondition(
         string onClause, string? leftAlias, string rightAlias)
@@ -3476,19 +4009,52 @@ public partial class SqlParser
 
         return (leftRow, rightRow) =>
         {
-            var pair = new Dictionary<string, object>(leftRow.Count + rightRow.Count);
-            foreach (var (key, value) in leftRow)
-            {
-                pair[leftAlias is null || key.Contains('.') ? key : leftAlias + "." + key] = value;
-            }
+            var pair = new Dictionary<string, object>(leftRow.Count + rightRow.Count, StringComparer.OrdinalIgnoreCase);
+            var bareCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var bareValues = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (var (key, value) in rightRow)
+            AddJoinSideColumns(leftRow, leftAlias, pair, bareCounts, bareValues);
+            AddJoinSideColumns(rightRow, rightAlias, pair, bareCounts, bareValues);
+
+            foreach (var (bare, count) in bareCounts)
             {
-                pair[rightAlias + "." + key] = value;
+                if (count == 1)
+                {
+                    pair[bare] = bareValues[bare];
+                }
             }
 
             return SqlBooleanValue.IsTrue(SqlScalarExpression.Evaluate(predicate, pair));
         };
+    }
+
+    /// <summary>
+    /// Adds one side of an ON condition to the merged pair row: each column under its alias-qualified key (as it
+    /// already is when a chained join prefixed it), and its bare name to the counts that decide whether an unqualified
+    /// name is unambiguous.
+    /// </summary>
+    /// <param name="row">The side's row.</param>
+    /// <param name="alias">The side's alias, or <see langword="null"/> when its keys are already qualified.</param>
+    /// <param name="pair">The merged pair row.</param>
+    /// <param name="bareCounts">How many sides declare each bare column name.</param>
+    /// <param name="bareValues">The value of each bare column name.</param>
+    private static void AddJoinSideColumns(
+        Dictionary<string, object> row,
+        string? alias,
+        Dictionary<string, object> pair,
+        Dictionary<string, int> bareCounts,
+        Dictionary<string, object> bareValues)
+    {
+        foreach (var (key, value) in row)
+        {
+            var hasDot = key.Contains('.', StringComparison.Ordinal);
+            var qualified = alias is null || hasDot ? key : $"{alias}.{key}";
+            pair[qualified] = value;
+
+            var bare = hasDot ? key[(key.LastIndexOf('.') + 1)..] : key;
+            bareCounts[bare] = bareCounts.GetValueOrDefault(bare) + 1;
+            bareValues[bare] = value;
+        }
     }
 
     private static string ExtractBareColumn(string expr)
@@ -3557,9 +4123,15 @@ public partial class SqlParser
         word.Equals("FULL", StringComparison.OrdinalIgnoreCase) ||
         word.Equals("CROSS", StringComparison.OrdinalIgnoreCase) ||
         word.Equals("JOIN", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals(NaturalKeyword, StringComparison.OrdinalIgnoreCase) ||
+        word.Equals(UsingKeyword, StringComparison.OrdinalIgnoreCase) ||
         word.Equals("ON", StringComparison.OrdinalIgnoreCase) ||
         word.Equals("WHERE", StringComparison.OrdinalIgnoreCase) ||
-        word.Equals("ORDER", StringComparison.OrdinalIgnoreCase);
+        word.Equals("GROUP", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("HAVING", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("ORDER", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("LIMIT", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals(SqlConstants.OFFSET, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// The position of the first of <paramref name="keywords"/> at the top level of <paramref name="sql"/> from
@@ -5473,31 +6045,60 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// </summary>
     private List<(string Alias, IReadOnlyList<string> Columns)>? StarSources(FromNode from)
     {
-        var sources = new List<(string Alias, IReadOnlyList<string> Columns)>();
-        foreach (var source in from.Joins.Select(static join => join.Table).Prepend(from))
+        var firstColumns = StarSourceColumns(from);
+        if (firstColumns is null)
         {
-            IReadOnlyList<string>? sourceColumns = source switch
-            {
-                { CompoundSubquery: not null } => null,
-                { WithSubquery: not null } => null,
-                { Subquery: { } subquery } when !subquery.Columns.Exists(static c => c.IsWildcard) =>
-                    subquery.Columns.ConvertAll(static c => c.Alias ?? c.Name),
-                { Subquery: not null } => null,
-                _ when _commonTables.TryGetValue(source.TableName, out var cte) => cte.Columns,
-                _ when _tables.TryGetValue(source.TableName, out var table) => table.Columns,
-                _ => null,
-            };
+            return null;
+        }
 
-            if (sourceColumns is null)
+        var sources = new List<(string Alias, IReadOnlyList<string> Columns)> { (StarSourceAlias(from), firstColumns) };
+        foreach (var join in from.Joins)
+        {
+            var rightColumns = StarSourceColumns(join.Table);
+            if (rightColumns is null)
             {
                 return null;
             }
 
-            sources.Add((string.IsNullOrWhiteSpace(source.Alias) ? source.TableName : source.Alias, sourceColumns));
+            // A NATURAL or USING join answers its shared column once, from the left side: SQLite's `SELECT *` does
+            // not repeat the right side's copy.
+            if (join.IsNatural || join.UsingColumns.Count > 0)
+            {
+                var pairs = JoinColumns.Resolve(join.IsNatural, join.UsingColumns, sources, rightColumns);
+                if (pairs.Count > 0)
+                {
+                    var hidden = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var pair in pairs)
+                    {
+                        hidden.Add(pair.RightColumn);
+                    }
+
+                    rightColumns = [.. rightColumns.Where(column => !hidden.Contains(column))];
+                }
+            }
+
+            sources.Add((StarSourceAlias(join.Table), rightColumns));
         }
 
         return sources;
     }
+
+    /// <summary>The alias a source's columns are keyed by in a joined row: its alias, or its table name when it has none.</summary>
+    private static string StarSourceAlias(FromNode source) =>
+        string.IsNullOrWhiteSpace(source.Alias) ? source.TableName : source.Alias;
+
+    /// <summary>A source's declared columns for <see cref="StarSources"/>: a table's, a CTE's, or a derived table's select list.</summary>
+    private IReadOnlyList<string>? StarSourceColumns(FromNode source) => source switch
+    {
+        { CompoundSubquery: not null } => null,
+        { WithSubquery: not null } => null,
+        { Subquery: { } subquery } when !subquery.Columns.Exists(static c => c.IsWildcard) =>
+            subquery.Columns.ConvertAll(static c => c.Alias ?? c.Name),
+        { Subquery: not null } => null,
+        _ when _commonTables.TryGetValue(source.TableName, out var cte) => cte.Columns,
+        _ when _tables.TryGetValue(source.TableName, out var table) => table.Columns,
+        _ => null,
+    };
 
     /// <summary>A joined row's columns for <c>SELECT *</c>: each source's columns, keyed alias.column, the row id left out.</summary>
     private static Dictionary<string, object> ProjectStarOverSources(
@@ -5729,6 +6330,34 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             leftDeclaredColumns = null;
         }
 
+        // The sources merged into the left side so far, each with the columns it declares: the input of a NATURAL or
+        // USING join, which matches columns by name across these sources and the right one. Built only when the query
+        // has such a join: a strict ITable mock in a unit test need not wire `Columns` for a query that never reads it.
+        bool needsJoinColumns = from.Joins.Exists(static join => join.IsNatural || join.UsingColumns.Count > 0);
+        List<(string Alias, IReadOnlyList<string> Columns)>? joinedSources = null;
+        if (needsJoinColumns)
+        {
+            IReadOnlyList<string> leftSourceColumns;
+            if (leftDeclaredColumns is not null)
+            {
+                leftSourceColumns = leftDeclaredColumns;
+            }
+            else if (leftTable is not null)
+            {
+                leftSourceColumns = leftTable.Columns;
+            }
+            else if (result.Count > 0)
+            {
+                leftSourceColumns = [.. result[0].Keys.Where(static key => !key.Contains('.', StringComparison.Ordinal))];
+            }
+            else
+            {
+                leftSourceColumns = [];
+            }
+
+            joinedSources = [(leftAliasForTemplate, leftSourceColumns)];
+        }
+
         // Process JOINs parsed by EnhancedSqlParser
         foreach (var join in from.Joins)
         {
@@ -5737,10 +6366,15 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
             List<Dictionary<string, object>> rightRows;
             Dictionary<string, object> rightNullTemplate;
+            IReadOnlyList<string>? rightColumns = null;
             if (_commonTables.TryGetValue(rightTableName, out var rightCommonTable))
             {
                 rightRows = rightCommonTable.Rows.ConvertAll(r => QualifyRow(r, rightAlias, rightTableName));
                 rightNullTemplate = BuildNullTemplateFor([], rightAlias, rightTableName, rightCommonTable.Columns);
+                if (needsJoinColumns)
+                {
+                    rightColumns = rightCommonTable.Columns;
+                }
             }
             else
             {
@@ -5753,23 +6387,67 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 // has zero rows, so projection of right alias columns (e.g. v.Id) resolves to NULL
                 // instead of incorrectly falling back to left-side bare columns.
                 rightNullTemplate = BuildQualifiedNullTemplate(rightTable, rightAlias, rightTableName);
+                if (needsJoinColumns)
+                {
+                    rightColumns = rightTable.Columns;
+                }
+            }
+
+            // NATURAL and USING joins carry no ON expression: their condition is the equality of every resolved column
+            // pair (SQLite's rule); a NATURAL join with no common column pairs every row, like a cross join.
+            var onCondition = join.OnCondition;
+            if (join.IsNatural || join.UsingColumns.Count > 0)
+            {
+                onCondition = BuildJoinEqualityCondition(
+                    JoinColumns.Resolve(join.IsNatural, join.UsingColumns, joinedSources!, rightColumns!),
+                    rightAlias);
             }
 
             result = join.Type switch
             {
-                JoinNode.JoinType.Inner or JoinNode.JoinType.Cross => ExecuteInnerJoin(result, rightRows, join.OnCondition),
-                JoinNode.JoinType.Left => ExecuteLeftJoin(result, rightRows, join.OnCondition, rightNullTemplate),
+                JoinNode.JoinType.Inner or JoinNode.JoinType.Cross => ExecuteInnerJoin(result, rightRows, onCondition),
+                JoinNode.JoinType.Left => ExecuteLeftJoin(result, rightRows, onCondition, rightNullTemplate),
                 JoinNode.JoinType.Right => ExecuteLeftJoin(
                     rightRows,
                     result,
-                    join.OnCondition,
+                    onCondition,
                     BuildNullTemplateFor(result, leftAliasForTemplate, leftNameForTemplate, leftDeclaredColumns ?? leftTable?.Columns)),
-                JoinNode.JoinType.Full => ExecuteFullJoin(result, rightRows, join.OnCondition),
-                _ => ExecuteInnerJoin(result, rightRows, join.OnCondition),
+                JoinNode.JoinType.Full => ExecuteFullJoin(result, rightRows, onCondition),
+                _ => ExecuteInnerJoin(result, rightRows, onCondition),
             };
+            joinedSources?.Add((rightAlias, rightColumns!));
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// The condition of a NATURAL or USING join: an equality between each resolved column pair, combined with AND.
+    /// </summary>
+    /// <param name="pairs">The resolved column pairs.</param>
+    /// <param name="rightAlias">The right source's alias.</param>
+    /// <returns>The condition, or <see langword="null"/> when <paramref name="pairs"/> is empty (a cross join).</returns>
+    private static ExpressionNode? BuildJoinEqualityCondition(List<JoinColumns.Pair> pairs, string rightAlias)
+    {
+        ExpressionNode? condition = null;
+        foreach (var pair in pairs)
+        {
+            var equality = new BinaryExpressionNode
+            {
+                Left = new ColumnReferenceNode
+                {
+                    TableAlias = string.IsNullOrEmpty(pair.LeftAlias) ? null : pair.LeftAlias,
+                    ColumnName = pair.LeftColumn,
+                },
+                Operator = "=",
+                Right = new ColumnReferenceNode { TableAlias = rightAlias, ColumnName = pair.RightColumn },
+            };
+            condition = condition is null
+                ? equality
+                : new BinaryExpressionNode { Left = condition, Operator = "AND", Right = equality };
+        }
+
+        return condition;
     }
 
     /// <summary>A derived table re-qualifies its own output with its alias, so a qualified reference is an exact key.</summary>

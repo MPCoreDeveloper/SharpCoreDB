@@ -272,6 +272,17 @@ public class JoinNode : SqlNode
     /// </summary>
     public ExpressionNode? OnCondition { get; set; }
 
+    /// <summary>
+    /// Gets or sets a value indicating whether the join is NATURAL: every column the two sides share is matched for
+    /// equality, with no ON or USING clause.
+    /// </summary>
+    public bool IsNatural { get; set; }
+
+    /// <summary>
+    /// Gets or sets the columns a USING clause names: each must exist on both sides and is matched for equality.
+    /// </summary>
+    public List<string> UsingColumns { get; set; } = [];
+
     /// <inheritdoc/>
     public override TResult Accept<TResult>(ISqlVisitor<TResult> visitor) => visitor.VisitJoin(this);
 }

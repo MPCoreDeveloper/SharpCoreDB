@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **NATURAL joins, USING joins and comma joins, and a self-join ON condition that matched as SQLite does (issue #788).**
+  - `FROM a NATURAL [LEFT | RIGHT | FULL | INNER | CROSS] JOIN b`: the join matches every column the two sides share
+    for equality. It was answered as a 12-row cross join, because the join regex took `NATURAL` for the first table's
+    alias; `NATURAL JOIN` with no shared column now pairs every row, as SQLite does, and a `NATURAL` join with `ON` or
+    `USING` is refused with SQLite's message (`a NATURAL join may not have an ON or USING clause`).
+  - `FROM a [LEFT | RIGHT | FULL | INNER] JOIN b USING (col, …)`: each named column must exist on both sides (else
+    `cannot join using column ⟨col⟩ - column not present in both tables`) and is matched for equality. The clause
+    matched no join at all before and failed with `no such column`. Quoted names (`USING ("id")`) are read.
+  - `FROM a, b` (comma join), `FROM a, b, c`, and a comma mixed with an explicit join (`FROM a JOIN b ON …, d`,
+    `FROM a, b JOIN d ON …`) are joins without a condition, as in SQLite; the legacy single-table path used to answer
+    only the first table's rows. A comma in the select list, a string literal or a subquery is not a join.
+  - A self-join ON equality (`FROM a x JOIN a y ON y.b_id = x.id`) matched an extra row (`(2, 1)`): the fast path for
+    `operand = operand` compared each side in both orientations against either row and fell back to a bare column name
+    on the wrong row. Every ON condition now goes through the shared scalar evaluator over one alias-qualified row;
+    a column only one side declares is also reachable unqualified, as SQLite resolves it.
+  - The AST parser read each joined table through `ParseFrom`, so a chain of joins nested the second join under the
+    first and the executor ran only the first; joins are now one flat list in FROM order. `CROSS JOIN … ON` is read
+    (SQLite accepts it as an inner join on that condition), and `USING`/`NATURAL` joins work on the AST path too
+    (aggregates, subqueries, parameters). `SELECT *` over a NATURAL/USING join answers the shared column once, from
+    the left side.
+  - Directory storage lists its internal `_rowid` among a table's columns; NATURAL/USING joins no longer match on it
+    (row ids differ between tables, so directory joins found no row while single-file answered correctly).
+  - `JoinNaturalUsingCommaTests`: 80 cases (legacy path, AST path, parameterised and refused joins) on directory and
+    single-file storage; every expected result is SQLite 3.49's.
 - **SQLite's `INTEGER PRIMARY KEY` rowid and `INSERT INTO t DEFAULT VALUES` on both storages, and a text aggregate
   that coerced instead of throwing (issue #788).**
   - A single-column `INTEGER`/`Long` primary key is generated when an INSERT omits it or writes NULL, as SQLite's

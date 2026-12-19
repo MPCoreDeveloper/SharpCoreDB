@@ -924,52 +924,19 @@ public partial class EnhancedSqlParser
 
     private FromNode ParseFrom()
     {
-        var node = new FromNode { Position = _position };
+        var node = ParseTableReference(expectTableAfterFrom: true);
 
         try
         {
-            // Check for subquery
-            if (MatchToken("("))
-            {
-                node.Subquery = ParseSubquerySelect();
-                if (!MatchToken(")"))
-                    RecordError("Expected ) after subquery");
-            }
-            else
-            {
-                var tableName = ConsumeIdentifier();
-                if (tableName is null)
-                {
-                    RecordError("Expected table name after FROM");
-                    node.TableName = "";
-                }
-                else
-                {
-                    node.TableName = tableName;
-                }
-            }
-
-            // Parse alias
-            if (MatchKeyword("AS"))
-                node.Alias = ConsumeIdentifier();
-            else
-            {
-                // Implicit alias
-                var nextKeyword = PeekKeyword();
-                if (nextKeyword is not null && !IsReservedKeyword(nextKeyword))
-                    node.Alias = ConsumeIdentifier();
-            }
-
-            // Parse JOINs
+            // Parse JOINs and comma joins: `FROM a, b` is a join without a condition, as in SQLite. Every join stays a
+            // direct child of this FROM node, in FROM order; parsing each joined table through ParseFrom nested the
+            // second join under the first, and the executor did not run it.
             while (true)
             {
-                var joinType = ParseJoinType();
-                if (joinType is null)
+                if (!ParseFromJoin(node))
+                {
                     break;
-
-                var join = ParseJoin(joinType.Value);
-                if (join is not null)
-                    node.Joins.Add(join);
+                }
             }
         }
         catch (Exception ex)
@@ -978,6 +945,115 @@ public partial class EnhancedSqlParser
         }
 
         return node;
+    }
+
+    /// <summary>
+    /// Parses the next join or comma join of a FROM clause and adds it to <paramref name="node"/>; false when no join
+    /// starts at the current position.
+    /// </summary>
+    /// <param name="node">The FROM clause being built.</param>
+    /// <returns><see langword="true"/> when a join was added.</returns>
+    private bool ParseFromJoin(FromNode node)
+    {
+        if (MatchToken(","))
+        {
+            AddCommaJoin(node);
+            return true;
+        }
+
+        return ParseKeywordJoin(node);
+    }
+
+    /// <summary>Adds the comma join <c>, table [alias]</c> to <paramref name="node"/>: a join without a condition.</summary>
+    /// <param name="node">The FROM clause being built.</param>
+    private void AddCommaJoin(FromNode node)
+    {
+        var comma = new JoinNode { Position = _position, Type = JoinNode.JoinType.Cross };
+        comma.Table = ParseTableReference();
+        node.Joins.Add(comma);
+    }
+
+    /// <summary>Adds the keyword join at the current position to <paramref name="node"/>; false when no join starts there.</summary>
+    /// <param name="node">The FROM clause being built.</param>
+    /// <returns><see langword="true"/> when a join was added.</returns>
+    private bool ParseKeywordJoin(FromNode node)
+    {
+        bool isNatural = MatchKeyword("NATURAL");
+        var joinType = ParseJoinType();
+        if (joinType is null)
+        {
+            if (isNatural)
+                RecordError("Expected JOIN after NATURAL");
+            return false;
+        }
+
+        var join = ParseJoin(joinType.Value, isNatural);
+        if (join is not null)
+            node.Joins.Add(join);
+        return true;
+    }
+
+    /// <summary>
+    /// Parses one table reference of a FROM clause: a table name or a derived table (a subquery in parentheses), with
+    /// its optional alias. The joins that follow are read by <see cref="ParseFrom"/> itself.
+    /// </summary>
+    /// <param name="expectTableAfterFrom">Whether the missing-name error uses the wording for the first source after FROM.</param>
+    private FromNode ParseTableReference(bool expectTableAfterFrom = false)
+    {
+        var node = new FromNode { Position = _position };
+
+        try
+        {
+            ParseTableSource(node, expectTableAfterFrom);
+            ParseTableAlias(node);
+        }
+        catch (Exception ex)
+        {
+            RecordError($"Error parsing FROM: {ex.Message}");
+        }
+
+        return node;
+    }
+
+    /// <summary>Parses the table name or derived table of a table reference into <paramref name="node"/>.</summary>
+    /// <param name="node">The source being built.</param>
+    /// <param name="expectTableAfterFrom">Whether the missing-name error uses the wording for the first source after FROM.</param>
+    private void ParseTableSource(FromNode node, bool expectTableAfterFrom)
+    {
+        if (MatchToken("("))
+        {
+            node.Subquery = ParseSubquerySelect();
+            if (!MatchToken(")"))
+                RecordError("Expected ) after subquery");
+            return;
+        }
+
+        var tableName = ConsumeIdentifier();
+        if (tableName is null)
+        {
+            RecordError(expectTableAfterFrom ? "Expected table name after FROM" : "Expected table name in JOIN");
+            node.TableName = "";
+        }
+        else
+        {
+            node.TableName = tableName;
+        }
+    }
+
+    /// <summary>Parses the optional alias of a table reference (<c>AS name</c> or a bare word that is not a clause keyword).</summary>
+    /// <param name="node">The source being built.</param>
+    private void ParseTableAlias(FromNode node)
+    {
+        if (MatchKeyword("AS"))
+        {
+            node.Alias = ConsumeIdentifier();
+            return;
+        }
+
+        // Implicit alias
+        var nextKeyword = PeekKeyword();
+        if (nextKeyword is not null && !IsReservedKeyword(nextKeyword))
+            node.Alias = ConsumeIdentifier();
     }
 
     private JoinNode.JoinType? ParseJoinType()
@@ -1028,17 +1104,32 @@ public partial class EnhancedSqlParser
         return null;
     }
 
-    private JoinNode? ParseJoin(JoinNode.JoinType joinType)
+    private JoinNode? ParseJoin(JoinNode.JoinType joinType, bool isNatural = false)
     {
-        var node = new JoinNode { Position = _position, Type = joinType };
+        var node = new JoinNode { Position = _position, Type = joinType, IsNatural = isNatural };
 
         try
         {
-            node.Table = ParseFrom();
+            node.Table = ParseTableReference();
 
-            if (joinType != JoinNode.JoinType.Cross && MatchKeyword("ON"))
+            if (isNatural)
             {
+                // SQLite: "a NATURAL join may not have an ON or USING clause".
+                var next = PeekKeyword();
+                if (next is not null &&
+                    (next.Equals("ON", StringComparison.OrdinalIgnoreCase) || next.Equals("USING", StringComparison.OrdinalIgnoreCase)))
+                {
+                    RecordError("a NATURAL join may not have an ON or USING clause");
+                }
+            }
+            else if (MatchKeyword("ON"))
+            {
+                // SQLite accepts CROSS JOIN … ON as an inner join on that condition.
                 node.OnCondition = ParseExpression();
+            }
+            else if (MatchKeyword("USING"))
+            {
+                node.UsingColumns = ParseJoinUsingColumns();
             }
         }
         catch (Exception ex)
@@ -1047,6 +1138,45 @@ public partial class EnhancedSqlParser
         }
 
         return node;
+    }
+
+    /// <summary>
+    /// Parses the column list of a USING clause, after the USING keyword: <c>USING (col, …)</c>. Each column is matched
+    /// for equality between the two sides of the join by <see cref="JoinColumns"/>.
+    /// </summary>
+    private List<string> ParseJoinUsingColumns()
+    {
+        List<string> columns = [];
+        try
+        {
+            if (!MatchToken("("))
+            {
+                RecordError("Expected ( after USING");
+                return columns;
+            }
+
+            do
+            {
+                var column = ConsumeIdentifier();
+                if (column is null)
+                {
+                    RecordError("Expected a column name in USING");
+                    break;
+                }
+
+                columns.Add(column);
+            }
+            while (MatchToken(","));
+
+            if (!MatchToken(")"))
+                RecordError("Expected ) after USING column list");
+        }
+        catch (Exception ex)
+        {
+            RecordError($"Error parsing USING: {ex.Message}");
+        }
+
+        return columns;
     }
 
     private WhereNode ParseWhere()

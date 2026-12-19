@@ -162,7 +162,7 @@ public partial class EnhancedSqlParser(ISqlDialect? dialect = null)
         string[] reserved =
         [
             "SELECT", "FROM", "WHERE", "JOIN", "LEFT", "RIGHT", "FULL", "INNER", "OUTER", "CROSS",
-            "ON", "GROUP", "BY", "HAVING", "ORDER", "LIMIT", "OFFSET",
+            "ON", "NATURAL", "USING", "GROUP", "BY", "HAVING", "ORDER", "LIMIT", "OFFSET",
             "GRAPH_RAG", "WITH", "SCORE", "CONTEXT", "TOP_K",
             "OPTIONALLY", "SOME", "NONE",
             "UNION", "INTERSECT", "EXCEPT",

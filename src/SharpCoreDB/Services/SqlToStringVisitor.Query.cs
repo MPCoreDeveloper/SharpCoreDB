@@ -105,19 +105,30 @@ public sealed partial class SqlToStringVisitor
     /// <inheritdoc/>
     protected override string VisitJoinCore(JoinNode node)
     {
-        var joinType = node.Type switch // ✅ C# 15: Switch expression
-        {
-            JoinNode.JoinType.Inner => "INNER JOIN",
-            JoinNode.JoinType.Left => "LEFT OUTER JOIN",
-            JoinNode.JoinType.Right => "RIGHT OUTER JOIN",
-            JoinNode.JoinType.Full => "FULL OUTER JOIN",
-            JoinNode.JoinType.Cross => "CROSS JOIN",
-            _ => "JOIN"
-        };
+        var joinType = node.IsNatural
+            ? node.Type switch
+            {
+                JoinNode.JoinType.Left => "NATURAL LEFT OUTER JOIN",
+                JoinNode.JoinType.Right => "NATURAL RIGHT OUTER JOIN",
+                JoinNode.JoinType.Full => "NATURAL FULL OUTER JOIN",
+                JoinNode.JoinType.Cross => "NATURAL CROSS JOIN",
+                _ => "NATURAL JOIN"
+            }
+            : node.Type switch // ✅ C# 15: Switch expression
+            {
+                JoinNode.JoinType.Inner => "INNER JOIN",
+                JoinNode.JoinType.Left => "LEFT OUTER JOIN",
+                JoinNode.JoinType.Right => "RIGHT OUTER JOIN",
+                JoinNode.JoinType.Full => "FULL OUTER JOIN",
+                JoinNode.JoinType.Cross => "CROSS JOIN",
+                _ => "JOIN"
+            };
 
         var parts = new[] { joinType, node.Table.Accept(this) };
 
-        if (node.OnCondition is not null) // ✅ C# 15: is not null pattern
+        if (node.UsingColumns.Count > 0)
+            parts = [.. parts, $"USING ({string.Join(", ", node.UsingColumns.Select(_dialect.QuoteIdentifier))})"];
+        else if (node.OnCondition is not null) // ✅ C# 15: is not null pattern
             parts = [.. parts, $"ON {node.OnCondition.Accept(this)}"]; // ✅ C# 15: Collection expression + spread
 
         return string.Join(" ", parts);
