@@ -1304,6 +1304,17 @@ public partial class SqlParser
         }
     }
 
+    /// <summary>
+    /// ANSI SQL syntax the legacy token paths cannot split: a typed literal (<c>DATE '…'</c>, <c>TIME '…'</c>,
+    /// <c>TIMESTAMP '…'</c>, <c>N'…'</c>, <c>X'…'</c>) or a function whose arguments are separated by keywords
+    /// (<c>SUBSTRING(x FROM …)</c>, <c>TRIM(… FROM …)</c>, <c>POSITION(x IN y)</c>, <c>EXTRACT(field FROM x)</c>).
+    /// The legacy path read the keyword <c>FROM</c> inside the call as the table clause; the AST parser reads them.
+    /// </summary>
+    private static readonly Regex AnsiKeywordSyntaxPattern = new(
+        @"\bSUBSTRING\s*\([^)]*\bFROM\b|\bTRIM\s*\([^)]*\bFROM\b|\bPOSITION\s*\([^)]*\bIN\b|\bEXTRACT\s*\(\s*\w+\s+FROM\b|\bIS\s+(?:NOT\s+)?DISTINCT\s+FROM\b|\b(?:DATE|TIME|TIMESTAMP)\s*'|(?<![A-Za-z0-9_'])[NX]'",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromSeconds(1));
+
     private List<Dictionary<string, object>> ExecuteSelectQuery(
         string sql, string[] parts, bool noEncrypt, Dictionary<string, object?>? parameters = null)
 #pragma warning restore S1172
@@ -1413,6 +1424,11 @@ public partial class SqlParser
             CaseKeywordPattern.IsMatch(part) ||
             (hasFrom && part.StartsWith("GROUP_CONCAT", StringComparison.OrdinalIgnoreCase)) ||
             (hasFrom && part.StartsWith("STRING_AGG", StringComparison.OrdinalIgnoreCase)));
+
+        // ANSI SQL syntax the legacy token paths cannot split (typed literals, SUBSTRING … FROM, TRIM … FROM,
+        // POSITION … IN, EXTRACT … FROM): the AST parser and evaluator read them, while the legacy path read the
+        // keyword FROM inside the call as the table clause.
+        hasAstOnlySelectItem |= hasFrom && AnsiKeywordSyntaxPattern.IsMatch(sql);
 
         // ✅ Backwards-compatible routing: JOIN queries stay on the legacy path (the join executor is the reference
         // implementation for aliases, outer-join null templates and expression ON clauses).
@@ -6634,10 +6650,15 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             "ROUND" => args.Length >= 1 && args.Length <= 2 ? EvalRound(args) : null,
             "UPPER" => args.Length == 1 ? (object?)args[0]?.ToString()?.ToUpperInvariant() : null,
             "LOWER" => args.Length == 1 ? (object?)args[0]?.ToString()?.ToLowerInvariant() : null,
-            "LENGTH" => args.Length == 1 ? (object?)(args[0]?.ToString()?.Length ?? 0) : null,
-            "TRIM" => args.Length == 1 ? (object?)args[0]?.ToString()?.Trim() : null,
-            "LTRIM" => args.Length == 1 ? (object?)args[0]?.ToString()?.TrimStart() : null,
-            "RTRIM" => args.Length == 1 ? (object?)args[0]?.ToString()?.TrimEnd() : null,
+            "LENGTH" => args.Length == 1 ? args[0] switch
+            {
+                null => null,
+                byte[] bytes => bytes.Length,
+                var v => v.ToString()?.Length ?? 0,
+            } : null,
+            // TRIM/LTRIM/RTRIM with a character set (SQLite's two-argument form, and ANSI TRIM(… FROM …)) are the
+            // shared evaluator's, so both paths agree; it was one argument only here, answering NULL for two.
+            "TRIM" or "LTRIM" or "RTRIM" => SqlScalarExpression.TryInvokeScalarFunction(name, args, out var trimmed) ? trimmed : null,
             "SUBSTR" or "SUBSTRING" => EvalSubstr(args),
             "REPLACE" => args.Length == 3 ? (object?)args[0]?.ToString()?.Replace(args[1]?.ToString() ?? "", args[2]?.ToString() ?? "") : null,
             "INSTR" => args.Length == 2 ? EvalInstr(args) : null,
@@ -6722,6 +6743,14 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// </summary>
     private object? EvaluateBinaryValueExpression(BinaryExpressionNode binary, Dictionary<string, object> row)
     {
+        if (binary.Operator is "IS DISTINCT FROM" or "IS NOT DISTINCT FROM")
+        {
+            var distinctLeft = binary.Left is null ? null : EvaluateExpression(binary.Left, row);
+            var distinctRight = binary.Right is null ? null : EvaluateExpression(binary.Right, row);
+            bool distinct = ValuesDistinct(distinctLeft, distinctRight);
+            return (binary.Operator == "IS DISTINCT FROM" ? distinct : !distinct) ? 1L : 0L;
+        }
+
         if (binary.Operator is "=" or "!=" or "<>" or "<" or "<=" or ">" or ">=")
         {
             if (binary.Left is null || binary.Right is null
@@ -6910,7 +6939,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 }
 
                 // The IS-predicates are never unknown: they are the way a statement tests for NULL.
-                if (op is "IS NULL" or "IS NOT NULL" or "IS SOME" or "IS NOT SOME" or "IS NONE" or "IS NOT NONE")
+                if (op is "IS NULL" or "IS NOT NULL" or "IS SOME" or "IS NOT SOME" or "IS NONE" or "IS NOT NONE"
+                    or "IS DISTINCT FROM" or "IS NOT DISTINCT FROM")
                 {
                     return EvaluateBinaryExpression(binary, row);
                 }
@@ -7018,8 +7048,29 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             "IS NOT NONE" => leftValue is not null and not DBNull,
             "IS" => SqlParser.AreValuesEqual(leftValue, rightValue),
             "IS NOT" => !SqlParser.AreValuesEqual(leftValue, rightValue),
+            // ANSI SQL: NULL is a value here (NULL IS DISTINCT FROM NULL is false, NULL IS DISTINCT FROM 1 is true).
+            "IS DISTINCT FROM" => ValuesDistinct(leftValue, rightValue),
+            "IS NOT DISTINCT FROM" => !ValuesDistinct(leftValue, rightValue),
             _ => throw new NotSupportedException($"Operator '{binary.Operator}' is not supported in AST WHERE evaluation.")
         };
+    }
+
+    /// <summary>
+    /// ANSI SQL <c>IS [NOT] DISTINCT FROM</c>: NULL is treated as a value, so two NULLs are not distinct and a NULL
+    /// against a value is distinct. The answer is always true or false, never UNKNOWN.
+    /// </summary>
+    private static bool ValuesDistinct(object? left, object? right)
+    {
+        bool leftNull = left is null or DBNull;
+        bool rightNull = right is null or DBNull;
+        if (leftNull || rightNull)
+        {
+            return leftNull != rightNull;
+        }
+
+        return SqlScalarExpression.TryCompare(left, right, out var comparison)
+            ? comparison != 0
+            : !Equals(left, right);
     }
 
     private bool EvaluateInExpression(InExpressionNode inExpr, Dictionary<string, object> row)

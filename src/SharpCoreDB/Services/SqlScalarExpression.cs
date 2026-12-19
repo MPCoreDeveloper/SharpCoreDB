@@ -59,6 +59,7 @@ internal static class SqlScalarExpression
         "DATE", "TIME", "DATETIME", "JULIANDAY", "UNIXEPOCH", "STRFTIME",
         "CEIL", "CEILING", "FLOOR", "MOD", "POW", "POWER", "SQRT", "CHAR", "UNICODE", "UNHEX", "GLOB", "LIKE",
         "CHANGES", "TOTAL_CHANGES", "LAST_INSERT_ROWID", "HEX", "ZEROBLOB", "PRINTF", "FORMAT",
+        "CHARACTER_LENGTH", "CHAR_LENGTH", "LEN", "OCTET_LENGTH", "BIT_LENGTH", "EXTRACT",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -212,6 +213,236 @@ internal static class SqlScalarExpression
     /// <summary>Returns <c>true</c> for a column reference written with a table qualifier (<c>x.name</c>).</summary>
     internal static bool IsQualified(Node node) => node is Column { Qualifier: not null };
 
+    /// <summary>
+    /// Reads an ANSI SQL typed literal that is the whole of <paramref name="text"/>: <c>DATE '…'</c>, <c>TIME '…'</c>,
+    /// <c>TIMESTAMP '…'</c>, <c>N'…'</c> (national character string) or <c>X'…'</c> (binary string). The temporal
+    /// kinds answer the canonical ISO-8601 text the engine's <c>date()</c>/<c>time()</c>/<c>datetime()</c> functions
+    /// return, and <c>X'…'</c> answers the decoded bytes.
+    /// </summary>
+    /// <param name="text">The expression text.</param>
+    /// <param name="value">The literal's value when it matched.</param>
+    /// <returns><see langword="true"/> when <paramref name="text"/> is a well-formed typed literal.</returns>
+    internal static bool TryParseTypedLiteral(string text, out object? value)
+    {
+        value = null;
+        var s = text.Trim();
+        if (s.Length < 3)
+        {
+            return false;
+        }
+
+        int quote = s.IndexOf('\'');
+        if (quote <= 0 || s[^1] != '\'')
+        {
+            return false;
+        }
+
+        var kind = s[..quote].Trim().ToUpperInvariant();
+        // Everything between the first and the last quote must be a well-formed SQL string literal.
+        var raw = s[(quote + 1)..^1];
+        for (int i = 0; i < raw.Length; i++)
+        {
+            if (raw[i] == '\'')
+            {
+                if (i + 1 < raw.Length && raw[i + 1] == '\'')
+                {
+                    i++;
+                    continue;
+                }
+
+                return false;
+            }
+        }
+
+        raw = raw.Replace("''", "'", StringComparison.Ordinal);
+        return TryConvertTypedLiteral(kind, raw, out value);
+    }
+
+    /// <summary>
+    /// Converts one typed literal (<c>N</c>, <c>X</c>, <c>DATE</c>, <c>TIME</c>, <c>TIMESTAMP</c>) to its value.
+    /// </summary>
+    /// <param name="kind">The upper-case literal keyword.</param>
+    /// <param name="raw">The unquoted literal text (doubled quotes already folded).</param>
+    /// <param name="value">The value, when the literal is well-formed.</param>
+    /// <returns><see langword="true"/> when the literal is valid.</returns>
+    internal static bool TryConvertTypedLiteral(string kind, string raw, out object? value)
+    {
+        value = null;
+        switch (kind)
+        {
+            case "N":
+                value = raw;
+                return true;
+            case "X":
+                return TryDecodeHexBlob(raw, out value);
+            case "DATE":
+            case "TIME":
+            case "TIMESTAMP":
+                return TryNormalizeDateTimeLiteral(kind, raw, out value);
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>Decodes the payload of an <c>X'…'</c> binary string literal into a <see cref="byte"/> array.</summary>
+    /// <param name="hex">The hex digits (whitespace allowed, as the standard permits between pairs).</param>
+    /// <param name="value">The decoded bytes.</param>
+    /// <returns><see langword="true"/> when the payload holds only hex digit pairs.</returns>
+    internal static bool TryDecodeHexBlob(string hex, out object? value)
+    {
+        value = null;
+        var sb = new StringBuilder(hex.Length);
+        foreach (char c in hex)
+        {
+            if (char.IsWhiteSpace(c))
+            {
+                continue;
+            }
+
+            if (!char.IsAsciiHexDigit(c))
+            {
+                return false;
+            }
+
+            sb.Append(c);
+        }
+
+        if (sb.Length % 2 != 0)
+        {
+            return false;
+        }
+
+        var digits = sb.ToString();
+        var bytes = new byte[digits.Length / 2];
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            bytes[i] = byte.Parse(digits.AsSpan(i * 2, 2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
+        }
+
+        value = bytes;
+        return true;
+    }
+
+    /// <summary>
+    /// Validates a <c>DATE '…'</c>, <c>TIME '…'</c> or <c>TIMESTAMP '…'</c> payload and answers its ISO-8601 text:
+    /// <c>yyyy-MM-dd</c>, <c>HH:mm:ss</c> and <c>yyyy-MM-dd HH:mm:ss</c>.
+    /// </summary>
+    /// <param name="kind">DATE, TIME or TIMESTAMP.</param>
+    /// <param name="raw">The literal text.</param>
+    /// <param name="value">The normalized ISO text.</param>
+    /// <returns><see langword="true"/> when the text is a valid value of that kind.</returns>
+    internal static bool TryNormalizeDateTimeLiteral(string kind, string raw, out object? value)
+    {
+        value = null;
+        var text = raw.Trim();
+        switch (kind)
+        {
+            case "DATE":
+                if (!DateTime.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+                {
+                    return false;
+                }
+
+                value = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                return true;
+            case "TIME":
+                if (!TimeOnly.TryParseExact(text, ["HH:mm:ss", "HH:mm:ss.FFFFFFF"], CultureInfo.InvariantCulture, DateTimeStyles.None, out var time))
+                {
+                    return false;
+                }
+
+                value = time.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+                return true;
+            case "TIMESTAMP":
+                if (!DateTime.TryParseExact(
+                        text,
+                        ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm:ss.FFFFFFF", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF"],
+                        CultureInfo.InvariantCulture,
+                        DateTimeStyles.None,
+                        out var stamp))
+                {
+                    return false;
+                }
+
+                value = stamp.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="literal"/> is a plain SQL literal token: <c>NULL</c>, <c>TRUE</c>/<c>FALSE</c>, a single-
+    /// or double-quoted string, or a number (including <c>0x…</c>). The literal SELECT path uses this so an
+    /// expression the parser does not understand is refused instead of being answered as its own text.
+    /// </summary>
+    /// <param name="literal">The trimmed select-list expression text.</param>
+    /// <returns><see langword="true"/> when the literal is safe to read as a plain literal.</returns>
+    internal static bool IsPlainLiteralText(string literal)
+    {
+        var s = literal.Trim();
+        if (s.Length == 0)
+        {
+            return false;
+        }
+
+        if (s.Equals("NULL", StringComparison.OrdinalIgnoreCase) ||
+            s.Equals("TRUE", StringComparison.OrdinalIgnoreCase) ||
+            s.Equals("FALSE", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        char first = s[0];
+        if (first is '\'' or '"')
+        {
+            if (s.Length < 2 || s[^1] != first)
+            {
+                return false;
+            }
+
+            for (int i = 1; i < s.Length - 1; i++)
+            {
+                if (s[i] == first)
+                {
+                    if (i + 1 < s.Length - 1 && s[i + 1] == first)
+                    {
+                        i++;
+                        continue;
+                    }
+
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out _) ||
+            long.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+        {
+            return true;
+        }
+
+        // A hexadecimal integer, with an optional sign (SQLite reads -0x10 as -16 and 0xFFFFFFFFFFFFFFFF as -1).
+        var unsigned = s.Length > 0 && s[0] is '+' or '-' ? s[1..] : s;
+        if (unsigned.Length > 2 && unsigned[0] == '0' && (unsigned[1] is 'x' or 'X'))
+        {
+            for (int i = 2; i < unsigned.Length; i++)
+            {
+                if (!char.IsAsciiHexDigit(unsigned[i]))
+                {
+                    return false;
+                }
+            }
+
+            return unsigned.Length <= 18;
+        }
+
+        return decimal.TryParse(s, NumberStyles.Number, CultureInfo.InvariantCulture, out _) ||
+               double.TryParse(s, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out _);
+    }
+
     /// <summary>Evaluates a parsed expression against a row (<c>null</c> is SQL NULL).</summary>
     internal static object? Evaluate(Node node, Dictionary<string, object>? row) => Eval(node, row ?? EmptyRow);
 
@@ -316,7 +547,8 @@ internal static class SqlScalarExpression
 
             if (c is '(' or '+' or '-' or '*' or '/' or '%' or '|' ||
                 (c == '=' && i + 1 < condition.Length && condition[i + 1] == '=') ||
-                IsWordAt(condition, i, "BETWEEN") || IsWordAt(condition, i, "NULL"))
+                IsWordAt(condition, i, "BETWEEN") || IsWordAt(condition, i, "NULL") ||
+                IsWordAt(condition, i, "DISTINCT") || IsWordAt(condition, i, "SYMMETRIC"))
             {
                 return true;
             }
@@ -767,6 +999,19 @@ internal static class SqlScalarExpression
                 int start = _pos;
                 var word = ReadWord();
                 SkipWhitespace();
+                if (_pos < text.Length && text[_pos] == '\'' &&
+                    word.ToUpperInvariant() is "N" or "X" or "DATE" or "TIME" or "TIMESTAMP")
+                {
+                    var kind = word.ToUpperInvariant();
+                    var raw = ReadStringLiteral();
+                    if (!TryConvertTypedLiteral(kind, raw, out var typedValue))
+                    {
+                        throw new ParseFailure();
+                    }
+
+                    return new Literal(typedValue);
+                }
+
                 if (_pos < text.Length && text[_pos] == '(')
                 {
                     return ReadCall(word);
@@ -829,6 +1074,11 @@ internal static class SqlScalarExpression
                 return typeName.Length == 0 ? throw new ParseFailure() : new Cast(operand, typeName);
             }
 
+            if (name is "SUBSTRING" or "TRIM" or "POSITION" or "EXTRACT" && TryReadStandardCall(name, out var standardCall))
+            {
+                return standardCall;
+            }
+
             if (!ScalarFunctions.Contains(name))
             {
                 throw new ParseFailure();   // aggregates, unknown and engine-state functions stay on their own paths
@@ -876,6 +1126,139 @@ internal static class SqlScalarExpression
 
             // One-argument MIN/MAX is the aggregate, not the scalar.
             return name is "MIN" or "MAX" && args.Count < 2 ? throw new ParseFailure() : new Call(name, [.. args]);
+        }
+
+        /// <summary>
+        /// Reads the ANSI SQL function syntax whose arguments are separated by keywords rather than commas:
+        /// <c>SUBSTRING(x FROM a [FOR b])</c>, <c>TRIM([BOTH|LEADING|TRAILING] [chars] FROM x)</c>,
+        /// <c>POSITION(needle IN haystack)</c> and <c>EXTRACT(field FROM x)</c>. Rewritten onto the engine's own
+        /// functions (<c>SUBSTR</c>, <c>TRIM</c>/<c>LTRIM</c>/<c>RTRIM</c>, <c>INSTR</c>, <c>EXTRACT</c>); a call
+        /// written with commas returns <see langword="false"/> after rewinding so the comma path reads it.
+        /// </summary>
+        private bool TryReadStandardCall(string name, out Node call)
+        {
+            call = null!;
+            int start = _pos;
+            try
+            {
+                SkipWhitespace();
+                switch (name)
+                {
+                    case "SUBSTRING":
+                    {
+                        var value = ParseExpression(0);
+                        SkipWhitespace();
+                        if (!ReadKeyword("FROM"))
+                        {
+                            throw new ParseFailure();
+                        }
+
+                        var from = ParseExpression(0);
+                        SkipWhitespace();
+                        var args = new List<Node> { value, from };
+                        if (ReadKeyword("FOR"))
+                        {
+                            args.Add(ParseExpression(0));
+                        }
+
+                        Expect(')');
+                        call = new Call("SUBSTR", [.. args]);
+                        return true;
+                    }
+
+                    case "TRIM":
+                    {
+                        string? mode = null;
+                        if (ReadKeyword("LEADING"))
+                        {
+                            mode = "LTRIM";
+                        }
+                        else if (ReadKeyword("TRAILING"))
+                        {
+                            mode = "RTRIM";
+                        }
+                        else if (ReadKeyword("BOTH"))
+                        {
+                            mode = "TRIM";
+                        }
+
+                        if (mode is not null)
+                        {
+                            Node? chars = null;
+                            if (!ReadKeyword("FROM"))
+                            {
+                                chars = ParseExpression(0);
+                                SkipWhitespace();
+                                if (!ReadKeyword("FROM"))
+                                {
+                                    throw new ParseFailure();
+                                }
+                            }
+
+                            var target = ParseExpression(0);
+                            Expect(')');
+                            call = chars is null ? new Call(mode, [target]) : new Call(mode, [target, chars]);
+                            return true;
+                        }
+
+                        var first = ParseExpression(0);
+                        SkipWhitespace();
+                        if (!ReadKeyword("FROM"))
+                        {
+                            throw new ParseFailure();
+                        }
+
+                        var trimmed = ParseExpression(0);
+                        Expect(')');
+                        call = new Call("TRIM", [trimmed, first]);
+                        return true;
+                    }
+
+                    case "POSITION":
+                    {
+                        var needle = ParseExpression(0);
+                        SkipWhitespace();
+                        if (!ReadKeyword("IN"))
+                        {
+                            throw new ParseFailure();
+                        }
+
+                        var haystack = ParseExpression(0);
+                        Expect(')');
+                        call = new Call("INSTR", [haystack, needle]);
+                        return true;
+                    }
+
+                    case "EXTRACT":
+                    {
+                        SkipWhitespace();
+                        if (_pos >= text.Length || !char.IsLetter(text[_pos]))
+                        {
+                            throw new ParseFailure();
+                        }
+
+                        var field = ReadWord().ToUpperInvariant();
+                        SkipWhitespace();
+                        if (!ReadKeyword("FROM"))
+                        {
+                            throw new ParseFailure();
+                        }
+
+                        var source = ParseExpression(0);
+                        Expect(')');
+                        call = new Call("EXTRACT", [new Literal(field), source]);
+                        return true;
+                    }
+
+                    default:
+                        return false;
+                }
+            }
+            catch (ParseFailure)
+            {
+                _pos = start;
+                return false;
+            }
         }
 
         private Column ReadColumn()
@@ -1432,6 +1815,52 @@ internal static class SqlScalarExpression
                     byte[] bytes => (long)bytes.Length,
                     var v => (long)ToText(v).Length,
                 };
+            case "CHARACTER_LENGTH" or "CHAR_LENGTH" or "LEN":
+                // ANSI CHARACTER_LENGTH / CHAR_LENGTH and the T-SQL LEN alias of LENGTH.
+                return Arg(0) switch
+                {
+                    null => null,
+                    byte[] bytes => (long)bytes.Length,
+                    var v => (long)ToText(v).Length,
+                };
+            case "OCTET_LENGTH":
+                return Arg(0) switch
+                {
+                    null => null,
+                    byte[] bytes => (long)bytes.Length,
+                    var v => (long)Encoding.UTF8.GetByteCount(ToText(v)),
+                };
+            case "BIT_LENGTH":
+                return Arg(0) switch
+                {
+                    null => null,
+                    byte[] bytes => (long)bytes.Length * 8,
+                    var v => (long)Encoding.UTF8.GetByteCount(ToText(v)) * 8,
+                };
+            case "EXTRACT":
+            {
+                if (a.Length != 2 || Arg(0) is null || Arg(1) is null)
+                {
+                    return null;
+                }
+
+                if (!SqlDateTimeFunctions.TryParseTimeValue(Arg(1), out var moment))
+                {
+                    return null;
+                }
+
+                return ToText(Arg(0)).Trim().ToUpperInvariant() switch
+                {
+                    "YEAR" => (long)moment.Year,
+                    "MONTH" => (long)moment.Month,
+                    "DAY" => (long)moment.Day,
+                    "HOUR" => (long)moment.Hour,
+                    "MINUTE" => (long)moment.Minute,
+                    "SECOND" => (long)moment.Second,
+                    _ => null,
+                };
+            }
+
             case "SUBSTR" or "SUBSTRING":
                 if (a.Length is < 2 or > 3 || Arg(0) is null || Arg(1) is null || (a.Length == 3 && Arg(2) is null))
                 {
@@ -2105,6 +2534,23 @@ internal static class SqlScalarExpression
         }
     }
 
+    /// <summary>
+    /// <c>x IS [NOT] DISTINCT FROM y</c> (ANSI SQL): equality that treats two NULLs as not distinct, so the result is
+    /// always true or false. <c>negated</c> is <c>IS NOT DISTINCT FROM</c>.
+    /// </summary>
+    private sealed class DistinctCondition(Node left, Node right, bool negated) : Condition
+    {
+        public override bool? Evaluate(Dictionary<string, object> row)
+        {
+            var l = Eval(left, row);
+            var r = Eval(right, row);
+            bool equal = (l is null && r is null) ||
+                (l is not null && r is not null && TryCompare(l, r, out var c) && c == 0);
+            bool distinct = !equal;
+            return negated ? !distinct : distinct;
+        }
+    }
+
     private sealed class LikeCondition(Node value, Node pattern, Node? escape, bool negated, bool glob = false) : Condition
     {
         public override bool? Evaluate(Dictionary<string, object> row)
@@ -2162,17 +2608,44 @@ internal static class SqlScalarExpression
         }
     }
 
-    /// <summary><c>x [NOT] BETWEEN a AND b</c>: <c>x &gt;= a AND x &lt;= b</c>, with SQL's NULL rules.</summary>
-    private sealed class BetweenCondition(Node value, Node low, Node high, bool negated) : Condition
+    /// <summary>
+    /// <c>x [NOT] BETWEEN [SYMMETRIC] a AND b</c>: <c>x &gt;= a AND x &lt;= b</c>, with SQL's NULL rules. SYMMETRIC
+    /// accepts the bounds in either order: <c>(x &gt;= a AND x &lt;= b) OR (x &gt;= b AND x &lt;= a)</c>.
+    /// </summary>
+    private sealed class BetweenCondition(Node value, Node low, Node high, bool negated, bool symmetric = false) : Condition
     {
         public override bool? Evaluate(Dictionary<string, object> row)
         {
             var v = Eval(value, row);
-            bool? atLeast = TryCompare(v, Eval(low, row), out var lowCompare) ? lowCompare >= 0 : null;
-            bool? atMost = TryCompare(v, Eval(high, row), out var highCompare) ? highCompare <= 0 : null;
-            bool? within = atLeast == false || atMost == false ? false : atLeast is null || atMost is null ? null : true;
+            var a = Eval(low, row);
+            var b = Eval(high, row);
+            bool? within;
+            if (symmetric)
+            {
+                var forward = And3(AtLeast(v, a), AtMost(v, b));
+                var reversed = And3(AtLeast(v, b), AtMost(v, a));
+                within = Or3(forward, reversed);
+            }
+            else
+            {
+                within = And3(AtLeast(v, a), AtMost(v, b));
+            }
+
             return negated ? !within : within;
         }
+
+        private static bool? AtLeast(object? value, object? bound)
+            => TryCompare(value, bound, out var comparison) ? comparison >= 0 : null;
+
+        private static bool? AtMost(object? value, object? bound)
+            => TryCompare(value, bound, out var comparison) ? comparison <= 0 : null;
+
+        // SQL three-valued AND / OR: a definite false / true decides, otherwise UNKNOWN propagates.
+        private static bool? And3(bool? left, bool? right)
+            => left == false || right == false ? false : left is null || right is null ? null : true;
+
+        private static bool? Or3(bool? left, bool? right)
+            => left == true || right == true ? true : left is null || right is null ? null : false;
     }
 
     private sealed class TruthCondition(Node expression) : Condition
@@ -2345,7 +2818,23 @@ internal static class SqlScalarExpression
                 bool negated = StartsWithKeyword(rest, "NOT");
                 if (negated)
                 {
-                    rest = rest[3..];
+                    rest = rest[3..].TrimStart();
+                }
+
+                // ANSI SQL: x IS [NOT] DISTINCT FROM y — true/false, never UNKNOWN (NULL = NULL here).
+                if (StartsWithKeyword(rest, "DISTINCT"))
+                {
+                    rest = rest["DISTINCT".Length..].TrimStart();
+                    if (!StartsWithKeyword(rest, "FROM"))
+                    {
+                        return null;
+                    }
+
+                    rest = rest["FROM".Length..].TrimStart();
+                    var distinctLeft = ParseOperand(text[..isAt]);
+                    var distinctRight = ParseOperand(rest);
+                    _needsThisEvaluator = true;
+                    return distinctLeft is null || distinctRight is null ? null : new DistinctCondition(distinctLeft, distinctRight, negated);
                 }
 
                 var left = ParseOperand(text[..isAt]);
@@ -2377,7 +2866,13 @@ internal static class SqlScalarExpression
                 left = left[..^3].TrimEnd();
             }
 
-            var bounds = text[(betweenAt + "BETWEEN".Length)..];
+            var bounds = text[(betweenAt + "BETWEEN".Length)..].TrimStart();
+            bool symmetric = StartsWithKeyword(bounds, "SYMMETRIC");
+            if (symmetric)
+            {
+                bounds = bounds["SYMMETRIC".Length..];
+            }
+
             int andAt = FindTopLevelKeyword(bounds, "AND");
             if (andAt < 0)
             {
@@ -2388,7 +2883,7 @@ internal static class SqlScalarExpression
             var low = ParseOperand(bounds[..andAt]);
             var high = ParseOperand(bounds[(andAt + "AND".Length)..]);
             _needsThisEvaluator = true;
-            return value is null || low is null || high is null ? null : new BetweenCondition(value, low, high, negated);
+            return value is null || low is null || high is null ? null : new BetweenCondition(value, low, high, negated, symmetric);
         }
 
         private static bool IsNullLiteral(Node? node) => node is Literal { Value: null };
