@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **SQLite's CAST to INTEGER, NUMERIC affinity, ASCII-only `upper`/`lower`, `abs()` over text and integer SUM in
+  windows and recursive CTEs (issue #788).**
+  - `CAST(text AS INTEGER)` reads the integer prefix only: `CAST('1e3' AS INTEGER)` is 1 (was 1000), `'12.9'` is 12,
+    `'0x10'` is 0, `' 12abc'` is 12; numbers truncate toward zero and an overflowing literal saturates at the 64-bit
+    bounds. `CAST(… AS REAL)` and `CAST(… AS NUMERIC)` keep their numeric-prefix/integral behaviour.
+  - A `NUMERIC` column stores an integral value as an integer, as SQLite's affinity does: `INSERT INTO ty VALUES
+    ('12', 34, '3.5', '7.0')` reads back `12|34|3.5|7` with `typeof(n)` `integer` (it was the real `7.0`), while
+    `'7.5'` stays real. This covers INSERT literals (`ParseValue`), bound parameters and UPDATE (`TryCoerceValue`,
+    `CoerceToType`), and an integral decimal now computes as an integer (`n + 1`, `abs(n)`, `SUM`/`TOTAL`), while
+    `avg()` stays a real. `SUM` over an integral decimal column returns an integer, and `AVG` no longer loses its
+    type through a `decimal`/`double` conditional.
+  - `upper` and `lower` map ASCII letters only, as SQLite does: `upper('héllo')` is `HéLLO`, `lower('HÉLLO')` is
+    `hÉllo` (the invariant-culture mapping upper-cased `é` and lower-cased `É`). Shared by the legacy evaluator and
+    the AST executor.
+  - `abs()` of text or a blob is a real as in SQLite (`abs('-5')` is 5.0, `abs('12abc')` 12.0, `abs('abc')` 0.0);
+    an integer stays an integer and a real stays a real. The AST switch answered NULL for text.
+  - `SUM` in a window function or a recursive CTE over integers now answers an integer: `SumValues` ended in
+    `allIntegral ? (long)total : total`, whose arms unified to `double`, so the value was boxed as a real
+    (`typeof(sum(id) OVER (…))` was `real`, now `integer`; `typeof(sum(n))` over a recursive CTE likewise).
+  - `SqliteTypeAffinityTests`: 30 cases on directory and single-file storage; every expected value and `typeof` is
+    SQLite 3.49's.
 - **NATURAL joins, USING joins and comma joins, and a self-join ON condition that matched as SQLite does (issue #788).**
   - `FROM a NATURAL [LEFT | RIGHT | FULL | INNER | CROSS] JOIN b`: the join matches every column the two sides share
     for equality. It was answered as a 12-row cross join, because the join regex took `NATURAL` for the first table's

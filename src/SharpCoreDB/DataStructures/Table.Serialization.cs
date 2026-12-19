@@ -2039,24 +2039,24 @@ public partial class Table
                     break;
                     
                 case DataType.Decimal:
-                    if (value is string strDecimal && decimal.TryParse(strDecimal, out var decimalVal))
+                    if (value is string strDecimal && decimal.TryParse(strDecimal, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var decimalVal))
                     {
-                        coercedValue = decimalVal;
+                        coercedValue = TypeConverter.NormalizeDecimal(decimalVal);
                         return true;
                     }
                     if (value is int intDecimal)
                     {
-                        coercedValue = (decimal)intDecimal;
+                        coercedValue = TypeConverter.NormalizeDecimal(intDecimal);
                         return true;
                     }
                     if (value is long longDecimal)
                     {
-                        coercedValue = (decimal)longDecimal;
+                        coercedValue = TypeConverter.NormalizeDecimal(longDecimal);
                         return true;
                     }
                     if (value is double doubleDecimal)
                     {
-                        coercedValue = (decimal)doubleDecimal;
+                        coercedValue = TypeConverter.NormalizeDecimal((decimal)doubleDecimal);
                         return true;
                     }
                     break;

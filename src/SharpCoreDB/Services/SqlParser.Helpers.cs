@@ -513,7 +513,7 @@ public partial class SqlParser
                 DataType.Blob => ParseBlobValue(val),
                 DataType.DateTime => ParseDateTime(val),
                 DataType.Long => long.Parse(val, System.Globalization.CultureInfo.InvariantCulture),
-                DataType.Decimal => decimal.Parse(val, System.Globalization.CultureInfo.InvariantCulture),
+                DataType.Decimal => TypeConverter.NormalizeDecimal(decimal.Parse(val, System.Globalization.CultureInfo.InvariantCulture)),
                 DataType.Ulid => Ulid.Parse(val),
                 DataType.Guid => ParseGuidValue(val),
                 DataType.RowRef => long.Parse(val, System.Globalization.CultureInfo.InvariantCulture),

@@ -187,8 +187,8 @@ public static class TypeConverter
             DataType.Long => System.Convert.ToInt64(value, CultureInfo.InvariantCulture),
             DataType.Real when value is double => value,
             DataType.Real => System.Convert.ToDouble(value, CultureInfo.InvariantCulture),
-            DataType.Decimal when value is decimal => value,
-            DataType.Decimal => System.Convert.ToDecimal(value, CultureInfo.InvariantCulture),
+            DataType.Decimal when value is decimal decimalValue => NormalizeDecimal(decimalValue),
+            DataType.Decimal => NormalizeDecimal(System.Convert.ToDecimal(value, CultureInfo.InvariantCulture)),
             DataType.Boolean when value is bool => value,
             DataType.Boolean => System.Convert.ToBoolean(value, CultureInfo.InvariantCulture),
             DataType.String when value is string => value,
@@ -196,6 +196,16 @@ public static class TypeConverter
             _ => value
         };
     }
+
+    /// <summary>
+    /// Normalizes a decimal to SQLite's NUMERIC affinity: an integral value that fits a 64-bit integer loses its scale
+    /// (<c>7.0</c> is stored as 7), so it reads back as the integer SQLite stores and <c>typeof</c> reports
+    /// <c>integer</c>; a fractional value keeps its scale (<c>7.5</c> stays real).
+    /// </summary>
+    /// <param name="value">The decimal to normalize.</param>
+    /// <returns>The normalized decimal.</returns>
+    internal static decimal NormalizeDecimal(decimal value) =>
+        SqlScalarExpression.IsIntegralDecimal(value, out var integer) ? (decimal)integer : value;
 
     /// <summary>
     /// Evaluates a CHECK constraint expression against a row of data.
