@@ -1848,30 +1848,46 @@ public partial class SqlParser
             clause = string.Join(", ", items);
         }
 
+        return ClassifySelectItems(items) switch
+        {
+            SelectListShape.WholeRow => rows,    // whole-row form — nothing to project
+            SelectListShape.WithExpressions => ProjectSelectListWithExpressions(rows, items),
+            _ => ProjectColumns(rows, clause),
+        };
+    }
+
+    /// <summary>What a SELECT list asks of the scanned rows (<see cref="ApplySelectListToRows"/>).</summary>
+    private enum SelectListShape
+    {
+        /// <summary>Plain column references only.</summary>
+        Columns,
+
+        /// <summary>At least one computed item.</summary>
+        WithExpressions,
+
+        /// <summary>An empty item or a wildcard: the row as scanned.</summary>
+        WholeRow,
+    }
+
+    /// <summary>Classifies a SELECT list's items for <see cref="ApplySelectListToRows"/>.</summary>
+    /// <param name="items">The SELECT-list items.</param>
+    private static SelectListShape ClassifySelectItems(List<string> items)
+    {
         bool hasExpression = false;
         foreach (var item in items)
         {
             var text = item.Trim();
             if (text.Length == 0 || text == "*" || text.EndsWith(".*", StringComparison.Ordinal))
             {
-                return rows;    // whole-row form — nothing to project
+                return SelectListShape.WholeRow;
             }
 
-            foreach (var c in text)
-            {
-                if (c is '(' or ')' or '\'' or '+' or '-' or '/' or '%' or '|' or '=' or '<' or '>' or '~' or '*')
-                {
-                    hasExpression = true;
-                    break;
-                }
-            }
-
-            // CURRENT_TIMESTAMP, CURRENT_DATE and CURRENT_TIME are expressions with none of those characters: read as
+            // CURRENT_TIMESTAMP, CURRENT_DATE and CURRENT_TIME are expressions with none of these characters: read as
             // columns they were "no such column: current_timestamp" whenever the statement had a FROM.
-            hasExpression |= IsCurrentTimeKeyword(text);
+            hasExpression |= text.AsSpan().IndexOfAny("()'+-/%|=<>~*") >= 0 || IsCurrentTimeKeyword(text);
         }
 
-        return hasExpression ? ProjectSelectListWithExpressions(rows, items) : ProjectColumns(rows, clause);
+        return hasExpression ? SelectListShape.WithExpressions : SelectListShape.Columns;
     }
 
     /// <summary>
@@ -4014,7 +4030,7 @@ public partial class SqlParser
             var result = new Dictionary<string, object>();
             foreach (var item in items)
             {
-                ProjectionKeyNameNormalizer.AddColumn(result, item.OutputName, item.Evaluate(groupRows)!);
+                ProjectionKeyNameNormalizer.AddColumn(result, item.OutputName, item.Evaluate(groupRows));
             }
 
             if (having is not null && !HavingMatches(table, having, groupRows, result))
@@ -4326,12 +4342,10 @@ internal static class ProjectionKeyNameNormalizer
             return;
         }
 
-        for (int suffix = 1; ; suffix++)
+        int suffix = 1;
+        while (!row.TryAdd(string.Create(CultureInfo.InvariantCulture, $"{name}:{suffix}"), value))
         {
-            if (row.TryAdd(string.Create(CultureInfo.InvariantCulture, $"{name}:{suffix}"), value))
-            {
-                return;
-            }
+            suffix++;
         }
     }
 
