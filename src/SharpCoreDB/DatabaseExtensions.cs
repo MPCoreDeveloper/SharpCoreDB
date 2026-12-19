@@ -772,7 +772,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             return ExecuteSqliteMasterQuery(sql);
         }
 
-        if (sqlSpan.Contains("SELECT", StringComparison.OrdinalIgnoreCase))
+        // A SELECT, or a DML statement whose rows come back through RETURNING (INSERT/UPDATE/DELETE … RETURNING): the
+        // parser answers both and leaves the rows in the pending result set, the same route a SELECT takes. A
+        // DELETE … RETURNING with a subquery took this branch only because the subquery's text held SELECT;
+        // `INSERT OR REPLACE … VALUES (…) RETURNING …` has no SELECT and was refused as "Query not supported in
+        // single-file mode".
+        if (sqlSpan.Contains("SELECT", StringComparison.OrdinalIgnoreCase) ||
+            sqlSpan.Contains("RETURNING", StringComparison.OrdinalIgnoreCase))
         {
             // Issue #674: a named-parameter SELECT travels as its TEMPLATE plus the dictionary — the parser resolves the
             // parameters by name and binds only for the shapes that still need it (a JOIN, a subquery, `?`,

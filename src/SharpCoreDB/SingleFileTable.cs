@@ -1917,6 +1917,113 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         }
     }
 
+    /// <summary>
+    /// Whether inserting <paramref name="row"/> would violate the modelled primary key or a declared UNIQUE key set —
+    /// what SQLite's <c>INSERT OR IGNORE</c> skips the row for.
+    /// </summary>
+    /// <param name="row">The row about to be inserted.</param>
+    /// <returns><see langword="true"/> when the row conflicts with a row already stored.</returns>
+    internal bool InsertWouldConflict(Dictionary<string, object> row)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        EnsureCacheLoaded();
+
+        lock (_tableLock)
+        {
+            if (KeysModelled && PrimaryKeyColumnIndexes.Count > 0 &&
+                GetTupleKey(row) is { } tupleKey && _pkTupleKeys.Contains(tupleKey))
+            {
+                return true;
+            }
+
+            EnsureUniqueKeySets();
+            foreach (var set in _uniqueKeySets.Values)
+            {
+                if (GetTupleKey(row, set.Columns) is { } key && set.Keys.Contains(key))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Deletes every row <paramref name="row"/> conflicts with — the row holding the same primary-key tuple, or the row
+    /// holding a declared UNIQUE key set of the new row — as SQLite's <c>INSERT OR REPLACE</c> does before it inserts.
+    /// </summary>
+    /// <param name="row">The row about to be inserted.</param>
+    /// <returns>The number of rows removed.</returns>
+    internal int DeleteRowsConflictingWithInsert(Dictionary<string, object> row)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        EnsureCacheLoaded();
+
+        int removed = 0;
+        lock (_tableLock)
+        {
+            // Collected before anything is removed: the lookups read the sets the removal updates.
+            List<Dictionary<string, object>> conflicts = [];
+            if (KeysModelled && PrimaryKeyColumnIndexes.Count > 0 &&
+                GetTupleKey(row) is { } tupleKey && _pkTupleKeys.Contains(tupleKey))
+            {
+                foreach (var existing in _rowCache)
+                {
+                    if (string.Equals(GetTupleKey(existing), tupleKey, StringComparison.Ordinal))
+                    {
+                        conflicts.Add(existing);
+                    }
+                }
+            }
+
+            EnsureUniqueKeySets();
+            foreach (var set in _uniqueKeySets.Values)
+            {
+                var key = GetTupleKey(row, set.Columns);
+                if (key is null || !set.Keys.Contains(key))
+                {
+                    continue;
+                }
+
+                foreach (var existing in _rowCache)
+                {
+                    if (string.Equals(GetTupleKey(existing, set.Columns), key, StringComparison.Ordinal))
+                    {
+                        conflicts.Add(existing);
+                    }
+                }
+            }
+
+            if (conflicts.Count == 0)
+            {
+                return 0;
+            }
+
+            HashSet<Dictionary<string, object>> seen = new(ReferenceEqualityComparer.Instance);
+            foreach (var existing in conflicts)
+            {
+                if (!seen.Add(existing))
+                {
+                    continue;
+                }
+
+                UnindexRow(existing);
+                _rowCache.Remove(existing);
+                removed++;
+            }
+
+            _isDirty = true;
+        }
+
+        if (AutoFlush && !_isInTransaction)
+        {
+            FlushCache();
+        }
+
+        return removed;
+    }
+
     /// <summary>Drops the cached unique-key sets, so the next write rebuilds them from the current schema.</summary>
     internal void InvalidateUniqueKeySets() => _uniqueKeySetsBuilt = false;
 

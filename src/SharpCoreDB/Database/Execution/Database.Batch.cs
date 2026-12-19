@@ -826,20 +826,17 @@ public partial class Database
     }
 
     /// <summary>
-    /// Detects if a SQL statement is an INSERT.
+    /// Detects if a SQL statement is a plain INSERT INTO. A statement with a conflict clause (INSERT OR
+    /// REPLACE|IGNORE|… INTO or REPLACE INTO) is deliberately not one: the batch fast paths write rows as they are and
+    /// cannot apply the clause, so those statements go through the general dispatcher (which can).
     /// </summary>
     private static bool IsInsertStatement(string sql)
     {
         // Any SQL whitespace may separate the keywords — a line break or a tab after INSERT must not change the
-        // classification, and SQLite also accepts INSERT OR REPLACE|IGNORE|… INTO.
+        // classification.
         var statement = sql.AsSpan();
-        if (!SqlIdentifierScanner.TrySkipKeyword(statement, 0, "INSERT", out int afterInsert))
-        {
-            return false;
-        }
-
-        return SqlIdentifierScanner.TrySkipKeyword(statement, afterInsert, "INTO", out _)
-            || SqlIdentifierScanner.TrySkipKeyword(statement, afterInsert, "OR", out _);
+        return SqlIdentifierScanner.TrySkipKeyword(statement, 0, "INSERT", out int afterInsert)
+            && SqlIdentifierScanner.TrySkipKeyword(statement, afterInsert, "INTO", out _);
     }
 
     /// <summary>

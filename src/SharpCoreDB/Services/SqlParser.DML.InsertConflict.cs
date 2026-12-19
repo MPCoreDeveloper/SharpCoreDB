@@ -266,4 +266,153 @@ public partial class SqlParser
             _            => false,
         };
     }
+
+    /// <summary>
+    /// Matches SQLite's INSERT conflict clause at the start of a statement — <c>INSERT OR
+    /// REPLACE|IGNORE|ABORT|FAIL|ROLLBACK INTO …</c> or the <c>REPLACE INTO …</c> alias — and returns the statement
+    /// rewritten as <c>INSERT OR &lt;verb&gt; INTO …</c> with its conflict policy. A plain <c>INSERT INTO</c> is not
+    /// matched.
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <param name="parts">The statement's tokenized parts.</param>
+    /// <param name="normalizedSql">The statement to run (the alias rewritten; otherwise <paramref name="sql"/>).</param>
+    /// <param name="conflictPolicy">The clause's conflict verb.</param>
+    /// <returns><see langword="true"/> when the statement carries a conflict clause.</returns>
+    private static bool TryReadInsertConflictPolicy(
+        string sql, string[] parts, out string normalizedSql, out InsertConflictPolicy conflictPolicy)
+    {
+        normalizedSql = sql;
+        conflictPolicy = InsertConflictPolicy.None;
+        if (parts.Length == 0)
+        {
+            return false;
+        }
+
+        var first = parts[0].TrimEnd(';');
+        if (first.Equals(SqlConstants.INSERT, StringComparison.OrdinalIgnoreCase))
+        {
+            if (parts.Length < 3 || !parts[1].Equals("OR", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            conflictPolicy = parts[2].TrimEnd(';').ToUpperInvariant() switch
+            {
+                "REPLACE" => InsertConflictPolicy.Replace,
+                "IGNORE" => InsertConflictPolicy.Ignore,
+                "ABORT" => InsertConflictPolicy.Abort,
+                "FAIL" => InsertConflictPolicy.Fail,
+                // ROLLBACK aborts the statement and rolls the transaction back; a refused insert throws out of the
+                // statement here, so the statement-level effect is ABORT's.
+                "ROLLBACK" => InsertConflictPolicy.Abort,
+                _ => InsertConflictPolicy.None,
+            };
+
+            return conflictPolicy is not InsertConflictPolicy.None;
+        }
+
+        if (first.Equals("REPLACE", StringComparison.OrdinalIgnoreCase) &&
+            parts.Length > 1 && parts[1].Equals(SqlConstants.INTO, StringComparison.OrdinalIgnoreCase))
+        {
+            // REPLACE INTO is SQLite's alias for INSERT OR REPLACE INTO: rewritten so the insert path reads one shape.
+            int keywordStart = sql.Length - sql.AsSpan().TrimStart().Length;
+            normalizedSql = "INSERT OR REPLACE" + sql[(keywordStart + "REPLACE".Length)..];
+            conflictPolicy = InsertConflictPolicy.Replace;
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Applies SQLite's INSERT conflict clause to one row about to be inserted: <c>OR REPLACE</c> deletes every row
+    /// the new row conflicts with (the same primary key, or a UNIQUE column, index or constraint) before the insert,
+    /// and <c>OR IGNORE</c> reports the row as skipped when it conflicts. The ABORT, FAIL and ROLLBACK verbs leave the
+    /// insert to the table, which refuses the conflict.
+    /// </summary>
+    /// <param name="table">The table.</param>
+    /// <param name="row">The row about to be inserted.</param>
+    /// <param name="conflictPolicy">The clause's conflict verb, or <see cref="InsertConflictPolicy.None"/>.</param>
+    /// <returns><see langword="true"/> when the row must be skipped (OR IGNORE on a conflict).</returns>
+    private static bool ApplyInsertConflictPolicy(ITable table, Dictionary<string, object> row, InsertConflictPolicy conflictPolicy)
+    {
+        if (conflictPolicy is not (InsertConflictPolicy.Replace or InsertConflictPolicy.Ignore))
+        {
+            return false;
+        }
+
+        if (table is SingleFileTable singleFile)
+        {
+            if (conflictPolicy is InsertConflictPolicy.Ignore)
+            {
+                return singleFile.InsertWouldConflict(row);
+            }
+
+            singleFile.DeleteRowsConflictingWithInsert(row);
+            return false;
+        }
+
+        if (table is Table concreteTable)
+        {
+            if (conflictPolicy is InsertConflictPolicy.Ignore)
+            {
+                return FindConflictingPrimaryKey(concreteTable, row) is not null ||
+                    (concreteTable.TryGetConflictingUniquePrimaryKey(row, conflictTargetColumns: null, out var conflictPk) &&
+                     conflictPk is not null);
+            }
+
+            // OR REPLACE: the new row can conflict with several rows (two UNIQUE columns held by different rows, or
+            // the primary key and a UNIQUE value) — delete one conflicting row and look again until none is left.
+            for (int attempt = 0; attempt < 64; attempt++)
+            {
+                if (FindConflictingPrimaryKey(concreteTable, row) is { } sameKey)
+                {
+                    concreteTable.DeleteByPrimaryKey(sameKey);
+                    continue;
+                }
+
+                if (concreteTable.TryGetConflictingUniquePrimaryKey(row, conflictTargetColumns: null, out var uniqueConflictingPk) &&
+                    uniqueConflictingPk is not null)
+                {
+                    concreteTable.DeleteByPrimaryKey(uniqueConflictingPk);
+                    continue;
+                }
+
+                break;
+            }
+
+            return false;
+        }
+
+        // Any other ITable implementation: the primary key is the only conflict this path can resolve.
+        if (FindConflictingPrimaryKey(table, row) is not { } pk)
+        {
+            return false;
+        }
+
+        return conflictPolicy is InsertConflictPolicy.Ignore || !table.DeleteByPrimaryKey(pk);
+    }
+
+    /// <summary>
+    /// The primary key value of an existing row <paramref name="row"/> collides with, or <see langword="null"/> when
+    /// there is none: a row without a key value (a generated key cannot collide) and a NULL never conflict.
+    /// </summary>
+    /// <param name="table">The table.</param>
+    /// <param name="row">The row about to be inserted.</param>
+    /// <returns>The conflicting key value, or <see langword="null"/>.</returns>
+    private static object? FindConflictingPrimaryKey(ITable table, Dictionary<string, object> row)
+    {
+        if (table.PrimaryKeyIndex < 0 || table.PrimaryKeyIndex >= table.Columns.Count)
+        {
+            return null;
+        }
+
+        var pkColumn = table.Columns[table.PrimaryKeyIndex];
+        if (!row.TryGetValue(pkColumn, out var pkValue) || pkValue is null or DBNull)
+        {
+            return null;
+        }
+
+        return table.FindByPrimaryKey(pkValue) is null ? null : pkValue;
+    }
 }

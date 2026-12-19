@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **SQLite's INSERT conflict clause: `INSERT OR REPLACE INTO …`, the `REPLACE INTO …` alias, `INSERT OR IGNORE INTO …`
+  and the ABORT/FAIL/ROLLBACK verbs.** `INSERT OR REPLACE` deletes every row the new row conflicts with — the same
+  primary key, or a UNIQUE column, index or constraint, several rows at once — before it inserts, as SQLite does;
+  `INSERT OR IGNORE` skips a conflicting row; ABORT/FAIL/ROLLBACK run the insert and refuse a conflict. The clause works
+  for VALUES (single and multi-row), `INSERT … SELECT`, `WITH … INSERT`, RETURNING, bound parameters and the batch
+  dispatcher (the batch fast path no longer claims a conflict-clause INSERT, which it would have written as a plain
+  insert). Before, `INSERT OR REPLACE INTO …` was refused as `Unsupported SQL statement: INSERT OR` and `REPLACE INTO …`
+  as `Unsupported SQL statement: REPLACE INTO` — the statements EF Core migrations and the Sync provider emit. Under
+  deferred DELETE index maintenance a unique hash index kept the deleted row's entry, so a re-claimed unique key failed
+  its own uniqueness checks and `HashIndex.Add`; the delete core is now liveness-aware (a commit-time tombstone buffered
+  in a transaction reads as gone) and a unique index drops its dead positions before accepting a new row for that key —
+  a DELETE and an INSERT of one key in one transaction no longer collide. `InsertOrReplaceTests`: 14 tests on directory
+  and single-file storage. (`WITH` inside a subquery remains refused — not part of this change.)
 - **A WITH clause may now precede `INSERT`, `UPDATE` and `DELETE`, as in SQLite.** The parser reads the statement after
   the CTEs as a DML node and the statement runs through its usual handler with the CTEs in scope, so the statement's
   subqueries read a CTE by name before a table of the same name (`WITH c AS (SELECT id FROM a WHERE id > 1) DELETE FROM a

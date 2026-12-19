@@ -323,6 +323,18 @@ public interface IStorage
     void BufferTombstoneForCommit(string path, long offset) { }
 
     /// <summary>
+    /// Whether the record at <paramref name="offset"/> in <paramref name="path"/> is waiting for its commit-time
+    /// tombstone: it was deleted inside the open transaction and the negative-prefix marker is applied at commit. A read
+    /// still returns the old bytes until then, so a writer checking for a duplicate key must treat such a position as
+    /// gone — a DELETE followed by an insert of the same key in one transaction is not a conflict. The default is
+    /// <see langword="false"/> (no buffered tombstones / mock storage).
+    /// </summary>
+    /// <param name="path">The data file path.</param>
+    /// <param name="offset">The physical offset of the record's 4-byte length prefix.</param>
+    /// <returns><see langword="true"/> when a commit-time tombstone is buffered for that offset.</returns>
+    bool IsTombstonePending(string path, long offset) => false;
+
+    /// <summary>
     /// Batch sibling of <see cref="BufferTombstoneForCommit(string, long)"/> for a set of records that all
     /// have the <b>same</b> slot size — 4-byte length prefix + <paramref name="slotSize"/> payload bytes — and
     /// whose length prefixes the caller has already verified. The commit then knows every marker's value
