@@ -121,27 +121,122 @@ public partial class SqlParser
         }
     }
 
-    /// <summary>A statement with a WITH clause, parsed in full and run by <see cref="AstExecutor.ExecuteWith"/>.</summary>
-    private List<Dictionary<string, object>> ExecuteWithStatement(string sql, bool noEncrypt)
+    /// <summary>
+    /// A statement with a WITH clause, parsed in full: a query runs through <see cref="AstExecutor.ExecuteWith"/>; an
+    /// INSERT, UPDATE or DELETE that follows the clause (as SQLite allows) runs through its usual handler with the CTEs in
+    /// scope.
+    /// </summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="noEncrypt">If true, bypasses encryption for this statement.</param>
+    /// <param name="wal">The write-ahead log, when the caller keeps one.</param>
+    /// <returns>The query's rows, or the RETURNING rows an INSERT, UPDATE or DELETE produces; otherwise an empty list.</returns>
+    private List<Dictionary<string, object>> ExecuteWithStatement(string sql, bool noEncrypt, IWAL? wal = null)
     {
-        SqlNode? parsed;
+        SqlNode? parsed = null;
+        SqlSyntaxException? parseError = null;
         try
         {
             parsed = ParseStrictWithEnhancedParser(sql);
         }
-        catch (SqlSyntaxException) when (FirstTopLevelKeyword(sql, 0, "INSERT", "UPDATE", "DELETE") >= 0)
+        catch (SqlSyntaxException ex)
         {
-            // WITH before INSERT, UPDATE or DELETE is named rather than reported as the parser's trailing content.
-            throw new InvalidOperationException($"Unsupported SQL statement: WITH before INSERT, UPDATE or DELETE: {sql}");
+            parseError = ex;
         }
 
-        if (parsed is not WithNode with)
+        if (parsed is WithNode { OuterQuery: InsertNode or UpdateNode or DeleteNode } withDml)
+        {
+            int dmlStart = FirstTopLevelKeyword(sql, withDml.OuterQuery.Position, "INSERT", "UPDATE", "DELETE");
+            if (dmlStart < 0)
+            {
+                throw parseError ?? new SqlSyntaxException(
+                    $"Cannot parse SQL statement: expected the statement after WITH: {sql}", sql);
+            }
+
+            return ExecuteWithDml(sql, withDml, sql[dmlStart..], noEncrypt, wal);
+        }
+
+        if (parsed is WithNode with)
+        {
+            return new AstExecutor(this.tables, noEncrypt).ExecuteWith(with);
+        }
+
+        if (parseError is null)
         {
             throw new SqlSyntaxException($"Cannot parse SQL statement: expected a query after WITH: {sql}", sql);
         }
 
-        return new AstExecutor(this.tables, noEncrypt).ExecuteWith(with);
+        // An INSERT, UPDATE or DELETE after the WITH clause whose full statement the parser could not read (an INSERT
+        // whose source is itself a WITH, for one): the CTE prefix is parsed on its own and the DML runs through its usual
+        // handler with the CTEs in the executor's scope.
+        int dmlKeyword = FirstTopLevelKeyword(sql, 0, "INSERT", "UPDATE", "DELETE");
+        if (dmlKeyword < 0 ||
+            ParseStrictWithEnhancedParser(sql[..dmlKeyword].TrimEnd() + " SELECT 1") is not WithNode withPrefix)
+        {
+            throw parseError;
+        }
+
+        return ExecuteWithDml(sql, withPrefix, sql[dmlKeyword..], noEncrypt, wal);
     }
+
+    /// <summary>
+    /// Executes the INSERT, UPDATE or DELETE that follows a WITH clause with the clause's common table expressions in
+    /// scope, as SQLite does: a CTE is read by name before a table of the same name, and every match and value is computed
+    /// before the first write, so a subquery over the table being changed reads it as it was.
+    /// </summary>
+    /// <param name="sql">The whole statement, for error messages.</param>
+    /// <param name="with">The WITH clause with its common table expressions.</param>
+    /// <param name="dmlSql">The INSERT, UPDATE or DELETE text.</param>
+    /// <param name="noEncrypt">If true, bypasses encryption for this statement.</param>
+    /// <param name="wal">The write-ahead log, when the caller keeps one.</param>
+    /// <returns>The RETURNING rows, when the statement has a RETURNING clause; otherwise an empty list.</returns>
+    private List<Dictionary<string, object>> ExecuteWithDml(
+        string sql, WithNode with, string dmlSql, bool noEncrypt, IWAL? wal)
+    {
+        var executor = new AstExecutor(this.tables, noEncrypt) { ReadOncePerStatement = true };
+        executor.EvaluateCommonTableExpressions(with);
+
+        var parts = SqlLiteralScanner.SplitStatement(dmlSql);
+        if (parts.Length == 0)
+        {
+            throw new SqlSyntaxException($"Cannot parse SQL statement: expected a statement after WITH: {sql}", sql);
+        }
+
+        var first = parts[0].TrimEnd(';');
+        var second = parts.Length > 1 ? parts[1] : string.Empty;
+        _pendingQueryResults = [];
+        if (first.Equals(SqlConstants.INSERT, StringComparison.OrdinalIgnoreCase) &&
+            second.Equals(SqlConstants.INTO, StringComparison.OrdinalIgnoreCase))
+        {
+            ExecuteInsert(dmlSql, wal, executor);
+        }
+        else if (first.Equals("UPDATE", StringComparison.OrdinalIgnoreCase))
+        {
+            ExecuteUpdate(dmlSql, wal, executor);
+        }
+        else if (first.Equals("DELETE", StringComparison.OrdinalIgnoreCase))
+        {
+            ExecuteDelete(dmlSql, wal, executor);
+        }
+        else
+        {
+            throw new InvalidOperationException($"Unsupported SQL statement: {first} {second}");
+        }
+
+        return _pendingQueryResults is { Count: > 0 } ? [.. _pendingQueryResults] : [];
+    }
+
+    /// <summary>Runs a parsed query node (a SELECT, a set operation or a WITH statement) on <paramref name="executor"/>.</summary>
+    /// <param name="executor">The executor whose scope (parameters, CTEs) the query reads.</param>
+    /// <param name="node">The parsed query.</param>
+    /// <returns>The query's rows.</returns>
+    private static List<Dictionary<string, object>> ExecuteQueryNode(AstExecutor executor, SqlNode node) => node switch
+    {
+        SelectNode select => executor.ExecuteSelect(select),
+        SetOperationNode setOperation => executor.ExecuteSetOperation(setOperation),
+        WithNode with => executor.ExecuteWith(with),
+        _ => throw new SqlSyntaxException(
+            $"Cannot parse SQL statement: expected a query, got a {node.GetType().Name}.", string.Empty),
+    };
 
     /// <summary>
     /// Internal method to execute a SQL statement.
@@ -176,10 +271,11 @@ public partial class SqlParser
         }
 
         // A WITH query through ExecuteSQL / ExecuteNonQuery runs as a SELECT does there, its rows left unread, as in
-        // SQLite. It was refused as "Unsupported SQL statement: WITH <name>".
+        // SQLite, and a WITH before INSERT, UPDATE or DELETE runs that statement. It was refused as "Unsupported SQL
+        // statement: WITH <name>".
         if (first.Equals("WITH", StringComparison.OrdinalIgnoreCase))
         {
-            _ = ExecuteQueryInternal(sql, parts, noEncrypt);
+            _ = ExecuteQueryInternal(sql, parts, noEncrypt, wal: wal);
             return;
         }
 
@@ -323,7 +419,7 @@ public partial class SqlParser
     /// <param name="noEncrypt">If true, bypasses encryption for this query.</param>
     /// <returns>A list of dictionaries representing the query results.</returns>
     private List<Dictionary<string, object>> ExecuteQueryInternal(
-        string sql, string[] parts, bool noEncrypt = false, Dictionary<string, object?>? parameters = null)
+        string sql, string[] parts, bool noEncrypt = false, Dictionary<string, object?>? parameters = null, IWAL? wal = null)
     {
         if (parts.Length == 0) return [];
         using var connection = SqlScalarExpression.UseConnection(this, sql);
@@ -365,7 +461,7 @@ public partial class SqlParser
         // one CTE with a column list and could not read a table.
         if (isWith)
         {
-            return ExecuteWithStatement(sql, noEncrypt);
+            return ExecuteWithStatement(sql, noEncrypt, wal);
         }
 
         if (string.Equals(parts[0], SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
@@ -380,7 +476,11 @@ public partial class SqlParser
     /// each row's items read as a SELECT. Null for any other INSERT, which the VALUES path reads.
     /// </summary>
     /// <param name="source">The text after the table name and column list.</param>
-    private List<Dictionary<string, object>>? ReadInsertSourceRows(string source)
+    /// <param name="withExecutor">
+    /// The executor of a WITH clause that precedes the INSERT, when there is one: the source query runs in it, so a CTE of
+    /// the clause is in scope.
+    /// </param>
+    private List<Dictionary<string, object>>? ReadInsertSourceRows(string source, AstExecutor? withExecutor = null)
     {
         bool isSelect = source.StartsWith(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase);
         if (isSelect ||
@@ -388,6 +488,11 @@ public partial class SqlParser
         {
             // A WITH query runs through ExecuteQueryInternal like any other. It fell through to the VALUES path, which
             // found no VALUES keyword and inserted nothing.
+            if (withExecutor is not null)
+            {
+                return ExecuteQueryNode(withExecutor, ParseStrictWithEnhancedParser(source));
+            }
+
             return isSelect
                 ? ExecuteSelectQuery(source, source.Split(' ', StringSplitOptions.RemoveEmptyEntries), noEncrypt: false)
                 : ExecuteQueryInternal(source, SqlLiteralScanner.SplitStatement(source));
@@ -411,7 +516,9 @@ public partial class SqlParser
             // Each item is aliased by position, so two equal items stay two columns.
             var items = SqlInPredicate.SplitTopLevelComma(text[1..^1]);
             var select = SqlConstants.SELECT + " " + string.Join(", ", items.Select(static (item, i) => $"{item.Trim()} AS c{i}"));
-            rows.AddRange(ExecuteSelectQuery(select, select.Split(' ', StringSplitOptions.RemoveEmptyEntries), noEncrypt: false));
+            rows.AddRange(withExecutor is null
+                ? ExecuteSelectQuery(select, select.Split(' ', StringSplitOptions.RemoveEmptyEntries), noEncrypt: false)
+                : ExecuteQueryNode(withExecutor, ParseStrictWithEnhancedParser(select)));
         }
 
         return rows;
@@ -423,7 +530,7 @@ public partial class SqlParser
     /// ✅ FIXED: Now properly handles multi-row INSERT like VALUES (1, 'a'), (2, 'b')
     /// ✅ AUTO-ROWID: Skips internal _rowid column when user doesn't specify it.
     /// </summary>
-    private void ExecuteInsert(string sql, IWAL? wal)
+    private void ExecuteInsert(string sql, IWAL? wal, AstExecutor? withExecutor = null)
     {
         if (this.isReadOnly) throw new ReadOnlyDatabaseException("Cannot insert in readonly mode");
         _lastChanges = 0;
@@ -456,7 +563,7 @@ public partial class SqlParser
         // Also VALUES whose items hold a subquery: each row is read as a SELECT of its items, which the SELECT path
         // evaluates; the VALUES path below reads literals and refused `((SELECT MAX(id) FROM a), 'v')`.
         var restTrimmed = rest.Trim();
-        var sourceRows = ReadInsertSourceRows(restTrimmed);
+        var sourceRows = ReadInsertSourceRows(restTrimmed, withExecutor);
         if (sourceRows is not null)
         {
             // The values go to the columns by position, as in SQLite: to the column list, or to the table's columns
@@ -3504,7 +3611,7 @@ public partial class SqlParser
     /// <summary>
     /// Executes UPDATE statement with RETURNING clause and change tracking support.
     /// </summary>
-    private void ExecuteUpdate(string sql, IWAL? wal)
+    private void ExecuteUpdate(string sql, IWAL? wal, AstExecutor? withExecutor = null)
     {
         if (isReadOnly)
             throw new ReadOnlyDatabaseException("Cannot update in readonly mode");
@@ -3532,7 +3639,7 @@ public partial class SqlParser
                 throw new NotSupportedException($"RETURNING is not supported on an UPDATE that holds a subquery: {sql}");
             }
 
-            ExecuteUpdateThroughAst(sqlWithoutReturning, tableName, table, wal);
+            ExecuteUpdateThroughAst(sqlWithoutReturning, tableName, table, wal, withExecutor);
             return;
         }
 
@@ -3668,7 +3775,7 @@ public partial class SqlParser
     /// <summary>
     /// Executes DELETE statement with RETURNING clause and change tracking support.
     /// </summary>
-    private void ExecuteDelete(string sql, IWAL? wal)
+    private void ExecuteDelete(string sql, IWAL? wal, AstExecutor? withExecutor = null)
     {
         if (isReadOnly)
             throw new ReadOnlyDatabaseException("Cannot delete in readonly mode");
@@ -3696,7 +3803,7 @@ public partial class SqlParser
         // materialized matching rows twice: once here and once inside Table.Delete).
         // A subquery in the WHERE is answered by the AST evaluator (SqlParser.DML.Subqueries).
         var affectedRows = ContainsSubquery(whereClause)
-            ? DeleteThroughAst(sqlWithoutReturning, tableName, table)
+            ? DeleteThroughAst(sqlWithoutReturning, tableName, table, withExecutor)
             : table.DeleteAffectedRows(whereClause);
         var affectedCount = affectedRows.Count;
 
@@ -4523,6 +4630,18 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// <returns>The outer query's rows.</returns>
     public List<Dictionary<string, object>> ExecuteWith(WithNode with)
     {
+        EvaluateCommonTableExpressions(with);
+        return ExecuteQuery(with.OuterQuery);
+    }
+
+    /// <summary>
+    /// Evaluates the common table expressions of <paramref name="with"/>, in order, into this executor's scope: a later
+    /// CTE and the statement that follows the clause (with its subqueries) read an earlier one by name. Used by
+    /// <see cref="ExecuteWith"/> and by <c>SqlParser</c> for a WITH clause that precedes an INSERT, UPDATE or DELETE.
+    /// </summary>
+    /// <param name="with">The WITH clause.</param>
+    internal void EvaluateCommonTableExpressions(WithNode with)
+    {
         ArgumentNullException.ThrowIfNull(with);
 
         var ctes = with.CommonTableExpressions;
@@ -4545,8 +4664,6 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
             _commonTables[cte.Name] = (rows, CteColumns(cte, rows));
         }
-
-        return ExecuteQuery(with.OuterQuery);
     }
 
     private List<Dictionary<string, object>> ExecuteQuery(SqlNode query) => query switch

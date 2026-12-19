@@ -89,9 +89,10 @@ public partial class EnhancedSqlParser
     }
 
     /// <summary>
-    /// Parses <c>WITH [RECURSIVE] name [(columns)] AS [[NOT] MATERIALIZED] (query) [, …] outer_query</c>. Each query may be
-    /// a set operation. Only one CTE, with a column list and a SELECT or UNION body, was read before, and nothing ran the
-    /// node.
+    /// Parses <c>WITH [RECURSIVE] name [(columns)] AS [[NOT] MATERIALIZED] (query) [, …] statement</c>, where the statement
+    /// is a query or, as in SQLite, an <c>INSERT</c>, <c>UPDATE</c> or <c>DELETE</c> whose CTEs are in scope. Each CTE's
+    /// query may be a set operation. Only one CTE, with a column list and a SELECT or UNION body, was read before, and
+    /// nothing ran the node.
     /// </summary>
     private SqlNode ParseWithCte()
     {
@@ -106,11 +107,20 @@ public partial class EnhancedSqlParser
         }
         while (MatchToken(","));
 
+        // The statement the CTEs are defined for: a query, or an INSERT, UPDATE or DELETE that reads them.
+        SqlNode outer = PeekKeyword()?.ToUpperInvariant() switch
+        {
+            "INSERT" => ParseInsert(),
+            "UPDATE" => ParseUpdate(),
+            "DELETE" => ParseDelete(),
+            _ => ParseSelectOrSetOperation(),
+        };
+
         var with = new WithNode
         {
             Position = start,
             IsRecursive = isRecursive,
-            OuterQuery = ParseSelectOrSetOperation(),
+            OuterQuery = outer,
         };
         with.CommonTableExpressions.AddRange(ctes);
         return with;

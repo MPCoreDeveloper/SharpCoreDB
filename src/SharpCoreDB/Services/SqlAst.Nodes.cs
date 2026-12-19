@@ -743,7 +743,10 @@ public sealed class WithNode : SqlNode
     /// <summary>Gets the common table expressions, in the order they are written.</summary>
     public List<CommonTableExpressionNode> CommonTableExpressions { get; } = [];
 
-    /// <summary>Gets or sets the query that reads the CTEs: a <see cref="SelectNode"/> or a <see cref="SetOperationNode"/>.</summary>
+    /// <summary>
+    /// Gets or sets the statement that reads the CTEs: a <see cref="SelectNode"/> or a <see cref="SetOperationNode"/>, or,
+    /// as in SQLite, an <see cref="InsertNode"/>, <see cref="UpdateNode"/> or <see cref="DeleteNode"/>.
+    /// </summary>
     public required SqlNode OuterQuery { get; set; }
 
     /// <inheritdoc/>

@@ -64,14 +64,18 @@ public partial class SqlParser
     /// <param name="tableName">The table the statement names.</param>
     /// <param name="table">The table.</param>
     /// <param name="wal">The write-ahead log, when the caller keeps one.</param>
-    private void ExecuteUpdateThroughAst(string sql, string tableName, ITable table, IWAL? wal)
+    /// <param name="executor">
+    /// The executor of a WITH clause that precedes the UPDATE, when there is one (its CTEs are in scope for the WHERE and
+    /// SET subqueries); otherwise a new one is made.
+    /// </param>
+    private void ExecuteUpdateThroughAst(string sql, string tableName, ITable table, IWAL? wal, AstExecutor? executor = null)
     {
         if (ParseStrictWithEnhancedParser(sql) is not UpdateNode node)
         {
             throw new SqlSyntaxException($"Cannot parse SQL statement: expected an UPDATE: {sql}", sql);
         }
 
-        var executor = new AstExecutor(this.tables, noEncrypt: false) { ReadOncePerStatement = true };
+        executor ??= new AstExecutor(this.tables, noEncrypt: false) { ReadOncePerStatement = true };
         var updates = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
         var computed = new List<KeyValuePair<string, Func<Dictionary<string, object>, object?>>>();
         foreach (var (assigned, expression) in node.Assignments)
@@ -111,15 +115,19 @@ public partial class SqlParser
     /// <param name="sql">The statement without its RETURNING clause.</param>
     /// <param name="tableName">The table the statement names.</param>
     /// <param name="table">The table.</param>
+    /// <param name="executor">
+    /// The executor of a WITH clause that precedes the DELETE, when there is one (its CTEs are in scope for the WHERE
+    /// subqueries); otherwise a new one is made.
+    /// </param>
     /// <returns>The deleted rows.</returns>
-    private List<Dictionary<string, object>> DeleteThroughAst(string sql, string tableName, ITable table)
+    private List<Dictionary<string, object>> DeleteThroughAst(string sql, string tableName, ITable table, AstExecutor? executor = null)
     {
         if (ParseStrictWithEnhancedParser(sql) is not DeleteNode node)
         {
             throw new SqlSyntaxException($"Cannot parse SQL statement: expected a DELETE: {sql}", sql);
         }
 
-        var executor = new AstExecutor(this.tables, noEncrypt: false) { ReadOncePerStatement = true };
+        executor ??= new AstExecutor(this.tables, noEncrypt: false) { ReadOncePerStatement = true };
         var where = node.Where;
         return table.DeleteAffectedRows(row => executor.MatchesWhere(where, row, tableName));
     }

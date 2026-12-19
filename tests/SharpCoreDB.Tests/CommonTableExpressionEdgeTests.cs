@@ -17,7 +17,7 @@ using Xunit;
 /// <summary>
 /// The refusals and parameters of a WITH clause: a column list of another length is refused as SQLite refuses it, a
 /// recursion that never ends is refused once it passes the row limit unless the outer query's LIMIT ends it, WITH before
-/// INSERT, UPDATE or DELETE is refused by name, and a parameter in a CTE is bound.
+/// INSERT, UPDATE or DELETE runs that statement (see <see cref="WithBeforeDmlTests"/>), and a parameter in a CTE is bound.
 /// </summary>
 public sealed class CommonTableExpressionEdgeTests : IDisposable
 {
@@ -81,15 +81,16 @@ public sealed class CommonTableExpressionEdgeTests : IDisposable
     }
 
     [Theory]
-    [InlineData("WITH c AS (SELECT id FROM a WHERE id > 1) DELETE FROM a WHERE id IN (SELECT id FROM c)")]
-    [InlineData("WITH c AS (SELECT 9 AS x) UPDATE a SET id = 9 WHERE id = 1")]
-    [InlineData("WITH c(i, n) AS (SELECT 7, 'q') INSERT INTO a (id, name) SELECT i, n FROM c")]
-    public void ExecuteSql_WithBeforeDml_IsRefusedByName(string sql)
+    [InlineData("WITH c AS (SELECT id FROM a WHERE id > 1) DELETE FROM a WHERE id IN (SELECT id FROM c)", "1")]
+    [InlineData("WITH c AS (SELECT 9 AS x) UPDATE a SET id = 9 WHERE id = 1", "2,3,9")]
+    [InlineData("WITH c(i, n) AS (SELECT 7, 'q') INSERT INTO a (id, name) SELECT i, n FROM c", "1,2,3,7")]
+    public void ExecuteSql_WithBeforeDml_RunsAsSqlite(string sql, string expectedIds)
     {
-        var error = Assert.ThrowsAny<Exception>(() => _db.ExecuteSQL(sql));
+        _db.ExecuteSQL(sql);
 
-        Assert.Contains("WITH before INSERT, UPDATE or DELETE", Innermost(error).Message, StringComparison.Ordinal);
-        Assert.Equal(3, _db.ExecuteQuery("SELECT id FROM a").Count);
+        var ids = _db.ExecuteQuery("SELECT id FROM a ORDER BY id")
+            .Select(static r => Convert.ToInt64(r["id"], CultureInfo.InvariantCulture));
+        Assert.Equal(expectedIds, string.Join(",", ids));
     }
 
     [Fact]
