@@ -12,7 +12,6 @@ namespace SharpCoreDB.Tests;
 /// Tests trigger execution when trigger body writes to a different table.
 /// Validates cross-table DML support for sync change tracking.
 /// </summary>
-[Collection("SerialTriggerTests")]
 public class TriggerCrossTableDmlTests : IDisposable
 {
     private readonly string testDbPath;
@@ -40,9 +39,6 @@ public class TriggerCrossTableDmlTests : IDisposable
 
     public void Dispose()
     {
-        // Remove any triggers this class registered in the shared (static) registry.
-        try { SharpCoreDB.Services.SqlParser.ClearAllTriggersForTesting(); } catch { }
-
         try { db.Dispose(); } catch { }
         GC.Collect();
         GC.WaitForPendingFinalizers();

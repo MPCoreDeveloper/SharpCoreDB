@@ -14,14 +14,18 @@ using Xunit;
 /// Allocation canaries for the single-file dispatch and SELECT plan cache (2026-12-17). Before the change
 /// <c>SingleFileDatabase.ExecuteSQL</c> upper-cased the whole statement per dispatch (144 B for a no-op) and a
 /// parameterised point lookup took the AST path and reparsed with <c>EnhancedSqlParser</c> on every call (207 KB and
-/// 359 µs per call on the probe); the literal twin cost 2.7 KB. The two canaries pin the dispatch at zero and the
-/// parameterised lookup at no more than its literal twin plus the cache-key string.
+/// 359 µs per call on the probe); the literal twin cost 2.7 KB. The canary pins the parameterised lookup at no more
+/// than its literal twin plus the cache-key string.
+/// <para>
+/// The dispatch canary used a <c>CREATE TRIGGER</c> statement, which single-file storage used to ignore with a bare
+/// <c>return;</c> (zero allocation). Since issue #785 that statement is real DDL — parsed, registered and persisted —
+/// so there is no ignored-trigger fast path left to pin, and the canary was retired with it.
+/// </para>
 /// </summary>
 public sealed class SingleFileQueryAllocationTests : IDisposable
 {
     private const string SelectParamSql = "SELECT * FROM docs WHERE name = @name";
     private const string SelectLiteralSql = "SELECT * FROM docs WHERE name = 'User0'";
-    private const string NoopTriggerSql = "CREATE TRIGGER trg AFTER INSERT ON docs BEGIN SELECT 1; END";
     private const int WarmOps = 100;
     private const int MeasuredOps = 500;
 
@@ -53,34 +57,6 @@ public sealed class SingleFileQueryAllocationTests : IDisposable
     }
 
 #pragma warning disable CS0618 // SingleFileDatabase's obsolete ExecuteQuery overloads are the single-file API under test.
-    [Fact]
-    [Trait("Category", "Allocation")]
-    public void ExecuteSQL_IgnoredTrigger_DoesNotCopyTheStatementPerDispatch()
-    {
-        const int CeilingBytesPerOp = 16;
-
-        for (int i = 0; i < WarmOps; i++)
-        {
-            db.ExecuteSQL(NoopTriggerSql);
-        }
-
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < MeasuredOps; i++)
-        {
-            db.ExecuteSQL(NoopTriggerSql);
-        }
-
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        double perOp = allocated / (double)MeasuredOps;
-        Assert.True(
-            allocated <= MeasuredOps * (long)CeilingBytesPerOp,
-            $"ExecuteSQL dispatched the no-op trigger at {perOp:F1} B/op; at most {CeilingBytesPerOp} B/op was expected.");
-    }
-
     [Fact]
     [Trait("Category", "Allocation")]
     public void ExecuteQuery_ParameterizedPointLookup_DoesNotReparseTheStatement()

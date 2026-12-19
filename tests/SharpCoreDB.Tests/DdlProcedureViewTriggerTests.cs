@@ -12,7 +12,6 @@ namespace SharpCoreDB.Tests;
 /// Tests for Phase 1.3/1.4 DDL features: Stored Procedures, Views, Triggers.
 /// Covers CREATE, DROP, EXEC, and error paths for each feature.
 /// </summary>
-[Collection("SerialTriggerTests")]
 public class DdlProcedureViewTriggerTests : IDisposable
 {
     private readonly string testDbPath;
@@ -20,9 +19,6 @@ public class DdlProcedureViewTriggerTests : IDisposable
 
     public DdlProcedureViewTriggerTests()
     {
-        // Clear any leftover triggers from previous tests
-        SharpCoreDB.Services.SqlParser.ClearAllTriggersForTesting();
-
         testDbPath = Path.Combine(Path.GetTempPath(), $"ddl_pvt_{Guid.NewGuid()}");
         Directory.CreateDirectory(testDbPath);
 
@@ -74,7 +70,6 @@ public class DdlProcedureViewTriggerTests : IDisposable
 
     public void Dispose()
     {
-        try { SharpCoreDB.Services.SqlParser.ClearAllTriggersForTesting(); } catch { }
         try { db.Dispose(); } catch { }
         GC.Collect();
         GC.WaitForPendingFinalizers();

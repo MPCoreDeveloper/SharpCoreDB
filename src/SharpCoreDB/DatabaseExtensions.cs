@@ -1330,13 +1330,6 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             return;
         }
 
-        // SharpCoreDB does not support triggers — silently ignore CREATE/DROP TRIGGER
-        if (sqlSpan.StartsWith("CREATE TRIGGER", StringComparison.OrdinalIgnoreCase)
-            || sqlSpan.StartsWith("DROP TRIGGER", StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
-
         // CREATE INDEX / DROP INDEX — track in-memory so IndexExists() queries work
         if (sqlSpan.StartsWith("CREATE UNIQUE INDEX", StringComparison.OrdinalIgnoreCase)
             || sqlSpan.StartsWith("CREATE INDEX", StringComparison.OrdinalIgnoreCase))
@@ -1899,8 +1892,10 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     /// <summary>
     /// Executes the catalog DDL single-file storage keeps outside the table directory — <c>CREATE [MATERIALIZED]
-    /// VIEW</c>, <c>DROP VIEW</c>, <c>CREATE PROCEDURE</c> and <c>DROP PROCEDURE</c> — and persists the registries
-    /// immediately, so a second handle on the same file sees the object.
+    /// VIEW</c>, <c>DROP VIEW</c>, <c>CREATE PROCEDURE</c>, <c>DROP PROCEDURE</c>, <c>CREATE TRIGGER</c> and
+    /// <c>DROP TRIGGER</c> — and persists the registries immediately, so a second handle on the same file sees the
+    /// object. Triggers used to be silently ignored on this path (<c>return;</c> before the parser saw them), so
+    /// single-file storage had them neither in the catalogue nor at DML time (issue #785).
     /// </summary>
     /// <param name="trimmedSql">The trimmed statement, for case-insensitive prefix matching.</param>
     /// <param name="sql">The statement as written.</param>
@@ -1912,13 +1907,15 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             || trimmedSql.StartsWith("DROP VIEW", StringComparison.OrdinalIgnoreCase);
         var isProcedure = trimmedSql.StartsWith("CREATE PROCEDURE", StringComparison.OrdinalIgnoreCase)
             || trimmedSql.StartsWith("DROP PROCEDURE", StringComparison.OrdinalIgnoreCase);
+        var isTrigger = trimmedSql.StartsWith("CREATE TRIGGER", StringComparison.OrdinalIgnoreCase)
+            || trimmedSql.StartsWith("DROP TRIGGER", StringComparison.OrdinalIgnoreCase);
 
         // A vector index is a catalog object too: the parser registers the definition on the table, and the catalog
         // block is what makes it survive this handle (single-file storage has no table-directory slot for it).
         var isVectorIndex = trimmedSql.StartsWith("CREATE VECTOR", StringComparison.OrdinalIgnoreCase)
             || trimmedSql.StartsWith("DROP VECTOR", StringComparison.OrdinalIgnoreCase);
 
-        if (!isView && !isProcedure && !isVectorIndex)
+        if (!isView && !isProcedure && !isTrigger && !isVectorIndex)
         {
             return false;
         }
@@ -1979,6 +1976,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var captured = CatalogSnapshot.Capture(_sqlParser, null);
         _catalog.SetViews(captured.Views ?? []);
         _catalog.SetProcedures(captured.Procedures ?? []);
+        _catalog.SetTriggers(captured.Triggers ?? []);
         _catalog.Save();
     }
     private void ExecuteDropTableInternal(string sql)
@@ -2371,6 +2369,27 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                     ["tbl_name"] = view.Name,
                     ["rootpage"] = 0,
                     ["sql"] = view.SelectQuery
+                });
+            }
+        }
+
+        // Trigger entries: this file's triggers only, as the parser's own sqlite_master answers (issue #785).
+        if (typeFilter is null or "trigger")
+        {
+            foreach (var trigger in GetSqlParser().GetRegisteredTriggers())
+            {
+                if (!SqliteMasterNameMatches(trigger.Name, nameFilter, nameLike))
+                {
+                    continue;
+                }
+
+                results.Add(new Dictionary<string, object>
+                {
+                    ["type"] = "trigger",
+                    ["name"] = trigger.Name,
+                    ["tbl_name"] = trigger.TableName,
+                    ["rootpage"] = 0,
+                    ["sql"] = $"CREATE TRIGGER {trigger.Name} ..."
                 });
             }
         }

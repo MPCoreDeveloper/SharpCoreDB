@@ -44,6 +44,9 @@ internal sealed class SingleFileCatalog
     /// <summary>The procedures as loaded.</summary>
     internal IReadOnlyList<PersistedProcedureDto> Procedures => this._document.Procedures ?? [];
 
+    /// <summary>The triggers as loaded.</summary>
+    internal IReadOnlyList<PersistedTriggerDto> Triggers => this._document.Triggers ?? [];
+
     /// <summary>
     /// Reads the catalog block of a database.
     /// </summary>
@@ -251,6 +254,16 @@ internal sealed class SingleFileCatalog
 
         List<PersistedProcedureDto> list = [.. procedures];
         this._document.Procedures = list.Count == 0 ? null : list;
+    }
+
+    /// <summary>Replaces the persisted triggers.</summary>
+    /// <param name="triggers">The triggers, in name order.</param>
+    internal void SetTriggers(IEnumerable<PersistedTriggerDto> triggers)
+    {
+        ArgumentNullException.ThrowIfNull(triggers);
+
+        List<PersistedTriggerDto> list = [.. triggers];
+        this._document.Triggers = list.Count == 0 ? null : list;
     }
 
     /// <summary>Gets the declared index definitions persisted for a table.</summary>

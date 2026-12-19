@@ -35,6 +35,9 @@ public sealed class DatabaseCatalogDto
     /// <summary>Gets or sets the registered stored procedures.</summary>
     public List<PersistedProcedureDto>? Procedures { get; set; }
 
+    /// <summary>Gets or sets the registered triggers.</summary>
+    public List<PersistedTriggerDto>? Triggers { get; set; }
+
     /// <summary>
     /// Gets or sets the table-level <c>CHECK</c> expressions per table, keyed by table name. Only single-file storage
     /// needs this: its table directory has a per-column slot for a column CHECK but none for a table constraint.
@@ -155,4 +158,26 @@ public sealed class PersistedProcedureParameterDto
 
     /// <summary>Gets or sets the parameter direction.</summary>
     public ParameterMode Mode { get; set; }
+}
+
+/// <summary>
+/// One persisted trigger: its name, the table it is attached to, when and on what it fires, and its body — so a
+/// database's triggers survive a reopen and belong to that database's schema only (issue #785).
+/// </summary>
+public sealed class PersistedTriggerDto
+{
+    /// <summary>Gets or sets the trigger name.</summary>
+    public string? Name { get; set; }
+
+    /// <summary>Gets or sets the table the trigger is attached to.</summary>
+    public string? TableName { get; set; }
+
+    /// <summary>Gets or sets when the trigger fires: <c>BEFORE</c> or <c>AFTER</c>.</summary>
+    public string? Timing { get; set; }
+
+    /// <summary>Gets or sets the DML event that fires the trigger: <c>INSERT</c>, <c>UPDATE</c> or <c>DELETE</c>.</summary>
+    public string? Event { get; set; }
+
+    /// <summary>Gets or sets the SQL body between <c>BEGIN</c> and <c>END</c>.</summary>
+    public string? Body { get; set; }
 }

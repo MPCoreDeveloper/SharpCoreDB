@@ -223,5 +223,6 @@ public partial class Database
     private static bool HasCatalogContent(DatabaseCatalogDto catalog) =>
         (catalog.Views?.Count ?? 0) > 0 ||
         (catalog.Procedures?.Count ?? 0) > 0 ||
+        (catalog.Triggers?.Count ?? 0) > 0 ||
         (catalog.TableChecks?.Count ?? 0) > 0;
 }

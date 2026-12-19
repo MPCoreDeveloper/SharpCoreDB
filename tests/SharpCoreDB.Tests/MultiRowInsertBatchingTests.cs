@@ -26,12 +26,9 @@ using Xunit;
 /// <c>last_insert_rowid</c>.
 /// </para>
 /// <para>
-/// Trigger gating has no test here on purpose: the parser's trigger registry is <em>static</em>
-/// (<c>SqlParser.Triggers._triggers</c>) and this suite runs collections in parallel, so a trigger created
-/// in one test fires for every other test in the process. The risk the gate exists to prevent is not worth
-/// that blast radius. The trigger path keeps its own tests in <c>DdlProcedureViewTriggerTests</c>, and the
-/// gate's trigger dimension (<c>SqlParser.HasTriggersFor</c>) is verified by inspection: it returns false
-/// when the registry is empty, and true for a matching (table, event) pair.
+/// Trigger gating (<c>SqlParser.HasTriggersFor</c>) is pinned here too: a trigger belongs to its own database's
+/// parser (issue #785), so an <c>INSERT</c> trigger registered on this test's table keeps the batched core off and
+/// fires per row without touching any other test in the run.
 /// </para>
 /// </summary>
 public sealed class MultiRowInsertBatchingTests : IDisposable
@@ -150,6 +147,23 @@ public sealed class MultiRowInsertBatchingTests : IDisposable
         Assert.True(TableOf(db).CanUseBatchedInsert);
         Assert.ThrowsAny<Exception>(() => db.ExecuteSQL("INSERT INTO t (id, name, score) VALUES (2, 'b', 2), (3, 'a', 3)"));
         Assert.Single(db.ExecuteQuery("SELECT id FROM t"));
+        (db as IDisposable)?.Dispose();
+    }
+
+    [Fact]
+    public void MultiRowInsert_WithInsertTrigger_TakesThePerRowLoopAndFiresPerRow()
+    {
+        // The batch core does not fire triggers, so a table with one keeps the per-row loop — where the AFTER INSERT
+        // trigger runs once per row. The trigger belongs to this database only (issue #785).
+        var db = Open(NewDir("gate_trigger"));
+        db.ExecuteSQL("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score INTEGER)");
+        db.ExecuteSQL("CREATE TABLE audit (id INTEGER, name TEXT)");
+        db.ExecuteSQL("CREATE TRIGGER trg_after_insert AFTER INSERT ON t BEGIN INSERT INTO audit VALUES (NEW.id, NEW.name) END");
+
+        db.ExecuteSQL(MultiRowInsert(3));
+
+        Assert.Equal(3, CountOf(db));
+        Assert.Equal(3, Convert.ToInt64(db.ExecuteQuery("SELECT COUNT(*) AS n FROM audit")[0].Values.First(), CultureInfo.InvariantCulture));
         (db as IDisposable)?.Dispose();
     }
 
