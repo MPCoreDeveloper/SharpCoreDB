@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ANSI SQL Phase 1a: typed literals, standard string/date functions and predicates on both evaluators, and a
+  select-list expression the engine cannot evaluate is refused instead of being answered as its own text
+  (issue #789, issue #788).**
+  - `DATE '2024-03-05'`, `TIME '12:30:00'` and `TIMESTAMP '2024-03-05 12:30:00'` (normalised to ISO-8601 text),
+    `N'abc'` (national character string) and `X'41'` (binary string, decoded to its bytes — `length(X'0102')` is 2)
+    in the shared scalar evaluator, the AST parser and a SELECT without FROM. Each was previously answered as its
+    own source text (`"DATE '2024-03-05'"`, `"N'abc'"`) or refused as trailing content.
+  - `CHARACTER_LENGTH` / `CHAR_LENGTH` / `LEN`, `OCTET_LENGTH`, `BIT_LENGTH` (UTF-8 octets of text, byte count of a
+    blob), `EXTRACT(field FROM value)` (YEAR, MONTH, DAY, HOUR, MINUTE, SECOND), and the keyword-separated function
+    syntax `SUBSTRING(x FROM a [FOR b])`, `TRIM([BOTH|LEADING|TRAILING] [chars] FROM x)` and
+    `POSITION(needle IN haystack)`, rewritten onto `SUBSTR`, `TRIM`/`LTRIM`/`RTRIM` and `INSTR` in both the legacy
+    scalar parser and the AST parser. Two-argument `TRIM`/`LTRIM`/`RTRIM` now answer on the AST path as well (it
+    returned NULL for the character-set form) and `LENGTH` of a blob is its byte count.
+  - `x IS [NOT] DISTINCT FROM y` (NULL-aware equality, never UNKNOWN) and `x [NOT] BETWEEN [SYMMETRIC] a AND b`, in
+    the shared scalar condition compiler and in the AST parser/evaluator.
+  - A select-list expression the engine cannot evaluate is now refused with `SqlSyntaxException`
+    ("unsupported expression: …") instead of being answered as its own text: `SELECT LEN('abc')` returned
+    `"LEN('abc')"`, `SELECT ('a' = 'A' COLLATE NOCASE)` and `SELECT (5 & 3)` their source, `SELECT GETDATE()` returned
+    `"GETDATE()"`. `LEN` is answered as an alias of `LENGTH`; bitwise operators, `COLLATE` in an expression, `ILIKE`
+    and `SIMILAR TO` are still unsupported and now say so.
+  - Queries using the keyword-separated ANSI syntax or typed literals route to the AST parser (the legacy router read
+    the `FROM` inside `SUBSTRING(… FROM …)` as the table clause), and `SqlInTableRewriter` no longer rewrites the `IN`
+    of `POSITION(x IN y)` into `IN (SELECT * FROM y)`.
+  - `AnsiExpressionCompatTests`: 32 statement cases plus binary-literal and refusal checks, on directory and
+    single-file storage. Remaining Phase 1 items (INTERVAL and temporal arithmetic, `SIMILAR TO`, quantified
+    comparisons, `UNIQUE (subquery)`, `LOCALTIMESTAMP`, ISO rendering of DATE/TIME columns) stay tracked in #789.
 - **A `WITH` clause may now sit inside a subquery, as in SQLite.** `SELECT * FROM (WITH c AS (SELECT 1 AS x) SELECT * FROM c)`,
   `WHERE id IN (WITH c AS (…) SELECT …)`, `WHERE EXISTS (WITH …)`, a scalar subquery `SELECT (WITH c AS (…) SELECT …)` and
   `INSERT … SELECT … FROM (WITH …)` were refused at their `WITH` (`Expected ) after subquery`, `Expected ) after

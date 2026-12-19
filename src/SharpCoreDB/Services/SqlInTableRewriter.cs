@@ -6,6 +6,7 @@
 namespace SharpCoreDB.Services;
 
 using System;
+using System.Collections.Generic;
 using System.Text;
 
 /// <summary>
@@ -35,6 +36,7 @@ internal static class SqlInTableRewriter
         StringBuilder? builder = null;
         int copied = 0;
         int i = 0;
+        Stack<bool>? positionCalls = null;
         while (i < sql.Length)
         {
             char c = sql[i];
@@ -50,9 +52,36 @@ internal static class SqlInTableRewriter
                 continue;
             }
 
+            if (c == '(')
+            {
+                positionCalls ??= new Stack<bool>();
+                positionCalls.Push(IsPositionCall(sql, i));
+                i++;
+                continue;
+            }
+
+            if (c == ')')
+            {
+                if (positionCalls is { Count: > 0 })
+                {
+                    positionCalls.Pop();
+                }
+
+                i++;
+                continue;
+            }
+
             if (!IsInKeyword(sql, i))
             {
                 i++;
+                continue;
+            }
+
+            // ANSI SQL POSITION(needle IN haystack): the IN belongs to the function's syntax, not an IN-table
+            // predicate — rewriting it to IN (SELECT * FROM haystack) turned the haystack into a table name.
+            if (positionCalls is { Count: > 0 } && positionCalls.Peek())
+            {
+                i += 2;
                 continue;
             }
 
@@ -87,6 +116,25 @@ internal static class SqlInTableRewriter
         }
 
         return false;
+    }
+
+    /// <summary>Whether the parenthesis at <paramref name="openParen"/> opens a <c>POSITION(…)</c> call.</summary>
+    private static bool IsPositionCall(string sql, int openParen)
+    {
+        int i = openParen - 1;
+        while (i >= 0 && char.IsWhiteSpace(sql[i]))
+        {
+            i--;
+        }
+
+        int end = i + 1;
+        while (i >= 0 && IsWordChar(sql[i]))
+        {
+            i--;
+        }
+
+        return end - (i + 1) == "POSITION".Length &&
+               sql.AsSpan(i + 1, end - i - 1).Equals("POSITION", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Whether the word <c>IN</c> starts at <paramref name="i"/>, with whitespace on both sides.</summary>
