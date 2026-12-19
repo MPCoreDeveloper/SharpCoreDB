@@ -6256,16 +6256,20 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         }
 
         // The sources merged into the left side so far, each with the columns it declares: the input of a NATURAL or
-        // USING join, which matches columns by name across these sources and the right one.
-        var joinedSources = new List<(string Alias, IReadOnlyList<string> Columns)>
-        {
-            (leftAliasForTemplate, leftDeclaredColumns ??
-                (leftTable is not null
-                    ? leftTable.Columns
-                    : result.Count > 0
-                        ? [.. result[0].Keys.Where(static key => !key.Contains('.', StringComparison.Ordinal))]
-                        : [])),
-        };
+        // USING join, which matches columns by name across these sources and the right one. Built only when the query
+        // has such a join: a strict ITable mock in a unit test need not wire `Columns` for a query that never reads it.
+        bool needsJoinColumns = from.Joins.Exists(static join => join.IsNatural || join.UsingColumns.Count > 0);
+        var joinedSources = needsJoinColumns
+            ? new List<(string Alias, IReadOnlyList<string> Columns)>
+            {
+                (leftAliasForTemplate, leftDeclaredColumns ??
+                    (leftTable is not null
+                        ? leftTable.Columns
+                        : result.Count > 0
+                            ? [.. result[0].Keys.Where(static key => !key.Contains('.', StringComparison.Ordinal))]
+                            : [])),
+            }
+            : null;
 
         // Process JOINs parsed by EnhancedSqlParser
         foreach (var join in from.Joins)
@@ -6275,12 +6279,15 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
             List<Dictionary<string, object>> rightRows;
             Dictionary<string, object> rightNullTemplate;
-            IReadOnlyList<string> rightColumns;
+            IReadOnlyList<string>? rightColumns = null;
             if (_commonTables.TryGetValue(rightTableName, out var rightCommonTable))
             {
                 rightRows = rightCommonTable.Rows.ConvertAll(r => QualifyRow(r, rightAlias, rightTableName));
                 rightNullTemplate = BuildNullTemplateFor([], rightAlias, rightTableName, rightCommonTable.Columns);
-                rightColumns = rightCommonTable.Columns;
+                if (needsJoinColumns)
+                {
+                    rightColumns = rightCommonTable.Columns;
+                }
             }
             else
             {
@@ -6293,7 +6300,10 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 // has zero rows, so projection of right alias columns (e.g. v.Id) resolves to NULL
                 // instead of incorrectly falling back to left-side bare columns.
                 rightNullTemplate = BuildQualifiedNullTemplate(rightTable, rightAlias, rightTableName);
-                rightColumns = rightTable.Columns;
+                if (needsJoinColumns)
+                {
+                    rightColumns = rightTable.Columns;
+                }
             }
 
             // NATURAL and USING joins carry no ON expression: their condition is the equality of every resolved column
@@ -6302,7 +6312,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             if (join.IsNatural || join.UsingColumns.Count > 0)
             {
                 onCondition = BuildJoinEqualityCondition(
-                    JoinColumns.Resolve(join.IsNatural, join.UsingColumns, joinedSources, rightColumns),
+                    JoinColumns.Resolve(join.IsNatural, join.UsingColumns, joinedSources!, rightColumns!),
                     rightAlias);
             }
 
@@ -6318,7 +6328,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 JoinNode.JoinType.Full => ExecuteFullJoin(result, rightRows, onCondition),
                 _ => ExecuteInnerJoin(result, rightRows, onCondition),
             };
-            joinedSources.Add((rightAlias, rightColumns));
+            joinedSources?.Add((rightAlias, rightColumns!));
         }
 
         return result;
