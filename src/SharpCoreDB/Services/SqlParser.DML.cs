@@ -204,7 +204,11 @@ public partial class SqlParser
         var first = parts[0].TrimEnd(';');
         var second = parts.Length > 1 ? parts[1] : string.Empty;
         _pendingQueryResults = [];
-        if (first.Equals(SqlConstants.INSERT, StringComparison.OrdinalIgnoreCase) &&
+        if (TryReadInsertConflictPolicy(dmlSql, parts, out var conflictSql, out var conflictPolicy))
+        {
+            ExecuteInsert(conflictSql, wal, executor, conflictPolicy);
+        }
+        else if (first.Equals(SqlConstants.INSERT, StringComparison.OrdinalIgnoreCase) &&
             second.Equals(SqlConstants.INTO, StringComparison.OrdinalIgnoreCase))
         {
             ExecuteInsert(dmlSql, wal, executor);
@@ -276,6 +280,15 @@ public partial class SqlParser
         if (first.Equals("WITH", StringComparison.OrdinalIgnoreCase))
         {
             _ = ExecuteQueryInternal(sql, parts, noEncrypt, wal: wal);
+            return;
+        }
+
+        // SQLite's conflict clause — INSERT OR REPLACE|IGNORE|ABORT|FAIL|ROLLBACK INTO … and the REPLACE INTO alias —
+        // runs the insert with that policy: OR REPLACE deletes the rows the new row conflicts with, OR IGNORE skips a
+        // conflicting row. It was refused as "Unsupported SQL statement: INSERT OR" / "REPLACE INTO".
+        if (TryReadInsertConflictPolicy(sql, parts, out var conflictSql, out var conflictPolicy))
+        {
+            ExecuteInsert(conflictSql, wal, conflictPolicy: conflictPolicy);
             return;
         }
 
@@ -530,7 +543,8 @@ public partial class SqlParser
     /// ✅ FIXED: Now properly handles multi-row INSERT like VALUES (1, 'a'), (2, 'b')
     /// ✅ AUTO-ROWID: Skips internal _rowid column when user doesn't specify it.
     /// </summary>
-    private void ExecuteInsert(string sql, IWAL? wal, AstExecutor? withExecutor = null)
+    private void ExecuteInsert(
+        string sql, IWAL? wal, AstExecutor? withExecutor = null, InsertConflictPolicy conflictPolicy = InsertConflictPolicy.None)
     {
         if (this.isReadOnly) throw new ReadOnlyDatabaseException("Cannot insert in readonly mode");
         _lastChanges = 0;
@@ -589,6 +603,11 @@ public partial class SqlParser
                     }
                 }
                 FireTriggers(tableName, TriggerTiming.Before, TriggerEvent.Insert, newRow: newRow);
+                if (ApplyInsertConflictPolicy(table, newRow, conflictPolicy))
+                {
+                    continue; // OR IGNORE skipped the row: it conflicts with one already stored
+                }
+
                 table.Insert(newRow);
                 FireTriggers(tableName, TriggerTiming.After, TriggerEvent.Insert, newRow: newRow);
                 insertedFromSelect.Add(new Dictionary<string, object>(newRow, StringComparer.OrdinalIgnoreCase));
@@ -748,7 +767,10 @@ public partial class SqlParser
         // A single-file table takes the batch path too: its InsertBatch validates every row (NOT NULL) before caching
         // any, which makes the statement atomic. Up to 2.1.4 it took the per-row loop, so a failing row
         // left the rows before it in place.
-        bool useBatchedInsert = allRowValues.Count >= MinRowsForBatchedInsert
+        // A conflict clause that replaces or skips conflicting rows needs the per-row loop below: the batch core writes
+        // the rows as they are and would refuse a conflict instead (or insert the duplicate).
+        bool useBatchedInsert = conflictPolicy is not (InsertConflictPolicy.Replace or InsertConflictPolicy.Ignore)
+            && allRowValues.Count >= MinRowsForBatchedInsert
             && (tableAsTable is { CanUseBatchedInsert: true } || table is SingleFileTable)
             && !HasTriggersFor(tableName, TriggerEvent.Insert);
         List<Dictionary<string, object>>? batchedRows = useBatchedInsert
@@ -766,6 +788,11 @@ public partial class SqlParser
             }
 
             FireTriggers(tableName, TriggerTiming.Before, TriggerEvent.Insert, newRow: row);
+
+            if (ApplyInsertConflictPolicy(table, row, conflictPolicy))
+            {
+                continue; // OR IGNORE skipped the row: it conflicts with one already stored
+            }
 
             table.Insert(row);
 

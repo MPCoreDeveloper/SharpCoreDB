@@ -167,7 +167,7 @@ public partial class Table
                             continue;
                         }
 
-                        if (hashIndex.ContainsKey(value))
+                        if (HashIndexHoldsLiveRow(hashIndex, value))
                         {
                             throw new InvalidOperationException(
                                 $"Duplicate key value '{value}' violates unique constraint on index '{registeredCol}'");
@@ -223,10 +223,7 @@ public partial class Table
                 }
 
                 // Hash indexes - works for ALL storage modes
-                foreach (var hashIndex in this.hashIndexes.Values)
-                {
-                    hashIndex.Add(row, position);
-                }
+                AddRowToHashIndexes(row, position);
 
                 if (unloadedIndexes is not null)
                 {
@@ -1324,10 +1321,7 @@ public partial class Table
                 }
 
                 // Hash indexes - works for ALL storage modes
-                foreach (var hashIndex in this.hashIndexes.Values)
-                {
-                    hashIndex.Add(row, position);
-                }
+                AddRowToHashIndexes(row, position);
             }
 
             // ✅ NEW: Update cached row count
@@ -5858,10 +5852,95 @@ public partial class Table
             return null;
 
         var data = engine.Read(Name, searchResult.Value);
-        if (data == null)
+        if (data == null || IsPendingTombstone(searchResult.Value))
             return null;
 
         return DeserializeRow(data);
+    }
+
+    /// <summary>Whether the record at <paramref name="position"/> waits for its commit-time tombstone.</summary>
+    /// <param name="position">The physical record position.</param>
+    /// <returns><see langword="true"/> when the row was deleted inside the open transaction and its marker is applied at commit.</returns>
+    private bool IsPendingTombstone(long position) =>
+        position >= 0 && this.storage?.IsTombstonePending(DataFile, position) == true;
+
+    /// <summary>
+    /// Whether a hash index really holds a live row for <paramref name="value"/>. Under deferred DELETE index maintenance
+    /// (<see cref="DatabaseConfig.EnableDeferredDeleteIndexes"/>, the default) a deleted row's entry stays in the index
+    /// until the next rebuild while its record reads as a tombstone — or, inside a transaction, waits for its commit-time
+    /// tombstone — so a row deleted in the same statement (INSERT OR REPLACE) does not stay a duplicate key.
+    /// </summary>
+    /// <param name="hashIndex">The index.</param>
+    /// <param name="value">The key value to probe.</param>
+    /// <returns><see langword="true"/> when at least one indexed position still holds a readable row.</returns>
+    private bool HashIndexHoldsLiveRow(HashIndex hashIndex, object value)
+    {
+        if (!hashIndex.ContainsKey(value))
+        {
+            return false;
+        }
+
+        var engine = GetOrCreateStorageEngine();
+        foreach (var position in hashIndex.LookupPositions(value))
+        {
+            if (position >= 0 && !IsPendingTombstone(position) && engine.Read(Name, position) != null)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Removes the dead positions a unique hash index still maps to <paramref name="value"/> — rows deleted under
+    /// deferred index maintenance — so the index can accept a new row with that key.
+    /// </summary>
+    /// <param name="hashIndex">The unique index.</param>
+    /// <param name="value">The key value.</param>
+    private void PurgeDeadHashIndexEntries(HashIndex hashIndex, object value)
+    {
+        var deadPositions = new List<long>();
+        var engine = GetOrCreateStorageEngine();
+        foreach (var position in hashIndex.LookupPositions(value))
+        {
+            if (position < 0 || IsPendingTombstone(position) || engine.Read(Name, position) == null)
+            {
+                deadPositions.Add(position);
+            }
+        }
+
+        if (deadPositions.Count == 0)
+        {
+            return;
+        }
+
+        var keys = new object?[deadPositions.Count];
+        Array.Fill(keys, value);
+        hashIndex.RemoveBatchKeys(keys, [.. deadPositions]);
+    }
+
+    /// <summary>
+    /// Adds <paramref name="row"/> to every hash index at <paramref name="position"/>, first dropping the dead entries a
+    /// unique index may still hold for the row's key (see <see cref="PurgeDeadHashIndexEntries"/>).
+    /// </summary>
+    /// <param name="row">The inserted row.</param>
+    /// <param name="position">The row's storage position.</param>
+    private void AddRowToHashIndexes(Dictionary<string, object> row, long position)
+    {
+        foreach (var (indexedColumn, hashIndex) in this.hashIndexes)
+        {
+            if (row.TryGetValue(indexedColumn, out var indexedValue) && indexedValue is not null and not DBNull &&
+                this.registeredIndexes.TryGetValue(indexedColumn, out var indexMetadata) && indexMetadata.IsUnique &&
+                hashIndex.ContainsKey(indexedValue) && !HashIndexHoldsLiveRow(hashIndex, indexedValue))
+            {
+                // Deferred DELETE kept the deleted row's entry in a unique index: drop the dead positions so the key can
+                // be claimed again (INSERT OR REPLACE, or a DELETE and an INSERT of one key in one transaction).
+                PurgeDeadHashIndexEntries(hashIndex, indexedValue);
+            }
+
+            hashIndex.Add(row, position);
+        }
     }
 
     /// <summary>
@@ -5900,6 +5979,11 @@ public partial class Table
         var positions = hashIndex.LookupPositions(key);
         foreach (var pos in positions)
         {
+            if (IsPendingTombstone(pos))
+            {
+                continue; // deleted in the open transaction: its marker is applied at commit
+            }
+
             var data = engine.Read(Name, pos);
             if (data != null)
             {

@@ -1044,6 +1044,33 @@ public partial class Storage
     }
 
     /// <inheritdoc />
+    public bool IsTombstonePending(string path, long offset)
+    {
+        if (offset < 0)
+        {
+            return false;
+        }
+
+        lock (appendLock)
+        {
+            if (bufferedTombstones.TryGetValue(path, out var list) && list.Contains(offset))
+            {
+                return true;
+            }
+
+            foreach (var ((uniformPath, _), offsets) in bufferedUniformTombstones)
+            {
+                if (string.Equals(uniformPath, path, StringComparison.Ordinal) && offsets.Contains(offset))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    /// <inheritdoc />
     public void BufferTombstonesForCommit(string path, long[] offsets, int slotSize)
     {
         if (offsets is null || offsets.Length == 0)

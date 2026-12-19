@@ -147,7 +147,7 @@ public partial class Table
             return true; // index is exact → no read needed
 
         var engine = GetOrCreateStorageEngine();
-        return engine.Read(Name, search.Value) != null;
+        return engine.Read(Name, search.Value) != null && !IsPendingTombstone(search.Value);
     }
 
     /// <summary>

@@ -194,7 +194,7 @@ public partial class Table
                     continue; // NULLs never conflict, as in SQLite
                 }
 
-                if (!seen.Add(UniqueKey(value)) || (hashIndex is not null && hashIndex.ContainsKey(value)))
+                if (!seen.Add(UniqueKey(value)) || (hashIndex is not null && HashIndexHoldsLiveRow(hashIndex, value)))
                 {
                     throw DuplicateUniqueValue(column, value);
                 }
