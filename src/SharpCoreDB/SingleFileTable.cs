@@ -2299,12 +2299,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             return false;
 
         var trimmed = condition.Trim();
-        if (trimmed.Contains(" AND ", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.Contains(" OR ", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.Contains(" IN ", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.Contains("LIKE", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.Contains("BETWEEN", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.Contains(" IS ", StringComparison.OrdinalIgnoreCase))
+        if (!IsSimplePkEqualityText(trimmed))
         {
             return false;
         }
@@ -2341,6 +2336,14 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         value = val;
         return true;
     }
+
+    private static bool IsSimplePkEqualityText(string trimmed) =>
+        !trimmed.Contains(" AND ", StringComparison.OrdinalIgnoreCase) &&
+        !trimmed.Contains(" OR ", StringComparison.OrdinalIgnoreCase) &&
+        !trimmed.Contains(" IN ", StringComparison.OrdinalIgnoreCase) &&
+        !trimmed.Contains("LIKE", StringComparison.OrdinalIgnoreCase) &&
+        !trimmed.Contains("BETWEEN", StringComparison.OrdinalIgnoreCase) &&
+        !trimmed.Contains(" IS ", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Normalizes a numeric primary-key literal to the row's canonical ToString() form so <c>pk = 05</c> resolves the

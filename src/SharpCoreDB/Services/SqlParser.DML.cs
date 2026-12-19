@@ -5104,6 +5104,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     internal const int MaxRecursiveRows = 1_000_000;
 
     private const string IsNotDistinctFrom = "IS NOT DISTINCT FROM";
+    private const string IsDistinctFrom = "IS DISTINCT FROM";
     private const string IsNot = "IS NOT";
 
     public AstExecutor(Dictionary<string, ITable> tables, bool noEncrypt, Dictionary<string, object?>? parameters = null)
@@ -7844,14 +7845,14 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             return IsTruthPredicate(binary.Operator, truthValue) ? 1L : 0L;
         }
 
-        if (binary.Operator is "IS DISTINCT FROM" or IsNotDistinctFrom)
+        if (binary.Operator is IsDistinctFrom or IsNotDistinctFrom)
         {
             var distinctLeft = binary.Left is null ? null : EvaluateExpression(binary.Left, row);
             var distinctRight = binary.Right is null ? null : EvaluateExpression(binary.Right, row);
             bool distinct = ValuesDistinct(
                 distinctLeft, AffinityOf(binary.Left, distinctLeft),
                 distinctRight, AffinityOf(binary.Right, distinctRight));
-            return (binary.Operator == "IS DISTINCT FROM" ? distinct : !distinct) ? 1L : 0L;
+            return (binary.Operator == IsDistinctFrom ? distinct : !distinct) ? 1L : 0L;
         }
 
         if (binary.Operator is "=" or "!=" or "<>" or "<" or "<=" or ">" or ">=")
@@ -8053,7 +8054,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
                 // The IS-predicates are never unknown: they are the way a statement tests for NULL.
                 if (op is "IS NULL" or "IS NOT NULL" or "IS SOME" or "IS NOT SOME" or "IS NONE" or "IS NOT NONE"
-                    or "IS DISTINCT FROM" or IsNotDistinctFrom
+                    or IsDistinctFrom or IsNotDistinctFrom
                     or "IS TRUE" or "IS NOT TRUE" or "IS FALSE" or "IS NOT FALSE" or "IS UNKNOWN" or "IS NOT UNKNOWN")
                 {
                     return EvaluateBinaryExpression(binary, row);
@@ -8131,7 +8132,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         // Comparisons, IS / IS NOT and IS [NOT] DISTINCT FROM use SQLite's comparison rules with the operands'
         // affinities: a column converts numeric-looking text (id = '1' matches the integer 1), while two expressions
         // without affinity compare by storage class ('1' = 1 is false, 10 < '2' is true).
-        if (op is "=" or "==" or "!=" or "<>" or ">" or ">=" or "<" or "<=" or "IS" or IsNot or "IS DISTINCT FROM" or IsNotDistinctFrom)
+        if (op is "=" or "==" or "!=" or "<>" or ">" or ">=" or "<" or "<=" or "IS" or IsNot or IsDistinctFrom or IsNotDistinctFrom)
         {
             bool leftNull = leftValue is null or DBNull;
             bool rightNull = rightValue is null or DBNull;
@@ -8141,7 +8142,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 {
                     "IS" => leftNull && rightNull,
                     IsNot => !(leftNull && rightNull),
-                    "IS DISTINCT FROM" => leftNull != rightNull,
+                    IsDistinctFrom => leftNull != rightNull,
                     IsNotDistinctFrom => leftNull == rightNull,
                     _ => false,
                 };
@@ -8156,7 +8157,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             return op switch
             {
                 "=" or "==" or "IS" or IsNotDistinctFrom => c == 0,
-                "!=" or "<>" or IsNot or "IS DISTINCT FROM" => c != 0,
+                "!=" or "<>" or IsNot or IsDistinctFrom => c != 0,
                 ">" => c > 0,
                 ">=" => c >= 0,
                 "<" => c < 0,
