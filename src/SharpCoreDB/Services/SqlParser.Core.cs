@@ -317,7 +317,32 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
                     CachedAt = DateTime.UtcNow
                 }).Parts
             : SqlLiteralScanner.SplitStatement(sql);
-        return this.ExecuteQueryInternal(sql, parts, noEncrypt: false, parameters);
+        return NormalizeTemporalRows(this.ExecuteQueryInternal(sql, parts, noEncrypt: false, parameters));
+    }
+
+    /// <summary>
+    /// Renders DateTime values in query result rows as ISO-8601 text (a date alone at midnight), so DATE/TIMESTAMP
+    /// columns display the same on every culture, as ANSI SQL values do.
+    /// </summary>
+    private static List<Dictionary<string, object>> NormalizeTemporalRows(List<Dictionary<string, object>> rows)
+    {
+        foreach (var row in rows)
+        {
+            foreach (var key in new List<string>(row.Keys))
+            {
+                switch (row[key])
+                {
+                    case DateTime dateTime:
+                        row[key] = SqlTemporalArithmetic.FormatForResult(dateTime);
+                        break;
+                    case DateTimeOffset offset:
+                        row[key] = SqlTemporalArithmetic.FormatForResult(offset.DateTime);
+                        break;
+                }
+            }
+        }
+
+        return rows;
     }
 
     /// <summary>
@@ -345,7 +370,7 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
                     CachedAt = DateTime.UtcNow
                 }).Parts
             : SqlLiteralScanner.SplitStatement(sql);
-        return this.ExecuteQueryInternal(sql, parts, noEncrypt, parameters);
+        return NormalizeTemporalRows(this.ExecuteQueryInternal(sql, parts, noEncrypt, parameters));
     }
 
     /// <summary>
@@ -356,6 +381,9 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     /// <param name="parameters">Optional parameters to bind.</param>
     /// <returns>The query results.</returns>
     public List<Dictionary<string, object>> ExecuteQuery(CachedQueryPlan plan, Dictionary<string, object?>? parameters = null)
+        => NormalizeTemporalRows(ExecuteQueryPlan(plan, parameters));
+
+    private List<Dictionary<string, object>> ExecuteQueryPlan(CachedQueryPlan plan, Dictionary<string, object?>? parameters = null)
     {
         ParameterBinder.ThrowIfPositionalUnbound(plan.Sql, parameters);
         using var connection = SqlScalarExpression.UseConnection(this, plan.Sql);

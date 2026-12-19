@@ -212,14 +212,75 @@ public partial class EnhancedSqlParser
                 return ParseBetweenExpression(left, isNot: true, MatchKeyword("SYMMETRIC"));
             }
 
+            if (MatchKeyword("SIMILAR"))
+            {
+                if (!MatchKeyword("TO"))
+                {
+                    RecordError("Expected TO after SIMILAR");
+                }
+
+                return new BinaryExpressionNode
+                {
+                    Position = _position,
+                    Left = left,
+                    Operator = "NOT SIMILAR TO",
+                    Right = ParseBitwiseExpression()
+                };
+            }
+
             // NOT was consumed but next token isn't IN — restore so ParseComparisonOperator can match "NOT GLOB" etc.
             _position = posBeforeNot;
+        }
+
+        // ANSI SQL: x SIMILAR TO pattern.
+        if (MatchKeyword("SIMILAR"))
+        {
+            if (!MatchKeyword("TO"))
+            {
+                RecordError("Expected TO after SIMILAR");
+            }
+
+            return new BinaryExpressionNode
+            {
+                Position = _position,
+                Left = left,
+                Operator = "SIMILAR TO",
+                Right = ParseBitwiseExpression()
+            };
         }
 
         // Check for comparison operators
         var op = ParseComparisonOperator();
         if (op is not null)
         {
+            // ANSI SQL quantified comparison: x op ANY/SOME/ALL (SELECT …). ANY and SOME are synonyms.
+            if (Regex.IsMatch(
+                    _sql.Substring(_position),
+                    @"^\s*(?:ANY|SOME|ALL)\s*\(\s*(?:SELECT|WITH)\b",
+                    RegexOptions.IgnoreCase,
+                    TimeSpan.FromSeconds(1)))
+            {
+                var quantifier = ReadQuantifierKeyword();
+                if (!MatchToken("("))
+                {
+                    RecordError("Expected ( after quantifier");
+                }
+
+                var quantifiedSubquery = ParseSubquerySelect();
+                if (!MatchToken(")"))
+                {
+                    RecordError("Expected ) after quantified subquery");
+                }
+
+                return new BinaryExpressionNode
+                {
+                    Position = _position,
+                    Left = left,
+                    Operator = $"{op} {quantifier}",
+                    Right = new SubqueryExpressionNode { Position = _position, Query = quantifiedSubquery }
+                };
+            }
+
             var right = ParseBitwiseExpression();
             return new BinaryExpressionNode
             {
@@ -231,6 +292,16 @@ public partial class EnhancedSqlParser
         }
 
         return left;
+    }
+
+    private string? ReadQuantifierKeyword()
+    {
+        if (MatchKeyword("ANY") || MatchKeyword("SOME"))
+        {
+            return "ANY";
+        }
+
+        return MatchKeyword("ALL") ? "ALL" : null;
     }
 
     /// <summary>
@@ -636,6 +707,26 @@ public partial class EnhancedSqlParser
             };
         }
 
+        // ANSI SQL UNIQUE (subquery) predicate: true when the subquery returns no duplicate row.
+        if (Regex.IsMatch(
+                _sql.Substring(_position),
+                @"^\s*UNIQUE\s*\(\s*(?:SELECT|WITH)\b",
+                RegexOptions.IgnoreCase,
+                TimeSpan.FromSeconds(1)))
+        {
+            _ = MatchKeyword("UNIQUE");
+            _ = MatchToken("(");
+            var uniqueSubquery = ParseSubquerySelect();
+            if (!MatchToken(")"))
+            {
+                RecordError("Expected ) after UNIQUE subquery");
+            }
+
+            var uniqueCall = new FunctionCallNode { Position = _position, FunctionName = "UNIQUE" };
+            uniqueCall.Arguments.Add(new SubqueryExpressionNode { Position = _position, Query = uniqueSubquery });
+            return uniqueCall;
+        }
+
         // Check for a named parameter placeholder (@name / :name) — issue #674
         var parameter = ParseParameterPlaceholder();
         if (parameter is not null)
@@ -711,6 +802,26 @@ public partial class EnhancedSqlParser
         {
             _position += paramMatch.Length;
             return new LiteralNode { Position = _position, Value = "?" };
+        }
+
+        // ANSI SQL INTERVAL 'n' UNIT literal.
+        var intervalMatch = Regex.Match(
+            _sql.Substring(_position),
+            @"^\s*INTERVAL\s*'((?:[^']|'')*)'\s+(YEAR|MONTH|DAY|HOUR|MINUTE|SECOND)S?\b",
+            RegexOptions.IgnoreCase,
+            TimeSpan.FromSeconds(1));
+        if (intervalMatch.Success)
+        {
+            var payload = intervalMatch.Groups[1].Value.Replace("''", "'", StringComparison.Ordinal);
+            var unit = intervalMatch.Groups[2].Value;
+            _position += intervalMatch.Length;
+            if (SqlInterval.TryParse(payload, unit, out var interval))
+            {
+                return new LiteralNode { Position = _position, Value = interval };
+            }
+
+            RecordError("Invalid INTERVAL literal");
+            return new LiteralNode { Position = _position, Value = null };
         }
 
         // ANSI SQL typed literals: DATE '…', TIME '…', TIMESTAMP '…', N'…' (national character string) and X'…'

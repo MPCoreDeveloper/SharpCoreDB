@@ -170,7 +170,6 @@ public sealed class AnsiExpressionCompatTests : IDisposable
         [
             "SELECT ('abc' ILIKE 'a%') AS v",
             "SELECT GETDATE() AS v",
-            "SELECT 'abc' SIMILAR TO 'a.c' AS v",
             "SELECT DATE 'not-a-date' AS v",
         ];
 
@@ -183,6 +182,7 @@ public sealed class AnsiExpressionCompatTests : IDisposable
             }
 
             // Plain literals, functions and typed literals still answer normally.
+            Assert.Equal("1", Val(db.ExecuteQuery("SELECT 'abc' SIMILAR TO 'a.c' AS v")[0]["v"]));
             Assert.Equal("plain", Val(db.ExecuteQuery("SELECT 'plain' AS v")[0]["v"]));
             Assert.Equal("NULL", Val(db.ExecuteQuery("SELECT NULL AS v")[0]["v"]));
             Assert.Contains(Val(db.ExecuteQuery("SELECT TRUE AS v")[0]["v"]), new[] { "True", "1" });

@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ANSI SQL Phase 1b: intervals, temporal arithmetic, ISO temporal rendering, CAST to temporal/NUMERIC(p,s)/BOOLEAN,
+  SIMILAR TO, quantified comparisons and the UNIQUE (subquery) predicate (issue #789).**
+  - `INTERVAL 'n' UNIT` (YEAR/MONTH/DAY/HOUR/MINUTE/SECOND, singular or plural) parses into an interval value that
+    renders as an ISO 8601 duration (`P1D`, `PT2H`, `P1Y2M`); `DATE '…' ± INTERVAL`, `TIMESTAMP '…' ± INTERVAL`,
+    `DATE − DATE`, `TIMESTAMP − TIMESTAMP` and `INTERVAL ± INTERVAL` evaluate in the shared binary evaluator
+    (`SqlTemporalArithmetic`, calendar months clamp at the end of the month, differences are intervals).
+  - DATE/TIMESTAMP column values render as ISO 8601 in query results (`yyyy-MM-dd`, or `yyyy-MM-dd HH:mm:ss` when a
+    time is present) instead of the process date format. `CAST(x AS DATE|TIME|TIMESTAMP)` normalizes ISO text, takes
+    the date/time part of a timestamp and refuses invalid values; `CAST(x AS NUMERIC(p,s)|DECIMAL(p,s))` rounds half
+    away from zero to the declared scale; `CAST(x AS BOOLEAN)` accepts TRUE/FALSE text, numbers and booleans.
+  - `SIMILAR TO` / `NOT SIMILAR TO` (`SqlSimilarTo`: whole-value match, `%`/`_` wildcards plus regex atoms such as
+    `.`, `[...]`, `*`, `+`, `|`, `()`), read by the AST parser/evaluator and routed even without a FROM clause.
+  - ANSI quantified comparisons `x = ANY|SOME (SELECT …)` / `x > ALL (SELECT …)` with SQL three-valued logic, and the
+    `UNIQUE (SELECT …)` predicate (true when the subquery has no duplicate non-NULL row).
+  - `AnsiPhase1bTests`: interval/temporal arithmetic, CASTs (including invalid values), ISO rendering, SIMILAR TO,
+    ANY/ALL and UNIQUE cases on directory and single-file storage.
 - **SQLite comparison affinity, storage-class comparisons and the unknown-column WHERE error (issue #788).**
   - Comparisons apply SQLite's affinity rules: a column's affinity converts the other operand (INTEGER `id = '1'` and
     `id = '1.0'` match 1, REAL `r = '5.0'` matches 5.0, TEXT `tx = 5` matches '5'), while two operands without

@@ -667,10 +667,10 @@ public partial class EnhancedSqlParser
             // First check for parenthesized expression (scalar subquery or grouped expression)
             var remaining = _sql.Substring(_position);
 
-            // ANSI SQL typed literal select item: DATE '…', TIME '…', TIMESTAMP '…', N'…', X'…'.
+            // ANSI SQL typed literal select item: DATE '…', TIME '…', TIMESTAMP '…', N'…', X'…' and INTERVAL 'n' UNIT.
             var typedLiteralItem = Regex.Match(
                 remaining,
-                @"^\s*(N|X|DATE|TIME|TIMESTAMP)\s*'(?:[^']|'')*'",
+                @"^\s*(?:(?:N|X|DATE|TIME|TIMESTAMP)\s*'(?:[^']|'')*'|INTERVAL\s*'(?:[^']|'')*'\s+(?:YEAR|MONTH|DAY|HOUR|MINUTE|SECOND)S?\b)",
                 RegexOptions.IgnoreCase,
                 TimeSpan.FromSeconds(1));
             if (typedLiteralItem.Success)
@@ -726,6 +726,23 @@ public partial class EnhancedSqlParser
 
                 if (MatchKeyword("AS"))
                     column.Alias = ConsumeIdentifier();
+
+                return column;
+            }
+
+            // ANSI SQL UNIQUE (subquery) select item: a predicate, not a scalar function.
+            if (Regex.IsMatch(
+                    remaining,
+                    @"^\s*UNIQUE\s*\(\s*(?:SELECT|WITH)\b",
+                    RegexOptions.IgnoreCase,
+                    TimeSpan.FromSeconds(1)))
+            {
+                column.Expression = ParsePrimaryExpression();
+                column.Name = "UNIQUE";
+                if (MatchKeyword("AS"))
+                {
+                    column.Alias = ConsumeIdentifier();
+                }
 
                 return column;
             }
@@ -874,6 +891,12 @@ public partial class EnhancedSqlParser
                     if (IsWord(rest, "FROM") || IsWord(rest, "AS"))
                     {
                         return false;
+                    }
+
+                    // ANSI SQL x SIMILAR TO pattern: a word operator the character scan below does not see.
+                    if (IsWord(rest, "SIMILAR") && IsWord(_sql.AsSpan(i + 7).TrimStart(), "TO"))
+                    {
+                        return true;
                     }
                 }
                 else if (c is '+' or '*' or '/' or '%' or '|' or '=' or '<' or '>' or '!' || (c == '-' && !atStart))

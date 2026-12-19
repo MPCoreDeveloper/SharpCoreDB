@@ -231,6 +231,11 @@ internal static class SqlScalarExpression
     {
         value = null;
         var s = text.Trim();
+        if (SqlTemporalArithmetic.TryParseIntervalLiteral(s, out value))
+        {
+            return true;
+        }
+
         if (s.Length < 3)
         {
             return false;
@@ -1146,10 +1151,22 @@ internal static class SqlScalarExpression
                 var word = ReadWord();
                 SkipWhitespace();
                 if (_pos < text.Length && text[_pos] == '\'' &&
-                    word.ToUpperInvariant() is "N" or "X" or "DATE" or "TIME" or "TIMESTAMP")
+                    word.ToUpperInvariant() is "N" or "X" or "DATE" or "TIME" or "TIMESTAMP" or "INTERVAL")
                 {
                     var kind = word.ToUpperInvariant();
                     var raw = ReadStringLiteral();
+                    if (kind == "INTERVAL")
+                    {
+                        SkipWhitespace();
+                        var unit = ReadWord() ?? throw new ParseFailure();
+                        if (!SqlInterval.TryParse(raw, unit, out var interval))
+                        {
+                            throw new ParseFailure();
+                        }
+
+                        return new Literal(interval);
+                    }
+
                     if (!TryConvertTypedLiteral(kind, raw, out var typedValue))
                     {
                         throw new ParseFailure();
@@ -2522,12 +2539,154 @@ internal static class SqlScalarExpression
             return ToReal(value);
         }
 
+        if (type.Contains("BOOL", StringComparison.Ordinal))
+        {
+            return CastToBoolean(value);
+        }
+
+        if (type.Contains("TIMESTAMP", StringComparison.Ordinal) || type.Contains("DATETIME", StringComparison.Ordinal))
+        {
+            return CastToTemporal(value, "TIMESTAMP");
+        }
+
+        if (type.StartsWith("DATE", StringComparison.Ordinal))
+        {
+            return CastToTemporal(value, "DATE");
+        }
+
+        if (type.StartsWith("TIME", StringComparison.Ordinal))
+        {
+            return CastToTemporal(value, "TIME");
+        }
+
+        if (type.Contains("NUMERIC", StringComparison.Ordinal) || type.Contains("DECIMAL", StringComparison.Ordinal) ||
+            type.Contains("NUMBER", StringComparison.Ordinal))
+        {
+            return CastToNumeric(value, typeName);
+        }
+
         // NUMERIC: an integer when the value is integral, otherwise a real.
         return ToNumber(value) switch
         {
             double d when double.IsInteger(d) && Math.Abs(d) < 9.2e18 => (long)d,
             var n => n,
         };
+    }
+
+    /// <summary>ANSI <c>CAST(x AS BOOLEAN)</c>: TRUE/FALSE text, numbers (nonzero is true) and booleans.</summary>
+    private static object CastToBoolean(object value) => value switch
+    {
+        bool boolean => boolean,
+        sbyte or byte or short or ushort or int or uint or long or ulong => Convert.ToInt64(value, CultureInfo.InvariantCulture) != 0,
+        float or double or decimal => Convert.ToDouble(value, CultureInfo.InvariantCulture) != 0,
+        string text => ParseBooleanText(text) ?? throw new InvalidOperationException($"invalid BOOLEAN value: {text}"),
+        _ => Convert.ToBoolean(value, CultureInfo.InvariantCulture),
+    };
+
+    private static bool? ParseBooleanText(string text) => text.Trim().ToUpperInvariant() switch
+    {
+        "TRUE" or "T" or "YES" or "Y" or "1" => true,
+        "FALSE" or "F" or "NO" or "N" or "0" => false,
+        _ => null,
+    };
+
+    /// <summary>
+    /// ANSI <c>CAST(x AS DATE | TIME | TIMESTAMP)</c>: normalizes to the ISO form (<c>yyyy-MM-dd</c>,
+    /// <c>HH:mm:ss</c>, <c>yyyy-MM-dd HH:mm:ss</c>) and refuses text that is not a valid value of that kind.
+    /// </summary>
+    private static object CastToTemporal(object value, string kind)
+    {
+        if (value is DateTime dateTime)
+        {
+            return kind switch
+            {
+                "DATE" => dateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                "TIME" => dateTime.ToString("HH:mm:ss", CultureInfo.InvariantCulture),
+                _ => dateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
+            };
+        }
+
+        if (value is DateTimeOffset offset)
+        {
+            return CastToTemporal(offset.DateTime, kind);
+        }
+
+        var text = ToText(value).Trim();
+        if (TryNormalizeDateTimeLiteral(kind, text, out var normalized))
+        {
+            return normalized!;
+        }
+
+        // A timestamp casts to its date or time part.
+        if (kind is "DATE" or "TIME" &&
+            DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
+        {
+            return kind == "DATE"
+                ? parsed.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                : parsed.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+        }
+
+        if (kind == "TIMESTAMP" &&
+            DateTime.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var dateOnly))
+        {
+            return dateOnly.ToString("yyyy-MM-dd 00:00:00", CultureInfo.InvariantCulture);
+        }
+
+        throw new InvalidOperationException($"invalid {kind} value: {text}");
+    }
+
+    /// <summary>
+    /// ANSI <c>CAST(x AS NUMERIC(p,s) | DECIMAL(p,s))</c>: rounds to the declared scale (half away from zero) and
+    /// keeps the scale's decimal; without a scale the SQLite numeric rule applies (integral values as integers).
+    /// </summary>
+    private static object CastToNumeric(object value, string typeName)
+    {
+        int scale = -1;
+        int open = typeName.IndexOf('(', StringComparison.Ordinal);
+        if (open >= 0)
+        {
+            int close = typeName.IndexOf(')', open + 1);
+            var spec = close > open ? typeName[(open + 1)..close] : string.Empty;
+            int comma = spec.IndexOf(',', StringComparison.Ordinal);
+            if (comma >= 0 &&
+                int.TryParse(spec[(comma + 1)..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedScale) &&
+                parsedScale is >= 0 and <= 28)
+            {
+                scale = parsedScale;
+            }
+            else
+            {
+                scale = 0;
+            }
+        }
+
+        if (scale < 0)
+        {
+            return ToNumber(value) switch
+            {
+                double d when double.IsInteger(d) && Math.Abs(d) < 9.2e18 => (long)d,
+                var n => n,
+            };
+        }
+
+        decimal number;
+        if (value is string text && decimal.TryParse(text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedNumber))
+        {
+            number = parsedNumber;
+        }
+        else
+        {
+            number = value switch
+            {
+                decimal decimalValue => decimalValue,
+                sbyte or byte or short or ushort or int or uint or long or ulong => Convert.ToDecimal(value, CultureInfo.InvariantCulture),
+                float or double => Convert.ToDecimal(value, CultureInfo.InvariantCulture),
+                _ => Convert.ToDecimal(ToNumber(value) ?? 0L, CultureInfo.InvariantCulture),
+            };
+        }
+
+        var rounded = Math.Round(number, scale, MidpointRounding.AwayFromZero);
+        return scale == 0 ? (long)decimal.Truncate(rounded) : rounded;
     }
 
     /// <summary>
@@ -2547,6 +2706,12 @@ internal static class SqlScalarExpression
         if (op == "||")
         {
             return ToText(left) + ToText(right);
+        }
+
+        // ANSI temporal arithmetic: date/timestamp ± interval, date − date and timestamp − timestamp (intervals).
+        if (SqlTemporalArithmetic.TryEvaluate(op, left, right, out var temporal))
+        {
+            return temporal;
         }
 
         // SQLite's bitwise operators: operands convert to integers (5.9 & 3 is 1); NULL answered above.

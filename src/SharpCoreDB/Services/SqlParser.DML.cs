@@ -1393,7 +1393,16 @@ public partial class SqlParser
     /// The legacy path read the keyword <c>FROM</c> inside the call as the table clause; the AST parser reads them.
     /// </summary>
     private static readonly Regex AnsiKeywordSyntaxPattern = new(
-        @"\bSUBSTRING\s*\([^)]*\bFROM\b|\bTRIM\s*\([^)]*\bFROM\b|\bPOSITION\s*\([^)]*\bIN\b|\bEXTRACT\s*\(\s*\w+\s+FROM\b|\bIS\s+(?:NOT\s+)?DISTINCT\s+FROM\b|\b(?:DATE|TIME|TIMESTAMP)\s*'|(?<![A-Za-z0-9_'])[NX]'",
+        @"\bSUBSTRING\s*\([^)]*\bFROM\b|\bTRIM\s*\([^)]*\bFROM\b|\bPOSITION\s*\([^)]*\bIN\b|\bEXTRACT\s*\(\s*\w+\s+FROM\b|\bIS\s+(?:NOT\s+)?DISTINCT\s+FROM\b|\b(?:DATE|TIME|TIMESTAMP|INTERVAL)\s*'|(?<![A-Za-z0-9_'])[NX]'",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromSeconds(1));
+
+    /// <summary>
+    /// ANSI expression syntax the AST parser and executor read even without a FROM clause: <c>SIMILAR TO</c>,
+    /// <c>INTERVAL</c> literals, and the <c>UNIQUE</c> / <c>ANY</c> / <c>SOME</c> / <c>ALL</c> subquery predicates.
+    /// </summary>
+    private static readonly Regex AnsiExpressionRoutePattern = new(
+        @"\bSIMILAR\s+TO\b|\bINTERVAL\s*'|\bUNIQUE\s*\(\s*(?:SELECT|WITH)\b|\b(?:ANY|SOME|ALL)\s*\(\s*(?:SELECT|WITH)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
 
@@ -1511,6 +1520,7 @@ public partial class SqlParser
         // POSITION … IN, EXTRACT … FROM): the AST parser and evaluator read them, while the legacy path read the
         // keyword FROM inside the call as the table clause.
         hasAstOnlySelectItem |= hasFrom && AnsiKeywordSyntaxPattern.IsMatch(sql);
+        hasAstOnlySelectItem |= AnsiExpressionRoutePattern.IsMatch(sql);
 
         // ✅ Backwards-compatible routing: JOIN queries stay on the legacy path (the join executor is the reference
         // implementation for aliases, outer-join null templates and expression ON clauses).
@@ -7668,6 +7678,17 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             return EvaluateAggregateCall(func, group);
         }
 
+        if (func.FunctionName.Equals("UNIQUE", StringComparison.OrdinalIgnoreCase) &&
+            func.Arguments.Count == 1 && func.Arguments[0] is SubqueryExpressionNode uniqueSubquery)
+        {
+            return EvaluateUniquePredicate(uniqueSubquery, row) switch
+            {
+                true => 1L,
+                false => 0L,
+                _ => null,
+            };
+        }
+
         var args = new object?[func.Arguments.Count];
         for (int i = 0; i < func.Arguments.Count; i++)
         {
@@ -7845,6 +7866,35 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             return IsTruthPredicate(binary.Operator, truthValue) ? 1L : 0L;
         }
 
+        if (TrySplitQuantifiedOperator(binary.Operator.ToUpperInvariant(), out var quantifiedOp, out var quantifiedKind))
+        {
+            return EvaluateQuantifiedComparison(binary, quantifiedOp, quantifiedKind, row) switch
+            {
+                true => 1L,
+                false => 0L,
+                _ => null,
+            };
+        }
+
+        if (binary.Operator is "SIMILAR TO" or "NOT SIMILAR TO")
+        {
+            if (binary.Left is null || binary.Right is null)
+            {
+                return null;
+            }
+
+            var similarLeft = EvaluateExpression(binary.Left, row);
+            var similarRight = EvaluateExpression(binary.Right, row);
+            if (similarLeft is null or DBNull || similarRight is null or DBNull)
+            {
+                return null;
+            }
+
+            bool similar = SqlSimilarTo.IsMatch(
+                SqlScalarExpression.ToText(similarLeft), SqlScalarExpression.ToText(similarRight));
+            return (binary.Operator == "SIMILAR TO" ? similar : !similar) ? 1L : 0L;
+        }
+
         if (binary.Operator is IsDistinctFrom or IsNotDistinctFrom)
         {
             var distinctLeft = binary.Left is null ? null : EvaluateExpression(binary.Left, row);
@@ -8018,6 +8068,11 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             case BinaryExpressionNode binary:
             {
                 var op = binary.Operator.ToUpperInvariant();
+                if (TrySplitQuantifiedOperator(op, out var quantifiedComparison, out var quantifiedQuantifier))
+                {
+                    return EvaluateQuantifiedComparison(binary, quantifiedComparison, quantifiedQuantifier, row);
+                }
+
                 if (op is "NOT")
                 {
                     return binary.Left is null ? null : !EvaluateConditionTernary(binary.Left, row);
@@ -8099,6 +8154,10 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     private bool EvaluateBinaryExpression(BinaryExpressionNode binary, Dictionary<string, object> row)
     {
         var op = binary.Operator.ToUpperInvariant();
+        if (TrySplitQuantifiedOperator(op, out var quantifiedComparison, out var quantifiedQuantifier))
+        {
+            return EvaluateQuantifiedComparison(binary, quantifiedComparison, quantifiedQuantifier, row) == true;
+        }
 
         // Unary NOT (issue #685 row 2): modelled as a one-operand expression, so it is handled before the two-operand
         // guard below (which would otherwise read it as an unsupported comparison). SQL's three-valued logic applies:
@@ -8166,10 +8225,17 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         }
 
         // LIKE, GLOB or REGEXP with a NULL operand is UNKNOWN, and a WHERE keeps only true rows.
-        if ((op is "LIKE" or "NOT LIKE" or "GLOB" or "NOT GLOB" or "REGEXP" or "NOT REGEXP") &&
+        if ((op is "LIKE" or "NOT LIKE" or "GLOB" or "NOT GLOB" or "REGEXP" or "NOT REGEXP" or "SIMILAR TO" or "NOT SIMILAR TO") &&
             (leftValue is null or DBNull || rightValue is null or DBNull))
         {
             return false;
+        }
+
+        if (op is "SIMILAR TO" or "NOT SIMILAR TO")
+        {
+            bool similar = SqlSimilarTo.IsMatch(
+                SqlScalarExpression.ToText(leftValue), SqlScalarExpression.ToText(rightValue));
+            return op == "SIMILAR TO" ? similar : !similar;
         }
 
         return op switch
@@ -8218,6 +8284,153 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         }
 
         return SqlScalarExpression.CompareAffinity.None;
+    }
+
+    /// <summary>Splits <c>"= ANY"</c>, <c>"&gt; ALL"</c> and the like into the comparison operator and the quantifier.</summary>
+    private static bool TrySplitQuantifiedOperator(string op, out string comparison, out string quantifier)
+    {
+        comparison = string.Empty;
+        quantifier = string.Empty;
+        int space = op.IndexOf(' ', StringComparison.Ordinal);
+        if (space <= 0)
+        {
+            return false;
+        }
+
+        var kind = op[(space + 1)..];
+        if (kind is not ("ANY" or "ALL"))
+        {
+            return false;
+        }
+
+        var symbol = op[..space];
+        if (symbol is not ("=" or "==" or "!=" or "<>" or "<" or "<=" or ">" or ">="))
+        {
+            return false;
+        }
+
+        comparison = symbol switch
+        {
+            "==" => "=",
+            "<>" => "!=",
+            _ => symbol,
+        };
+        quantifier = kind;
+        return true;
+    }
+
+    /// <summary>
+    /// ANSI SQL quantified comparison <c>x op ANY/SOME/ALL (SELECT …)</c> with SQL's three-valued logic: ANY is true
+    /// when any comparison is true and false (or unknown with a NULL) otherwise; ALL is false when any comparison is
+    /// false and true (or unknown with a NULL) otherwise; an empty subquery makes ANY false and ALL true.
+    /// </summary>
+    private bool? EvaluateQuantifiedComparison(
+        BinaryExpressionNode binary, string comparisonOp, string quantifier, Dictionary<string, object> row)
+    {
+        if (binary.Left is null || binary.Right is not SubqueryExpressionNode subquery)
+        {
+            return null;
+        }
+
+        var leftValue = EvaluateValue(binary.Left, row);
+        var subqueryRows = ExecuteSubquery(subquery.Query, row);
+        bool unknown = false;
+        foreach (var subRow in subqueryRows)
+        {
+            var candidate = subRow.Count == 0 ? null : subRow.Values.FirstOrDefault();
+            if (leftValue is null or DBNull || candidate is null or DBNull)
+            {
+                unknown = true;
+                continue;
+            }
+
+            if (!SqlScalarExpression.TryCompareWithAffinity(
+                    leftValue, AffinityOf(binary.Left, leftValue),
+                    candidate, SqlScalarExpression.CompareAffinity.None, false, out var comparison))
+            {
+                unknown = true;
+                continue;
+            }
+
+            bool holds = comparisonOp switch
+            {
+                "=" => comparison == 0,
+                "!=" => comparison != 0,
+                "<" => comparison < 0,
+                "<=" => comparison <= 0,
+                ">" => comparison > 0,
+                _ => comparison >= 0,
+            };
+            if (quantifier == "ANY")
+            {
+                if (holds)
+                {
+                    return true;
+                }
+            }
+            else if (!holds)
+            {
+                return false;
+            }
+        }
+
+        if (quantifier == "ANY")
+        {
+            return unknown ? null : false;
+        }
+
+        return unknown ? null : true;
+    }
+
+    /// <summary>
+    /// ANSI SQL <c>UNIQUE (subquery)</c>: true when the subquery returns no two equal rows (NULL parts are not equal,
+    /// as in a UNIQUE constraint); an empty or one-row result is unique.
+    /// </summary>
+    private bool? EvaluateUniquePredicate(SubqueryExpressionNode subquery, Dictionary<string, object> row)
+    {
+        var rows = ExecuteSubquery(subquery.Query, row);
+        if (rows.Count < 2)
+        {
+            return true;
+        }
+
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var leftValues = rows[i].Values.ToList();
+            for (int j = i + 1; j < rows.Count; j++)
+            {
+                var rightValues = rows[j].Values.ToList();
+                if (leftValues.Count != rightValues.Count)
+                {
+                    continue;
+                }
+
+                bool equal = true;
+                for (int k = 0; k < leftValues.Count; k++)
+                {
+                    var leftValue = leftValues[k];
+                    var rightValue = rightValues[k];
+                    if (leftValue is null or DBNull || rightValue is null or DBNull)
+                    {
+                        equal = false;
+                        break;
+                    }
+
+                    if (!SqlScalarExpression.TryCompare(leftValue, rightValue, out var comparison) || comparison != 0)
+                    {
+                        equal = false;
+                        break;
+                    }
+                }
+
+                if (equal)
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     /// <summary>Whether a comparison operand is the parser's <c>COLLATE NOCASE</c> wrapper node.</summary>
