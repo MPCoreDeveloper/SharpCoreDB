@@ -62,7 +62,8 @@ public partial class SqlParser
         // Scalar functions, CAST and operators go through the shared evaluator, the same one a row uses, so
         // date('…'), time('…'), datetime('…') and upper('abc') answer as SQLite does. Plain literals keep the typed
         // parse below.
-        if (SqlScalarExpression.TryParse(expression, out var computed) && SqlScalarExpression.IsComputed(computed))
+        if (SqlScalarExpression.TryParse(expression, out var computed) &&
+            (SqlScalarExpression.IsComputed(computed) || SqlScalarExpression.IsBlobLiteral(computed)))
         {
             return SqlScalarExpression.Evaluate(computed, row: null);
         }
