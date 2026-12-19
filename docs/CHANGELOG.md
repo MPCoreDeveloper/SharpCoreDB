@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **SQLite's `INTEGER PRIMARY KEY` rowid and `INSERT INTO t DEFAULT VALUES` on both storages, and a text aggregate
+  that coerced instead of throwing (issue #788).**
+  - A single-column `INTEGER`/`Long` primary key is generated when an INSERT omits it or writes NULL, as SQLite's
+    rowid: directory storage refused the row (`Column 'id' cannot be NULL`) while single-file storage generated the
+    key, and single-file storage stored an explicit NULL. The generator now observes explicit keys too (insert id 10,
+    then omit the key, and the next row is 11) and its counter is initialised from existing data on reopen, so the two
+    storages answer the same for `INSERT INTO d (name) VALUES (…)`, `VALUES (NULL, …)` and mixed explicit/generated
+    keys.
+  - `INSERT INTO t DEFAULT VALUES` inserts one row built from the column defaults and the generated key; it fell
+    through to the VALUES path, found no tuple and inserted zero rows silently on both storages. `RETURNING` reports
+    the row, the AST parser and parameter path read the clause, and the column-list form is refused.
+  - `SUM`/`AVG`/`TOTAL` over text, blobs and booleans coerce the way SQLite does: a value is read by its numeric
+    prefix (`'12abc'` is 12, `'abc'` is 0, blob `X'3132'` is 12) instead of `Convert.ToDouble` throwing a
+    `FormatException`, and `SUM` stays an integer when every value is an integer or text that parses fully as one
+    (`'2'` + 3 is 5 integer; `'2.0'`, `'2e0'` and `'12abc'` make it a real). The legacy aggregate routing now also
+    recognises `TOTAL(` inside an expression, so `SELECT typeof(total(n)) FROM a` is aggregated instead of returning
+    the scanned rows.
+  - `InsertRowIdAndDefaultsTests` (6 tests) and `AggregateTextCoercionTests` (5 tests) run on directory and
+    single-file storage; expected values are SQLite 3.49's.
 - **SQLite's upsert clause `INSERT … ON CONFLICT [(columns)] DO NOTHING | DO UPDATE SET … [WHERE …]` is honoured
   (issue #788).** The AST parser read the clause into `InsertNode.OnConflictAction` but no execution path applied it —
   the text insert raised its key violation (`Primary key violation` / `UNIQUE constraint failed`) — and the conflict

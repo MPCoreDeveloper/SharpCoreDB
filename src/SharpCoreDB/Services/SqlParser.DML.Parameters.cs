@@ -68,6 +68,46 @@ public partial class SqlParser
         if (this.isReadOnly)
             throw new ReadOnlyDatabaseException("Cannot insert in readonly mode");
 
+        // INSERT INTO t DEFAULT VALUES: one row built from the column defaults and the generated primary key. The
+        // parsed node now carries the clause; the bound text path must not treat it as an empty VALUES list.
+        if (node.DefaultValues)
+        {
+            if (!this.tables.TryGetValue(node.TableName, out var defaultTable))
+                return false;
+
+            _lastChanges = 0;
+            var defaultRow = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            FireTriggers(node.TableName, TriggerTiming.Before, TriggerEvent.Insert, newRow: defaultRow);
+            defaultTable.Insert(defaultRow);
+            FireTriggers(node.TableName, TriggerTiming.After, TriggerEvent.Insert, newRow: defaultRow);
+            _lastChanges = 1;
+            _totalChanges += 1;
+
+            int defaultIntColumn = -1;
+            for (int i = 0; i < defaultTable.ColumnTypes.Count; i++)
+            {
+                if (defaultTable.ColumnTypes[i] is DataType.Integer or DataType.Long)
+                {
+                    defaultIntColumn = i;
+                    break;
+                }
+            }
+
+            if (defaultIntColumn >= 0
+                && defaultRow.TryGetValue(defaultTable.Columns[defaultIntColumn], out var defaultId)
+                && defaultId is not null and not DBNull)
+            {
+                _lastInsertRowId = Convert.ToInt64(defaultId);
+            }
+            else
+            {
+                _lastInsertRowId++;
+            }
+
+            wal?.Log(sql);
+            return true;
+        }
+
         // Shapes that keep the binder: INSERT … SELECT, ON CONFLICT / INSERT OR …, RETURNING (its projection lives on the
         // text path), an empty VALUES list.
         if (node.SelectStatement is not null

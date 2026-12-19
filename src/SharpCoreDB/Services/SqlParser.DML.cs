@@ -560,6 +560,27 @@ public partial class SqlParser
     }
 
     /// <summary>
+    /// Whether the text after an INSERT's table name is <c>DEFAULT VALUES</c> (both keywords, case-insensitive).
+    /// </summary>
+    /// <param name="text">The trimmed statement text after the table name and unused column list.</param>
+    /// <returns><see langword="true"/> for <c>DEFAULT VALUES</c>.</returns>
+    private static bool IsDefaultValuesClause(string text)
+    {
+        ReadOnlySpan<char> span = text.AsSpan().Trim();
+        const string DefaultKeyword = "DEFAULT";
+        const string ValuesKeyword = "VALUES";
+        if (span.Length <= DefaultKeyword.Length ||
+            !span.StartsWith(DefaultKeyword, StringComparison.OrdinalIgnoreCase) ||
+            !char.IsWhiteSpace(span[DefaultKeyword.Length]))
+        {
+            return false;
+        }
+
+        var rest = span[DefaultKeyword.Length..].Trim();
+        return rest.Equals(ValuesKeyword, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Executes INSERT statement with modern C# 15 patterns.
     /// Uses StringBuilder and modern null-coalescing patterns.
     /// ✅ FIXED: Now properly handles multi-row INSERT like VALUES (1, 'a'), (2, 'b')
@@ -603,6 +624,56 @@ public partial class SqlParser
         // Also VALUES whose items hold a subquery: each row is read as a SELECT of its items, which the SELECT path
         // evaluates; the VALUES path below reads literals and refused `((SELECT MAX(id) FROM a), 'v')`.
         var restTrimmed = rest.Trim();
+
+        // INSERT INTO t DEFAULT VALUES: one row built from the column defaults and the generated primary key. Without
+        // this the statement fell through to the VALUES path, found no tuple and inserted nothing (a silent no-op
+        // on both storages).
+        if (IsDefaultValuesClause(restTrimmed))
+        {
+            if (insertColumns is not null)
+            {
+                throw new InvalidOperationException(
+                    $"INSERT INTO '{tableName}' (columns) DEFAULT VALUES is not valid SQL; write INSERT INTO '{tableName}' DEFAULT VALUES without a column list.");
+            }
+
+            var defaultRow = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            FireTriggers(tableName, TriggerTiming.Before, TriggerEvent.Insert, newRow: defaultRow);
+            table.Insert(defaultRow);
+            FireTriggers(tableName, TriggerTiming.After, TriggerEvent.Insert, newRow: defaultRow);
+            _lastChanges = 1;
+            _totalChanges += 1;
+            int defaultRowIdColumn = -1;
+            for (int i = 0; i < table.ColumnTypes.Count; i++)
+            {
+                if (table.ColumnTypes[i] is DataType.Integer or DataType.Long)
+                {
+                    defaultRowIdColumn = i;
+                    break;
+                }
+            }
+
+            if (defaultRowIdColumn >= 0
+                && defaultRow.TryGetValue(table.Columns[defaultRowIdColumn], out var defaultRowId)
+                && defaultRowId is not null and not DBNull)
+            {
+                _lastInsertRowId = Convert.ToInt64(defaultRowId);
+            }
+            else
+            {
+                _lastInsertRowId++;
+            }
+
+            if (returningColumns is not null)
+            {
+                _pendingQueryResults = ProjectReturningRows(
+                    [new Dictionary<string, object>(defaultRow, StringComparer.OrdinalIgnoreCase)],
+                    returningColumns);
+            }
+
+            wal?.Log(sqlWithoutReturning);
+            return;
+        }
+
         var sourceRows = ReadInsertSourceRows(restTrimmed, withExecutor);
         if (sourceRows is not null)
         {
@@ -1554,6 +1625,9 @@ public partial class SqlParser
         else if (selectCode.Contains("COUNT(", StringComparison.OrdinalIgnoreCase) ||
                  selectCode.Contains("SUM(", StringComparison.OrdinalIgnoreCase) ||
                  selectCode.Contains("AVG(", StringComparison.OrdinalIgnoreCase) ||
+                 // total() inside an expression (typeof(total(n))) was not routed: only a bare item starting with
+                 // TOTAL( went to the AST path, so the statement came back as the scanned rows.
+                 selectCode.Contains("TOTAL(", StringComparison.OrdinalIgnoreCase) ||
                  HasMinMaxAggregate(selectCode) ||
                  GroupsWithoutAggregateItems(parts, fromIdx, selectCode))
             return ExecuteAggregateQuery(selectClause, parts);
@@ -6344,7 +6418,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             case "AVG":
                 return values.Count == 0
                     ? null
-                    : values.Average(value => value is double d ? d : Convert.ToDouble(value, CultureInfo.InvariantCulture));
+                    : values.Average(value => value is double d ? d : SqlScalarExpression.ToReal(value));
             case "MIN":
                 return values.Count == 0 ? null : values.Aggregate(static (left, right) => CompareValues(left, right) <= 0 ? left : right);
             case "MAX":
@@ -6377,9 +6451,16 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                     total += d;
                     allIntegral = false;
                     break;
+                case string text when long.TryParse(text.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var parsedInteger):
+                    // Text that parses fully as an integer sums as an integer ('2' + 3 is 5); '2.0', '2e0' and '12abc'
+                    // are reals, matching SQLite's numeric affinity.
+                    total += parsedInteger;
+                    break;
                 default:
+                    // SQLite coerces a non-numeric value by its numeric prefix: '12abc' is 12 and 'abc' is 0.
+                    // Convert.ToDouble threw a FormatException on any text that did not parse.
                     allIntegral = false;
-                    total += Convert.ToDouble(value, CultureInfo.InvariantCulture);
+                    total += SqlScalarExpression.ToReal(value);
                     break;
             }
         }

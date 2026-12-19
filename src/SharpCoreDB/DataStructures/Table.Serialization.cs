@@ -1826,7 +1826,7 @@ public partial class Table
     {
         for (int i = 0; i < Columns.Count; i++)
         {
-            if (IsAuto[i] && (ColumnTypes[i] == DataType.Integer || ColumnTypes[i] == DataType.Long))
+            if (IsGeneratedColumn(i) && (ColumnTypes[i] == DataType.Integer || ColumnTypes[i] == DataType.Long))
             {
                 // If counter already exists in metadata, skip (already initialized)
                 if (AutoIncrementCounters.ContainsKey(i))
@@ -1862,6 +1862,52 @@ public partial class Table
                 // Initialize counter to max + 1 (so next insert gets max+1)
                 AutoIncrementCounters[i] = maxValue;
                 _autoIncrementCounters.TryAdd(i, maxValue);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Keeps the generator above an explicit key a row already carries, as SQLite's rowid does: inserting
+    /// <c>id = 10</c> and then omitting the key gave 1 instead of continuing at 11.
+    /// </summary>
+    /// <param name="columnIndex">The generated column's ordinal.</param>
+    /// <param name="value">The explicit value the row carried.</param>
+    private void ObserveGeneratedValue(int columnIndex, long value)
+    {
+        if (!this.IsGeneratedColumn(columnIndex))
+        {
+            return;
+        }
+
+        long lastUsed = GetAutoIncrementLastUsed(columnIndex) ?? 0;
+        if (value <= lastUsed)
+        {
+            return;
+        }
+
+        this.AutoIncrementCounters[columnIndex] = value;
+        this._autoIncrementCounters[columnIndex] = value;
+    }
+
+    /// <summary>Observes the explicit keys a validated row carries for every generated column.</summary>
+    /// <param name="row">The validated row.</param>
+    private void ObserveExplicitGeneratedValues(Dictionary<string, object> row)
+    {
+        for (int i = 0; i < this.Columns.Count; i++)
+        {
+            if (!this.IsGeneratedColumn(i) || !row.TryGetValue(this.Columns[i], out var value))
+            {
+                continue;
+            }
+
+            switch (value)
+            {
+                case int explicitInt:
+                    ObserveGeneratedValue(i, explicitInt);
+                    break;
+                case long explicitLong:
+                    ObserveGeneratedValue(i, explicitLong);
+                    break;
             }
         }
     }

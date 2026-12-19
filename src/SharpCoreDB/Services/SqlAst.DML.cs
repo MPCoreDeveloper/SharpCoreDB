@@ -125,6 +125,12 @@ public class InsertNode : SqlNode
     public SelectNode? SelectStatement { get; set; }
 
     /// <summary>
+    /// Gets or sets a value indicating whether the statement is <c>INSERT INTO t DEFAULT VALUES</c>: one row built
+    /// from the column defaults and the generated primary key.
+    /// </summary>
+    public bool DefaultValues { get; set; }
+
+    /// <summary>
     /// Gets or sets the RETURNING column list.
     /// When set, the DML statement returns affected rows projected through these columns.
     /// </summary>
