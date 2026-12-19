@@ -33,6 +33,39 @@ public partial class Table
             return UpdateAffectedCount(where, updates);
         }
 
+        return UpdateComputed(() => ResolveUpdateRows(where), updates, computed);
+    }
+
+    /// <inheritdoc />
+    public int UpdateAffectedCount(
+        Func<Dictionary<string, object>, bool> rowPredicate,
+        Dictionary<string, object> updates,
+        IReadOnlyList<KeyValuePair<string, Func<Dictionary<string, object>, object?>>> computed)
+    {
+        ArgumentNullException.ThrowIfNull(rowPredicate);
+        ArgumentNullException.ThrowIfNull(updates);
+        ArgumentNullException.ThrowIfNull(computed);
+        if (computed.Count == 0)
+        {
+            return UpdateAffectedCount(rowPredicate, updates);
+        }
+
+        return UpdateComputed(() => ResolveUpdateRows(rowPredicate), updates, computed);
+    }
+
+    /// <summary>
+    /// Computes every matched row's SET values, validates them all, then writes them: the shared body of the WHERE-text
+    /// and predicate overloads.
+    /// </summary>
+    /// <param name="resolveRows">Resolves the matched rows with their storage positions, under the write lock.</param>
+    /// <param name="updates">The SET values that are the same for every row.</param>
+    /// <param name="computed">The SET columns whose value is computed from the row.</param>
+    /// <returns>The number of affected rows.</returns>
+    private int UpdateComputed(
+        Func<List<(long Position, Dictionary<string, object> Row)>> resolveRows,
+        Dictionary<string, object> updates,
+        IReadOnlyList<KeyValuePair<string, Func<Dictionary<string, object>, object?>>> computed)
+    {
         if (this.isReadOnly) throw new ReadOnlyDatabaseException("Cannot update in readonly mode");
 
         this.rwLock.EnterWriteLock();
@@ -41,7 +74,7 @@ public partial class Table
             var engine = GetOrCreateStorageEngine();
             EnsureAllRegisteredIndexesLoaded();
 
-            var rows = ResolveUpdateRows(where);
+            var rows = resolveRows();
             var rowUpdates = new List<Dictionary<string, object>>(rows.Count);
             foreach (var (_, row) in rows)
             {

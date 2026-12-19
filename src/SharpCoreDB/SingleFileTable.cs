@@ -660,13 +660,45 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             return UpdateAffectedCount(where, updates);
         }
 
-        EnsureCacheLoaded();
-
         var condition = where?.Trim();
         if (condition is not null && condition.StartsWith(WhereKeywordPrefix, StringComparison.OrdinalIgnoreCase))
         {
             condition = condition[6..].Trim();
         }
+
+        return UpdateComputed(
+            string.IsNullOrWhiteSpace(condition) ? static _ => true : row => EvaluateCondition(row, condition),
+            updates,
+            computed);
+    }
+
+    /// <inheritdoc />
+    public int UpdateAffectedCount(
+        Func<Dictionary<string, object>, bool> rowPredicate,
+        Dictionary<string, object> updates,
+        IReadOnlyList<KeyValuePair<string, Func<Dictionary<string, object>, object?>>> computed)
+    {
+        ArgumentNullException.ThrowIfNull(rowPredicate);
+        ArgumentNullException.ThrowIfNull(updates);
+        ArgumentNullException.ThrowIfNull(computed);
+        if (computed.Count == 0)
+        {
+            return UpdateAffectedCount(rowPredicate, updates);
+        }
+
+        return UpdateComputed(rowPredicate, updates, computed);
+    }
+
+    /// <summary>
+    /// Computes every matched row's SET values, checks them, then writes them: the shared body of the WHERE-text and
+    /// predicate overloads.
+    /// </summary>
+    private int UpdateComputed(
+        Func<Dictionary<string, object>, bool> rowPredicate,
+        Dictionary<string, object> updates,
+        IReadOnlyList<KeyValuePair<string, Func<Dictionary<string, object>, object?>>> computed)
+    {
+        EnsureCacheLoaded();
 
         bool updatesTouchPk = UpdatesTouchKeyColumn(updates.Keys.Concat(computed.Select(c => c.Key)));
 
@@ -677,7 +709,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             var matched = new List<(Dictionary<string, object> Row, Dictionary<string, object> Values)>();
             foreach (var row in _rowCache)
             {
-                if (!string.IsNullOrWhiteSpace(condition) && !EvaluateCondition(row, condition))
+                if (!rowPredicate(row))
                 {
                     continue;
                 }
@@ -825,8 +857,6 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// <inheritdoc />
     public List<Dictionary<string, object>> DeleteAffectedRows(string? where)
     {
-        EnsureCacheLoaded();
-
         // Strip leading WHERE keyword if present
         var condition = where?.Trim();
         if (condition is not null && condition.StartsWith(WhereKeywordPrefix, StringComparison.OrdinalIgnoreCase))
@@ -834,17 +864,28 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             condition = condition[6..].Trim();
         }
 
+        return DeleteMatching(string.IsNullOrWhiteSpace(condition) ? null : row => EvaluateCondition(row, condition));
+    }
+
+    /// <inheritdoc />
+    public List<Dictionary<string, object>> DeleteAffectedRows(Func<Dictionary<string, object>, bool> rowPredicate)
+    {
+        ArgumentNullException.ThrowIfNull(rowPredicate);
+        return DeleteMatching(rowPredicate);
+    }
+
+    /// <summary>Deletes the cached rows <paramref name="rowPredicate"/> matches (every row when null) and returns them.</summary>
+    private List<Dictionary<string, object>> DeleteMatching(Func<Dictionary<string, object>, bool>? rowPredicate)
+    {
+        EnsureCacheLoaded();
+
         lock (_tableLock)
         {
-            List<Dictionary<string, object>> toDelete;
-            if (string.IsNullOrWhiteSpace(condition))
-            {
-                toDelete = [.. _rowCache];
-            }
-            else
-            {
-                toDelete = _rowCache.Where(row => EvaluateCondition(row, condition)).ToList();
-            }
+            // Every match is found before the first row is removed, so a predicate that reads the table (a subquery)
+            // sees it as it was before the statement.
+            List<Dictionary<string, object>> toDelete = rowPredicate is null
+                ? [.. _rowCache]
+                : [.. _rowCache.Where(rowPredicate)];
 
             if (toDelete.Count > 0)
             {

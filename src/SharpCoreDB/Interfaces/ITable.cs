@@ -342,6 +342,25 @@ public interface ITable
             : throw new NotSupportedException($"{GetType().Name} does not support an UPDATE whose SET value is an expression.");
 
     /// <summary>
+    /// Updates the rows for which <paramref name="rowPredicate"/> is true, with SET values computed per row, and returns
+    /// the number of affected rows: the predicate form of the overload above, for an UPDATE whose WHERE or SET value holds
+    /// a subquery, which the AST evaluator answers per row. The default implementation throws
+    /// <see cref="NotSupportedException"/> when a value is computed; <see cref="DataStructures.Table"/> and
+    /// <see cref="SingleFileTable"/> implement it.
+    /// </summary>
+    /// <param name="rowPredicate">The predicate a row must satisfy.</param>
+    /// <param name="updates">The SET values that are the same for every row.</param>
+    /// <param name="computed">The SET columns whose value is computed from the row, with the function computing it.</param>
+    /// <returns>The number of affected rows.</returns>
+    int UpdateAffectedCount(
+        Func<Dictionary<string, object>, bool> rowPredicate,
+        Dictionary<string, object> updates,
+        IReadOnlyList<KeyValuePair<string, Func<Dictionary<string, object>, object?>>> computed) =>
+        computed.Count == 0
+            ? UpdateAffectedCount(rowPredicate, updates)
+            : throw new NotSupportedException($"{GetType().Name} does not support an UPDATE whose SET value is an expression.");
+
+    /// <summary>
     /// Deletes rows from the table.
     /// </summary>
     /// <param name="where">The where clause string.</param>
@@ -362,6 +381,17 @@ public interface ITable
         Delete(where);
         return rows;
     }
+
+    /// <summary>
+    /// Deletes the rows for which <paramref name="rowPredicate"/> is true and returns them (pre-delete values): the
+    /// predicate form, for a DELETE whose WHERE holds a subquery, which the AST evaluator answers per row. The default
+    /// implementation throws <see cref="NotSupportedException"/>; <see cref="DataStructures.Table"/> and
+    /// <see cref="SingleFileTable"/> implement it.
+    /// </summary>
+    /// <param name="rowPredicate">The predicate a row must satisfy.</param>
+    /// <returns>The rows that were deleted (pre-delete values).</returns>
+    List<Dictionary<string, object>> DeleteAffectedRows(Func<Dictionary<string, object>, bool> rowPredicate) =>
+        throw new NotSupportedException($"{GetType().Name} does not support a DELETE through a row predicate.");
 
     /// <summary>
     /// Finds a single row by primary key value, bypassing SQL parsing.
