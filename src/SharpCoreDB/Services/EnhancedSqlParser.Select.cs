@@ -1004,37 +1004,8 @@ public partial class EnhancedSqlParser
 
         try
         {
-            // Check for subquery
-            if (MatchToken("("))
-            {
-                node.Subquery = ParseSubquerySelect();
-                if (!MatchToken(")"))
-                    RecordError("Expected ) after subquery");
-            }
-            else
-            {
-                var tableName = ConsumeIdentifier();
-                if (tableName is null)
-                {
-                    RecordError(expectTableAfterFrom ? "Expected table name after FROM" : "Expected table name in JOIN");
-                    node.TableName = "";
-                }
-                else
-                {
-                    node.TableName = tableName;
-                }
-            }
-
-            // Parse alias
-            if (MatchKeyword("AS"))
-                node.Alias = ConsumeIdentifier();
-            else
-            {
-                // Implicit alias
-                var nextKeyword = PeekKeyword();
-                if (nextKeyword is not null && !IsReservedKeyword(nextKeyword))
-                    node.Alias = ConsumeIdentifier();
-            }
+            ParseTableSource(node, expectTableAfterFrom);
+            ParseTableAlias(node);
         }
         catch (Exception ex)
         {
@@ -1042,6 +1013,47 @@ public partial class EnhancedSqlParser
         }
 
         return node;
+    }
+
+    /// <summary>Parses the table name or derived table of a table reference into <paramref name="node"/>.</summary>
+    /// <param name="node">The source being built.</param>
+    /// <param name="expectTableAfterFrom">Whether the missing-name error uses the wording for the first source after FROM.</param>
+    private void ParseTableSource(FromNode node, bool expectTableAfterFrom)
+    {
+        if (MatchToken("("))
+        {
+            node.Subquery = ParseSubquerySelect();
+            if (!MatchToken(")"))
+                RecordError("Expected ) after subquery");
+            return;
+        }
+
+        var tableName = ConsumeIdentifier();
+        if (tableName is null)
+        {
+            RecordError(expectTableAfterFrom ? "Expected table name after FROM" : "Expected table name in JOIN");
+            node.TableName = "";
+        }
+        else
+        {
+            node.TableName = tableName;
+        }
+    }
+
+    /// <summary>Parses the optional alias of a table reference (<c>AS name</c> or a bare word that is not a clause keyword).</summary>
+    /// <param name="node">The source being built.</param>
+    private void ParseTableAlias(FromNode node)
+    {
+        if (MatchKeyword("AS"))
+        {
+            node.Alias = ConsumeIdentifier();
+            return;
+        }
+
+        // Implicit alias
+        var nextKeyword = PeekKeyword();
+        if (nextKeyword is not null && !IsReservedKeyword(nextKeyword))
+            node.Alias = ConsumeIdentifier();
     }
 
     private JoinNode.JoinType? ParseJoinType()
