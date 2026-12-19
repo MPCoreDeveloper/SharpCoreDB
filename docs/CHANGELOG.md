@@ -65,7 +65,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and procedures) and lists triggers in its `sqlite_master` (`type = 'trigger'`). The test-suite workarounds the static
   registry required are gone: `SqlParser.ClearAllTriggersForTesting()` (five test classes) and the
   `SerialTriggerTests` serialization collection; `MultiRowInsertBatchingTests` now pins the trigger gate with a real
-  trigger. `TriggerScopeAndPersistenceTests`: 9 cases on directory and single-file storage.
+  trigger, and the single-file allocation canary that pinned the ignored `CREATE TRIGGER` fast path
+  (`SingleFileQueryAllocationTests`) was retired with that path. `TriggerScopeAndPersistenceTests`: 9 cases on
+  directory and single-file storage.
 - **Directory-mode DDL resolves quoted identifiers like `CREATE TABLE` does — and `DROP TABLE IF EXISTS "t"` drops the
   table instead of silently leaving it in place (issue #778).** `DROP TABLE`, `DROP INDEX`, `CREATE INDEX` and
   `ALTER TABLE` took the whitespace-split token verbatim, so `DROP TABLE "t"`, `[t]` and `` `t` `` missed the bare-name
