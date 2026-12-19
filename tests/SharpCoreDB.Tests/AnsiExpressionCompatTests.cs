@@ -168,8 +168,6 @@ public sealed class AnsiExpressionCompatTests : IDisposable
     {
         string[] refused =
         [
-            "SELECT (5 & 3) AS v",
-            "SELECT ('a' = 'A' COLLATE NOCASE) AS v",
             "SELECT ('abc' ILIKE 'a%') AS v",
             "SELECT GETDATE() AS v",
             "SELECT 'abc' SIMILAR TO 'a.c' AS v",

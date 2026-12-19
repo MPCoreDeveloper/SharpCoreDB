@@ -571,12 +571,16 @@ public partial class SqlParser
         if (this.isReadOnly) throw new ReadOnlyDatabaseException("Cannot insert in readonly mode");
         _lastChanges = 0;
         var returningColumns = TryExtractReturningColumns(sql, out var sqlWithoutReturning);
+        // SQLite's trailing upsert clause (ON CONFLICT [(columns)] DO NOTHING | DO UPDATE SET … [WHERE …]); the
+        // statement is parsed without it so the VALUES/SELECT source reads clean. The AST parser already read the
+        // clause but no execution path applied it (the insert raised its key violation).
+        var onConflictClause = TryReadInsertOnConflictClause(sqlWithoutReturning, out var sqlWithoutOnConflict);
 
         // The object name is read as an identifier token, not as "everything up to the next space": a statement
         // may be laid out with newlines or tabs (linq2db's SQLite dialect, DbUp and most pretty-printers emit
         // INSERT INTO\n\t[table]\n(\n\t…\n)), and a bare space scan then takes the first space *inside a string
         // literal* as the end of the table name.
-        var insertSql = sqlWithoutReturning.AsSpan();
+        var insertSql = sqlWithoutOnConflict.AsSpan();
         if (!SqlIdentifierScanner.TryFindInsertTarget(insertSql, out var tableStart, out var tableEnd))
         {
             throw new InvalidOperationException($"Unrecognised INSERT statement: {sql}");
@@ -625,9 +629,9 @@ public partial class SqlParser
                     }
                 }
                 FireTriggers(tableName, TriggerTiming.Before, TriggerEvent.Insert, newRow: newRow);
-                if (ApplyInsertConflictPolicy(table, newRow, conflictPolicy))
+                if (ApplyInsertConflictPolicies(tableName, table, newRow, conflictPolicy, onConflictClause))
                 {
-                    continue; // OR IGNORE skipped the row: it conflicts with one already stored
+                    continue; // OR IGNORE / ON CONFLICT DO NOTHING skipped the row; DO UPDATE updated the stored one
                 }
 
                 table.Insert(newRow);
@@ -792,6 +796,7 @@ public partial class SqlParser
         // A conflict clause that replaces or skips conflicting rows needs the per-row loop below: the batch core writes
         // the rows as they are and would refuse a conflict instead (or insert the duplicate).
         bool useBatchedInsert = conflictPolicy is not (InsertConflictPolicy.Replace or InsertConflictPolicy.Ignore)
+            && onConflictClause is null
             && allRowValues.Count >= MinRowsForBatchedInsert
             && (tableAsTable is { CanUseBatchedInsert: true } || table is SingleFileTable)
             && !HasTriggersFor(tableName, TriggerEvent.Insert);
@@ -811,9 +816,9 @@ public partial class SqlParser
 
             FireTriggers(tableName, TriggerTiming.Before, TriggerEvent.Insert, newRow: row);
 
-            if (ApplyInsertConflictPolicy(table, row, conflictPolicy))
+            if (ApplyInsertConflictPolicies(tableName, table, row, conflictPolicy, onConflictClause))
             {
-                continue; // OR IGNORE skipped the row: it conflicts with one already stored
+                continue; // OR IGNORE / ON CONFLICT DO NOTHING skipped the row; DO UPDATE updated the stored one
             }
 
             table.Insert(row);
@@ -1918,7 +1923,7 @@ public partial class SqlParser
 
             // CURRENT_TIMESTAMP, CURRENT_DATE and CURRENT_TIME are expressions with none of these characters: read as
             // columns they were "no such column: current_timestamp" whenever the statement had a FROM.
-            hasExpression |= text.AsSpan().IndexOfAny("()'+-/%|=<>~*") >= 0 || IsCurrentTimeKeyword(text);
+            hasExpression |= text.AsSpan().IndexOfAny("()'+-/%|=<>~*&|") >= 0 || IsCurrentTimeKeyword(text);
         }
 
         return hasExpression ? SelectListShape.WithExpressions : SelectListShape.Columns;
@@ -2004,7 +2009,9 @@ public partial class SqlParser
         var word = item.AsSpan(0, end);
         return word.Equals("CURRENT_TIMESTAMP", StringComparison.OrdinalIgnoreCase) ||
                word.Equals("CURRENT_DATE", StringComparison.OrdinalIgnoreCase) ||
-               word.Equals("CURRENT_TIME", StringComparison.OrdinalIgnoreCase);
+               word.Equals("CURRENT_TIME", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("LOCALTIMESTAMP", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("LOCALTIME", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -6672,6 +6679,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             // CEIL, FLOOR, MOD, POW, SQRT, CHAR, UNICODE, UNHEX and the scalar MIN and MAX are the shared evaluator's, below,
             // so both paths agree.
             "RANDOM" => (object?)Random.Shared.NextInt64(),
+            // COLLATE NOCASE wraps an operand in the AST parser; its value is the operand's (the comparison reads it).
+            "NOCASE" => args.Length == 1 ? args[0] : null,
             // NULL for a function another path answers (an aggregate here is the caller's); refused when none does.
             _ => SqlScalarExpression.TryInvokeScalarFunction(name, args, out var shared) ? shared
                 : SqlFunctionNames.IsKnown(name) ? null
@@ -6743,6 +6752,12 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// </summary>
     private object? EvaluateBinaryValueExpression(BinaryExpressionNode binary, Dictionary<string, object> row)
     {
+        if (binary.Operator is "IS TRUE" or "IS NOT TRUE" or "IS FALSE" or "IS NOT FALSE" or "IS UNKNOWN" or "IS NOT UNKNOWN")
+        {
+            var truthValue = binary.Left is null ? null : EvaluateExpression(binary.Left, row);
+            return IsTruthPredicate(binary.Operator, truthValue) ? 1L : 0L;
+        }
+
         if (binary.Operator is "IS DISTINCT FROM" or "IS NOT DISTINCT FROM")
         {
             var distinctLeft = binary.Left is null ? null : EvaluateExpression(binary.Left, row);
@@ -6753,8 +6768,15 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
         if (binary.Operator is "=" or "!=" or "<>" or "<" or "<=" or ">" or ">=")
         {
-            if (binary.Left is null || binary.Right is null
-                || !SqlScalarExpression.TryCompare(EvaluateExpression(binary.Left, row), EvaluateExpression(binary.Right, row), out var c))
+            if (binary.Left is null || binary.Right is null)
+            {
+                return null;
+            }
+
+            var leftValue = EvaluateExpression(binary.Left, row);
+            var rightValue = EvaluateExpression(binary.Right, row);
+            bool noCase = IsNoCaseOperand(binary.Left) || IsNoCaseOperand(binary.Right);
+            if (!SqlScalarExpression.TryCompareCollated(leftValue, rightValue, noCase, out var c))
             {
                 return null;
             }
@@ -6771,9 +6793,9 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             return holds ? 1L : 0L;
         }
 
-        // Arithmetic and concatenation, by the shared evaluator's rules: an integer stays an integer, / between two
-        // integers truncates, and NULL in either operand is NULL.
-        if (binary.Operator is "+" or "-" or "*" or "/" or "%" or "||")
+        // Arithmetic, bitwise operators and concatenation, by the shared evaluator's rules: an integer stays an
+        // integer, / between two integers truncates, and NULL in either operand is NULL.
+        if (binary.Operator is "+" or "-" or "*" or "/" or "%" or "||" or "&" or "|" or "<<" or ">>")
         {
             return SqlScalarExpression.EvaluateBinary(
                 binary.Operator,
@@ -6940,7 +6962,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
                 // The IS-predicates are never unknown: they are the way a statement tests for NULL.
                 if (op is "IS NULL" or "IS NOT NULL" or "IS SOME" or "IS NOT SOME" or "IS NONE" or "IS NOT NONE"
-                    or "IS DISTINCT FROM" or "IS NOT DISTINCT FROM")
+                    or "IS DISTINCT FROM" or "IS NOT DISTINCT FROM"
+                    or "IS TRUE" or "IS NOT TRUE" or "IS FALSE" or "IS NOT FALSE" or "IS UNKNOWN" or "IS NOT UNKNOWN")
                 {
                     return EvaluateBinaryExpression(binary, row);
                 }
@@ -7023,14 +7046,21 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             return false;
         }
 
+        // A COLLATE NOCASE operand compares text case-insensitively; the shared comparison decides text vs numeric.
+        bool noCase = IsNoCaseOperand(binary.Left) || IsNoCaseOperand(binary.Right);
+        int? collated = noCase && leftValue is not (null or DBNull) && rightValue is not (null or DBNull) &&
+                        SqlScalarExpression.TryCompareCollated(leftValue, rightValue, noCase: true, out var collatedCompare)
+            ? collatedCompare
+            : null;
+
         return op switch
         {
-            "=" or "==" => SqlParser.AreValuesEqual(leftValue, rightValue),
-            "!=" or "<>" => !SqlParser.AreValuesEqual(leftValue, rightValue),
-            ">" => CompareValues(leftValue, rightValue) > 0,
-            ">=" => CompareValues(leftValue, rightValue) >= 0,
-            "<" => CompareValues(leftValue, rightValue) < 0,
-            "<=" => CompareValues(leftValue, rightValue) <= 0,
+            "=" or "==" => collated is { } equal ? equal == 0 : SqlParser.AreValuesEqual(leftValue, rightValue),
+            "!=" or "<>" => collated is { } notEqual ? notEqual != 0 : !SqlParser.AreValuesEqual(leftValue, rightValue),
+            ">" => (collated ?? CompareValues(leftValue, rightValue)) > 0,
+            ">=" => (collated ?? CompareValues(leftValue, rightValue)) >= 0,
+            "<" => (collated ?? CompareValues(leftValue, rightValue)) < 0,
+            "<=" => (collated ?? CompareValues(leftValue, rightValue)) <= 0,
             "LIKE" => leftValue?.ToString() is string ls && rightValue?.ToString() is string rp && SqlLike(ls, rp),
             "NOT LIKE" => !(leftValue?.ToString() is string nls && rightValue?.ToString() is string nrp && SqlLike(nls, nrp)),
             "GLOB" => leftValue?.ToString() is string gs && rightValue?.ToString() is string gp && SqlGlob(gs, gp),
@@ -7051,7 +7081,38 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             // ANSI SQL: NULL is a value here (NULL IS DISTINCT FROM NULL is false, NULL IS DISTINCT FROM 1 is true).
             "IS DISTINCT FROM" => ValuesDistinct(leftValue, rightValue),
             "IS NOT DISTINCT FROM" => !ValuesDistinct(leftValue, rightValue),
+            // SQL standard / SQLite: x IS [NOT] TRUE | FALSE | UNKNOWN — never UNKNOWN.
+            "IS TRUE" => IsTruthPredicate("IS TRUE", leftValue),
+            "IS NOT TRUE" => IsTruthPredicate("IS NOT TRUE", leftValue),
+            "IS FALSE" => IsTruthPredicate("IS FALSE", leftValue),
+            "IS NOT FALSE" => IsTruthPredicate("IS NOT FALSE", leftValue),
+            "IS UNKNOWN" => IsTruthPredicate("IS UNKNOWN", leftValue),
+            "IS NOT UNKNOWN" => IsTruthPredicate("IS NOT UNKNOWN", leftValue),
             _ => throw new NotSupportedException($"Operator '{binary.Operator}' is not supported in AST WHERE evaluation.")
+        };
+    }
+
+    /// <summary>Whether a comparison operand is the parser's <c>COLLATE NOCASE</c> wrapper node.</summary>
+    private static bool IsNoCaseOperand(ExpressionNode? node)
+        => node is FunctionCallNode { FunctionName: var name } && name.Equals("NOCASE", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// SQL's <c>IS [NOT] TRUE | FALSE | UNKNOWN</c>: never UNKNOWN. Truth is SQLite's numeric truth (text converts by
+    /// its numeric prefix, so <c>'1'</c> is true while <c>'x'</c> and <c>''</c> are false), NULL is UNKNOWN.
+    /// </summary>
+    private static bool IsTruthPredicate(string op, object? value)
+    {
+        bool isNull = value is null or DBNull;
+        bool truthy = !isNull && SqlScalarExpression.ToReal(value) != 0d;
+        return op switch
+        {
+            "IS TRUE" => truthy,
+            "IS NOT TRUE" => !truthy,
+            "IS FALSE" => !isNull && !truthy,
+            "IS NOT FALSE" => isNull || truthy,
+            "IS UNKNOWN" => isNull,
+            "IS NOT UNKNOWN" => !isNull,
+            _ => false,
         };
     }
 

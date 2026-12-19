@@ -59,7 +59,7 @@ internal static class SqlScalarExpression
         "DATE", "TIME", "DATETIME", "JULIANDAY", "UNIXEPOCH", "STRFTIME",
         "CEIL", "CEILING", "FLOOR", "MOD", "POW", "POWER", "SQRT", "CHAR", "UNICODE", "UNHEX", "GLOB", "LIKE",
         "CHANGES", "TOTAL_CHANGES", "LAST_INSERT_ROWID", "HEX", "ZEROBLOB", "PRINTF", "FORMAT",
-        "CHARACTER_LENGTH", "CHAR_LENGTH", "LEN", "OCTET_LENGTH", "BIT_LENGTH", "EXTRACT",
+        "CHARACTER_LENGTH", "CHAR_LENGTH", "LEN", "OCTET_LENGTH", "BIT_LENGTH", "EXTRACT", "CONCAT_WS", "BITNOT",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -524,7 +524,8 @@ internal static class SqlScalarExpression
             return false;
         }
 
-        if (condition.Contains("CURRENT_", StringComparison.OrdinalIgnoreCase))
+        if (condition.Contains("CURRENT_", StringComparison.OrdinalIgnoreCase) ||
+            condition.Contains("LOCALTIME", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
@@ -545,10 +546,13 @@ internal static class SqlScalarExpression
                 continue;
             }
 
-            if (c is '(' or '+' or '-' or '*' or '/' or '%' or '|' ||
+            if (c is '(' or '+' or '-' or '*' or '/' or '%' or '|' or '&' or '~' ||
                 (c == '=' && i + 1 < condition.Length && condition[i + 1] == '=') ||
+                ((c is '<' or '>') && i + 1 < condition.Length && condition[i + 1] == c) ||
                 IsWordAt(condition, i, "BETWEEN") || IsWordAt(condition, i, "NULL") ||
-                IsWordAt(condition, i, "DISTINCT") || IsWordAt(condition, i, "SYMMETRIC"))
+                IsWordAt(condition, i, "DISTINCT") || IsWordAt(condition, i, "SYMMETRIC") ||
+                IsWordAt(condition, i, "COLLATE") || IsWordAt(condition, i, "TRUE") ||
+                IsWordAt(condition, i, "FALSE") || IsWordAt(condition, i, "UNKNOWN"))
             {
                 return true;
             }
@@ -730,6 +734,17 @@ internal static class SqlScalarExpression
     }
 
     /// <summary>
+    /// <c>operand COLLATE name</c>: carries a comparison collation. <c>NOCASE</c> makes the comparison the operand
+    /// takes part in compare text case-insensitively; the value itself is unchanged.
+    /// </summary>
+    private sealed class Collate(Node operand, string name) : Node
+    {
+        public Node Operand { get; } = operand;
+        public string Name { get; } = name;
+        public bool NoCase { get; } = name.Equals("NOCASE", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// <c>CASE [operand] WHEN … THEN … [ELSE …] END</c>. Without an operand the first WHEN that is true is taken; with one,
     /// the first WHEN equal to it (a NULL equals nothing). No match and no ELSE is NULL.
     /// </summary>
@@ -780,7 +795,7 @@ internal static class SqlScalarExpression
     {
         private static readonly (string Symbol, int Precedence)[] TwoCharacterOperators =
         [
-            ("||", 5), ("<=", 2), (">=", 2), ("==", 1), ("!=", 1), ("<>", 1),
+            ("||", 7), ("<<", 4), (">>", 4), ("<=", 3), (">=", 3), ("==", 2), ("!=", 2), ("<>", 2),
         ];
 
         private int _pos;
@@ -902,8 +917,9 @@ internal static class SqlScalarExpression
                 return (null, 0);
             }
 
-            // SQLite precedence, tightest first: ||, then * / %, then + -, then < <= > >=, then = == != <>. A
-            // comparison is an expression (1, 0 or NULL), so iif(id = 1, 'y', 'n') and SELECT id = 1 parse.
+            // SQLite precedence, tightest first: ||, then * / %, then + -, then & | << >>, then < <= > >=, then
+            // = == != <>. A comparison is an expression (1, 0 or NULL), so iif(id = 1, 'y', 'n') and SELECT id = 1
+            // parse; the bitwise operators bind tighter than comparisons and looser than + -.
             var rest = text.AsSpan(_pos);
             foreach (var (symbol, precedence) in TwoCharacterOperators)
             {
@@ -915,10 +931,11 @@ internal static class SqlScalarExpression
 
             return text[_pos] switch
             {
-                '*' or '/' or '%' => (text[_pos].ToString(), 4),
-                '+' or '-' => (text[_pos].ToString(), 3),
-                '<' or '>' => (text[_pos].ToString(), 2),
-                '=' => ("=", 1),
+                '*' or '/' or '%' => (text[_pos].ToString(), 6),
+                '+' or '-' => (text[_pos].ToString(), 5),
+                '&' or '|' => (text[_pos].ToString(), 4),
+                '<' or '>' => (text[_pos].ToString(), 3),
+                '=' => ("=", 2),
                 _ => (null, 0),
             };
         }
@@ -944,7 +961,25 @@ internal static class SqlScalarExpression
                 return ParseUnary();
             }
 
-            return ParsePrimary();
+            if (_pos < text.Length && text[_pos] == '~')
+            {
+                // SQLite's unary bitwise NOT: ~5 is -6 and ~NULL is NULL.
+                _pos++;
+                return new Call("BITNOT", [ParseUnary()]);
+            }
+
+            var primary = ParsePrimary();
+            while (true)
+            {
+                SkipWhitespace();
+                if (!ReadKeyword("COLLATE"))
+                {
+                    return primary;
+                }
+
+                var (collation, _) = ReadIdentifier();
+                primary = new Collate(primary, collation);
+            }
         }
 
         private Node ParsePrimary()
@@ -1028,10 +1063,12 @@ internal static class SqlScalarExpression
                     case "FALSE":
                         return new Literal(0L);
                     case "CURRENT_TIMESTAMP":
+                    case "LOCALTIMESTAMP":
                         return new Call("DATETIME", [new Literal("now")]);
                     case "CURRENT_DATE":
                         return new Call("DATE", [new Literal("now")]);
                     case "CURRENT_TIME":
+                    case "LOCALTIME":
                         return new Call("TIME", [new Literal("now")]);
                 }
 
@@ -1594,7 +1631,8 @@ internal static class SqlScalarExpression
         Column column => ResolveColumn(row, column),
         Call call => InvokeFunction(call, row),
         Cast cast => CastValue(Eval(cast.Operand, row), cast.TypeName),
-        Binary binary => EvalBinary(binary.Op, Eval(binary.Left, row), Eval(binary.Right, row)),
+        Binary binary => EvalBinaryNode(binary, row),
+        Collate collate => Eval(collate.Operand, row),
         Negate negate => EvalBinary("-", 0L, Eval(negate.Operand, row)),
         CaseExpression caseExpression => EvalCase(caseExpression, row),
         Predicate predicate => predicate.Condition.Evaluate(row) switch
@@ -1605,6 +1643,75 @@ internal static class SqlScalarExpression
         },
         _ => null,
     };
+
+    /// <summary>
+    /// Evaluates a binary node, honouring a <c>COLLATE NOCASE</c> on either operand for the comparison operators
+    /// (<c>'a' = 'A' COLLATE NOCASE</c> is 1; on an arithmetic operand the collation changes nothing).
+    /// </summary>
+    private static object? EvalBinaryNode(Binary binary, Dictionary<string, object> row)
+    {
+        bool noCase = false;
+        var leftNode = UnwrapCollation(binary.Left, ref noCase);
+        var rightNode = UnwrapCollation(binary.Right, ref noCase);
+        var left = Eval(leftNode, row);
+        var right = Eval(rightNode, row);
+        if (noCase && binary.Op is "=" or "==" or "!=" or "<>" or "<" or "<=" or ">" or ">=")
+        {
+            return EvalCollatedComparison(binary.Op, left, right);
+        }
+
+        return EvalBinary(binary.Op, left, right);
+    }
+
+    private static Node UnwrapCollation(Node node, ref bool noCase)
+    {
+        while (node is Collate collate)
+        {
+            noCase |= collate.NoCase;
+            node = collate.Operand;
+        }
+
+        return node;
+    }
+
+    private static object? EvalCollatedComparison(string op, object? left, object? right)
+    {
+        left = Normalize(left);
+        right = Normalize(right);
+        if (left is null || right is null || !TryCompareCollated(left, right, noCase: true, out var c))
+        {
+            return null;
+        }
+
+        bool holds = op switch
+        {
+            "=" or "==" => c == 0,
+            "!=" or "<>" => c != 0,
+            "<" => c < 0,
+            "<=" => c <= 0,
+            ">" => c > 0,
+            _ => c >= 0,
+        };
+        return holds ? 1L : 0L;
+    }
+
+    /// <summary>
+    /// Compares two values with a comparison collation: <c>NOCASE</c> compares two text operands case-insensitively
+    /// (every other pair keeps <see cref="TryCompare"/>'s numeric and class rules). Returns <c>false</c> when either
+    /// side is NULL.
+    /// </summary>
+    internal static bool TryCompareCollated(object? left, object? right, bool noCase, out int comparison)
+    {
+        left = Normalize(left);
+        right = Normalize(right);
+        if (noCase && left is string ls && right is string rs)
+        {
+            comparison = Math.Sign(string.Compare(ls, rs, StringComparison.OrdinalIgnoreCase));
+            return true;
+        }
+
+        return TryCompare(left, right, out comparison);
+    }
 
     private static object? EvalCase(CaseExpression caseExpression, Dictionary<string, object> row)
     {
@@ -1861,6 +1968,44 @@ internal static class SqlScalarExpression
                 };
             }
 
+            case "CONCAT_WS":
+            {
+                // SQLite 3.44+: the first argument is the separator (NULL gives NULL); NULL and empty strings among
+                // the values are skipped, so concat_ws('-', 'a', '', 'b') is 'a-b' and concat_ws('-', '', '') is ''.
+                if (a.Length < 2 || Arg(0) is null)
+                {
+                    return null;
+                }
+
+                var separator = ToText(Arg(0));
+                var builder = new StringBuilder();
+                bool first = true;
+                for (int i = 1; i < a.Length; i++)
+                {
+                    if (a[i] is null)
+                    {
+                        continue;
+                    }
+
+                    var text = ToText(a[i]);
+                    if (text.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    if (!first)
+                    {
+                        builder.Append(separator);
+                    }
+
+                    builder.Append(text);
+                    first = false;
+                }
+
+                return builder.ToString();
+            }
+            case "BITNOT":
+                return Arg(0) is null ? null : ~ToInteger(Arg(0));
             case "SUBSTR" or "SUBSTRING":
                 if (a.Length is < 2 or > 3 || Arg(0) is null || Arg(1) is null || (a.Length == 3 && Arg(2) is null))
                 {
@@ -2169,6 +2314,20 @@ internal static class SqlScalarExpression
             return ToText(left) + ToText(right);
         }
 
+        // SQLite's bitwise operators: operands convert to integers (5.9 & 3 is 1); NULL answered above.
+        if (op is "&" or "|" or "<<" or ">>")
+        {
+            long bitLeft = ToInteger(left);
+            long bitRight = ToInteger(right);
+            return op switch
+            {
+                "&" => bitLeft & bitRight,
+                "|" => bitLeft | bitRight,
+                "<<" => ShiftLeft(bitLeft, bitRight),
+                _ => ShiftRight(bitLeft, bitRight),
+            };
+        }
+
         if (op is "=" or "==" or "!=" or "<>" or "<" or "<=" or ">" or ">=")
         {
             // As a WHERE compares (CompareCondition), as an integer: SQLite's 1 for true and 0 for false.
@@ -2215,6 +2374,34 @@ internal static class SqlScalarExpression
             "%" => rd == 0 ? null : (double)((long)ld % (long)rd),
             _ => null,
         };
+    }
+
+    /// <summary>
+    /// SQLite's <c>&lt;&lt;</c>: a shift of 64 or more is 0, and a negative count shifts right instead
+    /// (<c>8 &lt;&lt; -1</c> is 4).
+    /// </summary>
+    private static long ShiftLeft(long value, long count)
+    {
+        if (count < 0)
+        {
+            return ShiftRight(value, count == long.MinValue ? 64 : -count);
+        }
+
+        return count >= 64 ? 0L : value << (int)count;
+    }
+
+    /// <summary>
+    /// SQLite's <c>&gt;&gt;</c>: an arithmetic shift (a negative value keeps its sign, <c>-1 &gt;&gt; 64</c> is -1),
+    /// a shift of 64 or more saturates, and a negative count shifts left instead (<c>8 &gt;&gt; -1</c> is 16).
+    /// </summary>
+    private static long ShiftRight(long value, long count)
+    {
+        if (count < 0)
+        {
+            return ShiftLeft(value, count == long.MinValue ? 64 : -count);
+        }
+
+        return count >= 64 ? (value < 0 ? -1L : 0L) : value >> (int)count;
     }
 
     // ── Values: numbers, truth, comparison ──────────────────────────────────────────────────────
@@ -2500,11 +2687,11 @@ internal static class SqlScalarExpression
         public override bool? Evaluate(Dictionary<string, object> row) => !inner.Evaluate(row);
     }
 
-    private sealed class CompareCondition(string op, Node left, Node right) : Condition
+    private sealed class CompareCondition(string op, Node left, Node right, bool noCase = false) : Condition
     {
         public override bool? Evaluate(Dictionary<string, object> row)
         {
-            if (!TryCompare(Eval(left, row), Eval(right, row), out var c))
+            if (!TryCompareCollated(Eval(left, row), Eval(right, row), noCase, out var c))
             {
                 return null;
             }
@@ -2531,6 +2718,26 @@ internal static class SqlScalarExpression
             var r = Eval(right, row);
             bool same = l is null || r is null ? l is null && r is null : TryCompare(l, r, out var c) && c == 0;
             return negated ? !same : same;
+        }
+    }
+
+    /// <summary>
+    /// <c>x IS [NOT] TRUE | FALSE | UNKNOWN</c> (SQL standard, SQLite): never UNKNOWN. <c>IS TRUE</c> holds when
+    /// <paramref name="operand"/> is non-NULL and truthy, <c>IS FALSE</c> when it is non-NULL and not truthy,
+    /// <c>IS UNKNOWN</c> when it is NULL. <c>negated</c> is the <c>IS NOT</c> form.
+    /// </summary>
+    private sealed class TruthValueCondition(Node operand, string kind, bool negated) : Condition
+    {
+        public override bool? Evaluate(Dictionary<string, object> row)
+        {
+            var value = Eval(operand, row);
+            bool holds = kind switch
+            {
+                "TRUE" => IsTrue(value) == true,
+                "FALSE" => IsTrue(value) == false,
+                _ => value is null,
+            };
+            return negated ? !holds : holds;
         }
     }
 
@@ -2837,6 +3044,18 @@ internal static class SqlScalarExpression
                     return distinctLeft is null || distinctRight is null ? null : new DistinctCondition(distinctLeft, distinctRight, negated);
                 }
 
+                // SQL standard / SQLite: x IS [NOT] TRUE | FALSE | UNKNOWN — never UNKNOWN. (StartsWithKeyword
+                // requires a trailing character, so a bare keyword needs the exact-length form.)
+                if (IsTruthKeyword(rest, "TRUE") || IsTruthKeyword(rest, "FALSE") || IsTruthKeyword(rest, "UNKNOWN"))
+                {
+                    var kind = IsTruthKeyword(rest, "TRUE") ? "TRUE"
+                        : IsTruthKeyword(rest, "FALSE") ? "FALSE"
+                        : "UNKNOWN";
+                    var truthOperand = ParseOperand(text[..isAt]);
+                    _needsThisEvaluator = true;
+                    return truthOperand is null ? null : new TruthValueCondition(truthOperand, kind, negated);
+                }
+
                 var left = ParseOperand(text[..isAt]);
                 var right = ParseOperand(rest);
                 return left is null || right is null ? null : new IsCondition(left, right, negated);
@@ -2849,11 +3068,12 @@ internal static class SqlScalarExpression
                 return expression is null ? null : new TruthCondition(expression);
             }
 
-            _needsThisEvaluator |= op == "==";
             var lhs = ParseOperand(text[..at]);
             var rhs = ParseOperand(text[(at + op.Length)..]);
+            bool noCase = lhs is Collate { NoCase: true } || rhs is Collate { NoCase: true };
+            _needsThisEvaluator |= op == "==" || noCase;
             _needsThisEvaluator |= IsNullLiteral(lhs) || IsNullLiteral(rhs);
-            return lhs is null || rhs is null ? null : new CompareCondition(op, lhs, rhs);
+            return lhs is null || rhs is null ? null : new CompareCondition(op, lhs, rhs, noCase);
         }
 
         /// <summary><c>x [NOT] BETWEEN low AND high</c>.</summary>
@@ -3047,6 +3267,11 @@ internal static class SqlScalarExpression
             text.Length > keyword.Length &&
             text.StartsWith(keyword, StringComparison.OrdinalIgnoreCase) &&
             !IsWordChar(text[keyword.Length]);
+
+        /// <summary>A keyword that starts the text and ends a word — the exact-length form of StartsWithKeyword.</summary>
+        private static bool IsTruthKeyword(string text, string keyword) =>
+            text.StartsWith(keyword, StringComparison.OrdinalIgnoreCase) &&
+            (text.Length == keyword.Length || !IsWordChar(text[keyword.Length]));
 
         private static bool EndsWithKeyword(string text, string keyword) =>
             text.Length > keyword.Length &&
