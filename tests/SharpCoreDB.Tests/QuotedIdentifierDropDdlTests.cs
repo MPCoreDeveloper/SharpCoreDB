@@ -305,21 +305,25 @@ public sealed class QuotedIdentifierDropDdlTests : IDisposable
     {
         var db = Open(NewDirectory("trigger_quoted"));
 
-        db.ExecuteSQL("CREATE TABLE \"t\" (id INTEGER PRIMARY KEY, body TEXT)");
-        db.ExecuteSQL("CREATE TRIGGER \"tr one\" BEFORE INSERT ON \"t\" BEGIN UPDATE t SET body = 'fired' WHERE id = 1 END");
+        // The trigger registry is static (process-wide) and a registered trigger fires when ANY database in the
+        // process inserts into a table of its name — so this test's table name is unique. With a generic `t` a
+        // parallel test class inserting into its own `t` fired this trigger and failed on the missing `body` column
+        // (the CI flake on PR #782's ubuntu leg: ParameterLiteralRoundTripTests against a foreign trigger on `t`).
+        db.ExecuteSQL("CREATE TABLE \"trg_target\" (id INTEGER PRIMARY KEY, body TEXT)");
+        db.ExecuteSQL("CREATE TRIGGER \"tr one\" BEFORE INSERT ON \"trg_target\" BEGIN UPDATE trg_target SET body = 'fired' WHERE id = 1 END");
 
         var rows = db.ExecuteQuery("SELECT trigger_name, event_object_table FROM information_schema.triggers WHERE trigger_name = 'tr one'");
         var row = Assert.Single(rows);
         Assert.Equal("tr one", row["trigger_name"]);
-        Assert.Equal("t", row["event_object_table"]);
+        Assert.Equal("trg_target", row["event_object_table"]);
 
         db.ExecuteSQL("DROP TRIGGER \"tr one\"");
         Assert.Empty(db.ExecuteQuery("SELECT trigger_name FROM information_schema.triggers WHERE trigger_name = 'tr one'"));
 
         // Unquoted CREATE, quoted DROP — and the reverse — name the same trigger.
-        db.ExecuteSQL("CREATE TRIGGER tr_two BEFORE INSERT ON t BEGIN UPDATE t SET body = 'x' WHERE id = 1 END");
+        db.ExecuteSQL("CREATE TRIGGER tr_two BEFORE INSERT ON trg_target BEGIN UPDATE trg_target SET body = 'x' WHERE id = 1 END");
         db.ExecuteSQL("DROP TRIGGER \"tr_two\"");
-        db.ExecuteSQL("CREATE TRIGGER \"tr_three\" BEFORE INSERT ON t BEGIN UPDATE t SET body = 'y' WHERE id = 1 END");
+        db.ExecuteSQL("CREATE TRIGGER \"tr_three\" BEFORE INSERT ON trg_target BEGIN UPDATE trg_target SET body = 'y' WHERE id = 1 END");
         db.ExecuteSQL("DROP TRIGGER tr_three");
         db.ExecuteSQL("DROP TRIGGER IF EXISTS \"tr_three\"");
     }
