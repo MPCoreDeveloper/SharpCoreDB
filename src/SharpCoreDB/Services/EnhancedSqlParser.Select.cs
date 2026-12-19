@@ -931,8 +931,12 @@ public partial class EnhancedSqlParser
             // Parse JOINs and comma joins: `FROM a, b` is a join without a condition, as in SQLite. Every join stays a
             // direct child of this FROM node, in FROM order; parsing each joined table through ParseFrom nested the
             // second join under the first, and the executor did not run it.
-            while (ParseFromJoin(node))
+            while (true)
             {
+                if (!ParseFromJoin(node))
+                {
+                    break;
+                }
             }
         }
         catch (Exception ex)
@@ -953,12 +957,27 @@ public partial class EnhancedSqlParser
     {
         if (MatchToken(","))
         {
-            var comma = new JoinNode { Position = _position, Type = JoinNode.JoinType.Cross };
-            comma.Table = ParseTableReference();
-            node.Joins.Add(comma);
+            AddCommaJoin(node);
             return true;
         }
 
+        return ParseKeywordJoin(node);
+    }
+
+    /// <summary>Adds the comma join <c>, table [alias]</c> to <paramref name="node"/>: a join without a condition.</summary>
+    /// <param name="node">The FROM clause being built.</param>
+    private void AddCommaJoin(FromNode node)
+    {
+        var comma = new JoinNode { Position = _position, Type = JoinNode.JoinType.Cross };
+        comma.Table = ParseTableReference();
+        node.Joins.Add(comma);
+    }
+
+    /// <summary>Adds the keyword join at the current position to <paramref name="node"/>; false when no join starts there.</summary>
+    /// <param name="node">The FROM clause being built.</param>
+    /// <returns><see langword="true"/> when a join was added.</returns>
+    private bool ParseKeywordJoin(FromNode node)
+    {
         bool isNatural = MatchKeyword("NATURAL");
         var joinType = ParseJoinType();
         if (joinType is null)

@@ -3396,33 +3396,53 @@ public partial class SqlParser
         if (c == '(')
         {
             depth++;
+            return false;
         }
-        else if (c == ')')
+
+        if (c == ')')
         {
             depth = Math.Max(0, depth - 1);
+            return false;
         }
-        else if (depth == 0 && c == ',')
+
+        if (depth != 0)
+        {
+            return false;
+        }
+
+        if (c == ',')
         {
             nextPosition = position;
             return true;
         }
-        else if (depth == 0 && (char.IsLetter(c) || c == '_'))
+
+        return (char.IsLetter(c) || c == '_') && LegacyOnWordEndsAt(sql, position, end, out nextPosition);
+    }
+
+    /// <summary>
+    /// Steps over the word of a legacy ON condition at <paramref name="position"/> and reports whether it starts the
+    /// join of the next source (which ends the condition).
+    /// </summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="position">The position of the word.</param>
+    /// <param name="end">The end of the FROM clause.</param>
+    /// <param name="nextPosition">The position after the word, or <paramref name="position"/> when a join starts there.</param>
+    /// <returns><see langword="true"/> when the condition ends at <paramref name="position"/>.</returns>
+    private static bool LegacyOnWordEndsAt(string sql, int position, int end, out int nextPosition)
+    {
+        if (LegacyJoinFollows(sql, position, end))
         {
-            int wordEnd = position;
-            while (wordEnd < end && IsLegacyWordCharacter(sql[wordEnd]))
-            {
-                wordEnd++;
-            }
-
-            if (LegacyJoinFollows(sql, position, end))
-            {
-                nextPosition = position;
-                return true;
-            }
-
-            nextPosition = wordEnd;
+            nextPosition = position;
+            return true;
         }
 
+        int wordEnd = position;
+        while (wordEnd < end && IsLegacyWordCharacter(sql[wordEnd]))
+        {
+            wordEnd++;
+        }
+
+        nextPosition = wordEnd;
         return false;
     }
 
