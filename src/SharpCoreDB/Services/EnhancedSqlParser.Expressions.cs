@@ -380,8 +380,8 @@ public partial class EnhancedSqlParser
             return node;
         }
 
-        // Check for subquery
-        if (PeekKeyword()?.ToUpperInvariant() == "SELECT")
+        // Check for subquery (SELECT, or WITH … SELECT)
+        if (IsSubqueryStartKeyword(PeekKeyword()))
         {
             node.Subquery = ParseSubquerySelect();
         }
@@ -409,11 +409,11 @@ public partial class EnhancedSqlParser
             return ParseCaseExpression();
         }
 
-        // ✅ NEW: Check for subquery: ( SELECT ...
+        // ✅ NEW: Check for subquery: ( SELECT ... or ( WITH ... SELECT ...
         if (MatchToken("("))
         {
             var nextKeyword = PeekKeyword();
-            if (nextKeyword?.ToUpperInvariant() == "SELECT")
+            if (IsSubqueryStartKeyword(nextKeyword))
             {
                 // This is a subquery
                 var subquery = ParseSubquerySelect();

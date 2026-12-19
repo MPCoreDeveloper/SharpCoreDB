@@ -275,10 +275,27 @@ public partial class EnhancedSqlParser
     /// <summary>
     /// Parses the SELECT inside a subquery's parentheses. A set operation there (<c>IN (SELECT a FROM t UNION SELECT 9)</c>,
     /// <c>FROM (… UNION …)</c>) was refused at its UNION; it is now read whole and wrapped as <c>SELECT * FROM</c> the
-    /// compound, so every place that holds a subquery's <see cref="SelectNode"/> can hold it.
+    /// compound, so every place that holds a subquery's <see cref="SelectNode"/> can hold it. A WITH clause there
+    /// (<c>FROM (WITH c AS (…) SELECT … FROM c)</c>) is wrapped the same way, through <c>FromNode.WithSubquery</c>.
     /// </summary>
     private SelectNode ParseSubquerySelect()
     {
+        if (PeekKeyword()?.ToUpperInvariant() == "WITH")
+        {
+            var with = (WithNode)ParseWithCte();
+            if (with.OuterQuery is not (SelectNode or SetOperationNode))
+            {
+                RecordError("Expected a SELECT after the WITH clause of a subquery");
+            }
+
+            return new SelectNode
+            {
+                Position = with.Position,
+                Columns = [new ColumnNode { Name = "*", IsWildcard = true }],
+                From = new FromNode { Position = with.Position, WithSubquery = with },
+            };
+        }
+
         var parsed = ParseSelectOrSetOperation();
         if (parsed is not SetOperationNode compound)
         {
@@ -292,6 +309,12 @@ public partial class EnhancedSqlParser
             From = new FromNode { Position = compound.Position, CompoundSubquery = compound },
         };
     }
+
+    /// <summary>Whether <paramref name="keyword"/> starts a query a subquery's parentheses may hold: SELECT or WITH.</summary>
+    /// <param name="keyword">The keyword the parser is positioned on.</param>
+    private static bool IsSubqueryStartKeyword(string? keyword) =>
+        keyword is not null &&
+        (keyword.Equals("SELECT", StringComparison.OrdinalIgnoreCase) || keyword.Equals("WITH", StringComparison.OrdinalIgnoreCase));
 
     private SelectNode ParseSelect(bool stopBeforeOrderBy = false)
     {

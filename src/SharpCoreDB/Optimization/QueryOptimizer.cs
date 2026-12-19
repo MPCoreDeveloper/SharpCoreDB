@@ -61,7 +61,8 @@ public sealed class QueryOptimizer
         bool hasWhere = query.Where is not null;
         bool hasHaving = query.Having is not null;
         bool hasJoins = query.From is not null && query.From.Joins.Count > 0;
-        bool hasSubquery = query.From is not null && (query.From.Subquery is not null || query.From.CompoundSubquery is not null);
+        bool hasSubquery = query.From is not null &&
+            (query.From.Subquery is not null || query.From.CompoundSubquery is not null || query.From.WithSubquery is not null);
 
         // For now, we mark pushdown/reorder flags as simple heuristics
         bool predicatesPushed = hasWhere || hasHaving; // pushdown planned

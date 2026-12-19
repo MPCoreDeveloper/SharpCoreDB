@@ -71,7 +71,9 @@ public sealed partial class SqlToStringVisitor
     /// <inheritdoc/>
     protected override string VisitFromCore(FromNode node)
     {
-        var from = node.CompoundSubquery is not null
+        var from = node.WithSubquery is not null
+            ? $"({RenderWith(node.WithSubquery)})"
+            : node.CompoundSubquery is not null
             ? $"({node.CompoundSubquery.Accept(this)})"
             : node.Subquery is not null // ✅ C# 15: is not null pattern
             ? $"({node.Subquery.Accept(this)})"
@@ -82,6 +84,22 @@ public sealed partial class SqlToStringVisitor
 
         var joins = node.Joins.Select(j => j.Accept(this));
         return string.Join(" ", [from, .. joins]); // ✅ C# 15: Collection expression + spread operator
+    }
+
+    /// <summary>Renders a WITH clause read as a derived table: <c>WITH [RECURSIVE] name [(cols)] AS (query), … outer</c>.</summary>
+    /// <param name="with">The clause.</param>
+    /// <returns>The clause as SQL.</returns>
+    private string RenderWith(WithNode with)
+    {
+        var ctes = with.CommonTableExpressions.Select(cte =>
+        {
+            var columns = cte.ColumnNames.Count > 0
+                ? $"{_dialect.QuoteIdentifier(cte.Name)}({string.Join(", ", cte.ColumnNames.Select(_dialect.QuoteIdentifier))})"
+                : _dialect.QuoteIdentifier(cte.Name);
+            return $"{columns} AS ({cte.Query.Accept(this)})";
+        });
+
+        return $"WITH {(with.IsRecursive ? "RECURSIVE " : string.Empty)}{string.Join(", ", ctes)} {with.OuterQuery.Accept(this)}";
     }
 
     /// <inheritdoc/>

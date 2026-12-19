@@ -4554,7 +4554,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// </summary>
     private bool IsUncorrelated(SelectNode query)
     {
-        if (query.From is not { Subquery: null, CompoundSubquery: null } from || query.GraphRag is not null)
+        if (query.From is not { Subquery: null, CompoundSubquery: null, WithSubquery: null } from || query.GraphRag is not null)
         {
             return false;
         }
@@ -4562,7 +4562,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         var scope = new InnerScope();
         foreach (var source in from.Joins.Select(static join => join.Table).Prepend(from))
         {
-            if (source.Subquery is not null || source.CompoundSubquery is not null || !AddSourceColumns(source.TableName, scope.Columns))
+            if (source.Subquery is not null || source.CompoundSubquery is not null || source.WithSubquery is not null || !AddSourceColumns(source.TableName, scope.Columns))
             {
                 return false;
             }
@@ -4661,7 +4661,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     private AutoIndexPlan? BuildAutoIndexPlan(SelectNode query, ExpressionNode condition)
     {
         if (query.GraphRag is not null ||
-            query.From is not { Subquery: null, CompoundSubquery: null, Joins.Count: 0 } from ||
+            query.From is not { Subquery: null, CompoundSubquery: null, WithSubquery: null, Joins.Count: 0 } from ||
             string.IsNullOrWhiteSpace(from.TableName))
         {
             return null;
@@ -5011,12 +5011,54 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     }
 
     /// <summary>
+    /// Executes the WITH clause of a subquery (<c>(WITH c AS (…) SELECT …)</c>): its CTEs are evaluated into the
+    /// subquery's own scope — they may shadow an enclosing statement's CTE of the same name, and the enclosing binding
+    /// is back once the subquery has answered — then the clause's outer query runs, seeing the enclosing row when the
+    /// subquery is correlated.
+    /// </summary>
+    /// <param name="with">The clause.</param>
+    /// <param name="outerRow">The row of the enclosing query, or <see langword="null"/>.</param>
+    /// <returns>The clause's outer query's rows.</returns>
+    private List<Dictionary<string, object>> ExecuteWithSubquery(WithNode with, Dictionary<string, object>? outerRow)
+    {
+        List<(string Name, bool Existed, (List<Dictionary<string, object>> Rows, List<string> Columns) Binding)> shadowed = [];
+        foreach (var cte in with.CommonTableExpressions)
+        {
+            bool existed = _commonTables.TryGetValue(cte.Name, out var previous);
+            shadowed.Add((cte.Name, existed, previous));
+            _commonTables.Remove(cte.Name);
+        }
+
+        try
+        {
+            EvaluateCommonTableExpressions(with, outerRow);
+            return ExecuteQuery(with.OuterQuery, outerRow);
+        }
+        finally
+        {
+            foreach (var (name, existed, binding) in shadowed)
+            {
+                if (existed)
+                {
+                    _commonTables[name] = binding;
+                }
+                else
+                {
+                    _commonTables.Remove(name);
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// Evaluates the common table expressions of <paramref name="with"/>, in order, into this executor's scope: a later
     /// CTE and the statement that follows the clause (with its subqueries) read an earlier one by name. Used by
-    /// <see cref="ExecuteWith"/> and by <c>SqlParser</c> for a WITH clause that precedes an INSERT, UPDATE or DELETE.
+    /// <see cref="ExecuteWith"/> and by <c>SqlParser</c> for a WITH clause that precedes an INSERT, UPDATE or DELETE. A
+    /// clause inside a subquery passes the enclosing row, so a correlated CTE reads the outer columns (<see cref="ExecuteWithSubquery"/>).
     /// </summary>
     /// <param name="with">The WITH clause.</param>
-    internal void EvaluateCommonTableExpressions(WithNode with)
+    /// <param name="outerRow">The row of the enclosing query, or <see langword="null"/>.</param>
+    internal void EvaluateCommonTableExpressions(WithNode with, Dictionary<string, object>? outerRow = null)
     {
         ArgumentNullException.ThrowIfNull(with);
 
@@ -5035,17 +5077,19 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             }
             else
             {
-                rows = NameCteColumns(cte, ExecuteQuery(cte.Query));
+                rows = NameCteColumns(cte, ExecuteQuery(cte.Query, outerRow));
             }
 
             _commonTables[cte.Name] = (rows, CteColumns(cte, rows));
         }
     }
 
-    private List<Dictionary<string, object>> ExecuteQuery(SqlNode query) => query switch
+    private List<Dictionary<string, object>> ExecuteQuery(SqlNode query) => ExecuteQuery(query, outerRow: null);
+
+    private List<Dictionary<string, object>> ExecuteQuery(SqlNode query, Dictionary<string, object>? outerRow) => query switch
     {
-        SelectNode select => ExecuteSelect(select),
-        SetOperationNode setOperation => ExecuteSetOperation(setOperation),
+        SelectNode select => ExecuteSelect(select, outerRow),
+        SetOperationNode setOperation => ExecuteSetOperation(setOperation, outerRow),
         _ => throw new InvalidOperationException($"A {query.GetType().Name} is not a query."),
     };
 
@@ -5070,7 +5114,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     private Func<List<Dictionary<string, object>>, List<string>, bool>? OuterLimitReached(SqlNode outer, CommonTableExpressionNode cte)
     {
         if (cte.Query is SetOperationNode { OrderBy.Items.Count: > 0 } ||
-            outer is not SelectNode { Limit: int limit, GraphRag: null, Having: null, From: { Subquery: null, CompoundSubquery: null, Joins.Count: 0 } from } select ||
+            outer is not SelectNode { Limit: int limit, GraphRag: null, Having: null, From: { Subquery: null, CompoundSubquery: null, WithSubquery: null, Joins.Count: 0 } from } select ||
             select.OrderBy is { Items.Count: > 0 } ||
             select.GroupBy is { Columns.Count: > 0 } ||
             !string.Equals(from.TableName, cte.Name, StringComparison.OrdinalIgnoreCase) ||
@@ -5301,6 +5345,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             IReadOnlyList<string>? sourceColumns = source switch
             {
                 { CompoundSubquery: not null } => null,
+                { WithSubquery: not null } => null,
                 { Subquery: { } subquery } when !subquery.Columns.Exists(static c => c.IsWildcard) =>
                     subquery.Columns.ConvertAll(static c => c.Alias ?? c.Name),
                 { Subquery: not null } => null,
@@ -5454,10 +5499,14 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         List<ColumnNode> columns,
         Dictionary<string, object>? outerRow = null)
     {
-        // A SELECT without FROM reads one row, as in SQLite: `SELECT 9` as an arm of a UNION answered nothing.
+        // A SELECT without FROM reads one row, as in SQLite: `SELECT 9` as an arm of a UNION answered nothing. In a
+        // correlated subquery the row carries the enclosing row's columns, so a FROM-less CTE of a subquery
+        // (`(WITH c(v) AS (SELECT id + 10) …)`) — or `(SELECT id + 10)` — reads the outer columns as SQLite does.
         if (from is null)
         {
-            return [new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)];
+            return [outerRow is null
+                ? new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, object>(outerRow, StringComparer.OrdinalIgnoreCase)];
         }
 
         List<Dictionary<string, object>> result;
@@ -5474,28 +5523,26 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             leftNameForTemplate = string.Empty;
             leftDeclaredColumns = result.Count > 0 ? [.. result[0].Keys] : [];
         }
+        else if (from.WithSubquery is not null)
+        {
+            // A WITH clause inside a derived table: its CTEs are in scope for its own query (shadowing an enclosing CTE
+            // of the same name only within it) and its outer query gives the rows.
+            var rows = ExecuteWithSubquery(from.WithSubquery, outerRow);
+            var alias = string.IsNullOrWhiteSpace(from.Alias) ? null : from.Alias;
+            result = alias is null ? rows : QualifyDerivedRows(rows, alias);
+            leftAliasForTemplate = alias ?? string.Empty;
+            leftNameForTemplate = leftAliasForTemplate;
+            leftDeclaredColumns = rows.Count > 0
+                ? [.. rows[0].Keys.Where(static key => !key.Contains('.', StringComparison.Ordinal))]
+                : [];
+        }
         else if (from.Subquery is not null)
         {
             var rows = ExecuteSelect(from.Subquery);
             var alias = string.IsNullOrWhiteSpace(from.Alias) ? null : from.Alias;
 
             // A derived table re-qualifies its own output with its alias, so a qualified reference is an exact key.
-            result = alias is null
-                ? rows
-                : [.. rows.Select(row =>
-                {
-                    var qualified = new Dictionary<string, object>(row.Count * 2, StringComparer.OrdinalIgnoreCase);
-                    foreach (var (key, value) in row)
-                    {
-                        var dot = key.LastIndexOf('.');
-                        var bare = dot >= 0 && dot < key.Length - 1 ? key[(dot + 1)..] : key;
-                        bare = bare.Trim('`', '"', '[', ']');
-                        qualified[$"{alias}.{bare}"] = value;
-                        qualified[bare] = value;
-                    }
-
-                    return qualified;
-                })];
+            result = alias is null ? rows : QualifyDerivedRows(rows, alias);
 
             // The JOINs below are executed for a derived FROM too. This branch used to return here, which dropped the join:
             // `FROM (SELECT …) c0 LEFT JOIN t v` answered with the derived columns only and `v.*` resolved to nothing.
@@ -5590,6 +5637,26 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
         return result;
     }
+
+    /// <summary>A derived table re-qualifies its own output with its alias, so a qualified reference is an exact key.</summary>
+    /// <param name="rows">The derived table's rows.</param>
+    /// <param name="alias">The derived table's alias.</param>
+    /// <returns>The rows carrying <c>alias.column</c> and the bare <c>column</c> for each column.</returns>
+    private static List<Dictionary<string, object>> QualifyDerivedRows(List<Dictionary<string, object>> rows, string alias) =>
+        [.. rows.Select(row =>
+        {
+            var qualified = new Dictionary<string, object>(row.Count * 2, StringComparer.OrdinalIgnoreCase);
+            foreach (var (key, value) in row)
+            {
+                var dot = key.LastIndexOf('.');
+                var bare = dot >= 0 && dot < key.Length - 1 ? key[(dot + 1)..] : key;
+                bare = bare.Trim('`', '"', '[', ']');
+                qualified[$"{alias}.{bare}"] = value;
+                qualified[bare] = value;
+            }
+
+            return qualified;
+        })];
 
     private List<Dictionary<string, object>> ExecuteInnerJoin(
         List<Dictionary<string, object>> left,
