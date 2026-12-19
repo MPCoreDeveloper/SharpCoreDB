@@ -312,6 +312,7 @@ internal static class ParameterBinder
         var positionalPositions = ExtractPositionalParameterPositions(sql);
         if (positionalPositions.Length > 0)
         {
+            ThrowIfTooFewValues(positionalPositions.Length, normalized.Count);
             var orderedValues = new object?[positionalPositions.Length];
 
             // Numeric keys (0..N-1) preferred; otherwise use dictionary order.
@@ -393,7 +394,33 @@ internal static class ParameterBinder
         return occurrences;
     }
 
-    /// <summary>Extracts positions of '?' placeholders from SQL, outside string literals.</summary>
+    /// <summary>
+    /// Refuses a statement whose positional <c>?</c> placeholders outnumber the values supplied, as
+    /// Microsoft.Data.Sqlite does. An unbound <c>?</c> used to run as text, so <c>WHERE a = ?</c> answered no rows
+    /// instead of reporting the missing value; a statement given too few values had the rest filled with NULL.
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <param name="parameters">The values supplied, or <see langword="null"/> when there are none.</param>
+    internal static void ThrowIfPositionalUnbound(string sql, Dictionary<string, object?>? parameters)
+    {
+        if (!sql.Contains('?', StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        ThrowIfTooFewValues(ExtractPositionalParameterPositions(sql).Length, parameters?.Count ?? 0);
+    }
+
+    private static void ThrowIfTooFewValues(int placeholders, int supplied)
+    {
+        if (placeholders > supplied)
+        {
+            throw new ArgumentException(
+                $"Missing required parameter: the statement has {placeholders} '?' placeholder(s) and {supplied} value(s) were supplied.");
+        }
+    }
+
+    /// <summary>Extracts positions of '?' placeholders from SQL, outside string literals and comments.</summary>
     /// <remarks>
     /// The single <c>?</c>-scanner: <see cref="PreparedStatement"/> and the binder both call this one — they used
     /// to carry identical copies, which is how the two could drift apart. Quoted literals are skipped as a whole
@@ -419,6 +446,31 @@ internal static class ParameterBinder
                 }
 
                 i = closing;
+                continue;
+            }
+
+            // A comment is not part of the statement: a '?' in it is no placeholder.
+            if (c == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
+            {
+                int end = sql.IndexOf('\n', i);
+                if (end < 0)
+                {
+                    break;
+                }
+
+                i = end;
+                continue;
+            }
+
+            if (c == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
+            {
+                int end = sql.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                if (end < 0)
+                {
+                    break;
+                }
+
+                i = end + 1;
                 continue;
             }
 

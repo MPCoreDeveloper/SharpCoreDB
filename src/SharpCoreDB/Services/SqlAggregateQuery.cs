@@ -191,7 +191,9 @@ internal sealed class AggregateSelectItem
     /// Names the items as the aggregate path always has, so a caller reading <c>row["sum"]</c> keeps working: an alias
     /// as written, a column by its bare name, COUNT(*) as <paramref name="countStarName"/> and another aggregate by its
     /// function in lower case. A name already taken (<c>SUM(a), SUM(b)</c>, or <c>MIN(x), MIN(y)</c>) falls back to the
-    /// item's text, as SQLite names a column without an alias; it used to overwrite the first.
+    /// item's text, as SQLite names a column without an alias; it used to overwrite the first. The same aggregate written
+    /// again (<c>COUNT(*), COUNT(*)</c>) takes the first one's name with a <c>:1</c>, <c>:2</c> suffix, the rule every
+    /// repeated column name follows; it was named <c>cnt</c> the first time and <c>COUNT(*)</c> the second.
     /// </summary>
     /// <param name="items">The select-list items.</param>
     /// <param name="countStarName">The name of an unaliased COUNT(*).</param>
@@ -204,11 +206,34 @@ internal sealed class AggregateSelectItem
             taken.Add(item.OutputName);
         }
 
+        var firstNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in items.Where(static i => i.Alias is null && i.Aggregate is not null))
         {
-            var name = item.Aggregate == "COUNT" && item.ValueOf is null ? countStarName : item.Aggregate!.ToLowerInvariant();
-            item.OutputName = taken.Add(name) ? name : item.Expression;
+            var spelling = string.Concat(item.Expression.Where(static c => !char.IsWhiteSpace(c)));
+            if (firstNames.TryGetValue(spelling, out var first))
+            {
+                item.OutputName = NextFreeSuffix(first, taken);
+            }
+            else
+            {
+                var name = item.Aggregate == "COUNT" && item.ValueOf is null ? countStarName : item.Aggregate!.ToLowerInvariant();
+                item.OutputName = taken.Add(name) ? name : item.Expression;
+                firstNames[spelling] = item.OutputName;
+            }
+
             taken.Add(item.OutputName);
+        }
+    }
+
+    private static string NextFreeSuffix(string name, HashSet<string> taken)
+    {
+        for (int suffix = 1; ; suffix++)
+        {
+            var candidate = string.Create(CultureInfo.InvariantCulture, $"{name}:{suffix}");
+            if (!taken.Contains(candidate))
+            {
+                return candidate;
+            }
         }
     }
 

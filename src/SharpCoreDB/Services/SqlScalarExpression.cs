@@ -58,7 +58,7 @@ internal static class SqlScalarExpression
         "COALESCE", "IFNULL", "NULLIF", "IIF", "TYPEOF", "ABS", "ROUND", "SIGN", "MIN", "MAX", "QUOTE", "CONCAT",
         "DATE", "TIME", "DATETIME", "JULIANDAY", "UNIXEPOCH", "STRFTIME",
         "CEIL", "CEILING", "FLOOR", "MOD", "POW", "POWER", "SQRT", "CHAR", "UNICODE", "UNHEX", "GLOB", "LIKE",
-        "CHANGES", "TOTAL_CHANGES", "LAST_INSERT_ROWID",
+        "CHANGES", "TOTAL_CHANGES", "LAST_INSERT_ROWID", "HEX", "ZEROBLOB", "PRINTF", "FORMAT",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -430,6 +430,18 @@ internal static class SqlScalarExpression
     }
 
     /// <summary>SQLite's text form of a value (what <c>upper</c>, <c>length</c>, <c>||</c> and CAST AS TEXT see).</summary>
+    /// <summary>SQLite's default limit on the length of a string or blob, in bytes.</summary>
+    private const long MaxBlobLength = 1_000_000_000;
+
+    /// <summary>Refuses a call with the wrong number of arguments, with SQLite's message.</summary>
+    private static void RequireArguments(string name, object?[] args, int count)
+    {
+        if (args.Length != count)
+        {
+            throw new InvalidOperationException($"wrong number of arguments to function {name}()");
+        }
+    }
+
     internal static string ToText(object? value) => value switch
     {
         null or DBNull => string.Empty,
@@ -1542,6 +1554,29 @@ internal static class SqlScalarExpression
                     : Unhex(ToText(Arg(0)), a.Length > 1 ? ToText(Arg(1)) : string.Empty);
             case "QUOTE":
                 return SqlFunctions.Quote(Arg(0));
+            case "HEX":
+                // The bytes of a blob, or of a value's text in UTF-8, as upper-case hex; NULL is ''.
+                RequireArguments("hex", a, 1);
+                return Arg(0) switch
+                {
+                    null => string.Empty,
+                    byte[] bytes => Convert.ToHexString(bytes),
+                    var v => Convert.ToHexString(Encoding.UTF8.GetBytes(ToText(v))),
+                };
+            case "ZEROBLOB":
+            {
+                RequireArguments("zeroblob", a, 1);
+                long size = ToInteger(Arg(0));
+                if (size > MaxBlobLength)
+                {
+                    throw new InvalidOperationException("string or blob too big");
+                }
+
+                return new byte[Math.Max(size, 0)];
+            }
+
+            case "PRINTF" or "FORMAT":
+                return SqlPrintf.Format(a);
             case "GLOB":
                 // glob(pattern, value) is value GLOB pattern: 1 or 0, NULL when either is NULL.
                 return a.Length != 2 || Arg(0) is null || Arg(1) is null
@@ -1770,7 +1805,7 @@ internal static class SqlScalarExpression
         return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : 0L;
     }
 
-    private static long ToInteger(object? value) => ToNumber(value) switch
+    internal static long ToInteger(object? value) => ToNumber(value) switch
     {
         long l => l,
         double d when !double.IsNaN(d) => ClampToLong(d),
@@ -1790,7 +1825,7 @@ internal static class SqlScalarExpression
         return value <= -9.2e18 ? long.MinValue : (long)Math.Truncate(value);
     }
 
-    private static double ToReal(object? value) => ToNumber(value) switch
+    internal static double ToReal(object? value) => ToNumber(value) switch
     {
         long l => l,
         double d => d,
