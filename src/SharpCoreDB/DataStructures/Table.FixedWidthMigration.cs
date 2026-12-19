@@ -120,17 +120,18 @@ public partial class Table
     /// Rewrites every stored record after a schema change (<c>ALTER TABLE ADD/DROP COLUMN</c>) so the file
     /// matches the table's current column set.
     /// <para>
-    /// The fixed-width layout is positional: a record written for two columns cannot be decoded once the
-    /// table has three, and the decoder throws <c>IndexOutOfRangeException</c> on the next read — which is
-    /// what <c>ALTER TABLE t ADD COLUMN b TEXT</c> on a table with rows did before this method existed
-    /// (measured 2026-12-03; a reopen hid it because the load path rebuilds the layout from metadata).
-    /// The caller passes the rows it read <em>before</em> mutating the schema, because they can no longer
-    /// be read afterwards. The records are written to a temp file and swapped in atomically, the same
-    /// pattern as <see cref="MigrateToFixedWidth"/>.
+    /// Both columnar record codecs are positional: a record written for two columns cannot be decoded once the
+    /// table has three. The fixed-width decoder threw <c>IndexOutOfRangeException</c> on the next read, and the
+    /// legacy variable-length decoder — a table without a declared PRIMARY KEY on directory storage — threw
+    /// "Data truncated during deserialization"; a reopen hid the first only because the load path rebuilds the
+    /// layout from metadata (measured 2026-12-03; legacy records stayed broken). The caller passes the rows it
+    /// read <em>before</em> mutating the schema, because they can no longer be read afterwards. Each row is
+    /// serialized with the codec the table uses (<see cref="SerializeRowExact"/>) into a temp file that is
+    /// swapped in atomically, the same pattern as <see cref="MigrateToFixedWidth"/>.
     /// </para>
     /// </summary>
     /// <param name="rowsBeforeSchemaChange">Rows read with the pre-change layout.</param>
-    internal void RewriteFixedWidthRecordsForSchemaChange(List<Dictionary<string, object>> rowsBeforeSchemaChange)
+    internal void RewriteRecordsForSchemaChange(List<Dictionary<string, object>> rowsBeforeSchemaChange)
     {
         ArgumentNullException.ThrowIfNull(rowsBeforeSchemaChange);
 
@@ -138,16 +139,16 @@ public partial class Table
         try
         {
             // A column added by the ALTER has no value in the rows read before it: an auto value, else the declared
-            // DEFAULT, else NULL, as for a column an INSERT leaves out.
+            // DEFAULT, else NULL, as for a column an INSERT leaves out. Resolved per row, because an auto column
+            // generates a value for each row (one value shared by every row made them the same version).
             for (int columnIndex = 0; columnIndex < Columns.Count; columnIndex++)
             {
                 var column = Columns[columnIndex];
-                var value = ResolveAbsentColumnValue(columnIndex);
                 foreach (var row in rowsBeforeSchemaChange)
                 {
                     if (!row.ContainsKey(column))
                     {
-                        row[column] = value;
+                        row[column] = ResolveAbsentColumnValue(columnIndex);
                     }
                 }
             }
@@ -157,7 +158,7 @@ public partial class Table
             var records = new List<byte[]>(rowsBeforeSchemaChange.Count);
             foreach (var row in rowsBeforeSchemaChange)
             {
-                records.Add(SerializeRowFixedWidth(row));
+                records.Add(SerializeRowExact(row));
             }
 
             WriteMigratedRecordsAndSwap(DataFile + ".alter.tmp", records);
@@ -167,6 +168,13 @@ public partial class Table
             if (PrimaryKeyIndex >= 0)
             {
                 RebuildPrimaryKeyIndexFromDisk();
+            }
+
+            // The records were replaced, so every registered hash index holds stale record positions: rebuild them from
+            // the rewritten file, as the layout migrations do.
+            foreach (var col in loadedIndexes.ToList())
+            {
+                RebuildHashIndex(col);
             }
         }
         finally

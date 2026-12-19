@@ -975,19 +975,36 @@ public partial class SqlParser
             var columnDefStr = string.Join(" ", parts.Skip(5));
             var columnDef = ParseColumnDefinitionFromSql(columnDefStr);
 
-            // The fixed-width record layout is positional, so the rows already on disk cannot be decoded once
-            // the column set changes — read them under the current layout first and rewrite afterwards
-            // (issue #546 follow-up: ADD COLUMN left every existing row unreadable until a reopen).
-            var rowsBeforeSchemaChange = table is Table fixedWidthTable && fixedWidthTable.IsFixedWidthRecords
-                ? table.Select()
-                : null;
+            // Both columnar record codecs are positional — the fixed-width layout and the legacy variable-length one —
+            // so the rows already on disk cannot be decoded once the column set changes: read them under the current
+            // layout first and rewrite afterwards (issue #546 follow-up for the fixed-width layout; a table without a
+            // declared PRIMARY KEY keeps the legacy codec, and its old records were left behind, so the next SELECT
+            // failed with "Data truncated during deserialization").
+            // A PK-less table's hidden _rowid is read with the rows: it is the row's identity across the rewrite (the
+            // SELECT path strips it, and re-generating it per absent column gave every row one shared new value, so the
+            // stale-row filter kept only the last row).
+            var rowsBeforeSchemaChange = table is Table shapeTable &&
+                (shapeTable.StorageMode == StorageMode.Columnar || shapeTable.IsFixedWidthRecords)
+                    ? ReadRowsForSchemaChange(shapeTable)
+                    : null;
+
+            // SQLite refuses a NOT NULL column without a default on a table that already holds rows, because the existing
+            // rows would violate it immediately (single-file storage applies the same rule in SingleFileTable.AddColumn).
+            if (rowsBeforeSchemaChange is { Count: > 0 } &&
+                columnDef.IsNotNull &&
+                columnDef.DefaultValue is null &&
+                columnDef.DefaultExpression is null)
+            {
+                throw new InvalidOperationException(
+                    $"Cannot add the NOT NULL column '{columnDef.Name}' to a non-empty table without a default value.");
+            }
 
             // Add column to table
             table.AddColumn(columnDef);
 
             if (rowsBeforeSchemaChange is not null && table is Table reshaped)
             {
-                reshaped.RewriteFixedWidthRecordsForSchemaChange(rowsBeforeSchemaChange);
+                reshaped.RewriteRecordsForSchemaChange(rowsBeforeSchemaChange);
             }
 
             wal?.Log(sql);
@@ -1019,17 +1036,18 @@ public partial class SqlParser
 
             var colName = parts[colPartIndex].Trim('"', '[', ']', '`', '\'');
 
-            // Same positional-layout rule as ADD COLUMN: DROP narrows every record, so the surviving rows
-            // have to be rewritten under the new column set or the next read mis-decodes them.
-            var rowsBeforeDrop = table is Table fixedWidthDropTable && fixedWidthDropTable.IsFixedWidthRecords
-                ? table.Select()
-                : null;
+            // Same positional-layout rule as ADD COLUMN, on both codecs: DROP narrows every record, so the surviving
+            // rows have to be rewritten under the new column set or the next read mis-decodes them.
+            var rowsBeforeDrop = table is Table shapeDropTable &&
+                (shapeDropTable.StorageMode == StorageMode.Columnar || shapeDropTable.IsFixedWidthRecords)
+                    ? ReadRowsForSchemaChange(shapeDropTable)
+                    : null;
 
             table.DropColumn(colName);
 
             if (rowsBeforeDrop is not null && table is Table dropped)
             {
-                dropped.RewriteFixedWidthRecordsForSchemaChange(rowsBeforeDrop);
+                dropped.RewriteRecordsForSchemaChange(rowsBeforeDrop);
             }
 
             wal?.Log(sql);
@@ -1039,6 +1057,17 @@ public partial class SqlParser
             throw new InvalidOperationException($"Unsupported ALTER TABLE operation: {string.Join(" ", parts.Skip(3))}");
         }
     }
+
+    /// <summary>
+    /// Reads the rows of a table before an <c>ALTER TABLE</c> changes its column set, for the record rewrite that
+    /// follows. A table with the hidden <c>_rowid</c> column is read with it, so each row keeps its identity.
+    /// </summary>
+    /// <param name="table">The table, read with its pre-change schema.</param>
+    /// <returns>The rows.</returns>
+    private static List<Dictionary<string, object>> ReadRowsForSchemaChange(Table table) =>
+        table.HasInternalRowId
+            ? table.SelectIncludingRowId(where: null, orderBy: null, asc: true, noEncrypt: false)
+            : table.Select();
 
     /// <summary>
     /// Parses a column definition string into a ColumnDefinition object.

@@ -5,6 +5,37 @@ All notable changes to SharpCoreDB will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **A WITH clause may now precede `INSERT`, `UPDATE` and `DELETE`, as in SQLite.** The parser reads the statement after
+  the CTEs as a DML node and the statement runs through its usual handler with the CTEs in scope, so the statement's
+  subqueries read a CTE by name before a table of the same name (`WITH c AS (SELECT id FROM a WHERE id > 1) DELETE FROM a
+  WHERE id IN (SELECT id FROM c)`); it was refused as `Unsupported SQL statement: WITH before INSERT, UPDATE or DELETE`.
+  A recursive CTE can feed an `INSERT … SELECT`, a bound parameter in the DML part is bound, and `RETURNING` returns its
+  rows. `WithBeforeDmlTests`: 19 statements on directory and single-file storage plus RETURNING, a parameter and an
+  INSERT whose source is itself a WITH.
+- **An automatic index for correlated subqueries, as SQLite's automatic index.** A correlated subquery whose WHERE
+  compares an inner column with the enclosing row (`b.aid = a.id`, `a.id = b.aid`, an unqualified inner column, or an
+  outer expression such as `a.id + 1`, as a top-level AND conjunct) hashes the inner rows on that column once per
+  statement and looks the matching rows up per outer row, instead of comparing every inner row for every outer row — on
+  2,000 rows `UPDATE a SET name = (SELECT v FROM b WHERE b.aid = a.id)` took about 2 s. Keys follow
+  `SqlParser.AreValuesEqual` (numeric values by exact decimal and by text, other values by upper-cased text, NULL never
+  keyed), and OR / inequality conditions keep the general filter. `CorrelatedSubqueryAutoIndexTests` pins the answers on
+  both storages (NULL cases included) and proves the index engages (`AutoIndexLookups`, the inner table read once).
+
+### Fixed
+
+- **`ALTER TABLE … ADD/DROP COLUMN` on directory storage no longer leaves a table unreadable when it keeps the legacy
+  variable-length record layout** (a table without a declared `PRIMARY KEY`). Both columnar codecs are positional and the
+  rows are now rewritten with the table's own codec — the next `SELECT` failed with `Data truncated during
+  deserialization` and the next `INSERT` with `KeyNotFoundException` for the added column, because
+  `Table.AddColumn`/`DropColumn` also kept a stale column-name-to-ordinal cache. The rows are read with their hidden
+  `_rowid` so a row keeps its identity across the rewrite, an absent auto column gets a value per row, registered hash
+  indexes are rebuilt after the rewrite, and adding a `NOT NULL` column without a default to a non-empty table is refused
+  as SQLite and single-file storage refuse it. `AlterTableLegacyLayoutTests`: 6 cases, 5 red before the fix.
+
 ## [2.3.15] - 2026-12-18
 
 > **Milestone: ahead of SQLite on all four CRUD axes of the fair-PK `--pk-default` chart arm for the first

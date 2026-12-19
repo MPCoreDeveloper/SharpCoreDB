@@ -509,6 +509,11 @@ public partial class Table : ITable, IDisposable
         // v2: schema changed — invalidate the cached StructRow schema.
         _cachedVariableSchema = null;
 
+        // The column-name → ordinal cache is keyed by the schema: kept, a row serialized under the new column set threw
+        // KeyNotFoundException for the added column (ComputeExactRowSize), which is what the next INSERT did after
+        // ALTER TABLE … ADD COLUMN on a legacy-layout table.
+        _columnIndexCache = null;
+
         // The fixed-width record layout is positional: a new column changes every record's width, so the
         // cached layout must be recomputed or the next read decodes the old records with the new column
         // list and throws IndexOutOfRangeException (issue #546 follow-up).
@@ -549,9 +554,11 @@ public partial class Table : ITable, IDisposable
         if (PrimaryKeyIndex > idx)
             PrimaryKeyIndex--;
 
-        // A dropped column changes every record's width; the cached positional layout has to go with it.
+        // A dropped column changes every record's width; the cached positional layout and the column-name → ordinal
+        // cache (which would still resolve the dropped column and shift the ones after it) have to go with it.
         _fixedWidthLayout = null;
         _cachedVariableSchema = null;
+        _columnIndexCache = null;
 
         UniqueConstraints.RemoveAll(uc => uc.Any(c => c.Equals(columnName, StringComparison.OrdinalIgnoreCase)));
         ForeignKeys.RemoveAll(fk => fk.ColumnName.Equals(columnName, StringComparison.OrdinalIgnoreCase));
