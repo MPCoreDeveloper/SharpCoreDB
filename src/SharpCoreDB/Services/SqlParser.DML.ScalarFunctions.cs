@@ -41,7 +41,7 @@ public partial class SqlParser
 
             var alias = ExtractAlias(trimmed, out var exprText);
             var outputKey = alias ?? trimmed;
-            row[outputKey] = EvaluateLiteralSelectExpression(exprText) ?? DBNull.Value;
+            ProjectionKeyNameNormalizer.AddColumn(row, outputKey, EvaluateLiteralSelectExpression(exprText) ?? DBNull.Value);
         }
 
         return [row];

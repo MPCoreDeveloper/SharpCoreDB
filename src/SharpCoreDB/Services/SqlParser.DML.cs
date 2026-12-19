@@ -1835,6 +1835,19 @@ public partial class SqlParser
         }
 
         var items = SqlInPredicate.SplitTopLevelComma(clause);
+        if (items.Count > 1 && items.Exists(static item => item.Trim() == "*"))
+        {
+            // `*` beside other items (`SELECT *, id`, `SELECT id, *`) is each of the row's columns in its place. The list
+            // was read as the whole-row form, so the other items were dropped.
+            if (ExpandStar(items, rows[0]) is not { } expanded)
+            {
+                return rows;
+            }
+
+            items = expanded;
+            clause = string.Join(", ", items);
+        }
+
         bool hasExpression = false;
         foreach (var item in items)
         {
@@ -1859,6 +1872,28 @@ public partial class SqlParser
         }
 
         return hasExpression ? ProjectSelectListWithExpressions(rows, items) : ProjectColumns(rows, clause);
+    }
+
+    /// <summary>
+    /// A SELECT list with each bare <c>*</c> replaced by the row's columns, in order. Null when a column name is not a
+    /// plain identifier, which the list could not name back, or when a <c>t.*</c> item is present.
+    /// </summary>
+    /// <param name="items">The SELECT-list items.</param>
+    /// <param name="sampleRow">A scanned row: its keys are the table's columns.</param>
+    private static List<string>? ExpandStar(List<string> items, Dictionary<string, object> sampleRow)
+    {
+        var columns = sampleRow.Keys.Where(static key => !key.Contains('.', StringComparison.Ordinal)).ToList();
+        if (columns.Count == 0 || !columns.TrueForAll(IsPlainIdentifier) ||
+            items.Exists(static item => item.Trim().EndsWith(".*", StringComparison.Ordinal)))
+        {
+            return null;
+        }
+
+        return [.. items.SelectMany(item => item.Trim() == "*" ? columns : [item])];
+
+        static bool IsPlainIdentifier(string name) =>
+            name.Length > 0 && (char.IsLetter(name[0]) || name[0] == '_') &&
+            name.All(static c => char.IsLetterOrDigit(c) || c == '_');
     }
 
     /// <summary>
@@ -1984,7 +2019,7 @@ public partial class SqlParser
             foreach (var (outputName, sourceText, computed) in projections)
             {
                 var value = computed is null ? FindValue(row, sourceText) : SqlScalarExpression.Evaluate(computed, row);
-                projected[outputName] = value ?? DBNull.Value;
+                ProjectionKeyNameNormalizer.AddColumn(projected, outputName, value ?? DBNull.Value);
             }
 
             result.Add(projected);
@@ -2342,13 +2377,14 @@ public partial class SqlParser
 
                 if (expression.Contains(distanceFunction, StringComparison.OrdinalIgnoreCase))
                 {
-                    projected[alias ?? distanceKey] = row.TryGetValue("distance", out var distance)
-                        ? distance
-                        : DBNull.Value;
+                    ProjectionKeyNameNormalizer.AddColumn(
+                        projected,
+                        alias ?? distanceKey,
+                        row.TryGetValue("distance", out var distance) ? distance : DBNull.Value);
                     continue;
                 }
 
-                projected[alias ?? ExtractBareColumn(expression)] = FindValue(row, expression) ?? DBNull.Value;
+                ProjectionKeyNameNormalizer.AddColumn(projected, alias ?? ExtractBareColumn(expression), FindValue(row, expression) ?? DBNull.Value);
             }
 
             result.Add(projected);
@@ -3033,7 +3069,7 @@ public partial class SqlParser
                     {
                         if (key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                         {
-                            projected[key[prefix.Length..]] = value ?? DBNull.Value;
+                            ProjectionKeyNameNormalizer.AddColumn(projected, key[prefix.Length..], value ?? DBNull.Value);
                         }
                     }
 
@@ -3042,7 +3078,7 @@ public partial class SqlParser
 
                 if (computed.TryGetValue(index, out var node))
                 {
-                    projected[bareName] = SqlScalarExpression.Evaluate(node, row) ?? DBNull.Value;
+                    ProjectionKeyNameNormalizer.AddColumn(projected, bareName, SqlScalarExpression.Evaluate(node, row) ?? DBNull.Value);
                     continue;
                 }
 
@@ -3065,7 +3101,7 @@ public partial class SqlParser
                     throw new InvalidOperationException($"no such column: {bareName}");
                 }
 
-                projected[outputName] = val ?? DBNull.Value;
+                ProjectionKeyNameNormalizer.AddColumn(projected, outputName, val ?? DBNull.Value);
             }
 
             result.Add(projected);
@@ -3978,7 +4014,7 @@ public partial class SqlParser
             var result = new Dictionary<string, object>();
             foreach (var item in items)
             {
-                result[item.OutputName] = item.Evaluate(groupRows)!;
+                ProjectionKeyNameNormalizer.AddColumn(result, item.OutputName, item.Evaluate(groupRows)!);
             }
 
             if (having is not null && !HavingMatches(table, having, groupRows, result))
@@ -4272,6 +4308,31 @@ internal static class ProjectionKeyNameNormalizer
         }
 
         return normalizedBaseName;
+    }
+
+    /// <summary>
+    /// Adds a projected column to an output row under <paramref name="name"/>, or, when an earlier column of the row
+    /// already holds that name, under <c>name:1</c>, <c>name:2</c> and so on: the names SQLite gives repeated columns of
+    /// a view or subquery. A row is keyed by name, so the second <c>id</c> of <c>SELECT id, id</c> overwrote the first
+    /// and the result lost a column; the columns stay in order, so a reader by ordinal reads each one.
+    /// </summary>
+    /// <param name="row">The output row being built, columns in SELECT-list order.</param>
+    /// <param name="name">The column's output name.</param>
+    /// <param name="value">The column's value.</param>
+    internal static void AddColumn(Dictionary<string, object> row, string name, object value)
+    {
+        if (row.TryAdd(name, value))
+        {
+            return;
+        }
+
+        for (int suffix = 1; ; suffix++)
+        {
+            if (row.TryAdd(string.Create(CultureInfo.InvariantCulture, $"{name}:{suffix}"), value))
+            {
+                return;
+            }
+        }
     }
 
     internal static string NormalizeIdentifier(string? identifier)
@@ -5740,15 +5801,18 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                     // SELECT * … GROUP BY: one row per group, its values from one of the group's rows, as SQLite answers.
                     foreach (var (key, value) in referenceRow ?? [])
                     {
-                        output[key] = value;
+                        ProjectionKeyNameNormalizer.AddColumn(output, key, value);
                     }
 
                     continue;
                 }
 
-                output[outputNames[i]] = column.AggregateFunction is not null
-                    ? EvaluateAggregate(column, group)
-                    : EvaluateGroupExpression(column, group, referenceRow);
+                ProjectionKeyNameNormalizer.AddColumn(
+                    output,
+                    outputNames[i],
+                    column.AggregateFunction is not null
+                        ? EvaluateAggregate(column, group)
+                        : EvaluateGroupExpression(column, group, referenceRow));
             }
 
             // HAVING keeps a group only when its condition is true. It was parsed and never applied, so every group came
@@ -6181,13 +6245,21 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 && from.Subquery.Columns.Count > 0
                 && !from.Subquery.Columns.Any(static c => c.IsWildcard))
             {
-                var derivedNames = from.Subquery.Columns.Select(static c => c.Alias ?? c.Name).ToList();
+                // A repeated name is the derived table's `name:1`, `name:2` (ProjectionKeyNameNormalizer.AddColumn): read
+                // by its bare name, every repeat answered the first column's value.
+                var seen = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                var derivedNames = from.Subquery.Columns.Select(c =>
+                {
+                    var name = c.Alias ?? c.Name;
+                    var occurrence = seen[name] = seen.GetValueOrDefault(name) + 1;
+                    return (Name: name, Source: occurrence == 1 ? name : string.Create(CultureInfo.InvariantCulture, $"{name}:{occurrence - 1}"));
+                }).ToList();
                 return [.. rows.Select(row =>
                 {
                     var derived = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var name in derivedNames)
+                    foreach (var (name, source) in derivedNames)
                     {
-                        derived[name] = GetValue(row, name);
+                        ProjectionKeyNameNormalizer.AddColumn(derived, name, GetValue(row, source));
                     }
 
                     return derived;
@@ -6247,8 +6319,10 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                         SqlParser.TryEvaluateCurrentTimeKeyword(column.Name, out var keywordValue))
                     {
                         // CURRENT_TIMESTAMP, CURRENT_DATE and CURRENT_TIME are read by the parser as columns.
-                        output[ProjectionKeyNameNormalizer.ResolveOutputName(column.Name, column.TableAlias, column.Alias, outputNameCounts)] =
-                            keywordValue!;
+                        ProjectionKeyNameNormalizer.AddColumn(
+                            output,
+                            ProjectionKeyNameNormalizer.ResolveOutputName(column.Name, column.TableAlias, column.Alias, outputNameCounts),
+                            keywordValue!);
                         continue;
                     }
 
@@ -6275,7 +6349,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                     column.Alias,
                     outputNameCounts);
 
-                output[outputName] = value;
+                ProjectionKeyNameNormalizer.AddColumn(output, outputName, value);
             }
 
             projected.Add(output);
