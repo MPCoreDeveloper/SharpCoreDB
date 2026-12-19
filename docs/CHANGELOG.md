@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **SQLite comparison affinity, storage-class comparisons and the unknown-column WHERE error (issue #788).**
+  - Comparisons apply SQLite's affinity rules: a column's affinity converts the other operand (INTEGER `id = '1'` and
+    `id = '1.0'` match 1, REAL `r = '5.0'` matches 5.0, TEXT `tx = 5` matches '5'), while two operands without
+    affinity — literals, computed expressions, CAST results and function calls — compare by storage class (`'1' = 1`
+    is 0, `'2' < 10` is 0, `10 < '2'` is 1; numbers before text before blobs). Parentheses around a column keep its
+    affinity, and `COLLATE NOCASE` still compares text case-insensitively.
+  - The same rules drive `IN` lists and subqueries, `BETWEEN`, simple `CASE`, `IS`/`IS NOT`/`IS [NOT] DISTINCT FROM,
+    the scalar `MIN`/`MAX` and `NULLIF` (function arguments carry no affinity: `NULLIF('1', 1)` is '1' and
+    `max('1', 1)` is the text '1') on the legacy scalar evaluator, the AST executor, the directory table scan and the
+    single-file scan. The single-file scan also gained the missing REAL/DOUBLE/DECIMAL comparison, so `r = '5.0'`
+    matched no row in single-file storage. The legacy NATURAL/USING join equality is now BINARY and affinity-aware
+    instead of case-insensitive.
+  - A `WHERE` on a column none of the query's sources expose raises SQLite's `no such column: xs` (with `t.xs` when
+    qualified) instead of silently matching no row. Single-table scans validate the parsed condition (`Predicate`
+    and `Condition` nodes expose their column references); the AST executor validates the WHERE against FROM/JOIN
+    tables, CTEs, derived tables and correlated outer rows before filtering.
+  - `SqliteComparisonAffinityTests`: 48 statement cases and 10 unknown-column cases on both storages; every expected
+    value is SQLite 3.49's.
 - **SQLite's CAST to INTEGER, NUMERIC affinity, ASCII-only `upper`/`lower`, `abs()` over text and integer SUM in
   windows and recursive CTEs (issue #788).**
   - `CAST(text AS INTEGER)` reads the integer prefix only: `CAST('1e3' AS INTEGER)` is 1 (was 1000), `'12.9'` is 12,

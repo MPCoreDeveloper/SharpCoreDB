@@ -429,6 +429,16 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
 
         if (simple.WhereColumn is not null)
         {
+            // SQLite refuses a WHERE on a column the table does not have ("no such column: xs"); the fast path
+            // answered no rows instead, indistinguishable from a filter that matched nothing.
+            if (!IsPseudoColumnName(simple.WhereColumn) &&
+                !IsSqlValueKeyword(simple.WhereColumn) &&
+                !TryEvaluateCurrentTimeKeyword(simple.WhereColumn, out _) &&
+                !table.Columns.Any(column => column.Equals(simple.WhereColumn, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new InvalidOperationException($"no such column: {simple.WhereColumn}");
+            }
+
             // B8: direct hash-index point lookup for `WHERE indexed_col = @param|literal`. This
             // skips building a WHERE string and re-parsing it inside SelectInternal — the single
             // biggest overhead difference vs the Direct API (FindByIndex) on point reads.
