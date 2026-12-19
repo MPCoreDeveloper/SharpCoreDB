@@ -924,6 +924,52 @@ public partial class EnhancedSqlParser
 
     private FromNode ParseFrom()
     {
+        var node = ParseTableReference(expectTableAfterFrom: true);
+
+        try
+        {
+            // Parse JOINs and comma joins: `FROM a, b` is a join without a condition, as in SQLite. Every join stays a
+            // direct child of this FROM node, in FROM order; parsing each joined table through ParseFrom nested the
+            // second join under the first, and the executor did not run it.
+            while (true)
+            {
+                if (MatchToken(","))
+                {
+                    var comma = new JoinNode { Position = _position, Type = JoinNode.JoinType.Cross };
+                    comma.Table = ParseTableReference();
+                    node.Joins.Add(comma);
+                    continue;
+                }
+
+                bool isNatural = MatchKeyword("NATURAL");
+                var joinType = ParseJoinType();
+                if (joinType is null)
+                {
+                    if (isNatural)
+                        RecordError("Expected JOIN after NATURAL");
+                    break;
+                }
+
+                var join = ParseJoin(joinType.Value, isNatural);
+                if (join is not null)
+                    node.Joins.Add(join);
+            }
+        }
+        catch (Exception ex)
+        {
+            RecordError($"Error parsing FROM: {ex.Message}");
+        }
+
+        return node;
+    }
+
+    /// <summary>
+    /// Parses one table reference of a FROM clause: a table name or a derived table (a subquery in parentheses), with
+    /// its optional alias. The joins that follow are read by <see cref="ParseFrom"/> itself.
+    /// </summary>
+    /// <param name="expectTableAfterFrom">Whether the missing-name error uses the wording for the first source after FROM.</param>
+    private FromNode ParseTableReference(bool expectTableAfterFrom = false)
+    {
         var node = new FromNode { Position = _position };
 
         try
@@ -940,7 +986,7 @@ public partial class EnhancedSqlParser
                 var tableName = ConsumeIdentifier();
                 if (tableName is null)
                 {
-                    RecordError("Expected table name after FROM");
+                    RecordError(expectTableAfterFrom ? "Expected table name after FROM" : "Expected table name in JOIN");
                     node.TableName = "";
                 }
                 else
@@ -958,18 +1004,6 @@ public partial class EnhancedSqlParser
                 var nextKeyword = PeekKeyword();
                 if (nextKeyword is not null && !IsReservedKeyword(nextKeyword))
                     node.Alias = ConsumeIdentifier();
-            }
-
-            // Parse JOINs
-            while (true)
-            {
-                var joinType = ParseJoinType();
-                if (joinType is null)
-                    break;
-
-                var join = ParseJoin(joinType.Value);
-                if (join is not null)
-                    node.Joins.Add(join);
             }
         }
         catch (Exception ex)
@@ -1028,17 +1062,32 @@ public partial class EnhancedSqlParser
         return null;
     }
 
-    private JoinNode? ParseJoin(JoinNode.JoinType joinType)
+    private JoinNode? ParseJoin(JoinNode.JoinType joinType, bool isNatural = false)
     {
-        var node = new JoinNode { Position = _position, Type = joinType };
+        var node = new JoinNode { Position = _position, Type = joinType, IsNatural = isNatural };
 
         try
         {
-            node.Table = ParseFrom();
+            node.Table = ParseTableReference();
 
-            if (joinType != JoinNode.JoinType.Cross && MatchKeyword("ON"))
+            if (isNatural)
             {
+                // SQLite: "a NATURAL join may not have an ON or USING clause".
+                var next = PeekKeyword();
+                if (next is not null &&
+                    (next.Equals("ON", StringComparison.OrdinalIgnoreCase) || next.Equals("USING", StringComparison.OrdinalIgnoreCase)))
+                {
+                    RecordError("a NATURAL join may not have an ON or USING clause");
+                }
+            }
+            else if (MatchKeyword("ON"))
+            {
+                // SQLite accepts CROSS JOIN … ON as an inner join on that condition.
                 node.OnCondition = ParseExpression();
+            }
+            else if (MatchKeyword("USING"))
+            {
+                node.UsingColumns = ParseJoinUsingColumns();
             }
         }
         catch (Exception ex)
@@ -1047,6 +1096,45 @@ public partial class EnhancedSqlParser
         }
 
         return node;
+    }
+
+    /// <summary>
+    /// Parses the column list of a USING clause, after the USING keyword: <c>USING (col, …)</c>. Each column is matched
+    /// for equality between the two sides of the join by <see cref="JoinColumns"/>.
+    /// </summary>
+    private List<string> ParseJoinUsingColumns()
+    {
+        List<string> columns = [];
+        try
+        {
+            if (!MatchToken("("))
+            {
+                RecordError("Expected ( after USING");
+                return columns;
+            }
+
+            do
+            {
+                var column = ConsumeIdentifier();
+                if (column is null)
+                {
+                    RecordError("Expected a column name in USING");
+                    break;
+                }
+
+                columns.Add(column);
+            }
+            while (MatchToken(","));
+
+            if (!MatchToken(")"))
+                RecordError("Expected ) after USING column list");
+        }
+        catch (Exception ex)
+        {
+            RecordError($"Error parsing USING: {ex.Message}");
+        }
+
+        return columns;
     }
 
     private WhereNode ParseWhere()
