@@ -514,6 +514,9 @@ public partial class Table : ITable, IDisposable
         // list and throws IndexOutOfRangeException (issue #546 follow-up).
         _fixedWidthLayout = null;
 
+        // The name-to-ordinal map the variable-width serializer reads: kept, it knew no ordinal for the new column.
+        _columnIndexCache = null;
+
         // Handle UNIQUE constraint
         if (columnDef.IsUnique)
         {
@@ -549,9 +552,11 @@ public partial class Table : ITable, IDisposable
         if (PrimaryKeyIndex > idx)
             PrimaryKeyIndex--;
 
-        // A dropped column changes every record's width; the cached positional layout has to go with it.
+        // A dropped column changes every record's width; the cached positional layout has to go with it, and so
+        // does the name-to-ordinal map, whose later ordinals moved down by one.
         _fixedWidthLayout = null;
         _cachedVariableSchema = null;
+        _columnIndexCache = null;
 
         UniqueConstraints.RemoveAll(uc => uc.Any(c => c.Equals(columnName, StringComparison.OrdinalIgnoreCase)));
         ForeignKeys.RemoveAll(fk => fk.ColumnName.Equals(columnName, StringComparison.OrdinalIgnoreCase));

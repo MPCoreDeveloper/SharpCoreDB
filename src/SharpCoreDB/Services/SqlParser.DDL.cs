@@ -975,11 +975,12 @@ public partial class SqlParser
             var columnDefStr = string.Join(" ", parts.Skip(5));
             var columnDef = ParseColumnDefinitionFromSql(columnDefStr);
 
-            // The fixed-width record layout is positional, so the rows already on disk cannot be decoded once
-            // the column set changes — read them under the current layout first and rewrite afterwards
-            // (issue #546 follow-up: ADD COLUMN left every existing row unreadable until a reopen).
-            var rowsBeforeSchemaChange = table is Table fixedWidthTable && fixedWidthTable.IsFixedWidthRecords
-                ? table.Select()
+            // Columnar records are positional, so the rows already on disk cannot be decoded once the column set
+            // changes — read them under the current layout first and rewrite afterwards (issue #546 follow-up).
+            // Only fixed-width records were rewritten, so a keyless table, whose records are variable-width, was
+            // unreadable after the ALTER.
+            var rowsBeforeSchemaChange = table is Table columnarTable && columnarTable.RecordsFollowColumnSet
+                ? columnarTable.ReadRowsForSchemaChange()
                 : null;
 
             // Add column to table
@@ -987,7 +988,7 @@ public partial class SqlParser
 
             if (rowsBeforeSchemaChange is not null && table is Table reshaped)
             {
-                reshaped.RewriteFixedWidthRecordsForSchemaChange(rowsBeforeSchemaChange);
+                reshaped.RewriteRecordsForSchemaChange(rowsBeforeSchemaChange);
             }
 
             wal?.Log(sql);
@@ -1021,15 +1022,21 @@ public partial class SqlParser
 
             // Same positional-layout rule as ADD COLUMN: DROP narrows every record, so the surviving rows
             // have to be rewritten under the new column set or the next read mis-decodes them.
-            var rowsBeforeDrop = table is Table fixedWidthDropTable && fixedWidthDropTable.IsFixedWidthRecords
-                ? table.Select()
+            var rowsBeforeDrop = table is Table columnarDropTable && columnarDropTable.RecordsFollowColumnSet
+                ? columnarDropTable.ReadRowsForSchemaChange()
                 : null;
 
             table.DropColumn(colName);
 
             if (rowsBeforeDrop is not null && table is Table dropped)
             {
-                dropped.RewriteFixedWidthRecordsForSchemaChange(rowsBeforeDrop);
+                // The dropped column's value is still in each row read before the drop; it is not written.
+                foreach (var row in rowsBeforeDrop)
+                {
+                    row.Remove(colName);
+                }
+
+                dropped.RewriteRecordsForSchemaChange(rowsBeforeDrop);
             }
 
             wal?.Log(sql);

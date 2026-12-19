@@ -117,20 +117,33 @@ public partial class Table
     }
 
     /// <summary>
+    /// Whether an <c>ALTER TABLE ADD/DROP COLUMN</c> has to rewrite the stored records: both record formats of
+    /// columnar storage are positional (a fixed-width record by slot, a variable-width one value after value).
+    /// </summary>
+    internal bool RecordsFollowColumnSet => _fixedWidthRecords || StorageMode == StorageMode.Columnar;
+
+    /// <summary>
+    /// The rows to carry across a schema change: every current row, with the hidden <c>_rowid</c> of a keyless
+    /// table kept so the rewrite does not hand out new ones.
+    /// </summary>
+    internal List<Dictionary<string, object>> ReadRowsForSchemaChange() =>
+        SelectInternal(null, null, true, false, includeInternalRowId: true);
+
+    /// <summary>
     /// Rewrites every stored record after a schema change (<c>ALTER TABLE ADD/DROP COLUMN</c>) so the file
     /// matches the table's current column set.
     /// <para>
-    /// The fixed-width layout is positional: a record written for two columns cannot be decoded once the
-    /// table has three, and the decoder throws <c>IndexOutOfRangeException</c> on the next read — which is
-    /// what <c>ALTER TABLE t ADD COLUMN b TEXT</c> on a table with rows did before this method existed
-    /// (measured 2026-12-03; a reopen hid it because the load path rebuilds the layout from metadata).
-    /// The caller passes the rows it read <em>before</em> mutating the schema, because they can no longer
-    /// be read afterwards. The records are written to a temp file and swapped in atomically, the same
-    /// pattern as <see cref="MigrateToFixedWidth"/>.
+    /// The records are positional: a record written for two columns cannot be decoded once the table has three.
+    /// For the fixed-width layout the decoder threw <c>IndexOutOfRangeException</c> on the next read (measured
+    /// 2026-12-03); for the variable-width records of a keyless table it threw "Data truncated during
+    /// deserialization", and the next INSERT failed too. The caller passes the rows it read <em>before</em>
+    /// mutating the schema, because they can no longer be read afterwards. The records are written in the
+    /// table's own format to a temp file and swapped in atomically, the same pattern as
+    /// <see cref="MigrateToFixedWidth"/>, and every index is rebuilt over the new record positions.
     /// </para>
     /// </summary>
     /// <param name="rowsBeforeSchemaChange">Rows read with the pre-change layout.</param>
-    internal void RewriteFixedWidthRecordsForSchemaChange(List<Dictionary<string, object>> rowsBeforeSchemaChange)
+    internal void RewriteRecordsForSchemaChange(List<Dictionary<string, object>> rowsBeforeSchemaChange)
     {
         ArgumentNullException.ThrowIfNull(rowsBeforeSchemaChange);
 
@@ -158,17 +171,16 @@ public partial class Table
             var records = new List<byte[]>(rowsBeforeSchemaChange.Count);
             foreach (var row in rowsBeforeSchemaChange)
             {
-                records.Add(SerializeRowFixedWidth(row));
+                records.Add(SerializeRowExact(row));
             }
 
             WriteMigratedRecordsAndSwap(DataFile + ".alter.tmp", records);
 
             Interlocked.Exchange(ref _cachedRowCount, rowsBeforeSchemaChange.Count);
 
-            if (PrimaryKeyIndex >= 0)
-            {
-                RebuildPrimaryKeyIndexFromDisk();
-            }
+            // Every record moved, so the primary key and the hash indexes point at old positions. Only the
+            // primary key was rebuilt.
+            RebuildAllIndexesFromFile();
         }
         finally
         {
