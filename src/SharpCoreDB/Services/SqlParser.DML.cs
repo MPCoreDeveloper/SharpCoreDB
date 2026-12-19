@@ -5755,8 +5755,10 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         {
             columns = new HashSet<string>(commonTable.Columns, StringComparer.OrdinalIgnoreCase);
         }
-        else if (_tables.TryGetValue(source.TableName, out var table))
+        else if (_tables.TryGetValue(source.TableName, out var table) && table is Table or SingleFileTable)
         {
+            // Only the engine's own table implementations expose Columns; a custom ITable (or a strict Moq in a
+            // consumer's tests) is not probed, so validation stays out of its way.
             columns = new HashSet<string>(table.Columns, StringComparer.OrdinalIgnoreCase);
         }
         else
