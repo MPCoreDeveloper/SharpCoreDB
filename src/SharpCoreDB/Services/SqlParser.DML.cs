@@ -4423,7 +4423,9 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
     /// <summary>
     /// Runs a subquery for one outer row: once in all when <see cref="ReadOncePerStatement"/> is set and the
-    /// subquery reads nothing from the outer row, otherwise for this row.
+    /// subquery reads nothing from the outer row, otherwise for this row — from the subquery's automatic index when it
+    /// has one (see <see cref="TryFilterByAutoIndex"/>), which hashes the inner rows once instead of comparing all of
+    /// them for every outer row.
     /// </summary>
     private List<Dictionary<string, object>> ExecuteSubquery(SelectNode query, Dictionary<string, object> outerRow)
     {
@@ -4498,6 +4500,262 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         };
     }
 
+    /// <summary>The automatic index plan of each correlated subquery, by its SELECT node; null when none applies.</summary>
+    private readonly Dictionary<SelectNode, AutoIndexPlan?> _autoIndexPlans = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>
+    /// How many correlated-subquery evaluations were answered from an automatic index (monitoring; the tests prove the
+    /// index is engaged without depending on a timing).
+    /// </summary>
+    internal long AutoIndexLookups { get; private set; }
+
+    /// <summary>
+    /// The automatic index of a correlated subquery: an equality conjunct in its WHERE compares one of the inner source's
+    /// columns with an expression over the enclosing row (<c>inner = outer</c> or <c>outer = inner</c>). The inner rows
+    /// are hashed on that column once and each outer row looks up its matches instead of comparing every inner row —
+    /// SQLite's automatic index for correlated subqueries.
+    /// </summary>
+    private sealed class AutoIndexPlan
+    {
+        /// <summary>Gets the subquery the plan belongs to.</summary>
+        public required SelectNode Query { get; init; }
+
+        /// <summary>Gets the subquery's single source.</summary>
+        public required FromNode From { get; init; }
+
+        /// <summary>Gets the inner column the equality constrains.</summary>
+        public required ColumnReferenceNode InnerColumn { get; init; }
+
+        /// <summary>Gets the expression over the enclosing row the inner column is compared with.</summary>
+        public required ExpressionNode OuterExpression { get; init; }
+
+        /// <summary>Gets or sets the index: each key (<see cref="AutoIndexKeys"/>) to the inner rows that carry it.</summary>
+        public Dictionary<object, List<Dictionary<string, object>>>? Index { get; set; }
+    }
+
+    /// <summary>
+    /// Reads the automatic-index plan out of a correlated subquery's WHERE, or null when none applies: the subquery reads
+    /// one table or CTE (no join, derived table or graph query), and a top-level AND conjunct compares one of the inner
+    /// columns with an expression that names only the enclosing row.
+    /// </summary>
+    /// <param name="query">The subquery.</param>
+    /// <param name="condition">Its WHERE condition.</param>
+    /// <returns>The plan, or <see langword="null"/>.</returns>
+    private AutoIndexPlan? GetAutoIndexPlan(SelectNode query, ExpressionNode condition)
+    {
+        if (_autoIndexPlans.TryGetValue(query, out var cached))
+        {
+            return cached;
+        }
+
+        var plan = BuildAutoIndexPlan(query, condition);
+        _autoIndexPlans[query] = plan;
+        return plan;
+    }
+
+    /// <summary>Detects the automatic-index plan of <paramref name="query"/>; see <see cref="GetAutoIndexPlan"/>.</summary>
+    private AutoIndexPlan? BuildAutoIndexPlan(SelectNode query, ExpressionNode condition)
+    {
+        if (query.GraphRag is not null ||
+            query.From is not { Subquery: null, CompoundSubquery: null, Joins.Count: 0 } from ||
+            string.IsNullOrWhiteSpace(from.TableName))
+        {
+            return null;
+        }
+
+        var innerName = string.IsNullOrWhiteSpace(from.Alias) ? from.TableName : from.Alias;
+        var innerColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!AddSourceColumns(from.TableName, innerColumns))
+        {
+            return null;
+        }
+
+        foreach (var conjunct in AndConjuncts(condition))
+        {
+            if (conjunct is not BinaryExpressionNode { Left: { } left, Right: { } right } comparison ||
+                comparison.Operator is not ("=" or "=="))
+            {
+                continue;
+            }
+
+            if (TryInnerColumn(left, innerName, innerColumns, out var innerColumn) &&
+                IsOuterOnly(right, innerName, innerColumns))
+            {
+                return new AutoIndexPlan { Query = query, From = from, InnerColumn = innerColumn, OuterExpression = right };
+            }
+
+            if (TryInnerColumn(right, innerName, innerColumns, out innerColumn) &&
+                IsOuterOnly(left, innerName, innerColumns))
+            {
+                return new AutoIndexPlan { Query = query, From = from, InnerColumn = innerColumn, OuterExpression = left };
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The top-level AND conjuncts of a condition: what must hold for a row to match, so one of them may drive an index.</summary>
+    private static IEnumerable<ExpressionNode> AndConjuncts(ExpressionNode condition)
+    {
+        var stack = new Stack<ExpressionNode>();
+        stack.Push(condition);
+        while (stack.Count > 0)
+        {
+            var node = stack.Pop();
+            if (node is BinaryExpressionNode { Operator: var op, Left: { } left, Right: { } right } &&
+                op.Equals("AND", StringComparison.OrdinalIgnoreCase))
+            {
+                stack.Push(left);
+                stack.Push(right);
+            }
+            else
+            {
+                yield return node;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="expression"/> is a column of the subquery's own source: qualified by its alias or table
+    /// name, or unqualified and a column of the source (which SQLite resolves to the innermost query first).
+    /// </summary>
+    private static bool TryInnerColumn(
+        ExpressionNode expression, string innerName, HashSet<string> innerColumns, out ColumnReferenceNode column)
+    {
+        if (expression is ColumnReferenceNode reference)
+        {
+            var name = reference.ColumnName.Trim('`', '"', '[', ']');
+            if (string.IsNullOrWhiteSpace(reference.TableAlias)
+                ? innerColumns.Contains(name)
+                : reference.TableAlias.Trim('`', '"', '[', ']').Equals(innerName, StringComparison.OrdinalIgnoreCase))
+            {
+                column = reference;
+                return true;
+            }
+        }
+
+        column = null!;
+        return false;
+    }
+
+    /// <summary>
+    /// Whether an expression names only the enclosing row: no inner column, aggregate, subquery or graph traversal.
+    /// </summary>
+    private static bool IsOuterOnly(ExpressionNode expression, string innerName, HashSet<string> innerColumns) => expression switch
+    {
+        LiteralNode or ParameterNode => true,
+        ColumnReferenceNode column => string.IsNullOrWhiteSpace(column.TableAlias)
+            ? !innerColumns.Contains(column.ColumnName.Trim('`', '"', '[', ']'))
+            : !column.TableAlias.Trim('`', '"', '[', ']').Equals(innerName, StringComparison.OrdinalIgnoreCase),
+        BinaryExpressionNode { Left: { } left, Right: { } right } binary => binary.Operator.ToUpperInvariant() is not ("AND" or "OR") &&
+            IsOuterOnly(left, innerName, innerColumns) && IsOuterOnly(right, innerName, innerColumns),
+        CaseExpressionNode caseNode => IsOuterOnly(caseNode.Operand, innerName, innerColumns) &&
+            IsOuterOnly(caseNode.Else, innerName, innerColumns) &&
+            caseNode.Whens.TrueForAll(when => IsOuterOnly(when.Condition, innerName, innerColumns) && IsOuterOnly(when.Result, innerName, innerColumns)),
+        FunctionCallNode call => !IsAggregateCall(call) && call.Arguments.TrueForAll(argument => IsOuterOnly(argument, innerName, innerColumns)),
+        _ => false,
+    };
+
+    /// <summary>
+    /// The index keys of a value, chosen so that two values <see cref="SqlParser.AreValuesEqual"/> calls equal share a
+    /// key: a numeric value gets its exact decimal key and its text key (a numeric and the text that reads as it compare
+    /// equal through their text), any other value its upper-cased text. A NULL is not keyed: <c>= NULL</c> is never true.
+    /// </summary>
+    /// <param name="value">The value to key.</param>
+    /// <returns>The keys; empty for a NULL.</returns>
+    private static List<object> AutoIndexKeys(object? value)
+    {
+        if (value is null or DBNull)
+        {
+            return [];
+        }
+
+        var keys = new List<object>(2);
+        if (SqlParser.IsNumericTypeForComparison(value))
+        {
+            try
+            {
+                keys.Add(("n", Convert.ToDecimal(value, CultureInfo.InvariantCulture)));
+            }
+            catch (OverflowException)
+            {
+                // NaN, an infinity or out of decimal's range: the text key below still pairs equal values.
+            }
+        }
+
+        var text = Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
+        keys.Add(("s", text.ToUpperInvariant()));
+        return keys;
+    }
+
+    /// <summary>
+    /// Answers a correlated subquery from its automatic index when it has one: the inner rows are hashed on the equality
+    /// conjunct's inner column once per statement, each outer row looks up its candidates, and the subquery's own WHERE
+    /// still decides on those candidates. Returns false (the caller runs the general path) when no plan applies.
+    /// </summary>
+    /// <param name="query">The subquery.</param>
+    /// <param name="condition">Its WHERE condition.</param>
+    /// <param name="outerRow">The enclosing row.</param>
+    /// <param name="rows">The subquery's source rows that satisfy the WHERE, filtered by the index.</param>
+    /// <returns><see langword="true"/> when the index answered; <see langword="false"/> keeps the general filter.</returns>
+    private bool TryFilterByAutoIndex(
+        SelectNode query, ExpressionNode condition, Dictionary<string, object> outerRow, out List<Dictionary<string, object>> rows)
+    {
+        rows = [];
+        var plan = GetAutoIndexPlan(query, condition);
+        if (plan is null)
+        {
+            return false;
+        }
+
+        var outerValue = EvaluateValue(plan.OuterExpression, outerRow);
+        if (outerValue is null or DBNull)
+        {
+            return true; // `= NULL` is never true: the AND cannot hold for any inner row
+        }
+
+        plan.Index ??= BuildAutoIndex(plan);
+        HashSet<Dictionary<string, object>> candidates = new(ReferenceEqualityComparer.Instance);
+        foreach (var key in AutoIndexKeys(outerValue))
+        {
+            if (plan.Index.TryGetValue(key, out var bucket))
+            {
+                foreach (var row in bucket)
+                {
+                    candidates.Add(row);
+                }
+            }
+        }
+
+        AutoIndexLookups++;
+        rows = candidates.Count == 0 ? [] : FilterByWhere([.. candidates], condition, query.From, outerRow);
+        return true;
+    }
+
+    /// <summary>Builds an automatic index: each inner row under every key of the constrained column's value.</summary>
+    /// <param name="plan">The plan.</param>
+    /// <returns>The index.</returns>
+    private Dictionary<object, List<Dictionary<string, object>>> BuildAutoIndex(AutoIndexPlan plan)
+    {
+        var innerRows = ResolveSourceRows(plan.From, plan.Query.Columns, outerRow: null);
+        var index = new Dictionary<object, List<Dictionary<string, object>>>();
+        foreach (var row in innerRows)
+        {
+            var value = GetValue(row, plan.InnerColumn);
+            foreach (var key in AutoIndexKeys(value))
+            {
+                if (!index.TryGetValue(key, out var bucket))
+                {
+                    index[key] = bucket = [];
+                }
+
+                bucket.Add(row);
+            }
+        }
+
+        return index;
+    }
+
     /// <summary>
     /// The rows that satisfy a WHERE condition; in a correlated subquery each row is evaluated together with the outer row.
     /// An unqualified name is the inner row's first, as in SQLite. A qualified one is the outer row's whenever its
@@ -4568,9 +4826,23 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     {
         ArgumentNullException.ThrowIfNull(selectNode);
 
-        var sourceRows = ResolveSourceRows(selectNode.From, selectNode.Columns, outerRow);
+        // A correlated subquery with an equality between an inner column and the enclosing row is answered from its
+        // automatic index (SQLite's automatic index): the inner rows are hashed once and each outer row looks up its
+        // candidates, so a correlated subquery no longer compares every inner row for every outer row.
+        List<Dictionary<string, object>> sourceRows;
+        bool whereApplied = false;
+        if (outerRow is not null && selectNode.Where?.Condition is { } correlatedCondition &&
+            TryFilterByAutoIndex(selectNode, correlatedCondition, outerRow, out var indexedRows))
+        {
+            sourceRows = indexedRows;
+            whereApplied = true;
+        }
+        else
+        {
+            sourceRows = ResolveSourceRows(selectNode.From, selectNode.Columns, outerRow);
+        }
 
-        if (selectNode.Where?.Condition is { } condition)
+        if (!whereApplied && selectNode.Where?.Condition is { } condition)
         {
             sourceRows = FilterByWhere(sourceRows, condition, selectNode.From, outerRow);
         }
