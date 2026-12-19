@@ -688,7 +688,7 @@ internal static class SqlScalarExpression
     internal static IEnumerable<(string? Qualifier, string Name)> ConditionColumnReferences(string condition)
     {
         var compiled = ConditionCompiler.CompileAny(condition);
-        return compiled is null ? [] : compiled.ColumnReferences();
+        return compiled is null ? [] : compiled.ReferencedColumns();
     }
 
     internal static bool AllColumnRefsAreKnown(Node node, Func<string, bool> isColumn) => node switch
@@ -723,71 +723,50 @@ internal static class SqlScalarExpression
     /// <returns>The column references, in reading order.</returns>
     internal static IEnumerable<(string? Qualifier, string Name)> ColumnReferences(Node node)
     {
-        switch (node)
+        var pending = new Stack<Node>();
+        pending.Push(node);
+        while (pending.Count > 0)
         {
-            case Column column:
-                yield return (column.Qualifier, column.Name);
-                break;
-            case Call call:
-                foreach (var argument in call.Args)
-                {
-                    foreach (var reference in ColumnReferences(argument))
+            switch (pending.Pop())
+            {
+                case Column column:
+                    yield return (column.Qualifier, column.Name);
+                    break;
+                case Call call:
+                    for (int i = call.Args.Length - 1; i >= 0; i--)
+                    {
+                        pending.Push(call.Args[i]);
+                    }
+
+                    break;
+                case Cast cast:
+                    pending.Push(cast.Operand);
+                    break;
+                case Binary binary:
+                    pending.Push(binary.Right);
+                    pending.Push(binary.Left);
+                    break;
+                case Negate negate:
+                    pending.Push(negate.Operand);
+                    break;
+                case Collate collate:
+                    pending.Push(collate.Operand);
+                    break;
+                case CaseExpression caseExpression:
+                    foreach (var part in caseExpression.Parts().Reverse())
+                    {
+                        pending.Push(part);
+                    }
+
+                    break;
+                case Predicate predicate:
+                    foreach (var reference in predicate.Condition.ReferencedColumns())
                     {
                         yield return reference;
                     }
-                }
 
-                break;
-            case Cast cast:
-                foreach (var reference in ColumnReferences(cast.Operand))
-                {
-                    yield return reference;
-                }
-
-                break;
-            case Binary binary:
-                foreach (var reference in ColumnReferences(binary.Left))
-                {
-                    yield return reference;
-                }
-
-                foreach (var reference in ColumnReferences(binary.Right))
-                {
-                    yield return reference;
-                }
-
-                break;
-            case Negate negate:
-                foreach (var reference in ColumnReferences(negate.Operand))
-                {
-                    yield return reference;
-                }
-
-                break;
-            case Collate collate:
-                foreach (var reference in ColumnReferences(collate.Operand))
-                {
-                    yield return reference;
-                }
-
-                break;
-            case CaseExpression caseExpression:
-                foreach (var part in caseExpression.Parts())
-                {
-                    foreach (var reference in ColumnReferences(part))
-                    {
-                        yield return reference;
-                    }
-                }
-
-                break;
-            case Predicate predicate:
-                foreach (var reference in predicate.Condition.ColumnReferences())
-                {
-                    yield return reference;
-                }
-
-                break;
+                    break;
+            }
         }
     }
 
@@ -2975,7 +2954,12 @@ internal static class SqlScalarExpression
             return TryParseWellFormedNumber(text, out var number) ? number : value;
         }
 
-        return value is byte[] ? value : IsNumeric(value) ? NormalizeNumeric(value) : value;
+        if (value is byte[] || !IsNumeric(value))
+        {
+            return value;
+        }
+
+        return NormalizeNumeric(value);
     }
 
     /// <summary>SQLite's TEXT affinity on a comparison operand: a number or boolean becomes its text form, a blob stays a blob.</summary>
@@ -3149,7 +3133,7 @@ internal static class SqlScalarExpression
         public abstract bool? Evaluate(Dictionary<string, object> row);
 
         /// <summary>The column references this condition reads, for the unknown-column check.</summary>
-        public virtual IEnumerable<(string? Qualifier, string Name)> ColumnReferences() => [];
+        public virtual IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() => [];
     }
 
     private static IEnumerable<(string? Qualifier, string Name)> NodeColumns(Node? node) =>
@@ -3157,8 +3141,8 @@ internal static class SqlScalarExpression
 
     private sealed class AndCondition(Condition[] parts) : Condition
     {
-        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() =>
-            parts.SelectMany(static part => part.ColumnReferences());
+        public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() =>
+            parts.SelectMany(static part => part.ReferencedColumns());
 
         public override bool? Evaluate(Dictionary<string, object> row)
         {
@@ -3180,8 +3164,8 @@ internal static class SqlScalarExpression
 
     private sealed class OrCondition(Condition[] parts) : Condition
     {
-        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() =>
-            parts.SelectMany(static part => part.ColumnReferences());
+        public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() =>
+            parts.SelectMany(static part => part.ReferencedColumns());
 
         public override bool? Evaluate(Dictionary<string, object> row)
         {
@@ -3203,7 +3187,7 @@ internal static class SqlScalarExpression
 
     private sealed class NotCondition(Condition inner) : Condition
     {
-        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() => inner.ColumnReferences();
+        public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() => inner.ReferencedColumns();
 
         public override bool? Evaluate(Dictionary<string, object> row) => !inner.Evaluate(row);
     }
@@ -3215,7 +3199,7 @@ internal static class SqlScalarExpression
     /// </summary>
     private sealed class CompareCondition(string op, Node left, Node right, bool noCase = false) : Condition
     {
-        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() =>
+        public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() =>
             NodeColumns(left).Concat(NodeColumns(right));
 
         public override bool? Evaluate(Dictionary<string, object> row)
@@ -3245,7 +3229,7 @@ internal static class SqlScalarExpression
 
     private sealed class IsCondition(Node left, Node right, bool negated) : Condition
     {
-        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() =>
+        public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() =>
             NodeColumns(left).Concat(NodeColumns(right));
 
         public override bool? Evaluate(Dictionary<string, object> row)
@@ -3267,7 +3251,7 @@ internal static class SqlScalarExpression
     /// </summary>
     private sealed class TruthValueCondition(Node operand, string kind, bool negated) : Condition
     {
-        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() => NodeColumns(operand);
+        public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() => NodeColumns(operand);
 
         public override bool? Evaluate(Dictionary<string, object> row)
         {
@@ -3288,7 +3272,7 @@ internal static class SqlScalarExpression
     /// </summary>
     private sealed class DistinctCondition(Node left, Node right, bool negated) : Condition
     {
-        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() =>
+        public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() =>
             NodeColumns(left).Concat(NodeColumns(right));
 
         public override bool? Evaluate(Dictionary<string, object> row)
@@ -3305,7 +3289,7 @@ internal static class SqlScalarExpression
 
     private sealed class LikeCondition(Node value, Node pattern, Node? escape, bool negated, bool glob = false) : Condition
     {
-        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() =>
+        public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() =>
             NodeColumns(value).Concat(NodeColumns(pattern)).Concat(NodeColumns(escape));
 
         public override bool? Evaluate(Dictionary<string, object> row)
@@ -3335,7 +3319,7 @@ internal static class SqlScalarExpression
     /// <summary><c>x [NOT] IN (a, b, …)</c>: true on an equal item; else NULL when x or an item is NULL; else false.</summary>
     private sealed class InCondition(Node value, Node[] items, bool negated) : Condition
     {
-        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() =>
+        public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() =>
             NodeColumns(value).Concat(items.SelectMany(NodeColumns));
 
         public override bool? Evaluate(Dictionary<string, object> row)
@@ -3372,7 +3356,7 @@ internal static class SqlScalarExpression
     /// </summary>
     private sealed class BetweenCondition(Node value, Node low, Node high, bool negated, bool symmetric = false) : Condition
     {
-        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() =>
+        public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() =>
             NodeColumns(value).Concat(NodeColumns(low)).Concat(NodeColumns(high));
 
         public override bool? Evaluate(Dictionary<string, object> row)
@@ -3418,7 +3402,7 @@ internal static class SqlScalarExpression
 
     private sealed class TruthCondition(Node expression) : Condition
     {
-        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() => NodeColumns(expression);
+        public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() => NodeColumns(expression);
 
         public override bool? Evaluate(Dictionary<string, object> row) => IsTrue(Eval(expression, row));
     }

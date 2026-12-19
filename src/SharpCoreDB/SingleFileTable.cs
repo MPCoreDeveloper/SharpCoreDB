@@ -2327,31 +2327,43 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             val = SqlLiteralScanner.Unquote(val);
         }
 
-        // Normalize numeric literals to the row's canonical ToString() form so `pk = 05` resolves the same index
-        // key ("5") as `pk = 5` — matching the numeric comparison the typed WHERE predicate performs. SQLite's numeric
-        // affinity applies too: `pk = '1.0'` is the integer 1, so a quoted numeric literal normalizes to "1" instead
-        // of looking up the absent key "1.0" and answering no rows; text that is not a number falls back to the scan.
         if (ColumnTypes[PrimaryKeyIndex] is DataType.Integer or DataType.Long)
         {
-            var literal = SqlScalarExpression.ParseComparisonLiteral(val);
-            if (literal is long longValue)
-            {
-                val = longValue.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            }
-            else if (literal is double realValue &&
-                     realValue == Math.Truncate(realValue) &&
-                     realValue >= long.MinValue && realValue <= long.MaxValue)
-            {
-                val = ((long)realValue).ToString(System.Globalization.CultureInfo.InvariantCulture);
-            }
-            else
+            var normalized = NormalizeNumericPrimaryKey(val);
+            if (normalized is null)
             {
                 return false;
             }
+
+            val = normalized;
         }
 
         value = val;
         return true;
+    }
+
+    /// <summary>
+    /// Normalizes a numeric primary-key literal to the row's canonical ToString() form so <c>pk = 05</c> resolves the
+    /// same index key ("5") as <c>pk = 5</c>, and SQLite's numeric affinity applies too: <c>pk = '1.0'</c> is the
+    /// integer 1, so a quoted numeric literal normalizes to "1" instead of looking up the absent key "1.0". Returns
+    /// <see langword="null"/> for a value that is not an integral number, leaving it to the full scan.
+    /// </summary>
+    private static string? NormalizeNumericPrimaryKey(string value)
+    {
+        var literal = SqlScalarExpression.ParseComparisonLiteral(value);
+        if (literal is long longValue)
+        {
+            return longValue.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        if (literal is double realValue &&
+            Math.Abs(realValue - Math.Truncate(realValue)) < 0.0000001 &&
+            realValue >= long.MinValue && realValue <= long.MaxValue)
+        {
+            return ((long)realValue).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        return null;
     }
 
     /// <summary>

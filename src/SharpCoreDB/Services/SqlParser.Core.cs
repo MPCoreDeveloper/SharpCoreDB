@@ -432,6 +432,7 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
             // SQLite refuses a WHERE on a column the table does not have ("no such column: xs"); the fast path
             // answered no rows instead, indistinguishable from a filter that matched nothing.
             if (!IsPseudoColumnName(simple.WhereColumn) &&
+                !IsSqlValueKeyword(simple.WhereColumn) &&
                 !TryEvaluateCurrentTimeKeyword(simple.WhereColumn, out _) &&
                 !table.Columns.Any(column => column.Equals(simple.WhereColumn, StringComparison.OrdinalIgnoreCase)))
             {

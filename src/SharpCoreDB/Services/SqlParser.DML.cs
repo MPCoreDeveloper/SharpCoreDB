@@ -1810,6 +1810,12 @@ public partial class SqlParser
         name.Equals("oid", StringComparison.OrdinalIgnoreCase) ||
         name.Equals("_rowid_", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Whether a token is a literal keyword a simple-plan WHERE may carry in the column slot (<c>NULL = id</c>).</summary>
+    private static bool IsSqlValueKeyword(string name) =>
+        name.Equals("NULL", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("TRUE", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("FALSE", StringComparison.OrdinalIgnoreCase);
+
     private static void EnsureWhereClauseIsEvaluable(ITable table, string? where)
     {
         if (string.IsNullOrWhiteSpace(where))
@@ -5097,6 +5103,9 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// <summary>The most rows a recursive CTE may produce before it is refused as unbounded.</summary>
     internal const int MaxRecursiveRows = 1_000_000;
 
+    private const string IsNotDistinctFrom = "IS NOT DISTINCT FROM";
+    private const string IsNot = "IS NOT";
+
     public AstExecutor(Dictionary<string, ITable> tables, bool noEncrypt, Dictionary<string, object?>? parameters = null)
     {
         _tables = tables ?? throw new ArgumentNullException(nameof(tables));
@@ -5658,11 +5667,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         bool unverifiable = false;
         if (from is not null)
         {
-            CollectKnownSource(from, sources, ref unverifiable);
-            foreach (var join in from.Joins)
-            {
-                CollectKnownSource(join.Table, sources, ref unverifiable);
-            }
+            CollectSources(from, sources, ref unverifiable);
         }
 
         if (unverifiable)
@@ -5672,96 +5677,89 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
         foreach (var column in ColumnsIn(condition))
         {
-            var name = column.ColumnName;
-            if (string.IsNullOrWhiteSpace(name) || PseudoColumnNames.Contains(name))
-            {
-                continue;
-            }
-
-            if (string.IsNullOrWhiteSpace(column.TableAlias))
-            {
-                if (SqlParser.TryEvaluateCurrentTimeKeyword(name, out _))
-                {
-                    continue;
-                }
-
-                if (outerRow is not null && SqlParser.RowHasKey(outerRow, name))
-                {
-                    continue;
-                }
-
-                if (!sources.Any(source => source.Columns is null || source.Columns.Contains(name)))
-                {
-                    throw new InvalidOperationException($"no such column: {name}");
-                }
-
-                continue;
-            }
-
-            var qualifier = column.TableAlias;
-            var qualifiedName = $"{qualifier}.{name}";
-            var matching = sources.Where(source =>
-                source.Alias.Equals(qualifier, StringComparison.OrdinalIgnoreCase) ||
-                source.TableName.Equals(qualifier, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (matching.Count == 0)
-            {
-                if (outerRow is not null && SqlParser.RowHasKey(outerRow, qualifiedName))
-                {
-                    continue;
-                }
-
-                throw new InvalidOperationException($"no such column: {qualifiedName}");
-            }
-
-            if (!matching.Any(source => source.Columns is null || source.Columns.Contains(name)))
-            {
-                throw new InvalidOperationException($"no such column: {qualifiedName}");
-            }
+            ValidateColumnReference(column, sources, outerRow);
         }
     }
+
+    private void CollectSources(FromNode from, List<KnownSource> sources, ref bool unverifiable)
+    {
+        CollectKnownSource(from, sources, ref unverifiable);
+        foreach (var join in from.Joins)
+        {
+            CollectKnownSource(join.Table, sources, ref unverifiable);
+        }
+    }
+
+    private static void ValidateColumnReference(
+        ColumnReferenceNode column, List<KnownSource> sources, Dictionary<string, object>? outerRow)
+    {
+        var name = column.ColumnName;
+        if (string.IsNullOrWhiteSpace(name) || PseudoColumnNames.Contains(name))
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(column.TableAlias))
+        {
+            if (SqlParser.TryEvaluateCurrentTimeKeyword(name, out _) ||
+                (outerRow is not null && SqlParser.RowHasKey(outerRow, name)) ||
+                sources.Any(source => SourceHasColumn(source, name)))
+            {
+                return;
+            }
+
+            throw new InvalidOperationException($"no such column: {name}");
+        }
+
+        var qualifier = column.TableAlias;
+        var qualifiedName = $"{qualifier}.{name}";
+        var matching = sources.Where(source => SourceMatches(source, qualifier)).ToList();
+        if (matching.Count == 0)
+        {
+            if (outerRow is not null && SqlParser.RowHasKey(outerRow, qualifiedName))
+            {
+                return;
+            }
+
+            throw new InvalidOperationException($"no such column: {qualifiedName}");
+        }
+
+        if (!matching.Any(source => SourceHasColumn(source, name)))
+        {
+            throw new InvalidOperationException($"no such column: {qualifiedName}");
+        }
+    }
+
+    private static bool SourceMatches(KnownSource source, string qualifier) =>
+        source.Alias.Equals(qualifier, StringComparison.OrdinalIgnoreCase) ||
+        source.TableName.Equals(qualifier, StringComparison.OrdinalIgnoreCase);
+
+    private static bool SourceHasColumn(KnownSource source, string name) =>
+        source.Columns is null || source.Columns.Contains(name);
 
     private void CollectKnownSource(FromNode source, List<KnownSource> sources, ref bool unverifiable)
     {
         var alias = string.IsNullOrWhiteSpace(source.Alias) ? source.TableName : source.Alias;
-        HashSet<string>? columns;
         if (source.Subquery is { } subquery)
         {
-            if (subquery.Columns.Count == 0 || subquery.Columns.Any(static column => column.IsWildcard))
+            if (!TryReadSubqueryColumns(subquery, out var subqueryColumns))
             {
-                columns = null;
+                unverifiable = true;
+                return;
             }
-            else
-            {
-                columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var column in subquery.Columns)
-                {
-                    var name = !string.IsNullOrWhiteSpace(column.Alias) ? column.Alias : column.Name;
-                    if (string.IsNullOrWhiteSpace(name))
-                    {
-                        unverifiable = true;
-                        return;
-                    }
 
-                    columns.Add(name);
-                }
-            }
+            sources.Add(new KnownSource(alias, source.TableName, subqueryColumns));
+            return;
         }
-        else if (string.IsNullOrWhiteSpace(source.TableName))
+
+        if (string.IsNullOrWhiteSpace(source.TableName))
         {
             unverifiable = true;
             return;
         }
-        else if (_commonTables.TryGetValue(source.TableName, out var commonTable))
-        {
-            columns = new HashSet<string>(commonTable.Columns, StringComparer.OrdinalIgnoreCase);
-        }
-        else if (_tables.TryGetValue(source.TableName, out var table) && table is Table or SingleFileTable)
-        {
-            // Only the engine's own table implementations expose Columns; a custom ITable (or a strict Moq in a
-            // consumer's tests) is not probed, so validation stays out of its way.
-            columns = new HashSet<string>(table.Columns, StringComparer.OrdinalIgnoreCase);
-        }
-        else
+
+        var columns = KnownTableColumns(source.TableName);
+        if (columns is null)
         {
             unverifiable = true;
             return;
@@ -5770,85 +5768,103 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         sources.Add(new KnownSource(alias, source.TableName, columns));
     }
 
+    private static bool TryReadSubqueryColumns(SelectNode subquery, out HashSet<string>? columns)
+    {
+        columns = null;
+        if (subquery.Columns.Count == 0 || subquery.Columns.Any(static column => column.IsWildcard))
+        {
+            return true;
+        }
+
+        columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var column in subquery.Columns)
+        {
+            var name = !string.IsNullOrWhiteSpace(column.Alias) ? column.Alias : column.Name;
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return false;
+            }
+
+            columns.Add(name);
+        }
+
+        return true;
+    }
+
+    private HashSet<string>? KnownTableColumns(string tableName)
+    {
+        if (_commonTables.TryGetValue(tableName, out var commonTable))
+        {
+            return new HashSet<string>(commonTable.Columns, StringComparer.OrdinalIgnoreCase);
+        }
+
+        if (_tables.TryGetValue(tableName, out var table) && table is Table or SingleFileTable)
+        {
+            // Only the engine's own table implementations expose Columns; a custom ITable (or a strict Moq in a
+            // consumer's tests) is not probed, so validation stays out of its way.
+            return new HashSet<string>(table.Columns, StringComparer.OrdinalIgnoreCase);
+        }
+
+        return null;
+    }
+
     private static IEnumerable<ColumnReferenceNode> ColumnsIn(ExpressionNode? expression)
     {
-        switch (expression)
+        if (expression is null)
         {
-            case null:
-                yield break;
-            case ColumnReferenceNode column:
-                yield return column;
-                yield break;
-            case BinaryExpressionNode binary:
-                foreach (var reference in ColumnsIn(binary.Left))
-                {
-                    yield return reference;
-                }
+            yield break;
+        }
 
-                foreach (var reference in ColumnsIn(binary.Right))
-                {
-                    yield return reference;
-                }
-
-                yield break;
-            case FunctionCallNode call:
-                foreach (var argument in call.Arguments)
-                {
-                    foreach (var reference in ColumnsIn(argument))
+        var pending = new Stack<ExpressionNode>();
+        pending.Push(expression);
+        while (pending.Count > 0)
+        {
+            switch (pending.Pop())
+            {
+                case ColumnReferenceNode column:
+                    yield return column;
+                    break;
+                case BinaryExpressionNode binary:
+                    PushColumnChildren(pending, binary.Left, binary.Right);
+                    break;
+                case FunctionCallNode call:
+                    for (int i = call.Arguments.Count - 1; i >= 0; i--)
                     {
-                        yield return reference;
-                    }
-                }
-
-                yield break;
-            case CaseExpressionNode caseExpression:
-                foreach (var reference in ColumnsIn(caseExpression.Operand))
-                {
-                    yield return reference;
-                }
-
-                foreach (var when in caseExpression.Whens)
-                {
-                    foreach (var reference in ColumnsIn(when.Condition))
-                    {
-                        yield return reference;
+                        pending.Push(call.Arguments[i]);
                     }
 
-                    foreach (var reference in ColumnsIn(when.Result))
+                    break;
+                case CaseExpressionNode caseExpression:
+                    PushColumnChildren(pending, caseExpression.Operand, caseExpression.Else);
+                    foreach (var when in caseExpression.Whens)
                     {
-                        yield return reference;
+                        PushColumnChildren(pending, when.Condition, when.Result);
                     }
-                }
 
-                foreach (var reference in ColumnsIn(caseExpression.Else))
-                {
-                    yield return reference;
-                }
-
-                yield break;
-            case InExpressionNode inExpression:
-                foreach (var reference in ColumnsIn(inExpression.Expression))
-                {
-                    yield return reference;
-                }
-
-                foreach (var valueNode in inExpression.Values)
-                {
-                    foreach (var reference in ColumnsIn(valueNode))
+                    break;
+                case InExpressionNode inExpression:
+                    PushColumnChildren(pending, inExpression.Expression);
+                    for (int i = inExpression.Values.Count - 1; i >= 0; i--)
                     {
-                        yield return reference;
+                        pending.Push(inExpression.Values[i]);
                     }
-                }
 
-                yield break;
-            case WindowFunctionNode window:
-                foreach (var reference in ColumnsIn(window.Call))
-                {
-                    yield return reference;
-                }
+                    break;
+                case WindowFunctionNode window:
+                    pending.Push(window.Call);
+                    break;
+            }
+        }
+    }
 
-                yield break;
-            // A subquery owns its sources and is validated when it executes.
+    private static void PushColumnChildren(Stack<ExpressionNode> pending, params ExpressionNode?[] nodes)
+    {
+        for (int i = nodes.Length - 1; i >= 0; i--)
+        {
+            if (nodes[i] is { } node)
+            {
+                pending.Push(node);
+            }
         }
     }
 
@@ -7828,7 +7844,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             return IsTruthPredicate(binary.Operator, truthValue) ? 1L : 0L;
         }
 
-        if (binary.Operator is "IS DISTINCT FROM" or "IS NOT DISTINCT FROM")
+        if (binary.Operator is "IS DISTINCT FROM" or IsNotDistinctFrom)
         {
             var distinctLeft = binary.Left is null ? null : EvaluateExpression(binary.Left, row);
             var distinctRight = binary.Right is null ? null : EvaluateExpression(binary.Right, row);
@@ -8037,13 +8053,13 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
                 // The IS-predicates are never unknown: they are the way a statement tests for NULL.
                 if (op is "IS NULL" or "IS NOT NULL" or "IS SOME" or "IS NOT SOME" or "IS NONE" or "IS NOT NONE"
-                    or "IS DISTINCT FROM" or "IS NOT DISTINCT FROM"
+                    or "IS DISTINCT FROM" or IsNotDistinctFrom
                     or "IS TRUE" or "IS NOT TRUE" or "IS FALSE" or "IS NOT FALSE" or "IS UNKNOWN" or "IS NOT UNKNOWN")
                 {
                     return EvaluateBinaryExpression(binary, row);
                 }
 
-                if (op is not ("IS" or "IS NOT"))
+                if (op is not ("IS" or IsNot))
                 {
                     var leftValue = EvaluateValue(binary.Left, row);
                     var rightValue = EvaluateValue(binary.Right, row);
@@ -8115,7 +8131,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         // Comparisons, IS / IS NOT and IS [NOT] DISTINCT FROM use SQLite's comparison rules with the operands'
         // affinities: a column converts numeric-looking text (id = '1' matches the integer 1), while two expressions
         // without affinity compare by storage class ('1' = 1 is false, 10 < '2' is true).
-        if (op is "=" or "==" or "!=" or "<>" or ">" or ">=" or "<" or "<=" or "IS" or "IS NOT" or "IS DISTINCT FROM" or "IS NOT DISTINCT FROM")
+        if (op is "=" or "==" or "!=" or "<>" or ">" or ">=" or "<" or "<=" or "IS" or IsNot or "IS DISTINCT FROM" or IsNotDistinctFrom)
         {
             bool leftNull = leftValue is null or DBNull;
             bool rightNull = rightValue is null or DBNull;
@@ -8124,9 +8140,9 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 return op switch
                 {
                     "IS" => leftNull && rightNull,
-                    "IS NOT" => !(leftNull && rightNull),
+                    IsNot => !(leftNull && rightNull),
                     "IS DISTINCT FROM" => leftNull != rightNull,
-                    "IS NOT DISTINCT FROM" => leftNull == rightNull,
+                    IsNotDistinctFrom => leftNull == rightNull,
                     _ => false,
                 };
             }
@@ -8139,8 +8155,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
             return op switch
             {
-                "=" or "==" or "IS" or "IS NOT DISTINCT FROM" => c == 0,
-                "!=" or "<>" or "IS NOT" or "IS DISTINCT FROM" => c != 0,
+                "=" or "==" or "IS" or IsNotDistinctFrom => c == 0,
+                "!=" or "<>" or IsNot or "IS DISTINCT FROM" => c != 0,
                 ">" => c > 0,
                 ">=" => c >= 0,
                 "<" => c < 0,
