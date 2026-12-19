@@ -31,21 +31,16 @@ public partial class SqlParser
 
         ArgumentNullException.ThrowIfNull(_tableFactory);
 
-        // Detect IF NOT EXISTS clause (same pattern as ExecuteDropTable)
-        bool ifNotExists = false;
-        string tableName;
+        // The name is read from the statement text: a quoted identifier ("my table", [my table], `my table`) is one
+        // token. The whitespace-split token cut a quoted name at its first space and registered the fragment as the
+        // table name (or failed validation), so CREATE TABLE and every later statement disagreed about the name
+        // (issue #778). IF NOT EXISTS is read by the same scan.
+        if (!TryReadDdlObjectName(sql, ["CREATE", "TABLE"], ["IF", "NOT", "EXISTS"], out var tableName, out bool ifNotExists))
+        {
+            throw new InvalidOperationException($"Invalid CREATE TABLE syntax: {sql}");
+        }
 
-        if (parts.Length >= 6 && parts[2].Equals("IF", StringComparison.OrdinalIgnoreCase)
-                              && parts[3].Equals("NOT", StringComparison.OrdinalIgnoreCase)
-                              && parts[4].Equals("EXISTS", StringComparison.OrdinalIgnoreCase))
-        {
-            ifNotExists = true;
-            tableName = ReadCreateTableName(parts[5]);
-        }
-        else
-        {
-            tableName = ReadCreateTableName(parts[2]);
-        }
+        tableName = TableNameRules.Validate(tableName);
 
         // IF NOT EXISTS: skip creation when table already exists; without it a duplicate CREATE TABLE is an
         // error, the way SQLite answers "table t already exists". Silently replacing the catalog entry left the
@@ -482,28 +477,6 @@ public partial class SqlParser
     }
 
     /// <summary>
-    /// Reads the table name of a <c>CREATE TABLE</c> statement: a quoted name loses its quotes (<c>[notes]</c> →
-    /// <c>notes</c>) and a name with its column list attached (<c>notes(id INTEGER)</c>) loses the list. The
-    /// catalog is keyed by the bare name, which is what every later statement resolves — the INSERT path reads
-    /// its target through <see cref="SqlIdentifierScanner.IdentifierText"/>.
-    /// <para>
-    /// This used to take the token verbatim, so <c>CREATE TABLE [notes] (…)</c> — the shape linq2db's SQLite
-    /// dialect, EF Core and most generators emit — registered the table as <c>[notes]</c>, and the next
-    /// <c>INSERT INTO [notes] …</c> on that connection threw <em>Table notes does not exist</em>. Found while
-    /// reproducing issue #497: a LINQ to DB model over a directory-mode database (<c>Data Source=probe.db</c>,
-    /// i.e. no <c>.scdb</c> extension) created its table and then could not insert a single row.
-    /// </para>
-    /// </summary>
-    /// <param name="token">The table-name token as split out of the statement.</param>
-    /// <returns>The name the catalog is keyed by, validated as one path segment (<see cref="TableNameRules"/>).</returns>
-    private static string ReadCreateTableName(string token)
-    {
-        var parenIndex = token.IndexOf('(');
-        var name = parenIndex >= 0 ? token[..parenIndex] : token;
-        return TableNameRules.Validate(SqlIdentifierScanner.IdentifierText(name.AsSpan()));
-    }
-
-    /// <summary>
     /// Reads the column name from a column definition (<c>[id] INTEGER NOT NULL</c> → <c>id</c>). The name is an
     /// identifier: it may be quoted — <c>[…]</c>, <c>"…"</c> or <c>`…`</c> — and a quoted name may contain spaces,
     /// so it is read as one token instead of "the text up to the first space". Without this the catalog stored the
@@ -579,6 +552,90 @@ public partial class SqlParser
     }
 
     /// <summary>
+    /// Reads one identifier at or after <paramref name="index"/> in a statement and returns its bare name and the index
+    /// just past the token. A quoted identifier — <c>"…"</c>, <c>[…]</c> or <c>`…`</c>, spaces included, with a doubled
+    /// closing quote standing for one character of data — is one token and is returned unquoted.
+    /// </summary>
+    /// <param name="text">The statement text.</param>
+    /// <param name="index">The index to start at (whitespace is skipped).</param>
+    /// <param name="name">The bare name.</param>
+    /// <param name="end">The index just past the identifier token.</param>
+    /// <returns><see langword="true"/> when a non-empty identifier was read.</returns>
+    private static bool TryReadDdlIdentifier(ReadOnlySpan<char> text, int index, out string name, out int end)
+    {
+        name = string.Empty;
+        if (!SqlIdentifierScanner.TryReadIdentifier(text, index, out int start, out int tokenEnd))
+        {
+            end = 0;
+            return false;
+        }
+
+        end = tokenEnd;
+        name = SqlIdentifierScanner.IdentifierText(text[start..end]);
+        return name.Length > 0;
+    }
+
+    /// <summary>
+    /// Reads the object name of a DDL statement of the form <c>keyword… [IF EXISTS|IF NOT EXISTS] name</c> from the raw
+    /// statement text. The whitespace-split <c>parts</c> cannot be used for this: it keeps neither double-quoted nor
+    /// bracketed identifiers together and leaves the quotes in the token, so <c>"t"</c>, <c>[t]</c>, <c>`t`</c> and a
+    /// quoted name with a space missed the catalogue entry the bare name is keyed by (issue #778).
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <param name="leadingKeywords">The keywords before the name, in order (for example <c>DROP</c>, <c>TABLE</c>).</param>
+    /// <param name="optionalClause">An optional keyword sequence before the name (<c>IF EXISTS</c>), or <see langword="null"/>.</param>
+    /// <param name="name">The bare name.</param>
+    /// <param name="optionalClauseMatched">Whether <paramref name="optionalClause"/> was present and skipped.</param>
+    /// <returns><see langword="true"/> when the keywords and a non-empty name were read.</returns>
+    private static bool TryReadDdlObjectName(
+        string sql, string[] leadingKeywords, string[]? optionalClause, out string name, out bool optionalClauseMatched)
+    {
+        name = string.Empty;
+        optionalClauseMatched = false;
+        var text = sql.AsSpan();
+        int cursor = 0;
+        foreach (var keyword in leadingKeywords)
+        {
+            if (!SqlIdentifierScanner.TrySkipKeyword(text, cursor, keyword, out cursor))
+            {
+                return false;
+            }
+        }
+
+        if (optionalClause is not null && TrySkipKeywordSequence(text, cursor, optionalClause, out int afterClause))
+        {
+            optionalClauseMatched = true;
+            cursor = afterClause;
+        }
+
+        return TryReadDdlIdentifier(text, cursor, out name, out _);
+    }
+
+    /// <summary>Skips a sequence of keywords when all of them are present in turn; reports the index past the last.</summary>
+    /// <param name="text">The statement text.</param>
+    /// <param name="index">The index to start at.</param>
+    /// <param name="keywords">The keywords, in order.</param>
+    /// <param name="next">The index just past the last matched keyword.</param>
+    /// <returns><see langword="true"/> when every keyword matched in order.</returns>
+    private static bool TrySkipKeywordSequence(ReadOnlySpan<char> text, int index, string[] keywords, out int next)
+    {
+        int cursor = index;
+        foreach (var keyword in keywords)
+        {
+            if (!SqlIdentifierScanner.TrySkipKeyword(text, cursor, keyword, out int after))
+            {
+                next = 0;
+                return false;
+            }
+
+            cursor = after;
+        }
+
+        next = cursor;
+        return true;
+    }
+
+    /// <summary>
     /// Executes CREATE INDEX statement.
     /// ENHANCED: Supports BTREE and HASH index types, UNIQUE indexes, and IF NOT EXISTS clause.
     /// Syntax: CREATE [UNIQUE] INDEX [IF NOT EXISTS] idx_name ON table(column) [USING BTREE|HASH]
@@ -590,78 +647,94 @@ public partial class SqlParser
             throw new ReadOnlyDatabaseException("Cannot create index in readonly mode");
         }
 
-        // Parse: CREATE [UNIQUE] INDEX [IF NOT EXISTS] idx_name ON table_name (column_name) [USING BTREE|HASH]
-        var onIdx = Array.FindIndex(parts, p => p.Equals("ON", StringComparison.OrdinalIgnoreCase));
-        if (onIdx < 0)
+        // Parse: CREATE [UNIQUE] INDEX [IF NOT EXISTS] idx_name ON table_name (column_name [, ...]) [USING BTREE|HASH]
+        // Every identifier is read from the statement text as one token and unquoted, so a quoted "ix" / "t" / "col"
+        // (or a quoted name with a space) names the same object the bare spelling does, and only the bare names are
+        // catalogued — the whitespace-split tokens kept the quotes (issue #778).
+        var text = sql.AsSpan();
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, "CREATE", out int cursor))
+        {
+            throw new InvalidOperationException("CREATE INDEX requires an index name");
+        }
+
+        var isUnique = SqlIdentifierScanner.TrySkipKeyword(text, cursor, "UNIQUE", out int afterUnique);
+        if (isUnique)
+        {
+            cursor = afterUnique;
+        }
+
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, cursor, "INDEX", out cursor))
         {
             throw new InvalidOperationException("CREATE INDEX requires ON clause");
         }
 
-        // Determine UNIQUE and IF NOT EXISTS flags
-        var isUnique = parts.Length > 1 && parts[1].Equals("UNIQUE", StringComparison.OrdinalIgnoreCase);
-        bool ifNotExists = false;
-        int indexNamePosition;
-        
-        // Determine index name position based on UNIQUE and IF NOT EXISTS
-        if (isUnique)
+        var ifNotExists = TrySkipKeywordSequence(text, cursor, ["IF", "NOT", "EXISTS"], out int afterIfNotExists);
+        if (ifNotExists)
         {
-            // CREATE UNIQUE INDEX [IF NOT EXISTS] idx_name
-            if (parts.Length >= 7 && parts[3].Equals("IF", StringComparison.OrdinalIgnoreCase)
-                && parts[4].Equals("NOT", StringComparison.OrdinalIgnoreCase)
-                && parts[5].Equals("EXISTS", StringComparison.OrdinalIgnoreCase))
-            {
-                ifNotExists = true;
-                indexNamePosition = 6;
-            }
-            else
-            {
-                indexNamePosition = 3;
-            }
+            cursor = afterIfNotExists;
         }
-        else
-        {
-            // CREATE INDEX [IF NOT EXISTS] idx_name
-            if (parts.Length >= 6 && parts[2].Equals("IF", StringComparison.OrdinalIgnoreCase)
-                && parts[3].Equals("NOT", StringComparison.OrdinalIgnoreCase)
-                && parts[4].Equals("EXISTS", StringComparison.OrdinalIgnoreCase))
-            {
-                ifNotExists = true;
-                indexNamePosition = 5;
-            }
-            else
-            {
-                indexNamePosition = 2;
-            }
-        }
-        
-        if (indexNamePosition >= parts.Length)
+
+        if (!TryReadDdlIdentifier(text, cursor, out var indexName, out cursor))
         {
             throw new InvalidOperationException("CREATE INDEX requires an index name");
         }
-        
-        var indexName = parts[indexNamePosition];
 
-        // Extract table name - handle case where parenthesis is attached (e.g., "users(email)")
-        var tableNameRaw = parts[onIdx + 1];
-        var parenIdx = tableNameRaw.IndexOf('(');
-        var tableName = parenIdx >= 0 ? tableNameRaw.Substring(0, parenIdx) : tableNameRaw;
-        tableName = tableName.Trim('"', '[', ']', '`', '\'');
-        
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, cursor, "ON", out cursor)
+            || !TryReadDdlIdentifier(text, cursor, out var tableName, out cursor))
+        {
+            throw new InvalidOperationException("CREATE INDEX requires ON clause");
+        }
+
         if (!this.tables.ContainsKey(tableName))
         {
             throw new InvalidOperationException($"Table {tableName} does not exist");
         }
 
-        // Extract column name from parentheses
-        var columnStart = sql.IndexOf('(');
-        var columnEnd = sql.IndexOf(')');
-        if (columnStart < 0 || columnEnd < 0)
+        // The column list in parentheses after the table name: the identifier of every top-level item, unquoted. A
+        // quoted identifier (which may contain a ')' of its own) is skipped as one token while looking for the matching
+        // closing parenthesis.
+        var openParen = SqlIdentifierScanner.SkipWhitespace(text, cursor);
+        int columnEnd = -1;
+        if (openParen < text.Length && text[openParen] == '(')
+        {
+            for (int scan = openParen + 1; scan < text.Length;)
+            {
+                if (text[scan] == ')')
+                {
+                    columnEnd = scan;
+                    break;
+                }
+
+                if (text[scan] is '"' or '[' or '`'
+                    && SqlIdentifierScanner.TryReadIdentifier(text, scan, out _, out int quotedEnd))
+                {
+                    scan = quotedEnd;
+                    continue;
+                }
+
+                scan++;
+            }
+        }
+
+        if (columnEnd < 0)
         {
             throw new InvalidOperationException("CREATE INDEX requires column name in parentheses");
         }
 
-        var columnName = sql.Substring(columnStart + 1, columnEnd - columnStart - 1).Trim();
-        
+        var columns = new List<string>();
+        foreach (var item in SqlInPredicate.SplitTopLevelComma(sql[(openParen + 1)..columnEnd]))
+        {
+            if (TryReadDdlIdentifier(item.AsSpan(), 0, out var columnName, out _))
+            {
+                columns.Add(columnName);
+            }
+        }
+
+        if (columns.Count == 0)
+        {
+            throw new InvalidOperationException("CREATE INDEX requires column name in parentheses");
+        }
+
         // ✅ IF NOT EXISTS: Skip creation if index already exists
         // Check both index name and column name using the new HasIndex method
         var table = this.tables[tableName];
@@ -704,7 +777,7 @@ public partial class SqlParser
         table.RegisterIndexDefinition(new PersistedIndexDto
         {
             Name = indexName,
-            Columns = [columnName],
+            Columns = columns,
             Kind = indexType == IndexType.BTree ? PersistedIndexDto.BTreeKind : PersistedIndexDto.HashKind,
             IsUnique = isUnique,
             Sql = sql,
@@ -720,20 +793,17 @@ public partial class SqlParser
     {
         if (this.isReadOnly)
             throw new ReadOnlyDatabaseException("Cannot drop table in readonly mode");
-        
-        bool ifExists = false;
-        string tableName;
-        
-        if (parts.Length >= 5 && parts[2].ToUpper() == "IF" && parts[3].ToUpper() == "EXISTS")
+
+        // The name is read from the statement text: a quoted identifier ("t", [t], `t`, a name with a space) is one
+        // token and names the same table as its bare spelling. The whitespace-split token kept the quotes, so the
+        // lookup missed — and with IF EXISTS the miss returned silently and left the table in place (issue #778).
+        if (!TryReadDdlObjectName(sql, ["DROP", "TABLE"], ["IF", "EXISTS"], out var tableName, out bool ifExists))
         {
-            ifExists = true;
-            tableName = parts[4];
+            throw new InvalidOperationException($"Invalid DROP TABLE syntax: {sql}");
         }
-        else
-        {
-            tableName = parts[2];
-        }
-        
+
+        TableNameRules.Validate(tableName);
+
         if (!this.tables.ContainsKey(tableName))
         {
             if (ifExists)
@@ -840,24 +910,18 @@ public partial class SqlParser
     /// </summary>
     private void ExecuteDropIndex(string[] parts, string sql, IWAL? wal)
     {
-        bool ifExists = false;
-        string indexName;
-        
-        if (parts.Length >= 5 && parts[2].ToUpper() == "IF" && parts[3].ToUpper() == "EXISTS")
+        // Read from the statement text, like DROP TABLE: "ix", [ix], `ix` and a quoted name with a space resolve the
+        // same index the (bare) definition is keyed by (issue #778).
+        if (!TryReadDdlObjectName(sql, ["DROP", "INDEX"], ["IF", "EXISTS"], out var indexName, out bool ifExists))
         {
-            ifExists = true;
-            indexName = parts[4];
+            throw new InvalidOperationException("DROP INDEX requires an index name");
         }
-        else
-        {
-            indexName = parts[2];
-        }
-        
+
         // 🔥 CRITICAL FIX: Search ALL tables and use RemoveHashIndex which supports index names
         // Previously used HasHashIndex which only checked column names
         // The declared definitions are the source: dropping by name removes the record and the engine registration.
         bool found = this.tables.Values.Any(table => table.RemoveIndexDefinition(indexName));
-        
+
         if (!found && !ifExists)
             throw new InvalidOperationException($"{indexName} is not a table index.");
         
@@ -872,18 +936,32 @@ public partial class SqlParser
     /// </summary>
     private void ExecuteAlterTable(string[] parts, string sql, IWAL? wal)
     {
-        var tableName = parts[2].Trim('"', '[', ']', '`', '\'');
+        var alterText = sql.AsSpan();
+        if (!SqlIdentifierScanner.TrySkipKeyword(alterText, 0, "ALTER", out int alterCursor)
+            || !SqlIdentifierScanner.TrySkipKeyword(alterText, alterCursor, "TABLE", out alterCursor)
+            || !TryReadDdlIdentifier(alterText, alterCursor, out var tableName, out alterCursor))
+        {
+            throw new InvalidOperationException(
+                $"Table {(parts.Length > 2 ? parts[2].Trim('"', '[', ']', '`', '\'') : string.Empty)} does not exist");
+        }
+
         if (!this.tables.ContainsKey(tableName))
             throw new InvalidOperationException($"Table {tableName} does not exist");
-        
+
         var table = this.tables[tableName];
-        
-        if (parts.Length > 4 && parts[3].ToUpper() == "RENAME" && parts[4].ToUpper() == "TO")
+
+        // Every branch reads its keywords and identifiers from the statement text: a quoted identifier may hold a space
+        // ("t 2", "my col"), which the whitespace-split parts cut in two (issue #778).
+        if (SqlIdentifierScanner.TrySkipKeyword(alterText, alterCursor, "RENAME", out int afterRename)
+            && SqlIdentifierScanner.TrySkipKeyword(alterText, afterRename, "TO", out int afterRenameTo))
         {
+            if (!TryReadDdlIdentifier(alterText, afterRenameTo, out var newName, out _))
+                throw new InvalidOperationException("ALTER TABLE RENAME TO requires a new table name");
+
             // The target name arrives from the statement and becomes `<name>.dat` inside the database directory, so it
             // is quote-stripped like every other identifier and then refused if it would resolve outside that
             // directory — `..\..\x` via SQL is a real traversal sink (S2083), not a host-configured path.
-            var newName = TableNameRules.Validate(SqlIdentifierScanner.IdentifierText(parts[5].AsSpan()));
+            newName = TableNameRules.Validate(newName);
             
             if (this.tables.ContainsKey(newName))
                 throw new InvalidOperationException($"Table {newName} already exists");
@@ -969,10 +1047,12 @@ public partial class SqlParser
             
             wal?.Log(sql);
         }
-        else if (parts.Length > 4 && parts[3].ToUpper() == "ADD" && parts[4].ToUpper() == "COLUMN")
+        else if (SqlIdentifierScanner.TrySkipKeyword(alterText, alterCursor, "ADD", out int afterAdd)
+            && SqlIdentifierScanner.TrySkipKeyword(alterText, afterAdd, "COLUMN", out int afterAddColumn))
         {
-            // Parse the column definition from SQL
-            var columnDefStr = string.Join(" ", parts.Skip(5));
+            // Parse the column definition from SQL — the raw rest of the statement, so a quoted column name keeps its
+            // spaces and its quoting for ParseColumnDefinitionFromSql to read as one token.
+            var columnDefStr = sql[afterAddColumn..].Trim().TrimEnd(';');
             var columnDef = ParseColumnDefinitionFromSql(columnDefStr);
 
             // Both columnar record codecs are positional — the fixed-width layout and the legacy variable-length one —
@@ -1009,32 +1089,24 @@ public partial class SqlParser
 
             wal?.Log(sql);
         }
-        else if (parts.Length > 5 && parts[3].ToUpper() == "RENAME" && parts[4].ToUpper() == "COLUMN")
+        else if (SqlIdentifierScanner.TrySkipKeyword(alterText, alterCursor, "RENAME", out int afterRenameColumn)
+            && SqlIdentifierScanner.TrySkipKeyword(alterText, afterRenameColumn, "COLUMN", out afterRenameColumn)
+            && TryReadDdlIdentifier(alterText, afterRenameColumn, out var oldCol, out afterRenameColumn)
+            && SqlIdentifierScanner.TrySkipKeyword(alterText, afterRenameColumn, "TO", out int afterRenameOldTo)
+            && TryReadDdlIdentifier(alterText, afterRenameOldTo, out var newCol, out _))
         {
             // ALTER TABLE t RENAME COLUMN old TO new
-            var toIndex = Array.FindIndex(parts, 5, p => p.ToUpper() == "TO");
-            if (toIndex < 0 || toIndex + 1 >= parts.Length)
-                throw new InvalidOperationException($"Unsupported ALTER TABLE operation: {string.Join(" ", parts.Skip(3))}");
-
-            var oldCol = parts[toIndex - 1].Trim('"', '[', ']', '`', '\'');
-            var newCol = parts[toIndex + 1].Trim('"', '[', ']', '`', '\'');
-
             table.RenameColumn(oldCol, newCol);
 
             wal?.Log(sql);
         }
-        else if (parts.Length > 4 && parts[3].ToUpper() == "DROP" && parts[4].ToUpper() == "COLUMN")
+        else if (SqlIdentifierScanner.TrySkipKeyword(alterText, alterCursor, "DROP", out int afterDrop)
+            && SqlIdentifierScanner.TrySkipKeyword(alterText, afterDrop, "COLUMN", out int afterDropColumn))
         {
-            // ALTER TABLE t DROP COLUMN colName
-            // Optionally skip IF EXISTS
-            int colPartIndex = 5;
-            if (parts.Length > 6 && parts[5].ToUpper() == "IF" && parts[6].ToUpper() == "EXISTS")
-                colPartIndex = 7;
-
-            if (colPartIndex >= parts.Length)
+            // ALTER TABLE t DROP COLUMN [IF EXISTS] colName
+            bool fromColumn = TrySkipKeywordSequence(alterText, afterDropColumn, ["IF", "EXISTS"], out int afterDropIfExists);
+            if (!TryReadDdlIdentifier(alterText, fromColumn ? afterDropIfExists : afterDropColumn, out var colName, out _))
                 throw new InvalidOperationException($"Unsupported ALTER TABLE operation: {string.Join(" ", parts.Skip(3))}");
-
-            var colName = parts[colPartIndex].Trim('"', '[', ']', '`', '\'');
 
             // Same positional-layout rule as ADD COLUMN, on both codecs: DROP narrows every record, so the surviving
             // rows have to be rewritten under the new column set or the next read mis-decodes them.
@@ -1075,20 +1147,28 @@ public partial class SqlParser
     /// </summary>
     private static ColumnDefinition ParseColumnDefinitionFromSql(string columnDefStr)
     {
-        var parts = columnDefStr.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length < 2)
+        // The column name is an identifier and may be quoted with spaces in it ("my col" TEXT): read it as one token,
+        // then the type and constraints are the words after it.
+        var definition = columnDefStr.Trim();
+        if (!TryReadDdlIdentifier(definition.AsSpan(), 0, out var columnName, out int afterName))
+        {
+            throw new InvalidOperationException("Invalid column definition");
+        }
+
+        var parts = definition[afterName..].Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 1)
         {
             throw new InvalidOperationException("Invalid column definition");
         }
 
         var column = new ColumnDefinition
         {
-            Name = ReadColumnName(columnDefStr),
-            DataType = parts[1]
+            Name = columnName,
+            DataType = parts[0]
         };
 
         // Parse constraints
-        int i = 2;
+        int i = 1;
         while (i < parts.Length)
         {
             var constraint = parts[i].ToUpperInvariant();
@@ -1326,37 +1406,27 @@ public partial class SqlParser
             throw new ReadOnlyDatabaseException("Cannot create vector index in readonly mode");
 
         // Expected: CREATE VECTOR INDEX idx_name ON table(column) [USING FLAT|HNSW|DISKANN[(params)]]
-        // parts[0]=CREATE, parts[1]=VECTOR, parts[2]=INDEX, parts[3]=idx_name
-        if (parts.Length < 6)
-            throw new InvalidOperationException("CREATE VECTOR INDEX requires: CREATE VECTOR INDEX name ON table(column) [USING FLAT|HNSW|DISKANN]");
-
-        var indexName = parts[3];
-
-        var onIdx = Array.FindIndex(parts, p => p.Equals("ON", StringComparison.OrdinalIgnoreCase));
-        if (onIdx < 0 || onIdx + 1 >= parts.Length)
-            throw new InvalidOperationException("CREATE VECTOR INDEX requires ON clause");
-
-        // Parse table(column) — handle attached or separated parenthesis
-        var tableColRaw = parts[onIdx + 1];
-        var parenIdx = tableColRaw.IndexOf('(');
-        string tableName;
-        string columnName;
-
-        if (parenIdx >= 0)
+        // Identifiers are read from the statement text and unquoted, like CREATE INDEX (issue #778).
+        var text = sql.AsSpan();
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, "CREATE", out int cursor)
+            || !SqlIdentifierScanner.TrySkipKeyword(text, cursor, "VECTOR", out cursor)
+            || !SqlIdentifierScanner.TrySkipKeyword(text, cursor, "INDEX", out cursor)
+            || !TryReadDdlIdentifier(text, cursor, out var indexName, out cursor)
+            || !SqlIdentifierScanner.TrySkipKeyword(text, cursor, "ON", out cursor)
+            || !TryReadDdlIdentifier(text, cursor, out var tableName, out cursor))
         {
-            tableName = tableColRaw[..parenIdx];
-            var closeParen = sql.IndexOf(')', sql.IndexOf(tableColRaw, StringComparison.Ordinal));
-            var colStart = sql.IndexOf('(', sql.IndexOf(tableColRaw, StringComparison.Ordinal));
-            columnName = sql[(colStart + 1)..closeParen].Trim();
+            throw new InvalidOperationException(
+                "CREATE VECTOR INDEX requires: CREATE VECTOR INDEX name ON table(column) [USING FLAT|HNSW|DISKANN]");
         }
-        else
+
+        // table(column): the column identifier in parentheses, unquoted (a quoted one may contain spaces).
+        var openParen = SqlIdentifierScanner.SkipWhitespace(text, cursor);
+        if (openParen >= text.Length || text[openParen] != '('
+            || !TryReadDdlIdentifier(text, openParen + 1, out var columnName, out int afterColumn)
+            || SqlIdentifierScanner.SkipWhitespace(text, afterColumn) >= text.Length
+            || text[SqlIdentifierScanner.SkipWhitespace(text, afterColumn)] != ')')
         {
-            tableName = tableColRaw;
-            var colStart = sql.IndexOf('(');
-            var colEnd = sql.IndexOf(')');
-            if (colStart < 0 || colEnd < 0)
-                throw new InvalidOperationException("CREATE VECTOR INDEX requires column name in parentheses");
-            columnName = sql[(colStart + 1)..colEnd].Trim();
+            throw new InvalidOperationException("CREATE VECTOR INDEX requires column name in parentheses");
         }
 
         if (!this.tables.TryGetValue(tableName, out var table))
@@ -1413,11 +1483,9 @@ public partial class SqlParser
         if (this.isReadOnly)
             throw new ReadOnlyDatabaseException("Cannot drop vector index in readonly mode");
 
-        // Expected: DROP VECTOR INDEX idx_name [ON table]
-        if (parts.Length < 4)
+        // Expected: DROP VECTOR INDEX idx_name [ON table] — read like DROP INDEX, so a quoted name resolves.
+        if (!TryReadDdlObjectName(sql, ["DROP", "VECTOR", "INDEX"], null, out var indexName, out _))
             throw new InvalidOperationException("DROP VECTOR INDEX requires an index name");
-
-        var indexName = parts[3];
 
         // Find which table owns this vector index, through the declared definitions rather than the metadata mirror.
         bool found = false;

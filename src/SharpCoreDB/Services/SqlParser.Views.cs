@@ -53,39 +53,41 @@ public partial class SqlParser
         if (isReadOnly)
             throw new ReadOnlyDatabaseException("Cannot create view in readonly mode");
 
-        bool materialized = parts[1].Equals("MATERIALIZED", StringComparison.OrdinalIgnoreCase);
-        // CREATE VIEW name AS ... or CREATE MATERIALIZED VIEW name AS ...
-        int nameIdx = materialized ? 3 : 2;
+        // Keywords and identifiers are read from the statement text: a quoted view name ("v one", [v], `v`) is one
+        // token and names the same view as its bare spelling (issue #778).
+        var text = sql.AsSpan();
+        var materialized = false;
+        if (SqlIdentifierScanner.TrySkipKeyword(text, 0, "CREATE", out int cursor)
+            && SqlIdentifierScanner.TrySkipKeyword(text, cursor, "MATERIALIZED", out int afterMaterialized))
+        {
+            materialized = true;
+            cursor = afterMaterialized;
+        }
 
-        if (parts.Length <= nameIdx)
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, cursor, "VIEW", out cursor))
             throw new ArgumentException("View name is required");
 
         // `IF NOT EXISTS` was not skipped, so the view was registered under the name `IF` and `SELECT … FROM <view>`
         // then answered "Table <view> does not exist" — found while building the sample database (issue #676 item 8).
-        bool ifNotExists = false;
-        if (parts.Length > nameIdx + 2 &&
-            parts[nameIdx].Equals("IF", StringComparison.OrdinalIgnoreCase) &&
-            parts[nameIdx + 1].Equals("NOT", StringComparison.OrdinalIgnoreCase) &&
-            parts[nameIdx + 2].Equals("EXISTS", StringComparison.OrdinalIgnoreCase))
+        var ifNotExists = TrySkipKeywordSequence(text, cursor, ["IF", "NOT", "EXISTS"], out int afterIfNotExists);
+        if (ifNotExists)
         {
-            ifNotExists = true;
-            nameIdx += 3;
-            if (parts.Length <= nameIdx)
-                throw new ArgumentException("View name is required");
+            cursor = afterIfNotExists;
         }
 
-        var viewName = parts[nameIdx];
+        if (!TryReadDdlIdentifier(text, cursor, out var viewName, out int afterViewName))
+            throw new ArgumentException("View name is required");
+
         if (ifNotExists && TryGetView(viewName) is not null)
         {
             return;
         }
 
-        // Find the AS keyword
-        var asIdx = sql.IndexOf(" AS ", StringComparison.OrdinalIgnoreCase);
-        if (asIdx < 0)
+        // Find the AS keyword that starts the view definition, after the name.
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, afterViewName, "AS", out int afterAs))
             throw new ArgumentException("CREATE VIEW requires AS clause with a SELECT query");
 
-        var selectQuery = sql[(asIdx + 4)..].Trim().TrimEnd(';');
+        var selectQuery = sql[afterAs..].Trim().TrimEnd(';');
         if (!selectQuery.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("View definition must be a SELECT statement");
 
@@ -112,21 +114,11 @@ public partial class SqlParser
         if (isReadOnly)
             throw new ReadOnlyDatabaseException("Cannot drop view in readonly mode");
 
-        // ✅ Detect IF EXISTS clause
-        bool ifExists = false;
-        int nameIndex = 2;
-        
-        if (parts.Length >= 5 && parts[2].Equals("IF", StringComparison.OrdinalIgnoreCase)
-            && parts[3].Equals("EXISTS", StringComparison.OrdinalIgnoreCase))
-        {
-            ifExists = true;
-            nameIndex = 4;
-        }
-
-        if (nameIndex >= parts.Length)
+        // Read from the statement text, like DROP TABLE: "v", [v], `v` and a quoted name with a space resolve the
+        // same view the (bare) definition is keyed by (issue #778).
+        if (!TryReadDdlObjectName(sql, ["DROP", "VIEW"], ["IF", "EXISTS"], out var name, out bool ifExists))
             throw new ArgumentException("View name is required");
 
-        var name = parts[nameIndex].TrimEnd(';');
         lock (_viewLock)
         {
             if (!_views.Remove(name))

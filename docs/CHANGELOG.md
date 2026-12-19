@@ -40,6 +40,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Directory-mode DDL resolves quoted identifiers like `CREATE TABLE` does — and `DROP TABLE IF EXISTS "t"` drops the
+  table instead of silently leaving it in place (issue #778).** `DROP TABLE`, `DROP INDEX`, `CREATE INDEX` and
+  `ALTER TABLE` took the whitespace-split token verbatim, so `DROP TABLE "t"`, `[t]` and `` `t` `` missed the bare-name
+  catalogue entry (`Table "t" does not exist`) and the `IF EXISTS` variants returned success without dropping anything —
+  the next `CREATE TABLE` then failed with `Table 't' already exists`. `CREATE INDEX "ix" ON "t" ("col")` catalogued the
+  quotes into `information_schema.indexes` (`index_name = "ix"`, `column_name = "col"`), so the index column no longer
+  matched the table's column and only `DROP INDEX "ix"` found the index that `CREATE INDEX ix` had created. Every DDL
+  identifier is now read from the statement text as one identifier token (`SqlIdentifierScanner`) and unquoted, so quoted
+  and unquoted spellings — and quoted names with spaces or a doubled quote — name the same object: `CREATE TABLE`,
+  `DROP TABLE`, `CREATE [UNIQUE] INDEX` (index name, table, and the comma-separated column list, composite indexes
+  catalogued per column), `DROP INDEX`, `ALTER TABLE` (`RENAME TO`, `ADD COLUMN`, `RENAME COLUMN`, `DROP COLUMN`),
+  `CREATE VIEW`/`DROP VIEW`, `CREATE TRIGGER`/`DROP TRIGGER`, `CREATE PROCEDURE`/`DROP PROCEDURE`/`EXEC`, the vector-index
+  pair, and the table targets of `SELECT … FROM`, `UPDATE`, `DELETE FROM` and `VACUUM <table>` (the last five split a
+  quoted name with a space in their FROM/UPDATE/DELETE regex and token scan). Single-file storage's DDL patterns
+  (`CREATE TABLE`, `DROP TABLE`, `CREATE INDEX`, `DROP INDEX`, the `ALTER TABLE` forms and `ParseAddedColumn`) now read
+  the same identifier token — their `(\w+)` alternative looked up the fragment before a space inside a quoted name, so
+  `DROP TABLE IF EXISTS "my table"` left the table in place there too. A composite index definition only
+  registers an engine index for its single-column form — registering the first column of a composite `UNIQUE` index as
+  unique would refuse rows SQLite allows. `QuotedIdentifierDropDdlTests`: 33 cases on directory and single-file storage,
+  25 red before the fix, covering every dropped/created form with `IF EXISTS`/`IF NOT EXISTS`, a quoted name with a
+  space, the rename sequence from the report, the catalogue rows, composite indexes, and the related statements.
 - **`ALTER TABLE … ADD/DROP COLUMN` on directory storage no longer leaves a table unreadable when it keeps the legacy
   variable-length record layout** (a table without a declared `PRIMARY KEY`). Both columnar codecs are positional and the
   rows are now rewritten with the table's own codec — the next `SELECT` failed with `Data truncated during

@@ -122,6 +122,15 @@ public partial class Table
             return;
         }
 
+        // Only a single-column index has one engine index to register: the hash/B-tree registries are per column, so
+        // registering the first column of a composite UNIQUE index as unique would refuse rows SQLite allows (two rows
+        // sharing the first column with different values in the others). The definition still describes every column
+        // in the catalogue.
+        if (definition.Kind != PersistedIndexDto.VectorKind && definition.Columns is not { Count: 1 })
+        {
+            return;
+        }
+
         // A definition can outlive its column (ALTER TABLE … DROP COLUMN does not refuse to drop a referenced one).
         // Reporting it is honest; registering it would throw and make the database unopenable.
         if (!this.Columns.Contains(column))
