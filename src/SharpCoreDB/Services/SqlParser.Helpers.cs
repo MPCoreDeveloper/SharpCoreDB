@@ -301,26 +301,16 @@ public partial class SqlParser
             return null;
         }
         
-        // Extract identifier (table name): stops at whitespace or special characters.
-        // PERF: single span scan + one Substring â€” the previous StringBuilder.Append-per-char
-        // loop was allocation-heavy on the legacy SELECT path.
-        int end = fromPosition;
-        while (end < sql.Length && !char.IsWhiteSpace(sql[end]) && sql[end] != ',' && sql[end] != '(' && sql[end] != ')' && sql[end] != ';')
+        // The table name is one identifier token: a quoted name ("my table", [t], `t`) is read to its closing quote and
+        // unquoted, so the scan does not stop at a space inside it (issue #778). A derived table ("(") reads no
+        // identifier and returns null, as before.
+        if (!SqlIdentifierScanner.TryReadIdentifier(sql.AsSpan(), fromPosition, out int start, out int end))
         {
-            end++;
-        }
-        
-        // Strip SQL identifier quotes: "name", [name], `name` (same behavior as the legacy builder).
-        ReadOnlySpan<char> name = sql.AsSpan(fromPosition, end - fromPosition).Trim();
-        if (name.Length >= 2 &&
-            ((name[0] == '"' && name[^1] == '"') ||
-             (name[0] == '[' && name[^1] == ']') ||
-             (name[0] == '`' && name[^1] == '`')))
-        {
-            name = name[1..^1];
+            return null;
         }
 
-        return name.IsEmpty ? null : name.ToString();
+        var name = SqlIdentifierScanner.IdentifierText(sql.AsSpan(start, end - start));
+        return name.Length == 0 ? null : name;
     }
 
     /// <summary>

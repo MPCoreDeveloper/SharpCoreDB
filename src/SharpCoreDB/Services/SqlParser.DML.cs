@@ -26,13 +26,17 @@ public partial class SqlParser
     // required a WHERE, so the statement threw "Invalid UPDATE syntax". The SET list and the WHERE clause are split by
     // SplitUpdateSetAndWhere, at the first WHERE outside a quoted literal or parentheses — the regex split at the first
     // WHERE anywhere, so `SET note = 'see where' WHERE id = 1` lost the rest of the literal.
-    private static readonly Regex UpdateRegex = new(@"UPDATE\s+[""'`\[]?(\w+)[""'`\]]?\s+SET\s+(.*)", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled, TimeSpan.FromSeconds(1));
+    // The table name is one identifier token: a quoted name — "…", […], `…`, '…' — may hold spaces and punctuation
+    // (`UPDATE "my table" SET …`), which the old `["'`\[]?(\w+)["'`\]]?` pattern cut at the first space and answered
+    // with "Invalid UPDATE syntax" (issue #778). The token is unquoted through SqlIdentifierScanner afterwards.
+    private static readonly Regex UpdateRegex = new(@"UPDATE\s+(""[^""]*""|\[[^\]]*\]|`[^`]*`|'[^']*'|\w+)\s+SET\s+(.*)", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled, TimeSpan.FromSeconds(1));
 
     // The WHERE clause is OPTIONAL (2026-09-27, session 73): SQLite accepts `DELETE FROM t` and removes every
     // row, and the table layer already reads a null/empty WHERE that way (Table.CRUD.cs — the full-scan filter
     // is `string.IsNullOrEmpty(where) || EvaluateSimpleWhere(...)`). This regex required a WHERE, so the
     // statement threw "Invalid DELETE syntax" instead of deleting all rows.
-    private static readonly Regex DeleteRegex = new(@"DELETE\s+FROM\s+[""'`\[]?(\w+)[""'`\]]?(?:\s+WHERE\s+(.*))?", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled, TimeSpan.FromSeconds(1));
+    // The table name is one identifier token, quoted or bare, like UpdateRegex (issue #778).
+    private static readonly Regex DeleteRegex = new(@"DELETE\s+FROM\s+(""[^""]*""|\[[^\]]*\]|`[^`]*`|'[^']*'|\w+)(?:\s+WHERE\s+(.*))?", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled, TimeSpan.FromSeconds(1));
 
     /// <summary>
     /// v2: Pre-compiled regex used to detect subqueries in SELECT routing.
@@ -374,7 +378,7 @@ public partial class SqlParser
                 break;
 
             case ("VACUUM", _):
-                ExecuteVacuum(parts);
+                ExecuteVacuum(sql);
                 break;
 
             // Phase 1.3: Stored Procedures
@@ -3616,15 +3620,13 @@ public partial class SqlParser
     /// threw "VACUUM requires a table name" and a studio's maintenance button answered 500 — and it announced the
     /// result on stdout, which a server-side library must never do.
     /// </remarks>
-    private void ExecuteVacuum(string[] parts)
+    private void ExecuteVacuum(string sql)
     {
-        if (parts.Length < 2)
-        {
-            return;
-        }
-
-        var tableName = parts[1].Trim().TrimEnd(';').Trim('"', '\'', '[', ']', '`');
-        if (tableName.Length == 0)
+        // VACUUM [table]: the optional table is one identifier token, read from the statement text so a quoted name
+        // ("my table", [t], `t`) resolves like the bare spelling (issue #778).
+        var text = sql.AsSpan();
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, "VACUUM", out int cursor)
+            || !TryReadDdlIdentifier(text, cursor, out var tableName, out _))
         {
             return;
         }
@@ -3652,7 +3654,7 @@ public partial class SqlParser
         if (!updateMatch.Success)
             throw new InvalidOperationException($"Invalid UPDATE syntax: {sql}");
 
-        var tableName = updateMatch.Groups[1].Value.Trim();
+        var tableName = SqlIdentifierScanner.IdentifierText(updateMatch.Groups[1].Value.AsSpan()).Trim('\'');
         if (!tables.TryGetValue(tableName, out var table))
             throw new InvalidOperationException($"Table {tableName} does not exist");
 
@@ -3816,7 +3818,7 @@ public partial class SqlParser
         if (!deleteMatch.Success)
             throw new InvalidOperationException($"Invalid DELETE syntax: {sql}");
 
-        var tableName = deleteMatch.Groups[1].Value.Trim();
+        var tableName = SqlIdentifierScanner.IdentifierText(deleteMatch.Groups[1].Value.AsSpan()).Trim('\'');
         if (!tables.TryGetValue(tableName, out var table))
             throw new InvalidOperationException($"Table {tableName} does not exist");
 

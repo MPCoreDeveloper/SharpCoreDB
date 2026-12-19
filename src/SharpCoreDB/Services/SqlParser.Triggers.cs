@@ -38,47 +38,47 @@ public partial class SqlParser
         if (isReadOnly)
             throw new ReadOnlyDatabaseException("Cannot create trigger in readonly mode");
 
-        // Minimum: CREATE TRIGGER name BEFORE INSERT ON table BEGIN ... END
-        if (parts.Length < 7)
-            throw new ArgumentException("Invalid CREATE TRIGGER syntax");
-
-        bool ifNotExists = false;
-        int nameIndex = 2;
-
-        if (parts.Length >= 6
-            && parts[2].Equals("IF", StringComparison.OrdinalIgnoreCase)
-            && parts[3].Equals("NOT", StringComparison.OrdinalIgnoreCase)
-            && parts[4].Equals("EXISTS", StringComparison.OrdinalIgnoreCase))
+        // Keywords and identifiers are read from the statement text: a quoted trigger or table name ("tr one",
+        // "t 2") is one token and names the same object the bare spelling does (issue #778).
+        var text = sql.AsSpan();
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, "CREATE", out int cursor)
+            || !SqlIdentifierScanner.TrySkipKeyword(text, cursor, "TRIGGER", out cursor))
         {
-            ifNotExists = true;
-            nameIndex = 5;
+            throw new ArgumentException("Invalid CREATE TRIGGER syntax");
         }
 
-        if (nameIndex >= parts.Length)
+        var ifNotExists = TrySkipKeywordSequence(text, cursor, ["IF", "NOT", "EXISTS"], out int afterIfNotExists);
+        if (ifNotExists)
+        {
+            cursor = afterIfNotExists;
+        }
+
+        if (!TryReadDdlIdentifier(text, cursor, out var triggerName, out cursor))
             throw new ArgumentException("Trigger name is required");
 
-        var triggerName = parts[nameIndex];
+        // Each attempt writes its own result: TrySkipKeyword resets its out parameter to 0 on a miss, so reusing one
+        // variable as both the input index and the output would restart the next attempt at 0.
+        TriggerTiming timing;
+        if (SqlIdentifierScanner.TrySkipKeyword(text, cursor, "BEFORE", out int afterTiming))
+            timing = TriggerTiming.Before;
+        else if (SqlIdentifierScanner.TrySkipKeyword(text, cursor, "AFTER", out afterTiming))
+            timing = TriggerTiming.After;
+        else
+            throw new ArgumentException("Expected BEFORE or AFTER");
 
-        var timing = parts[nameIndex + 1].ToUpperInvariant() switch
-        {
-            "BEFORE" => TriggerTiming.Before,
-            "AFTER" => TriggerTiming.After,
-            _ => throw new ArgumentException($"Expected BEFORE or AFTER, got: {parts[nameIndex + 1]}")
-        };
+        TriggerEvent triggerEvent;
+        if (SqlIdentifierScanner.TrySkipKeyword(text, afterTiming, "INSERT", out int afterEvent))
+            triggerEvent = TriggerEvent.Insert;
+        else if (SqlIdentifierScanner.TrySkipKeyword(text, afterTiming, "UPDATE", out afterEvent))
+            triggerEvent = TriggerEvent.Update;
+        else if (SqlIdentifierScanner.TrySkipKeyword(text, afterTiming, "DELETE", out afterEvent))
+            triggerEvent = TriggerEvent.Delete;
+        else
+            throw new ArgumentException("Expected INSERT, UPDATE, or DELETE");
 
-        var triggerEvent = parts[nameIndex + 2].ToUpperInvariant() switch
-        {
-            "INSERT" => TriggerEvent.Insert,
-            "UPDATE" => TriggerEvent.Update,
-            "DELETE" => TriggerEvent.Delete,
-            _ => throw new ArgumentException($"Expected INSERT, UPDATE, or DELETE, got: {parts[nameIndex + 2]}")
-        };
-
-        // parts[nameIndex + 3] should be "ON"
-        if (!parts[nameIndex + 3].Equals("ON", StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException($"Expected ON keyword, got: {parts[nameIndex + 3]}");
-
-        var tableName = parts[nameIndex + 4];
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, afterEvent, "ON", out int afterOn)
+            || !TryReadDdlIdentifier(text, afterOn, out var tableName, out _))
+            throw new ArgumentException("Expected ON keyword");
 
         // Extract BEGIN...END body
         var beginIdx = sql.IndexOf("BEGIN", StringComparison.OrdinalIgnoreCase);
@@ -109,21 +109,11 @@ public partial class SqlParser
         if (isReadOnly)
             throw new ReadOnlyDatabaseException("Cannot drop trigger in readonly mode");
 
-        // ✅ Detect IF EXISTS clause
-        bool ifExists = false;
-        int nameIndex = 2;
-        
-        if (parts.Length >= 5 && parts[2].Equals("IF", StringComparison.OrdinalIgnoreCase)
-            && parts[3].Equals("EXISTS", StringComparison.OrdinalIgnoreCase))
-        {
-            ifExists = true;
-            nameIndex = 4;
-        }
-
-        if (nameIndex >= parts.Length)
+        // Read from the statement text, like DROP TABLE: "tr", [tr], `tr` and a quoted name with a space resolve the
+        // same trigger the (bare) definition is keyed by (issue #778).
+        if (!TryReadDdlObjectName(sql, ["DROP", "TRIGGER"], ["IF", "EXISTS"], out var name, out bool ifExists))
             throw new ArgumentException("Trigger name is required");
 
-        var name = parts[nameIndex].TrimEnd(';');
         lock (_triggerLock)
         {
             if (!_triggers.Remove(name))

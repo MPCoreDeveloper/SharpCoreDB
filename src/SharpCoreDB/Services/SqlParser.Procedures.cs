@@ -41,19 +41,23 @@ public partial class SqlParser
         if (isReadOnly)
             throw new ReadOnlyDatabaseException("Cannot create procedure in readonly mode");
 
-        if (parts.Length < 3)
+        // The name is read from the statement text and unquoted, like every other DDL identifier (issue #778).
+        var text = sql.AsSpan();
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, "CREATE", out int cursor)
+            || !SqlIdentifierScanner.TrySkipKeyword(text, cursor, "PROCEDURE", out cursor)
+            || !TryReadDdlIdentifier(text, cursor, out var procedureName, out int afterName))
+        {
             throw new ArgumentException("Procedure name is required");
+        }
 
-        var procedureName = parts[2];
-
-        var beginIdx = sql.IndexOf("BEGIN", StringComparison.OrdinalIgnoreCase);
+        // The body's BEGIN is searched after the name, so a procedure whose name contains "BEGIN" still parses.
+        var beginIdx = sql.IndexOf("BEGIN", Math.Min(afterName, sql.Length), StringComparison.OrdinalIgnoreCase);
         var endIdx = sql.LastIndexOf("END", StringComparison.OrdinalIgnoreCase);
         if (beginIdx < 0 || endIdx < 0 || endIdx <= beginIdx)
             throw new ArgumentException("Procedure must have a BEGIN...END block");
 
         // Parameter text sits between procedure name and BEGIN
-        var nameEnd = sql.IndexOf(procedureName, StringComparison.OrdinalIgnoreCase) + procedureName.Length;
-        var paramText = sql[nameEnd..beginIdx].Trim();
+        var paramText = sql[afterName..beginIdx].Trim();
         var parameters = ParseProcedureParams(paramText);
 
         var body = sql[(beginIdx + 5)..endIdx].Trim();
@@ -74,21 +78,11 @@ public partial class SqlParser
         if (isReadOnly)
             throw new ReadOnlyDatabaseException("Cannot drop procedure in readonly mode");
 
-        // ✅ Detect IF EXISTS clause
-        bool ifExists = false;
-        int nameIndex = 2;
-        
-        if (parts.Length >= 5 && parts[2].Equals("IF", StringComparison.OrdinalIgnoreCase)
-            && parts[3].Equals("EXISTS", StringComparison.OrdinalIgnoreCase))
-        {
-            ifExists = true;
-            nameIndex = 4;
-        }
-
-        if (nameIndex >= parts.Length)
+        // Read from the statement text, like DROP TABLE: "p", [p], `p` and a quoted name with a space resolve the
+        // same procedure the (bare) definition is keyed by (issue #778).
+        if (!TryReadDdlObjectName(sql, ["DROP", "PROCEDURE"], ["IF", "EXISTS"], out var name, out bool ifExists))
             throw new ArgumentException("Procedure name is required");
 
-        var name = parts[nameIndex];
         lock (_procedureLock)
         {
             if (!_procedures.Remove(name))
@@ -108,10 +102,15 @@ public partial class SqlParser
     /// </summary>
     private void ExecuteExecProcedure(string sql, string[] parts)
     {
-        if (parts.Length < 2)
+        // The name is read from the statement text and unquoted, so EXEC "p one" finds the procedure
+        // CREATE PROCEDURE "p one" registered (issue #778).
+        var text = sql.AsSpan();
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, "EXEC", out int cursor)
+            || !TryReadDdlIdentifier(text, cursor, out var procName, out int afterName))
+        {
             throw new ArgumentException("Procedure name is required for EXEC");
+        }
 
-        var procName = parts[1].TrimEnd(';');
         StoredProcedureDefinition proc;
         lock (_procedureLock)
         {
@@ -120,8 +119,7 @@ public partial class SqlParser
         }
 
         // Parse inline arguments: everything after the procedure name
-        var argsStart = sql.IndexOf(procName, StringComparison.OrdinalIgnoreCase) + procName.Length;
-        var argsText = sql[argsStart..].Trim().TrimEnd(';');
+        var argsText = sql[afterName..].Trim().TrimEnd(';');
         var argValues = ParseExecArguments(argsText);
 
         // Substitute parameters into the body and execute each statement

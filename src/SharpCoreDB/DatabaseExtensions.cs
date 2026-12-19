@@ -1429,11 +1429,33 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         }
     }
 
+    /// <summary>
+    /// One SQL identifier token for the single-file DDL patterns: a quoted name — <c>"…"</c>, <c>[…]</c>, <c>`…`</c>
+    /// or <c>'…'</c>, which may hold spaces — or a bare word. The old <c>["'`\[]?(\w+)["'`\]]?</c> form cut a quoted
+    /// name at its first space, so <c>DROP TABLE "my table"</c> looked up <c>my</c> and a re-create failed with
+    /// "already exists" (issue #778).
+    /// </summary>
+    private const string SingleFileIdentifierPattern = @"""[^""]*""|\[[^\]]*\]|`[^`]*`|'[^']*'|\w+";
+
+    /// <summary>Strips the quoting from a token matched by <see cref="SingleFileIdentifierPattern"/>.</summary>
+    /// <param name="token">The matched identifier token.</param>
+    /// <returns>The bare name.</returns>
+    private static string UnquoteSingleFileIdentifier(string token)
+    {
+        var text = token.AsSpan();
+        if (text.Length >= 2 && text[0] == '\'' && text[^1] == '\'')
+        {
+            return text[1..^1].ToString();
+        }
+
+        return SqlIdentifierScanner.IdentifierText(text);
+    }
+
     private void ExecuteCreateTableInternal(string sql)
     {
-        // ✅ Support IF NOT EXISTS and quoted table names (e.g. "__SharpMigrations")
+        // ✅ Support IF NOT EXISTS and quoted table names (e.g. "__SharpMigrations"); a quoted name may hold spaces.
         var ifNotExistsRegex = new Regex(
-            @"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[""'`\[]?(\w+)[""'`\]]?\s*\((.*)\)",
+            @"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(" + SingleFileIdentifierPattern + @")\s*\((.*)\)",
             RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
 
         var match = ifNotExistsRegex.Match(sql);
@@ -1442,7 +1464,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             throw new InvalidOperationException($"Invalid CREATE TABLE syntax: {sql}");
         }
 
-        var tableName = match.Groups[1].Value.Trim();
+        var tableName = UnquoteSingleFileIdentifier(match.Groups[1].Value);
 
         // IF NOT EXISTS: skip when the table already exists; without it a duplicate CREATE TABLE is an error,
         // the way SQLite answers "table t already exists". Replacing the catalog entry silently left the old
@@ -1961,9 +1983,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     }
     private void ExecuteDropTableInternal(string sql)
     {
-        // Support both quoted and unquoted table names: DROP TABLE IF EXISTS "users_tracking"
+        // Support both quoted and unquoted table names: DROP TABLE IF EXISTS "users_tracking", "my table"
         var regex = new Regex(
-            @"DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?[""'`\[\]]?(\w+)[""'`\[\]]?",
+            @"DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(" + SingleFileIdentifierPattern + ")",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
         var match = regex.Match(sql);
@@ -1975,7 +1997,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             throw new InvalidOperationException($"Invalid DROP TABLE syntax: {sql}");
         }
 
-        var tableName = match.Groups[1].Value.Trim();
+        var tableName = UnquoteSingleFileIdentifier(match.Groups[1].Value);
 
         if (_tables.TryGetValue(tableName, out var table))
         {
@@ -1995,14 +2017,14 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     private void ExecuteCreateIndexInternal(string sql)
     {
-        // CREATE [UNIQUE] INDEX [IF NOT EXISTS] indexName ON tableName (columns)
+        // CREATE [UNIQUE] INDEX [IF NOT EXISTS] indexName ON tableName (columns); names may be quoted, spaces included.
         var m = Regex.Match(sql,
-            @"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?[""'`\[]?(\w+)[""'`\]]?\s+ON\s+[""'`\[]?(\w+)[""'`\]]?\s*\(([^)]+)\)",
+            @"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(" + SingleFileIdentifierPattern + @")\s+ON\s+(" + SingleFileIdentifierPattern + @")\s*\(([^)]+)\)",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (!m.Success) return;
 
-        var indexName = m.Groups[1].Value;
-        var tableName = m.Groups[2].Value;
+        var indexName = UnquoteSingleFileIdentifier(m.Groups[1].Value);
+        var tableName = UnquoteSingleFileIdentifier(m.Groups[2].Value);
         var unique = Regex.IsMatch(sql, @"CREATE\s+UNIQUE\s+INDEX", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
         if (!_tables.TryGetValue(tableName, out var table))
@@ -2016,7 +2038,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // enforceable, and recording only `a` for `ON t(a, b)` described a different index than the one declared.
         var columns = m.Groups[3].Value
             .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .Select(static column => column.Trim().Trim('"', '`', '[', ']', '\''))
+            .Select(static column => SqlIdentifierScanner.IdentifierText(column.Trim().AsSpan().Trim('\'')))
             .Where(static column => column.Length > 0)
             .ToList();
 
@@ -2047,16 +2069,16 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     private void ExecuteDropIndexInternal(string sql)
     {
-        // DROP INDEX [IF EXISTS] indexName
+        // DROP INDEX [IF EXISTS] indexName — quoted or bare, a quoted name may hold spaces.
         var m = Regex.Match(sql,
-            @"DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?[""'`\[]?(\w+)[""'`\]]?",
+            @"DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?(" + SingleFileIdentifierPattern + ")",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (!m.Success)
         {
             return;
         }
 
-        var indexName = m.Groups[1].Value;
+        var indexName = UnquoteSingleFileIdentifier(m.Groups[1].Value);
         var ifExists = sql.Contains("IF EXISTS", StringComparison.OrdinalIgnoreCase);
 
         foreach (var (tableName, table) in _tables)
@@ -2092,14 +2114,14 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     private void ExecuteAlterTableInternal(string sql)
     {
-        // ALTER TABLE tableName RENAME TO newName
+        // ALTER TABLE tableName RENAME TO newName — table and column names are identifiers, quoted or bare.
         var renameTo = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+[""'`\[]?(\w+)[""'`\]]?\s+RENAME\s+TO\s+[""'`\[]?(\w+)[""'`\]]?",
+            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+RENAME\s+TO\s+(" + SingleFileIdentifierPattern + ")",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (renameTo.Success)
         {
-            var oldName = renameTo.Groups[1].Value;
-            var newName = renameTo.Groups[2].Value;
+            var oldName = UnquoteSingleFileIdentifier(renameTo.Groups[1].Value);
+            var newName = UnquoteSingleFileIdentifier(renameTo.Groups[2].Value);
             if (_tables.TryGetValue(oldName, out var tblToRename))
             {
                 if (tblToRename is SingleFileTable singleFileTable)
@@ -2120,13 +2142,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ALTER TABLE tableName RENAME COLUMN oldCol TO newCol
         var renameCol = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+[""'`\[]?(\w+)[""'`\]]?\s+RENAME\s+COLUMN\s+[""'`\[]?(\w+)[""'`\]]?\s+TO\s+[""'`\[]?(\w+)[""'`\]]?",
+            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+RENAME\s+COLUMN\s+(" + SingleFileIdentifierPattern + @")\s+TO\s+(" + SingleFileIdentifierPattern + ")",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (renameCol.Success)
         {
-            var tableName = renameCol.Groups[1].Value;
-            var oldCol = renameCol.Groups[2].Value;
-            var newCol = renameCol.Groups[3].Value;
+            var tableName = UnquoteSingleFileIdentifier(renameCol.Groups[1].Value);
+            var oldCol = UnquoteSingleFileIdentifier(renameCol.Groups[2].Value);
+            var newCol = UnquoteSingleFileIdentifier(renameCol.Groups[3].Value);
             if (_tables.TryGetValue(tableName, out var tbl))
             {
                 tbl.RenameColumn(oldCol, newCol);
@@ -2140,11 +2162,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ALTER TABLE tableName ADD [COLUMN] colName TYPE ... [constraints]
         var addCol = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+[""'`\[]?(\w+)[""'`\]]?\s+ADD\s+(?:COLUMN\s+)?(?<definition>[^;]+)\s*;?\s*$",
+            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+ADD\s+(?:COLUMN\s+)?(?<definition>[^;]+)\s*;?\s*$",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (addCol.Success)
         {
-            var tableName = addCol.Groups[1].Value;
+            var tableName = UnquoteSingleFileIdentifier(addCol.Groups[1].Value);
             if (_tables.TryGetValue(tableName, out var tbl))
             {
                 tbl.AddColumn(ParseAddedColumn(addCol.Groups["definition"].Value));
@@ -2158,12 +2180,12 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ALTER TABLE tableName DROP [COLUMN] colName
         var dropCol = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+[""'`\[]?(\w+)[""'`\]]?\s+DROP\s+(?:COLUMN\s+)?[""'`\[]?(\w+)[""'`\]]?",
+            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+DROP\s+(?:COLUMN\s+)?(" + SingleFileIdentifierPattern + ")",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (dropCol.Success)
         {
-            var tableName = dropCol.Groups[1].Value;
-            var colName = dropCol.Groups[2].Value;
+            var tableName = UnquoteSingleFileIdentifier(dropCol.Groups[1].Value);
+            var colName = UnquoteSingleFileIdentifier(dropCol.Groups[2].Value);
             if (_tables.TryGetValue(tableName, out var tbl))
             {
                 tbl.DropColumn(colName);
@@ -2187,8 +2209,18 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     private static ColumnDefinition ParseAddedColumn(string definition)
     {
         var trimmed = definition.Trim();
-        var tokens = trimmed.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-        if (tokens.Length < 2)
+
+        // The column name is one identifier token: a quoted name may hold spaces ("my col" TEXT), which splitting on
+        // spaces cut in two (issue #778). The type is the first word after the name.
+        if (!SqlIdentifierScanner.TryReadIdentifier(trimmed.AsSpan(), 0, out int nameStart, out int nameEnd))
+        {
+            throw new InvalidOperationException(
+                $"ALTER TABLE … ADD COLUMN needs a name and a type: {definition}");
+        }
+
+        var name = UnquoteSingleFileIdentifier(trimmed[nameStart..nameEnd]);
+        var tokens = trimmed[nameEnd..].Trim().Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length < 1)
         {
             throw new InvalidOperationException(
                 $"ALTER TABLE … ADD COLUMN needs a name and a type: {definition}");
@@ -2199,8 +2231,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         return new ColumnDefinition
         {
-            Name = tokens[0].Trim('"', '`', '[', ']', '\''),
-            DataType = SqlTypeAffinity.Resolve(tokens[1], useSqliteIntegerAffinity: false).ToString(),
+            Name = name,
+            DataType = SqlTypeAffinity.Resolve(tokens[0], useSqliteIntegerAffinity: false).ToString(),
             IsAutoIncrement = upper.Contains("AUTO", StringComparison.Ordinal),
             IsNotNull = upper.Contains("NOT NULL", StringComparison.Ordinal),
             IsPrimaryKey = upper.Contains("PRIMARY", StringComparison.Ordinal) &&
