@@ -5,6 +5,7 @@
 namespace SharpCoreDB.Tests;
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
@@ -34,14 +35,17 @@ public sealed class ProviderVersionAndWarningSinkTests
     [Fact]
     public void ValidateQuery_LenientWarning_IsDeliveredToTheSink()
     {
-        var received = new List<string>();
+        // The sink is process-wide: while it is set, statements other test classes run in parallel reach it too. A
+        // thread-safe queue takes them all, and only the warning for this test's own statement is asserted on.
+        var statement = $"SELECT * FROM t WHERE name = 'literal-{Guid.NewGuid():N}'";
+        var received = new ConcurrentQueue<string>();
         var previous = SqlQueryValidator.WarningSink;
-        SqlQueryValidator.WarningSink = message => received.Add(message);
+        SqlQueryValidator.WarningSink = received.Enqueue;
 
         try
         {
             SqlQueryValidator.ValidateQuery(
-                "SELECT * FROM t WHERE name = 'literal'",
+                statement,
                 new Dictionary<string, object?>(),
                 SqlQueryValidator.ValidationMode.Lenient);
         }
@@ -50,9 +54,8 @@ public sealed class ProviderVersionAndWarningSinkTests
             SqlQueryValidator.WarningSink = previous;
         }
 
-        Assert.Single(received);
-        Assert.Contains("SQL Security Validation Warnings", received[0], StringComparison.Ordinal);
-        Assert.Contains("SELECT * FROM t WHERE name = 'literal'", received[0], StringComparison.Ordinal);
+        var mine = Assert.Single(received, message => message.Contains(statement, StringComparison.Ordinal));
+        Assert.Contains("SQL Security Validation Warnings", mine, StringComparison.Ordinal);
     }
 
     [Fact]

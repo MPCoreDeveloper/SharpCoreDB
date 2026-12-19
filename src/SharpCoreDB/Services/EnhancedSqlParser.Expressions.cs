@@ -376,7 +376,23 @@ public partial class EnhancedSqlParser
 
         if (!MatchToken("("))
         {
-            RecordError("Expected ( after IN");
+            // `x IN name` reads every row of a table or common table expression, as SQLite does: the same as
+            // `x IN (SELECT * FROM name)`.
+            int start = _position;
+            var name = ConsumeIdentifier();
+            if (name is null || IsReservedKeyword(name))
+            {
+                _position = start;
+                RecordError("Expected ( after IN");
+                return node;
+            }
+
+            node.Subquery = new SelectNode
+            {
+                Position = start,
+                Columns = [new ColumnNode { Name = "*", IsWildcard = true }],
+                From = new FromNode { Position = start, TableName = name },
+            };
             return node;
         }
 

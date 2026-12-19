@@ -112,6 +112,20 @@ public partial class SqlParser
     }
 
     /// <summary>
+    /// <c>x IN name</c> is <c>x IN (SELECT * FROM name)</c>, as in SQLite: written so, and the statement split again,
+    /// for every reader after it.
+    /// </summary>
+    private static void RewriteInTable(ref string sql, ref string[] parts)
+    {
+        var rewritten = SqlInTableRewriter.Rewrite(sql);
+        if (!ReferenceEquals(rewritten, sql))
+        {
+            sql = rewritten;
+            parts = SqlLiteralScanner.SplitStatement(sql);
+        }
+    }
+
+    /// <summary>
     /// A quoted function name (<c>"COUNT"(*)</c>, <c>[upper](name)</c>) is a call, as in SQLite: written bare, and the
     /// statement split again, for every reader after it.
     /// </summary>
@@ -260,6 +274,8 @@ public partial class SqlParser
         using var connection = SqlScalarExpression.UseConnection(this, sql);
         if (parts.Length == 0)
             throw new InvalidOperationException("SQL statement is empty");
+
+        RewriteInTable(ref sql, ref parts);
 
         // §11 instrumentation (2026-09-16): the two uppercased word copies the dispatch switch used to need.
         long classifyStart = Diagnostics.WritePathProfiler.Stamp();
@@ -456,6 +472,8 @@ public partial class SqlParser
             parts = SqlLiteralScanner.SplitStatement(sql);
             parameters = null;
         }
+
+        RewriteInTable(ref sql, ref parts);
 
         bool isWith = parts[0].Equals("WITH", StringComparison.OrdinalIgnoreCase);
         if (isWith || parts[0].Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
@@ -5199,8 +5217,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 }
             }
 
-            _commonTables[cte.Name] = (step, columns);
-            step = ExecuteRecursiveArms(arms, firstRecursive, columns);
+            step = ExecuteRecursiveArms(cte.Name, step, arms, firstRecursive, columns);
             if (distinct)
             {
                 step = step.FindAll(row => seen.Add(SqlParser.DistinctRowKey(row)));
@@ -5264,14 +5281,34 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         return rows;
     }
 
-    /// <summary>One step of a recursive CTE: every recursive arm run against the rows the previous step added.</summary>
+    /// <summary>
+    /// One step of a recursive CTE: every recursive arm run against the rows the previous step added. With one recursive
+    /// arm it reads them all at once. With more, it reads them a row at a time, every arm on one row before the next row,
+    /// as SQLite's queue does; running each arm over the whole step put <c>x*2</c> of every row before <c>x*2+1</c> of
+    /// any, so the rows came out in another order.
+    /// </summary>
     private List<Dictionary<string, object>> ExecuteRecursiveArms(
-        List<(SetOperationType Operation, SelectNode Arm)> arms, int firstRecursive, List<string> columns)
+        string cteName,
+        List<Dictionary<string, object>> previous,
+        List<(SetOperationType Operation, SelectNode Arm)> arms,
+        int firstRecursive,
+        List<string> columns)
     {
         var added = new List<Dictionary<string, object>>();
-        foreach (var (_, arm) in arms.Skip(firstRecursive))
+        if (arms.Count - firstRecursive == 1)
         {
-            added.AddRange(ExecuteSelect(arm).Select(row => RenameByPosition(BareRow(row), columns)));
+            _commonTables[cteName] = (previous, columns);
+            added.AddRange(ExecuteSelect(arms[firstRecursive].Arm).Select(row => RenameByPosition(BareRow(row), columns)));
+            return added;
+        }
+
+        foreach (var row in previous)
+        {
+            _commonTables[cteName] = ([row], columns);
+            foreach (var (_, arm) in arms.Skip(firstRecursive))
+            {
+                added.AddRange(ExecuteSelect(arm).Select(result => RenameByPosition(BareRow(result), columns)));
+            }
         }
 
         return added;
@@ -5857,13 +5894,30 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             takenNames.Add(AggregateOutputName(column, outputNameCounts));
         }
 
+        // The same aggregate written again (COUNT(*), COUNT(*)) takes the first one's name with a :1, :2 suffix, the rule
+        // every repeated column name follows.
+        var firstAggregateNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var column in selectNode.Columns)
         {
             var name = AggregateOutputName(column, outputNameCounts);
-            if (column.AggregateFunction is not null && column.Alias is null && !takenNames.Add(name))
+            if (column.AggregateFunction is not null && column.Alias is null)
             {
-                name = AggregateText(column);
-                takenNames.Add(name);
+                var text = AggregateText(column);
+                if (firstAggregateNames.TryGetValue(text, out var first))
+                {
+                    name = AggregateSelectItem.NextFreeSuffix(first, takenNames);
+                    takenNames.Add(name);
+                }
+                else
+                {
+                    if (!takenNames.Add(name))
+                    {
+                        name = text;
+                        takenNames.Add(name);
+                    }
+
+                    firstAggregateNames[text] = name;
+                }
             }
 
             outputNames.Add(name);
@@ -6073,11 +6127,19 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         return match.Success;
     }
 
-    /// <summary>The output name of a column of an aggregating SELECT, before a clash between aggregates is resolved.</summary>
+    /// <summary>
+    /// The output name of a column of an aggregating SELECT, before a clash between aggregates is resolved. An unaliased
+    /// COUNT(*) is "cnt", as the text path names it; it was named "*".
+    /// </summary>
     private static string AggregateOutputName(ColumnNode column, IReadOnlyDictionary<string, int> outputNameCounts) =>
         column.AggregateFunction is null
             ? ProjectionKeyNameNormalizer.ResolveOutputName(column.Name, column.TableAlias, column.Alias, outputNameCounts)
-            : column.Alias ?? (column.Name.Length > 0 ? column.Name : column.AggregateFunction);
+            : column.Alias ?? column.Name switch
+            {
+                "*" => "cnt",
+                "" => column.AggregateFunction,
+                _ => column.Name,
+            };
 
     /// <summary>An aggregate column as SQLite names it without an alias: <c>COUNT(c.id)</c>, <c>MAX(v)</c>.</summary>
     private static string AggregateText(ColumnNode column)
