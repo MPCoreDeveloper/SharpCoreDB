@@ -86,7 +86,7 @@ public partial class EnhancedSqlParser
 
     private ExpressionNode ParseComparisonExpression()
     {
-        var left = ParseAdditiveExpression();
+        var left = ParseBitwiseExpression();
 
         // Check for IS NULL / IS NOT NULL / IS SOME / IS NONE
         if (MatchKeyword("IS"))
@@ -105,7 +105,41 @@ public partial class EnhancedSqlParser
                     Position = _position,
                     Left = left,
                     Operator = isNot ? "IS NOT DISTINCT FROM" : "IS DISTINCT FROM",
-                    Right = ParseAdditiveExpression()
+                    Right = ParseBitwiseExpression()
+                };
+            }
+
+            // SQL standard / SQLite: x IS [NOT] TRUE | FALSE | UNKNOWN — never UNKNOWN.
+            if (MatchKeyword("TRUE"))
+            {
+                return new BinaryExpressionNode
+                {
+                    Position = _position,
+                    Left = left,
+                    Operator = isNot ? "IS NOT TRUE" : "IS TRUE",
+                    Right = new LiteralNode { Position = _position, Value = true }
+                };
+            }
+
+            if (MatchKeyword("FALSE"))
+            {
+                return new BinaryExpressionNode
+                {
+                    Position = _position,
+                    Left = left,
+                    Operator = isNot ? "IS NOT FALSE" : "IS FALSE",
+                    Right = new LiteralNode { Position = _position, Value = false }
+                };
+            }
+
+            if (MatchKeyword("UNKNOWN"))
+            {
+                return new BinaryExpressionNode
+                {
+                    Position = _position,
+                    Left = left,
+                    Operator = isNot ? "IS NOT UNKNOWN" : "IS UNKNOWN",
+                    Right = new LiteralNode { Position = _position, Value = null }
                 };
             }
 
@@ -176,7 +210,7 @@ public partial class EnhancedSqlParser
         var op = ParseComparisonOperator();
         if (op is not null)
         {
-            var right = ParseAdditiveExpression();
+            var right = ParseBitwiseExpression();
             return new BinaryExpressionNode
             {
                 Position = _position,
@@ -279,8 +313,62 @@ public partial class EnhancedSqlParser
     }
 
     /// <summary>
+    /// SQLite's bitwise operators <c>&amp;</c>, <c>|</c>, <c>&lt;&lt;</c> and <c>&gt;&gt;</c>, left to right: they bind
+    /// tighter than the comparisons and looser than <c>+</c> and <c>-</c>.
+    /// </summary>
+    private ExpressionNode ParseBitwiseExpression()
+    {
+        var left = ParseAdditiveExpression();
+        while (MatchBitwiseOperator() is { } op)
+        {
+            left = new BinaryExpressionNode
+            {
+                Position = _position,
+                Left = left,
+                Operator = op,
+                Right = ParseAdditiveExpression()
+            };
+        }
+
+        return left;
+    }
+
+    private string? MatchBitwiseOperator()
+    {
+        int at = _position;
+        while (at < _sql.Length && char.IsWhiteSpace(_sql[at]))
+        {
+            at++;
+        }
+
+        if (at + 1 < _sql.Length &&
+            ((_sql[at] == '<' && _sql[at + 1] == '<') || (_sql[at] == '>' && _sql[at + 1] == '>')))
+        {
+            _position = at + 2;
+            return _sql.Substring(at, 2);
+        }
+
+        if (at < _sql.Length && _sql[at] == '&')
+        {
+            _position = at + 1;
+            return "&";
+        }
+
+        // A single '|' is bitwise OR; '||' is concatenation and was already read by the tighter level.
+        if (at < _sql.Length && _sql[at] == '|' && (at + 1 >= _sql.Length || _sql[at + 1] != '|'))
+        {
+            _position = at + 1;
+            return "|";
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// A sign before an operand. Before a number it is the literal's own (<see cref="ParseLiteral"/> reads
-    /// <c>-1.5</c>); before anything else <c>-x</c> is <c>0 - x</c> and <c>+x</c> is <c>x</c>.
+    /// <c>-1.5</c>); before anything else <c>-x</c> is <c>0 - x</c> and <c>+x</c> is <c>x</c>. A leading <c>~</c> is
+    /// SQLite's bitwise complement, and a trailing <c>COLLATE name</c> wraps the operand in a comparison collation
+    /// (<c>NOCASE</c> compares text case-insensitively).
     /// </summary>
     private ExpressionNode ParseUnaryExpression()
     {
@@ -306,7 +394,29 @@ public partial class EnhancedSqlParser
                 };
         }
 
-        return ParsePrimaryExpression();
+        if (at + 1 < _sql.Length && _sql[at] == '~')
+        {
+            _position = at + 1;
+            var complement = new FunctionCallNode { Position = _position, FunctionName = "BITNOT" };
+            complement.Arguments.Add(ParseUnaryExpression());
+            return complement;
+        }
+
+        var primary = ParsePrimaryExpression();
+        if (MatchKeyword("COLLATE"))
+        {
+            var collation = ConsumeIdentifier() ?? string.Empty;
+            if (collation.Equals("NOCASE", StringComparison.OrdinalIgnoreCase))
+            {
+                // The comparison operators read a NOCASE operand case-insensitively; BINARY (the default) and other
+                // collations leave the value as it is.
+                var nocase = new FunctionCallNode { Position = _position, FunctionName = "NOCASE" };
+                nocase.Arguments.Add(primary);
+                return nocase;
+            }
+        }
+
+        return primary;
     }
 
     /// <summary>

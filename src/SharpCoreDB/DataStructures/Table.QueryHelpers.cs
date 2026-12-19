@@ -60,6 +60,15 @@ public partial class Table
         // characters here left the doubling in place and stripped every edge quote (known issue 7).
         ReadOnlySpan<char> valSpan = span[(eq + 1)..].Trim();
 
+        // A comparison collation on the value ('alice' COLLATE NOCASE) is not part of the key: a simple lookup would
+        // have taken the whole tail as the value and matched nothing. Leave it to the full scan, where the condition
+        // compiler applies the collation.
+        if (valSpan.Contains(" COLLATE ", StringComparison.OrdinalIgnoreCase) ||
+            valSpan.StartsWith("COLLATE ", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
         if (colSpan.IsEmpty || valSpan.IsEmpty)
         {
             return false;

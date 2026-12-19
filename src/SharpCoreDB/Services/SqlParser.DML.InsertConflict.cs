@@ -86,6 +86,20 @@ public partial class SqlParser
             }
         }
 
+        if (table is SingleFileTable singleFile)
+        {
+            // Single-file storage has no index objects; its unique-key sets and modelled primary-key tuple answer the
+            // conflict (the primary-key column above already covered the key-typed form).
+            if (singleFile.FindConflictingPrimaryKeyKey(row) is { } singleFileKey)
+            {
+                conflictingPrimaryKey = singleFileKey;
+                conflictMessage = "Duplicate key value violates a UNIQUE constraint";
+                return true;
+            }
+
+            return false;
+        }
+
         if (table is Table concreteTable &&
             concreteTable.TryGetConflictingUniquePrimaryKey(row, conflictTargetColumns,
                 out conflictingPrimaryKey) &&
@@ -159,8 +173,11 @@ public partial class SqlParser
                 updates[colName] = value;
         }
 
-        if (updates.Count > 0 && table is Table concreteTable)
-            concreteTable.UpdateByPrimaryKey(conflictingPrimaryKey, updates);
+        if (updates.Count > 0)
+        {
+            // ITable.UpdateByPrimaryKey: the directory table's point update and single-file's cached-row update.
+            table.UpdateByPrimaryKey(conflictingPrimaryKey, updates);
+        }
     }
 
     /// <summary>
@@ -394,6 +411,39 @@ public partial class SqlParser
     }
 
     /// <summary>
+    /// The per-row conflict handling of an INSERT: a trailing SQLite <c>ON CONFLICT</c> clause first (DO NOTHING /
+    /// DO UPDATE — the upsert the parser read but no execution path applied), else the <c>INSERT OR …</c> verb.
+    /// </summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="table">The table.</param>
+    /// <param name="row">The row about to be inserted.</param>
+    /// <param name="conflictPolicy">The statement's <c>INSERT OR …</c> verb, or <see cref="InsertConflictPolicy.None"/>.</param>
+    /// <param name="onConflict">The parsed <c>ON CONFLICT</c> clause, or <see langword="null"/>.</param>
+    /// <returns><see langword="true"/> when the row must not be inserted (skipped, or the existing row updated).</returns>
+    private bool ApplyInsertConflictPolicies(
+        string tableName,
+        ITable table,
+        Dictionary<string, object> row,
+        InsertConflictPolicy conflictPolicy,
+        InsertOnConflictClause? onConflict)
+    {
+        if (onConflict is not null)
+        {
+            return ShouldSkipInsertForConflictPolicy(
+                tableName,
+                table,
+                row,
+                conflictPolicy,
+                onConflict.Action,
+                onConflict.TargetColumns,
+                onConflict.Assignments,
+                onConflict.Where);
+        }
+
+        return ApplyInsertConflictPolicy(table, row, conflictPolicy);
+    }
+
+    /// <summary>
     /// The primary key value of an existing row <paramref name="row"/> collides with, or <see langword="null"/> when
     /// there is none: a row without a key value (a generated key cannot collide) and a NULL never conflict.
     /// </summary>
@@ -415,4 +465,365 @@ public partial class SqlParser
 
         return table.FindByPrimaryKey(pkValue) is null ? null : pkValue;
     }
+
+    /// <summary>
+    /// The trailing <c>ON CONFLICT [(columns)] DO NOTHING | DO UPDATE SET … [WHERE …]</c> clause of an INSERT, as
+    /// SQLite reads it. <see cref="TargetColumns"/> is empty for a bare <c>ON CONFLICT</c>.
+    /// </summary>
+    /// <param name="Action">DO NOTHING or DO UPDATE.</param>
+    /// <param name="TargetColumns">The conflict target columns, or an empty list for every conflict.</param>
+    /// <param name="Assignments">The DO UPDATE SET assignments, column → expression text (excluded.col, a column, a literal).</param>
+    /// <param name="Where">The optional DO UPDATE WHERE expression.</param>
+    private sealed record InsertOnConflictClause(
+        InsertOnConflictAction Action,
+        List<string> TargetColumns,
+        Dictionary<string, string> Assignments,
+        string? Where);
+
+    /// <summary>
+    /// Reads a trailing <c>ON CONFLICT …</c> clause from an INSERT and returns the statement without it, or the
+    /// statement unchanged when it carries none. The clause is the SQLite upsert syntax the AST parser already
+    /// understood (<c>InsertNode.OnConflictAction</c>) but no execution path honoured: the insert raised its key
+    /// violation. <see cref="ShouldSkipInsertForConflictPolicy"/> applies it per row.
+    /// </summary>
+    /// <param name="sql">The INSERT statement (without a RETURNING clause).</param>
+    /// <param name="withoutClause">The statement with the clause removed (values/source parsing reads it clean).</param>
+    /// <returns>The clause, or <see langword="null"/> when there is none or it cannot be read.</returns>
+    private static InsertOnConflictClause? TryReadInsertOnConflictClause(string sql, out string withoutClause)
+    {
+        withoutClause = sql;
+        int at = FindTopLevelOnConflict(sql);
+        if (at < 0)
+        {
+            return null;
+        }
+
+        int i = SkipSpaces(sql, at + 2);
+        if (!StartsWithWord(sql, i, "CONFLICT"))
+        {
+            return null;
+        }
+
+        i += "CONFLICT".Length;
+        var targets = new List<string>();
+        i = SkipSpaces(sql, i);
+        if (i < sql.Length && sql[i] == '(')
+        {
+            int close = FindClosingParen(sql, i);
+            if (close < 0)
+            {
+                return null;
+            }
+
+            foreach (var piece in SplitTopLevel(sql[(i + 1)..close], ','))
+            {
+                var column = piece.Trim().Trim('"', '`', '[', ']');
+                if (column.Length > 0)
+                {
+                    targets.Add(column);
+                }
+            }
+
+            i = close + 1;
+        }
+
+        i = SkipSpaces(sql, i);
+        if (!StartsWithWord(sql, i, "DO"))
+        {
+            return null;
+        }
+
+        i = SkipSpaces(sql, i + 2);
+        InsertOnConflictClause? clause;
+        if (StartsWithWord(sql, i, "NOTHING"))
+        {
+            i += "NOTHING".Length;
+            clause = new InsertOnConflictClause(InsertOnConflictAction.DoNothing, targets, [], null);
+        }
+        else if (StartsWithWord(sql, i, "UPDATE"))
+        {
+            i = SkipSpaces(sql, i + "UPDATE".Length);
+            if (!StartsWithWord(sql, i, "SET"))
+            {
+                return null;
+            }
+
+            i = SkipSpaces(sql, i + 3);
+            int setEnd = FindTopLevelKeyword(sql, i, "WHERE", "RETURNING");
+            if (setEnd < 0)
+            {
+                setEnd = sql.Length;
+            }
+
+            var assignments = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var piece in SplitTopLevel(sql[i..setEnd], ','))
+            {
+                int eq = FindTopLevelChar(piece, '=');
+                if (eq <= 0)
+                {
+                    continue;
+                }
+
+                var column = piece[..eq].Trim().Trim('"', '`', '[', ']');
+                var expression = piece[(eq + 1)..].Trim();
+                if (column.Length > 0 && expression.Length > 0)
+                {
+                    assignments[column] = expression;
+                }
+            }
+
+            string? where = null;
+            int whereAt = setEnd;
+            if (whereAt < sql.Length)
+            {
+                whereAt = SkipSpaces(sql, whereAt);
+                if (StartsWithWord(sql, whereAt, "WHERE"))
+                {
+                    int whereStart = whereAt + "WHERE".Length;
+                    int whereEnd = FindTopLevelKeyword(sql, whereStart, "RETURNING");
+                    if (whereEnd < 0)
+                    {
+                        whereEnd = sql.Length;
+                    }
+
+                    var text = sql[whereStart..whereEnd].Trim().TrimEnd(';').Trim();
+                    where = text.Length == 0 ? null : text;
+                    whereAt = whereEnd;
+                }
+            }
+
+            clause = new InsertOnConflictClause(InsertOnConflictAction.DoUpdate, targets, assignments, where);
+            i = whereAt;
+        }
+        else
+        {
+            return null;
+        }
+
+        // The statement ends after the clause (a RETURNING was already cut off by the caller; a ';' may follow).
+        int clauseEnd = i;
+        while (clauseEnd < sql.Length && (char.IsWhiteSpace(sql[clauseEnd]) || sql[clauseEnd] == ';'))
+        {
+            clauseEnd++;
+        }
+
+        withoutClause = (sql[..at].TrimEnd() + " " + sql[clauseEnd..]).TrimEnd();
+        return clause;
+    }
+
+    /// <summary>The index of a top-level <c>ON</c> immediately followed by <c>CONFLICT</c>, or -1.</summary>
+    private static int FindTopLevelOnConflict(string sql)
+    {
+        int depth = 0;
+        for (int i = 0; i < sql.Length; i++)
+        {
+            char c = sql[i];
+            if (c is '\'' or '"' or '`' or '[')
+            {
+                int end = SqlParser.QuotedEnd(sql, i);
+                if (end < 0)
+                {
+                    return -1;
+                }
+
+                i = end - 1;
+                continue;
+            }
+
+            if (c == '(')
+            {
+                depth++;
+                continue;
+            }
+
+            if (c == ')')
+            {
+                depth--;
+                continue;
+            }
+
+            if (depth == 0 && StartsWithWord(sql, i, "ON") &&
+                (i == 0 || !(char.IsLetterOrDigit(sql[i - 1]) || sql[i - 1] == '_')))
+            {
+                int next = SkipSpaces(sql, i + 2);
+                if (StartsWithWord(sql, next, "CONFLICT"))
+                {
+                    return i;
+                }
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>Finds the <c>)</c> matching the <c>(</c> at <paramref name="open"/>, quotes honoured, or -1.</summary>
+    private static int FindClosingParen(string sql, int open)
+    {
+        int depth = 0;
+        for (int i = open; i < sql.Length; i++)
+        {
+            char c = sql[i];
+            if (c is '\'' or '"' or '`' or '[')
+            {
+                int end = SqlParser.QuotedEnd(sql, i);
+                if (end < 0)
+                {
+                    return -1;
+                }
+
+                i = end - 1;
+                continue;
+            }
+
+            if (c == '(')
+            {
+                depth++;
+            }
+            else if (c == ')' && --depth == 0)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>The first of <paramref name="words"/> found at top level (quotes and parentheses skipped), or -1.</summary>
+    private static int FindTopLevelKeyword(string sql, int start, params string[] words)
+    {
+        int depth = 0;
+        for (int i = start; i < sql.Length; i++)
+        {
+            char c = sql[i];
+            if (c is '\'' or '"' or '`' or '[')
+            {
+                int end = SqlParser.QuotedEnd(sql, i);
+                if (end < 0)
+                {
+                    return -1;
+                }
+
+                i = end - 1;
+                continue;
+            }
+
+            if (c == '(')
+            {
+                depth++;
+                continue;
+            }
+
+            if (c == ')')
+            {
+                depth--;
+                continue;
+            }
+
+            if (depth != 0 || (i > 0 && (char.IsLetterOrDigit(sql[i - 1]) || sql[i - 1] == '_')))
+            {
+                continue;
+            }
+
+            foreach (var word in words)
+            {
+                if (StartsWithWord(sql, i, word))
+                {
+                    return i;
+                }
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>Splits <paramref name="text"/> at top-level occurrences of <paramref name="separator"/>.</summary>
+    private static List<string> SplitTopLevel(string text, char separator)
+    {
+        var parts = new List<string>();
+        int depth = 0;
+        int start = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c is '\'' or '"' or '`' or '[')
+            {
+                int end = SqlParser.QuotedEnd(text, i);
+                if (end < 0)
+                {
+                    break;
+                }
+
+                i = end - 1;
+                continue;
+            }
+
+            if (c == '(')
+            {
+                depth++;
+            }
+            else if (c == ')')
+            {
+                depth--;
+            }
+            else if (depth == 0 && c == separator)
+            {
+                parts.Add(text[start..i]);
+                start = i + 1;
+            }
+        }
+
+        parts.Add(text[start..]);
+        return parts;
+    }
+
+    private static int FindTopLevelChar(string text, char target)
+    {
+        int depth = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c is '\'' or '"' or '`' or '[')
+            {
+                int end = SqlParser.QuotedEnd(text, i);
+                if (end < 0)
+                {
+                    return -1;
+                }
+
+                i = end - 1;
+                continue;
+            }
+
+            if (c == '(')
+            {
+                depth++;
+            }
+            else if (c == ')')
+            {
+                depth--;
+            }
+            else if (depth == 0 && c == target)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private static int SkipSpaces(string sql, int i)
+    {
+        while (i < sql.Length && char.IsWhiteSpace(sql[i]))
+        {
+            i++;
+        }
+
+        return i;
+    }
+
+    /// <summary>Whether <paramref name="word"/> starts at <paramref name="i"/> as a whole word (any case).</summary>
+    private static bool StartsWithWord(string sql, int i, string word) =>
+        i >= 0 && i + word.Length <= sql.Length &&
+        sql.AsSpan(i, word.Length).Equals(word, StringComparison.OrdinalIgnoreCase) &&
+        (i + word.Length == sql.Length || !(char.IsLetterOrDigit(sql[i + word.Length]) || sql[i + word.Length] == '_'));
 }

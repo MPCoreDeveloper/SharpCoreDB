@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **SQLite's upsert clause `INSERT … ON CONFLICT [(columns)] DO NOTHING | DO UPDATE SET … [WHERE …]` is honoured
+  (issue #788).** The AST parser read the clause into `InsertNode.OnConflictAction` but no execution path applied it —
+  the text insert raised its key violation (`Primary key violation` / `UNIQUE constraint failed`) — and the conflict
+  helper in `SqlParser.DML.InsertConflict.cs` had no call site. `ExecuteInsert` now reads the trailing clause (parsing
+  the statement without it), applies it per row through `ShouldSkipInsertForConflictPolicy`: `DO NOTHING` skips a
+  conflicting row (primary key or a UNIQUE column/index, honouring the `(columns)` target), `DO UPDATE SET` updates the
+  stored row (`excluded.col`, a literal or a bare column; an optional `WHERE` can skip the update), the multi-row loop
+  handles each row, the batched insert is skipped when the clause is present, and single-file storage finds the
+  conflicting row through `SingleFileTable.FindConflictingPrimaryKeyKey` (the upsert updates through
+  `ITable.UpdateByPrimaryKey`, which previously only the directory `Table` path supported).
+  `OnConflictUpsertTests`: 7 tests on directory and single-file storage. (`DO UPDATE … RETURNING` still returns no
+  row, SET expressions beyond `excluded.col`/literal/bare column are not evaluated, and the `(columns)` target does
+  not filter conflicts in single-file storage.)
+- **The SQLite expression operators that used to answer their own source text now work (issue #788).** Bitwise
+  `& | ~ << >>` (SQLite precedence: tighter than comparisons, looser than `+ -`; 64-bit shifts saturate and a negative
+  count reverses direction), a `COLLATE NOCASE` on either side of a comparison (text compared case-insensitively,
+  numeric compares unchanged; `Table.TryParseSimpleWhereClause` leaves such a WHERE to the full scan), and
+  `x IS [NOT] TRUE | FALSE | UNKNOWN` with SQLite's numeric truth (`'1'` true, `'x'`/`''` false) — the directory
+  storage read `flag IS TRUE` as `IS NOT NULL`. Also `LOCALTIME`/`LOCALTIMESTAMP` (the standard forms of
+  `CURRENT_TIME`/`CURRENT_TIMESTAMP`) and SQLite's `concat_ws(sep, …)` (NULL separator → NULL; NULL and empty values
+  skipped). `SqliteExpressionOperatorTests`: 4 test methods over directory and single-file storage.
 - **ANSI SQL Phase 1a: typed literals, standard string/date functions and predicates on both evaluators, and a
   select-list expression the engine cannot evaluate is refused instead of being answered as its own text
   (issue #789, issue #788).**
