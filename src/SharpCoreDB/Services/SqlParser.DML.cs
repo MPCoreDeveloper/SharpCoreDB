@@ -7092,7 +7092,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             case "SUM":
                 return values.Count == 0 ? null : SumValues(values);
             case "TOTAL":
-                return SumValues(values) ?? 0.0;
+                // total() is always a real, also now that SumValues keeps an integer sum boxed as a long.
+                return Convert.ToDouble(SumValues(values) ?? 0.0, CultureInfo.InvariantCulture);
             case "AVG":
                 return values.Count == 0
                     ? null
