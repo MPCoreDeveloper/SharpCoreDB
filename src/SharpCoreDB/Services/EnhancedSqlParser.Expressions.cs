@@ -753,6 +753,7 @@ public partial class EnhancedSqlParser
         }
 
         // Check for column reference
+        bool doubleQuoted = _sql.AsSpan(_position).TrimStart().StartsWith("\"");
         var identifier = ConsumeIdentifier();
         if (identifier is not null)
         {
@@ -769,7 +770,8 @@ public partial class EnhancedSqlParser
             return new ColumnReferenceNode
             {
                 Position = _position,
-                ColumnName = identifier
+                ColumnName = identifier,
+                IsDoubleQuoted = doubleQuoted
             };
         }
 

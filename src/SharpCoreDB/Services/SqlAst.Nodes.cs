@@ -356,6 +356,12 @@ public class ColumnReferenceNode : ExpressionNode
     /// </summary>
     public string ColumnName { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Gets or sets whether the name was written in double quotes. SQLite reads a double-quoted name that is not a
+    /// column as a string literal, so such a name is never reported as "no such column".
+    /// </summary>
+    public bool IsDoubleQuoted { get; set; }
+
     /// <inheritdoc/>
     public override TResult Accept<TResult>(ISqlVisitor<TResult> visitor) => visitor.VisitColumnReference(this);
 }

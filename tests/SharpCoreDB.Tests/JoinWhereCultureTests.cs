@@ -56,15 +56,16 @@ public sealed class JoinWhereCultureTests : IDisposable
     }
 
     [Fact]
-    public void JoinWhere_WithAColumnTheRowDoesNotHave_MatchesNothing()
+    public void JoinWhere_WithAColumnNoTableHas_IsRefusedAsSqlite()
     {
         var db = Open();
 
-        // FindValue returns null for a column the row has no key for; the comparison is then false, as it was when
-        // `val?.ToString()` was null.
-        var ids = db.ExecuteQuery("SELECT a.id FROM nums a JOIN nums b ON a.id = b.id WHERE a.no_such_column = 'x'");
+        // SQLite refuses the statement ("no such column: a.no_such_column"); it used to match nothing, an empty result
+        // that read as an answer.
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            db.ExecuteQuery("SELECT a.id FROM nums a JOIN nums b ON a.id = b.id WHERE a.no_such_column = 'x'"));
 
-        Assert.Empty(ids);
+        Assert.Equal("no such column: a.no_such_column", error.Message);
     }
 
     public void Dispose()
