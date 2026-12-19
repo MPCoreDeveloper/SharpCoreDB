@@ -86,12 +86,63 @@ public partial class EnhancedSqlParser
 
     private ExpressionNode ParseComparisonExpression()
     {
-        var left = ParseAdditiveExpression();
+        var left = ParseBitwiseExpression();
 
         // Check for IS NULL / IS NOT NULL / IS SOME / IS NONE
         if (MatchKeyword("IS"))
         {
             bool isNot = MatchKeyword("NOT");
+            // ANSI SQL: x IS [NOT] DISTINCT FROM y — equality that never yields UNKNOWN.
+            if (MatchKeyword("DISTINCT"))
+            {
+                if (!MatchKeyword("FROM"))
+                {
+                    RecordError("Expected FROM after IS DISTINCT");
+                }
+
+                return new BinaryExpressionNode
+                {
+                    Position = _position,
+                    Left = left,
+                    Operator = isNot ? "IS NOT DISTINCT FROM" : "IS DISTINCT FROM",
+                    Right = ParseBitwiseExpression()
+                };
+            }
+
+            // SQL standard / SQLite: x IS [NOT] TRUE | FALSE | UNKNOWN — never UNKNOWN.
+            if (MatchKeyword("TRUE"))
+            {
+                return new BinaryExpressionNode
+                {
+                    Position = _position,
+                    Left = left,
+                    Operator = isNot ? "IS NOT TRUE" : "IS TRUE",
+                    Right = new LiteralNode { Position = _position, Value = true }
+                };
+            }
+
+            if (MatchKeyword("FALSE"))
+            {
+                return new BinaryExpressionNode
+                {
+                    Position = _position,
+                    Left = left,
+                    Operator = isNot ? "IS NOT FALSE" : "IS FALSE",
+                    Right = new LiteralNode { Position = _position, Value = false }
+                };
+            }
+
+            if (MatchKeyword("UNKNOWN"))
+            {
+                return new BinaryExpressionNode
+                {
+                    Position = _position,
+                    Left = left,
+                    Operator = isNot ? "IS NOT UNKNOWN" : "IS UNKNOWN",
+                    Right = new LiteralNode { Position = _position, Value = null }
+                };
+            }
+
             if (MatchKeyword("NULL"))
             {
                 return new BinaryExpressionNode
@@ -134,7 +185,7 @@ public partial class EnhancedSqlParser
 
         if (MatchKeyword("BETWEEN"))
         {
-            return ParseBetweenExpression(left, isNot: false);
+            return ParseBetweenExpression(left, isNot: false, MatchKeyword("SYMMETRIC"));
         }
 
         // S1066 fix: merge nested if — save position to restore if NOT is not followed by IN
@@ -148,7 +199,7 @@ public partial class EnhancedSqlParser
 
             if (MatchKeyword("BETWEEN"))
             {
-                return ParseBetweenExpression(left, isNot: true);
+                return ParseBetweenExpression(left, isNot: true, MatchKeyword("SYMMETRIC"));
             }
 
             // NOT was consumed but next token isn't IN — restore so ParseComparisonOperator can match "NOT GLOB" etc.
@@ -159,7 +210,7 @@ public partial class EnhancedSqlParser
         var op = ParseComparisonOperator();
         if (op is not null)
         {
-            var right = ParseAdditiveExpression();
+            var right = ParseBitwiseExpression();
             return new BinaryExpressionNode
             {
                 Position = _position,
@@ -180,7 +231,7 @@ public partial class EnhancedSqlParser
     /// parsed here at all: <c>WHERE id BETWEEN 2 AND 7</c> in a statement with a subquery failed with "Unexpected
     /// trailing content".
     /// </summary>
-    private BinaryExpressionNode ParseBetweenExpression(ExpressionNode value, bool isNot)
+    private BinaryExpressionNode ParseBetweenExpression(ExpressionNode value, bool isNot, bool symmetric = false)
     {
         var low = ParseAdditiveExpression();
         if (!MatchKeyword("AND"))
@@ -189,13 +240,36 @@ public partial class EnhancedSqlParser
         }
 
         var high = ParseAdditiveExpression();
-        var range = new BinaryExpressionNode
+        BinaryExpressionNode range;
+        if (symmetric)
         {
-            Position = _position,
-            Left = new BinaryExpressionNode { Position = _position, Left = value, Operator = ">=", Right = low },
-            Operator = "AND",
-            Right = new BinaryExpressionNode { Position = _position, Left = value, Operator = "<=", Right = high },
-        };
+            // ANSI SQL: x BETWEEN SYMMETRIC a AND b is (x >= a AND x <= b) OR (x >= b AND x <= a).
+            var forward = new BinaryExpressionNode
+            {
+                Position = _position,
+                Left = new BinaryExpressionNode { Position = _position, Left = value, Operator = ">=", Right = low },
+                Operator = "AND",
+                Right = new BinaryExpressionNode { Position = _position, Left = value, Operator = "<=", Right = high },
+            };
+            var reversed = new BinaryExpressionNode
+            {
+                Position = _position,
+                Left = new BinaryExpressionNode { Position = _position, Left = value, Operator = ">=", Right = high },
+                Operator = "AND",
+                Right = new BinaryExpressionNode { Position = _position, Left = value, Operator = "<=", Right = low },
+            };
+            range = new BinaryExpressionNode { Position = _position, Left = forward, Operator = "OR", Right = reversed };
+        }
+        else
+        {
+            range = new BinaryExpressionNode
+            {
+                Position = _position,
+                Left = new BinaryExpressionNode { Position = _position, Left = value, Operator = ">=", Right = low },
+                Operator = "AND",
+                Right = new BinaryExpressionNode { Position = _position, Left = value, Operator = "<=", Right = high },
+            };
+        }
 
         return isNot ? new BinaryExpressionNode { Position = _position, Operator = "NOT", Left = range } : range;
     }
@@ -239,8 +313,62 @@ public partial class EnhancedSqlParser
     }
 
     /// <summary>
+    /// SQLite's bitwise operators <c>&amp;</c>, <c>|</c>, <c>&lt;&lt;</c> and <c>&gt;&gt;</c>, left to right: they bind
+    /// tighter than the comparisons and looser than <c>+</c> and <c>-</c>.
+    /// </summary>
+    private ExpressionNode ParseBitwiseExpression()
+    {
+        var left = ParseAdditiveExpression();
+        while (MatchBitwiseOperator() is { } op)
+        {
+            left = new BinaryExpressionNode
+            {
+                Position = _position,
+                Left = left,
+                Operator = op,
+                Right = ParseAdditiveExpression()
+            };
+        }
+
+        return left;
+    }
+
+    private string? MatchBitwiseOperator()
+    {
+        int at = _position;
+        while (at < _sql.Length && char.IsWhiteSpace(_sql[at]))
+        {
+            at++;
+        }
+
+        if (at + 1 < _sql.Length &&
+            ((_sql[at] == '<' && _sql[at + 1] == '<') || (_sql[at] == '>' && _sql[at + 1] == '>')))
+        {
+            _position = at + 2;
+            return _sql.Substring(at, 2);
+        }
+
+        if (at < _sql.Length && _sql[at] == '&')
+        {
+            _position = at + 1;
+            return "&";
+        }
+
+        // A single '|' is bitwise OR; '||' is concatenation and was already read by the tighter level.
+        if (at < _sql.Length && _sql[at] == '|' && (at + 1 >= _sql.Length || _sql[at + 1] != '|'))
+        {
+            _position = at + 1;
+            return "|";
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// A sign before an operand. Before a number it is the literal's own (<see cref="ParseLiteral"/> reads
-    /// <c>-1.5</c>); before anything else <c>-x</c> is <c>0 - x</c> and <c>+x</c> is <c>x</c>.
+    /// <c>-1.5</c>); before anything else <c>-x</c> is <c>0 - x</c> and <c>+x</c> is <c>x</c>. A leading <c>~</c> is
+    /// SQLite's bitwise complement, and a trailing <c>COLLATE name</c> wraps the operand in a comparison collation
+    /// (<c>NOCASE</c> compares text case-insensitively).
     /// </summary>
     private ExpressionNode ParseUnaryExpression()
     {
@@ -266,7 +394,29 @@ public partial class EnhancedSqlParser
                 };
         }
 
-        return ParsePrimaryExpression();
+        if (at + 1 < _sql.Length && _sql[at] == '~')
+        {
+            _position = at + 1;
+            var complement = new FunctionCallNode { Position = _position, FunctionName = "BITNOT" };
+            complement.Arguments.Add(ParseUnaryExpression());
+            return complement;
+        }
+
+        var primary = ParsePrimaryExpression();
+        if (MatchKeyword("COLLATE"))
+        {
+            var collation = ConsumeIdentifier() ?? string.Empty;
+            if (collation.Equals("NOCASE", StringComparison.OrdinalIgnoreCase))
+            {
+                // The comparison operators read a NOCASE operand case-insensitively; BINARY (the default) and other
+                // collations leave the value as it is.
+                var nocase = new FunctionCallNode { Position = _position, FunctionName = "NOCASE" };
+                nocase.Arguments.Add(primary);
+                return nocase;
+            }
+        }
+
+        return primary;
     }
 
     /// <summary>
@@ -376,7 +526,23 @@ public partial class EnhancedSqlParser
 
         if (!MatchToken("("))
         {
-            RecordError("Expected ( after IN");
+            // `x IN name` reads every row of a table or common table expression, as SQLite does: the same as
+            // `x IN (SELECT * FROM name)`.
+            int start = _position;
+            var name = ConsumeIdentifier();
+            if (name is null || IsReservedKeyword(name))
+            {
+                _position = start;
+                RecordError("Expected ( after IN");
+                return node;
+            }
+
+            node.Subquery = new SelectNode
+            {
+                Position = start,
+                Columns = [new ColumnNode { Name = "*", IsWildcard = true }],
+                From = new FromNode { Position = start, TableName = name },
+            };
             return node;
         }
 
@@ -537,6 +703,28 @@ public partial class EnhancedSqlParser
             return new LiteralNode { Position = _position, Value = "?" };
         }
 
+        // ANSI SQL typed literals: DATE '…', TIME '…', TIMESTAMP '…', N'…' (national character string) and X'…'
+        // (binary string). Up to this change each fell through to a column reference and was refused as trailing
+        // content (with FROM) or answered as its own text (without FROM).
+        var typedMatch = Regex.Match(
+            _sql.Substring(_position),
+            @"^\s*(N|X|DATE|TIME|TIMESTAMP)\s*'((?:[^']|'')*)'",
+            RegexOptions.IgnoreCase,
+            TimeSpan.FromSeconds(1));
+        if (typedMatch.Success)
+        {
+            var kind = typedMatch.Groups[1].Value.ToUpperInvariant();
+            var raw = typedMatch.Groups[2].Value.Replace("''", "'", StringComparison.Ordinal);
+            _position += typedMatch.Length;
+            if (SqlScalarExpression.TryConvertTypedLiteral(kind, raw, out var typedValue))
+            {
+                return new LiteralNode { Position = _position, Value = typedValue };
+            }
+
+            RecordError($"Invalid {(kind == "N" ? "national character" : kind == "X" ? "binary" : kind)} literal");
+            return new LiteralNode { Position = _position, Value = null };
+        }
+
         // String literal
         var stringMatch = Regex.Match(_sql.Substring(_position), @"^\s*'([^']*(?:''[^']*)*)'", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (stringMatch.Success)
@@ -611,6 +799,12 @@ public partial class EnhancedSqlParser
                 return node;
             }
 
+            var upperName = node.FunctionName.ToUpperInvariant();
+            if (upperName is "SUBSTRING" or "TRIM" or "POSITION" or "EXTRACT" && TryParseStandardFunctionCall(node, upperName))
+            {
+                return node;
+            }
+
             if (MatchKeyword("DISTINCT"))
                 node.IsDistinct = true;
 
@@ -640,6 +834,157 @@ public partial class EnhancedSqlParser
         }
 
         return node;
+    }
+
+    /// <summary>
+    /// Reads the ANSI SQL function syntax whose arguments are separated by keywords: <c>SUBSTRING(x FROM a [FOR b])</c>,
+    /// <c>TRIM([BOTH|LEADING|TRAILING] [chars] FROM x)</c>, <c>POSITION(needle IN haystack)</c> and
+    /// <c>EXTRACT(field FROM x)</c>. The node is rewritten onto the engine's own functions (<c>SUBSTR</c>,
+    /// <c>TRIM</c>/<c>LTRIM</c>/<c>RTRIM</c>, <c>INSTR</c>, <c>EXTRACT</c>); a comma-written call rewinds and returns
+    /// <see langword="false"/> so the ordinary argument list reads it.
+    /// </summary>
+    private bool TryParseStandardFunctionCall(FunctionCallNode node, string upperName)
+    {
+        int start = _position;
+        switch (upperName)
+        {
+            case "SUBSTRING":
+            {
+                var value = ParseExpression();
+                if (!MatchKeyword("FROM"))
+                {
+                    _position = start;
+                    return false;
+                }
+
+                var from = ParseExpression();
+                node.FunctionName = "SUBSTR";
+                node.Arguments.Add(value);
+                node.Arguments.Add(from);
+                if (MatchKeyword("FOR"))
+                {
+                    node.Arguments.Add(ParseExpression());
+                }
+
+                if (!MatchToken(")"))
+                {
+                    RecordError("Expected ) after function arguments");
+                }
+
+                return true;
+            }
+            case "TRIM":
+            {
+                string? mode = null;
+                if (MatchKeyword("LEADING"))
+                {
+                    mode = "LTRIM";
+                }
+                else if (MatchKeyword("TRAILING"))
+                {
+                    mode = "RTRIM";
+                }
+                else if (MatchKeyword("BOTH"))
+                {
+                    mode = "TRIM";
+                }
+
+                if (mode is not null)
+                {
+                    ExpressionNode? chars = null;
+                    if (!MatchKeyword("FROM"))
+                    {
+                        chars = ParseExpression();
+                        if (!MatchKeyword("FROM"))
+                        {
+                            RecordError("Expected FROM in TRIM");
+                        }
+                    }
+
+                    var target = ParseExpression();
+                    node.FunctionName = mode;
+                    node.Arguments.Add(target);
+                    if (chars is not null)
+                    {
+                        node.Arguments.Add(chars);
+                    }
+
+                    if (!MatchToken(")"))
+                    {
+                        RecordError("Expected ) after function arguments");
+                    }
+
+                    return true;
+                }
+
+                var first = ParseExpression();
+                if (!MatchKeyword("FROM"))
+                {
+                    _position = start;
+                    return false;
+                }
+
+                var trimmed = ParseExpression();
+                node.Arguments.Add(trimmed);
+                node.Arguments.Add(first);
+                if (!MatchToken(")"))
+                {
+                    RecordError("Expected ) after function arguments");
+                }
+
+                return true;
+            }
+            case "POSITION":
+            {
+                // Read the needle at additive level: ParseExpression would take the IN of POSITION(x IN y) as the
+                // IN-predicate and expect a list after it.
+                var needle = ParseAdditiveExpression();
+                if (!MatchKeyword("IN"))
+                {
+                    _position = start;
+                    return false;
+                }
+
+                var haystack = ParseExpression();
+                node.FunctionName = "INSTR";
+                node.Arguments.Add(haystack);
+                node.Arguments.Add(needle);
+                if (!MatchToken(")"))
+                {
+                    RecordError("Expected ) after function arguments");
+                }
+
+                return true;
+            }
+            case "EXTRACT":
+            {
+                var field = PeekKeyword();
+                if (field is null)
+                {
+                    _position = start;
+                    return false;
+                }
+
+                ConsumeKeyword();
+                if (!MatchKeyword("FROM"))
+                {
+                    _position = start;
+                    return false;
+                }
+
+                var source = ParseExpression();
+                node.Arguments.Add(new LiteralNode { Position = _position, Value = field.ToUpperInvariant() });
+                node.Arguments.Add(source);
+                if (!MatchToken(")"))
+                {
+                    RecordError("Expected ) after function arguments");
+                }
+
+                return true;
+            }
+            default:
+                return false;
+        }
     }
 
     /// <summary>

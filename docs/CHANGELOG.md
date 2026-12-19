@@ -9,6 +9,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **SQLite's upsert clause `INSERT … ON CONFLICT [(columns)] DO NOTHING | DO UPDATE SET … [WHERE …]` is honoured
+  (issue #788).** The AST parser read the clause into `InsertNode.OnConflictAction` but no execution path applied it —
+  the text insert raised its key violation (`Primary key violation` / `UNIQUE constraint failed`) — and the conflict
+  helper in `SqlParser.DML.InsertConflict.cs` had no call site. `ExecuteInsert` now reads the trailing clause (parsing
+  the statement without it), applies it per row through `ShouldSkipInsertForConflictPolicy`: `DO NOTHING` skips a
+  conflicting row (primary key or a UNIQUE column/index, honouring the `(columns)` target), `DO UPDATE SET` updates the
+  stored row (`excluded.col`, a literal or a bare column; an optional `WHERE` can skip the update), the multi-row loop
+  handles each row, the batched insert is skipped when the clause is present, and single-file storage finds the
+  conflicting row through `SingleFileTable.FindConflictingPrimaryKeyKey` (the upsert updates through
+  `ITable.UpdateByPrimaryKey`, which previously only the directory `Table` path supported).
+  `OnConflictUpsertTests`: 7 tests on directory and single-file storage. (`DO UPDATE … RETURNING` still returns no
+  row, SET expressions beyond `excluded.col`/literal/bare column are not evaluated, and the `(columns)` target does
+  not filter conflicts in single-file storage.)
+- **The SQLite expression operators that used to answer their own source text now work (issue #788).** Bitwise
+  `& | ~ << >>` (SQLite precedence: tighter than comparisons, looser than `+ -`; 64-bit shifts saturate and a negative
+  count reverses direction), a `COLLATE NOCASE` on either side of a comparison (text compared case-insensitively,
+  numeric compares unchanged; `Table.TryParseSimpleWhereClause` leaves such a WHERE to the full scan), and
+  `x IS [NOT] TRUE | FALSE | UNKNOWN` with SQLite's numeric truth (`'1'` true, `'x'`/`''` false) — the directory
+  storage read `flag IS TRUE` as `IS NOT NULL`. Also `LOCALTIME`/`LOCALTIMESTAMP` (the standard forms of
+  `CURRENT_TIME`/`CURRENT_TIMESTAMP`) and SQLite's `concat_ws(sep, …)` (NULL separator → NULL; NULL and empty values
+  skipped). `SqliteExpressionOperatorTests`: 4 test methods over directory and single-file storage.
+- **ANSI SQL Phase 1a: typed literals, standard string/date functions and predicates on both evaluators, and a
+  select-list expression the engine cannot evaluate is refused instead of being answered as its own text
+  (issue #789, issue #788).**
+  - `DATE '2024-03-05'`, `TIME '12:30:00'` and `TIMESTAMP '2024-03-05 12:30:00'` (normalised to ISO-8601 text),
+    `N'abc'` (national character string) and `X'41'` (binary string, decoded to its bytes — `length(X'0102')` is 2)
+    in the shared scalar evaluator, the AST parser and a SELECT without FROM. Each was previously answered as its
+    own source text (`"DATE '2024-03-05'"`, `"N'abc'"`) or refused as trailing content.
+  - `CHARACTER_LENGTH` / `CHAR_LENGTH` / `LEN`, `OCTET_LENGTH`, `BIT_LENGTH` (UTF-8 octets of text, byte count of a
+    blob), `EXTRACT(field FROM value)` (YEAR, MONTH, DAY, HOUR, MINUTE, SECOND), and the keyword-separated function
+    syntax `SUBSTRING(x FROM a [FOR b])`, `TRIM([BOTH|LEADING|TRAILING] [chars] FROM x)` and
+    `POSITION(needle IN haystack)`, rewritten onto `SUBSTR`, `TRIM`/`LTRIM`/`RTRIM` and `INSTR` in both the legacy
+    scalar parser and the AST parser. Two-argument `TRIM`/`LTRIM`/`RTRIM` now answer on the AST path as well (it
+    returned NULL for the character-set form) and `LENGTH` of a blob is its byte count.
+  - `x IS [NOT] DISTINCT FROM y` (NULL-aware equality, never UNKNOWN) and `x [NOT] BETWEEN [SYMMETRIC] a AND b`, in
+    the shared scalar condition compiler and in the AST parser/evaluator.
+  - A select-list expression the engine cannot evaluate is now refused with `SqlSyntaxException`
+    ("unsupported expression: …") instead of being answered as its own text: `SELECT LEN('abc')` returned
+    `"LEN('abc')"`, `SELECT ('a' = 'A' COLLATE NOCASE)` and `SELECT (5 & 3)` their source, `SELECT GETDATE()` returned
+    `"GETDATE()"`. `LEN` is answered as an alias of `LENGTH`; bitwise operators, `COLLATE` in an expression, `ILIKE`
+    and `SIMILAR TO` are still unsupported and now say so.
+  - Queries using the keyword-separated ANSI syntax or typed literals route to the AST parser (the legacy router read
+    the `FROM` inside `SUBSTRING(… FROM …)` as the table clause), and `SqlInTableRewriter` no longer rewrites the `IN`
+    of `POSITION(x IN y)` into `IN (SELECT * FROM y)`.
+  - `AnsiExpressionCompatTests`: 32 statement cases plus binary-literal and refusal checks, on directory and
+    single-file storage. Remaining Phase 1 items (INTERVAL and temporal arithmetic, `SIMILAR TO`, quantified
+    comparisons, `UNIQUE (subquery)`, `LOCALTIMESTAMP`, ISO rendering of DATE/TIME columns) stay tracked in #789.
 - **A `WITH` clause may now sit inside a subquery, as in SQLite.** `SELECT * FROM (WITH c AS (SELECT 1 AS x) SELECT * FROM c)`,
   `WHERE id IN (WITH c AS (…) SELECT …)`, `WHERE EXISTS (WITH …)`, a scalar subquery `SELECT (WITH c AS (…) SELECT …)` and
   `INSERT … SELECT … FROM (WITH …)` were refused at their `WITH` (`Expected ) after subquery`, `Expected ) after

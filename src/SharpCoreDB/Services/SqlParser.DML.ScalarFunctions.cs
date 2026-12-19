@@ -74,6 +74,21 @@ public partial class SqlParser
             throw SqlFunctionNames.NoSuchFunction(unknown);
         }
 
+        // ANSI SQL typed literals: DATE '…', TIME '…', TIMESTAMP '…', N'…' (national character string) and X'…'
+        // (binary string).
+        if (SqlScalarExpression.TryParseTypedLiteral(expression, out var typed))
+        {
+            return typed;
+        }
+
+        // A select-list expression the engine cannot evaluate is refused, as the parser refuses SQL it cannot read.
+        // It used to be answered as its own text — SELECT LEN('abc') returned "LEN('abc')" and ('a' = 'A' COLLATE
+        // NOCASE) returned its source — a wrong value that looked like a real one.
+        if (!SqlScalarExpression.IsPlainLiteralText(expression))
+        {
+            throw new SqlSyntaxException($"Cannot parse SQL statement: unsupported expression: {expression}", expression);
+        }
+
         return ParseLiteralScalarValue(expression);
     }
 

@@ -2028,6 +2028,55 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     internal void InvalidateUniqueKeySets() => _uniqueKeySetsBuilt = false;
 
     /// <summary>
+    /// The primary-key key (<see cref="GetPkKey"/>) of the row <paramref name="row"/> conflicts with — the modelled
+    /// primary-key tuple or a declared UNIQUE key set — or <see langword="null"/> when it conflicts with none.
+    /// <c>ON CONFLICT DO NOTHING/DO UPDATE</c> use it to find the row to skip or update; it is the single-file form of
+    /// <c>Table.TryGetConflictingUniquePrimaryKey</c>.
+    /// </summary>
+    /// <param name="row">The row about to be inserted.</param>
+    /// <returns>The conflicting row's primary-key key, or <see langword="null"/>.</returns>
+    internal string? FindConflictingPrimaryKeyKey(Dictionary<string, object> row)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        EnsureCacheLoaded();
+
+        lock (_tableLock)
+        {
+            if (KeysModelled && PrimaryKeyColumnIndexes.Count > 0 &&
+                GetTupleKey(row) is { } tupleKey && _pkTupleKeys.Contains(tupleKey))
+            {
+                foreach (var existing in _rowCache)
+                {
+                    if (string.Equals(GetTupleKey(existing), tupleKey, StringComparison.Ordinal))
+                    {
+                        return GetPkKey(existing);
+                    }
+                }
+            }
+
+            EnsureUniqueKeySets();
+            foreach (var set in _uniqueKeySets.Values)
+            {
+                var key = GetTupleKey(row, set.Columns);
+                if (key is null || !set.Keys.Contains(key))
+                {
+                    continue;
+                }
+
+                foreach (var existing in _rowCache)
+                {
+                    if (string.Equals(GetTupleKey(existing, set.Columns), key, StringComparison.Ordinal))
+                    {
+                        return GetPkKey(existing);
+                    }
+                }
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Rebuilds the enforced unique column lists from the schema's <c>UNIQUE</c> constraints and the declared unique
     /// indexes, filling each set from the rows currently held.
     /// </summary>

@@ -60,7 +60,8 @@ internal static class SqlScalarExpression
         "COALESCE", "IFNULL", "NULLIF", "IIF", "TYPEOF", "ABS", "ROUND", "SIGN", "MIN", "MAX", "QUOTE", "CONCAT",
         "DATE", "TIME", "DATETIME", "JULIANDAY", "UNIXEPOCH", "STRFTIME",
         "CEIL", "CEILING", "FLOOR", "MOD", "POW", "POWER", "SQRT", "CHAR", "UNICODE", "UNHEX", "GLOB", "LIKE",
-        "CHANGES", "TOTAL_CHANGES", "LAST_INSERT_ROWID",
+        "CHANGES", "TOTAL_CHANGES", "LAST_INSERT_ROWID", "HEX", "ZEROBLOB", "PRINTF", "FORMAT",
+        "CHARACTER_LENGTH", "CHAR_LENGTH", "LEN", "OCTET_LENGTH", "BIT_LENGTH", "EXTRACT", "CONCAT_WS", "BITNOT",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -217,6 +218,236 @@ internal static class SqlScalarExpression
     /// <summary>Returns <c>true</c> for a column reference written with a table qualifier (<c>x.name</c>).</summary>
     internal static bool IsQualified(Node node) => node is Column { Qualifier: not null };
 
+    /// <summary>
+    /// Reads an ANSI SQL typed literal that is the whole of <paramref name="text"/>: <c>DATE '…'</c>, <c>TIME '…'</c>,
+    /// <c>TIMESTAMP '…'</c>, <c>N'…'</c> (national character string) or <c>X'…'</c> (binary string). The temporal
+    /// kinds answer the canonical ISO-8601 text the engine's <c>date()</c>/<c>time()</c>/<c>datetime()</c> functions
+    /// return, and <c>X'…'</c> answers the decoded bytes.
+    /// </summary>
+    /// <param name="text">The expression text.</param>
+    /// <param name="value">The literal's value when it matched.</param>
+    /// <returns><see langword="true"/> when <paramref name="text"/> is a well-formed typed literal.</returns>
+    internal static bool TryParseTypedLiteral(string text, out object? value)
+    {
+        value = null;
+        var s = text.Trim();
+        if (s.Length < 3)
+        {
+            return false;
+        }
+
+        int quote = s.IndexOf('\'');
+        if (quote <= 0 || s[^1] != '\'')
+        {
+            return false;
+        }
+
+        var kind = s[..quote].Trim().ToUpperInvariant();
+        // Everything between the first and the last quote must be a well-formed SQL string literal.
+        var raw = s[(quote + 1)..^1];
+        for (int i = 0; i < raw.Length; i++)
+        {
+            if (raw[i] == '\'')
+            {
+                if (i + 1 < raw.Length && raw[i + 1] == '\'')
+                {
+                    i++;
+                    continue;
+                }
+
+                return false;
+            }
+        }
+
+        raw = raw.Replace("''", "'", StringComparison.Ordinal);
+        return TryConvertTypedLiteral(kind, raw, out value);
+    }
+
+    /// <summary>
+    /// Converts one typed literal (<c>N</c>, <c>X</c>, <c>DATE</c>, <c>TIME</c>, <c>TIMESTAMP</c>) to its value.
+    /// </summary>
+    /// <param name="kind">The upper-case literal keyword.</param>
+    /// <param name="raw">The unquoted literal text (doubled quotes already folded).</param>
+    /// <param name="value">The value, when the literal is well-formed.</param>
+    /// <returns><see langword="true"/> when the literal is valid.</returns>
+    internal static bool TryConvertTypedLiteral(string kind, string raw, out object? value)
+    {
+        value = null;
+        switch (kind)
+        {
+            case "N":
+                value = raw;
+                return true;
+            case "X":
+                return TryDecodeHexBlob(raw, out value);
+            case "DATE":
+            case "TIME":
+            case "TIMESTAMP":
+                return TryNormalizeDateTimeLiteral(kind, raw, out value);
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>Decodes the payload of an <c>X'…'</c> binary string literal into a <see cref="byte"/> array.</summary>
+    /// <param name="hex">The hex digits (whitespace allowed, as the standard permits between pairs).</param>
+    /// <param name="value">The decoded bytes.</param>
+    /// <returns><see langword="true"/> when the payload holds only hex digit pairs.</returns>
+    internal static bool TryDecodeHexBlob(string hex, out object? value)
+    {
+        value = null;
+        var sb = new StringBuilder(hex.Length);
+        foreach (char c in hex)
+        {
+            if (char.IsWhiteSpace(c))
+            {
+                continue;
+            }
+
+            if (!char.IsAsciiHexDigit(c))
+            {
+                return false;
+            }
+
+            sb.Append(c);
+        }
+
+        if (sb.Length % 2 != 0)
+        {
+            return false;
+        }
+
+        var digits = sb.ToString();
+        var bytes = new byte[digits.Length / 2];
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            bytes[i] = byte.Parse(digits.AsSpan(i * 2, 2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
+        }
+
+        value = bytes;
+        return true;
+    }
+
+    /// <summary>
+    /// Validates a <c>DATE '…'</c>, <c>TIME '…'</c> or <c>TIMESTAMP '…'</c> payload and answers its ISO-8601 text:
+    /// <c>yyyy-MM-dd</c>, <c>HH:mm:ss</c> and <c>yyyy-MM-dd HH:mm:ss</c>.
+    /// </summary>
+    /// <param name="kind">DATE, TIME or TIMESTAMP.</param>
+    /// <param name="raw">The literal text.</param>
+    /// <param name="value">The normalized ISO text.</param>
+    /// <returns><see langword="true"/> when the text is a valid value of that kind.</returns>
+    internal static bool TryNormalizeDateTimeLiteral(string kind, string raw, out object? value)
+    {
+        value = null;
+        var text = raw.Trim();
+        switch (kind)
+        {
+            case "DATE":
+                if (!DateTime.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+                {
+                    return false;
+                }
+
+                value = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                return true;
+            case "TIME":
+                if (!TimeOnly.TryParseExact(text, ["HH:mm:ss", "HH:mm:ss.FFFFFFF"], CultureInfo.InvariantCulture, DateTimeStyles.None, out var time))
+                {
+                    return false;
+                }
+
+                value = time.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+                return true;
+            case "TIMESTAMP":
+                if (!DateTime.TryParseExact(
+                        text,
+                        ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm:ss.FFFFFFF", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF"],
+                        CultureInfo.InvariantCulture,
+                        DateTimeStyles.None,
+                        out var stamp))
+                {
+                    return false;
+                }
+
+                value = stamp.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="literal"/> is a plain SQL literal token: <c>NULL</c>, <c>TRUE</c>/<c>FALSE</c>, a single-
+    /// or double-quoted string, or a number (including <c>0x…</c>). The literal SELECT path uses this so an
+    /// expression the parser does not understand is refused instead of being answered as its own text.
+    /// </summary>
+    /// <param name="literal">The trimmed select-list expression text.</param>
+    /// <returns><see langword="true"/> when the literal is safe to read as a plain literal.</returns>
+    internal static bool IsPlainLiteralText(string literal)
+    {
+        var s = literal.Trim();
+        if (s.Length == 0)
+        {
+            return false;
+        }
+
+        if (s.Equals("NULL", StringComparison.OrdinalIgnoreCase) ||
+            s.Equals("TRUE", StringComparison.OrdinalIgnoreCase) ||
+            s.Equals("FALSE", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        char first = s[0];
+        if (first is '\'' or '"')
+        {
+            if (s.Length < 2 || s[^1] != first)
+            {
+                return false;
+            }
+
+            for (int i = 1; i < s.Length - 1; i++)
+            {
+                if (s[i] == first)
+                {
+                    if (i + 1 < s.Length - 1 && s[i + 1] == first)
+                    {
+                        i++;
+                        continue;
+                    }
+
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out _) ||
+            long.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+        {
+            return true;
+        }
+
+        // A hexadecimal integer, with an optional sign (SQLite reads -0x10 as -16 and 0xFFFFFFFFFFFFFFFF as -1).
+        var unsigned = s.Length > 0 && s[0] is '+' or '-' ? s[1..] : s;
+        if (unsigned.Length > 2 && unsigned[0] == '0' && (unsigned[1] is 'x' or 'X'))
+        {
+            for (int i = 2; i < unsigned.Length; i++)
+            {
+                if (!char.IsAsciiHexDigit(unsigned[i]))
+                {
+                    return false;
+                }
+            }
+
+            return unsigned.Length <= 18;
+        }
+
+        return decimal.TryParse(s, NumberStyles.Number, CultureInfo.InvariantCulture, out _) ||
+               double.TryParse(s, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out _);
+    }
+
     /// <summary>Evaluates a parsed expression against a row (<c>null</c> is SQL NULL).</summary>
     internal static object? Evaluate(Node node, Dictionary<string, object>? row) => Eval(node, row ?? EmptyRow);
 
@@ -298,7 +529,8 @@ internal static class SqlScalarExpression
             return false;
         }
 
-        if (condition.Contains("CURRENT_", StringComparison.OrdinalIgnoreCase))
+        if (condition.Contains("CURRENT_", StringComparison.OrdinalIgnoreCase) ||
+            condition.Contains("LOCALTIME", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
@@ -343,9 +575,13 @@ internal static class SqlScalarExpression
                 continue;
             }
 
-            if (c is '(' or '+' or '-' or '*' or '/' or '%' or '|' ||
+            if (c is '(' or '+' or '-' or '*' or '/' or '%' or '|' or '&' or '~' ||
                 (c == '=' && i + 1 < condition.Length && condition[i + 1] == '=') ||
-                IsWordAt(condition, i, "BETWEEN") || IsWordAt(condition, i, "NULL"))
+                ((c is '<' or '>') && i + 1 < condition.Length && condition[i + 1] == c) ||
+                IsWordAt(condition, i, "BETWEEN") || IsWordAt(condition, i, "NULL") ||
+                IsWordAt(condition, i, "DISTINCT") || IsWordAt(condition, i, "SYMMETRIC") ||
+                IsWordAt(condition, i, "COLLATE") || IsWordAt(condition, i, "TRUE") ||
+                IsWordAt(condition, i, "FALSE") || IsWordAt(condition, i, "UNKNOWN"))
             {
                 return true;
             }
@@ -467,6 +703,18 @@ internal static class SqlScalarExpression
     }
 
     /// <summary>SQLite's text form of a value (what <c>upper</c>, <c>length</c>, <c>||</c> and CAST AS TEXT see).</summary>
+    /// <summary>SQLite's default limit on the length of a string or blob, in bytes.</summary>
+    private const long MaxBlobLength = 1_000_000_000;
+
+    /// <summary>Refuses a call with the wrong number of arguments, with SQLite's message.</summary>
+    private static void RequireArguments(string name, object?[] args, int count)
+    {
+        if (args.Length != count)
+        {
+            throw new InvalidOperationException($"wrong number of arguments to function {name}()");
+        }
+    }
+
     internal static string ToText(object? value) => value switch
     {
         null or DBNull => string.Empty,
@@ -523,6 +771,17 @@ internal static class SqlScalarExpression
     }
 
     /// <summary>
+    /// <c>operand COLLATE name</c>: carries a comparison collation. <c>NOCASE</c> makes the comparison the operand
+    /// takes part in compare text case-insensitively; the value itself is unchanged.
+    /// </summary>
+    private sealed class Collate(Node operand, string name) : Node
+    {
+        public Node Operand { get; } = operand;
+        public string Name { get; } = name;
+        public bool NoCase { get; } = name.Equals("NOCASE", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// <c>CASE [operand] WHEN … THEN … [ELSE …] END</c>. Without an operand the first WHEN that is true is taken; with one,
     /// the first WHEN equal to it (a NULL equals nothing). No match and no ELSE is NULL.
     /// </summary>
@@ -573,7 +832,7 @@ internal static class SqlScalarExpression
     {
         private static readonly (string Symbol, int Precedence)[] TwoCharacterOperators =
         [
-            ("||", 5), ("<=", 2), (">=", 2), ("==", 1), ("!=", 1), ("<>", 1),
+            ("||", 7), ("<<", 4), (">>", 4), ("<=", 3), (">=", 3), ("==", 2), ("!=", 2), ("<>", 2),
         ];
 
         private int _pos;
@@ -695,8 +954,9 @@ internal static class SqlScalarExpression
                 return (null, 0);
             }
 
-            // SQLite precedence, tightest first: ||, then * / %, then + -, then < <= > >=, then = == != <>. A
-            // comparison is an expression (1, 0 or NULL), so iif(id = 1, 'y', 'n') and SELECT id = 1 parse.
+            // SQLite precedence, tightest first: ||, then * / %, then + -, then & | << >>, then < <= > >=, then
+            // = == != <>. A comparison is an expression (1, 0 or NULL), so iif(id = 1, 'y', 'n') and SELECT id = 1
+            // parse; the bitwise operators bind tighter than comparisons and looser than + -.
             var rest = text.AsSpan(_pos);
             foreach (var (symbol, precedence) in TwoCharacterOperators)
             {
@@ -708,10 +968,11 @@ internal static class SqlScalarExpression
 
             return text[_pos] switch
             {
-                '*' or '/' or '%' => (text[_pos].ToString(), 4),
-                '+' or '-' => (text[_pos].ToString(), 3),
-                '<' or '>' => (text[_pos].ToString(), 2),
-                '=' => ("=", 1),
+                '*' or '/' or '%' => (text[_pos].ToString(), 6),
+                '+' or '-' => (text[_pos].ToString(), 5),
+                '&' or '|' => (text[_pos].ToString(), 4),
+                '<' or '>' => (text[_pos].ToString(), 3),
+                '=' => ("=", 2),
                 _ => (null, 0),
             };
         }
@@ -737,7 +998,25 @@ internal static class SqlScalarExpression
                 return ParseUnary();
             }
 
-            return ParsePrimary();
+            if (_pos < text.Length && text[_pos] == '~')
+            {
+                // SQLite's unary bitwise NOT: ~5 is -6 and ~NULL is NULL.
+                _pos++;
+                return new Call("BITNOT", [ParseUnary()]);
+            }
+
+            var primary = ParsePrimary();
+            while (true)
+            {
+                SkipWhitespace();
+                if (!ReadKeyword("COLLATE"))
+                {
+                    return primary;
+                }
+
+                var (collation, _) = ReadIdentifier();
+                primary = new Collate(primary, collation);
+            }
         }
 
         private Node ParsePrimary()
@@ -798,6 +1077,19 @@ internal static class SqlScalarExpression
                 int start = _pos;
                 var word = ReadWord();
                 SkipWhitespace();
+                if (_pos < text.Length && text[_pos] == '\'' &&
+                    word.ToUpperInvariant() is "N" or "X" or "DATE" or "TIME" or "TIMESTAMP")
+                {
+                    var kind = word.ToUpperInvariant();
+                    var raw = ReadStringLiteral();
+                    if (!TryConvertTypedLiteral(kind, raw, out var typedValue))
+                    {
+                        throw new ParseFailure();
+                    }
+
+                    return new Literal(typedValue);
+                }
+
                 if (_pos < text.Length && text[_pos] == '(')
                 {
                     return ReadCall(word);
@@ -814,10 +1106,12 @@ internal static class SqlScalarExpression
                     case "FALSE":
                         return new Literal(0L);
                     case "CURRENT_TIMESTAMP":
+                    case "LOCALTIMESTAMP":
                         return new Call("DATETIME", [new Literal("now")]);
                     case "CURRENT_DATE":
                         return new Call("DATE", [new Literal("now")]);
                     case "CURRENT_TIME":
+                    case "LOCALTIME":
                         return new Call("TIME", [new Literal("now")]);
                 }
 
@@ -858,6 +1152,11 @@ internal static class SqlScalarExpression
                 var typeName = text[typeStart.._pos].Trim();
                 Expect(')');
                 return typeName.Length == 0 ? throw new ParseFailure() : new Cast(operand, typeName);
+            }
+
+            if (name is "SUBSTRING" or "TRIM" or "POSITION" or "EXTRACT" && TryReadStandardCall(name, out var standardCall))
+            {
+                return standardCall;
             }
 
             if (!ScalarFunctions.Contains(name))
@@ -907,6 +1206,139 @@ internal static class SqlScalarExpression
 
             // One-argument MIN/MAX is the aggregate, not the scalar.
             return name is "MIN" or "MAX" && args.Count < 2 ? throw new ParseFailure() : new Call(name, [.. args]);
+        }
+
+        /// <summary>
+        /// Reads the ANSI SQL function syntax whose arguments are separated by keywords rather than commas:
+        /// <c>SUBSTRING(x FROM a [FOR b])</c>, <c>TRIM([BOTH|LEADING|TRAILING] [chars] FROM x)</c>,
+        /// <c>POSITION(needle IN haystack)</c> and <c>EXTRACT(field FROM x)</c>. Rewritten onto the engine's own
+        /// functions (<c>SUBSTR</c>, <c>TRIM</c>/<c>LTRIM</c>/<c>RTRIM</c>, <c>INSTR</c>, <c>EXTRACT</c>); a call
+        /// written with commas returns <see langword="false"/> after rewinding so the comma path reads it.
+        /// </summary>
+        private bool TryReadStandardCall(string name, out Node call)
+        {
+            call = null!;
+            int start = _pos;
+            try
+            {
+                SkipWhitespace();
+                switch (name)
+                {
+                    case "SUBSTRING":
+                    {
+                        var value = ParseExpression(0);
+                        SkipWhitespace();
+                        if (!ReadKeyword("FROM"))
+                        {
+                            throw new ParseFailure();
+                        }
+
+                        var from = ParseExpression(0);
+                        SkipWhitespace();
+                        var args = new List<Node> { value, from };
+                        if (ReadKeyword("FOR"))
+                        {
+                            args.Add(ParseExpression(0));
+                        }
+
+                        Expect(')');
+                        call = new Call("SUBSTR", [.. args]);
+                        return true;
+                    }
+
+                    case "TRIM":
+                    {
+                        string? mode = null;
+                        if (ReadKeyword("LEADING"))
+                        {
+                            mode = "LTRIM";
+                        }
+                        else if (ReadKeyword("TRAILING"))
+                        {
+                            mode = "RTRIM";
+                        }
+                        else if (ReadKeyword("BOTH"))
+                        {
+                            mode = "TRIM";
+                        }
+
+                        if (mode is not null)
+                        {
+                            Node? chars = null;
+                            if (!ReadKeyword("FROM"))
+                            {
+                                chars = ParseExpression(0);
+                                SkipWhitespace();
+                                if (!ReadKeyword("FROM"))
+                                {
+                                    throw new ParseFailure();
+                                }
+                            }
+
+                            var target = ParseExpression(0);
+                            Expect(')');
+                            call = chars is null ? new Call(mode, [target]) : new Call(mode, [target, chars]);
+                            return true;
+                        }
+
+                        var first = ParseExpression(0);
+                        SkipWhitespace();
+                        if (!ReadKeyword("FROM"))
+                        {
+                            throw new ParseFailure();
+                        }
+
+                        var trimmed = ParseExpression(0);
+                        Expect(')');
+                        call = new Call("TRIM", [trimmed, first]);
+                        return true;
+                    }
+
+                    case "POSITION":
+                    {
+                        var needle = ParseExpression(0);
+                        SkipWhitespace();
+                        if (!ReadKeyword("IN"))
+                        {
+                            throw new ParseFailure();
+                        }
+
+                        var haystack = ParseExpression(0);
+                        Expect(')');
+                        call = new Call("INSTR", [haystack, needle]);
+                        return true;
+                    }
+
+                    case "EXTRACT":
+                    {
+                        SkipWhitespace();
+                        if (_pos >= text.Length || !char.IsLetter(text[_pos]))
+                        {
+                            throw new ParseFailure();
+                        }
+
+                        var field = ReadWord().ToUpperInvariant();
+                        SkipWhitespace();
+                        if (!ReadKeyword("FROM"))
+                        {
+                            throw new ParseFailure();
+                        }
+
+                        var source = ParseExpression(0);
+                        Expect(')');
+                        call = new Call("EXTRACT", [new Literal(field), source]);
+                        return true;
+                    }
+
+                    default:
+                        return false;
+                }
+            }
+            catch (ParseFailure)
+            {
+                _pos = start;
+                return false;
+            }
         }
 
         private Column ReadColumn()
@@ -1258,7 +1690,8 @@ internal static class SqlScalarExpression
         Column column => ResolveColumn(row, column),
         Call call => InvokeFunction(call, row),
         Cast cast => CastValue(Eval(cast.Operand, row), cast.TypeName),
-        Binary binary => EvalBinary(binary.Op, Eval(binary.Left, row), Eval(binary.Right, row)),
+        Binary binary => EvalBinaryNode(binary, row),
+        Collate collate => Eval(collate.Operand, row),
         Negate negate => EvalBinary("-", 0L, Eval(negate.Operand, row)),
         CaseExpression caseExpression => EvalCase(caseExpression, row),
         Predicate predicate => predicate.Condition.Evaluate(row) switch
@@ -1269,6 +1702,75 @@ internal static class SqlScalarExpression
         },
         _ => null,
     };
+
+    /// <summary>
+    /// Evaluates a binary node, honouring a <c>COLLATE NOCASE</c> on either operand for the comparison operators
+    /// (<c>'a' = 'A' COLLATE NOCASE</c> is 1; on an arithmetic operand the collation changes nothing).
+    /// </summary>
+    private static object? EvalBinaryNode(Binary binary, Dictionary<string, object> row)
+    {
+        bool noCase = false;
+        var leftNode = UnwrapCollation(binary.Left, ref noCase);
+        var rightNode = UnwrapCollation(binary.Right, ref noCase);
+        var left = Eval(leftNode, row);
+        var right = Eval(rightNode, row);
+        if (noCase && binary.Op is "=" or "==" or "!=" or "<>" or "<" or "<=" or ">" or ">=")
+        {
+            return EvalCollatedComparison(binary.Op, left, right);
+        }
+
+        return EvalBinary(binary.Op, left, right);
+    }
+
+    private static Node UnwrapCollation(Node node, ref bool noCase)
+    {
+        while (node is Collate collate)
+        {
+            noCase |= collate.NoCase;
+            node = collate.Operand;
+        }
+
+        return node;
+    }
+
+    private static object? EvalCollatedComparison(string op, object? left, object? right)
+    {
+        left = Normalize(left);
+        right = Normalize(right);
+        if (left is null || right is null || !TryCompareCollated(left, right, noCase: true, out var c))
+        {
+            return null;
+        }
+
+        bool holds = op switch
+        {
+            "=" or "==" => c == 0,
+            "!=" or "<>" => c != 0,
+            "<" => c < 0,
+            "<=" => c <= 0,
+            ">" => c > 0,
+            _ => c >= 0,
+        };
+        return holds ? 1L : 0L;
+    }
+
+    /// <summary>
+    /// Compares two values with a comparison collation: <c>NOCASE</c> compares two text operands case-insensitively
+    /// (every other pair keeps <see cref="TryCompare"/>'s numeric and class rules). Returns <c>false</c> when either
+    /// side is NULL.
+    /// </summary>
+    internal static bool TryCompareCollated(object? left, object? right, bool noCase, out int comparison)
+    {
+        left = Normalize(left);
+        right = Normalize(right);
+        if (noCase && left is string ls && right is string rs)
+        {
+            comparison = Math.Sign(string.Compare(ls, rs, StringComparison.OrdinalIgnoreCase));
+            return true;
+        }
+
+        return TryCompare(left, right, out comparison);
+    }
 
     private static object? EvalCase(CaseExpression caseExpression, Dictionary<string, object> row)
     {
@@ -1416,11 +1918,52 @@ internal static class SqlScalarExpression
         _ => ToNumber(value),
     };
 
+    /// <summary>
+    /// <c>hex</c>, <c>zeroblob</c> and <c>printf</c> (with its alias <c>format</c>), kept out of the main switch.
+    /// </summary>
+    private static bool TryInvokeBlobOrFormatFunction(string name, object?[] a, out object? result)
+    {
+        switch (name)
+        {
+            case "HEX":
+                // The bytes of a blob, or of a value's text in UTF-8, as upper-case hex; NULL is ''.
+                RequireArguments("hex", a, 1);
+                result = a[0] switch
+                {
+                    null => string.Empty,
+                    byte[] bytes => Convert.ToHexString(bytes),
+                    var v => Convert.ToHexString(Encoding.UTF8.GetBytes(ToText(v))),
+                };
+                return true;
+            case "ZEROBLOB":
+                RequireArguments("zeroblob", a, 1);
+                long size = ToInteger(a[0]);
+                if (size > MaxBlobLength)
+                {
+                    throw new InvalidOperationException("string or blob too big");
+                }
+
+                result = new byte[Math.Max(size, 0)];
+                return true;
+            case "PRINTF" or "FORMAT":
+                result = SqlPrintf.Format(a);
+                return true;
+            default:
+                result = null;
+                return false;
+        }
+    }
+
     private static object? InvokeScalarFunction(string name, object?[] a)
     {
         if (SqlDateTimeFunctions.IsDateTimeFunction(name))
         {
             return SqlDateTimeFunctions.Evaluate(name, a);
+        }
+
+        if (TryInvokeBlobOrFormatFunction(name, a, out var answered))
+        {
+            return answered;
         }
 
         object? Arg(int i) => i < a.Length ? a[i] : null;
@@ -1438,6 +1981,90 @@ internal static class SqlScalarExpression
                     byte[] bytes => (long)bytes.Length,
                     var v => (long)ToText(v).Length,
                 };
+            case "CHARACTER_LENGTH" or "CHAR_LENGTH" or "LEN":
+                // ANSI CHARACTER_LENGTH / CHAR_LENGTH and the T-SQL LEN alias of LENGTH.
+                return Arg(0) switch
+                {
+                    null => null,
+                    byte[] bytes => (long)bytes.Length,
+                    var v => (long)ToText(v).Length,
+                };
+            case "OCTET_LENGTH":
+                return Arg(0) switch
+                {
+                    null => null,
+                    byte[] bytes => (long)bytes.Length,
+                    var v => (long)Encoding.UTF8.GetByteCount(ToText(v)),
+                };
+            case "BIT_LENGTH":
+                return Arg(0) switch
+                {
+                    null => null,
+                    byte[] bytes => (long)bytes.Length * 8,
+                    var v => (long)Encoding.UTF8.GetByteCount(ToText(v)) * 8,
+                };
+            case "EXTRACT":
+            {
+                if (a.Length != 2 || Arg(0) is null || Arg(1) is null)
+                {
+                    return null;
+                }
+
+                if (!SqlDateTimeFunctions.TryParseTimeValue(Arg(1), out var moment))
+                {
+                    return null;
+                }
+
+                return ToText(Arg(0)).Trim().ToUpperInvariant() switch
+                {
+                    "YEAR" => (long)moment.Year,
+                    "MONTH" => (long)moment.Month,
+                    "DAY" => (long)moment.Day,
+                    "HOUR" => (long)moment.Hour,
+                    "MINUTE" => (long)moment.Minute,
+                    "SECOND" => (long)moment.Second,
+                    _ => null,
+                };
+            }
+
+            case "CONCAT_WS":
+            {
+                // SQLite 3.44+: the first argument is the separator (NULL gives NULL); NULL and empty strings among
+                // the values are skipped, so concat_ws('-', 'a', '', 'b') is 'a-b' and concat_ws('-', '', '') is ''.
+                if (a.Length < 2 || Arg(0) is null)
+                {
+                    return null;
+                }
+
+                var separator = ToText(Arg(0));
+                var builder = new StringBuilder();
+                bool first = true;
+                for (int i = 1; i < a.Length; i++)
+                {
+                    if (a[i] is null)
+                    {
+                        continue;
+                    }
+
+                    var text = ToText(a[i]);
+                    if (text.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    if (!first)
+                    {
+                        builder.Append(separator);
+                    }
+
+                    builder.Append(text);
+                    first = false;
+                }
+
+                return builder.ToString();
+            }
+            case "BITNOT":
+                return Arg(0) is null ? null : ~ToInteger(Arg(0));
             case "SUBSTR" or "SUBSTRING":
                 if (a.Length is < 2 or > 3 || Arg(0) is null || Arg(1) is null || (a.Length == 3 && Arg(2) is null))
                 {
@@ -1746,6 +2373,20 @@ internal static class SqlScalarExpression
             return ToText(left) + ToText(right);
         }
 
+        // SQLite's bitwise operators: operands convert to integers (5.9 & 3 is 1); NULL answered above.
+        if (op is "&" or "|" or "<<" or ">>")
+        {
+            long bitLeft = ToInteger(left);
+            long bitRight = ToInteger(right);
+            return op switch
+            {
+                "&" => bitLeft & bitRight,
+                "|" => bitLeft | bitRight,
+                "<<" => ShiftLeft(bitLeft, bitRight),
+                _ => ShiftRight(bitLeft, bitRight),
+            };
+        }
+
         if (op is "=" or "==" or "!=" or "<>" or "<" or "<=" or ">" or ">=")
         {
             // As a WHERE compares (CompareCondition), as an integer: SQLite's 1 for true and 0 for false.
@@ -1794,6 +2435,34 @@ internal static class SqlScalarExpression
         };
     }
 
+    /// <summary>
+    /// SQLite's <c>&lt;&lt;</c>: a shift of 64 or more is 0, and a negative count shifts right instead
+    /// (<c>8 &lt;&lt; -1</c> is 4).
+    /// </summary>
+    private static long ShiftLeft(long value, long count)
+    {
+        if (count < 0)
+        {
+            return ShiftRight(value, count == long.MinValue ? 64 : -count);
+        }
+
+        return count >= 64 ? 0L : value << (int)count;
+    }
+
+    /// <summary>
+    /// SQLite's <c>&gt;&gt;</c>: an arithmetic shift (a negative value keeps its sign, <c>-1 &gt;&gt; 64</c> is -1),
+    /// a shift of 64 or more saturates, and a negative count shifts left instead (<c>8 &gt;&gt; -1</c> is 16).
+    /// </summary>
+    private static long ShiftRight(long value, long count)
+    {
+        if (count < 0)
+        {
+            return ShiftLeft(value, count == long.MinValue ? 64 : -count);
+        }
+
+        return count >= 64 ? (value < 0 ? -1L : 0L) : value >> (int)count;
+    }
+
     // ── Values: numbers, truth, comparison ──────────────────────────────────────────────────────
 
     /// <summary>The numeric value SQLite gives a value: a <see cref="long"/> or a <see cref="double"/>; NULL stays null.</summary>
@@ -1829,7 +2498,7 @@ internal static class SqlScalarExpression
         return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : 0L;
     }
 
-    private static long ToInteger(object? value) => ToNumber(value) switch
+    internal static long ToInteger(object? value) => ToNumber(value) switch
     {
         long l => l,
         double d when !double.IsNaN(d) => ClampToLong(d),
@@ -1849,7 +2518,7 @@ internal static class SqlScalarExpression
         return value <= -9.2e18 ? long.MinValue : (long)Math.Truncate(value);
     }
 
-    private static double ToReal(object? value) => ToNumber(value) switch
+    internal static double ToReal(object? value) => ToNumber(value) switch
     {
         long l => l,
         double d => d,
@@ -2077,11 +2746,11 @@ internal static class SqlScalarExpression
         public override bool? Evaluate(Dictionary<string, object> row) => !inner.Evaluate(row);
     }
 
-    private sealed class CompareCondition(string op, Node left, Node right) : Condition
+    private sealed class CompareCondition(string op, Node left, Node right, bool noCase = false) : Condition
     {
         public override bool? Evaluate(Dictionary<string, object> row)
         {
-            if (!TryCompare(Eval(left, row), Eval(right, row), out var c))
+            if (!TryCompareCollated(Eval(left, row), Eval(right, row), noCase, out var c))
             {
                 return null;
             }
@@ -2108,6 +2777,43 @@ internal static class SqlScalarExpression
             var r = Eval(right, row);
             bool same = l is null || r is null ? l is null && r is null : TryCompare(l, r, out var c) && c == 0;
             return negated ? !same : same;
+        }
+    }
+
+    /// <summary>
+    /// <c>x IS [NOT] TRUE | FALSE | UNKNOWN</c> (SQL standard, SQLite): never UNKNOWN. <c>IS TRUE</c> holds when
+    /// <paramref name="operand"/> is non-NULL and truthy, <c>IS FALSE</c> when it is non-NULL and not truthy,
+    /// <c>IS UNKNOWN</c> when it is NULL. <c>negated</c> is the <c>IS NOT</c> form.
+    /// </summary>
+    private sealed class TruthValueCondition(Node operand, string kind, bool negated) : Condition
+    {
+        public override bool? Evaluate(Dictionary<string, object> row)
+        {
+            var value = Eval(operand, row);
+            bool holds = kind switch
+            {
+                "TRUE" => IsTrue(value) == true,
+                "FALSE" => IsTrue(value) == false,
+                _ => value is null,
+            };
+            return negated ? !holds : holds;
+        }
+    }
+
+    /// <summary>
+    /// <c>x IS [NOT] DISTINCT FROM y</c> (ANSI SQL): equality that treats two NULLs as not distinct, so the result is
+    /// always true or false. <c>negated</c> is <c>IS NOT DISTINCT FROM</c>.
+    /// </summary>
+    private sealed class DistinctCondition(Node left, Node right, bool negated) : Condition
+    {
+        public override bool? Evaluate(Dictionary<string, object> row)
+        {
+            var l = Eval(left, row);
+            var r = Eval(right, row);
+            bool equal = (l is null && r is null) ||
+                (l is not null && r is not null && TryCompare(l, r, out var c) && c == 0);
+            bool distinct = !equal;
+            return negated ? !distinct : distinct;
         }
     }
 
@@ -2168,17 +2874,44 @@ internal static class SqlScalarExpression
         }
     }
 
-    /// <summary><c>x [NOT] BETWEEN a AND b</c>: <c>x &gt;= a AND x &lt;= b</c>, with SQL's NULL rules.</summary>
-    private sealed class BetweenCondition(Node value, Node low, Node high, bool negated) : Condition
+    /// <summary>
+    /// <c>x [NOT] BETWEEN [SYMMETRIC] a AND b</c>: <c>x &gt;= a AND x &lt;= b</c>, with SQL's NULL rules. SYMMETRIC
+    /// accepts the bounds in either order: <c>(x &gt;= a AND x &lt;= b) OR (x &gt;= b AND x &lt;= a)</c>.
+    /// </summary>
+    private sealed class BetweenCondition(Node value, Node low, Node high, bool negated, bool symmetric = false) : Condition
     {
         public override bool? Evaluate(Dictionary<string, object> row)
         {
             var v = Eval(value, row);
-            bool? atLeast = TryCompare(v, Eval(low, row), out var lowCompare) ? lowCompare >= 0 : null;
-            bool? atMost = TryCompare(v, Eval(high, row), out var highCompare) ? highCompare <= 0 : null;
-            bool? within = atLeast == false || atMost == false ? false : atLeast is null || atMost is null ? null : true;
+            var a = Eval(low, row);
+            var b = Eval(high, row);
+            bool? within;
+            if (symmetric)
+            {
+                var forward = And3(AtLeast(v, a), AtMost(v, b));
+                var reversed = And3(AtLeast(v, b), AtMost(v, a));
+                within = Or3(forward, reversed);
+            }
+            else
+            {
+                within = And3(AtLeast(v, a), AtMost(v, b));
+            }
+
             return negated ? !within : within;
         }
+
+        private static bool? AtLeast(object? value, object? bound)
+            => TryCompare(value, bound, out var comparison) ? comparison >= 0 : null;
+
+        private static bool? AtMost(object? value, object? bound)
+            => TryCompare(value, bound, out var comparison) ? comparison <= 0 : null;
+
+        // SQL three-valued AND / OR: a definite false / true decides, otherwise UNKNOWN propagates.
+        private static bool? And3(bool? left, bool? right)
+            => left == false || right == false ? false : left is null || right is null ? null : true;
+
+        private static bool? Or3(bool? left, bool? right)
+            => left == true || right == true ? true : left is null || right is null ? null : false;
     }
 
     private sealed class TruthCondition(Node expression) : Condition
@@ -2351,7 +3084,35 @@ internal static class SqlScalarExpression
                 bool negated = StartsWithKeyword(rest, "NOT");
                 if (negated)
                 {
-                    rest = rest[3..];
+                    rest = rest[3..].TrimStart();
+                }
+
+                // ANSI SQL: x IS [NOT] DISTINCT FROM y — true/false, never UNKNOWN (NULL = NULL here).
+                if (StartsWithKeyword(rest, "DISTINCT"))
+                {
+                    rest = rest["DISTINCT".Length..].TrimStart();
+                    if (!StartsWithKeyword(rest, "FROM"))
+                    {
+                        return null;
+                    }
+
+                    rest = rest["FROM".Length..].TrimStart();
+                    var distinctLeft = ParseOperand(text[..isAt]);
+                    var distinctRight = ParseOperand(rest);
+                    _needsThisEvaluator = true;
+                    return distinctLeft is null || distinctRight is null ? null : new DistinctCondition(distinctLeft, distinctRight, negated);
+                }
+
+                // SQL standard / SQLite: x IS [NOT] TRUE | FALSE | UNKNOWN — never UNKNOWN. (StartsWithKeyword
+                // requires a trailing character, so a bare keyword needs the exact-length form.)
+                if (IsTruthKeyword(rest, "TRUE") || IsTruthKeyword(rest, "FALSE") || IsTruthKeyword(rest, "UNKNOWN"))
+                {
+                    var kind = IsTruthKeyword(rest, "TRUE") ? "TRUE"
+                        : IsTruthKeyword(rest, "FALSE") ? "FALSE"
+                        : "UNKNOWN";
+                    var truthOperand = ParseOperand(text[..isAt]);
+                    _needsThisEvaluator = true;
+                    return truthOperand is null ? null : new TruthValueCondition(truthOperand, kind, negated);
                 }
 
                 var left = ParseSubject(text[..isAt]);
@@ -2366,11 +3127,12 @@ internal static class SqlScalarExpression
                 return expression is null ? null : new TruthCondition(expression);
             }
 
-            _needsThisEvaluator |= op == "==";
             var lhs = ParseSubject(text[..at]);
             var rhs = ParseOperand(text[(at + op.Length)..]);
+            bool noCase = lhs is Collate { NoCase: true } || rhs is Collate { NoCase: true };
+            _needsThisEvaluator |= op == "==" || noCase;
             _needsThisEvaluator |= IsNullLiteral(lhs) || IsNullLiteral(rhs);
-            return lhs is null || rhs is null ? null : new CompareCondition(op, lhs, rhs);
+            return lhs is null || rhs is null ? null : new CompareCondition(op, lhs, rhs, noCase);
         }
 
         /// <summary><c>x [NOT] BETWEEN low AND high</c>.</summary>
@@ -2383,7 +3145,13 @@ internal static class SqlScalarExpression
                 left = left[..^3].TrimEnd();
             }
 
-            var bounds = text[(betweenAt + "BETWEEN".Length)..];
+            var bounds = text[(betweenAt + "BETWEEN".Length)..].TrimStart();
+            bool symmetric = StartsWithKeyword(bounds, "SYMMETRIC");
+            if (symmetric)
+            {
+                bounds = bounds["SYMMETRIC".Length..];
+            }
+
             int andAt = FindTopLevelKeyword(bounds, "AND");
             if (andAt < 0)
             {
@@ -2394,7 +3162,7 @@ internal static class SqlScalarExpression
             var low = ParseOperand(bounds[..andAt]);
             var high = ParseOperand(bounds[(andAt + "AND".Length)..]);
             _needsThisEvaluator = true;
-            return value is null || low is null || high is null ? null : new BetweenCondition(value, low, high, negated);
+            return value is null || low is null || high is null ? null : new BetweenCondition(value, low, high, negated, symmetric);
         }
 
         private static bool IsNullLiteral(Node? node) => node is Literal { Value: null };
@@ -2571,6 +3339,11 @@ internal static class SqlScalarExpression
             text.Length > keyword.Length &&
             text.StartsWith(keyword, StringComparison.OrdinalIgnoreCase) &&
             !IsWordChar(text[keyword.Length]);
+
+        /// <summary>A keyword that starts the text and ends a word — the exact-length form of StartsWithKeyword.</summary>
+        private static bool IsTruthKeyword(string text, string keyword) =>
+            text.StartsWith(keyword, StringComparison.OrdinalIgnoreCase) &&
+            (text.Length == keyword.Length || !IsWordChar(text[keyword.Length]));
 
         private static bool EndsWithKeyword(string text, string keyword) =>
             text.Length > keyword.Length &&

@@ -667,6 +667,29 @@ public partial class EnhancedSqlParser
             // First check for parenthesized expression (scalar subquery or grouped expression)
             var remaining = _sql.Substring(_position);
 
+            // ANSI SQL typed literal select item: DATE '…', TIME '…', TIMESTAMP '…', N'…', X'…'.
+            var typedLiteralItem = Regex.Match(
+                remaining,
+                @"^\s*(N|X|DATE|TIME|TIMESTAMP)\s*'(?:[^']|'')*'",
+                RegexOptions.IgnoreCase,
+                TimeSpan.FromSeconds(1));
+            if (typedLiteralItem.Success)
+            {
+                var typedLiteral = ParseLiteral();
+                if (typedLiteral is not null)
+                {
+                    column.Expression = typedLiteral;
+                    column.Name = typedLiteralItem.Value.Trim();
+
+                    if (MatchKeyword("AS"))
+                    {
+                        column.Alias = ConsumeIdentifier();
+                    }
+
+                    return column;
+                }
+            }
+
             // A SELECT-list item that is a literal is a value, not a column reference: EF Core projects `1` for an EXISTS
             // check and `NULL`/`TRUE` appear the same way. It used to reach the column path below, where it projected NULL
             // — and once the "no such column" rule landed it threw instead, because `1` is not a column of any row.
