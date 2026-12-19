@@ -1369,11 +1369,52 @@ internal static class SqlScalarExpression
         _ => ToNumber(value),
     };
 
+    /// <summary>
+    /// <c>hex</c>, <c>zeroblob</c> and <c>printf</c> (with its alias <c>format</c>), kept out of the main switch.
+    /// </summary>
+    private static bool TryInvokeBlobOrFormatFunction(string name, object?[] a, out object? result)
+    {
+        switch (name)
+        {
+            case "HEX":
+                // The bytes of a blob, or of a value's text in UTF-8, as upper-case hex; NULL is ''.
+                RequireArguments("hex", a, 1);
+                result = a[0] switch
+                {
+                    null => string.Empty,
+                    byte[] bytes => Convert.ToHexString(bytes),
+                    var v => Convert.ToHexString(Encoding.UTF8.GetBytes(ToText(v))),
+                };
+                return true;
+            case "ZEROBLOB":
+                RequireArguments("zeroblob", a, 1);
+                long size = ToInteger(a[0]);
+                if (size > MaxBlobLength)
+                {
+                    throw new InvalidOperationException("string or blob too big");
+                }
+
+                result = new byte[Math.Max(size, 0)];
+                return true;
+            case "PRINTF" or "FORMAT":
+                result = SqlPrintf.Format(a);
+                return true;
+            default:
+                result = null;
+                return false;
+        }
+    }
+
     private static object? InvokeScalarFunction(string name, object?[] a)
     {
         if (SqlDateTimeFunctions.IsDateTimeFunction(name))
         {
             return SqlDateTimeFunctions.Evaluate(name, a);
+        }
+
+        if (TryInvokeBlobOrFormatFunction(name, a, out var answered))
+        {
+            return answered;
         }
 
         object? Arg(int i) => i < a.Length ? a[i] : null;
@@ -1554,29 +1595,6 @@ internal static class SqlScalarExpression
                     : Unhex(ToText(Arg(0)), a.Length > 1 ? ToText(Arg(1)) : string.Empty);
             case "QUOTE":
                 return SqlFunctions.Quote(Arg(0));
-            case "HEX":
-                // The bytes of a blob, or of a value's text in UTF-8, as upper-case hex; NULL is ''.
-                RequireArguments("hex", a, 1);
-                return Arg(0) switch
-                {
-                    null => string.Empty,
-                    byte[] bytes => Convert.ToHexString(bytes),
-                    var v => Convert.ToHexString(Encoding.UTF8.GetBytes(ToText(v))),
-                };
-            case "ZEROBLOB":
-            {
-                RequireArguments("zeroblob", a, 1);
-                long size = ToInteger(Arg(0));
-                if (size > MaxBlobLength)
-                {
-                    throw new InvalidOperationException("string or blob too big");
-                }
-
-                return new byte[Math.Max(size, 0)];
-            }
-
-            case "PRINTF" or "FORMAT":
-                return SqlPrintf.Format(a);
             case "GLOB":
                 // glob(pattern, value) is value GLOB pattern: 1 or 0, NULL when either is NULL.
                 return a.Length != 2 || Arg(0) is null || Arg(1) is null

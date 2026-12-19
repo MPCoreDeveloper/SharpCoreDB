@@ -216,8 +216,7 @@ internal sealed class AggregateSelectItem
             }
             else
             {
-                var name = item.Aggregate == "COUNT" && item.ValueOf is null ? countStarName : item.Aggregate!.ToLowerInvariant();
-                item.OutputName = taken.Add(name) ? name : item.Expression;
+                item.OutputName = FirstOutputName(item, countStarName, taken);
                 firstNames[spelling] = item.OutputName;
             }
 
@@ -225,16 +224,30 @@ internal sealed class AggregateSelectItem
         }
     }
 
-    private static string NextFreeSuffix(string name, HashSet<string> taken)
+    /// <summary>
+    /// The name of the first unaliased aggregate of its spelling: COUNT(*) as <paramref name="countStarName"/>, another
+    /// by its function in lower case, or its text when that name is taken.
+    /// </summary>
+    private static string FirstOutputName(AggregateSelectItem item, string countStarName, HashSet<string> taken)
     {
-        for (int suffix = 1; ; suffix++)
+        var name = item.Aggregate == "COUNT" && item.ValueOf is null ? countStarName : item.Aggregate!.ToLowerInvariant();
+        return taken.Add(name) ? name : item.Expression;
+    }
+
+    /// <summary>The first of <c>name:1</c>, <c>name:2</c>, … that is not taken.</summary>
+    /// <param name="name">The repeated name.</param>
+    /// <param name="taken">The names already in use.</param>
+    internal static string NextFreeSuffix(string name, IReadOnlySet<string> taken)
+    {
+        int suffix = 1;
+        var candidate = string.Create(CultureInfo.InvariantCulture, $"{name}:{suffix}");
+        while (taken.Contains(candidate))
         {
-            var candidate = string.Create(CultureInfo.InvariantCulture, $"{name}:{suffix}");
-            if (!taken.Contains(candidate))
-            {
-                return candidate;
-            }
+            suffix++;
+            candidate = string.Create(CultureInfo.InvariantCulture, $"{name}:{suffix}");
         }
+
+        return candidate;
     }
 
     /// <summary>The item's value for a group: the aggregate over its rows, or the plain value of its first row.</summary>

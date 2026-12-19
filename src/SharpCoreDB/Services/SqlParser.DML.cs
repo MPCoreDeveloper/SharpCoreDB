@@ -5905,11 +5905,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 var text = AggregateText(column);
                 if (firstAggregateNames.TryGetValue(text, out var first))
                 {
-                    name = first;
-                    for (int suffix = 1; !takenNames.Add(name); suffix++)
-                    {
-                        name = string.Create(CultureInfo.InvariantCulture, $"{first}:{suffix}");
-                    }
+                    name = AggregateSelectItem.NextFreeSuffix(first, takenNames);
+                    takenNames.Add(name);
                 }
                 else
                 {

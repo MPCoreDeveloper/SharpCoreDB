@@ -39,32 +39,31 @@ internal static class SqlPrintf
         var output = new StringBuilder(format.Length + 16);
         int next = 1;
 
-        for (int i = 0; i < format.Length; i++)
+        int i = 0;
+        while (i < format.Length)
         {
-            char c = format[i];
-            if (c != '%')
+            int percent = format.IndexOf('%', i);
+            if (percent < 0)
             {
-                output.Append(c);
-                continue;
+                output.Append(format, i, format.Length - i);
+                break;
             }
 
-            if (i + 1 >= format.Length)
+            output.Append(format, i, percent - i);
+            if (percent + 1 >= format.Length)
             {
                 output.Append('%');   // a lone '%' at the end is text
                 break;
             }
 
             var spec = new Spec();
-            i = ReadSpec(format, i + 1, args, ref next, ref spec);
-            if (i >= format.Length)
+            int conversion = ReadSpec(format, percent + 1, args, ref next, ref spec);
+            if (conversion >= format.Length || !Convert(format[conversion], spec, args, ref next, output))
             {
-                return null;   // the format ended inside a conversion
+                return null;   // the format ended inside a conversion, or names one SQLite does not know
             }
 
-            if (!Convert(format[i], spec, args, ref next, output))
-            {
-                return null;
-            }
+            i = conversion + 1;
         }
 
         return output.ToString();
@@ -83,25 +82,42 @@ internal static class SqlPrintf
         public int Precision;   // -1: none given
     }
 
+    /// <summary>Reads the flags, width, precision and length modifiers; returns the index of the conversion.</summary>
     private static int ReadSpec(string format, int i, object?[] args, ref int next, ref Spec spec)
     {
         spec.Precision = -1;
-        for (; i < format.Length; i++)
+        while (i < format.Length && SetFlag(format[i], ref spec))
         {
-            switch (format[i])
-            {
-                case '-': spec.LeftAlign = true; continue;
-                case '+': spec.Plus = true; continue;
-                case ' ': spec.Space = true; continue;
-                case '0': spec.ZeroPad = true; continue;
-                case '#': spec.Alternate = true; continue;
-                case ',': spec.Thousands = true; continue;
-                case '!': spec.Alternate2 = true; continue;
-            }
-
-            break;
+            i++;
         }
 
+        i = ReadWidth(format, i, args, ref next, ref spec);
+        i = ReadPrecision(format, i, args, ref next, ref spec);
+        while (i < format.Length && format[i] == 'l')
+        {
+            i++;
+        }
+
+        return i;
+    }
+
+    private static bool SetFlag(char c, ref Spec spec)
+    {
+        switch (c)
+        {
+            case '-': spec.LeftAlign = true; return true;
+            case '+': spec.Plus = true; return true;
+            case ' ': spec.Space = true; return true;
+            case '0': spec.ZeroPad = true; return true;
+            case '#': spec.Alternate = true; return true;
+            case ',': spec.Thousands = true; return true;
+            case '!': spec.Alternate2 = true; return true;
+            default: return false;
+        }
+    }
+
+    private static int ReadWidth(string format, int i, object?[] args, ref int next, ref Spec spec)
+    {
         if (i < format.Length && format[i] == '*')
         {
             long width = SqlScalarExpression.ToInteger(NextArg(args, ref next));
@@ -112,34 +128,28 @@ internal static class SqlPrintf
             }
 
             spec.Width = (int)Math.Min(width, int.MaxValue);
-            i++;
-        }
-        else
-        {
-            i = ReadNumber(format, i, out spec.Width);
+            return i + 1;
         }
 
-        if (i < format.Length && format[i] == '.')
+        return ReadNumber(format, i, out spec.Width);
+    }
+
+    private static int ReadPrecision(string format, int i, object?[] args, ref int next, ref Spec spec)
+    {
+        if (i >= format.Length || format[i] != '.')
         {
-            i++;
-            if (i < format.Length && format[i] == '*')
-            {
-                long precision = SqlScalarExpression.ToInteger(NextArg(args, ref next));
-                spec.Precision = (int)Math.Clamp(precision < 0 ? -precision : precision, 0, int.MaxValue);
-                i++;
-            }
-            else
-            {
-                i = ReadNumber(format, i, out spec.Precision);
-            }
+            return i;
         }
 
-        while (i < format.Length && format[i] == 'l')
+        i++;
+        if (i < format.Length && format[i] == '*')
         {
-            i++;
+            long precision = SqlScalarExpression.ToInteger(NextArg(args, ref next));
+            spec.Precision = (int)Math.Clamp(precision < 0 ? -precision : precision, 0, int.MaxValue);
+            return i + 1;
         }
 
-        return i;
+        return ReadNumber(format, i, out spec.Precision);
     }
 
     private static int ReadNumber(string format, int i, out int value)
@@ -374,6 +384,20 @@ internal static class SqlPrintf
         return new Digits(new string(chars).TrimEnd('0'), value.Exponent);
     }
 
+    /// <summary>The <paramref name="k"/>th significant digit, counted from 0; '0' past the last.</summary>
+    private static char MantissaDigit(Digits value, int k) => k < value.Text.Length ? value.Text[k] : '0';
+
+    /// <summary>Appends the digits at decimal positions <paramref name="from"/> down to <paramref name="to"/>.</summary>
+    private static StringBuilder AppendDigits(StringBuilder sb, Digits value, int from, int to)
+    {
+        for (int p = from; p >= to; p--)
+        {
+            sb.Append(DigitAt(value, p));
+        }
+
+        return sb;
+    }
+
     /// <summary>The digit at decimal position <paramref name="exponent"/> (1 for tens, 0 for units, -1 for tenths).</summary>
     private static char DigitAt(Digits value, int exponent)
     {
@@ -386,21 +410,10 @@ internal static class SqlPrintf
         var rounded = Round(exact, Math.Min(exact.Exponent + 1 + precision, maxDigits));
         var sb = new StringBuilder();
 
-        int top = Math.Max(rounded.Exponent, 0);
-        var integer = new StringBuilder(top + 1);
-        for (int p = top; p >= 0; p--)
-        {
-            integer.Append(rounded.IsZero ? '0' : DigitAt(rounded, p));
-        }
+        var integer = AppendDigits(new StringBuilder(), rounded, Math.Max(rounded.Exponent, 0), 0).ToString();
+        sb.Append(spec.Thousands ? GroupThousands(integer) : integer);
 
-        sb.Append(spec.Thousands ? GroupThousands(integer.ToString()) : integer.ToString());
-
-        var fraction = new StringBuilder(precision);
-        for (int p = -1; p >= -precision; p--)
-        {
-            fraction.Append(rounded.IsZero ? '0' : DigitAt(rounded, p));
-        }
-
+        var fraction = AppendDigits(new StringBuilder(precision), rounded, -1, -precision);
         AppendFraction(sb, fraction, spec, trimZeros: spec.Alternate2);
         return sb.ToString();
     }
@@ -409,12 +422,12 @@ internal static class SqlPrintf
     {
         var rounded = Round(exact, Math.Min(precision + 1, maxDigits));
         var sb = new StringBuilder();
-        sb.Append(rounded.IsZero ? '0' : rounded.Text[0]);
+        sb.Append(MantissaDigit(rounded, 0));
 
         var fraction = new StringBuilder(precision);
         for (int k = 1; k <= precision; k++)
         {
-            fraction.Append(k < rounded.Text.Length ? rounded.Text[k] : '0');
+            fraction.Append(MantissaDigit(rounded, k));
         }
 
         AppendFraction(sb, fraction, spec, trimZeros: spec.Alternate2);
@@ -431,11 +444,11 @@ internal static class SqlPrintf
 
         if (exponent < -4 || exponent >= precision)
         {
-            sb.Append(rounded.IsZero ? '0' : rounded.Text[0]);
+            sb.Append(MantissaDigit(rounded, 0));
             var fraction = new StringBuilder(precision);
             for (int k = 1; k < precision; k++)
             {
-                fraction.Append(k < rounded.Text.Length ? rounded.Text[k] : '0');
+                fraction.Append(MantissaDigit(rounded, k));
             }
 
             AppendFraction(sb, fraction, spec, trim);
@@ -444,17 +457,8 @@ internal static class SqlPrintf
         }
 
         int decimals = precision - 1 - exponent;
-        for (int p = Math.Max(exponent, 0); p >= 0; p--)
-        {
-            sb.Append(rounded.IsZero ? '0' : DigitAt(rounded, p));
-        }
-
-        var digits = new StringBuilder(Math.Max(decimals, 0));
-        for (int p = -1; p >= -decimals; p--)
-        {
-            digits.Append(rounded.IsZero ? '0' : DigitAt(rounded, p));
-        }
-
+        AppendDigits(sb, rounded, Math.Max(exponent, 0), 0);
+        var digits = AppendDigits(new StringBuilder(Math.Max(decimals, 0)), rounded, -1, -decimals);
         AppendFraction(sb, digits, spec, trim);
         return sb.ToString();
     }
@@ -492,9 +496,16 @@ internal static class SqlPrintf
     private static string FormatChar(object? value, Spec spec)
     {
         var text = value is null ? string.Empty : SqlScalarExpression.ToText(value);
-        string one = text.Length == 0
-            ? "\0"
-            : char.IsHighSurrogate(text[0]) && text.Length > 1 ? text[..2] : text[..1];
+        string one;
+        if (text.Length == 0)
+        {
+            one = "\0";
+        }
+        else
+        {
+            one = char.IsHighSurrogate(text[0]) && text.Length > 1 ? text[..2] : text[..1];
+        }
+
         int repeat = spec.Precision > 1 ? spec.Precision : 1;
         return repeat == 1 ? one : new StringBuilder(one.Length * repeat).Insert(0, one, repeat).ToString();
     }

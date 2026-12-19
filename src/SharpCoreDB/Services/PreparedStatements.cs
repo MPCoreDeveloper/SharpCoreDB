@@ -432,55 +432,59 @@ internal static class ParameterBinder
     internal static int[] ExtractPositionalParameterPositions(string sql)
     {
         var positions = new List<int>();
-
-        for (int i = 0; i < sql.Length; i++)
+        int i = 0;
+        while (i < sql.Length)
         {
-            char c = sql[i];
-
-            if (c is '\'' or '"')
+            int next = SkipLiteralOrComment(sql, i);
+            if (next < 0)
             {
-                int closing = SqlLiteralScanner.FindClosingQuote(sql, i, out _);
-                if (closing < 0)
-                {
-                    break;
-                }
+                break;   // an unclosed literal or comment runs to the end
+            }
 
-                i = closing;
+            if (next > i)
+            {
+                i = next;
                 continue;
             }
 
-            // A comment is not part of the statement: a '?' in it is no placeholder.
-            if (c == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
-            {
-                int end = sql.IndexOf('\n', i);
-                if (end < 0)
-                {
-                    break;
-                }
-
-                i = end;
-                continue;
-            }
-
-            if (c == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
-            {
-                int end = sql.IndexOf("*/", i + 2, StringComparison.Ordinal);
-                if (end < 0)
-                {
-                    break;
-                }
-
-                i = end + 1;
-                continue;
-            }
-
-            if (c == '?')
+            if (sql[i] == '?')
             {
                 positions.Add(i);
             }
+
+            i++;
         }
 
         return positions.ToArray();
+    }
+
+    /// <summary>
+    /// The index after the literal or comment that opens at <paramref name="i"/>; <paramref name="i"/> itself when none
+    /// does; -1 when it is not closed. A comment is not part of the statement, so a '?' in it is no placeholder.
+    /// </summary>
+    private static int SkipLiteralOrComment(string sql, int i)
+    {
+        char c = sql[i];
+        if (c is '\'' or '"')
+        {
+            int closing = SqlLiteralScanner.FindClosingQuote(sql, i, out _);
+            return closing < 0 ? -1 : closing + 1;
+        }
+
+        bool hasNext = i + 1 < sql.Length;
+        if (c == '-' && hasNext && sql[i + 1] == '-')
+        {
+            int end = sql.IndexOf('\n', i);
+            return end < 0 ? -1 : end + 1;
+        }
+
+        if (c == '/' && hasNext && sql[i + 1] == '*')
+        {
+            int end = sql.IndexOf("*/", i + 2, StringComparison.Ordinal);
+            return end < 0 ? -1 : end + 2;
+        }
+
+        return i;
     }
 
 
