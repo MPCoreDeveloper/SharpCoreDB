@@ -1803,11 +1803,33 @@ public partial class SqlParser
     /// (<c>MATCH (x) AGAINST (y)</c>, an unknown keyword operator) raises from the evaluator itself. That makes the
     /// refusal independent of the data and of the scan path, and costs one evaluation per statement.
     /// </remarks>
+    /// <summary>Whether a name is one of SQLite's pseudo-columns for the rowid (<c>rowid</c>, <c>oid</c>, <c>_rowid_</c>).</summary>
+    private static bool IsPseudoColumnName(string name) =>
+        name.Equals("rowid", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("_rowid", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("oid", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("_rowid_", StringComparison.OrdinalIgnoreCase);
+
     private static void EnsureWhereClauseIsEvaluable(ITable table, string? where)
     {
         if (string.IsNullOrWhiteSpace(where))
         {
             return;
+        }
+
+        // SQLite refuses a WHERE on a column the table does not have ("no such column: xs"); the scan paths answered
+        // no rows instead, which is indistinguishable from a filter that simply matched nothing.
+        foreach (var (qualifier, name) in SqlScalarExpression.ConditionColumnReferences(where))
+        {
+            if (IsPseudoColumnName(name) ||
+                TryEvaluateCurrentTimeKeyword(name, out _) ||
+                table.Columns.Any(column => column.Equals(name, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            throw new InvalidOperationException(
+                $"no such column: {(qualifier is null ? name : $"{qualifier}.{name}")}");
         }
 
         var probeRow = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
@@ -3531,7 +3553,10 @@ public partial class SqlParser
                 var leftValue = LookupColumnValue(leftRow, leftKey);
                 var rightValue = LookupColumnValue(rightRow, pair.RightColumn);
                 if (leftValue is null or DBNull || rightValue is null or DBNull ||
-                    !SqlParser.AreValuesEqual(leftValue, rightValue))
+                    !SqlScalarExpression.TryCompareWithAffinity(
+                        leftValue, SqlScalarExpression.InferAffinityFromValue(leftValue),
+                        rightValue, SqlScalarExpression.InferAffinityFromValue(rightValue),
+                        false, out var comparison) || comparison != 0)
                 {
                     return false;
                 }
@@ -5613,9 +5638,226 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         return false;
     }
 
+    /// <summary>A FROM source whose columns are known, or <see langword="null"/> columns for a wildcard/unverifiable one.</summary>
+    private sealed record KnownSource(string Alias, string TableName, HashSet<string>? Columns);
+
+    /// <summary>The pseudo-columns SQLite accepts for a table's rowid even though they are not declared columns.</summary>
+    private static readonly HashSet<string> PseudoColumnNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "rowid", "_rowid", "oid", "_rowid_",
+    };
+
+    /// <summary>
+    /// Refuses a WHERE that names a column none of the query's sources expose: SQLite raises "no such column: xs",
+    /// while a row lookup that misses answers SQL NULL and the filter silently matches no row. A correlated reference
+    /// is accepted when the outer row carries it; a subquery's own WHERE is validated when that subquery executes.
+    /// </summary>
+    private void ValidateWhereColumns(ExpressionNode condition, FromNode? from, Dictionary<string, object>? outerRow)
+    {
+        var sources = new List<KnownSource>();
+        bool unverifiable = false;
+        if (from is not null)
+        {
+            CollectKnownSource(from, sources, ref unverifiable);
+            foreach (var join in from.Joins)
+            {
+                CollectKnownSource(join.Table, sources, ref unverifiable);
+            }
+        }
+
+        if (unverifiable)
+        {
+            return;
+        }
+
+        foreach (var column in ColumnsIn(condition))
+        {
+            var name = column.ColumnName;
+            if (string.IsNullOrWhiteSpace(name) || PseudoColumnNames.Contains(name))
+            {
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(column.TableAlias))
+            {
+                if (SqlParser.TryEvaluateCurrentTimeKeyword(name, out _))
+                {
+                    continue;
+                }
+
+                if (outerRow is not null && SqlParser.RowHasKey(outerRow, name))
+                {
+                    continue;
+                }
+
+                if (!sources.Any(source => source.Columns is null || source.Columns.Contains(name)))
+                {
+                    throw new InvalidOperationException($"no such column: {name}");
+                }
+
+                continue;
+            }
+
+            var qualifier = column.TableAlias;
+            var qualifiedName = $"{qualifier}.{name}";
+            var matching = sources.Where(source =>
+                source.Alias.Equals(qualifier, StringComparison.OrdinalIgnoreCase) ||
+                source.TableName.Equals(qualifier, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (matching.Count == 0)
+            {
+                if (outerRow is not null && SqlParser.RowHasKey(outerRow, qualifiedName))
+                {
+                    continue;
+                }
+
+                throw new InvalidOperationException($"no such column: {qualifiedName}");
+            }
+
+            if (!matching.Any(source => source.Columns is null || source.Columns.Contains(name)))
+            {
+                throw new InvalidOperationException($"no such column: {qualifiedName}");
+            }
+        }
+    }
+
+    private void CollectKnownSource(FromNode source, List<KnownSource> sources, ref bool unverifiable)
+    {
+        var alias = string.IsNullOrWhiteSpace(source.Alias) ? source.TableName : source.Alias;
+        HashSet<string>? columns;
+        if (source.Subquery is { } subquery)
+        {
+            if (subquery.Columns.Count == 0 || subquery.Columns.Any(static column => column.IsWildcard))
+            {
+                columns = null;
+            }
+            else
+            {
+                columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var column in subquery.Columns)
+                {
+                    var name = !string.IsNullOrWhiteSpace(column.Alias) ? column.Alias : column.Name;
+                    if (string.IsNullOrWhiteSpace(name))
+                    {
+                        unverifiable = true;
+                        return;
+                    }
+
+                    columns.Add(name);
+                }
+            }
+        }
+        else if (string.IsNullOrWhiteSpace(source.TableName))
+        {
+            unverifiable = true;
+            return;
+        }
+        else if (_commonTables.TryGetValue(source.TableName, out var commonTable))
+        {
+            columns = new HashSet<string>(commonTable.Columns, StringComparer.OrdinalIgnoreCase);
+        }
+        else if (_tables.TryGetValue(source.TableName, out var table))
+        {
+            columns = new HashSet<string>(table.Columns, StringComparer.OrdinalIgnoreCase);
+        }
+        else
+        {
+            unverifiable = true;
+            return;
+        }
+
+        sources.Add(new KnownSource(alias, source.TableName, columns));
+    }
+
+    private static IEnumerable<ColumnReferenceNode> ColumnsIn(ExpressionNode? expression)
+    {
+        switch (expression)
+        {
+            case null:
+                yield break;
+            case ColumnReferenceNode column:
+                yield return column;
+                yield break;
+            case BinaryExpressionNode binary:
+                foreach (var reference in ColumnsIn(binary.Left))
+                {
+                    yield return reference;
+                }
+
+                foreach (var reference in ColumnsIn(binary.Right))
+                {
+                    yield return reference;
+                }
+
+                yield break;
+            case FunctionCallNode call:
+                foreach (var argument in call.Arguments)
+                {
+                    foreach (var reference in ColumnsIn(argument))
+                    {
+                        yield return reference;
+                    }
+                }
+
+                yield break;
+            case CaseExpressionNode caseExpression:
+                foreach (var reference in ColumnsIn(caseExpression.Operand))
+                {
+                    yield return reference;
+                }
+
+                foreach (var when in caseExpression.Whens)
+                {
+                    foreach (var reference in ColumnsIn(when.Condition))
+                    {
+                        yield return reference;
+                    }
+
+                    foreach (var reference in ColumnsIn(when.Result))
+                    {
+                        yield return reference;
+                    }
+                }
+
+                foreach (var reference in ColumnsIn(caseExpression.Else))
+                {
+                    yield return reference;
+                }
+
+                yield break;
+            case InExpressionNode inExpression:
+                foreach (var reference in ColumnsIn(inExpression.Expression))
+                {
+                    yield return reference;
+                }
+
+                foreach (var valueNode in inExpression.Values)
+                {
+                    foreach (var reference in ColumnsIn(valueNode))
+                    {
+                        yield return reference;
+                    }
+                }
+
+                yield break;
+            case WindowFunctionNode window:
+                foreach (var reference in ColumnsIn(window.Call))
+                {
+                    yield return reference;
+                }
+
+                yield break;
+            // A subquery owns its sources and is validated when it executes.
+        }
+    }
+
     private List<Dictionary<string, object>> ExecuteSelect(SelectNode selectNode, Dictionary<string, object>? outerRow)
     {
         ArgumentNullException.ThrowIfNull(selectNode);
+
+        if (selectNode.Where?.Condition is { } whereCondition)
+        {
+            ValidateWhereColumns(whereCondition, selectNode.From, outerRow);
+        }
 
         // A correlated subquery with an equality between an inner column and the enclosing row is answered from its
         // automatic index (SQLite's automatic index): the inner rows are hashed once and each outer row looks up its
@@ -7303,6 +7545,13 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             LiteralNode literal => literal.Value,
             ColumnReferenceNode column => GetValue(row, column),
             BinaryExpressionNode binary => EvaluateBinaryValueExpression(binary, row),
+            // x IN (...) as a value is 1, 0, or NULL (it used to fall through to NULL for every row).
+            InExpressionNode inExpression => EvaluateInExpressionTernary(inExpression, row) switch
+            {
+                true => 1L,
+                false => 0L,
+                _ => null,
+            },
             ParameterNode parameter => ResolveParameter(parameter.ParameterName),
             // Issue #685 row 3: a correlated scalar subquery in the select list used to be NULL for every row.
             SubqueryExpressionNode subquery => EvaluateScalarSubquery(subquery, row),
@@ -7364,8 +7613,15 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             return null;
         }
 
-        return node.Whens.Find(when => EvaluateExpression(when.Condition, row) is { } candidate and not DBNull &&
-                                       SqlParser.AreValuesEqual(operand, candidate));
+        var operandAffinity = AffinityOf(node.Operand, operand);
+        return node.Whens.Find(when =>
+        {
+            var candidate = EvaluateExpression(when.Condition, row);
+            return candidate is not null and not DBNull &&
+                   SqlScalarExpression.TryCompareWithAffinity(
+                       operand, operandAffinity, candidate, AffinityOf(when.Condition, candidate), false, out var comparison) &&
+                   comparison == 0;
+        });
     }
 
     /// <summary>
@@ -7407,7 +7663,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         {
             "COALESCE" => args.FirstOrDefault(a => a is not null and not DBNull),
             "IFNULL" => args.Length == 2 ? (args[0] is null or DBNull ? args[1] : args[0]) : null,
-            "NULLIF" => args.Length == 2 ? (SqlParser.AreValuesEqual(args[0], args[1]) ? null : args[0]) : null,
+            "NULLIF" => args.Length == 2 ? EvalNullIf(args) : null,
+            "MIN" or "MAX" when args.Length >= 2 => EvalScalarMinMax(name, args),
             "IIF" => args.Length == 3 ? (IsTruthy(args[0]) ? args[1] : args[2]) : null,
             "TYPEOF" => args.Length == 1 ? (object?)(args[0] switch
             {
@@ -7453,6 +7710,50 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 : SqlFunctionNames.IsKnown(name) ? null
                 : throw SqlFunctionNames.NoSuchFunction(func.FunctionName),
         };
+    }
+
+    /// <summary>
+    /// <c>NULLIF(x, y)</c> with SQLite's storage-class comparison: returns NULL when x equals y. Function arguments
+    /// carry no column affinity, so <c>NULLIF('1', 1)</c> is the text '1' and <c>NULLIF(id, '1')</c> on an INTEGER
+    /// column is the integer 1.
+    /// </summary>
+    private static object? EvalNullIf(object?[] args)
+    {
+        var left = args[0];
+        var right = args[1];
+        if (left is null or DBNull || right is null or DBNull)
+        {
+            return left;
+        }
+
+        return SqlScalarExpression.TryCompare(left, right, out var comparison) && comparison == 0
+            ? null
+            : left;
+    }
+
+    /// <summary>
+    /// Scalar <c>min(a, b, …)</c> / <c>max(a, b, …)</c>: NULL when any argument is NULL, otherwise the argument SQLite's
+    /// storage-class comparison picks (arguments have no column affinity), returned as that value — <c>max('1', 1)</c>
+    /// is the text '1', <c>min('1', 1)</c> the integer 1.
+    /// </summary>
+    private static object? EvalScalarMinMax(string name, object?[] args)
+    {
+        if (Array.Exists(args, static value => value is null))
+        {
+            return null;
+        }
+
+        int bestIndex = 0;
+        for (int i = 1; i < args.Length; i++)
+        {
+            if (SqlScalarExpression.TryCompare(args[i], args[bestIndex], out var comparison) &&
+                ((name == "MIN" && comparison < 0) || (name == "MAX" && comparison > 0)))
+            {
+                bestIndex = i;
+            }
+        }
+
+        return args[bestIndex];
     }
 
     private static bool IsTruthy(object? value) => value switch
@@ -7529,7 +7830,9 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         {
             var distinctLeft = binary.Left is null ? null : EvaluateExpression(binary.Left, row);
             var distinctRight = binary.Right is null ? null : EvaluateExpression(binary.Right, row);
-            bool distinct = ValuesDistinct(distinctLeft, distinctRight);
+            bool distinct = ValuesDistinct(
+                distinctLeft, AffinityOf(binary.Left, distinctLeft),
+                distinctRight, AffinityOf(binary.Right, distinctRight));
             return (binary.Operator == "IS DISTINCT FROM" ? distinct : !distinct) ? 1L : 0L;
         }
 
@@ -7543,7 +7846,10 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             var leftValue = EvaluateExpression(binary.Left, row);
             var rightValue = EvaluateExpression(binary.Right, row);
             bool noCase = IsNoCaseOperand(binary.Left) || IsNoCaseOperand(binary.Right);
-            if (!SqlScalarExpression.TryCompareCollated(leftValue, rightValue, noCase, out var c))
+            if (!SqlScalarExpression.TryCompareWithAffinity(
+                    leftValue, AffinityOf(binary.Left, leftValue),
+                    rightValue, AffinityOf(binary.Right, rightValue),
+                    noCase, out var c))
             {
                 return null;
             }
@@ -7802,35 +8108,53 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
         var leftValue = EvaluateValue(binary.Left, row);
         var rightValue = EvaluateValue(binary.Right, row);
+        bool noCase = IsNoCaseOperand(binary.Left) || IsNoCaseOperand(binary.Right);
 
-        // A comparison, LIKE, GLOB or REGEXP with a NULL operand is UNKNOWN, and a WHERE keeps only true rows. NULL
-        // compared as the lowest value, so `id >= NULL` and `id <> NULL` kept every row, and `id BETWEEN NULL AND 5`
-        // (read as `id >= NULL AND id <= 5`) kept the rows up to 5. The IS forms are NULL-aware and stay below.
-        if (op is "=" or "==" or "!=" or "<>" or ">" or ">=" or "<" or "<=" or "LIKE" or "NOT LIKE" or "GLOB"
-                or "NOT GLOB" or "REGEXP" or "NOT REGEXP" &&
+        // Comparisons, IS / IS NOT and IS [NOT] DISTINCT FROM use SQLite's comparison rules with the operands'
+        // affinities: a column converts numeric-looking text (id = '1' matches the integer 1), while two expressions
+        // without affinity compare by storage class ('1' = 1 is false, 10 < '2' is true).
+        if (op is "=" or "==" or "!=" or "<>" or ">" or ">=" or "<" or "<=" or "IS" or "IS NOT" or "IS DISTINCT FROM" or "IS NOT DISTINCT FROM")
+        {
+            bool leftNull = leftValue is null or DBNull;
+            bool rightNull = rightValue is null or DBNull;
+            if (leftNull || rightNull)
+            {
+                return op switch
+                {
+                    "IS" => leftNull && rightNull,
+                    "IS NOT" => !(leftNull && rightNull),
+                    "IS DISTINCT FROM" => leftNull != rightNull,
+                    "IS NOT DISTINCT FROM" => leftNull == rightNull,
+                    _ => false,
+                };
+            }
+
+            if (!SqlScalarExpression.TryCompareWithAffinity(
+                leftValue, AffinityOf(binary.Left, leftValue), rightValue, AffinityOf(binary.Right, rightValue), noCase, out var c))
+            {
+                return false;
+            }
+
+            return op switch
+            {
+                "=" or "==" or "IS" or "IS NOT DISTINCT FROM" => c == 0,
+                "!=" or "<>" or "IS NOT" or "IS DISTINCT FROM" => c != 0,
+                ">" => c > 0,
+                ">=" => c >= 0,
+                "<" => c < 0,
+                _ => c <= 0,
+            };
+        }
+
+        // LIKE, GLOB or REGEXP with a NULL operand is UNKNOWN, and a WHERE keeps only true rows.
+        if ((op is "LIKE" or "NOT LIKE" or "GLOB" or "NOT GLOB" or "REGEXP" or "NOT REGEXP") &&
             (leftValue is null or DBNull || rightValue is null or DBNull))
         {
             return false;
         }
 
-        // A COLLATE NOCASE operand compares text case-insensitively, and a blob operand compares by its bytes (the
-        // shared comparator does both; SqlParser.AreValuesEqual compared byte[] by its text form, so every blob
-        // equalled every other). Other pairs keep AreValuesEqual's collation-aware equality.
-        bool noCase = IsNoCaseOperand(binary.Left) || IsNoCaseOperand(binary.Right);
-        bool blobOperand = leftValue is byte[] || rightValue is byte[];
-        int? compared = (noCase || blobOperand) && leftValue is not (null or DBNull) && rightValue is not (null or DBNull) &&
-                        SqlScalarExpression.TryCompareCollated(leftValue, rightValue, noCase, out var sharedCompare)
-            ? sharedCompare
-            : null;
-
         return op switch
         {
-            "=" or "==" => compared is { } equal ? equal == 0 : SqlParser.AreValuesEqual(leftValue, rightValue),
-            "!=" or "<>" => compared is { } notEqual ? notEqual != 0 : !SqlParser.AreValuesEqual(leftValue, rightValue),
-            ">" => (compared ?? CompareValues(leftValue, rightValue)) > 0,
-            ">=" => (compared ?? CompareValues(leftValue, rightValue)) >= 0,
-            "<" => (compared ?? CompareValues(leftValue, rightValue)) < 0,
-            "<=" => (compared ?? CompareValues(leftValue, rightValue)) <= 0,
             "LIKE" => leftValue?.ToString() is string ls && rightValue?.ToString() is string rp && SqlLike(ls, rp),
             "NOT LIKE" => !(leftValue?.ToString() is string nls && rightValue?.ToString() is string nrp && SqlLike(nls, nrp)),
             "GLOB" => leftValue?.ToString() is string gs && rightValue?.ToString() is string gp && SqlGlob(gs, gp),
@@ -7846,11 +8170,6 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             "IS NOT SOME" => leftValue is null or DBNull,
             "IS NONE" => leftValue is null or DBNull,
             "IS NOT NONE" => leftValue is not null and not DBNull,
-            "IS" => compared is { } isEqual ? isEqual == 0 : SqlParser.AreValuesEqual(leftValue, rightValue),
-            "IS NOT" => compared is { } isNotEqual ? isNotEqual != 0 : !SqlParser.AreValuesEqual(leftValue, rightValue),
-            // ANSI SQL: NULL is a value here (NULL IS DISTINCT FROM NULL is false, NULL IS DISTINCT FROM 1 is true).
-            "IS DISTINCT FROM" => ValuesDistinct(leftValue, rightValue),
-            "IS NOT DISTINCT FROM" => !ValuesDistinct(leftValue, rightValue),
             // SQL standard / SQLite: x IS [NOT] TRUE | FALSE | UNKNOWN — never UNKNOWN.
             "IS TRUE" => IsTruthPredicate("IS TRUE", leftValue),
             "IS NOT TRUE" => IsTruthPredicate("IS NOT TRUE", leftValue),
@@ -7860,6 +8179,26 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             "IS NOT UNKNOWN" => IsTruthPredicate("IS NOT UNKNOWN", leftValue),
             _ => throw new NotSupportedException($"Operator '{binary.Operator}' is not supported in AST WHERE evaluation.")
         };
+    }
+
+    /// <summary>
+    /// The comparison affinity of an AST operand: a column takes the affinity of its value, a COLLATE NOCASE wrapper
+    /// its operand's, and any other expression — a literal, a computed value, a CAST, a function call — none.
+    /// </summary>
+    private static SqlScalarExpression.CompareAffinity AffinityOf(ExpressionNode? node, object? value)
+    {
+        if (node is ColumnReferenceNode)
+        {
+            return SqlScalarExpression.InferAffinityFromValue(value);
+        }
+
+        if (node is FunctionCallNode { FunctionName: var name } call &&
+            name.Equals("NOCASE", StringComparison.OrdinalIgnoreCase) && call.Arguments.Count == 1)
+        {
+            return AffinityOf(call.Arguments[0], value);
+        }
+
+        return SqlScalarExpression.CompareAffinity.None;
     }
 
     /// <summary>Whether a comparison operand is the parser's <c>COLLATE NOCASE</c> wrapper node.</summary>
@@ -7890,7 +8229,12 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// ANSI SQL <c>IS [NOT] DISTINCT FROM</c>: NULL is treated as a value, so two NULLs are not distinct and a NULL
     /// against a value is distinct. The answer is always true or false, never UNKNOWN.
     /// </summary>
-    private static bool ValuesDistinct(object? left, object? right)
+    private static bool ValuesDistinct(object? left, object? right) =>
+        ValuesDistinct(left, SqlScalarExpression.CompareAffinity.None, right, SqlScalarExpression.CompareAffinity.None);
+
+    private static bool ValuesDistinct(
+        object? left, SqlScalarExpression.CompareAffinity leftAffinity,
+        object? right, SqlScalarExpression.CompareAffinity rightAffinity)
     {
         bool leftNull = left is null or DBNull;
         bool rightNull = right is null or DBNull;
@@ -7899,7 +8243,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             return leftNull != rightNull;
         }
 
-        return SqlScalarExpression.TryCompare(left, right, out var comparison)
+        return SqlScalarExpression.TryCompareWithAffinity(left, leftAffinity, right, rightAffinity, false, out var comparison)
             ? comparison != 0
             : !Equals(left, right);
     }
@@ -7922,7 +8266,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             return null;
         }
 
-        var values = new List<object?>();
+        var values = new List<(object? Value, SqlScalarExpression.CompareAffinity Affinity)>();
 
         if (inExpr.Subquery is not null)
         {
@@ -7934,22 +8278,28 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                     continue;
                 }
 
-                values.Add(subRow.Values.FirstOrDefault());
+                values.Add((subRow.Values.FirstOrDefault(), SqlScalarExpression.CompareAffinity.None));
             }
         }
         else
         {
-            values.AddRange(inExpr.Values.Select(valueNode => EvaluateValue(valueNode, row)));
+            foreach (var valueNode in inExpr.Values)
+            {
+                var value = EvaluateValue(valueNode, row);
+                values.Add((value, AffinityOf(valueNode, value)));
+            }
         }
 
+        var testAffinity = AffinityOf(inExpr.Expression, testValue);
         bool? matched = false;
-        foreach (var value in values)
+        foreach (var (value, affinity) in values)
         {
             if (value is null or DBNull)
             {
                 matched = null;   // no match yet; unknown unless another item matches
             }
-            else if (SqlParser.AreValuesEqual(testValue, value))
+            else if (SqlScalarExpression.TryCompareWithAffinity(
+                testValue, testAffinity, value, affinity, false, out var comparison) && comparison == 0)
             {
                 matched = true;
                 break;

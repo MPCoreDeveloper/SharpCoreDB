@@ -418,7 +418,8 @@ public partial class Table
         }
 
         var op = parts[1];
-        var value = SqlLiteralScanner.Unquote(parts[2]);
+        var rawValueToken = parts[2];
+        var value = SqlLiteralScanner.Unquote(rawValueToken);
 
         // Handle multi-word operators: NOT REGEXP, NOT LIKE, NOT IN (4 tokens: col NOT OP val)
         if (parts.Count >= 4
@@ -428,8 +429,11 @@ public partial class Table
                 || parts[2].Equals("IN", StringComparison.OrdinalIgnoreCase)))
         {
             op = $"NOT {parts[2].ToUpperInvariant()}";
-            value = SqlLiteralScanner.Unquote(parts[3]);
+            rawValueToken = parts[3];
+            value = SqlLiteralScanner.Unquote(rawValueToken);
         }
+
+        var literal = SqlScalarExpression.ParseComparisonLiteral(rawValueToken);
 
         // A NULL (DBNull) never satisfies a comparison: =, <>, != and the orderings are all UNKNOWN, so the row is
         // excluded. IS NULL / IS NOT NULL are handled above and keep working.
@@ -451,91 +455,31 @@ public partial class Table
                 return EvaluateConditionWithLocale(row, columnName, op, value, localeName);
             }
 
-            return EvaluateConditionWithCollation(row, columnName, op, value);
+            return EvaluateConditionWithCollation(row, columnName, op, SqlScalarExpression.ToText(literal));
         }
 
-        // Handle different operators for non-string values
-        switch (op)
+        // SQLite's comparison rules with the column's affinity: a numeric column converts a numeric-looking text
+        // literal ('7.0' is the real 7.0, so an integer 7 equals it), while a text column converts a number to text.
+        if (!SqlScalarExpression.TryCompareWithAffinity(
+                rowValue,
+                SqlScalarExpression.InferAffinityFromValue(rowValue),
+                literal,
+                SqlScalarExpression.CompareAffinity.None,
+                false,
+                out var comparison))
         {
-            case "=":
-                return ValuesEqual(rowValue, value);
-
-            case "!=":
-            case "<>":
-                return !ValuesEqual(rowValue, value);
-
-            case ">":
-                return CompareValues(rowValue, value) > 0;
-
-            case "<":
-                return CompareValues(rowValue, value) < 0;
-
-            case ">=":
-                return CompareValues(rowValue, value) >= 0;
-
-            case "<=":
-                return CompareValues(rowValue, value) <= 0;
-
-            default:
-                return true; // Unsupported operator - don't filter
+            return false;
         }
-    }
 
-    
-    /// <summary>
-    /// Equality for a non-string row value. Numbers are compared NUMERICALLY against an
-    /// invariant-culture parse of the literal; comparing textual forms made <c>score = 5.0</c> miss a
-    /// stored 5.0 (double.ToString() yields "5") and made the outcome depend on the machine's culture
-    /// (a decimal literal does not survive a comma-decimal culture). Non-numeric values keep the
-    /// historical string comparison.
-    /// </summary>
-    private static bool ValuesEqual(object rowValue, string literal) =>
-        TryCompareNumeric(rowValue, literal, out int comparison)
-            ? comparison == 0
-            : rowValue.ToString() == literal;
-
-    /// <summary>
-    /// Compares two values for ordering (numbers numerically with an invariant-culture parse of the
-    /// literal, everything else as strings).
-    /// </summary>
-    private static int CompareValues(object rowValue, string compareValue) =>
-        TryCompareNumeric(rowValue, compareValue, out int comparison)
-            ? comparison
-            : string.Compare(rowValue.ToString(), compareValue, StringComparison.Ordinal);
-
-    /// <summary>
-    /// Numeric comparison of a row value against a SQL literal. Returns false when the row value is not
-    /// numeric or the literal does not parse with invariant culture (the SQL literal format), so the
-    /// caller can fall back to its string comparison.
-    /// </summary>
-    private static bool TryCompareNumeric(object rowValue, string literal, out int comparison)
-    {
-        comparison = 0;
-        switch (rowValue)
+        return op switch
         {
-            case int intValue when int.TryParse(literal, NumberStyles.Integer, CultureInfo.InvariantCulture, out int intLiteral):
-                comparison = intValue.CompareTo(intLiteral);
-                return true;
-            case long longValue when long.TryParse(literal, NumberStyles.Integer, CultureInfo.InvariantCulture, out long longLiteral):
-                comparison = longValue.CompareTo(longLiteral);
-                return true;
-            case short shortValue when short.TryParse(literal, NumberStyles.Integer, CultureInfo.InvariantCulture, out short shortLiteral):
-                comparison = shortValue.CompareTo(shortLiteral);
-                return true;
-            case byte byteValue when byte.TryParse(literal, NumberStyles.Integer, CultureInfo.InvariantCulture, out byte byteLiteral):
-                comparison = byteValue.CompareTo(byteLiteral);
-                return true;
-            case double doubleValue when double.TryParse(literal, NumberStyles.Float, CultureInfo.InvariantCulture, out double doubleLiteral):
-                comparison = doubleValue.CompareTo(doubleLiteral);
-                return true;
-            case float floatValue when float.TryParse(literal, NumberStyles.Float, CultureInfo.InvariantCulture, out float floatLiteral):
-                comparison = floatValue.CompareTo(floatLiteral);
-                return true;
-            case decimal decimalValue when decimal.TryParse(literal, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal decimalLiteral):
-                comparison = decimalValue.CompareTo(decimalLiteral);
-                return true;
-            default:
-                return false;
-        }
+            "=" => comparison == 0,
+            "!=" or "<>" => comparison != 0,
+            ">" => comparison > 0,
+            "<" => comparison < 0,
+            ">=" => comparison >= 0,
+            "<=" => comparison <= 0,
+            _ => true, // Unsupported operator - don't filter
+        };
     }
 }

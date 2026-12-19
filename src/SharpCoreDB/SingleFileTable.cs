@@ -2327,17 +2327,27 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             val = SqlLiteralScanner.Unquote(val);
         }
 
-        // Normalize numeric literals to the row's canonical ToString() form so `pk = 05`
-        // resolves the same index key ("5") as `pk = 5` — matching the numeric comparison the
-        // typed WHERE predicate performs.
-        switch (ColumnTypes[PrimaryKeyIndex])
+        // Normalize numeric literals to the row's canonical ToString() form so `pk = 05` resolves the same index
+        // key ("5") as `pk = 5` — matching the numeric comparison the typed WHERE predicate performs. SQLite's numeric
+        // affinity applies too: `pk = '1.0'` is the integer 1, so a quoted numeric literal normalizes to "1" instead
+        // of looking up the absent key "1.0" and answering no rows; text that is not a number falls back to the scan.
+        if (ColumnTypes[PrimaryKeyIndex] is DataType.Integer or DataType.Long)
         {
-            case DataType.Integer when int.TryParse(val, out var intVal):
-                val = intVal.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                break;
-            case DataType.Long when long.TryParse(val, out var longVal):
-                val = longVal.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                break;
+            var literal = SqlScalarExpression.ParseComparisonLiteral(val);
+            if (literal is long longValue)
+            {
+                val = longValue.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+            else if (literal is double realValue &&
+                     realValue == Math.Truncate(realValue) &&
+                     realValue >= long.MinValue && realValue <= long.MaxValue)
+            {
+                val = ((long)realValue).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+            else
+            {
+                return false;
+            }
         }
 
         value = val;
@@ -3026,7 +3036,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             return null;
         }
 
-        var valueStr = trimmed[(opIndex + op.Length)..].Trim();
+        var rawValue = trimmed[(opIndex + op.Length)..].Trim();
+        var valueStr = rawValue;
         if ((valueStr.StartsWith('\'') && valueStr.EndsWith('\'')) ||
             (valueStr.StartsWith('"') && valueStr.EndsWith('"')))
         {
@@ -3039,30 +3050,32 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         }
 
         var column = columnName;
-        var value = valueStr;
+        var literal = SqlScalarExpression.ParseComparisonLiteral(rawValue);
         var operatorStr = op;
 
-        return row => EvaluateSimplePredicate(column, operatorStr, value, row);
+        return row => EvaluateSimplePredicate(column, operatorStr, literal, row);
     }
 
-    private static bool EvaluateSimplePredicate(string column, string op, string value, Dictionary<string, object> row)
+    private static bool EvaluateSimplePredicate(string column, string op, object literal, Dictionary<string, object> row)
     {
         if (!row.TryGetValue(column, out var rowValue) || rowValue is null or DBNull)
         {
             return false;
         }
 
-        // Exact same type cascade as EvaluateSingleCondition.
-        if (rowValue is int intVal && int.TryParse(value, out var intCompare))
-            return CompareNumeric(op, intVal, intCompare);
+        // SQLite's comparison rules with the column's affinity: a numeric column converts a numeric-looking text literal
+        // ('1.0' matches the integer 1, '5.0' the REAL 5.0), a text column converts a number to text.
+        if (!SqlScalarExpression.TryCompareWithAffinity(
+                rowValue,
+                SqlScalarExpression.InferAffinityFromValue(rowValue),
+                literal,
+                SqlScalarExpression.CompareAffinity.None,
+                false,
+                out var comparison))
+        {
+            return false;
+        }
 
-        if (rowValue is long longVal && long.TryParse(value, out var longCompare))
-            return CompareNumeric(op, longVal, longCompare);
-
-        if (rowValue is decimal decVal && decimal.TryParse(value, out var decCompare))
-            return CompareNumeric(op, decVal, decCompare);
-
-        var comparison = string.Compare(rowValue.ToString(), value, StringComparison.Ordinal);
         return op switch
         {
             "=" => comparison == 0,
@@ -3074,22 +3087,6 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             _ => true
         };
     }
-
-    private static bool CompareNumeric<T>(string op, T left, T right)
-        where T : IComparable<T>, IEquatable<T>
-    {
-        return op switch
-        {
-            "=" => left.Equals(right),
-            "!=" or "<>" => !left.Equals(right),
-            ">" => left.CompareTo(right) > 0,
-            "<" => left.CompareTo(right) < 0,
-            ">=" => left.CompareTo(right) >= 0,
-            "<=" => left.CompareTo(right) <= 0,
-            _ => true
-        };
-    }
-
 
     /// <summary>
     /// The collation a condition/ORDER BY on <paramref name="column"/> uses: the column's declared collation
@@ -3364,67 +3361,48 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             throw new InvalidOperationException($"WHERE predicate is not supported: {condition}");
         }
 
-        var valueStr = condition[(opIndex + op.Length)..].Trim();
+        var rawValue = condition[(opIndex + op.Length)..].Trim();
 
         // Normalize alias-qualified identifiers produced by EF Core SQL rewriting (e.g. b.Url -> Url) and quoted ones
         // (e.g. [id]) so row dictionary lookups succeed. Only a qualified name was unquoted here, so `[id] > 1` after an
         // AND matched no row.
         var columnName = NormalizeColumnName(condition[..opIndex].Trim());
 
-        if (!row.TryGetValue(columnName, out var rowValue))
+        if (!row.TryGetValue(columnName, out var rowValue) || rowValue is null or DBNull)
         {
             return false;
         }
 
-        if ((valueStr.StartsWith('\'') && valueStr.EndsWith('\'')) ||
-            (valueStr.StartsWith('"') && valueStr.EndsWith('"')))
+        // SQLite's comparison rules with the column's affinity: a numeric column converts a numeric-looking text
+        // literal (an INTEGER 1 equals '1' and '1.0', a REAL 5.0 equals '5.0'), and a text column converts a number
+        // to its text form. A REAL column used to fall through to a text comparison and miss 5.0 = '5.0'.
+        var literal = SqlScalarExpression.ParseComparisonLiteral(rawValue);
+        if (rowValue is string textValue)
         {
-            valueStr = SqlLiteralScanner.Unquote(valueStr);
-        }
-
-        if (rowValue is int intVal && int.TryParse(valueStr, out var intCompare))
-        {
+            var textComparison = CompareText(textValue, SqlScalarExpression.ToText(literal), CollationForColumn(columnName));
             return op switch
             {
-                "=" => intVal == intCompare,
-                "!=" or "<>" => intVal != intCompare,
-                ">" => intVal > intCompare,
-                "<" => intVal < intCompare,
-                ">=" => intVal >= intCompare,
-                "<=" => intVal <= intCompare,
+                "=" => textComparison == 0,
+                "!=" or "<>" => textComparison != 0,
+                ">" => textComparison > 0,
+                "<" => textComparison < 0,
+                ">=" => textComparison >= 0,
+                "<=" => textComparison <= 0,
                 _ => true
             };
         }
 
-        if (rowValue is long longVal && long.TryParse(valueStr, out var longCompare))
+        if (!SqlScalarExpression.TryCompareWithAffinity(
+                rowValue,
+                SqlScalarExpression.InferAffinityFromValue(rowValue),
+                literal,
+                SqlScalarExpression.CompareAffinity.None,
+                false,
+                out var comparison))
         {
-            return op switch
-            {
-                "=" => longVal == longCompare,
-                "!=" or "<>" => longVal != longCompare,
-                ">" => longVal > longCompare,
-                "<" => longVal < longCompare,
-                ">=" => longVal >= longCompare,
-                "<=" => longVal <= longCompare,
-                _ => true
-            };
+            return false;
         }
 
-        if (rowValue is decimal decVal && decimal.TryParse(valueStr, out var decCompare))
-        {
-            return op switch
-            {
-                "=" => decVal == decCompare,
-                "!=" or "<>" => decVal != decCompare,
-                ">" => decVal > decCompare,
-                "<" => decVal < decCompare,
-                ">=" => decVal >= decCompare,
-                "<=" => decVal <= decCompare,
-                _ => true
-            };
-        }
-
-        var comparison = CompareText(rowValue.ToString() ?? string.Empty, valueStr, CollationForColumn(columnName));
         return op switch
         {
             "=" => comparison == 0,

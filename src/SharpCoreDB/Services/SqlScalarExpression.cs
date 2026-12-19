@@ -678,6 +678,19 @@ internal static class SqlScalarExpression
     /// column of the table, and an identifier the evaluator cannot resolve keeps the lenient literal reading — which
     /// is where SQLite itself would raise "no such column".
     /// </summary>
+    /// <summary>
+    /// The column references of a WHERE condition text, compiled through the condition compiler so plain comparisons
+    /// (<c>xs = 1</c>, which a scalar expression parse does not accept), AND/OR chains, IN, BETWEEN and LIKE all
+    /// expose their columns. Returns no references when the condition uses syntax the compiler leaves to another path.
+    /// </summary>
+    /// <param name="condition">The condition text.</param>
+    /// <returns>The column references, in reading order.</returns>
+    internal static IEnumerable<(string? Qualifier, string Name)> ConditionColumnReferences(string condition)
+    {
+        var compiled = ConditionCompiler.CompileAny(condition);
+        return compiled is null ? [] : compiled.ColumnReferences();
+    }
+
     internal static bool AllColumnRefsAreKnown(Node node, Func<string, bool> isColumn) => node switch
     {
         Column column => isColumn(column.Name),
@@ -700,6 +713,82 @@ internal static class SqlScalarExpression
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Every column reference in an expression, with its qualifier when written (so a WHERE with an unknown column
+    /// can be refused with SQLite's "no such column: x" before a scan silently matches no row).
+    /// </summary>
+    /// <param name="node">The parsed expression.</param>
+    /// <returns>The column references, in reading order.</returns>
+    internal static IEnumerable<(string? Qualifier, string Name)> ColumnReferences(Node node)
+    {
+        switch (node)
+        {
+            case Column column:
+                yield return (column.Qualifier, column.Name);
+                break;
+            case Call call:
+                foreach (var argument in call.Args)
+                {
+                    foreach (var reference in ColumnReferences(argument))
+                    {
+                        yield return reference;
+                    }
+                }
+
+                break;
+            case Cast cast:
+                foreach (var reference in ColumnReferences(cast.Operand))
+                {
+                    yield return reference;
+                }
+
+                break;
+            case Binary binary:
+                foreach (var reference in ColumnReferences(binary.Left))
+                {
+                    yield return reference;
+                }
+
+                foreach (var reference in ColumnReferences(binary.Right))
+                {
+                    yield return reference;
+                }
+
+                break;
+            case Negate negate:
+                foreach (var reference in ColumnReferences(negate.Operand))
+                {
+                    yield return reference;
+                }
+
+                break;
+            case Collate collate:
+                foreach (var reference in ColumnReferences(collate.Operand))
+                {
+                    yield return reference;
+                }
+
+                break;
+            case CaseExpression caseExpression:
+                foreach (var part in caseExpression.Parts())
+                {
+                    foreach (var reference in ColumnReferences(part))
+                    {
+                        yield return reference;
+                    }
+                }
+
+                break;
+            case Predicate predicate:
+                foreach (var reference in predicate.Condition.ColumnReferences())
+                {
+                    yield return reference;
+                }
+
+                break;
+        }
     }
 
     /// <summary>SQLite's text form of a value (what <c>upper</c>, <c>length</c>, <c>||</c> and CAST AS TEXT see).</summary>
@@ -1714,30 +1803,20 @@ internal static class SqlScalarExpression
         var rightNode = UnwrapCollation(binary.Right, ref noCase);
         var left = Eval(leftNode, row);
         var right = Eval(rightNode, row);
-        if (noCase && binary.Op is "=" or "==" or "!=" or "<>" or "<" or "<=" or ">" or ">=")
+        if (binary.Op is "=" or "==" or "!=" or "<>" or "<" or "<=" or ">" or ">=")
         {
-            return EvalCollatedComparison(binary.Op, left, right);
+            return CompareNodeValues(binary.Op, leftNode, left, rightNode, right, noCase);
         }
 
         return EvalBinary(binary.Op, left, right);
     }
 
-    private static Node UnwrapCollation(Node node, ref bool noCase)
+    /// <summary>The value of a comparison node as SQLite answers it: 1, 0, or NULL when either side is NULL.</summary>
+    private static object? CompareNodeValues(
+        string op, Node leftNode, object? left, Node rightNode, object? right, bool noCase)
     {
-        while (node is Collate collate)
-        {
-            noCase |= collate.NoCase;
-            node = collate.Operand;
-        }
-
-        return node;
-    }
-
-    private static object? EvalCollatedComparison(string op, object? left, object? right)
-    {
-        left = Normalize(left);
-        right = Normalize(right);
-        if (left is null || right is null || !TryCompareCollated(left, right, noCase: true, out var c))
+        if (!TryCompareWithAffinity(
+                left, AffinityForNode(leftNode, left), right, AffinityForNode(rightNode, right), noCase, out var c))
         {
             return null;
         }
@@ -1755,22 +1834,34 @@ internal static class SqlScalarExpression
     }
 
     /// <summary>
+    /// The comparison affinity of an operand node: a column takes the affinity of its value, a COLLATE wrapper its
+    /// operand's, and any other expression — a literal, a computed value, a CAST, a function call — none.
+    /// </summary>
+    private static CompareAffinity AffinityForNode(Node? node, object? value) => node switch
+    {
+        Collate collate => AffinityForNode(collate.Operand, value),
+        Column => InferAffinityFromValue(value),
+        _ => CompareAffinity.None,
+    };
+
+    private static Node UnwrapCollation(Node node, ref bool noCase)
+    {
+        while (node is Collate collate)
+        {
+            noCase |= collate.NoCase;
+            node = collate.Operand;
+        }
+
+        return node;
+    }
+
+    /// <summary>
     /// Compares two values with a comparison collation: <c>NOCASE</c> compares two text operands case-insensitively
     /// (every other pair keeps <see cref="TryCompare"/>'s numeric and class rules). Returns <c>false</c> when either
     /// side is NULL.
     /// </summary>
     internal static bool TryCompareCollated(object? left, object? right, bool noCase, out int comparison)
-    {
-        left = Normalize(left);
-        right = Normalize(right);
-        if (noCase && left is string ls && right is string rs)
-        {
-            comparison = Math.Sign(string.Compare(ls, rs, StringComparison.OrdinalIgnoreCase));
-            return true;
-        }
-
-        return TryCompare(left, right, out comparison);
-    }
+        => TryCompare(left, right, noCase, out comparison);
 
     private static object? EvalCase(CaseExpression caseExpression, Dictionary<string, object> row)
     {
@@ -1780,7 +1871,13 @@ internal static class SqlScalarExpression
         {
             var test = Eval(when, row);
             bool matched = hasOperand
-                ? operand is not null && TryCompare(operand, test, out var comparison) && comparison == 0
+                ? operand is not null && TryCompareWithAffinity(
+                    operand,
+                    AffinityForNode(caseExpression.Operand, operand),
+                    test,
+                    AffinityForNode(when, test),
+                    false,
+                    out var comparison) && comparison == 0
                 : SqlBooleanValue.IsTrue(test);
             if (matched)
             {
@@ -1826,7 +1923,55 @@ internal static class SqlScalarExpression
             args[i] = Eval(call.Args[i], row);
         }
 
+        // NULLIF and the scalar MIN/MAX compare their evaluated arguments by storage class without affinity —
+        // NULLIF('1', 1) is the text '1', NULLIF(id, '1') on an INTEGER column is the integer 1, and max(id, '1') picks
+        // the text '1' because text sorts after numbers.
+        var name = call.Name.ToUpperInvariant();
+        if (name == "NULLIF" && args.Length == 2)
+        {
+            var leftValue = Normalize(args[0]);
+            var rightValue = Normalize(args[1]);
+            if (leftValue is null || rightValue is null)
+            {
+                return leftValue;
+            }
+
+            return TryCompare(leftValue, rightValue, out var comparison) && comparison == 0
+                ? null
+                : leftValue;
+        }
+
+        if (name is "MIN" or "MAX" && args.Length >= 2)
+        {
+            return MinMaxScalar(name, args);
+        }
+
         return InvokeScalarFunction(call.Name, args);
+    }
+
+    /// <summary>
+    /// Scalar <c>min(a, b, …)</c> / <c>max(a, b, …)</c>: NULL when any argument is NULL, otherwise the smallest or
+    /// largest argument by SQLite's storage-class comparison (arguments have no column affinity), returned as the
+    /// value it picked — so <c>max('1', 1)</c> is the text '1' and <c>min('1', 1)</c> the integer 1.
+    /// </summary>
+    private static object? MinMaxScalar(string name, object?[] args)
+    {
+        if (Array.Exists(args, static value => value is null))
+        {
+            return null;
+        }
+
+        int bestIndex = 0;
+        for (int i = 1; i < args.Length; i++)
+        {
+            if (TryCompare(args[i], args[bestIndex], out var comparison) &&
+                ((name == "MIN" && comparison < 0) || (name == "MAX" && comparison > 0)))
+            {
+                bestIndex = i;
+            }
+        }
+
+        return args[bestIndex];
     }
 
     /// <summary>
@@ -2674,13 +2819,100 @@ internal static class SqlScalarExpression
     private static bool IsNumeric(object value) =>
         value is sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal or bool;
 
+    /// <summary>The affinity a comparison operand carries: a column takes the affinity of its value, an expression none.</summary>
+    internal enum CompareAffinity
+    {
+        /// <summary>No affinity: a literal, a computed expression, a CAST or a parameter.</summary>
+        None,
+
+        /// <summary>INTEGER, REAL or NUMERIC affinity: a numeric column (SQLite applies NUMERIC affinity to the other side).</summary>
+        Numeric,
+
+        /// <summary>TEXT affinity: a text column (SQLite applies TEXT affinity to the other side).</summary>
+        Text,
+    }
+
     /// <summary>
-    /// Compares two non-NULL values as SQLite does: numbers numerically (a numeric-looking text operand is read as a
-    /// number when the other side is a number, the leniency the engine's other evaluators already apply), two text
-    /// values by their bytes (BINARY collation) — '01' is not '1' — and
-    /// across classes numbers before text before blobs. Returns <c>false</c> when either side is NULL.
+    /// The affinity a resolved column value carries: numbers are a numeric column, text a text column, a blob none.
+    /// SharpCoreDB stores each column in its declared type, so the value's storage class stands in for the declared
+    /// affinity; NULL carries none, as in SQLite.
     /// </summary>
+    /// <param name="value">The value the operand evaluated to.</param>
+    /// <returns>The affinity for comparison.</returns>
+    internal static CompareAffinity InferAffinityFromValue(object? value)
+    {
+        value = Normalize(value);
+        return value switch
+        {
+            null => CompareAffinity.None,
+            string or DateTime or DateTimeOffset or Guid => CompareAffinity.Text,
+            byte[] => CompareAffinity.None,
+            _ when IsNumeric(value) => CompareAffinity.Numeric,
+            _ => CompareAffinity.Text,
+        };
+    }
+
+    /// <summary>
+    /// Compares two non-NULL values as SQLite compares two operands with the given affinities. SQLite applies the
+    /// affinity of one operand to the other first: a numeric operand converts numeric-looking text to a number, a text
+    /// operand converts a number to text, and two operands without affinity (two literals, or computed expressions)
+    /// keep their storage classes — a number is always less than text, so <c>'1' = 1</c> is 0 and <c>10 &lt; '2'</c> is
+    /// 1. Two text values compare by their bytes (BINARY collation, or case-insensitively with <paramref name="noCase"/>).
+    /// Returns <c>false</c> when either side is NULL.
+    /// </summary>
+    /// <param name="left">The left value.</param>
+    /// <param name="leftAffinity">The left operand's affinity.</param>
+    /// <param name="right">The right value.</param>
+    /// <param name="rightAffinity">The right operand's affinity.</param>
+    /// <param name="noCase">Whether text compares case-insensitively (<c>COLLATE NOCASE</c>).</param>
+    /// <param name="comparison">The comparison result when both sides are non-NULL.</param>
+    /// <returns><see langword="true"/> when both sides are non-NULL.</returns>
+    internal static bool TryCompareWithAffinity(
+        object? left, CompareAffinity leftAffinity, object? right, CompareAffinity rightAffinity, bool noCase, out int comparison)
+    {
+        comparison = 0;
+        left = Normalize(left);
+        right = Normalize(right);
+        if (left is null || right is null)
+        {
+            return false;
+        }
+
+        // SQLite's comparison affinity rules: numeric affinity beats text/none; text affinity applies to a side with
+        // no affinity. A blob is never converted by an affinity.
+        if (leftAffinity == CompareAffinity.Numeric && rightAffinity != CompareAffinity.Numeric)
+        {
+            right = ApplyNumericAffinity(right);
+        }
+        else if (rightAffinity == CompareAffinity.Numeric && leftAffinity != CompareAffinity.Numeric)
+        {
+            left = ApplyNumericAffinity(left);
+        }
+        else if (leftAffinity == CompareAffinity.Text && rightAffinity == CompareAffinity.None)
+        {
+            right = ApplyTextAffinity(right);
+        }
+        else if (rightAffinity == CompareAffinity.Text && leftAffinity == CompareAffinity.None)
+        {
+            left = ApplyTextAffinity(left);
+        }
+
+        return TryCompare(left, right, noCase, out comparison);
+    }
+
+    /// <summary>
+    /// Compares two non-NULL values by SQLite storage class without applying any affinity: numbers numerically, two
+    /// text values by their bytes (BINARY collation) — '01' is not '1' — and across classes numbers before text before
+    /// blobs. Returns <c>false</c> when either side is NULL.
+    /// </summary>
+    /// <param name="left">The left value.</param>
+    /// <param name="right">The right value.</param>
+    /// <param name="comparison">The comparison result when both sides are non-NULL.</param>
+    /// <returns><see langword="true"/> when both sides are non-NULL.</returns>
     internal static bool TryCompare(object? left, object? right, out int comparison)
+        => TryCompare(left, right, noCase: false, out comparison);
+
+    private static bool TryCompare(object? left, object? right, bool noCase, out int comparison)
     {
         comparison = 0;
         left = Normalize(left);
@@ -2702,14 +2934,6 @@ internal static class SqlScalarExpression
 
         bool leftNumeric = IsNumeric(left);
         bool rightNumeric = IsNumeric(right);
-        if (leftNumeric && !rightNumeric && right is string rs && IsWholeNumber(rs))
-        {
-            rightNumeric = true;
-        }
-        else if (rightNumeric && !leftNumeric && left is string ls && IsWholeNumber(ls))
-        {
-            leftNumeric = true;
-        }
         if (leftNumeric && rightNumeric)
         {
             var l = ToNumber(left);
@@ -2732,8 +2956,95 @@ internal static class SqlScalarExpression
             return true;
         }
 
-        comparison = Math.Sign(string.CompareOrdinal(ToText(left), ToText(right)));
+        comparison = noCase
+            ? Math.Sign(string.Compare(ToText(left), ToText(right), StringComparison.OrdinalIgnoreCase))
+            : Math.Sign(string.CompareOrdinal(ToText(left), ToText(right)));
         return true;
+    }
+
+    /// <summary>
+    /// SQLite's NUMERIC affinity on a comparison operand: text that is a well-formed number in full becomes that
+    /// number ('1.0' → 1.0, so an INTEGER column matches it), while text with other content ('12abc', '0x10', 'abc')
+    /// stays text and therefore sorts after numbers; numbers are normalized to <see cref="long"/> or
+    /// <see cref="double"/>; a blob is unchanged.
+    /// </summary>
+    private static object ApplyNumericAffinity(object value)
+    {
+        if (value is string text)
+        {
+            return TryParseWellFormedNumber(text, out var number) ? number : value;
+        }
+
+        return value is byte[] ? value : IsNumeric(value) ? NormalizeNumeric(value) : value;
+    }
+
+    /// <summary>SQLite's TEXT affinity on a comparison operand: a number or boolean becomes its text form, a blob stays a blob.</summary>
+    private static object ApplyTextAffinity(object value) =>
+        value is string or byte[] ? value : ToText(value);
+
+    private static object NormalizeNumeric(object value) => value switch
+    {
+        bool b => b ? 1L : 0L,
+        sbyte or byte or short or ushort or int or uint or long => Convert.ToInt64(value, CultureInfo.InvariantCulture),
+        ulong u => u <= long.MaxValue ? (long)u : (double)u,
+        float or double => Convert.ToDouble(value, CultureInfo.InvariantCulture),
+        decimal d when IsIntegralDecimal(d, out var integer) => integer,
+        decimal d => (double)d,
+        _ => value,
+    };
+
+    /// <summary>
+    /// Parses text that is a well-formed SQLite number in full (optional whitespace, sign, digits with an optional
+    /// decimal point and exponent), returning a <see cref="long"/> for integer syntax and a <see cref="double"/>
+    /// otherwise. Returns <c>false</c> for text with any other content, or one that is not a number.
+    /// </summary>
+    private static bool TryParseWellFormedNumber(string text, out object number)
+    {
+        number = 0L;
+        var trimmed = text.Trim();
+        if (trimmed.Length == 0)
+        {
+            return false;
+        }
+
+        var prefix = NumericPrefix.Match(trimmed);
+        if (!prefix.Success || prefix.Length != trimmed.Length)
+        {
+            return false;
+        }
+
+        if (long.TryParse(trimmed, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var integer))
+        {
+            number = integer;
+            return true;
+        }
+
+        if (double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out var real) && double.IsFinite(real))
+        {
+            number = real;
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Reads the literal on the right of a simple <c>column op literal</c> predicate the way SQLite sees it: a
+    /// single-quoted token is always text ('5' stays the text "5"), an unquoted number is a number (5 is the integer 5,
+    /// 5.0 a real), and any other unquoted token is text.
+    /// </summary>
+    /// <param name="rawToken">The literal as written in the SQL text.</param>
+    /// <returns>The literal value: a <see cref="long"/>, <see cref="double"/> or <see cref="string"/>.</returns>
+    internal static object ParseComparisonLiteral(string rawToken)
+    {
+        var token = rawToken.Trim();
+        if (token.Length >= 2 && token[0] == '\'' && token[^1] == '\'')
+        {
+            return SqlLiteralScanner.Unquote(token);
+        }
+
+        var unquoted = SqlLiteralScanner.Unquote(token);
+        return TryParseWellFormedNumber(unquoted, out var number) ? number : unquoted;
     }
 
     private static int ClassOf(object value, bool numeric)
@@ -2836,10 +3147,19 @@ internal static class SqlScalarExpression
     {
         /// <summary>SQL three-valued result: <c>null</c> is unknown.</summary>
         public abstract bool? Evaluate(Dictionary<string, object> row);
+
+        /// <summary>The column references this condition reads, for the unknown-column check.</summary>
+        public virtual IEnumerable<(string? Qualifier, string Name)> ColumnReferences() => [];
     }
+
+    private static IEnumerable<(string? Qualifier, string Name)> NodeColumns(Node? node) =>
+        node is null ? [] : ColumnReferences(node);
 
     private sealed class AndCondition(Condition[] parts) : Condition
     {
+        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() =>
+            parts.SelectMany(static part => part.ColumnReferences());
+
         public override bool? Evaluate(Dictionary<string, object> row)
         {
             bool unknown = false;
@@ -2860,6 +3180,9 @@ internal static class SqlScalarExpression
 
     private sealed class OrCondition(Condition[] parts) : Condition
     {
+        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() =>
+            parts.SelectMany(static part => part.ColumnReferences());
+
         public override bool? Evaluate(Dictionary<string, object> row)
         {
             bool unknown = false;
@@ -2880,14 +3203,29 @@ internal static class SqlScalarExpression
 
     private sealed class NotCondition(Condition inner) : Condition
     {
+        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() => inner.ColumnReferences();
+
         public override bool? Evaluate(Dictionary<string, object> row) => !inner.Evaluate(row);
     }
 
+    /// <summary>
+    /// A comparison with SQLite's affinity rules: a column applies its affinity (numeric or text) to the other operand
+    /// (<c>id = '1'</c> matches the integer 1), while two expressions without affinity compare by storage class
+    /// (<c>'1' = 1</c> is false; <c>10 &lt; '2'</c> is true).
+    /// </summary>
     private sealed class CompareCondition(string op, Node left, Node right, bool noCase = false) : Condition
     {
+        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() =>
+            NodeColumns(left).Concat(NodeColumns(right));
+
         public override bool? Evaluate(Dictionary<string, object> row)
         {
-            if (!TryCompareCollated(Eval(left, row), Eval(right, row), noCase, out var c))
+            var leftValue = Eval(left, row);
+            var rightValue = Eval(right, row);
+            if (!TryCompareWithAffinity(
+                    leftValue, AffinityForNode(left, leftValue),
+                    rightValue, AffinityForNode(right, rightValue),
+                    noCase, out var c))
             {
                 return null;
             }
@@ -2907,12 +3245,17 @@ internal static class SqlScalarExpression
 
     private sealed class IsCondition(Node left, Node right, bool negated) : Condition
     {
+        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() =>
+            NodeColumns(left).Concat(NodeColumns(right));
+
         public override bool? Evaluate(Dictionary<string, object> row)
         {
             // IS / IS NOT never yield NULL: NULL IS NULL is true.
             var l = Eval(left, row);
             var r = Eval(right, row);
-            bool same = l is null || r is null ? l is null && r is null : TryCompare(l, r, out var c) && c == 0;
+            bool same = l is null || r is null
+                ? l is null && r is null
+                : TryCompareWithAffinity(l, AffinityForNode(left, l), r, AffinityForNode(right, r), false, out var c) && c == 0;
             return negated ? !same : same;
         }
     }
@@ -2924,6 +3267,8 @@ internal static class SqlScalarExpression
     /// </summary>
     private sealed class TruthValueCondition(Node operand, string kind, bool negated) : Condition
     {
+        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() => NodeColumns(operand);
+
         public override bool? Evaluate(Dictionary<string, object> row)
         {
             var value = Eval(operand, row);
@@ -2943,12 +3288,16 @@ internal static class SqlScalarExpression
     /// </summary>
     private sealed class DistinctCondition(Node left, Node right, bool negated) : Condition
     {
+        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() =>
+            NodeColumns(left).Concat(NodeColumns(right));
+
         public override bool? Evaluate(Dictionary<string, object> row)
         {
             var l = Eval(left, row);
             var r = Eval(right, row);
             bool equal = (l is null && r is null) ||
-                (l is not null && r is not null && TryCompare(l, r, out var c) && c == 0);
+                (l is not null && r is not null && TryCompareWithAffinity(
+                    l, AffinityForNode(left, l), r, AffinityForNode(right, r), false, out var c) && c == 0);
             bool distinct = !equal;
             return negated ? !distinct : distinct;
         }
@@ -2956,6 +3305,9 @@ internal static class SqlScalarExpression
 
     private sealed class LikeCondition(Node value, Node pattern, Node? escape, bool negated, bool glob = false) : Condition
     {
+        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() =>
+            NodeColumns(value).Concat(NodeColumns(pattern)).Concat(NodeColumns(escape));
+
         public override bool? Evaluate(Dictionary<string, object> row)
         {
             var v = Eval(value, row);
@@ -2983,6 +3335,9 @@ internal static class SqlScalarExpression
     /// <summary><c>x [NOT] IN (a, b, …)</c>: true on an equal item; else NULL when x or an item is NULL; else false.</summary>
     private sealed class InCondition(Node value, Node[] items, bool negated) : Condition
     {
+        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() =>
+            NodeColumns(value).Concat(items.SelectMany(NodeColumns));
+
         public override bool? Evaluate(Dictionary<string, object> row)
         {
             var v = Eval(value, row);
@@ -2991,19 +3346,19 @@ internal static class SqlScalarExpression
                 return null;
             }
 
+            var valueAffinity = AffinityForNode(value, v);
             bool unknown = false;
             foreach (var item in items)
             {
-                if (TryCompare(v, Eval(item, row), out var c))
-                {
-                    if (c == 0)
-                    {
-                        return !negated;
-                    }
-                }
-                else
+                var itemValue = Eval(item, row);
+                if (itemValue is null or DBNull)
                 {
                     unknown = true;   // a NULL item
+                }
+                else if (TryCompareWithAffinity(
+                    v, valueAffinity, itemValue, AffinityForNode(item, itemValue), false, out var c) && c == 0)
+                {
+                    return !negated;
                 }
             }
 
@@ -3017,31 +3372,41 @@ internal static class SqlScalarExpression
     /// </summary>
     private sealed class BetweenCondition(Node value, Node low, Node high, bool negated, bool symmetric = false) : Condition
     {
+        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() =>
+            NodeColumns(value).Concat(NodeColumns(low)).Concat(NodeColumns(high));
+
         public override bool? Evaluate(Dictionary<string, object> row)
         {
             var v = Eval(value, row);
             var a = Eval(low, row);
             var b = Eval(high, row);
+            var valueAffinity = AffinityForNode(value, v);
+            var lowAffinity = AffinityForNode(low, a);
+            var highAffinity = AffinityForNode(high, b);
             bool? within;
             if (symmetric)
             {
-                var forward = And3(AtLeast(v, a), AtMost(v, b));
-                var reversed = And3(AtLeast(v, b), AtMost(v, a));
+                var forward = And3(AtLeast(v, valueAffinity, a, lowAffinity), AtMost(v, valueAffinity, b, highAffinity));
+                var reversed = And3(AtLeast(v, valueAffinity, b, highAffinity), AtMost(v, valueAffinity, a, lowAffinity));
                 within = Or3(forward, reversed);
             }
             else
             {
-                within = And3(AtLeast(v, a), AtMost(v, b));
+                within = And3(AtLeast(v, valueAffinity, a, lowAffinity), AtMost(v, valueAffinity, b, highAffinity));
             }
 
             return negated ? !within : within;
         }
 
-        private static bool? AtLeast(object? value, object? bound)
-            => TryCompare(value, bound, out var comparison) ? comparison >= 0 : null;
+        private static bool? AtLeast(object? value, CompareAffinity valueAffinity, object? bound, CompareAffinity boundAffinity)
+            => TryCompareWithAffinity(value, valueAffinity, bound, boundAffinity, false, out var comparison)
+                ? comparison >= 0
+                : null;
 
-        private static bool? AtMost(object? value, object? bound)
-            => TryCompare(value, bound, out var comparison) ? comparison <= 0 : null;
+        private static bool? AtMost(object? value, CompareAffinity valueAffinity, object? bound, CompareAffinity boundAffinity)
+            => TryCompareWithAffinity(value, valueAffinity, bound, boundAffinity, false, out var comparison)
+                ? comparison <= 0
+                : null;
 
         // SQL three-valued AND / OR: a definite false / true decides, otherwise UNKNOWN propagates.
         private static bool? And3(bool? left, bool? right)
@@ -3053,6 +3418,8 @@ internal static class SqlScalarExpression
 
     private sealed class TruthCondition(Node expression) : Condition
     {
+        public override IEnumerable<(string? Qualifier, string Name)> ColumnReferences() => NodeColumns(expression);
+
         public override bool? Evaluate(Dictionary<string, object> row) => IsTrue(Eval(expression, row));
     }
 
@@ -3348,13 +3715,17 @@ internal static class SqlScalarExpression
 
         private Node? ParseOperand(string text)
         {
-            if (!TryParse(text.Trim(), out var node))
+            var trimmed = text.Trim();
+            if (!TryParse(trimmed, out var node))
             {
                 return null;
             }
 
-            // A blob literal is claimed too: the callers' readers compared the column with the text X'…'.
-            _needsThisEvaluator |= IsComputed(node) || node is Literal { Value: byte[] };
+            // A blob literal is claimed too: the callers' readers compared the column with the text X'…'. A parenthesized
+            // operand such as `(id)` is claimed as well: its node is the bare column, but the callers' simple readers take
+            // "(id)" for a column name and matched no row.
+            _needsThisEvaluator |= IsComputed(node) || node is Literal { Value: byte[] } ||
+                trimmed.Contains('(', StringComparison.Ordinal);
             return node;
         }
 
