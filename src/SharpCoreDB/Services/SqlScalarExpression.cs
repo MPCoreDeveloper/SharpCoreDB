@@ -1971,9 +1971,9 @@ internal static class SqlScalarExpression
         switch (name)
         {
             case "UPPER":
-                return Arg(0) is null ? null : ToText(Arg(0)).ToUpperInvariant();
+                return UpperValue(Arg(0));
             case "LOWER":
-                return Arg(0) is null ? null : ToText(Arg(0)).ToLowerInvariant();
+                return LowerValue(Arg(0));
             case "LENGTH":
                 return Arg(0) switch
                 {
@@ -2127,18 +2127,13 @@ internal static class SqlScalarExpression
                 {
                     null => "null",
                     sbyte or byte or short or ushort or int or uint or long or ulong or bool => "integer",
+                    decimal m when IsIntegralDecimal(m, out _) => "integer",
                     float or double or decimal => "real",
                     byte[] => "blob",
                     _ => "text",
                 };
             case "ABS":
-                return ToNumber(Arg(0)) switch
-                {
-                    null => null,
-                    long l => Math.Abs(l),
-                    double d => (object)Math.Abs(d),
-                    _ => null,
-                };
+                return AbsValue(Arg(0));
             case "ROUND":
             {
                 if (Arg(0) is null || (a.Length > 1 && Arg(1) is null))
@@ -2315,6 +2310,63 @@ internal static class SqlScalarExpression
         return p2 <= 0 ? string.Empty : s.Substring((int)p1, (int)p2);
     }
 
+    /// <summary>
+    /// SQLite's CAST(value AS INTEGER): text is read by its integer prefix only (<c>'1e3'</c> is 1, <c>'12.9'</c> is
+    /// 12, <c>'0x10'</c> is 0), numbers are truncated toward zero, and a value with no digits is 0.
+    /// </summary>
+    /// <param name="value">The non-null value to cast.</param>
+    /// <returns>The integer value, a <see cref="long"/>.</returns>
+    private static long CastToInteger(object value) => value switch
+    {
+        string text => ParseIntegerPrefix(text),
+        byte[] bytes => ParseIntegerPrefix(Encoding.UTF8.GetString(bytes)),
+        _ => ToInteger(value),
+    };
+
+    /// <summary>
+    /// The integer at the start of <paramref name="text"/> as SQLite's CAST to INTEGER reads it: optional whitespace, a
+    /// sign and digits; anything after the digits (a decimal point, an exponent, other characters) is ignored, and the
+    /// value saturates at the 64-bit bounds.
+    /// </summary>
+    /// <param name="text">The text to parse.</param>
+    /// <returns>The integer prefix, or 0 when there is none.</returns>
+    private static long ParseIntegerPrefix(string text)
+    {
+        int i = 0;
+        while (i < text.Length && char.IsWhiteSpace(text[i]))
+        {
+            i++;
+        }
+
+        bool negative = false;
+        if (i < text.Length && (text[i] == '+' || text[i] == '-'))
+        {
+            negative = text[i] == '-';
+            i++;
+        }
+
+        int digitsStart = i;
+        long value = 0;
+        while (i < text.Length && char.IsAsciiDigit(text[i]))
+        {
+            int digit = text[i] - '0';
+            if (value > (long.MaxValue - digit) / 10)
+            {
+                return negative ? long.MinValue : long.MaxValue;
+            }
+
+            value = (value * 10) + digit;
+            i++;
+        }
+
+        if (i == digitsStart)
+        {
+            return 0;
+        }
+
+        return negative ? -value : value;
+    }
+
     private static object? CastValue(object? value, string typeName)
     {
         if (value is null)
@@ -2326,7 +2378,7 @@ internal static class SqlScalarExpression
         var type = typeName.ToUpperInvariant();
         if (type.Contains("INT", StringComparison.Ordinal))
         {
-            return ToInteger(value);
+            return CastToInteger(value);
         }
 
         if (type.Contains("CHAR", StringComparison.Ordinal) || type.Contains("CLOB", StringComparison.Ordinal) ||
@@ -2478,6 +2530,10 @@ internal static class SqlScalarExpression
                 return Convert.ToInt64(value, CultureInfo.InvariantCulture);
             case ulong u:
                 return u <= long.MaxValue ? (long)u : (double)u;
+            case decimal decimalValue when IsIntegralDecimal(decimalValue, out var integer):
+                // A NUMERIC column stores an integral value as an integer (SQLite's affinity, and what CAST AS NUMERIC
+                // keeps); treating it as a real made `n + 1`, `abs(n)` and `typeof(n)` differ from SQLite.
+                return integer;
             case float or double or decimal:
                 return Convert.ToDouble(value, CultureInfo.InvariantCulture);
         }
@@ -2524,6 +2580,87 @@ internal static class SqlScalarExpression
         double d => d,
         _ => 0d,
     };
+
+    /// <summary>
+    /// Whether a decimal is an integral value inside the 64-bit integer range: SQLite's NUMERIC affinity stores such a
+    /// value as an integer, so the evaluator reports and computes with it as a <see cref="long"/>.
+    /// </summary>
+    /// <param name="value">The decimal value.</param>
+    /// <param name="integer">The value as a <see cref="long"/> when integral.</param>
+    /// <returns><see langword="true"/> when the decimal is integral and fits a 64-bit integer.</returns>
+    internal static bool IsIntegralDecimal(decimal value, out long integer)
+    {
+        integer = 0;
+        if (value != decimal.Truncate(value) || value < long.MinValue || value > long.MaxValue)
+        {
+            return false;
+        }
+
+        integer = (long)value;
+        return true;
+    }
+
+    /// <summary>
+    /// SQLite's <c>abs(X)</c>: an integer stays an integer, a real stays a real, and text or a blob is read as a real
+    /// (<c>abs('-5')</c> is 5.0, <c>abs('abc')</c> is 0.0).
+    /// </summary>
+    /// <param name="value">The argument.</param>
+    /// <returns>The absolute value, or <see langword="null"/> for NULL.</returns>
+    internal static object? AbsValue(object? value)
+    {
+        value = Normalize(value);
+        if (value is null)
+        {
+            return null;
+        }
+
+        if (value is string or byte[] or float or double)
+        {
+            return Math.Abs(ToReal(value));
+        }
+
+        return ToNumber(value) switch
+        {
+            null => null,
+            long l => l == long.MinValue ? throw new InvalidOperationException("integer overflow") : Math.Abs(l),
+            double d => (object)Math.Abs(d),
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// SQLite's <c>upper(X)</c>: the value as text with ASCII letters a–z upper-cased; other characters are unchanged,
+    /// as SQLite maps ASCII only (<c>upper('héllo')</c> is <c>HéLLO</c>).
+    /// </summary>
+    /// <param name="value">The argument.</param>
+    /// <returns>The upper-cased text, or <see langword="null"/> for NULL.</returns>
+    internal static object? UpperValue(object? value) => value is null ? null : UpperAscii(ToText(value));
+
+    /// <summary>
+    /// SQLite's <c>lower(X)</c>: the value as text with ASCII letters A–Z lower-cased; other characters are unchanged
+    /// (<c>lower('HÉLLO')</c> is <c>hÉllo</c>).
+    /// </summary>
+    /// <param name="value">The argument.</param>
+    /// <returns>The lower-cased text, or <see langword="null"/> for NULL.</returns>
+    internal static object? LowerValue(object? value) => value is null ? null : LowerAscii(ToText(value));
+
+    private static string UpperAscii(string text) => string.Create(text.Length, text, static (span, source) =>
+    {
+        for (int i = 0; i < source.Length; i++)
+        {
+            char c = source[i];
+            span[i] = c is >= 'a' and <= 'z' ? (char)(c - ('a' - 'A')) : c;
+        }
+    });
+
+    private static string LowerAscii(string text) => string.Create(text.Length, text, static (span, source) =>
+    {
+        for (int i = 0; i < source.Length; i++)
+        {
+            char c = source[i];
+            span[i] = c is >= 'A' and <= 'Z' ? (char)(c + ('a' - 'A')) : c;
+        }
+    });
 
     /// <summary>SQLite's truth of a value: NULL is unknown, otherwise its numeric value is non-zero.</summary>
     private static bool? IsTrue(object? value) => ToNumber(value) switch

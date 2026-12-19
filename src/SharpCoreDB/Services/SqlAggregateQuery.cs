@@ -455,19 +455,17 @@ internal static class AggregateValues
                         : Convert.ToInt64(v, CultureInfo.InvariantCulture));
                 }
 
-                // A DECIMAL column keeps its precision, as the aggregate path summed in decimal before.
-                return values.TrueForAll(static v => IsInteger(v) || v is decimal)
-                    ? values.Sum(static v => Convert.ToDecimal(v, CultureInfo.InvariantCulture))
-                    : values.Sum(ToDouble);
-            case "AVG":
-                if (values.Count == 0)
+                // A DECIMAL column keeps its precision, as the aggregate path summed in decimal before. Keep each arm
+                // boxed as its own type: a ternary with decimal and double unified to double and lost the integer type.
+                if (values.TrueForAll(static v => IsInteger(v) || v is decimal))
                 {
-                    return null;
+                    return (object)values.Sum(static v => Convert.ToDecimal(v, CultureInfo.InvariantCulture));
                 }
 
-                return values.Exists(static v => v is decimal) && values.TrueForAll(static v => IsInteger(v) || v is decimal)
-                    ? values.Average(static v => Convert.ToDecimal(v, CultureInfo.InvariantCulture))
-                    : values.Average(ToDouble);
+                return values.Sum(ToDouble);
+            case "AVG":
+                // SQLite's avg() is always a real, over a decimal column too.
+                return values.Count == 0 ? null : values.Average(ToDouble);
             default:
                 throw new NotSupportedException($"Aggregate function '{function}' is not supported.");
         }
@@ -516,6 +514,7 @@ internal static class AggregateValues
     /// </summary>
     private static bool IsIntegerSumOperand(object value) =>
         IsInteger(value) ||
+        (value is decimal m && SqlScalarExpression.IsIntegralDecimal(m, out _)) ||
         (value is string text && long.TryParse(text.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _));
 
     // SQLite coerces a non-numeric value by its longest numeric prefix: text '12abc' is 12, 'abc' is 0 and blob

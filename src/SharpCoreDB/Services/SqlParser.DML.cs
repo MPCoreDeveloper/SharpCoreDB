@@ -7092,7 +7092,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             case "SUM":
                 return values.Count == 0 ? null : SumValues(values);
             case "TOTAL":
-                return SumValues(values) ?? 0.0;
+                // total() is always a real, also now that SumValues keeps an integer sum boxed as a long.
+                return Convert.ToDouble(SumValues(values) ?? 0.0, CultureInfo.InvariantCulture);
             case "AVG":
                 return values.Count == 0
                     ? null
@@ -7125,6 +7126,10 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 case long l:
                     total += l;
                     break;
+                case decimal m when SqlScalarExpression.IsIntegralDecimal(m, out var integral):
+                    // A NUMERIC column's integral value is an integer (see SqlScalarExpression.ToNumber).
+                    total += integral;
+                    break;
                 case double d:
                     total += d;
                     allIntegral = false;
@@ -7143,7 +7148,14 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             }
         }
 
-        return allIntegral ? (long)total : total;
+        // Keep the long boxed as a long: `allIntegral ? (long)total : total` unified both arms to double, so a window
+        // or recursive-CTE SUM over integers answered a real (typeof 'real', 3.0) instead of SQLite's integer.
+        if (allIntegral)
+        {
+            return (long)total;
+        }
+
+        return total;
     }
 
     private List<Dictionary<string, object>> ApplyProjection(
@@ -7401,22 +7413,17 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             {
                 null or DBNull => "null",
                 int or long => "integer",
-                double or float => "real",
+                decimal m when SqlScalarExpression.IsIntegralDecimal(m, out _) => "integer",
+                double or float or decimal => "real",
                 string => "text",
                 bool => "integer",
                 byte[] => "blob",
                 _ => "text"
             }) : null,
-            "ABS" => args.Length == 1 ? (object?)(args[0] switch
-            {
-                double d => Math.Abs(d),
-                int i => Math.Abs(i),
-                long l => Math.Abs(l),
-                _ => null
-            }) : null,
+            "ABS" => args.Length == 1 ? SqlScalarExpression.AbsValue(args[0]) : null,
             "ROUND" => args.Length >= 1 && args.Length <= 2 ? EvalRound(args) : null,
-            "UPPER" => args.Length == 1 ? (object?)args[0]?.ToString()?.ToUpperInvariant() : null,
-            "LOWER" => args.Length == 1 ? (object?)args[0]?.ToString()?.ToLowerInvariant() : null,
+            "UPPER" => args.Length == 1 ? SqlScalarExpression.UpperValue(args[0]) : null,
+            "LOWER" => args.Length == 1 ? SqlScalarExpression.LowerValue(args[0]) : null,
             "LENGTH" => args.Length == 1 ? args[0] switch
             {
                 null => null,
