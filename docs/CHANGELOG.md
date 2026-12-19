@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A `WITH` clause may now sit inside a subquery, as in SQLite.** `SELECT * FROM (WITH c AS (SELECT 1 AS x) SELECT * FROM c)`,
+  `WHERE id IN (WITH c AS (…) SELECT …)`, `WHERE EXISTS (WITH …)`, a scalar subquery `SELECT (WITH c AS (…) SELECT …)` and
+  `INSERT … SELECT … FROM (WITH …)` were refused at their `WITH` (`Expected ) after subquery`, `Expected ) after
+  expression`): the parser recognised only `SELECT` as the start of a subquery's query. A subquery's WITH clause now
+  evaluates into its own scope: its CTEs may shadow an enclosing CTE of the same name without leaking after the subquery
+  (`WITH c AS (SELECT 1 AS x) SELECT x, (WITH c AS (SELECT 2 AS x) SELECT x FROM c) FROM c` → `1, 2`), a nested CTE can
+  read the enclosing statement's CTEs, a recursive CTE, multiple CTEs and a set operation inside the clause work, and a
+  correlated CTE reads the enclosing row — a FROM-less select in a correlated subquery now carries the outer row's
+  columns, so `(SELECT id + 10)` and `(WITH c(v) AS (SELECT id + 10) SELECT v FROM c)` answer `11, 12, 13` over
+  `id = 1, 2, 3` as SQLite does. `WithInSubqueryTests`: 32 cases on directory and single-file storage, all red before
+  the change, every expected result SQLite 3.49's. (A JOIN over a derived table — with or without a WITH clause — and a
+  comma-separated FROM list remain unsupported; both are separate, pre-existing gaps.)
 - **SQLite's INSERT conflict clause: `INSERT OR REPLACE INTO …`, the `REPLACE INTO …` alias, `INSERT OR IGNORE INTO …`
   and the ABORT/FAIL/ROLLBACK verbs.** `INSERT OR REPLACE` deletes every row the new row conflicts with — the same
   primary key, or a UNIQUE column, index or constraint, several rows at once — before it inserts, as SQLite does;

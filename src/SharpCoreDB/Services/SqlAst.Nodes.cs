@@ -218,6 +218,13 @@ public class FromNode : SqlNode
     /// </summary>
     public SetOperationNode? CompoundSubquery { get; set; }
 
+    /// <summary>
+    /// Gets or sets a WITH clause read as the source rows, for a subquery that has one
+    /// (<c>(WITH c AS (…) SELECT …)</c>): the parser wraps it as <c>SELECT * FROM</c> this, so every place that holds
+    /// a derived table holds it too.
+    /// </summary>
+    public WithNode? WithSubquery { get; set; }
+
     /// <inheritdoc/>
     public override TResult Accept<TResult>(ISqlVisitor<TResult> visitor) => visitor.VisitFrom(this);
 }
