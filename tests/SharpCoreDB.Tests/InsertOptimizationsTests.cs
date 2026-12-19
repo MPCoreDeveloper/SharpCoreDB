@@ -96,19 +96,27 @@ public sealed class InsertOptimizationsTests : IDisposable
     public void Optimization1_DelayedTranspose_ImprovesByBatchProcessing()
     {
         // Arrange
-        var transpose = new InsertOptimizations.DelayedColumnTranspose();
         var rows = GenerateTestRows(10_000);
 
-        // Act - Add rows WITHOUT transpose overhead
-        var sw = Stopwatch.StartNew();
-        
-        foreach (var row in rows)
+        // Act - Add rows WITHOUT transpose overhead. The fastest of three passes is measured: one wall-clock pass also
+        // timed the JIT and any GC pause or thread contention from the tests running beside it, and failed the 100 ms
+        // bound now and then in a full run while taking about 10 ms alone.
+        var transpose = new InsertOptimizations.DelayedColumnTranspose();
+        var insertTime = long.MaxValue;
+        var sw = new Stopwatch();
+        for (int pass = 0; pass < 3; pass++)
         {
-            transpose.AddRow(row);
+            transpose = new InsertOptimizations.DelayedColumnTranspose();
+            sw.Restart();
+
+            foreach (var row in rows)
+            {
+                transpose.AddRow(row);
+            }
+
+            sw.Stop();
+            insertTime = Math.Min(insertTime, sw.ElapsedMilliseconds);
         }
-        
-        sw.Stop();
-        var insertTime = sw.ElapsedMilliseconds;
 
         sw.Restart();
         transpose.TransposeIfNeeded();

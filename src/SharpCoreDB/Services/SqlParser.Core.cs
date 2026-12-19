@@ -169,6 +169,7 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     /// <inheritdoc />
     public void Execute(string sql, IWAL? wal = null)
     {
+        ParameterBinder.ThrowIfPositionalUnbound(sql, null);
         // Fast path for statements without parameters (the common ExecuteSQL call): tokenize through
         // the query cache and dispatch directly. The previous form allocated an empty
         // Dictionary<string, object?> per statement only to hand it to the binding layer, which skips
@@ -206,6 +207,7 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     /// <inheritdoc />
     public void Execute(string sql, Dictionary<string, object?> parameters, IWAL? wal = null)
     {
+        ParameterBinder.ThrowIfPositionalUnbound(sql, parameters);
         string? originalSql = null;
         if (parameters != null && parameters.Count > 0)
         {
@@ -269,6 +271,7 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     public void Execute(CachedQueryPlan plan, Dictionary<string, object?> parameters, IWAL? wal = null)
     {
         var sql = plan.Sql;
+        ParameterBinder.ThrowIfPositionalUnbound(sql, parameters);
         if (parameters != null && parameters.Count > 0)
         {
             // Issue #674, step 2: see Execute(sql, parameters, wal).
@@ -294,6 +297,7 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     /// <returns>The query results.</returns>
     public List<Dictionary<string, object>> ExecuteQuery(string sql, Dictionary<string, object?>? parameters = null)
     {
+        ParameterBinder.ThrowIfPositionalUnbound(sql, parameters);
         // Issue #674 step 1: the values are NOT rendered into the statement here. The template keeps its `@name`
         // placeholders and the dictionary travels with it to the SELECT path, which hands the dictionary to the
         // statement evaluator (the AST path) instead of the parser reading the value back out of the text. A statement
@@ -325,6 +329,7 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     /// <returns>The query results.</returns>
     public List<Dictionary<string, object>> ExecuteQuery(string sql, Dictionary<string, object?> parameters, bool noEncrypt)
     {
+        ParameterBinder.ThrowIfPositionalUnbound(sql, parameters);
         // Issue #674 step 1: the template travels with its dictionary; see the overload above.
         bool hasParams = parameters is { Count: > 0 };
         // ✅ CRITICAL FIX: Split on ALL whitespace (space, tab, newline, CR, etc.) to handle multi-line SQL correctly.
@@ -352,6 +357,7 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     /// <returns>The query results.</returns>
     public List<Dictionary<string, object>> ExecuteQuery(CachedQueryPlan plan, Dictionary<string, object?>? parameters = null)
     {
+        ParameterBinder.ThrowIfPositionalUnbound(plan.Sql, parameters);
         using var connection = SqlScalarExpression.UseConnection(this, plan.Sql);
 
         // v2 fast path: pre-parsed simple point-lookup plans skip parameter binding,

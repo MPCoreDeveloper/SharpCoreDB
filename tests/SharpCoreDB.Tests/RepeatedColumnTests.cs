@@ -21,7 +21,8 @@ using Xunit;
 /// column fewer: <c>SELECT 1, 1, 2</c> answered <c>1|2</c>, <c>SELECT id, name AS id</c> lost the name, and
 /// <c>WITH c(x, y) AS (SELECT 1, 1)</c> failed with "1 values for 2 columns". A repeated name is now keyed
 /// <c>name:1</c>, <c>name:2</c>, as SQLite names the repeated columns of a view or subquery. Each expected result is
-/// SQLite 3.53's, on both storages.
+/// SQLite 3.53's, on both storages. A repeated unaliased aggregate follows the same rule: <c>COUNT(*), COUNT(*)</c> is
+/// <c>cnt</c>, <c>cnt:1</c> (it was <c>cnt</c>, <c>COUNT(*)</c>, and a WITH query named an unaliased COUNT(*) <c>*</c>).
 /// </summary>
 public sealed class RepeatedColumnTests : IDisposable
 {
@@ -267,6 +268,17 @@ public sealed class RepeatedColumnTests : IDisposable
     [InlineData("SELECT id, name AS id, id FROM a", new[] { "id", "id:1", "id:2" }, false)]
     [InlineData("SELECT id, name AS id, id FROM a", new[] { "id", "id:1", "id:2" }, true)]
     [InlineData("SELECT 1, 1", new[] { "1", "1:1" }, false)]
+    [InlineData("SELECT COUNT(*), COUNT(*) FROM a", new[] { "cnt", "cnt:1" }, false)]
+    [InlineData("SELECT COUNT(*), COUNT(*) FROM a", new[] { "cnt", "cnt:1" }, true)]
+    [InlineData("SELECT count(*), Count( * ) FROM a", new[] { "cnt", "cnt:1" }, false)]
+    [InlineData("SELECT name, COUNT(*), COUNT(*) FROM a GROUP BY name", new[] { "name", "cnt", "cnt:1" }, false)]
+    [InlineData("SELECT name, COUNT(*), COUNT(*) FROM a GROUP BY name", new[] { "name", "cnt", "cnt:1" }, true)]
+    [InlineData("SELECT SUM(id), SUM(id) FROM a", new[] { "sum", "sum:1" }, false)]
+    [InlineData("SELECT SUM(id), MAX(id), SUM(id) FROM a", new[] { "sum", "max", "sum:1" }, true)]
+    [InlineData("SELECT COUNT(*) AS cnt, COUNT(*) FROM a", new[] { "cnt", "COUNT(*)" }, false)]
+    [InlineData("WITH c AS (SELECT id FROM a) SELECT COUNT(*) FROM c", new[] { "cnt" }, false)]
+    [InlineData("WITH c AS (SELECT id FROM a) SELECT COUNT(*), COUNT(*) FROM c", new[] { "cnt", "cnt:1" }, false)]
+    [InlineData("WITH c AS (SELECT id FROM a) SELECT COUNT(*), COUNT(*) FROM c", new[] { "cnt", "cnt:1" }, true)]
     public void ExecuteQuery_RepeatedColumn_IsNamedWithAnOrdinalSuffix(string sql, string[] expectedNames, bool singleFile)
     {
         var db = Open(singleFile);
