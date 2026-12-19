@@ -931,28 +931,8 @@ public partial class EnhancedSqlParser
             // Parse JOINs and comma joins: `FROM a, b` is a join without a condition, as in SQLite. Every join stays a
             // direct child of this FROM node, in FROM order; parsing each joined table through ParseFrom nested the
             // second join under the first, and the executor did not run it.
-            while (true)
+            while (ParseFromJoin(node))
             {
-                if (MatchToken(","))
-                {
-                    var comma = new JoinNode { Position = _position, Type = JoinNode.JoinType.Cross };
-                    comma.Table = ParseTableReference();
-                    node.Joins.Add(comma);
-                    continue;
-                }
-
-                bool isNatural = MatchKeyword("NATURAL");
-                var joinType = ParseJoinType();
-                if (joinType is null)
-                {
-                    if (isNatural)
-                        RecordError("Expected JOIN after NATURAL");
-                    break;
-                }
-
-                var join = ParseJoin(joinType.Value, isNatural);
-                if (join is not null)
-                    node.Joins.Add(join);
             }
         }
         catch (Exception ex)
@@ -961,6 +941,37 @@ public partial class EnhancedSqlParser
         }
 
         return node;
+    }
+
+    /// <summary>
+    /// Parses the next join or comma join of a FROM clause and adds it to <paramref name="node"/>; false when no join
+    /// starts at the current position.
+    /// </summary>
+    /// <param name="node">The FROM clause being built.</param>
+    /// <returns><see langword="true"/> when a join was added.</returns>
+    private bool ParseFromJoin(FromNode node)
+    {
+        if (MatchToken(","))
+        {
+            var comma = new JoinNode { Position = _position, Type = JoinNode.JoinType.Cross };
+            comma.Table = ParseTableReference();
+            node.Joins.Add(comma);
+            return true;
+        }
+
+        bool isNatural = MatchKeyword("NATURAL");
+        var joinType = ParseJoinType();
+        if (joinType is null)
+        {
+            if (isNatural)
+                RecordError("Expected JOIN after NATURAL");
+            return false;
+        }
+
+        var join = ParseJoin(joinType.Value, isNatural);
+        if (join is not null)
+            node.Joins.Add(join);
+        return true;
     }
 
     /// <summary>

@@ -42,6 +42,9 @@ public static class SqlConstants
     /// <summary>LIMIT keyword.</summary>
     public const string LIMIT = "LIMIT";
 
+    /// <summary>The <c>OFFSET</c> keyword of a LIMIT clause.</summary>
+    public const string OFFSET = "OFFSET";
+
     /// <summary>ORDER keyword.</summary>
     public const string ORDER = "ORDER";
 
