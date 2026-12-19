@@ -50,7 +50,7 @@ public partial class Table
         for (int i = 0; i < this.Columns.Count; i++)
         {
             var col = this.Columns[i];
-            if (!row.TryGetValue(col, out var val) || (this.IsAuto[i] && (val is null or DBNull)))
+            if (!row.TryGetValue(col, out var val) || (this.IsGeneratedColumn(i) && (val is null or DBNull)))
             {
                 // ✅ AUTO-ROWID: Also auto-generate when the key exists but value is null/DBNull.
                 row[col] = ResolveAbsentColumnValue(i);
@@ -69,6 +69,8 @@ public partial class Table
             }
         }
 
+        ObserveExplicitGeneratedValues(row);
+
         // ✅ NOT NULL validation (outside lock)
         for (int i = 0; i < this.Columns.Count; i++)
         {
@@ -78,7 +80,7 @@ public partial class Table
                 if (!row.TryGetValue(this.Columns[i], out var value) || value == null || value == DBNull.Value)
                 {
                     // Allow auto-increment columns to be missing (they'll be generated above)
-                    if (!this.IsAuto[i])
+                    if (!this.IsGeneratedColumn(i))
                     {
                         throw new InvalidOperationException($"Column '{this.Columns[i]}' cannot be NULL");
                     }
@@ -297,9 +299,22 @@ public partial class Table
     /// </summary>
     /// <param name="columnIndex">The column's ordinal.</param>
     /// <returns>The value to store.</returns>
+    /// <summary>
+    /// Whether a column is generated when an INSERT omits it (or writes NULL): a declared AUTO column, or the
+    /// single-column INTEGER/Long primary key, which SQLite treats as its rowid (<c>INTEGER PRIMARY KEY</c>).
+    /// Single-file storage already generated the primary key; directory storage refused the row with
+    /// "cannot be NULL", so the same INSERT answered differently on the two storages.
+    /// </summary>
+    /// <param name="columnIndex">The column's ordinal.</param>
+    /// <returns><see langword="true"/> when the value is generated.</returns>
+    private bool IsGeneratedColumn(int columnIndex) =>
+        this.IsAuto[columnIndex] ||
+        (columnIndex == this.PrimaryKeyIndex && columnIndex >= 0 && columnIndex < this.ColumnTypes.Count &&
+         this.ColumnTypes[columnIndex] is DataType.Integer or DataType.Long);
+
     private object ResolveAbsentColumnValue(int columnIndex)
     {
-        if (this.IsAuto[columnIndex])
+        if (this.IsGeneratedColumn(columnIndex))
         {
             return GenerateAutoValue(this.ColumnTypes[columnIndex], columnIndex);
         }
@@ -565,7 +580,7 @@ public partial class Table
             for (int i = 0; i < this.Columns.Count; i++)
             {
                 var col = this.Columns[i];
-                if (!row.TryGetValue(col, out var val) || (this.IsAuto[i] && (val is null or DBNull)))
+                if (!row.TryGetValue(col, out var val) || (this.IsGeneratedColumn(i) && (val is null or DBNull)))
                 {
                     // ✅ AUTO-ROWID: Also auto-generate when the key exists but value is null/DBNull.
                     // This handles the BulkInsertOptimized path where StreamingRowEncoder → BinaryRowDecoder
@@ -584,6 +599,8 @@ public partial class Table
                     }
                 }
             }
+
+            ObserveExplicitGeneratedValues(row);
 
             // ✅ NOT NULL validation for batch insert
             for (int colIdx = 0; colIdx < this.Columns.Count; colIdx++)
@@ -655,9 +672,22 @@ public partial class Table
 
     private object? NormalizeColumnValue(int columnIdx, object? val, bool isPresent, int rowIdx)
     {
+        if (this.IsGeneratedColumn(columnIdx))
+        {
+            switch (val)
+            {
+                case int explicitInt:
+                    ObserveGeneratedValue(columnIdx, explicitInt);
+                    break;
+                case long explicitLong:
+                    ObserveGeneratedValue(columnIdx, explicitLong);
+                    break;
+            }
+        }
+
         if (val is null or DBNull)
         {
-            if (this.IsAuto[columnIdx])
+            if (this.IsGeneratedColumn(columnIdx))
             {
                 // AUTO: auto-generate for absent columns and explicit NULLs alike.
                 return GenerateAutoValue(this.ColumnTypes[columnIdx], columnIdx);

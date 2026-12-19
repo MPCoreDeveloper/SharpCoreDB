@@ -80,6 +80,16 @@ public partial class EnhancedSqlParser
             {
                 node.SelectStatement = ParseSelect();
             }
+            else if (MatchKeyword("DEFAULT"))
+            {
+                // INSERT INTO t DEFAULT VALUES: one row from the column defaults (and the generated primary key).
+                if (!MatchKeyword("VALUES"))
+                {
+                    RecordError("Expected VALUES after DEFAULT");
+                }
+
+                node.DefaultValues = true;
+            }
 
             if (MatchKeyword("ON"))
             {

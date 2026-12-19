@@ -448,9 +448,11 @@ internal static class AggregateValues
                     return null;
                 }
 
-                if (values.TrueForAll(IsInteger))
+                if (values.TrueForAll(IsIntegerSumOperand))
                 {
-                    return values.Sum(static v => Convert.ToInt64(v, CultureInfo.InvariantCulture));
+                    return values.Sum(static v => v is string s
+                        ? long.Parse(s.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture)
+                        : Convert.ToInt64(v, CultureInfo.InvariantCulture));
                 }
 
                 // A DECIMAL column keeps its precision, as the aggregate path summed in decimal before.
@@ -507,11 +509,21 @@ internal static class AggregateValues
     private static bool IsInteger(object value) =>
         value is int or long or short or byte or sbyte or uint or ulong or ushort;
 
+    /// <summary>
+    /// Whether a SUM operand contributes to an integer result: an integer value, or text that parses fully as a signed
+    /// integer (SQLite's numeric affinity: <c>'2'</c> is an integer, while <c>'2.0'</c>, <c>'2e0'</c> and <c>'12abc'</c>
+    /// are reals).
+    /// </summary>
+    private static bool IsIntegerSumOperand(object value) =>
+        IsInteger(value) ||
+        (value is string text && long.TryParse(text.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _));
+
+    // SQLite coerces a non-numeric value by its longest numeric prefix: text '12abc' is 12, 'abc' is 0 and blob
+    // X'3132' is 12 (the shared evaluator's conversion). double.TryParse read the whole string, so '12abc' summed as 0.
     private static double ToDouble(object value) => value switch
     {
-        string text => double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) ? parsed : 0,
         bool flag => flag ? 1 : 0,
         _ when IsNumber(value) => Convert.ToDouble(value, CultureInfo.InvariantCulture),
-        _ => 0,
+        _ => SqlScalarExpression.ToReal(value),
     };
 }

@@ -2458,12 +2458,11 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         for (int i = 0; i < Columns.Count; i++)
         {
             var col = Columns[i];
-            if (!row.ContainsKey(col))
+            // Check IsAuto flag, with fallback to PrimaryKeyIndex for AUTO PK columns
+            bool shouldAuto = (IsAuto.Count > i && IsAuto[i]) ||
+                              (i == PrimaryKeyIndex && PrimaryKeyIndex >= 0);
+            if (!row.TryGetValue(col, out var existing))
             {
-                // Check IsAuto flag, with fallback to PrimaryKeyIndex for AUTO PK columns
-                bool shouldAuto = (IsAuto.Count > i && IsAuto[i]) ||
-                                  (i == PrimaryKeyIndex && PrimaryKeyIndex >= 0);
-
                 if (shouldAuto)
                 {
                     row[col] = GenerateAutoValue(ColumnTypes[i]);
@@ -2485,6 +2484,12 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 {
                     row[col] = DBNull.Value;
                 }
+            }
+            else if (shouldAuto && existing is null or DBNull)
+            {
+                // SQLite assigns a generated key for an explicit NULL: INSERT INTO t VALUES (NULL, 'x').
+                // Directory storage does the same; single-file storage stored the NULL and failed NOT NULL.
+                row[col] = GenerateAutoValue(ColumnTypes[i]);
             }
         }
     }
