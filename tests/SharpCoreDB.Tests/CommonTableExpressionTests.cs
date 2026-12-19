@@ -79,6 +79,27 @@ public sealed class CommonTableExpressionTests : IDisposable
         ("WITH c AS (SELECT id FROM a) SELECT id FROM a WHERE EXISTS (SELECT 1 FROM c WHERE c.id = a.id + 1) ORDER BY id", ["1", "2"]),
         ("WITH c AS (SELECT id, name FROM a ORDER BY id DESC LIMIT 2) SELECT name FROM c ORDER BY name", ["y", "z"]),
         ("WITH c AS (SELECT id FROM a) SELECT * FROM c JOIN b ON c.id = b.aid WHERE b.v = 'q'", ["3|3|q"]),
+
+        // A recursive CTE with no end condition of its own is read only as far as the outer query's LIMIT needs, as
+        // SQLite reads it lazily; an outer query that may need every row (ORDER BY, an aggregate, a join, a subquery)
+        // still reads it in full.
+        ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT n FROM r LIMIT 5", ["1", "2", "3", "4", "5"]),
+        ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT n FROM r LIMIT 3 OFFSET 4", ["5", "6", "7"]),
+        ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT n * 10 AS t FROM r WHERE n % 3 = 0 LIMIT 4", ["30", "60", "90", "120"]),
+        ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT * FROM r LIMIT 0", []),
+        ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT n FROM r LIMIT 1", ["1"]),
+        ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n % 3 + 1 FROM r) SELECT DISTINCT n FROM r LIMIT 3", ["1", "2", "3"]),
+        ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT CASE WHEN n > 2 THEN 'big' ELSE upper('s') END FROM r LIMIT 4", ["S", "S", "big", "big"]),
+        ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT n FROM r WHERE n IN (2, 4, 6) LIMIT 2", ["2", "4"]),
+        ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT 10 UNION ALL SELECT n + 1 FROM r) SELECT n FROM r LIMIT 7", ["1", "10", "2", "11", "3", "12", "4"]),
+        ("WITH RECURSIVE r(n) AS (SELECT 1 UNION SELECT n + 1 FROM r) SELECT n FROM r LIMIT 4", ["1", "2", "3", "4"]),
+        ("WITH x AS (SELECT 2 AS s), r(n) AS (SELECT s FROM x UNION ALL SELECT n * 2 FROM r) SELECT n FROM r LIMIT 5", ["2", "4", "8", "16", "32"]),
+        ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT n FROM r LIMIT 10", ["1", "2", "3"]),
+        ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 5) SELECT n FROM r ORDER BY n DESC LIMIT 2", ["5", "4"]),
+        ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 5) SELECT COUNT(*) FROM r LIMIT 1", ["5"]),
+        ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 5) SELECT n FROM r WHERE n > (SELECT COUNT(*) FROM r) - 2 LIMIT 3", ["4", "5"]),
+        ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r LIMIT 4) SELECT n FROM r LIMIT 10", ["1", "2", "3", "4"]),
+        ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 4) SELECT r.n, a.name FROM r JOIN a ON a.id = r.n LIMIT 2", ["1|x", "2|y"]),
         ("SELECT (SELECT MAX(id) FROM a), (SELECT COUNT(*) FROM a WHERE id > 1)", ["3|2"]),
         ("SELECT * FROM (SELECT id FROM a) AS c JOIN b ON c.id = b.aid WHERE b.v = 'q'", ["3|3|q"]),
         ("SELECT * FROM a JOIN b ON a.id = b.aid WHERE b.v = 'q' AND a.id IN (SELECT id FROM a)", ["3|z|3|q"]),
@@ -111,6 +132,32 @@ public sealed class CommonTableExpressionTests : IDisposable
             var rows = db.ExecuteQuery(sql);
 
             Assert.Equal(expected, rows.Select(static r => string.Join("|", r.Values.Select(Text))));
+        }
+        finally
+        {
+            (db as IDisposable)?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// A WITH query through ExecuteSQL runs as a SELECT does there, its rows left unread, as in SQLite. It was refused as
+    /// "Unsupported SQL statement: WITH C".
+    /// </summary>
+    [Theory]
+    [InlineData("WITH c AS (SELECT 1 AS x) SELECT x FROM c", false)]
+    [InlineData("WITH c AS (SELECT 1 AS x) SELECT x FROM c", true)]
+    [InlineData("with c as (select id from a) select count(*) from c", false)]
+    [InlineData("with c as (select id from a) select count(*) from c", true)]
+    [InlineData("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT n FROM r LIMIT 5", false)]
+    [InlineData("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT n FROM r LIMIT 5", true)]
+    public void ExecuteSql_WithQuery_RunsAsASelectDoes(string sql, bool singleFile)
+    {
+        var db = Open(singleFile);
+        try
+        {
+            db.ExecuteSQL(sql);
+
+            Assert.Equal(["1|x", "2|y", "3|z"], db.ExecuteQuery("SELECT id, name FROM a ORDER BY id").Select(static r => string.Join("|", r.Values.Select(Text))));
         }
         finally
         {
