@@ -290,7 +290,7 @@ public partial class Table
 
     /// <summary>
     /// The value for a column a statement did not provide: auto-generated, else the declared DEFAULT expression,
-    /// else the declared DEFAULT value, else the type's zero value.
+    /// else the declared DEFAULT value, else NULL, as in SQLite (a NOT NULL column then fails its check).
     /// <para>
     /// Issue #546: this chain existed in four places inside this file and none of them read
     /// <see cref="DefaultValues"/>, so a <c>DEFAULT</c> written in <c>CREATE TABLE</c> was silently ignored on every
@@ -318,7 +318,9 @@ public partial class Table
             return TypeConverter.CoerceToType(declared, this.ColumnTypes[columnIndex]);
         }
 
-        return GetDefaultValue(this.ColumnTypes[columnIndex]) ?? DBNull.Value;
+        // The type's zero value ('' or 0, or the current time or a new GUID) stood in for NULL, so an omitted column
+        // failed IS NULL, counted in COUNT(col) and AVG, and slipped past NOT NULL. Single-file storage stores NULL.
+        return DBNull.Value;
     }
 
     /// <summary>
@@ -666,7 +668,7 @@ public partial class Table
 
             if (!isPresent)
             {
-                // Column absent from the statement → the declared default, else the type's zero value.
+                // Column absent from the statement → the declared default, else NULL.
                 return ResolveAbsentColumnValue(columnIdx);
             }
 

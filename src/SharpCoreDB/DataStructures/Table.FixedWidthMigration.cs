@@ -137,13 +137,12 @@ public partial class Table
         rwLock.EnterWriteLock();
         try
         {
-            // A column added by the ALTER has no value in the rows read before it. SQLite fills the declared
-            // DEFAULT, and NULL when there is none — not the type's zero value an INSERT would use — so this
-            // resolves the added column itself rather than reusing the insert resolver.
+            // A column added by the ALTER has no value in the rows read before it: an auto value, else the declared
+            // DEFAULT, else NULL, as for a column an INSERT leaves out.
             for (int columnIndex = 0; columnIndex < Columns.Count; columnIndex++)
             {
                 var column = Columns[columnIndex];
-                var value = ResolveAddedColumnValue(columnIndex);
+                var value = ResolveAbsentColumnValue(columnIndex);
                 foreach (var row in rowsBeforeSchemaChange)
                 {
                     if (!row.ContainsKey(column))
@@ -174,34 +173,6 @@ public partial class Table
         {
             rwLock.ExitWriteLock();
         }
-    }
-
-    /// <summary>
-    /// The value an <c>ALTER TABLE … ADD COLUMN</c> gives the rows that already exist: an auto value, else the
-    /// declared <c>DEFAULT</c> (expression or constant, coerced to the column's type), else NULL — SQLite's rule.
-    /// </summary>
-    /// <param name="columnIndex">The added column's ordinal.</param>
-    /// <returns>The value for an existing row.</returns>
-    private object ResolveAddedColumnValue(int columnIndex)
-    {
-        if (columnIndex < IsAuto.Count && IsAuto[columnIndex])
-        {
-            return GenerateAutoValue(ColumnTypes[columnIndex], columnIndex);
-        }
-
-        if (columnIndex < DefaultExpressions.Count && DefaultExpressions[columnIndex] is { } expression)
-        {
-            return TypeConverter.CoerceToType(
-                TypeConverter.EvaluateDefaultExpression(expression, ColumnTypes[columnIndex]),
-                ColumnTypes[columnIndex]);
-        }
-
-        if (columnIndex < DefaultValues.Count && DefaultValues[columnIndex] is { } declared)
-        {
-            return TypeConverter.CoerceToType(declared, ColumnTypes[columnIndex]);
-        }
-
-        return DBNull.Value;
     }
 
     /// <summary>
