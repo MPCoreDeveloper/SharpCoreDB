@@ -42,8 +42,6 @@ public sealed class QuotedIdentifierDropDdlTests : IDisposable
             try { (db as IDisposable)?.Dispose(); } catch { }
         }
 
-        try { SharpCoreDB.Services.SqlParser.ClearAllTriggersForTesting(); } catch { }
-
         try
         {
             if (Directory.Exists(_root))

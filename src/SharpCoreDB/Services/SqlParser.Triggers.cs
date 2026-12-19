@@ -23,11 +23,14 @@ using System.Linq;
 public partial class SqlParser
 {
     /// <summary>
-    /// In-memory registry of trigger definitions, keyed by name.
-    /// Static so triggers survive across SqlParser instances within the same process.
+    /// The trigger definitions of this database, keyed by name. Each database has its own parser (directory mode keeps
+    /// one shared parser per <see cref="Database"/>; single-file mode one per open file), so a trigger belongs to the
+    /// schema that declared it: it fires on that database's DML only, and <c>information_schema.triggers</c> and
+    /// <c>sqlite_master</c> report only that database's triggers. The registry used to be <em>static</em>
+    /// (process-wide), so every database in the process saw — and fired — every other database's triggers (issue #785).
     /// </summary>
-    private static readonly Dictionary<string, TriggerDefinition> _triggers = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly Lock _triggerLock = new();
+    private readonly Dictionary<string, TriggerDefinition> _triggers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Lock _triggerLock = new();
 
     /// <summary>
     /// Executes CREATE TRIGGER statement.
@@ -234,14 +237,35 @@ public partial class SqlParser
     }
 
     /// <summary>
-    /// Clears all triggers from the static registry.
-    /// Used for testing to prevent cross-test contamination.
+    /// The trigger definitions of this database, in name order: what the catalog persistence records
+    /// (<see cref="CatalogSnapshot.Capture"/>) and what <c>information_schema.triggers</c> reports.
     /// </summary>
-    internal static void ClearAllTriggersForTesting()
+    /// <returns>The registered trigger definitions.</returns>
+    internal IReadOnlyList<TriggerDefinition> GetRegisteredTriggers()
     {
         lock (_triggerLock)
         {
-            _triggers.Clear();
+            return [.. _triggers.Values.OrderBy(static definition => definition.Name, StringComparer.OrdinalIgnoreCase)];
+        }
+    }
+
+    /// <summary>
+    /// Registers a trigger restored from a persisted catalog. Registration is not DDL, so a read-only database
+    /// restores its triggers too — as it restores its views and stored procedures.
+    /// </summary>
+    /// <param name="name">The trigger name.</param>
+    /// <param name="tableName">The table the trigger is attached to.</param>
+    /// <param name="timing">BEFORE or AFTER.</param>
+    /// <param name="triggerEvent">INSERT, UPDATE or DELETE.</param>
+    /// <param name="body">The SQL body between BEGIN and END.</param>
+    internal void RegisterPersistedTrigger(string name, string tableName, TriggerTiming timing, TriggerEvent triggerEvent, string body)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        lock (_triggerLock)
+        {
+            _triggers[name] = new TriggerDefinition(name, tableName, timing, triggerEvent, body ?? string.Empty);
         }
     }
 

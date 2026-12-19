@@ -14,9 +14,7 @@ namespace SharpCoreDB.Tests;
 /// (see <c>src/SharpCoreDB/Services/SqlParser.InformationSchema.cs</c>).
 /// Covers the query the compatibility smoke test sends over REST, every populated view, the
 /// supported predicate/projection surface and the loud-failure paths.
-/// Serial because views and triggers are process-wide registries.
 /// </summary>
-[Collection("SerialTriggerTests")]
 public sealed class InformationSchemaTests : IDisposable
 {
     private const string ViewName = "info_active_users";
@@ -26,8 +24,6 @@ public sealed class InformationSchemaTests : IDisposable
 
     public InformationSchemaTests()
     {
-        SqlParser.ClearAllTriggersForTesting();
-
         testDbPath = Path.Combine(Path.GetTempPath(), $"info_schema_{Guid.NewGuid()}");
         Directory.CreateDirectory(testDbPath);
 
@@ -45,7 +41,6 @@ public sealed class InformationSchemaTests : IDisposable
     public void Dispose()
     {
         try { db.ExecuteSQL($"DROP VIEW IF EXISTS {ViewName}"); } catch { }
-        try { SqlParser.ClearAllTriggersForTesting(); } catch { }
         try { db.Dispose(); } catch { }
         GC.Collect();
         GC.WaitForPendingFinalizers();

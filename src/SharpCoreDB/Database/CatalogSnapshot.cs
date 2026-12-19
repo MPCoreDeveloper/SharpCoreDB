@@ -55,11 +55,24 @@ internal static class CatalogSnapshot
             }),
         ];
 
+        List<PersistedTriggerDto> triggers =
+        [
+            .. parser.GetRegisteredTriggers().Select(static trigger => new PersistedTriggerDto
+            {
+                Name = trigger.Name,
+                TableName = trigger.TableName,
+                Timing = trigger.Timing.ToString().ToUpperInvariant(),
+                Event = trigger.Event.ToString().ToUpperInvariant(),
+                Body = trigger.Body,
+            }),
+        ];
+
         return new DatabaseCatalogDto
         {
             Version = DatabaseCatalogDto.CurrentVersion,
             Views = views,
             Procedures = procedures,
+            Triggers = triggers,
 
             // Table-level CHECK constraints belong to the storage layout, not to the parser: carried through verbatim.
             TableChecks = loaded?.TableChecks,
@@ -108,6 +121,20 @@ internal static class CatalogSnapshot
             }
 
             parser.RegisterPersistedProcedure(procedure.Name, parameters, procedure.Body);
+        }
+
+        foreach (var trigger in catalog.Triggers ?? [])
+        {
+            // A trigger the document cannot describe (no name or table, an unknown timing or event) is skipped rather
+            // than making the database unopenable, as a view or procedure entry without its defining text is.
+            if (string.IsNullOrWhiteSpace(trigger?.Name) || string.IsNullOrWhiteSpace(trigger.TableName) ||
+                !Enum.TryParse<TriggerTiming>(trigger.Timing, ignoreCase: true, out var timing) ||
+                !Enum.TryParse<TriggerEvent>(trigger.Event, ignoreCase: true, out var triggerEvent))
+            {
+                continue;
+            }
+
+            parser.RegisterPersistedTrigger(trigger.Name, trigger.TableName, timing, triggerEvent, trigger.Body ?? string.Empty);
         }
     }
 }

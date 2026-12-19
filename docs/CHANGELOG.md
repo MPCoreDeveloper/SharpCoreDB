@@ -52,6 +52,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Triggers are per database now — no longer one static process-wide registry — and they persist with the schema
+  (issue #785).** `SqlParser._triggers` was `static`, keyed by trigger name, and `FireTriggers` matched on table name,
+  timing and event only, so in a process with more than one database open a trigger created in database A fired on
+  database B's table of the same name (the ubuntu CI failure on #782: `Column 'body' does not exist in table 't'`),
+  both databases listed each other's triggers in `information_schema.triggers` and `sqlite_master`, and every trigger
+  was gone after a reopen. The registry is now a field of the parser (one parser per database handle), so a trigger
+  fires, is listed and is dropped within its own database only; triggers are persisted in the catalog document
+  (`DatabaseCatalogDto.Triggers`, captured and restored by `CatalogSnapshot`, saved by the directory `SaveMetadata`
+  path and the single-file `sys:catalog` block) and survive a reopen; `DROP TRIGGER` removes the persisted entry;
+  single-file storage no longer silently ignores `CREATE TRIGGER`/`DROP TRIGGER` (routed through the parser like views
+  and procedures) and lists triggers in its `sqlite_master` (`type = 'trigger'`). The test-suite workarounds the static
+  registry required are gone: `SqlParser.ClearAllTriggersForTesting()` (five test classes) and the
+  `SerialTriggerTests` serialization collection; `MultiRowInsertBatchingTests` now pins the trigger gate with a real
+  trigger. `TriggerScopeAndPersistenceTests`: 9 cases on directory and single-file storage.
 - **Directory-mode DDL resolves quoted identifiers like `CREATE TABLE` does — and `DROP TABLE IF EXISTS "t"` drops the
   table instead of silently leaving it in place (issue #778).** `DROP TABLE`, `DROP INDEX`, `CREATE INDEX` and
   `ALTER TABLE` took the whitespace-split token verbatim, so `DROP TABLE "t"`, `[t]` and `` `t` `` missed the bare-name
