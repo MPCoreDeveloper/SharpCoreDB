@@ -46,6 +46,8 @@ internal static class SqlScalarExpression
     private static int ConditionCacheCount;
     private static int CheckCacheCount;
     private static readonly Dictionary<string, object> EmptyRow = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly System.Buffers.SearchValues<char> HexDigits =
+        System.Buffers.SearchValues.Create("0123456789abcdefABCDEF");
 
     private static readonly Regex NumericPrefix = new(
         @"^\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?",
@@ -203,6 +205,9 @@ internal static class SqlScalarExpression
 
     /// <summary>Returns <c>true</c> when the node is computed — a function, CAST, operator — not a literal or column.</summary>
     internal static bool IsComputed(Node node) => node is not (Literal or Column);
+
+    /// <summary>Returns <c>true</c> when the node is a blob literal, <c>X'0A0B'</c>.</summary>
+    internal static bool IsBlobLiteral(Node node) => node is Literal { Value: byte[] };
 
     /// <summary>Returns <c>true</c> when the node is a plain column reference.</summary>
     internal static bool IsColumn(Node node) => node is Column;
@@ -530,9 +535,33 @@ internal static class SqlScalarExpression
             return true;
         }
 
+        bool termStart = true;
         for (int i = 0; i < condition.Length; i++)
         {
             char c = condition[i];
+            if (char.IsWhiteSpace(c))
+            {
+                continue;
+            }
+
+            // A term that starts with a literal (2 = a, 'x' <> s, 1 = 1) or holds a blob literal (b = X'01') is the
+            // compiled form's: the callers' readers take the left operand for a column and compare X'…' as text.
+            if ((termStart && StartsWithLiteral(condition, i)) || IsBlobLiteralAt(condition, i))
+            {
+                return true;
+            }
+
+            termStart = c == '(' || IsWordAt(condition, i, "AND") || IsWordAt(condition, i, "OR") || IsWordAt(condition, i, "NOT");
+            if (termStart && c != '(')
+            {
+                while (i + 1 < condition.Length && char.IsLetter(condition[i + 1]))
+                {
+                    i++;
+                }
+
+                continue;
+            }
+
             char close = c switch { '\'' => '\'', '"' => '"', '`' => '`', '[' => ']', _ => '\0' };
             if (close != '\0')
             {
@@ -560,6 +589,14 @@ internal static class SqlScalarExpression
 
         return false;
     }
+
+    private static bool StartsWithLiteral(string text, int at) =>
+        text[at] == '\'' || char.IsAsciiDigit(text[at]) ||
+        (text[at] == '.' && at + 1 < text.Length && char.IsAsciiDigit(text[at + 1]));
+
+    private static bool IsBlobLiteralAt(string text, int at) =>
+        text[at] is 'x' or 'X' && at + 1 < text.Length && text[at + 1] == '\'' &&
+        (at == 0 || !(char.IsLetterOrDigit(text[at - 1]) || text[at - 1] is '_' or '.'));
 
     private static bool IsWordAt(string text, int at, string word) =>
         (at == 0 || !(char.IsLetterOrDigit(text[at - 1]) || text[at - 1] is '_' or '.')) &&
@@ -1027,6 +1064,12 @@ internal static class SqlScalarExpression
             if (c is '[' or '"' or '`')
             {
                 return ReadColumn();
+            }
+
+            if (c is 'x' or 'X' && _pos + 1 < text.Length && text[_pos + 1] == '\'')
+            {
+                _pos++;
+                return new Literal(ReadBlobLiteral());
             }
 
             if (char.IsLetter(c) || c == '_')
@@ -1519,6 +1562,22 @@ internal static class SqlScalarExpression
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// A blob literal, <c>X'0A0B'</c>: an even number of hex digits between the quotes, as SQLite reads it. Anything
+        /// else is refused with SQLite's "unrecognized token"; read as a column, it matched no row.
+        /// </summary>
+        private byte[] ReadBlobLiteral()
+        {
+            int start = _pos - 1;
+            var digits = ReadStringLiteral();
+            if (digits.Length % 2 != 0 || digits.AsSpan().ContainsAnyExcept(HexDigits))
+            {
+                throw new InvalidOperationException($"unrecognized token: \"{text[start.._pos]}\"");
+            }
+
+            return Convert.FromHexString(digits);
         }
 
         private string ReadStringLiteral()
@@ -2991,7 +3050,7 @@ internal static class SqlScalarExpression
                     right = right[..escapeAt];
                 }
 
-                var value = ParseOperand(left);
+                var value = ParseSubject(left);
                 var pattern = ParseOperand(right);
                 var escape = escapeText is null ? null : ParseOperand(escapeText);
                 _needsThisEvaluator |= IsNullLiteral(value) || IsNullLiteral(pattern);
@@ -3012,7 +3071,7 @@ internal static class SqlScalarExpression
                     left = left[..^3].TrimEnd();
                 }
 
-                var value = ParseOperand(left);
+                var value = ParseSubject(left);
                 var pattern = ParseOperand(text[(globAt + 4)..]);
                 _needsThisEvaluator |= IsNullLiteral(value) || IsNullLiteral(pattern);
                 return value is null || pattern is null ? null : new LikeCondition(value, pattern, escape: null, negated, glob: true);
@@ -3056,7 +3115,7 @@ internal static class SqlScalarExpression
                     return truthOperand is null ? null : new TruthValueCondition(truthOperand, kind, negated);
                 }
 
-                var left = ParseOperand(text[..isAt]);
+                var left = ParseSubject(text[..isAt]);
                 var right = ParseOperand(rest);
                 return left is null || right is null ? null : new IsCondition(left, right, negated);
             }
@@ -3064,11 +3123,11 @@ internal static class SqlScalarExpression
             var (op, at) = FindTopLevelSymbolOperator(text);
             if (op is null)
             {
-                var expression = ParseOperand(text);
+                var expression = ParseSubject(text);
                 return expression is null ? null : new TruthCondition(expression);
             }
 
-            var lhs = ParseOperand(text[..at]);
+            var lhs = ParseSubject(text[..at]);
             var rhs = ParseOperand(text[(at + op.Length)..]);
             bool noCase = lhs is Collate { NoCase: true } || rhs is Collate { NoCase: true };
             _needsThisEvaluator |= op == "==" || noCase;
@@ -3099,7 +3158,7 @@ internal static class SqlScalarExpression
                 return null;
             }
 
-            var value = ParseOperand(left);
+            var value = ParseSubject(left);
             var low = ParseOperand(bounds[..andAt]);
             var high = ParseOperand(bounds[(andAt + "AND".Length)..]);
             _needsThisEvaluator = true;
@@ -3134,7 +3193,7 @@ internal static class SqlScalarExpression
                 return null;
             }
 
-            var value = ParseOperand(left);
+            var value = ParseSubject(left);
             var itemTexts = SqlInPredicate.SplitTopLevelComma(list);
             var items = new Node[itemTexts.Count];
             for (int i = 0; i < items.Length; i++)
@@ -3157,7 +3216,20 @@ internal static class SqlScalarExpression
                 return null;
             }
 
-            _needsThisEvaluator |= IsComputed(node);
+            // A blob literal is claimed too: the callers' readers compared the column with the text X'…'.
+            _needsThisEvaluator |= IsComputed(node) || node is Literal { Value: byte[] };
+            return node;
+        }
+
+        /// <summary>
+        /// The operand a condition tests, on the left of its operator. A literal there is claimed: the callers' readers
+        /// take the left operand for a column name, so <c>2 = a</c>, <c>'x' &lt;&gt; s</c> and <c>1 = 1</c> matched no
+        /// row.
+        /// </summary>
+        private Node? ParseSubject(string text)
+        {
+            var node = ParseOperand(text);
+            _needsThisEvaluator |= node is Literal;
             return node;
         }
 

@@ -175,6 +175,16 @@ public partial class EnhancedSqlParser
                     Right = new LiteralNode { Position = _position, Value = true }
                 };
             }
+
+            // SQLite's general IS comparison (x IS y): equality that treats NULL as a value (NULL IS NULL is 1).
+            // A non-keyword right operand (b IS X'FF') was not read at all and refused as trailing content.
+            return new BinaryExpressionNode
+            {
+                Position = _position,
+                Left = left,
+                Operator = isNot ? "IS NOT" : "IS",
+                Right = ParseBitwiseExpression()
+            };
         }
 
         // Check for IN expression
@@ -721,7 +731,9 @@ public partial class EnhancedSqlParser
                 return new LiteralNode { Position = _position, Value = typedValue };
             }
 
-            RecordError($"Invalid {(kind == "N" ? "national character" : kind == "X" ? "binary" : kind)} literal");
+            RecordError(kind == "X"
+                ? $"unrecognized token: \"{typedMatch.Value.Trim()}\""
+                : $"Invalid {(kind == "N" ? "national character" : kind)} literal");
             return new LiteralNode { Position = _position, Value = null };
         }
 

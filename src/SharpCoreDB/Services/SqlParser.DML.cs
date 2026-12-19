@@ -6645,6 +6645,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 double or float => "real",
                 string => "text",
                 bool => "integer",
+                byte[] => "blob",
                 _ => "text"
             }) : null,
             "ABS" => args.Length == 1 ? (object?)(args[0] switch
@@ -7046,21 +7047,24 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             return false;
         }
 
-        // A COLLATE NOCASE operand compares text case-insensitively; the shared comparison decides text vs numeric.
+        // A COLLATE NOCASE operand compares text case-insensitively, and a blob operand compares by its bytes (the
+        // shared comparator does both; SqlParser.AreValuesEqual compared byte[] by its text form, so every blob
+        // equalled every other). Other pairs keep AreValuesEqual's collation-aware equality.
         bool noCase = IsNoCaseOperand(binary.Left) || IsNoCaseOperand(binary.Right);
-        int? collated = noCase && leftValue is not (null or DBNull) && rightValue is not (null or DBNull) &&
-                        SqlScalarExpression.TryCompareCollated(leftValue, rightValue, noCase: true, out var collatedCompare)
-            ? collatedCompare
+        bool blobOperand = leftValue is byte[] || rightValue is byte[];
+        int? compared = (noCase || blobOperand) && leftValue is not (null or DBNull) && rightValue is not (null or DBNull) &&
+                        SqlScalarExpression.TryCompareCollated(leftValue, rightValue, noCase, out var sharedCompare)
+            ? sharedCompare
             : null;
 
         return op switch
         {
-            "=" or "==" => collated is { } equal ? equal == 0 : SqlParser.AreValuesEqual(leftValue, rightValue),
-            "!=" or "<>" => collated is { } notEqual ? notEqual != 0 : !SqlParser.AreValuesEqual(leftValue, rightValue),
-            ">" => (collated ?? CompareValues(leftValue, rightValue)) > 0,
-            ">=" => (collated ?? CompareValues(leftValue, rightValue)) >= 0,
-            "<" => (collated ?? CompareValues(leftValue, rightValue)) < 0,
-            "<=" => (collated ?? CompareValues(leftValue, rightValue)) <= 0,
+            "=" or "==" => compared is { } equal ? equal == 0 : SqlParser.AreValuesEqual(leftValue, rightValue),
+            "!=" or "<>" => compared is { } notEqual ? notEqual != 0 : !SqlParser.AreValuesEqual(leftValue, rightValue),
+            ">" => (compared ?? CompareValues(leftValue, rightValue)) > 0,
+            ">=" => (compared ?? CompareValues(leftValue, rightValue)) >= 0,
+            "<" => (compared ?? CompareValues(leftValue, rightValue)) < 0,
+            "<=" => (compared ?? CompareValues(leftValue, rightValue)) <= 0,
             "LIKE" => leftValue?.ToString() is string ls && rightValue?.ToString() is string rp && SqlLike(ls, rp),
             "NOT LIKE" => !(leftValue?.ToString() is string nls && rightValue?.ToString() is string nrp && SqlLike(nls, nrp)),
             "GLOB" => leftValue?.ToString() is string gs && rightValue?.ToString() is string gp && SqlGlob(gs, gp),
@@ -7076,8 +7080,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             "IS NOT SOME" => leftValue is null or DBNull,
             "IS NONE" => leftValue is null or DBNull,
             "IS NOT NONE" => leftValue is not null and not DBNull,
-            "IS" => SqlParser.AreValuesEqual(leftValue, rightValue),
-            "IS NOT" => !SqlParser.AreValuesEqual(leftValue, rightValue),
+            "IS" => compared is { } isEqual ? isEqual == 0 : SqlParser.AreValuesEqual(leftValue, rightValue),
+            "IS NOT" => compared is { } isNotEqual ? isNotEqual != 0 : !SqlParser.AreValuesEqual(leftValue, rightValue),
             // ANSI SQL: NULL is a value here (NULL IS DISTINCT FROM NULL is false, NULL IS DISTINCT FROM 1 is true).
             "IS DISTINCT FROM" => ValuesDistinct(leftValue, rightValue),
             "IS NOT DISTINCT FROM" => !ValuesDistinct(leftValue, rightValue),
