@@ -3285,6 +3285,11 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             // Make sure buffered writes are durable before touching the key bundle.
             await FlushAsync(cancellationToken).ConfigureAwait(false);
 
+            if (_header.IsAgileFormat)
+            {
+                return RewrapAgilePassword(newPassword);
+            }
+
             var salt = RandomNumberGenerator.GetBytes(ScdbFileHeader.KDF_SALT_SIZE);
             var kek = AesGcmEncryption.DeriveKeyFromPassword(
                 newPassword, salt, _options.EncryptionKeyDerivationIterations);
@@ -3325,6 +3330,72 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         {
             _ioGate.Release();
         }
+    }
+
+    /// <summary>
+    /// Re-wraps the data key of a v3 file under a new password (O(1): blocks are untouched; only the bootstrap
+    /// password wrap and its AAD-covered metadata change, the data-key id stays stable for the frame AAD).
+    /// </summary>
+    private EncryptionRotationResult RewrapAgilePassword(string newPassword)
+    {
+        if (_cryptoBootstrap is null || _dek is null)
+        {
+            return EncryptionRotationResult.Failed(
+                EncryptionRotationOperation.PasswordChanged, "The agile crypto bootstrap is not loaded.");
+        }
+
+        var wraps = _cryptoBootstrap.Wraps.ToList();
+        var index = wraps.FindIndex(static wrap => wrap.Salt.Length > 0 && wrap.WrappedKey.Length > 0);
+        if (index < 0)
+        {
+            return EncryptionRotationResult.Failed(
+                EncryptionRotationOperation.PasswordChanged, "The crypto bootstrap has no password wrap to replace.");
+        }
+
+        var kdfSuite = _options.CryptoPolicy?.WriteKdfSuite ?? KdfSuiteId.Pbkdf2Sha256V1;
+        var replacement = CryptoEnvelope.CreatePasswordWrap(
+            _cryptoBootstrap,
+            newPassword,
+            kdfSuite,
+            _options.EncryptionKeyDerivationIterations,
+            _dek,
+            wraps[index].Recipient);
+        wraps[index] = replacement;
+        var updated = _cryptoBootstrap with { Wraps = wraps };
+        var bytes = updated.Serialize();
+        var previousLength = BinaryPrimitives.ReadUInt32LittleEndian(
+            ReadHeaderBytes(_header, ScdbFileHeader.CRYPTO_BOOTSTRAP_LENGTH_FIELD, 4));
+        if ((uint)bytes.Length > previousLength)
+        {
+            return EncryptionRotationResult.Failed(
+                EncryptionRotationOperation.PasswordChanged,
+                "The new crypto bootstrap no longer fits its reserved area; rotate the key instead.");
+        }
+
+        _fileStream.Position = ScdbFileHeader.CRYPTO_BOOTSTRAP_OFFSET;
+        _fileStream.Write(bytes);
+        if (bytes.Length < previousLength)
+        {
+            _fileStream.Write(new byte[previousLength - bytes.Length]);
+        }
+
+        Span<byte> field = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32LittleEndian(field, (uint)bytes.Length);
+        SetHeaderBytes(ref _header, ScdbFileHeader.CRYPTO_BOOTSTRAP_LENGTH_FIELD, field);
+        Span<byte> checksum = stackalloc byte[CryptoBootstrap.ChecksumSize];
+        SHA256.HashData(bytes, checksum);
+        SetHeaderBytes(ref _header, ScdbFileHeader.CRYPTO_BOOTSTRAP_CHECKSUM_FIELD, checksum);
+        _header.EncryptionKeyId = checked((ushort)(_header.EncryptionKeyId + 1));
+        PersistHeader(_fileStream, ref _header);
+        _cryptoBootstrap = updated;
+        _options.EncryptionPassword = newPassword;
+        return new EncryptionRotationResult
+        {
+            Operation = EncryptionRotationOperation.PasswordChanged,
+            KeyId = _header.EncryptionKeyId,
+            BlocksReEncrypted = 0,
+            Success = true,
+        };
     }
 
     /// <summary>
@@ -3378,7 +3449,12 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 EncryptionKeyDerivationIterations = _options.EncryptionKeyDerivationIterations,
                 WalBufferSizePages = _options.WalBufferSizePages,
                 EnableMemoryMapping = false,
-                CreateImmediately = true
+                CreateImmediately = true,
+                CryptoPolicy = _header.IsAgileFormat
+                    ? (_options.CryptoPolicy ?? CryptoPolicy.Default)
+                        .WithWrite(_cryptoBootstrap?.AeadSuite ?? AeadSuiteId.Aes256GcmV1)
+                        .WithFormatV3()
+                    : _options.CryptoPolicy,
             };
 
             var (newDek, blocksReEncrypted) = await ReEncryptToTempFileAsync(tempPath, tempOptions, cancellationToken).ConfigureAwait(false);
@@ -3409,6 +3485,116 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             TryDeleteFile(tempPath);
             return EncryptionRotationResult.Failed(EncryptionRotationOperation.KeyRotated, ex.Message);
         }
+    }
+
+    /// <summary>
+    /// Migrates this file to <paramref name="targetSuite"/> (issue #767, phase P3): every block is re-encrypted
+    /// into a temp file under a fresh v3 CryptoBootstrap with the target suite, verified by reopening the temp
+    /// file under a target-only policy, then swapped in with the original kept as <c>.backup</c>. The open handle
+    /// is reloaded onto the new file, so callers can keep using the same database instance.
+    /// </summary>
+    internal async Task<CryptoMigrationResult> UpgradeCryptoSuiteAsync(
+        AeadSuiteId targetSuite, CryptoMigrationOptions options, CancellationToken cancellationToken = default)
+    {
+        var currentPolicy = _options.CryptoPolicy ?? CryptoPolicy.Default;
+        var targetPolicy = currentPolicy.WithWrite(targetSuite).WithFormatV3();
+        try
+        {
+            targetPolicy.ValidateWrite(targetSuite, _filePath);
+        }
+        catch (CryptoAgilityException ex)
+        {
+            return CryptoMigrationResult.Fail(targetSuite, ex.Message);
+        }
+
+        if (!_options.EnableEncryption)
+        {
+            return CryptoMigrationResult.Fail(targetSuite, "Suite migration requires an encrypted database.");
+        }
+
+        var tempPath = _filePath + ".migrate.tmp.scdb";
+        var backupPath = _filePath + ".backup.scdb";
+        try
+        {
+            TryDeleteFile(tempPath);
+            if (options.Backup)
+            {
+                if (File.Exists(backupPath))
+                {
+                    File.Delete(backupPath);
+                }
+
+                // Back up the on-disk file as opened (validated by the open itself) before touching it.
+                File.Copy(_filePath, backupPath, overwrite: true);
+            }
+
+            await FlushAsync(cancellationToken).ConfigureAwait(false);
+            options.OnCheckpoint?.Invoke("before-copy");
+            var tempOptions = new DatabaseOptions
+            {
+                StorageMode = StorageMode.SingleFile,
+                PageSize = _options.PageSize,
+                EnableEncryption = true,
+                EncryptionKey = _options.EncryptionKey,
+                EncryptionPassword = _options.EncryptionPassword,
+                EncryptionKeyDerivationIterations = _options.EncryptionKeyDerivationIterations,
+                WalBufferSizePages = _options.WalBufferSizePages,
+                EnableMemoryMapping = false,
+                CreateImmediately = true,
+                CryptoPolicy = targetPolicy,
+            };
+            var (newDek, blocksReEncrypted) = await ReEncryptToTempFileAsync(tempPath, tempOptions, cancellationToken)
+                .ConfigureAwait(false);
+            if (newDek is null)
+            {
+                return CryptoMigrationResult.Fail(targetSuite, "Failed to resolve the migrated data-encryption-key.");
+            }
+
+            options.OnCheckpoint?.Invoke("after-copy");
+            if (options.Verify && !VerifyMigratedFile(tempPath, targetSuite))
+            {
+                TryDeleteFile(tempPath);
+                return CryptoMigrationResult.Fail(targetSuite, "The migrated file did not verify under the target suite.");
+            }
+
+            options.OnCheckpoint?.Invoke("after-verify");
+            options.OnCheckpoint?.Invoke("before-swap");
+            await SwapInRotatedFileAsync(
+                tempPath,
+                backupPath,
+                newDek,
+                _options.EncryptionKey,
+                _options.EncryptionPassword,
+                keepBackup: false).ConfigureAwait(false);
+            _options.CryptoPolicy = targetPolicy;
+            options.OnCheckpoint?.Invoke("after-swap");
+            _ = blocksReEncrypted;
+            return CryptoMigrationResult.Ok(targetSuite, options.Backup ? backupPath : null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException
+            or InvalidOperationException or CryptoAgilityException)
+        {
+            TryDeleteFile(tempPath);
+            return CryptoMigrationResult.Fail(targetSuite, ex.Message);
+        }
+    }
+
+    private bool VerifyMigratedFile(string tempPath, AeadSuiteId targetSuite)
+    {
+        var verifyOptions = new DatabaseOptions
+        {
+            StorageMode = StorageMode.SingleFile,
+            PageSize = _options.PageSize,
+            EnableEncryption = true,
+            EncryptionKey = _options.EncryptionKey is null ? null : [.. _options.EncryptionKey],
+            EncryptionPassword = _options.EncryptionPassword,
+            EncryptionKeyDerivationIterations = _options.EncryptionKeyDerivationIterations,
+            EnableMemoryMapping = false,
+            IsReadOnly = true,
+            CryptoPolicy = CryptoPolicy.For(targetSuite).WithFormatV3(),
+        };
+        using var verify = SingleFileStorageProvider.Open(tempPath, verifyOptions);
+        return verify.GetCryptoInfo().ActiveAead == targetSuite;
     }
 
     private static void TryDeleteFile(string path)
@@ -3447,20 +3633,27 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
     }
 
     private async Task SwapInRotatedFileAsync(
-        string tempPath, string backupPath, byte[] newDek, byte[]? newKey, string? newPassword)
+        string tempPath, string backupPath, byte[] newDek, byte[]? newKey, string? newPassword, bool keepBackup = true)
     {
         // Swap files (Issue #343 pattern: direct field assignment, no reflection).
         _memoryMappedFile?.Dispose();
         await _fileStream.FlushAsync(CancellationToken.None).ConfigureAwait(false);
         _fileStream.Close();
 
-        if (File.Exists(backupPath))
+        if (keepBackup)
         {
-            File.Delete(backupPath);
-        }
+            if (File.Exists(backupPath))
+            {
+                File.Delete(backupPath);
+            }
 
-        File.Move(_filePath, backupPath);
-        File.Move(tempPath, _filePath);
+            File.Move(_filePath, backupPath);
+            File.Move(tempPath, _filePath);
+        }
+        else
+        {
+            File.Move(tempPath, _filePath, overwrite: true);
+        }
 
         var newFileStream = new FileStream(
             _filePath,
@@ -3484,6 +3677,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
 
         SwapFileStream(newFileStream, newMmf);
         _header = LoadHeader(newFileStream);
+        _cryptoBootstrap = _header.IsAgileFormat ? LoadAgileBootstrap(newFileStream, _header) : null;
 
         _encryption?.Dispose();
         _encryption = CreateContentCipher(_header, newDek, _cryptoBootstrap);

@@ -96,7 +96,23 @@ public partial class DatabaseFactory(IServiceProvider services)
     {
         var config = options.DatabaseConfig ?? DatabaseConfig.Default;
         options.DatabaseConfig = config;
-        return new Database(services, dbPath, masterPassword, options.IsReadOnly, config);
+        DatabaseCryptoPolicyScope.Set(options.CryptoPolicy);
+        try
+        {
+            if (!options.IsReadOnly && options.CryptoPolicy.UseFormatV3 &&
+                !File.Exists(Path.Combine(Path.GetFullPath(dbPath), ".crypto")))
+            {
+                Directory.CreateDirectory(dbPath);
+                Services.Cryptography.CryptoMigrationRunner.WriteDirectoryBootstrap(
+                    dbPath, masterPassword, options.CryptoPolicy);
+            }
+
+            return new Database(services, dbPath, masterPassword, options.IsReadOnly, config);
+        }
+        finally
+        {
+            DatabaseCryptoPolicyScope.Set(null);
+        }
     }
 
     private static IDatabase CreateSingleFileDatabase(
@@ -2521,6 +2537,23 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// <param name="oldName">Current table name.</param>
     /// <param name="newName">New table name.</param>
     /// <param name="table">The live table.</param>
+    /// <summary>Migrates this single-file database to <paramref name="targetSuite"/> crash-safely (issue #767).</summary>
+    /// <param name="targetSuite">The target AEAD suite.</param>
+    /// <param name="options">Migration options.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The migration result.</returns>
+    public Task<Services.Cryptography.CryptoMigrationResult> UpgradeCryptoSuiteAsync(
+        Services.Cryptography.AeadSuiteId targetSuite,
+        Services.Cryptography.CryptoMigrationOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        _storageProvider is Storage.SingleFileStorageProvider single
+            ? single.UpgradeCryptoSuiteAsync(
+                targetSuite,
+                options ?? new Services.Cryptography.CryptoMigrationOptions(),
+                cancellationToken)
+            : Task.FromResult(Services.Cryptography.CryptoMigrationResult.Fail(
+                targetSuite, "This storage provider does not support crypto suite migration."));
+
     /// <summary>Gets the cryptographic-agility information of this single-file database (issue #767).</summary>
     /// <returns>The crypto information of the database.</returns>
     public Services.Cryptography.CryptoInfo GetCryptoInfo() =>

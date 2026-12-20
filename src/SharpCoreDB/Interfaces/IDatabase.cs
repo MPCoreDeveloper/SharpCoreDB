@@ -26,6 +26,25 @@ public interface IDatabase : IAsyncDisposable
         : throw new NotSupportedException("This database implementation does not expose crypto information.");
 
     /// <summary>
+    /// Migrates this database to <paramref name="targetSuite"/> crash-safely (issue #767, phase P3): the database
+    /// is logically copied into a sibling temp database protected by the target suite, verified by reopening it
+    /// under the target policy, and swapped in atomically with the original kept as <c>.backup</c>.
+    /// </summary>
+    /// <param name="targetSuite">The AEAD suite to migrate to.</param>
+    /// <param name="options">Migration options (backup, verify, checkpoint callback).</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The migration result.</returns>
+    Task<SharpCoreDB.Services.Cryptography.CryptoMigrationResult> UpgradeCryptoSuiteAsync(
+        SharpCoreDB.Services.Cryptography.AeadSuiteId targetSuite,
+        SharpCoreDB.Services.Cryptography.CryptoMigrationOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        this is SharpCoreDB.Database database
+            ? database.UpgradeCryptoSuiteAsync(targetSuite, options, cancellationToken)
+            : this is SharpCoreDB.SingleFileDatabase singleFile
+                ? singleFile.UpgradeCryptoSuiteAsync(targetSuite, options, cancellationToken)
+                : throw new NotSupportedException("This database implementation does not support crypto suite migration.");
+
+    /// <summary>
     /// Initializes the database with a master password.
     /// </summary>
     /// <param name="dbPath">The database path.</param>

@@ -8,6 +8,7 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
+using SharpCoreDB.Services.Cryptography;
 using SharpCoreDB.Storage;
 
 /// <summary>
@@ -135,6 +136,12 @@ public partial class DatabaseFactory
         DatabaseConfig? config)
     {
         var fullPath = Path.GetFullPath(dbPath);
+        var cryptoFile = Path.Combine(fullPath, ".crypto");
+        if (File.Exists(cryptoFile))
+        {
+            return RewrapDirectoryBootstrap(cryptoFile, currentPassword, newPassword, options);
+        }
+
         var tempPath = fullPath + ".reencrypt-" + Guid.NewGuid().ToString("N");
         var backupPath = fullPath + ".reencrypt-old-" + Guid.NewGuid().ToString("N");
 
@@ -181,6 +188,55 @@ public partial class DatabaseFactory
             return EncryptionRotationResult.Failed(
                 EncryptionRotationOperation.PasswordChanged,
                 exception.Message);
+        }
+    }
+
+    /// <summary>
+    /// O(1) password change for a directory with a <c>.crypto</c> bootstrap (issue #767): re-wraps the same DEK
+    /// under the new password; the data files are untouched.
+    /// </summary>
+    private static EncryptionRotationResult RewrapDirectoryBootstrap(
+        string cryptoFile, string currentPassword, string newPassword, DatabaseOptions options)
+    {
+        try
+        {
+            var bootstrap = CryptoBootstrap.Parse(File.ReadAllBytes(cryptoFile));
+            var wraps = bootstrap.Wraps.ToList();
+            var index = wraps.FindIndex(static wrap => wrap.Salt.Length > 0 && wrap.WrappedKey.Length > 0);
+            if (index < 0)
+            {
+                return EncryptionRotationResult.Failed(
+                    EncryptionRotationOperation.PasswordChanged, "The .crypto bootstrap has no password wrap.");
+            }
+
+            var dek = CryptoEnvelope.UnwrapPasswordWrap(bootstrap, wraps[index], currentPassword);
+            try
+            {
+                wraps[index] = CryptoEnvelope.CreatePasswordWrap(
+                    bootstrap,
+                    newPassword,
+                    bootstrap.KdfSuite,
+                    options.EncryptionKeyDerivationIterations,
+                    dek,
+                    wraps[index].Recipient);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(dek);
+            }
+
+            File.WriteAllBytes(cryptoFile, (bootstrap with { Wraps = wraps }).Serialize());
+            return new EncryptionRotationResult
+            {
+                Operation = EncryptionRotationOperation.PasswordChanged,
+                BlocksReEncrypted = 0,
+                Success = true,
+            };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException
+            or InvalidDataException or CryptoAgilityException)
+        {
+            return EncryptionRotationResult.Failed(EncryptionRotationOperation.PasswordChanged, ex.Message);
         }
     }
 

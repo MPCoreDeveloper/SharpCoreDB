@@ -134,4 +134,46 @@ public sealed class CryptoAgilityV3PolicyTests : IDisposable
             () => _factory.CreateWithOptions(_path, "Wrong-Password-123!", Options(policy, "Wrong-Password-123!")));
         Assert.Contains("password", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public async Task V3PasswordFile_ChangePasswordRewrapsOnly_BumpsKeyId_AndKeepsDataBlocksIdentical()
+    {
+        var policy = CryptoPolicy.For(AeadSuiteId.Aes256GcmV1).WithFormatV3();
+        Seed("Old-Password-123!", Options(policy, "Old-Password-123!"));
+
+        var before = File.ReadAllBytes(_path);
+        var walOffset = (int)BitConverter.ToUInt64(before, 0x40);
+        var beforeData = before[walOffset..];
+
+        var db = (IDatabase)_factory.CreateWithOptions(_path, "Old-Password-123!", Options(policy, "Old-Password-123!"));
+        EncryptionRotationResult result;
+        try
+        {
+            result = await db.ChangeEncryptionPasswordAsync("New-Password-456!");
+        }
+        finally
+        {
+            (db as IDisposable)?.Dispose();
+        }
+
+        Assert.True(result.Success);
+        Assert.Equal(2, result.KeyId);
+        Assert.Equal(0, result.BlocksReEncrypted);
+        var after = File.ReadAllBytes(_path);
+        Assert.Equal(beforeData, after[walOffset..]);
+
+        var reopened = (IDatabase)_factory.CreateWithOptions(_path, "New-Password-456!", Options(policy, "New-Password-456!"));
+        try
+        {
+            Assert.Single(reopened.ExecuteQuery("SELECT * FROM Secrets"));
+            Assert.Equal(3, reopened.GetCryptoInfo().FormatVersion);
+        }
+        finally
+        {
+            (reopened as IDisposable)?.Dispose();
+        }
+
+        Assert.Throws<InvalidOperationException>(
+            () => _factory.CreateWithOptions(_path, "Old-Password-123!", Options(policy, "Old-Password-123!")));
+    }
 }
