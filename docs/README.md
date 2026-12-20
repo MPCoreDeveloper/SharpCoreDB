@@ -8,6 +8,7 @@ This folder contains the maintained documentation set for SharpCoreDB (`v2.3.15`
 - `manual/performance.md` — **Performance Guide** — when SharpCoreDB is fastest, with measured v2.0 numbers and code examples
 - `INDEX.md` - Canonical documentation index.
 - `FEATURE_MATRIX.md` - Consolidated feature coverage by package.
+- `../CONFORMANCE.md` - Declared ANSI SQL conformance profile (Core areas + optional packages, gated by `ConformanceProfileTests`).
 - `PROJECT_STATUS.md` - Current project status and upcoming roadmap TODOs.
 - `CHANGELOG.md` - Release notes and notable behavior changes.
 - `../README.md` - Product overview and quick start.
