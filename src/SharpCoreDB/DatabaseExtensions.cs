@@ -1322,6 +1322,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     public void ExecuteSQL(string sql, Dictionary<string, object?> parameters)
     {
+        // Transaction statements (BEGIN / START TRANSACTION / COMMIT / ROLLBACK) drive the transaction engine directly:
+        // they are not DDL/DML, and routing them through the parser ended in "Unsupported SQL statement: BEGIN".
+        if (SqlTransactionStatement.TryExecute(sql, this))
+        {
+            return;
+        }
+
         // PERF: case-insensitive span checks — the previous sql.Trim().ToUpperInvariant() allocated an
         // upper-cased copy of the whole statement on every single-file ExecuteSQL (144 B for a no-op).
         ReadOnlySpan<char> sqlSpan = sql.AsSpan().Trim();
