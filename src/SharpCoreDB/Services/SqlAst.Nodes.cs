@@ -689,11 +689,12 @@ public enum SetOperationType
     /// <summary>INTERSECT — rows present in both arms.</summary>
     Intersect,
 
-    /// <summary>INTERSECT ALL — multiset intersection (minimum multiplicity per row).</summary>
-    IntersectAll,
-
     /// <summary>EXCEPT — rows in left arm but not in right arm.</summary>
     Except,
+
+    /// <summary>INTERSECT ALL — multiset intersection (minimum multiplicity per row).</summary>
+    /// <remarks>Declared after <see cref="Except"/> so the members shipped in 2.3.14 keep their numeric values.</remarks>
+    IntersectAll,
 
     /// <summary>EXCEPT ALL — multiset difference (left multiplicity minus right multiplicity).</summary>
     ExceptAll,

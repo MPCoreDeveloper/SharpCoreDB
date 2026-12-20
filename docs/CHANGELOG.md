@@ -279,6 +279,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **ApiCompat breaks in the 2.3.15 line (pack job on master):** `SetOperationType.IntersectAll` was declared before
+  `Except`, shifting the shipped `Except` value from 3 to 4 — the new members now follow `Except`, so the 2.3.14 values
+  stand. `ViewDefinition` (Phase 4b) widened its record primary constructor to five parameters, which removed the
+  shipped `ViewDefinition(string, string, bool)` constructor and its three-argument `Deconstruct` from the metadata;
+  `Columns` and `WithCheckOption` are init-only properties now with a five-argument secondary constructor, so the
+  2.3.14 constructor and `Deconstruct` are back. Pinned by `PublicApiCompatibilityTests`.
 - **Triggers are per database now — no longer one static process-wide registry — and they persist with the schema
   (issue #785).** `SqlParser._triggers` was `static`, keyed by trigger name, and `FireTriggers` matched on table name,
   timing and event only, so in a process with more than one database open a trigger created in database A fired on
