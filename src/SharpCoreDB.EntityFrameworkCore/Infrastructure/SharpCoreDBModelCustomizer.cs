@@ -73,5 +73,81 @@ public sealed class SharpCoreDBModelCustomizer(ModelCustomizerDependencies depen
                 }
             }
         }
+
+        ApplyTemporalPeriods(modelBuilder);
+    }
+
+    /// <summary>
+    /// Completes the period mapping declared with <c>HasPeriodStart()</c>/<c>HasPeriodEnd()</c> (issue #802): both
+    /// columns are required as a pair, must be a date/time type outside the primary key, and are configured as
+    /// database-generated and read-only — a value the user assigns is never sent in INSERT/UPDATE.
+    /// </summary>
+    private static void ApplyTemporalPeriods(ModelBuilder modelBuilder)
+    {
+        foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+        {
+            IMutableProperty? start = null;
+            IMutableProperty? end = null;
+            foreach (var property in entityType.GetProperties())
+            {
+                switch (property.FindAnnotation(SharpCoreDBTemporalPropertyExtensions.PeriodAnnotation)?.Value as string)
+                {
+                    case SharpCoreDBTemporalPropertyExtensions.PeriodStart:
+                        start = property;
+                        break;
+                    case SharpCoreDBTemporalPropertyExtensions.PeriodEnd:
+                        end = property;
+                        break;
+                }
+            }
+
+            if (start is null && end is null)
+            {
+                continue;
+            }
+
+            if (start is null || end is null)
+            {
+                throw new InvalidOperationException(
+                    $"The temporal entity '{entityType.DisplayName()}' must map both period columns: call " +
+                    "HasPeriodStart() on one property and HasPeriodEnd() on another.");
+            }
+
+            ValidatePeriodProperty(entityType, start);
+            ValidatePeriodProperty(entityType, end);
+            if (start == end)
+            {
+                throw new InvalidOperationException(
+                    $"The temporal entity '{entityType.DisplayName()}' maps the same property as start and end period.");
+            }
+
+            entityType.SetAnnotation(SharpCoreDBTemporalPropertyExtensions.TemporalAnnotation, true);
+
+            var entityBuilder = modelBuilder.Entity(entityType.ClrType);
+            foreach (var property in new[] { start, end })
+            {
+                var propertyBuilder = entityBuilder.Property(property.Name);
+                propertyBuilder.ValueGeneratedOnAddOrUpdate();
+                propertyBuilder.Metadata.SetBeforeSaveBehavior(PropertySaveBehavior.Ignore);
+                propertyBuilder.Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore);
+            }
+        }
+    }
+
+    private static void ValidatePeriodProperty(IReadOnlyEntityType entityType, IReadOnlyProperty property)
+    {
+        var clrType = Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType;
+        if (clrType != typeof(DateTime) && clrType != typeof(DateTimeOffset))
+        {
+            throw new InvalidOperationException(
+                $"The period column '{entityType.DisplayName()}.{property.Name}' must be a DateTime or " +
+                $"DateTimeOffset, not {property.ClrType.Name}.");
+        }
+
+        if (property.IsPrimaryKey())
+        {
+            throw new InvalidOperationException(
+                $"The period column '{entityType.DisplayName()}.{property.Name}' cannot be part of the primary key.");
+        }
     }
 }
