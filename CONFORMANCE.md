@@ -24,7 +24,7 @@ Status: `Supported` (implemented and pinned) · `Partial` (implemented subset, p
 | D8 | ALTER TABLE defaults and constraints (SET/DROP DEFAULT, ADD/DROP CONSTRAINT) | Supported | AnsiPhase4cTests, AnsiPhase4dTests |
 | D9 | View column lists | Supported | AnsiPhase4bTests |
 | D10 | WITH [LOCAL\|CASCADED] CHECK OPTION | Supported | AnsiPhase4bTests |
-| D11 | Schemas (CREATE/DROP SCHEMA, schema-qualified names) | Not supported | — |
+| D11 | Schemas (CREATE/DROP SCHEMA, schema-qualified names) | Supported | AnsiPhase4iTests |
 | D12 | Sequence objects (CREATE/DROP SEQUENCE, NEXT VALUE FOR) | Supported | AnsiPhase4fTests |
 | D13 | INSERT DEFAULT VALUES and ON CONFLICT upserts | Supported | AnsiPhase4aTests, OnConflictUpsertTests |
 | E | Transaction statements through SQL (BEGIN/START TRANSACTION, COMMIT, ROLLBACK, SET TRANSACTION ISOLATION LEVEL) | Supported | AnsiPhase5Tests |
@@ -52,7 +52,5 @@ The Core areas marked `Not supported` above are the remaining Core gaps of this 
 - **D1 — FK enforcement.** Foreign keys are parsed and stored on both layouts, but an orphan `INSERT` and the
   referential actions (`ON DELETE`/`ON UPDATE` CASCADE, RESTRICT, SET NULL, SET DEFAULT) are not enforced yet, and
   `DEFERRABLE` is accepted without a deferred check.
-- **D11 — Schemas.** `CREATE SCHEMA` / `DROP SCHEMA` are not implemented; a schema-qualified name such as `s1.x` does
-  not resolve in UPDATE/DELETE (CREATE TABLE / INSERT / SELECT accept the dotted table name as-is).
 - **E2 — Savepoints.** Neither storage engine has nested-transaction or undo-log machinery; `SAVEPOINT`,
   `RELEASE SAVEPOINT` and `ROLLBACK TO SAVEPOINT` raise `NotSupportedException` naming that limitation.

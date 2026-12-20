@@ -42,6 +42,12 @@ public sealed class DatabaseCatalogDto
     public List<PersistedSequenceDto>? Sequences { get; set; }
 
     /// <summary>
+    /// Gets or sets the schemas registered with <c>CREATE SCHEMA</c> (issue #789, item D11). The built-in schemas
+    /// (<c>public</c>, <c>information_schema</c>, <c>pg_catalog</c>) are implicit and never listed here.
+    /// </summary>
+    public List<string>? Schemas { get; set; }
+
+    /// <summary>
     /// Gets or sets the table-level <c>CHECK</c> expressions per table, keyed by table name. Only single-file storage
     /// needs this: its table directory has a per-column slot for a column CHECK but none for a table constraint.
     /// </summary>

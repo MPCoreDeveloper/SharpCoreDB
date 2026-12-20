@@ -161,3 +161,20 @@ SELECT * FROM users WHERE name = 'ADA' COLLATE NOCASE;  -- matches 'ada'
 - `db.AddColumn`, `db.DropColumn`, `db.RenameColumn`
 - `db.GetTableMetadata(name)` for column/index introspection
 - `db.GetTables()` enumerates the catalog
+
+## 4.6 Schemas
+
+```sql
+CREATE SCHEMA sales;
+CREATE TABLE sales.orders (id INTEGER PRIMARY KEY, total REAL);
+INSERT INTO sales.orders (id, total) VALUES (1, 10.0);
+SELECT id, total FROM sales.orders;
+DROP SCHEMA sales CASCADE;
+```
+
+`CREATE SCHEMA [IF NOT EXISTS] name [AUTHORIZATION owner]` registers a schema; `DROP SCHEMA [IF EXISTS] name
+[CASCADE|RESTRICT]` removes it — `RESTRICT` (and the default) refuses while the schema has tables, `CASCADE` drops
+them first. A schema is the namespace prefix of the table name: `s1.t` is a table in schema `s1` and works in
+`CREATE TABLE`, `INSERT`, `SELECT`, `UPDATE`, `DELETE`, `DROP TABLE`, `information_schema.tables` (which reports
+`table_schema` and bare `table_name`) and `information_schema.schemata` (which lists the created schemas beside
+`public`, `information_schema` and `pg_catalog`). The registry persists with the catalog on both storage layouts.

@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ANSI SQL Phase 4i: schemas — `CREATE SCHEMA`, `DROP SCHEMA`, schema-qualified names (issue #789, item D11).**
+  - `CREATE SCHEMA [IF NOT EXISTS] name [AUTHORIZATION owner]` registers a schema; `DROP SCHEMA [IF EXISTS] name
+    [CASCADE|RESTRICT]` removes it — RESTRICT (the default) refuses a non-empty schema and CASCADE drops its tables
+    (through single-file storage's own drop path there, so a `.scdb` file is never the deletion target).
+  - Schema-qualified table names `s1.t` now work through UPDATE and DELETE as well as CREATE TABLE, INSERT, SELECT and
+    DROP TABLE on both layouts; `information_schema.schemata` lists the created schemas and
+    `information_schema.tables` splits a qualified name into `table_schema` + `table_name`.
+  - The schema registry persists with the catalog on both layouts (`DatabaseCatalogDto.Schemas`, restored by
+    `CatalogSnapshot`), so a reopened database keeps its schemas.
+  - `AnsiPhase4iTests`: three statement sets, reopen persistence and the error cases on both storages (10/10).
+  - `CONFORMANCE.md` updated: D11 moves from "Not supported" to "Supported" — D1 (FK enforcement) and E2 (savepoints)
+    remain the open Core gaps.
 - **ANSI SQL Phase 6: declared conformance profile in `CONFORMANCE.md` (issue #789).**
   - `CONFORMANCE.md` declares the target profile: ISO/IEC 9075:2023 Core, sectioned like the issue #789 audit (A–E),
     with a status (`Supported` / `Partial` / `Not supported`) and the pinning test classes per area — plus a closed

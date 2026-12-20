@@ -1458,6 +1458,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// </summary>
     private const string SingleFileIdentifierPattern = @"""[^""]*""|\[[^\]]*\]|`[^`]*`|'[^']*'|\w+";
 
+    /// <summary>
+    /// A table name that may carry a schema qualifier (<c>s1.x</c> — issue #789, item D11): the bare identifier
+    /// pattern plus an optional <c>.name</c> part.
+    /// </summary>
+    private const string SingleFileQualifiedNamePattern = SingleFileIdentifierPattern + @"(?:\.\w+)?";
+
+
     /// <summary>Strips the quoting from a token matched by <see cref="SingleFileIdentifierPattern"/>.</summary>
     /// <param name="token">The matched identifier token.</param>
     /// <returns>The bare name.</returns>
@@ -1520,7 +1527,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ✅ Support IF NOT EXISTS and quoted table names (e.g. "__SharpMigrations"); a quoted name may hold spaces.
         var ifNotExistsRegex = new Regex(
-            @"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(" + SingleFileIdentifierPattern + @")\s*\((.*)\)",
+            @"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(" + SingleFileQualifiedNamePattern + @")\s*\((.*)\)",
             RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
 
         var match = ifNotExistsRegex.Match(sql);
@@ -2045,9 +2052,22 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var isSequence = trimmedSql.StartsWith("CREATE SEQUENCE", StringComparison.OrdinalIgnoreCase)
             || trimmedSql.StartsWith("DROP SEQUENCE", StringComparison.OrdinalIgnoreCase);
 
-        if (!isView && !isProcedure && !isTrigger && !isVectorIndex && !isSequence)
+        // A schema is the same kind of catalog object: persisted right after the statement so a reopened handle
+        // lists it in information_schema.schemata.
+        var isSchema = trimmedSql.StartsWith("CREATE SCHEMA", StringComparison.OrdinalIgnoreCase)
+            || trimmedSql.StartsWith("DROP SCHEMA", StringComparison.OrdinalIgnoreCase);
+
+        if (!isView && !isProcedure && !isTrigger && !isVectorIndex && !isSequence && !isSchema)
         {
             return false;
+        }
+
+        // DROP SCHEMA … CASCADE drops the schema's tables first: the parser's DROP TABLE deletes a directory-mode
+        // data file, while a single-file table lives inside the database file — it must go through this layout's
+        // own drop path, or the cascade would try to delete the .scdb file itself.
+        if (isSchema && trimmedSql.StartsWith("DROP SCHEMA", StringComparison.OrdinalIgnoreCase))
+        {
+            DropSingleFileSchemaTables(sql);
         }
 
         ExecuteDMLInternal(sql, null);
@@ -2062,6 +2082,36 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Drops the single-file tables under the schema named by a <c>DROP SCHEMA … CASCADE</c> statement, before the
+    /// parser removes the schema itself (see <see cref="ExecuteCatalogDdl"/>).
+    /// </summary>
+    /// <param name="sql">The DROP SCHEMA statement as written.</param>
+    private void DropSingleFileSchemaTables(string sql)
+    {
+        var tokens = Services.SqlStatementTokenizer.Tokenize(sql);
+        int index = 2;
+        if (index + 1 < tokens.Count && tokens[index].Equals("IF", StringComparison.OrdinalIgnoreCase)
+            && tokens[index + 1].Equals("EXISTS", StringComparison.OrdinalIgnoreCase))
+        {
+            index += 2;
+        }
+
+        if (index >= tokens.Count ||
+            !tokens.Exists(static token => token.Equals("CASCADE", StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        var schema = tokens[index].Trim('"', '`', '[', ']');
+        List<string> tableNames = [.. _tables.Keys.Where(key =>
+            key.StartsWith(schema + ".", StringComparison.OrdinalIgnoreCase))];
+        foreach (var tableName in tableNames)
+        {
+            ExecuteDropTableInternal($"DROP TABLE {tableName}");
+        }
     }
 
     /// <summary>
@@ -2121,13 +2171,14 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         _catalog.SetProcedures(captured.Procedures ?? []);
         _catalog.SetTriggers(captured.Triggers ?? []);
         _catalog.SetSequences(captured.Sequences ?? []);
+        _catalog.SetSchemas(captured.Schemas ?? []);
         _catalog.Save();
     }
     private void ExecuteDropTableInternal(string sql)
     {
         // Support both quoted and unquoted table names: DROP TABLE IF EXISTS "users_tracking", "my table"
         var regex = new Regex(
-            @"DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(" + SingleFileIdentifierPattern + ")",
+            @"DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(" + SingleFileQualifiedNamePattern + ")",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
         var match = regex.Match(sql);

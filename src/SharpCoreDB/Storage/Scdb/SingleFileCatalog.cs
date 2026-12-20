@@ -345,6 +345,16 @@ internal sealed class SingleFileCatalog
         this._document.Sequences = list.Count == 0 ? null : list;
     }
 
+    /// <summary>Replaces the persisted schemas (created with <c>CREATE SCHEMA</c>).</summary>
+    /// <param name="schemas">The schema names, in name order.</param>
+    internal void SetSchemas(IEnumerable<string> schemas)
+    {
+        ArgumentNullException.ThrowIfNull(schemas);
+
+        List<string> list = [.. schemas];
+        this._document.Schemas = list.Count == 0 ? null : list;
+    }
+
     /// <summary>Gets the computed-column expressions persisted for a table.</summary>
     /// <param name="tableName">The table name.</param>
     /// <returns>The expressions, parallel to the table's columns; empty when none are declared.</returns>
@@ -430,6 +440,7 @@ internal sealed class SingleFileCatalog
             (this._document.Views?.Count ?? 0) > 0 ||
             (this._document.Procedures?.Count ?? 0) > 0 ||
             (this._document.Sequences?.Count ?? 0) > 0 ||
+            (this._document.Schemas?.Count ?? 0) > 0 ||
             (this._document.TableChecks?.Count ?? 0) > 0 ||
             (this._document.TableCheckNames?.Count ?? 0) > 0 ||
             (this._document.TableGeneratedColumns?.Count ?? 0) > 0 ||

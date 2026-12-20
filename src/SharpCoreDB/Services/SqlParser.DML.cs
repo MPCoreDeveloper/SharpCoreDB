@@ -35,14 +35,14 @@ public partial class SqlParser
     // The table name is one identifier token: a quoted name — "…", […], `…`, '…' — may hold spaces and punctuation
     // (`UPDATE "my table" SET …`), which the old `["'`\[]?(\w+)["'`\]]?` pattern cut at the first space and answered
     // with "Invalid UPDATE syntax" (issue #778). The token is unquoted through SqlIdentifierScanner afterwards.
-    private static readonly Regex UpdateRegex = new(@"UPDATE\s+(""[^""]*""|\[[^\]]*\]|`[^`]*`|'[^']*'|\w+)\s+SET\s+(.*)", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled, TimeSpan.FromSeconds(1));
+    private static readonly Regex UpdateRegex = new(@"UPDATE\s+(""[^""]*""|\[[^\]]*\]|`[^`]*`|'[^']*'|\w+(?:\.\w+)?)\s+SET\s+(.*)", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled, TimeSpan.FromSeconds(1));
 
     // The WHERE clause is OPTIONAL (2026-09-27, session 73): SQLite accepts `DELETE FROM t` and removes every
     // row, and the table layer already reads a null/empty WHERE that way (Table.CRUD.cs — the full-scan filter
     // is `string.IsNullOrEmpty(where) || EvaluateSimpleWhere(...)`). This regex required a WHERE, so the
     // statement threw "Invalid DELETE syntax" instead of deleting all rows.
     // The table name is one identifier token, quoted or bare, like UpdateRegex (issue #778).
-    private static readonly Regex DeleteRegex = new(@"DELETE\s+FROM\s+(""[^""]*""|\[[^\]]*\]|`[^`]*`|'[^']*'|\w+)(?:\s+WHERE\s+(.*))?", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled, TimeSpan.FromSeconds(1));
+    private static readonly Regex DeleteRegex = new(@"DELETE\s+FROM\s+(""[^""]*""|\[[^\]]*\]|`[^`]*`|'[^']*'|\w+(?:\.\w+)?)(?:\s+WHERE\s+(.*))?", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled, TimeSpan.FromSeconds(1));
 
     /// <summary>
     /// v2: Pre-compiled regex used to detect subqueries in SELECT routing.
@@ -365,6 +365,14 @@ public partial class SqlParser
 
             case (SqlConstants.CREATE, "SEQUENCE") when parts.Length > 2:
                 ExecuteCreateSequence(sql);
+                break;
+
+            case (SqlConstants.CREATE, "SCHEMA") when parts.Length > 2:
+                ExecuteCreateSchema(sql);
+                break;
+
+            case ("DROP", "SCHEMA") when parts.Length > 2:
+                ExecuteDropSchema(sql, wal);
                 break;
 
             case ("DROP", "SEQUENCE") when parts.Length > 2:

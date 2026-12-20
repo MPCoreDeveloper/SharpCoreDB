@@ -225,5 +225,6 @@ public partial class Database
         (catalog.Procedures?.Count ?? 0) > 0 ||
         (catalog.Triggers?.Count ?? 0) > 0 ||
         (catalog.Sequences?.Count ?? 0) > 0 ||
+        (catalog.Schemas?.Count ?? 0) > 0 ||
         (catalog.TableChecks?.Count ?? 0) > 0;
 }
