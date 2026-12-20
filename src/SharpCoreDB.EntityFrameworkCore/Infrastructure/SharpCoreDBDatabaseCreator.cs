@@ -169,22 +169,23 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
                 if (string.IsNullOrEmpty(tableName))
                     continue;
 
-                // Build CREATE TABLE SQL
-                var sql = BuildCreateTableSql(entityType);
-
-                // DEBUG: Log CREATE TABLE
-                try
+                // Build CREATE TABLE SQL (the history table follows when the entity is temporal)
+                foreach (var sql in BuildCreateTableSqls(entityType))
                 {
-                    System.IO.File.AppendAllText("D:\\create_table.log",
-                        $"[{DateTime.Now:HH:mm:ss.fff}] {sql}\n");
-                }
-                catch { /* Intentionally empty */ }
+                    // DEBUG: Log CREATE TABLE
+                    try
+                    {
+                        SharpCoreDBDebugLog.TryAppend("D:\\create_table.log",
+                            $"[{DateTime.Now:HH:mm:ss.fff}] {sql}\n");
+                    }
+                    catch { /* Intentionally empty */ }
 
-                // Execute via the connection
-                if (_connection.DbConnection is SharpCoreDBConnection sharpConnection &&
-                    sharpConnection.DbInstance != null)
-                {
-                    sharpConnection.DbInstance.ExecuteSQL(sql);
+                    // Execute via the connection
+                    if (_connection.DbConnection is SharpCoreDBConnection sharpConnection &&
+                        sharpConnection.DbInstance != null)
+                    {
+                        sharpConnection.DbInstance.ExecuteSQL(sql);
+                    }
                 }
             }
         }
@@ -203,7 +204,7 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
         try
         {
             var path = _connection.DbConnection is SharpCoreDBConnection sc ? sc.DataSource : "unknown";
-            System.IO.File.AppendAllText("D:\\create_table.log",
+            SharpCoreDBDebugLog.TryAppend("D:\\create_table.log",
                 $"[{DateTime.Now:HH:mm:ss.fff}] Creating tables for: {path}\n");
         }
         catch { /* Intentionally empty */ }
@@ -217,22 +218,23 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
                 if (string.IsNullOrEmpty(tableName))
                     continue;
 
-                // Build CREATE TABLE SQL
-                var sql = BuildCreateTableSql(entityType);
-
-                // DEBUG: Log CREATE TABLE
-                try
+                // Build CREATE TABLE SQL (the history table follows when the entity is temporal)
+                foreach (var sql in BuildCreateTableSqls(entityType))
                 {
-                    System.IO.File.AppendAllText("D:\\create_table.log",
-                        $"[{DateTime.Now:HH:mm:ss.fff}] {sql}\n");
-                }
-                catch { /* Intentionally empty */ }
+                    // DEBUG: Log CREATE TABLE
+                    try
+                    {
+                        SharpCoreDBDebugLog.TryAppend("D:\\create_table.log",
+                            $"[{DateTime.Now:HH:mm:ss.fff}] {sql}\n");
+                    }
+                    catch { /* Intentionally empty */ }
 
-                // Execute via the connection
-                if (_connection.DbConnection is SharpCoreDBConnection sharpConnection &&
-                    sharpConnection.DbInstance != null)
-                {
-                    await sharpConnection.DbInstance.ExecuteSQLAsync(sql);
+                    // Execute via the connection
+                    if (_connection.DbConnection is SharpCoreDBConnection sharpConnection &&
+                        sharpConnection.DbInstance != null)
+                    {
+                        await sharpConnection.DbInstance.ExecuteSQLAsync(sql);
+                    }
                 }
             }
         }
@@ -240,6 +242,40 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
         {
             await _connection.CloseAsync();
         }
+    }
+
+    /// <summary>
+    /// The CREATE TABLE statements of one entity: the table itself and — for a temporal entity (period columns mapped
+    /// with <c>HasPeriodStart()</c>/<c>HasPeriodEnd()</c>, issue #802) — its <c>&lt;table&gt;_History</c> table, which
+    /// holds the closed row versions with the same column shape and no key or identity.
+    /// </summary>
+    private IEnumerable<string> BuildCreateTableSqls(IEntityType entityType)
+    {
+        yield return BuildCreateTableSql(entityType);
+
+        if (entityType.FindAnnotation(SharpCoreDBTemporalPropertyExtensions.TemporalAnnotation)?.Value is true)
+        {
+            yield return BuildHistoryTableSql(entityType);
+        }
+    }
+
+    private string BuildHistoryTableSql(IEntityType entityType)
+    {
+        var tableName = entityType.GetTableName();
+        var columns = new List<string>();
+
+        foreach (var property in entityType.GetProperties())
+        {
+            var columnName = property.GetColumnName();
+            var columnType = GetColumnType(property);
+            var collation = GetPropertyCollation(entityType, property);
+            var collationClause = string.IsNullOrWhiteSpace(collation) ? "" : $" COLLATE {collation}";
+
+            // A history row is a copy of a stored row: every value is present, so no key, identity or NOT NULL rule.
+            columns.Add($"{columnName} {columnType}{collationClause}");
+        }
+
+        return $"CREATE TABLE {tableName}{SharpCoreDBTemporalPropertyExtensions.HistoryTableSuffix} ({string.Join(", ", columns)})";
     }
 
     private string BuildCreateTableSql(IEntityType entityType)
@@ -295,6 +331,14 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
 
     private static string GetColumnType(IProperty property)
     {
+        // Period columns of a temporal entity (issue #802) are stored as ISO-like text
+        // ("yyyy-MM-dd HH:mm:ss.fff"): ordered comparisons work as text and EF reads them back as strings for the
+        // DateTime value converter.
+        if (property.FindAnnotation(SharpCoreDBTemporalPropertyExtensions.PeriodAnnotation)?.Value is not null)
+        {
+            return "TEXT";
+        }
+
         var clrType = property.ClrType;
         var underlyingType = Nullable.GetUnderlyingType(clrType) ?? clrType;
 

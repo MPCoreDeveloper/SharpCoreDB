@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Migrations.Operations;
@@ -88,6 +89,60 @@ public class SharpCoreDBMigrationsSqlGenerator : MigrationsSqlGenerator
             {
                 builder.Append(",").AppendLine();
                 PrimaryKeyConstraint(operation.PrimaryKey, model, builder);
+            }
+
+            builder.AppendLine();
+        }
+
+        builder.Append(")");
+        builder.AppendLine(Dependencies.SqlGenerationHelper.StatementTerminator);
+        builder.EndCommand();
+
+        // A temporal entity (issue #802) also needs its history table, with the same column shape and no key.
+        if (IsTemporalTable(operation, model))
+        {
+            GenerateHistoryTable(operation, model, builder);
+        }
+    }
+
+    /// <summary>
+    /// Whether the table a migration operation creates belongs to a temporal entity (<c>HasPeriodStart()</c> /
+    /// <c>HasPeriodEnd()</c>).
+    /// </summary>
+    private static bool IsTemporalTable(CreateTableOperation operation, IModel? model)
+    {
+        if (model is null)
+        {
+            return false;
+        }
+
+        var entityType = model.GetEntityTypes()
+            .FirstOrDefault(candidate => string.Equals(
+                candidate.GetTableName(), operation.Name, StringComparison.OrdinalIgnoreCase));
+        return entityType?.FindAnnotation(SharpCoreDBTemporalPropertyExtensions.TemporalAnnotation)?.Value is true;
+    }
+
+    /// <summary>Generates the <c>CREATE TABLE &lt;name&gt;_History</c> command of a temporal entity.</summary>
+    protected virtual void GenerateHistoryTable(
+        CreateTableOperation operation, IModel? model, MigrationCommandListBuilder builder)
+    {
+        builder
+            .Append("CREATE TABLE ")
+            .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(
+                operation.Name + SharpCoreDBTemporalPropertyExtensions.HistoryTableSuffix, operation.Schema))
+            .Append(" (");
+
+        using (builder.Indent())
+        {
+            for (var i = 0; i < operation.Columns.Count; i++)
+            {
+                if (i > 0)
+                {
+                    builder.Append(",");
+                }
+
+                builder.AppendLine();
+                ColumnDefinition(operation.Columns[i], model, builder);
             }
 
             builder.AppendLine();

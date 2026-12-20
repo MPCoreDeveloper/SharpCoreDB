@@ -53,7 +53,7 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
         if (_connection.DbConnection.State != System.Data.ConnectionState.Open)
             await _connection.OpenAsync(cancellationToken);
 
-        System.IO.File.AppendAllText(@"D:\sfd_batch.log", 
+        SharpCoreDBDebugLog.TryAppend(@"D:\sfd_batch.log", 
             $"[{DateTime.Now:HH:mm:ss.fff}] SaveChangesAsync: Processing {entries.Count} entries\n");
 
         foreach (var entry in entries)
@@ -65,7 +65,7 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
         if (_connection.DbConnection is SharpCoreDBConnection conn)
         {
             var isInTransaction = conn.DbInstance?.IsBatchUpdateActive ?? false;
-            System.IO.File.AppendAllText(@"D:\sfd_batch.log", 
+            SharpCoreDBDebugLog.TryAppend(@"D:\sfd_batch.log", 
                 $"[{DateTime.Now:HH:mm:ss.fff}] SaveChangesAsync: IsInTransaction = {isInTransaction}\n");
             if (!isInTransaction)
             {
@@ -84,6 +84,15 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
         var tableName = entry.EntityType.GetTableName() ?? entry.EntityType.ClrType.Name;
         var state = entry.EntityState;
 
+        // Temporal entities (issue #802): period columns are database-generated — INSERT stamps the new row's
+        // open period, UPDATE/DELETE close the current version into the <table>_History table first.
+        var isTemporal = entry.EntityType.FindAnnotation(SharpCoreDBTemporalPropertyExtensions.TemporalAnnotation)?.Value is true;
+        var periodStart = isTemporal ? FindPeriodProperty(entry.EntityType, SharpCoreDBTemporalPropertyExtensions.PeriodStart) : null;
+        var periodEnd = isTemporal ? FindPeriodProperty(entry.EntityType, SharpCoreDBTemporalPropertyExtensions.PeriodEnd) : null;
+        isTemporal = isTemporal && periodStart is not null && periodEnd is not null;
+        var now = DateTime.UtcNow;
+        var maxPeriodEnd = new DateTime(9999, 12, 31, 23, 59, 59, DateTimeKind.Utc);
+
         if (state == EntityState.Added)
         {
             var cols = new List<string>();
@@ -101,6 +110,15 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
                     continue;
                 }
                 var val = entry.GetCurrentValue(prop);
+                if (isTemporal && prop == periodStart)
+                {
+                    val = FormatPeriodText(now);
+                }
+                else if (isTemporal && prop == periodEnd)
+                {
+                    val = FormatPeriodText(maxPeriodEnd);
+                }
+
                 // ✅ FIX: Remove quotes from column names - SharpCoreDB parser doesn't handle them
                 cols.Add(col);
                 vals.Add(FormatSqlValue(val));
@@ -113,7 +131,7 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
             // DEBUG: Log INSERT SQL
             try
             {
-                System.IO.File.AppendAllText("D:\\ef_dml_provider.log",
+                SharpCoreDBDebugLog.TryAppend("D:\\ef_dml_provider.log",
                     $"[{DateTime.Now:HH:mm:ss.fff}] INSERT: {sql}\n");
             }
             catch { /* Intentionally empty */ }
@@ -136,6 +154,7 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
                 if (rowId > 0)
                     entry.SetStoreGeneratedValue(skippedAutoKeyProp, Convert.ChangeType(rowId, skippedAutoKeyProp.ClrType));
             }
+
         }
         else if (state == EntityState.Modified)
         {
@@ -152,16 +171,29 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
             }
             if (setClauses.Count == 0 || whereClauses.Count == 0) return;
 
+            string? historySql = null;
+            if (isTemporal)
+            {
+                historySql = BuildHistoryInsertSql(conn.DbInstance, entry, tableName, periodStart!, periodEnd!, now);
+                setClauses.Add($"{periodStart!.GetColumnName()} = {FormatPeriodValue(now)}");
+                setClauses.Add($"{periodEnd!.GetColumnName()} = {FormatPeriodValue(maxPeriodEnd)}");
+            }
+
             // ✅ FIX: Remove quotes from table name
             var sql = $"UPDATE {tableName} SET {string.Join(", ", setClauses)} WHERE {string.Join(" AND ", whereClauses)}";
 
             // DEBUG: Log UPDATE SQL
             try
             {
-                System.IO.File.AppendAllText("D:\\ef_dml_provider.log",
+                SharpCoreDBDebugLog.TryAppend("D:\\ef_dml_provider.log",
                     $"[{DateTime.Now:HH:mm:ss.fff}] UPDATE: {sql}\n");
             }
             catch { /* Intentionally empty */ }
+
+            if (historySql is not null)
+            {
+                conn.DbInstance.ExecuteSQL(historySql);
+            }
 
             conn.DbInstance.ExecuteSQL(sql);
         }
@@ -181,14 +213,131 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
             // DEBUG: Log DELETE SQL
             try
             {
-                System.IO.File.AppendAllText("D:\\ef_dml_provider.log",
+                SharpCoreDBDebugLog.TryAppend("D:\\ef_dml_provider.log",
                     $"[{DateTime.Now:HH:mm:ss.fff}] DELETE: {sql}\n");
             }
             catch { /* Intentionally empty */ }
 
+            if (isTemporal)
+            {
+                conn.DbInstance.ExecuteSQL(
+                    BuildHistoryInsertSql(conn.DbInstance, entry, tableName, periodStart!, periodEnd!, now));
+            }
+
             conn.DbInstance.ExecuteSQL(sql);
         }
     }
+
+    private static IProperty? FindPeriodProperty(IEntityType entityType, string period) =>
+        entityType.GetProperties()
+            .FirstOrDefault(property => string.Equals(
+                property.FindAnnotation(SharpCoreDBTemporalPropertyExtensions.PeriodAnnotation)?.Value as string,
+                period,
+                StringComparison.Ordinal));
+
+    /// <summary>
+    /// Builds the INSERT that closes the row's current version into the history table: the original column values
+    /// with the row's original <c>PeriodStart</c> and <c>PeriodEnd</c> = <paramref name="now"/>.
+    /// </summary>
+    private static string BuildHistoryInsertSql(
+        SharpCoreDB.Interfaces.IDatabase database,
+        IUpdateEntry entry,
+        string tableName,
+        IProperty periodStart,
+        IProperty periodEnd,
+        DateTime now)
+    {
+        var cols = new List<string>();
+        var vals = new List<string>();
+        foreach (var prop in entry.EntityType.GetProperties())
+        {
+            cols.Add(prop.GetColumnName());
+            if (prop == periodStart)
+            {
+                var originalStart = ToUtc(entry.GetOriginalValue(prop));
+                if (originalStart is not { Year: > 1 })
+                {
+                    // The tracked entity never carried the database-generated start (e.g. inserted through this
+                    // provider in the same context): read the row's current period start from the table.
+                    originalStart = ReadCurrentPeriodStart(database, entry, tableName, prop);
+                }
+
+                vals.Add(FormatPeriodValue(originalStart is { Year: > 1 } start ? start : now));
+            }
+            else if (prop == periodEnd)
+            {
+                vals.Add(FormatPeriodValue(now));
+            }
+            else
+            {
+                vals.Add(FormatSqlValue(entry.GetOriginalValue(prop)));
+            }
+        }
+
+        return $"INSERT INTO {tableName}{SharpCoreDBTemporalPropertyExtensions.HistoryTableSuffix} " +
+            $"({string.Join(", ", cols)}) VALUES ({string.Join(", ", vals)})";
+    }
+
+    /// <summary>
+    /// Reads the stored <c>PeriodStart</c> of the row the entry refers to, keyed by the original primary-key values.
+    /// </summary>
+    private static DateTime? ReadCurrentPeriodStart(
+        SharpCoreDB.Interfaces.IDatabase database, IUpdateEntry entry, string tableName, IProperty periodStart)
+    {
+        var whereClauses = new List<string>();
+        foreach (var key in entry.EntityType.FindPrimaryKey()?.Properties ?? [])
+        {
+            whereClauses.Add($"{key.GetColumnName()} = {FormatSqlValue(entry.GetOriginalValue(key))}");
+        }
+
+        if (whereClauses.Count == 0)
+        {
+            return null;
+        }
+
+        var sql = $"SELECT {periodStart.GetColumnName()} FROM {tableName} WHERE {string.Join(" AND ", whereClauses)}";
+        try
+        {
+            var rows = database.ExecuteQuery(sql);
+            if (rows.Count == 0 || rows[0].Count == 0)
+            {
+                return null;
+            }
+
+            return ToUtc(rows[0].Values.First());
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private static DateTime? ToUtc(object? value) => value switch
+    {
+        DateTime dt => DateTime.SpecifyKind(dt, dt.Kind == DateTimeKind.Unspecified ? DateTimeKind.Utc : dt.Kind).ToUniversalTime(),
+        DateTimeOffset dto => dto.UtcDateTime,
+        // Period columns are TEXT: a raw ExecuteQuery returns the stored round-trip ISO-8601 text verbatim.
+        string text when DateTime.TryParse(
+            text,
+            System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.RoundtripKind,
+            out var parsed) => DateTime.SpecifyKind(
+                parsed,
+                parsed.Kind == DateTimeKind.Unspecified ? DateTimeKind.Utc : parsed.Kind).ToUniversalTime(),
+        _ => null,
+    };
+
+    /// <summary>
+    /// Formats a UTC period timestamp as the round-trip ISO-8601 text the model's DateTime value converter reads
+    /// and writes. Period columns are TEXT, so the literal is stored verbatim and the lexical order of the stored
+    /// values matches the time order (<c>9999-12-31T23:59:59.0000000Z</c> sorts last).
+    /// </summary>
+    private static string FormatPeriodText(DateTime utc) =>
+        utc.ToUniversalTime().ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string FormatPeriodValue(DateTime utc) => $"'{FormatPeriodText(utc)}'";
+
+
 
     private static bool IsDefaultValue(object? value, Type type)
     {

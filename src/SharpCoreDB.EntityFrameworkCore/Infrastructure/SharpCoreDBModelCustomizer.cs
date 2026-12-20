@@ -73,5 +73,97 @@ public sealed class SharpCoreDBModelCustomizer(ModelCustomizerDependencies depen
                 }
             }
         }
+
+        ApplyTemporalPeriods(modelBuilder);
+    }
+
+    /// <summary>
+    /// Completes the period mapping declared with <c>HasPeriodStart()</c>/<c>HasPeriodEnd()</c> (issue #802): both
+    /// columns are required as a pair, must be a date/time type outside the primary key, and are configured as
+    /// database-generated and read-only — a value the user assigns is never sent in INSERT/UPDATE.
+    /// </summary>
+    private static void ApplyTemporalPeriods(ModelBuilder modelBuilder)
+    {
+        foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+        {
+            var (start, end) = FindPeriodProperties(entityType);
+            if (start is null && end is null)
+            {
+                continue;
+            }
+
+            var (startProperty, endProperty) = RequirePeriodPair(entityType, start, end);
+            entityType.SetAnnotation(SharpCoreDBTemporalPropertyExtensions.TemporalAnnotation, true);
+            ConfigurePeriodProperty(modelBuilder, entityType.ClrType, startProperty.Name);
+            ConfigurePeriodProperty(modelBuilder, entityType.ClrType, endProperty.Name);
+        }
+    }
+
+    private static (IMutableProperty? Start, IMutableProperty? End) FindPeriodProperties(IMutableEntityType entityType)
+    {
+        IMutableProperty? start = null;
+        IMutableProperty? end = null;
+        foreach (var property in entityType.GetProperties())
+        {
+            var period = property.FindAnnotation(SharpCoreDBTemporalPropertyExtensions.PeriodAnnotation)?.Value as string;
+            if (period == SharpCoreDBTemporalPropertyExtensions.PeriodStart)
+            {
+                start = property;
+            }
+            else if (period == SharpCoreDBTemporalPropertyExtensions.PeriodEnd)
+            {
+                end = property;
+            }
+        }
+
+        return (start, end);
+    }
+
+    private static (IMutableProperty Start, IMutableProperty End) RequirePeriodPair(
+        IMutableEntityType entityType,
+        IMutableProperty? start,
+        IMutableProperty? end)
+    {
+        if (start is null || end is null)
+        {
+            throw new InvalidOperationException(
+                $"The temporal entity '{entityType.DisplayName()}' must map both period columns: call " +
+                "HasPeriodStart() on one property and HasPeriodEnd() on another.");
+        }
+
+        ValidatePeriodProperty(entityType, start);
+        ValidatePeriodProperty(entityType, end);
+        if (start == end)
+        {
+            throw new InvalidOperationException(
+                $"The temporal entity '{entityType.DisplayName()}' maps the same property as start and end period.");
+        }
+
+        return (start, end);
+    }
+
+    private static void ConfigurePeriodProperty(ModelBuilder modelBuilder, Type clrType, string propertyName)
+    {
+        var propertyBuilder = modelBuilder.Entity(clrType).Property(propertyName);
+        propertyBuilder.ValueGeneratedOnAddOrUpdate();
+        propertyBuilder.Metadata.SetBeforeSaveBehavior(PropertySaveBehavior.Ignore);
+        propertyBuilder.Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore);
+    }
+
+    private static void ValidatePeriodProperty(IReadOnlyEntityType entityType, IReadOnlyProperty property)
+    {
+        var clrType = Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType;
+        if (clrType != typeof(DateTime) && clrType != typeof(DateTimeOffset))
+        {
+            throw new InvalidOperationException(
+                $"The period column '{entityType.DisplayName()}.{property.Name}' must be a DateTime or " +
+                $"DateTimeOffset, not {property.ClrType.Name}.");
+        }
+
+        if (property.IsPrimaryKey())
+        {
+            throw new InvalidOperationException(
+                $"The period column '{entityType.DisplayName()}.{property.Name}' cannot be part of the primary key.");
+        }
     }
 }

@@ -101,7 +101,7 @@
 | Package | Purpose | Key capabilities in v2.0 |
 |---------|---------|--------------------------|
 | `SharpCoreDB.Data.Provider` | ADO.NET provider | `DbConnection`/`DbCommand`/`DbDataReader`, transactions, parameterized queries; v2.0 provider fast paths (span-based detection, `OPTIONALLY` check) |
-| `SharpCoreDB.EntityFrameworkCore` | EF Core provider | Provider services, query translation, Guid/ULID keyed entities, reliable two-query relationship materialization |
+| `SharpCoreDB.EntityFrameworkCore` | EF Core provider | Provider services, query translation, Guid/ULID keyed entities, reliable two-query relationship materialization, temporal period mappings — `HasPeriodStart`/`HasPeriodEnd`, `<table>_History`, `TemporalAll`/`TemporalAsOf` (`TemporalPeriodMappingTests`) |
 | `SharpCoreDB.Extensions` | Productivity extensions | Dapper helpers, health checks, optional FluentMigrator integration |
 | `SharpCoreDB.Provider.YesSql` | YesSql integration | Storage provider components for YesSql/Orchard-style patterns |
 | `SharpCoreDB.Provider.Sync` | Dotmim.Sync provider | Sync adapter, tracking/tombstones, metadata/scope builders, cloud/offline sync |

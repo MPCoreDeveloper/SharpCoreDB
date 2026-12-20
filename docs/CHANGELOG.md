@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **EF Core temporal period mappings (issue #802).**
+  - `HasPeriodStart()` / `HasPeriodEnd()` model-builder extensions (in the `Microsoft.EntityFrameworkCore` namespace)
+    map regular CLR properties to a temporal entity's period columns; the model customizer requires a valid
+    DateTime/DateTimeOffset pair outside the primary key, marks the entity temporal and configures the period columns
+    as database-generated, read-only (`BeforeSaveBehavior`/`AfterSaveBehavior = Ignore`).
+  - The DDL generators (`SharpCoreDBDatabaseCreator` and `SharpCoreDBMigrationsSqlGenerator`) create the history table
+    `<table>_History` with the same column shape; period columns are stored as round-trip ISO-8601 text
+    (`yyyy-MM-ddTHH:mm:ss.fffffffZ`), the exact shape of the entity's DateTime value converter, so lexical order is
+    time order and `TemporalAsOf` filters translate as ordinary LINQ comparisons.
+  - The write path keeps the history: INSERT stamps the open period (`PeriodStart = now`,
+    `PeriodEnd = 9999-12-31T23:59:59.0000000Z`), UPDATE/DELETE first copy the current version into `<table>_History`
+    with `PeriodEnd = now` (keeping the row's original `PeriodStart`, read back from the table when the tracked
+    entity does not carry it), and UPDATE re-opens the row's period.
+  - Query operators `TemporalAll()` and `TemporalAsOf(pointInTime)` on the entity's `DbSet` root: `TemporalAll`
+    returns the current rows plus all historical versions, `TemporalAsOf` returns the versions valid at the given
+    point in time; both compose with LINQ (`Where`, `OrderBy`, `AsNoTracking`, projections). Apply them to the
+    `DbSet` query root before other operators.
+  - `TemporalPeriodMappingTests` (6/6): insert stamps the generated period, update and delete close the previous
+    version into the history table, a half period mapping is rejected, `TemporalAll` returns current and historical
+    rows (use `AsNoTracking` or a fresh context to materialize two versions with the same key), and `TemporalAsOf`
+    returns the version valid at the point in time.
 - **ANSI SQL Phase 5b: savepoints — `SAVEPOINT`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT` (issue #789, item E2).**
   - The three statements now run inside an active transaction on both storage layouts instead of raising
     `NotSupportedException`; `SAVEPOINT` without `BEGIN` is rejected with a clear message.

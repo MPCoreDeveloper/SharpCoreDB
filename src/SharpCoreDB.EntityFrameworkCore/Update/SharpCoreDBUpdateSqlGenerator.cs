@@ -33,7 +33,7 @@ public class SharpCoreDBUpdateSqlGenerator : UpdateSqlGenerator
         try
         {
             var cols = string.Join(", ", writeOperations.Select(o => $"{o.ColumnName}={(o.Value == null ? "NULL" : o.Value.GetType().Name + ":" + o.Value)}"));
-            System.IO.File.AppendAllText("D:\\ef_update_sqlgen.log",
+            SharpCoreDBDebugLog.TryAppend("D:\\ef_update_sqlgen.log",
                 $"[{DateTime.Now:HH:mm:ss.fff}] AppendInsertOperation Table={command.TableName} Pos={commandPosition}\n" +
                 $"  WriteColumns: {cols}\n\n");
         }

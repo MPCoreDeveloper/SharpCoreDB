@@ -383,7 +383,7 @@ public class SharpCoreDBDataReader : DbDataReader
             // EF treat missing child-side values as nulls (important for LEFT JOIN include).
             try
             {
-                System.IO.File.AppendAllText("D:\\ef_reader_ordinal.log",
+                SharpCoreDBDebugLog.TryAppend("D:\\ef_reader_ordinal.log",
                     $"[{DateTime.Now:HH:mm:ss.fff}] Out-of-range ordinal requested: {ordinal}, " +
                     $"we have {_columnNames.Count} columns. Keys: [{string.Join(", ", _columnNames)}]\n");
             }
