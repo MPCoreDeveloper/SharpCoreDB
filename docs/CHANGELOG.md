@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ANSI SQL Phase 4j: foreign-key enforcement — orphan INSERT rejection and referential actions (issue #789, item D1).**
+  - `INSERT` validates every foreign key on both layouts: a non-NULL value that does not exist in the referenced table
+    is rejected (`FOREIGN KEY constraint failed…`), and a batch is validated before its first row is written.
+  - Referential actions now execute on `DELETE` and `UPDATE` of the referenced key: `ON DELETE`/`ON UPDATE CASCADE`
+    propagates to child rows, `SET NULL` clears the child reference, and `RESTRICT` / `NO ACTION` (the default)
+    rejects the statement while a child row references the key; cascades run recursively with a depth guard.
+  - A child `UPDATE` that changes its foreign-key column is validated against the parent, and a computed key value is
+    coerced to the child column's declared type (`ON UPDATE CASCADE` with an `UPDATE p SET id = 5`).
+  - `DEFERRABLE INITIALLY DEFERRED` is still accepted on the definition; checks run immediately at statement time.
+  - One implementation for both layouts (`SqlForeignKeyEnforcement`, hooked at the shared parser's INSERT/UPDATE/DELETE
+    paths): tables without foreign keys pay one scan of the foreign-key lists and allocate nothing, so the allocation
+    canary tests stay green. `AnsiPhase4jTests` 12/12 (orphan INSERT, RESTRICT, CASCADE, SET NULL, ON UPDATE CASCADE,
+    DEFERRABLE acceptance; both storages).
+  - `CONFORMANCE.md`: D1 moves from "Not supported" to "Supported" — E2 (savepoints) is now the only open Core gap.
 - **ANSI SQL Phase 4i: schemas — `CREATE SCHEMA`, `DROP SCHEMA`, schema-qualified names (issue #789, item D11).**
   - `CREATE SCHEMA [IF NOT EXISTS] name [AUTHORIZATION owner]` registers a schema; `DROP SCHEMA [IF EXISTS] name
     [CASCADE|RESTRICT]` removes it — RESTRICT (the default) refuses a non-empty schema and CASCADE drops its tables

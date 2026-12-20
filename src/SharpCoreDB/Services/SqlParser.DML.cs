@@ -790,6 +790,7 @@ public partial class SqlParser
                     continue; // OR IGNORE / ON CONFLICT DO NOTHING skipped the row; DO UPDATE updated the stored one
                 }
 
+                SqlForeignKeyEnforcement.ValidateInsert(tables, table, newRow);
                 table.Insert(newRow);
                 FireTriggers(tableName, TriggerTiming.After, TriggerEvent.Insert, newRow: newRow);
                 insertedFromSelectCount++;
@@ -996,6 +997,7 @@ public partial class SqlParser
                 continue; // OR IGNORE / ON CONFLICT DO NOTHING skipped the row; DO UPDATE updated the stored one
             }
 
+            SqlForeignKeyEnforcement.ValidateInsert(tables, table, row);
             table.Insert(row);
 
             FireTriggers(tableName, TriggerTiming.After, TriggerEvent.Insert, newRow: row);
@@ -1009,6 +1011,9 @@ public partial class SqlParser
 
         if (batchedRows is not null)
         {
+            // Foreign-key references are checked for every row before the batch writes anything.
+            SqlForeignKeyEnforcement.ValidateInsertBatch(tables, table, batchedRows);
+
             // §2 instrumentation (2026-09-16): the table-side envelope for one statement. Its children — encode,
             // index-maint, engine-write, commit, row-locate, hash-index and the arena stages — are stamped deeper,
             // so the delta between this and the sum of them is the table's own glue: lock acquisition, the batch
@@ -4579,6 +4584,10 @@ public partial class SqlParser
 
         var (setList, whereClause) = SplitUpdateSetAndWhere(updateMatch.Groups[2].Value);
 
+        // Foreign-key actions before the update writes (issue #789, item D1): a changed referenced key cascades / nulls
+        // the child references or is rejected, and a changed foreign-key column must reference an existing parent row.
+        SqlForeignKeyEnforcement.BeforeUpdate(tables, tableName, table, whereClause, setList);
+
         // A subquery in the WHERE or a SET value is answered by the AST evaluator (SqlParser.DML.Subqueries).
         if (ContainsSubquery(setList) || ContainsSubquery(whereClause))
         {
@@ -4778,6 +4787,10 @@ public partial class SqlParser
             // SQLite's "no such column" (SqlParser.ColumnScope): `DELETE FROM t WHERE xs = 1` deleted nothing.
             ThrowIfDmlNamesUnknownColumn(table, tableName, [], whereClause);
         }
+
+        // Foreign-key actions for the rows this statement deletes (issue #789, item D1): RESTRICT/NO ACTION reject,
+        // CASCADE deletes the child rows, SET NULL clears their reference.
+        SqlForeignKeyEnforcement.BeforeDelete(tables, tableName, table, whereClause);
 
         var affectedRows = ContainsSubquery(whereClause)
             ? DeleteThroughAst(sqlWithoutReturning, tableName, table, withExecutor)

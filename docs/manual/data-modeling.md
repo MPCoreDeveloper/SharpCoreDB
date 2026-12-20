@@ -118,7 +118,9 @@ CREATE TABLE orders (
 );
 ```
 
-Foreign keys, `ON DELETE`/`ON UPDATE` cascade rules, and deferrable constraints are supported.
+Foreign keys are **enforced** on both storage layouts: an orphan `INSERT` is rejected, and `ON DELETE` / `ON UPDATE`
+actions (`CASCADE`, `SET NULL`, `RESTRICT` / `NO ACTION`) run when the referenced key is deleted or changed. A
+`DEFERRABLE INITIALLY DEFERRED` definition is accepted; checks run at statement time.
 
 ### 4.3.1 Computed columns
 

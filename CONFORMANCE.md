@@ -14,7 +14,7 @@ Status: `Supported` (implemented and pinned) · `Partial` (implemented subset, p
 | A | Core literals & expressions (typed/temporal literals, ISO-8601 temporal values, EXTRACT/SUBSTRING/TRIM/POSITION, IS [NOT] DISTINCT FROM, BETWEEN SYMMETRIC, SIMILAR TO, quantified comparisons, CAST) | Supported | AnsiPhase1bTests, AnsiExpressionCompatTests, SqlLiteralCultureTests |
 | B | Table expressions, joins and standard paging (OFFSET/FETCH WITH TIES, VALUES, derived tables, LATERAL, comma/NATURAL/USING joins, set operations) | Supported | AnsiPhase2Tests, AnsiPhase2bTests, JoinNaturalUsingCommaTests, SetOperationTests |
 | C | Grouping and filtered aggregates (ROLLUP, CUBE, GROUPING SETS, GROUPING, aggregate FILTER, LISTAGG) | Supported | AnsiPhase3Tests, AnsiPhase3bTests |
-| D1 | FK enforcement and referential actions (ON DELETE/UPDATE CASCADE/RESTRICT/SET NULL, orphan INSERT rejection, DEFERRABLE) | Not supported | — |
+| D1 | FK enforcement and referential actions (ON DELETE/UPDATE CASCADE/RESTRICT/SET NULL, orphan INSERT rejection, DEFERRABLE) | Supported | AnsiPhase4jTests |
 | D2 | Computed generated columns (GENERATED ALWAYS AS (expr) [STORED\|VIRTUAL]) | Supported | AnsiPhase4gTests |
 | D3 | Identity columns (GENERATED {ALWAYS\|BY DEFAULT} AS IDENTITY) | Supported | AnsiPhase4eTests |
 | D4 | Named table constraints (PRIMARY KEY, CHECK) on both storages | Supported | AnsiPhase4aTests, AnsiPhase4dTests, TableCheckConstraintTests |
@@ -49,8 +49,5 @@ Only the packages listed here are declared; every other optional package is outs
 
 The Core areas marked `Not supported` above are the remaining Core gaps of this profile:
 
-- **D1 — FK enforcement.** Foreign keys are parsed and stored on both layouts, but an orphan `INSERT` and the
-  referential actions (`ON DELETE`/`ON UPDATE` CASCADE, RESTRICT, SET NULL, SET DEFAULT) are not enforced yet, and
-  `DEFERRABLE` is accepted without a deferred check.
 - **E2 — Savepoints.** Neither storage engine has nested-transaction or undo-log machinery; `SAVEPOINT`,
   `RELEASE SAVEPOINT` and `ROLLBACK TO SAVEPOINT` raise `NotSupportedException` naming that limitation.
