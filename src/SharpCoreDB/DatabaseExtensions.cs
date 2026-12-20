@@ -543,7 +543,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 Name = definition.Name,
                 Definition = definition.SelectQuery,
                 IsMaterialized = definition.IsMaterialized,
-                Columns = Services.SqlViewColumns.Describe(definition.Name, definition.SelectQuery, ResolveBaseColumns),
+                Columns = Services.SqlViewColumns.Describe(definition.Name, definition.SelectQuery, ResolveBaseColumns, definition.Columns),
             });
         }
 

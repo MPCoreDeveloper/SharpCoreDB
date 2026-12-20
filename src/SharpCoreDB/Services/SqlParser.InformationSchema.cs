@@ -684,7 +684,8 @@ public partial class SqlParser
                 definition?.SelectQuery,
                 tableName => this.tables.TryGetValue(tableName, out var source)
                     ? MetadataProjection.DescribeColumns(tableName, source, includeHidden: false)
-                    : []);
+                    : [],
+                definition?.Columns);
 
             for (var index = 0; index < viewColumns.Count; index++)
             {

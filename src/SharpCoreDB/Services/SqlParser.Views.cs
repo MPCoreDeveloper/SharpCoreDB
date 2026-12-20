@@ -9,6 +9,7 @@ using SharpCoreDB.Interfaces;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 /// <summary>
 /// SqlParser partial class for view DDL operations:
@@ -43,6 +44,12 @@ public partial class SqlParser
     private readonly Dictionary<string, ViewDefinition> _views = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly Lock _viewLock = new();
+
+    /// <summary>The trailing <c>WITH [LOCAL|CASCADED] CHECK OPTION</c> of a view definition.</summary>
+    private static readonly Regex ViewCheckOptionRegex = new(
+        @"\s+WITH\s+(?:(?:LOCAL|CASCADED)\s+)?CHECK\s+OPTION\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromSeconds(1));
 
     /// <summary>
     /// Executes CREATE VIEW or CREATE MATERIALIZED VIEW statement.
@@ -83,11 +90,22 @@ public partial class SqlParser
             return;
         }
 
-        // Find the AS keyword that starts the view definition, after the name.
+        // An optional `(column, …)` list between the view name and AS renames the projection's columns.
+        List<string>? declaredColumns = TryReadViewColumnList(text, ref afterViewName);
+
+        // Find the AS keyword that starts the view definition, after the name (and its optional column list).
         if (!SqlIdentifierScanner.TrySkipKeyword(text, afterViewName, "AS", out int afterAs))
             throw new ArgumentException("CREATE VIEW requires AS clause with a SELECT query");
 
         var selectQuery = sql[afterAs..].Trim().TrimEnd(';');
+        bool withCheckOption = false;
+        var checkOption = ViewCheckOptionRegex.Match(selectQuery);
+        if (checkOption.Success)
+        {
+            withCheckOption = true;
+            selectQuery = selectQuery[..checkOption.Index].TrimEnd();
+        }
+
         if (!selectQuery.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("View definition must be a SELECT statement");
 
@@ -97,7 +115,7 @@ public partial class SqlParser
         // `CREATE MATERIALIZED VIEW` execute and validate the query: a view over a table that does not exist yet was
         // refused here, where SQLite accepts it. The flag is still stored, persisted and reported, and
         // ViewInfo.IsMaterialized documents exactly that.
-        var view = new ViewDefinition(viewName, selectQuery, materialized);
+        var view = new ViewDefinition(viewName, selectQuery, materialized, declaredColumns, withCheckOption);
 
         lock (_viewLock)
         {
@@ -155,14 +173,55 @@ public partial class SqlParser
     /// <param name="name">The view name.</param>
     /// <param name="selectQuery">The <c>SELECT</c> statement that defines the view.</param>
     /// <param name="isMaterialized">Whether the view was declared <c>MATERIALIZED</c>.</param>
-    internal void RegisterPersistedView(string name, string selectQuery, bool isMaterialized)
+    internal void RegisterPersistedView(
+        string name,
+        string selectQuery,
+        bool isMaterialized,
+        IReadOnlyList<string>? columns = null,
+        bool withCheckOption = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(selectQuery);
 
         lock (_viewLock)
         {
-            _views[name] = new ViewDefinition(name, selectQuery, isMaterialized);
+            _views[name] = new ViewDefinition(name, selectQuery, isMaterialized, columns, withCheckOption);
+        }
+    }
+
+    /// <summary>Reads an optional parenthesised view column list, advancing <paramref name="cursor"/> past its ')'.</summary>
+    private static List<string>? TryReadViewColumnList(ReadOnlySpan<char> text, ref int cursor)
+    {
+        int at = SqlIdentifierScanner.SkipWhitespace(text, cursor);
+        if (at >= text.Length || text[at] != '(')
+        {
+            return null;
+        }
+
+        var columns = new List<string>();
+        int scan = at + 1;
+        while (true)
+        {
+            if (!TryReadDdlIdentifier(text, scan, out var columnName, out int afterColumn))
+            {
+                throw new ArgumentException("Invalid view column list.");
+            }
+
+            columns.Add(columnName);
+            scan = SqlIdentifierScanner.SkipWhitespace(text, afterColumn);
+            if (scan < text.Length && text[scan] == ',')
+            {
+                scan++;
+                continue;
+            }
+
+            if (scan < text.Length && text[scan] == ')')
+            {
+                cursor = scan + 1;
+                return columns;
+            }
+
+            throw new ArgumentException("Invalid view column list.");
         }
     }
 
@@ -208,7 +267,14 @@ public partial class SqlParser
 /// <param name="Name">View name.</param>
 /// <param name="SelectQuery">The SELECT query that defines the view.</param>
 /// <param name="IsMaterialized">Whether results are pre-computed and cached.</param>
-public sealed record ViewDefinition(string Name, string SelectQuery, bool IsMaterialized)
+/// <param name="Columns">The optional declared view column list, or <see langword="null"/>.</param>
+/// <param name="WithCheckOption">Whether the view was declared <c>WITH [LOCAL|CASCADED] CHECK OPTION</c>.</param>
+public sealed record ViewDefinition(
+    string Name,
+    string SelectQuery,
+    bool IsMaterialized,
+    IReadOnlyList<string>? Columns = null,
+    bool WithCheckOption = false)
 {
     /// <summary>
     /// Cached results for materialized views — <b>reserved</b>: nothing populates or reads this member. A view declared
