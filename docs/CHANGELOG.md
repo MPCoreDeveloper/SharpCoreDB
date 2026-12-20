@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Unknown-column detection as SQLite refuses it (issue #788 follow-up, PR #799).**
+  - Single-table `SELECT`, `UPDATE` and `DELETE` validate the select list, `WHERE`, `GROUP BY`, `HAVING`,
+    `ORDER BY` and `SET` values against the table's columns, its name/alias as a qualifier, its rowid names and
+    the select-list aliases, raising `no such column: xs` (or `q.a` when qualified) before reading a row.
+  - Joins, CTEs, subqueries and derived tables share the AST scope check, including correlated outer scopes;
+    the legacy join executor runs the same check on its parsed form. A double-quoted unknown name stays SQLite's
+    string literal, and a bare word in `SET` keeps its lenient literal reading.
+  - `SimpleSelectPlan` now hands a `WHERE` column that is not one of the table's columns to the general path.
+  - `UnknownColumnTests`: 144 cases on both storages (28 refused with SQLite's exact message, 33 valid statements
+    that must still answer), plus the updated `JoinWhereCultureTests` expectation.
 - **SQLite upsert completion and JOIN over derived tables (issues #788, #791).**
   - `INSERT … ON CONFLICT [(columns)] DO UPDATE … RETURNING` returns the stored updated row (and no row when the
     DO UPDATE `WHERE` skips it); `changes()` counts the updated row, and multi-row/`INSERT … SELECT` upserts return

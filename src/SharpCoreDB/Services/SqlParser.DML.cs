@@ -1651,6 +1651,14 @@ public partial class SqlParser
         // Preserve backward-compatible JOIN behavior via legacy JoinExecutor path.
         if (hasJoin)
         {
+            // SQLite's "no such column" (AstExecutor.ColumnScope): the join executor read a name no table has as NULL,
+            // so `ON t.a = u.xs` joined nothing. A statement the AST parser cannot read in full is left unchecked.
+            var joinParser = new EnhancedSqlParser(SqlDialectFactory.Default);
+            if (joinParser.Parse(sql) is SelectNode joinSelect && !joinParser.HasErrors)
+            {
+                new AstExecutor(this.tables, noEncrypt).ThrowIfUnknownColumn(joinSelect);
+            }
+
             return ExecuteJoinQueryDirect(sql);
         }
 
@@ -1663,6 +1671,12 @@ public partial class SqlParser
         if (fromIdx < 0)
         {
             return ExecuteSelectLiteralQuery(selectClause);
+        }
+
+        // SQLite's "no such column", before any of the paths below reads a row (SqlParser.ColumnScope).
+        if (!parts[fromIdx + 1].StartsWith('(') && this.tables.TryGetValue(tableName, out var scopeTable))
+        {
+            ThrowIfSelectNamesUnknownColumn(parts, fromIdx, selectClause, tableName, scopeTable);
         }
 
         // Check for aggregate functions (case-insensitive, without a ToUpperInvariant allocation)
@@ -4492,6 +4506,17 @@ public partial class SqlParser
         // (SqlInPredicate.SplitTopLevelComma honours quotes, parentheses and bracketed literals).
         var setClauses = SqlInPredicate.SplitTopLevelComma(setList);
 
+        // SQLite's "no such column" in a SET value or the WHERE (SqlParser.ColumnScope): `SET s = upper(xs)` stored the
+        // text "upper(xs)", and `WHERE xs = 1` updated nothing.
+        // A bare word (`SET status = active`) keeps its lenient literal reading, option 2 of issue #525.
+        ThrowIfDmlNamesUnknownColumn(
+            table,
+            tableName,
+            setClauses.Where(static c => c.IndexOf('=') > 0)
+                .Select(static c => c[(c.IndexOf('=') + 1)..].Trim())
+                .Where(static v => !AstExecutor.IsPlainName(v)),
+            whereClause);
+
         var updates = new Dictionary<string, object?>();
         List<KeyValuePair<string, Func<Dictionary<string, object>, object?>>>? computed = null;
         foreach (var setClause in setClauses)
@@ -4643,6 +4668,12 @@ public partial class SqlParser
         // so RETURNING + affected-count no longer need a separate full Select pass (the old code
         // materialized matching rows twice: once here and once inside Table.Delete).
         // A subquery in the WHERE is answered by the AST evaluator (SqlParser.DML.Subqueries).
+        if (!ContainsSubquery(whereClause))
+        {
+            // SQLite's "no such column" (SqlParser.ColumnScope): `DELETE FROM t WHERE xs = 1` deleted nothing.
+            ThrowIfDmlNamesUnknownColumn(table, tableName, [], whereClause);
+        }
+
         var affectedRows = ContainsSubquery(whereClause)
             ? DeleteThroughAst(sqlWithoutReturning, tableName, table, withExecutor)
             : table.DeleteAffectedRows(whereClause);
@@ -5916,6 +5947,13 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     private List<Dictionary<string, object>> ExecuteSelect(SelectNode selectNode, Dictionary<string, object>? outerRow)
     {
         ArgumentNullException.ThrowIfNull(selectNode);
+
+        // SQLite's "no such column", before the first row is read (AstExecutor.ColumnScope). A correlated subquery
+        // was checked with the statement that encloses it.
+        if (outerRow is null)
+        {
+            ThrowIfUnknownColumn(selectNode);
+        }
 
         if (selectNode.Where?.Condition is { } whereCondition)
         {

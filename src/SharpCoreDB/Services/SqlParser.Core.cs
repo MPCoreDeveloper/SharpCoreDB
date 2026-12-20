@@ -455,6 +455,11 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
         if (!this.tables.TryGetValue(simple.TableName, out var table))
             return false;
 
+        // A WHERE name that is not one of the table's columns as written (a typo, another case, rowid) is the general
+        // path's: it raises SQLite's "no such column" or resolves the name, where this path matched no row.
+        if (simple.WhereColumn is not null && !table.Columns.Contains(simple.WhereColumn))
+            return false;
+
         if (simple.WhereColumn is not null)
         {
             // SQLite refuses a WHERE on a column the table does not have ("no such column: xs"); the fast path
