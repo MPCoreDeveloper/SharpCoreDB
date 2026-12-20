@@ -114,6 +114,14 @@ public partial class Database
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
 
+        // A comment is whitespace (SqlComments); the validator still reads the statement as written.
+        var written = sql;
+        sql = SqlComments.Strip(sql);
+        if (sql.Length == 0)
+        {
+            return;
+        }
+
         if (SqlTransactionStatement.TryExecute(sql, this))
         {
             return;
@@ -131,7 +139,7 @@ public partial class Database
         // machinery below the table. This is one of the two phases that had no stamp at all.
         long statementValidateStart = SharpCoreDB.Diagnostics.WritePathProfiler.Stamp();
         SqlQueryValidator.ValidateQuery(
-            sql, 
+            written, 
             null, 
             config?.SqlValidationMode ?? SqlQueryValidator.ValidationMode.Lenient,
             config?.StrictParameterValidation ?? true);
@@ -206,6 +214,14 @@ public partial class Database
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
         ArgumentNullException.ThrowIfNull(parameters);
 
+        // A comment is whitespace (SqlComments); the validator still reads the statement as written.
+        var written = sql;
+        sql = SqlComments.Strip(sql);
+        if (sql.Length == 0)
+        {
+            return;
+        }
+
         if (SqlTransactionStatement.TryExecute(sql, this))
         {
             return;
@@ -221,7 +237,7 @@ public partial class Database
         // cost no column showed. Same two stages, same nesting as ExecuteSQL(string) -- comparable shapes.
         long statementValidateStart = SharpCoreDB.Diagnostics.WritePathProfiler.Stamp();
         SqlQueryValidator.ValidateQuery(
-            sql, 
+            written, 
             parameters, 
             config?.SqlValidationMode ?? SqlQueryValidator.ValidationMode.Lenient,
             config?.StrictParameterValidation ?? true);
@@ -298,6 +314,14 @@ public partial class Database
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
 
+        // A comment is whitespace (SqlComments); the validator still reads the statement as written.
+        var written = sql;
+        sql = SqlComments.Strip(sql);
+        if (sql.Length == 0)
+        {
+            return;
+        }
+
         if (SqlTransactionStatement.TryExecute(sql, this))
         {
             return;
@@ -316,7 +340,7 @@ public partial class Database
         // stay comparable column for column.
         long statementValidateStart = SharpCoreDB.Diagnostics.WritePathProfiler.Stamp();
         SqlQueryValidator.ValidateQuery(
-            sql,
+            written,
             null,
             config?.SqlValidationMode ?? SqlQueryValidator.ValidationMode.Lenient,
             config?.StrictParameterValidation ?? true);
@@ -377,6 +401,14 @@ public partial class Database
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
         ArgumentNullException.ThrowIfNull(parameters);
 
+        // A comment is whitespace (SqlComments); the validator still reads the statement as written.
+        var written = sql;
+        sql = SqlComments.Strip(sql);
+        if (sql.Length == 0)
+        {
+            return;
+        }
+
         if (SqlTransactionStatement.TryExecute(sql, this))
         {
             return;
@@ -394,7 +426,7 @@ public partial class Database
         // `ExecuteSQL(sql, parameters)`.
         long statementValidateStart = SharpCoreDB.Diagnostics.WritePathProfiler.Stamp();
         SqlQueryValidator.ValidateQuery(
-            sql,
+            written,
             parameters,
             config?.SqlValidationMode ?? SqlQueryValidator.ValidationMode.Lenient,
             config?.StrictParameterValidation ?? true);
@@ -467,6 +499,13 @@ public partial class Database
     /// <returns>The query results.</returns>
     public List<Dictionary<string, object>> ExecuteQuery(string sql, Dictionary<string, object?>? parameters = null)
     {
+        // A comment is whitespace (SqlComments); a statement that is nothing but comments returns no rows.
+        sql = SqlComments.Strip(sql);
+        if (sql is { Length: 0 })
+        {
+            return [];
+        }
+
         // ✅ FIX (Known Issue 4): Flush pending BATCH (ITable bulk/transaction) writes before
         // executing the query so they are visible without an explicit database.Flush().
         // NOTE: We deliberately do NOT flush on plain _metadataDirty — SQL INSERTs are already
@@ -493,6 +532,13 @@ public partial class Database
     /// <returns>The query results.</returns>
     public List<Dictionary<string, object>> ExecuteQuery(string sql, Dictionary<string, object?>? parameters, bool noEncrypt)
     {
+        // A comment is whitespace (SqlComments); a statement that is nothing but comments returns no rows.
+        sql = SqlComments.Strip(sql);
+        if (sql is { Length: 0 })
+        {
+            return [];
+        }
+
         // ✅ FIX (Known Issue 4): Flush pending BATCH writes so they are visible without an
         // explicit database.Flush() (see the parameterless overload for the _metadataDirty note).
         if (_batchUpdateActive)
