@@ -16,8 +16,8 @@ using Xunit;
 /// <summary>
 /// ANSI SQL Phase 5: transaction statements through SQL — <c>BEGIN</c> / <c>BEGIN TRANSACTION</c> /
 /// <c>START TRANSACTION</c>, <c>COMMIT [WORK|TRANSACTION]</c>, <c>ROLLBACK [WORK|TRANSACTION]</c> and
-/// <c>SET TRANSACTION ISOLATION LEVEL …</c> — on both storages. Savepoint statements raise a clear
-/// <see cref="NotSupportedException"/> (no engine support).
+/// <c>SET TRANSACTION ISOLATION LEVEL …</c> — on both storages. Savepoint statements run inside a transaction
+/// (<see cref="AnsiPhase5SavepointTests"/>).
 /// </summary>
 public sealed class AnsiPhase5Tests : IDisposable
 {
@@ -140,19 +140,16 @@ public sealed class AnsiPhase5Tests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Transaction_SavepointStatements_ReportNoSupport(bool singleFile)
+    public void Transaction_SavepointStatements_RunInsideTransaction(bool singleFile)
     {
         var db = _factory.Create(singleFile ? _scdbPath : _dirPath, "pw");
         try
         {
             db.ExecuteSQL(CreateTable);
             db.ExecuteSQL("BEGIN");
-
-            var savepoint = Assert.Throws<NotSupportedException>(() => db.ExecuteSQL("SAVEPOINT sp1"));
-            Assert.Contains("SAVEPOINT", savepoint.Message, StringComparison.Ordinal);
-            Assert.Throws<NotSupportedException>(() => db.ExecuteSQL("RELEASE SAVEPOINT sp1"));
-            Assert.Throws<NotSupportedException>(() => db.ExecuteSQL("ROLLBACK TO SAVEPOINT sp1"));
-
+            db.ExecuteSQL("SAVEPOINT sp1");
+            db.ExecuteSQL("RELEASE SAVEPOINT sp1");
+            Assert.Throws<InvalidOperationException>(() => db.ExecuteSQL("ROLLBACK TO SAVEPOINT sp1"));
             db.ExecuteSQL("ROLLBACK");
         }
         finally

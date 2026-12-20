@@ -28,7 +28,7 @@ Status: `Supported` (implemented and pinned) · `Partial` (implemented subset, p
 | D12 | Sequence objects (CREATE/DROP SEQUENCE, NEXT VALUE FOR) | Supported | AnsiPhase4fTests |
 | D13 | INSERT DEFAULT VALUES and ON CONFLICT upserts | Supported | AnsiPhase4aTests, OnConflictUpsertTests |
 | E | Transaction statements through SQL (BEGIN/START TRANSACTION, COMMIT, ROLLBACK, SET TRANSACTION ISOLATION LEVEL) | Supported | AnsiPhase5Tests |
-| E2 | Savepoints (SAVEPOINT, RELEASE SAVEPOINT, ROLLBACK TO SAVEPOINT) | Not supported | — |
+| E2 | Savepoints (SAVEPOINT, RELEASE SAVEPOINT, ROLLBACK TO SAVEPOINT) | Supported | AnsiPhase5SavepointTests |
 
 ## Declared optional packages
 
@@ -47,7 +47,10 @@ Only the packages listed here are declared; every other optional package is outs
 
 ## Open Core gaps
 
-The Core areas marked `Not supported` above are the remaining Core gaps of this profile:
+None — every Core area above is `Supported` on both storage layouts. The optional packages marked `Not supported`
+(SQL/JSON, SQL/XML, system-versioned temporal tables, `MATCH_RECOGNIZE`) are declared out of scope, not Core gaps.
 
-- **E2 — Savepoints.** Neither storage engine has nested-transaction or undo-log machinery; `SAVEPOINT`,
-  `RELEASE SAVEPOINT` and `ROLLBACK TO SAVEPOINT` raise `NotSupportedException` naming that limitation.
+Savepoints run inside an active transaction through per-layout snapshots: the directory layout snapshots its
+write-behind storage transaction buffers (`Storage.CaptureTransactionSavepoint`), single-file storage snapshots the
+tables' rows. `SAVEPOINT` without an active transaction is rejected. `DEFERRABLE INITIALLY DEFERRED` foreign keys are
+accepted and their checks run at statement time.

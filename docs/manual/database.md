@@ -76,8 +76,12 @@ COMMIT;                            -- or COMMIT WORK / COMMIT TRANSACTION
 `SET TRANSACTION ISOLATION LEVEL {READ UNCOMMITTED | READ COMMITTED | REPEATABLE READ | SERIALIZABLE}`
 (optionally with `READ ONLY`/`READ WRITE` and `[NOT] DEFERRABLE`) is validated and accepted: the engine
 runs one write transaction at a time behind a single write lock, which already gives the strongest level.
-`SAVEPOINT`, `RELEASE SAVEPOINT` and `ROLLBACK TO SAVEPOINT` raise `NotSupportedException` — neither
-storage engine has savepoint or nested-transaction support (`AnsiPhase5Tests`).
+`SAVEPOINT name`, `RELEASE SAVEPOINT name` and `ROLLBACK TO SAVEPOINT name` run inside an active transaction on
+both layouts: rolling back restores the inserts, updates and deletes made after the savepoint and keeps the savepoint
+(later savepoints are discarded), releasing keeps the work, and same-name savepoints shadow each other. The snapshot
+is taken per layout — the directory layout copies its write-behind transaction buffers, single-file storage copies the
+tables' rows — and is discarded by commit or rollback; a `SAVEPOINT` without `BEGIN` is rejected
+(`AnsiPhase5SavepointTests`).
 
 **What a commit and a rollback guarantee** (pinned by `AdoNetProviderTransactionTests`, both storage layouts):
 
