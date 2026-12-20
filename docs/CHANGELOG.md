@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ANSI SQL Phase 6: declared conformance profile in `CONFORMANCE.md` (issue #789).**
+  - `CONFORMANCE.md` declares the target profile: ISO/IEC 9075:2023 Core, sectioned like the issue #789 audit (A–E),
+    with a status (`Supported` / `Partial` / `Not supported`) and the pinning test classes per area — plus a closed
+    list of optional packages: T121 WITH, T611 OLAP and grouped operations as Supported, SQL/PSM procedures as
+    Partial, and SQL/JSON, SQL/XML, system-versioned temporal tables and `MATCH_RECOGNIZE` declared out of scope.
+  - The open Core gaps are named explicitly: D1 (FK enforcement and referential actions), D11 (schemas) and E2
+    (savepoints).
+  - `ConformanceProfileTests` gates the profile in CI: the required sections must exist, every row must carry a
+    valid status, and every `Supported`/`Partial` row must pin at least one test class that exists in
+    `SharpCoreDB.Tests` — a removed test or dropped row fails the build.
 - **ANSI SQL Phase 4h: `MERGE INTO … USING … ON … WHEN [NOT] MATCHED THEN …` (issue #789, item D7).**
   - `MERGE INTO target [alias] USING source [alias] ON condition WHEN [NOT] MATCHED [AND condition] THEN action`
     runs on both storage layouts: the source is a table or a parenthesised subquery, `WHEN MATCHED` supports
