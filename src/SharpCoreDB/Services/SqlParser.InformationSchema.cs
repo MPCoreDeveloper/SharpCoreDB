@@ -501,9 +501,12 @@ public partial class SqlParser
         string[] columns, string catalog, string objectName, string objectType)
     {
         var row = NewInformationSchemaRow(columns);
+        // A schema-qualified catalog name (s1.x) reports its schema part and bare name, as SQL splits them.
+        int dot = objectName.IndexOf('.');
+        bool qualified = dot > 0 && dot < objectName.Length - 1;
         row["table_catalog"] = catalog;
-        row["table_schema"] = InformationSchemaDefaultSchema;
-        row["table_name"] = objectName;
+        row["table_schema"] = qualified ? objectName[..dot] : InformationSchemaDefaultSchema;
+        row["table_name"] = qualified ? objectName[(dot + 1)..] : objectName;
         row["table_type"] = objectType;
 
         // Base tables are writable through the normal write path; a view is read-only.
@@ -620,11 +623,23 @@ public partial class SqlParser
             ? MapInformationSchemaDataType(dataType)
             : typeName.ToLowerInvariant();
 
-    /// <summary>The schemas this engine exposes: <c>public</c>, <c>information_schema</c> and <c>pg_catalog</c>.</summary>
-    private static List<Dictionary<string, object>> BuildInformationSchemaSchemataRows(string catalog)
+    /// <summary>
+    /// The schemas this engine exposes: <c>public</c>, <c>information_schema</c> and <c>pg_catalog</c>, followed by
+    /// the schemas registered with <c>CREATE SCHEMA</c>.
+    /// </summary>
+    private List<Dictionary<string, object>> BuildInformationSchemaSchemataRows(string catalog)
     {
-        var rows = new List<Dictionary<string, object>>(3);
-        foreach (var schemaName in (string[])[InformationSchemaDefaultSchema, InformationSchemaSchemaName, "pg_catalog"])
+        List<string> schemaNames = [InformationSchemaDefaultSchema, InformationSchemaSchemaName, "pg_catalog"];
+        foreach (var created in GetRegisteredSchemas())
+        {
+            if (!schemaNames.Exists(existing => existing.Equals(created, StringComparison.OrdinalIgnoreCase)))
+            {
+                schemaNames.Add(created);
+            }
+        }
+
+        var rows = new List<Dictionary<string, object>>(schemaNames.Count);
+        foreach (var schemaName in schemaNames)
         {
             var row = NewInformationSchemaRow(InformationSchemaSchemataColumns);
             row["catalog_name"] = catalog;

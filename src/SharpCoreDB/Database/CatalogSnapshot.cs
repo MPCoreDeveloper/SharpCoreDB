@@ -87,6 +87,7 @@ internal static class CatalogSnapshot
             Procedures = procedures,
             Triggers = triggers,
             Sequences = sequences,
+            Schemas = [.. parser.GetRegisteredSchemas()],
 
             // Table-level CHECK constraints belong to the storage layout, not to the parser: carried through verbatim.
             TableChecks = loaded?.TableChecks,
@@ -160,6 +161,14 @@ internal static class CatalogSnapshot
             }
 
             parser.RegisterPersistedSequence(sequence.Name, sequence.StartWith, sequence.IncrementBy, sequence.CurrentValue);
+        }
+
+        foreach (var schema in catalog.Schemas ?? [])
+        {
+            if (!string.IsNullOrWhiteSpace(schema))
+            {
+                parser.RegisterPersistedSchema(schema);
+            }
         }
     }
 }
