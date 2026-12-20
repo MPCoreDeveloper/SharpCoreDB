@@ -32,6 +32,10 @@ public partial class SqlParser
         "ROLLBACK", "CONFLICT", "DO", "NOTHING", "NULLS", "FIRST", "LAST", "OVER", "PARTITION", "WINDOW", "FILTER",
         "ROWS", "RANGE", "GROUPS", "PRECEDING", "FOLLOWING", "CURRENT", "UNBOUNDED", "ROW", "TRUE", "FALSE", "INDEXED");
 
+    /// <summary><see cref="StructuralKeywords"/>, read from a span without a copy.</summary>
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> StructuralKeywordLookup =
+        StructuralKeywords.GetAlternateLookup<ReadOnlySpan<char>>();
+
     /// <summary>
     /// Writes every column name of a SELECT, INSERT, UPDATE or DELETE that matches a column of a table the statement
     /// names in another case with the table's own spelling, and splits the statement again. A bare select item keeps
@@ -74,35 +78,18 @@ public partial class SqlParser
 
         StringBuilder? rewritten = null;
         int copied = 0;
-        int depth = 0;
         bool inSelectList = false;
         foreach (var token in IdentifierTokens(sql))
         {
-            depth = token.Depth;
-            if (token.Quote == '\0' && depth == 0)
-            {
-                var word = sql.AsSpan(token.Start, token.End - token.Start);
-                if (word.Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
-                {
-                    inSelectList = true;
-                    continue;
-                }
-
-                if (word.Equals(SqlConstants.FROM, StringComparison.OrdinalIgnoreCase))
-                {
-                    inSelectList = false;
-                    continue;
-                }
-            }
-
-            if (DeclaredSpelling(sql, token, columns) is not { } declared)
+            if (TracksSelectList(sql, token, ref inSelectList) ||
+                DeclaredSpelling(sql, token, columns) is not { } declared)
             {
                 continue;
             }
 
             rewritten ??= new StringBuilder(sql.Length + 16);
             rewritten.Append(sql, copied, token.Start - copied).Append(Spell(declared, token.Quote));
-            if (inSelectList && depth == 0 && IsWholeSelectItem(sql, token))
+            if (inSelectList && token.Depth == 0 && IsWholeSelectItem(sql, token))
             {
                 rewritten.Append(" AS ").Append(sql, token.Start, token.End - token.Start);
             }
@@ -111,6 +98,32 @@ public partial class SqlParser
         }
 
         return rewritten is null ? sql : rewritten.Append(sql, copied, sql.Length - copied).ToString();
+    }
+
+    /// <summary>
+    /// Whether the token is the top-level SELECT or FROM keyword, which opens or closes the select list.
+    /// </summary>
+    private static bool TracksSelectList(string sql, IdentifierToken token, ref bool inSelectList)
+    {
+        if (token.Quote != '\0' || token.Depth != 0)
+        {
+            return false;
+        }
+
+        var word = sql.AsSpan(token.Start, token.End - token.Start);
+        if (word.Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
+        {
+            inSelectList = true;
+            return true;
+        }
+
+        if (word.Equals(SqlConstants.FROM, StringComparison.OrdinalIgnoreCase))
+        {
+            inSelectList = false;
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -161,19 +174,32 @@ public partial class SqlParser
         var name = token.Quote == '\0'
             ? sql.AsSpan(token.Start, token.End - token.Start)
             : Unquote(sql, token).AsSpan();
-        if (token.Quote == '\0' && StructuralKeywords.Contains(name.ToString()))
+        return IsColumnPosition(sql, token, name) ? MatchDeclared(name, columns) : null;
+    }
+
+    /// <summary>
+    /// Whether the token stands where a column name can: not a keyword, a qualifier (before a dot), a function name
+    /// (before a parenthesis) or an alias (after AS).
+    /// </summary>
+    private static bool IsColumnPosition(string sql, IdentifierToken token, ReadOnlySpan<char> name)
+    {
+        bool bare = token.Quote == '\0';
+        if (bare && StructuralKeywordLookup.Contains(name))
         {
-            return null;
+            return false;
         }
 
         int after = NextSignificant(sql, token.End);
-        if ((after < sql.Length && sql[after] == '.') ||
-            (token.Quote == '\0' && after < sql.Length && sql[after] == '(') ||
-            PreviousWordIsAs(sql, token.Start))
-        {
-            return null;
-        }
+        char next = after < sql.Length ? sql[after] : '\0';
+        return next != '.' && !(bare && next == '(') && !PreviousWordIsAs(sql, token.Start);
+    }
 
+    /// <summary>
+    /// The one declared spelling that <paramref name="name"/> matches in another case, or <see langword="null"/> when it
+    /// matches a column exactly, matches none, or matches columns of two spellings.
+    /// </summary>
+    private static string? MatchDeclared(ReadOnlySpan<char> name, List<string> columns)
+    {
         string? declared = null;
         foreach (var column in columns)
         {
@@ -290,86 +316,89 @@ public partial class SqlParser
         while (i < sql.Length)
         {
             char c = sql[i];
-            switch (c)
+            if (c is '(' or ')')
             {
-                case '\'':
-                    i = SkipQuotedRun(sql, i, '\'');
-                    continue;
-                case '(':
-                    depth++;
-                    i++;
-                    continue;
-                case ')':
-                    depth = Math.Max(0, depth - 1);
-                    i++;
-                    continue;
-                case '-' when i + 1 < sql.Length && sql[i + 1] == '-':
-                    i = sql.IndexOf('\n', i) is var newline and >= 0 ? newline + 1 : sql.Length;
-                    continue;
-                case '/' when i + 1 < sql.Length && sql[i + 1] == '*':
-                    i = sql.IndexOf("*/", i + 2, StringComparison.Ordinal) is var close and >= 0 ? close + 2 : sql.Length;
-                    continue;
-                case '@' or ':' or '$' or '?':
-                    i++;
-                    while (i < sql.Length && IsWordChar(sql[i]))
-                    {
-                        i++;
-                    }
-
-                    continue;
-                case '"' or '`':
-                {
-                    int end = SkipQuotedRun(sql, i, c);
-                    yield return new IdentifierToken(i, end, c, depth);
-                    i = end;
-                    continue;
-                }
-
-                case '[':
-                {
-                    int end = SkipQuotedRun(sql, i, ']');
-                    var inner = sql.AsSpan(i + 1, Math.Max(0, end - i - 2));
-                    if (inner.Length > 0 && (char.IsLetter(inner[0]) || inner[0] == '_') && !inner.Contains(','))
-                    {
-                        yield return new IdentifierToken(i, end, '[', depth);
-                    }
-
-                    i = end;
-                    continue;
-                }
-            }
-
-            if (char.IsDigit(c))
-            {
-                while (i < sql.Length && (IsWordChar(sql[i]) || sql[i] == '.'))
-                {
-                    i++;
-                }
-
+                depth = c == '(' ? depth + 1 : Math.Max(0, depth - 1);
+                i++;
                 continue;
             }
 
-            if (char.IsLetter(c) || c == '_')
+            int skipped = SkipNonName(sql, i);
+            if (skipped > i)
             {
-                int start = i;
-                while (i < sql.Length && IsWordChar(sql[i]))
-                {
-                    i++;
-                }
-
-                // x'…' and X'…' are blob literals, not a name followed by a string.
-                if (i - start == 1 && c is 'x' or 'X' && i < sql.Length && sql[i] == '\'')
-                {
-                    i = SkipQuotedRun(sql, i, '\'');
-                    continue;
-                }
-
-                yield return new IdentifierToken(start, i, '\0', depth);
+                i = skipped;
                 continue;
             }
 
+            var (end, quote, isName) = ReadName(sql, i);
+            if (isName)
+            {
+                yield return new IdentifierToken(i, end, quote, depth);
+            }
+
+            i = Math.Max(end, i + 1);
+        }
+    }
+
+    /// <summary>
+    /// The index past a string literal, comment, parameter or number that starts at <paramref name="i"/>, or
+    /// <paramref name="i"/> itself when none starts there.
+    /// </summary>
+    private static int SkipNonName(string sql, int i)
+    {
+        char c = sql[i];
+        char next = i + 1 < sql.Length ? sql[i + 1] : '\0';
+        return c switch
+        {
+            '\'' => SkipQuotedRun(sql, i, '\''),
+            '-' when next == '-' => sql.IndexOf('\n', i) is var newline and >= 0 ? newline + 1 : sql.Length,
+            '/' when next == '*' => sql.IndexOf("*/", i + 2, StringComparison.Ordinal) is var close and >= 0 ? close + 2 : sql.Length,
+            '@' or ':' or '$' or '?' => SkipWhile(sql, i + 1, static ch => IsWordChar(ch)),
+            _ when char.IsDigit(c) => SkipWhile(sql, i, static ch => IsWordChar(ch) || ch == '.'),
+            _ => i,
+        };
+    }
+
+    /// <summary>
+    /// Reads the name that starts at <paramref name="i"/>: a bare word or a quoted identifier. A bracketed vector
+    /// literal and an x'…' blob literal are stepped over without being a name.
+    /// </summary>
+    private static (int End, char Quote, bool IsName) ReadName(string sql, int i)
+    {
+        char c = sql[i];
+        if (c is '"' or '`')
+        {
+            return (SkipQuotedRun(sql, i, c), c, true);
+        }
+
+        if (c == '[')
+        {
+            int end = SkipQuotedRun(sql, i, ']');
+            var inner = sql.AsSpan(i + 1, Math.Max(0, end - i - 2));
+            return (end, '[', inner.Length > 0 && (char.IsLetter(inner[0]) || inner[0] == '_') && !inner.Contains(','));
+        }
+
+        if (!char.IsLetter(c) && c != '_')
+        {
+            return (i, '\0', false);
+        }
+
+        int wordEnd = SkipWhile(sql, i, static ch => IsWordChar(ch));
+
+        // x'…' and X'…' are blob literals, not a name followed by a string.
+        return wordEnd - i == 1 && c is 'x' or 'X' && wordEnd < sql.Length && sql[wordEnd] == '\''
+            ? (SkipQuotedRun(sql, wordEnd, '\''), '\0', false)
+            : (wordEnd, '\0', true);
+    }
+
+    private static int SkipWhile(string sql, int i, Func<char, bool> keep)
+    {
+        while (i < sql.Length && keep(sql[i]))
+        {
             i++;
         }
+
+        return i;
     }
 
     /// <summary>The index just past the quoted run that opens at <paramref name="start"/>; a doubled closer is part of it.</summary>
