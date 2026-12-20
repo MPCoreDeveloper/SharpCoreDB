@@ -9,7 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **ANSI SQL Phase 4c: `ALTER TABLE … ALTER [COLUMN] c SET DEFAULT` / `DROP DEFAULT` (issue #789).**
+- **ANSI SQL Phase 4e: `GENERATED {ALWAYS|BY DEFAULT} AS IDENTITY` columns (issue #789, item D3).**
+  - The standard identity clause is recognised in `CREATE TABLE` and `ALTER TABLE … ADD COLUMN` on both storages and
+    makes the column a generated key: an INSERT that omits it (or writes `NULL`) receives the next value, and the
+    high-water mark persists with the table on both layouts (directory auto-increment counters; single-file key
+    sequence). It is the same mechanism as SQLite's `AUTOINCREMENT`, in standard spelling.
+  - `AnsiPhase4eTests`: four statements on both storages plus a reopen case per storage (10/10); the non-key identity
+    column case fails on both storages before the change.
+- **ANSI SQL Phase 4d: named table constraints and `ALTER TABLE … ADD/DROP CONSTRAINT` (issue #789).**
   - `ALTER TABLE t ALTER [COLUMN] c SET DEFAULT <value>` sets a column's default — quoted and numeric constants,
     folded constants and the evaluated `CURRENT_TIMESTAMP` family — and `… DROP DEFAULT` (or `SET DEFAULT NULL`)
     removes it, on both directory and single-file storage (the single-file parser used to ignore the statement).
