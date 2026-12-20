@@ -16,6 +16,16 @@ using SharpCoreDB.Storage;
 public interface IDatabase : IAsyncDisposable
 {
     /// <summary>
+    /// Gets what protects this database (issue #767): the active AEAD/KDF suites, key id, wraps and the active
+    /// policy's allowed/revoked suites.
+    /// </summary>
+    /// <returns>The crypto information of the database.</returns>
+    SharpCoreDB.Services.Cryptography.CryptoInfo GetCryptoInfo() =>
+        this is SharpCoreDB.Database database ? database.GetCryptoInfo()
+        : this is SharpCoreDB.SingleFileDatabase singleFile ? singleFile.GetCryptoInfo()
+        : throw new NotSupportedException("This database implementation does not expose crypto information.");
+
+    /// <summary>
     /// Initializes the database with a master password.
     /// </summary>
     /// <param name="dbPath">The database path.</param>

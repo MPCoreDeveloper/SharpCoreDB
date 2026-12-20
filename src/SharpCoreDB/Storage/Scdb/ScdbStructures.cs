@@ -150,6 +150,9 @@ public struct ScdbFileHeader
     
     /// <summary>Current format version (2 = dynamic metadata layout, issue #345)</summary>
     public const ushort CURRENT_VERSION = 2;
+
+    /// <summary>Agile crypto format version (3, issue #767): encrypted files carry a CryptoBootstrap record.</summary>
+    public const ushort FORMAT_VERSION_AGILE = 3;
     
     /// <summary>Header size in bytes</summary>
     public const uint HEADER_SIZE = 512;
@@ -169,6 +172,21 @@ public struct ScdbFileHeader
     
     /// <summary>Feature flag: Delta-update support enabled (Phase 3.3)</summary>
     public const ulong FEATURE_DELTA_UPDATES = 0x0000_0000_0000_0001;
+
+    /// <summary>Feature flag: the file carries an agile CryptoBootstrap record (format v3, issue #767).</summary>
+    public const ulong FEATURE_CRYPTO_BOOTSTRAP = 0x0000_0000_0000_0008;
+
+    /// <summary>Byte offset of the CryptoBootstrap record in a v3 file (immediately after the 512-byte header).</summary>
+    public const uint CRYPTO_BOOTSTRAP_OFFSET = HEADER_SIZE;
+
+    /// <summary>Header field offset: u32 offset of the CryptoBootstrap record (first reserved byte).</summary>
+    public const int CRYPTO_BOOTSTRAP_OFFSET_FIELD = 0x012A;
+
+    /// <summary>Header field offset: u32 length of the CryptoBootstrap record in bytes.</summary>
+    public const int CRYPTO_BOOTSTRAP_LENGTH_FIELD = 0x012E;
+
+    /// <summary>Header field offset: 32-byte SHA-256 checksum of the serialized CryptoBootstrap record.</summary>
+    public const int CRYPTO_BOOTSTRAP_CHECKSUM_FIELD = 0x0132;
 
     /// <summary>
     /// Feature flag: the database stores ULIDs in the ULID-spec-compliant encoding (1.9.5).
@@ -194,6 +212,12 @@ public struct ScdbFileHeader
     /// (block registry, free-space map and WAL). Closes the metadata-leakage gap.
     /// </summary>
     public const byte ENCRYPTION_MODE_FULL = 2;
+
+    /// <summary>
+    /// Encryption mode: agile crypto bootstrap (issue #767, format v3). The active AEAD suite, key id and wraps
+    /// live in the CryptoBootstrap record referenced from the header; frames are authenticated with AAD.
+    /// </summary>
+    public const byte ENCRYPTION_MODE_AGILE = 3;
 
     /// <summary>KDF algorithm: raw caller-supplied key (no derivation).</summary>
     public const byte KDF_ALGORITHM_NONE = 0;
@@ -223,7 +247,15 @@ public struct ScdbFileHeader
     /// Validates the header magic and version. Accepts format v1 (legacy fixed-offset layout,
     /// migrated on open) and the current format v2 (dynamic metadata layout).
     /// </summary>
-    public readonly bool IsValid => Magic == MAGIC && (FormatVersion == 1 || FormatVersion == CURRENT_VERSION);
+    public readonly bool IsValid => Magic == MAGIC && (FormatVersion == 1 || FormatVersion == CURRENT_VERSION ||
+        FormatVersion == FORMAT_VERSION_AGILE);
+
+    /// <summary>True when the file uses the agile crypto format (v3, issue #767).</summary>
+    public readonly bool IsAgileFormat => FormatVersion == FORMAT_VERSION_AGILE;
+
+    /// <summary>True when the file carries an agile CryptoBootstrap record.</summary>
+    public readonly bool SupportsCryptoBootstrap =>
+        IsAgileFormat && (FeatureFlags & FEATURE_CRYPTO_BOOTSTRAP) != 0;
 
     /// <summary>
     /// True when the file uses the dynamic-metadata layout (format v2): FSM + Block Registry

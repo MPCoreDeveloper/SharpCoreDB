@@ -892,6 +892,21 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
     /// <inheritdoc />
     public IDatabase Initialize(string dbPath, string masterPassword) => this;
 
+    /// <summary>Gets what protects this database (issue #767): suites, key id, wraps and policy.</summary>
+    /// <returns>The crypto information of the database.</returns>
+    public SharpCoreDB.Services.Cryptography.CryptoInfo GetCryptoInfo()
+    {
+        if (_storageProvider is Storage.SingleFileStorageProvider single)
+        {
+            return single.GetCryptoInfo();
+        }
+
+        return SharpCoreDB.Services.Cryptography.CryptoInfo.Legacy(
+            keyId: 1,
+            isPasswordMode: true,
+            SharpCoreDB.Services.Cryptography.CryptoPolicy.Default);
+    }
+
     /// <inheritdoc />
     public void Flush()
     {

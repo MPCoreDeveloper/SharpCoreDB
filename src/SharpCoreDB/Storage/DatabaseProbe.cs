@@ -7,6 +7,7 @@ namespace SharpCoreDB.Storage;
 using System;
 using System.Buffers.Binary;
 using System.IO;
+using SharpCoreDB.Services.Cryptography;
 using SharpCoreDB.Storage.Scdb;
 
 /// <summary>
@@ -94,9 +95,10 @@ public static class DatabaseProbe
 
         var formatVersion = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(0x0008, sizeof(ushort)));
         var encryptionMode = header[0x0010];
-        var isSupported = formatVersion == ScdbFileHeader.CURRENT_VERSION;
+        var isAgile = formatVersion == ScdbFileHeader.FORMAT_VERSION_AGILE;
+        var isSupported = formatVersion == ScdbFileHeader.CURRENT_VERSION || isAgile;
 
-        return new DatabaseIdentity(
+        var identity = new DatabaseIdentity(
             IsDatabase: true,
             Layout: DatabaseLayout.SingleFile,
             IsEncrypted: encryptionMode != ScdbFileHeader.ENCRYPTION_MODE_NONE,
@@ -106,6 +108,54 @@ public static class DatabaseProbe
                 ? null
                 : $"Format version {formatVersion} is not the current version {ScdbFileHeader.CURRENT_VERSION}: " +
                   "a read-write open migrates it (a copy of the file is kept), a read-only open refuses it.");
+
+        if (isAgile && encryptionMode == ScdbFileHeader.ENCRYPTION_MODE_AGILE)
+        {
+            var bootstrap = TryReadBootstrap(path, header);
+            if (bootstrap is not null)
+            {
+                identity = identity with
+                {
+                    AeadSuite = bootstrap.AeadSuite,
+                    KdfSuite = bootstrap.KdfSuite,
+                    WrapCount = bootstrap.Wraps.Count,
+                };
+            }
+        }
+
+        return identity;
+    }
+
+    /// <summary>Reads and authenticates the CryptoBootstrap record of an agile v3 file without a password.</summary>
+    private static CryptoBootstrap? TryReadBootstrap(string path, byte[] header)
+    {
+        var offset = BinaryPrimitives.ReadUInt32LittleEndian(
+            header.AsSpan(ScdbFileHeader.CRYPTO_BOOTSTRAP_OFFSET_FIELD, sizeof(uint)));
+        var length = BinaryPrimitives.ReadUInt32LittleEndian(
+            header.AsSpan(ScdbFileHeader.CRYPTO_BOOTSTRAP_LENGTH_FIELD, sizeof(uint)));
+        if (offset != ScdbFileHeader.CRYPTO_BOOTSTRAP_OFFSET ||
+            length < CryptoBootstrap.CoreSize + CryptoBootstrap.ChecksumSize ||
+            length > CryptoBootstrap.MaxSerializedSize)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1);
+            stream.Position = offset;
+            var bytes = new byte[length];
+            if (stream.ReadAtLeast(bytes, (int)length, throwOnEndOfStream: false) != length)
+            {
+                return null;
+            }
+
+            return CryptoBootstrap.TryParse(bytes, out var bootstrap) ? bootstrap : null;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -298,4 +348,13 @@ public sealed record DatabaseIdentity(
     /// <returns>The identity.</returns>
     public static DatabaseIdentity NotADatabase(string detail) =>
         new(false, DatabaseLayout.None, false, null, false, detail);
+
+    /// <summary>Gets the AEAD suite id of an agile v3 database, when known (issue #767).</summary>
+    public AeadSuiteId? AeadSuite { get; init; }
+
+    /// <summary>Gets the KDF suite id of an agile v3 database, when known (issue #767).</summary>
+    public KdfSuiteId? KdfSuite { get; init; }
+
+    /// <summary>Gets the number of key wraps of an agile v3 database, when known (issue #767).</summary>
+    public int? WrapCount { get; init; }
 }

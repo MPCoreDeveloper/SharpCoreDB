@@ -41,6 +41,9 @@ public sealed partial record CryptoPolicy
     /// <summary>Gets a value indicating whether read-write opens may migrate to <see cref="WriteSuite"/> automatically.</summary>
     public bool AutoUpgradeOnOpen { get; init; }
 
+    /// <summary>Gets a value indicating whether new encrypted files use the agile v3 format (CryptoBootstrap).</summary>
+    public bool UseFormatV3 { get; init; }
+
     /// <summary>Creates a policy that reads and writes only <paramref name="suite"/>.</summary>
     /// <param name="suite">The AEAD suite.</param>
     public static CryptoPolicy For(AeadSuiteId suite) => new()
@@ -84,4 +87,8 @@ public sealed partial record CryptoPolicy
     /// <summary>Returns a copy of this policy with automatic upgrade on open enabled or disabled.</summary>
     /// <param name="enabled">Whether read-write opens may auto-upgrade.</param>
     public CryptoPolicy WithAutoUpgrade(bool enabled = true) => this with { AutoUpgradeOnOpen = enabled };
+
+    /// <summary>Returns a copy of this policy that creates new encrypted files in the agile v3 format.</summary>
+    /// <param name="enabled">Whether new encrypted files use the agile v3 format.</param>
+    public CryptoPolicy WithFormatV3(bool enabled = true) => this with { UseFormatV3 = enabled };
 }

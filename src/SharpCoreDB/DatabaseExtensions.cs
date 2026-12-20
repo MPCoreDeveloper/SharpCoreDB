@@ -2521,6 +2521,16 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// <param name="oldName">Current table name.</param>
     /// <param name="newName">New table name.</param>
     /// <param name="table">The live table.</param>
+    /// <summary>Gets the cryptographic-agility information of this single-file database (issue #767).</summary>
+    /// <returns>The crypto information of the database.</returns>
+    public Services.Cryptography.CryptoInfo GetCryptoInfo() =>
+        _storageProvider is Storage.SingleFileStorageProvider single
+            ? single.GetCryptoInfo()
+            : Services.Cryptography.CryptoInfo.Legacy(
+                1,
+                isPasswordMode: true,
+                _options.CryptoPolicy ?? Services.Cryptography.CryptoPolicy.Default);
+
     private void RenameSingleFileTable(string oldName, string newName, SingleFileTable table)
     {
         if (_tables.ContainsKey(newName))
