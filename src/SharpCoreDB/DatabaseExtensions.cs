@@ -1609,7 +1609,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
             // Parse column constraints from the full definition string
             var isPrimary = upper.Contains("PRIMARY") && upper.Contains("KEY");
-            var autoInc = upper.Contains("AUTOINCREMENT") || upper.Contains("AUTO_INCREMENT") || upper.Contains("AUTO ");
+            var autoInc = upper.Contains("AUTOINCREMENT") || upper.Contains("AUTO_INCREMENT") || upper.Contains("AUTO ") ||
+                          SqlIdentityClause.IsIdentity(trimmed);
             var notNull = upper.Contains("NOT NULL") || isPrimary; // PRIMARY KEY implies NOT NULL
             var unique = upper.Contains("UNIQUE") || isPrimary; // PRIMARY KEY implies UNIQUE
 
@@ -2309,7 +2310,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         {
             Name = name,
             DataType = SqlTypeAffinity.Resolve(tokens[0], useSqliteIntegerAffinity: false).ToString(),
-            IsAutoIncrement = upper.Contains("AUTO", StringComparison.Ordinal),
+            IsAutoIncrement = upper.Contains("AUTO", StringComparison.Ordinal) || SqlIdentityClause.IsIdentity(trimmed),
             IsNotNull = upper.Contains("NOT NULL", StringComparison.Ordinal),
             IsPrimaryKey = upper.Contains("PRIMARY", StringComparison.Ordinal) &&
                            upper.Contains("KEY", StringComparison.Ordinal),

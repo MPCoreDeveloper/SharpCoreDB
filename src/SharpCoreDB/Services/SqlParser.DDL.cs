@@ -182,7 +182,9 @@ public partial class SqlParser
             var declaredType = SqlTypeAffinity.ExtractDeclaredType(partsDef);
 
             var isPrimary = defUpper.Contains("PRIMARY") && defUpper.Contains("KEY");
-            var isAutoGen = defUpper.Contains("AUTO");
+            // AUTO / AUTOINCREMENT, or the standard identity clause `GENERATED {ALWAYS|BY DEFAULT} AS IDENTITY` (D3 of
+            // the ANSI audit: the clause was ignored, so an omitted key was NULL and the directory path refused it).
+            var isAutoGen = defUpper.Contains("AUTO") || SqlIdentityClause.IsIdentity(def);
             var isNotNullCol = defUpper.Contains("NOT NULL");
             var isUniqueCol = defUpper.Contains("UNIQUE");
 
@@ -1387,6 +1389,12 @@ public partial class SqlParser
             Name = columnName,
             DataType = parts[0]
         };
+
+        // `ALTER TABLE … ADD COLUMN id INTEGER GENERATED ALWAYS AS IDENTITY` — the added column is a generated key.
+        if (SqlIdentityClause.IsIdentity(definition))
+        {
+            column.IsAutoIncrement = true;
+        }
 
         // Parse constraints
         int i = 1;
