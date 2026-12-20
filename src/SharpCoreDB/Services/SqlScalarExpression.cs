@@ -821,6 +821,12 @@ internal static class SqlScalarExpression
     }
 
     /// <summary>
+    /// Whether a column node names a column: an unqualified "name" that matches no column is SQLite's string literal,
+    /// never "no such column".
+    /// </summary>
+    private static bool IsColumnReference(Column column) => !column.DoubleQuoted || column.Qualifier is not null;
+
+    /// <summary>
     /// Every column reference in an expression, with its qualifier when written (so a WHERE with an unknown column
     /// can be refused with SQLite's "no such column: x" before a scan silently matches no row).
     /// </summary>
@@ -834,7 +840,7 @@ internal static class SqlScalarExpression
         {
             switch (pending.Pop())
             {
-                case Column column:
+                case Column column when IsColumnReference(column):
                     yield return (column.Qualifier, column.Name);
                     break;
                 case Call call:

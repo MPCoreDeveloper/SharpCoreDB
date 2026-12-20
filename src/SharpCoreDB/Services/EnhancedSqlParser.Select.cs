@@ -955,6 +955,7 @@ public partial class EnhancedSqlParser
                 return column;
             }
 
+            bool doubleQuoted = remaining.TrimStart().StartsWith('"');
             var identifier = ConsumeIdentifier();
             if (identifier is null)
                 return null;
@@ -970,6 +971,7 @@ public partial class EnhancedSqlParser
             else
             {
                 column.Name = identifier;
+                column.IsDoubleQuoted = doubleQuoted;
             }
 
             // Parse alias

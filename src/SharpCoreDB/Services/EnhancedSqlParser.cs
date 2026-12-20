@@ -121,14 +121,19 @@ public partial class EnhancedSqlParser(ISqlDialect? dialect = null)
 
     private string? ConsumeIdentifier()
     {
-        var match = Regex.Match(_sql.Substring(_position), @"^\s*([\w]+|""[^""]+""|\[[^\]]+\]|`[^`]+`)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        var match = Regex.Match(_sql.Substring(_position), @"^\s*([\w]+|""(?:[^""]|"""")+""|\[[^\]]+\]|`[^`]+`)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (match.Success)
         {
             _position += match.Length;
             var identifier = match.Groups[1].Value;
+            // A doubled quote inside a double-quoted name is one quote ("x""y" is x"y).
+            if (identifier.StartsWith('"') && identifier.EndsWith('"'))
+            {
+                return identifier[1..^1].Replace("\"\"", "\"", StringComparison.Ordinal);
+            }
+
             // Remove quotes - S6610 fix: use char overload
-            if ((identifier.StartsWith('"') && identifier.EndsWith('"')) ||
-                (identifier.StartsWith('[') && identifier.EndsWith(']')) ||
+            if ((identifier.StartsWith('[') && identifier.EndsWith(']')) ||
                 (identifier.StartsWith('`') && identifier.EndsWith('`')))
             {
                 identifier = identifier.Substring(1, identifier.Length - 2);

@@ -239,7 +239,7 @@ internal sealed partial class AstExecutor
         }
         else if (!string.IsNullOrEmpty(item.Name))
         {
-            ThrowIfUnknown(item.TableAlias, item.Name, doubleQuoted: false, scopes, selectAliases: null);
+            ThrowIfUnknown(item.TableAlias, item.Name, item.IsDoubleQuoted, scopes, selectAliases: null);
         }
 
         Check(item.WindowFilter, scopes, selectAliases: null);

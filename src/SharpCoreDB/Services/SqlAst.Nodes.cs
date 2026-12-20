@@ -121,6 +121,12 @@ public class ColumnNode : SqlNode
     public bool IsWildcard { get; set; }
 
     /// <summary>
+    /// Gets or sets whether an unqualified column item was written in double quotes. SQLite reads such a name that is
+    /// not a column as a string literal (<c>SELECT "xs" FROM t</c> answers 'xs').
+    /// </summary>
+    public bool IsDoubleQuoted { get; set; }
+
+    /// <summary>
     /// Gets or sets the aggregate function if any.
     /// </summary>
     public string? AggregateFunction { get; set; }
