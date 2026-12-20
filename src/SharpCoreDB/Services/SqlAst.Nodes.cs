@@ -504,6 +504,13 @@ public class GroupByNode : SqlNode
     /// </summary>
     public List<ExpressionNode?> Expressions { get; set; } = [];
 
+    /// <summary>
+    /// Gets or sets, for <c>ROLLUP</c>, <c>CUBE</c> and <c>GROUPING SETS</c>, the grouping sets as lists of indices into
+    /// <see cref="Columns"/>, else null. A set lists the terms grouped in that set; a term outside it is set to NULL
+    /// in the set's output and makes <c>GROUPING(term)</c> return 1.
+    /// </summary>
+    public List<List<int>>? GroupingSets { get; set; }
+
     /// <inheritdoc/>
     public override TResult Accept<TResult>(ISqlVisitor<TResult> visitor) => visitor.VisitGroupBy(this);
 }

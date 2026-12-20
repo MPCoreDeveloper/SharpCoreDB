@@ -5223,6 +5223,12 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// <summary>The group a HAVING condition is being evaluated for, so an aggregate call in it reads that group.</summary>
     private List<Dictionary<string, object>>? _aggregateGroup;
 
+    /// <summary>The GROUP BY of the grouping-set query whose group is being projected, else null.</summary>
+    private GroupByNode? _groupingSetQuery;
+
+    /// <summary>The active grouping set of the group being projected (indices into its GROUP BY terms), else null.</summary>
+    private List<int>? _activeGroupingSet;
+
     /// <summary>
     /// The common table expressions in scope, by name: their rows (bare column names) and their columns. A CTE is read
     /// before a table of the same name, as in SQLite.
@@ -7354,29 +7360,69 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         List<Dictionary<string, object>> sourceRows,
         SelectNode selectNode)
     {
-        var groups = new List<List<Dictionary<string, object>>>();
+        var groups = new List<(List<Dictionary<string, object>> Rows, List<int>? ActiveSet)>();
         if (selectNode.GroupBy?.Columns is { Count: > 0 } groupColumns)
         {
-            var byKey = new Dictionary<string, List<Dictionary<string, object>>>(StringComparer.Ordinal);
-            foreach (var row in sourceRows)
+            if (selectNode.GroupBy.GroupingSets is { Count: > 0 } groupingSets)
             {
-                var key = string.Join(
-                    '\u0001',
-                    groupColumns.Select((column, i) => Convert.ToString(GroupTermValue(selectNode, i, column, row), CultureInfo.InvariantCulture) ?? "\u0000"));
-                if (!byKey.TryGetValue(key, out var rows))
+                foreach (var activeSet in groupingSets)
                 {
-                    byKey[key] = rows = [];
+                    var byKey = new Dictionary<string, List<Dictionary<string, object>>>(StringComparer.Ordinal);
+                    foreach (var row in sourceRows)
+                    {
+                        var key = string.Join(
+                            '\u0001',
+                            groupColumns.Select((column, i) => activeSet.Contains(i)
+                                ? "a:" + (Convert.ToString(GroupTermValue(selectNode, i, column, row), CultureInfo.InvariantCulture) ?? "\u0000")
+                                : "i:"));
+                        if (!byKey.TryGetValue(key, out var rows))
+                        {
+                            byKey[key] = rows = [];
+                        }
+
+                        rows.Add(row);
+                    }
+
+                    if (activeSet.Count == 0 && byKey.Count == 0)
+                    {
+                        // An empty grouping set is the grand total: one row even when no source row matched.
+                        groups.Add(([], activeSet));
+                    }
+                    else
+                    {
+                        foreach (var rows in byKey.Values)
+                        {
+                            groups.Add((rows, activeSet));
+                        }
+                    }
+                }
+            }
+            else
+            {
+                var byKey = new Dictionary<string, List<Dictionary<string, object>>>(StringComparer.Ordinal);
+                foreach (var row in sourceRows)
+                {
+                    var key = string.Join(
+                        '\u0001',
+                        groupColumns.Select((column, i) => Convert.ToString(GroupTermValue(selectNode, i, column, row), CultureInfo.InvariantCulture) ?? "\u0000"));
+                    if (!byKey.TryGetValue(key, out var rows))
+                    {
+                        byKey[key] = rows = [];
+                    }
+
+                    rows.Add(row);
                 }
 
-                rows.Add(row);
+                foreach (var rows in byKey.Values)
+                {
+                    groups.Add((rows, null));
+                }
             }
-
-            groups.AddRange(byKey.Values);
         }
         else
         {
             // SQLite answers `SELECT COUNT(*) … WHERE <nothing matches>` with one row holding 0, not with no rows.
-            groups.Add(sourceRows);
+            groups.Add((sourceRows, null));
         }
 
         // Plain columns are named as the plain projection names them: a bare name, qualified only when two columns share
@@ -7421,40 +7467,52 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         }
 
         var projected = new List<(Dictionary<string, object> Output, List<Dictionary<string, object>> Rows)>(groups.Count);
-        foreach (var group in groups)
+        foreach (var (group, activeSet) in groups)
         {
-            var output = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-            var referenceRow = group.Count > 0 ? group[0] : null;
-            for (int i = 0; i < selectNode.Columns.Count; i++)
+            var previousQuery = _groupingSetQuery;
+            var previousSet = _activeGroupingSet;
+            _groupingSetQuery = activeSet is not null ? selectNode.GroupBy : null;
+            _activeGroupingSet = activeSet;
+            try
             {
-                var column = selectNode.Columns[i];
-                if (column.IsWildcard)
+                var output = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                var referenceRow = group.Count > 0 ? group[0] : null;
+                for (int i = 0; i < selectNode.Columns.Count; i++)
                 {
-                    // SELECT * … GROUP BY: one row per group, its values from one of the group's rows, as SQLite answers.
-                    foreach (var (key, value) in referenceRow ?? [])
+                    var column = selectNode.Columns[i];
+                    if (column.IsWildcard)
                     {
-                        ProjectionKeyNameNormalizer.AddColumn(output, key, value);
+                        // SELECT * … GROUP BY: one row per group, its values from one of the group's rows, as SQLite answers.
+                        foreach (var (key, value) in referenceRow ?? [])
+                        {
+                            ProjectionKeyNameNormalizer.AddColumn(output, key, value);
+                        }
+
+                        continue;
                     }
 
+                    ProjectionKeyNameNormalizer.AddColumn(
+                        output,
+                        outputNames[i],
+                        column.AggregateFunction is not null
+                            ? EvaluateAggregate(column, group)
+                            : EvaluateGroupExpression(column, group, referenceRow));
+                }
+
+                // HAVING keeps a group only when its condition is true. It was parsed and never applied, so every group came
+                // back: HAVING n > 1 filtered nothing.
+                if (selectNode.Having?.Condition is { } having && !HavingHolds(having, output, group))
+                {
                     continue;
                 }
 
-                ProjectionKeyNameNormalizer.AddColumn(
-                    output,
-                    outputNames[i],
-                    column.AggregateFunction is not null
-                        ? EvaluateAggregate(column, group)
-                        : EvaluateGroupExpression(column, group, referenceRow));
+                projected.Add((output, group));
             }
-
-            // HAVING keeps a group only when its condition is true. It was parsed and never applied, so every group came
-            // back: HAVING n > 1 filtered nothing.
-            if (selectNode.Having?.Condition is { } having && !HavingHolds(having, output, group))
+            finally
             {
-                continue;
+                _groupingSetQuery = previousQuery;
+                _activeGroupingSet = previousSet;
             }
-
-            projected.Add((output, group));
         }
 
         // Window functions over the groups HAVING kept: SELECT aid, COUNT(*), RANK() OVER (ORDER BY COUNT(*) DESC).
@@ -7492,10 +7550,69 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         var expression = column.Expression ?? new ColumnReferenceNode { TableAlias = column.TableAlias, ColumnName = column.Name };
         if (!ContainsAggregateCall(expression))
         {
+            if (_groupingSetQuery is { } groupingQuery && _activeGroupingSet is { } activeSet && column.Expression is null)
+            {
+                int termIndex = GroupingTermIndex(groupingQuery, new ColumnReferenceNode { TableAlias = column.TableAlias, ColumnName = column.Name });
+                if (termIndex >= 0 && !activeSet.Contains(termIndex))
+                {
+                    return null;
+                }
+            }
+
             return referenceRow is null ? null : EvaluateExpression(expression, referenceRow);
         }
 
         return WithAggregateGroup(group, () => EvaluateExpression(expression, referenceRow ?? new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)));
+    }
+
+    /// <summary>The GROUP BY term index of <paramref name="column"/>, or -1 when no term names it.</summary>
+    private static int GroupingTermIndex(GroupByNode groupBy, ColumnReferenceNode column)
+    {
+        for (int i = 0; i < groupBy.Columns.Count; i++)
+        {
+            var term = groupBy.Columns[i];
+            if (!string.Equals(term.ColumnName, column.ColumnName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrEmpty(column.TableAlias) && !string.IsNullOrEmpty(term.TableAlias) &&
+                !string.Equals(term.TableAlias, column.TableAlias, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            return i;
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// <c>GROUPING(term, …)</c> over the active grouping set: 1 when a term is not grouped in it (its output is NULL) and
+    /// 0 when it is; several arguments make a bitmask with the rightmost argument as the low bit.
+    /// </summary>
+    private object EvaluateGroupingFunction(FunctionCallNode func)
+    {
+        if (_groupingSetQuery is not { } groupBy || _activeGroupingSet is not { } activeSet)
+        {
+            return 0L;
+        }
+
+        long mask = 0;
+        foreach (var argument in func.Arguments)
+        {
+            bool grouped = false;
+            if (argument is ColumnReferenceNode column)
+            {
+                int index = GroupingTermIndex(groupBy, column);
+                grouped = index >= 0 && activeSet.Contains(index);
+            }
+
+            mask = (mask << 1) | (grouped ? 0L : 1L);
+        }
+
+        return mask;
     }
 
     /// <summary>
@@ -8135,6 +8252,11 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         if (_aggregateGroup is { } group && IsAggregateCall(func))
         {
             return EvaluateAggregateCall(func, group);
+        }
+
+        if (func.FunctionName.Equals("GROUPING", StringComparison.OrdinalIgnoreCase))
+        {
+            return EvaluateGroupingFunction(func);
         }
 
         if (func.FunctionName.Equals("UNIQUE", StringComparison.OrdinalIgnoreCase) &&

@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ANSI SQL Phase 3b: GROUP BY ROLLUP/CUBE/GROUPING SETS and GROUPING() (issue #789).**
+  - `GROUP BY ROLLUP(…)`, `CUBE(…)` and `GROUPING SETS ((…), ())` execute one result set per grouping set; a term
+    outside the active set outputs `NULL`, mixed ordinary terms cross with the grouping construct, and an empty
+    grouping set returns the grand total (even for an empty source).
+  - `GROUPING(term, …)` returns 0 when the term is grouped in the active set and 1 when its output is `NULL`
+    (several arguments form a bitmask with the rightmost argument as the low bit), and is allowed in grouping-set
+    SELECT lists, HAVING and expressions.
+  - `AnsiPhase3bTests`: 11 statements on directory and single-file storage; related ANSI/aggregate/group-by/window
+    suites 613/613.
 - **ANSI SQL Phase 3a: aggregate FILTER and LISTAGG/WITHIN GROUP (issue #789).**
   - Aggregate `FILTER (WHERE …)` predicates (`count(*) FILTER (WHERE id > 2)`, `sum(n) FILTER (WHERE …)`,
     `COUNT(DISTINCT …) FILTER (…)`) are parsed on aggregate select items and evaluated over only the matching rows.

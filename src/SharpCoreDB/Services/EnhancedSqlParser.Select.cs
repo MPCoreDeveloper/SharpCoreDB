@@ -1452,28 +1452,71 @@ public partial class EnhancedSqlParser
 
         try
         {
+            var termKeys = new List<string>();
+            var sets = new List<List<int>> { new() };
+            bool hasGroupingSets = false;
+
+            int AddTerm(ColumnReferenceNode column, ExpressionNode? expression)
+            {
+                var key = expression is not null
+                    ? "expr:" + column.ColumnName
+                    : "col:" + (column.TableAlias ?? "") + "." + column.ColumnName;
+                int existing = termKeys.FindIndex(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase));
+                if (existing >= 0)
+                {
+                    return existing;
+                }
+
+                node.Columns.Add(column);
+                node.Expressions.Add(expression);
+                termKeys.Add(key);
+                return node.Columns.Count - 1;
+            }
+
             do
             {
-                int termStart = _position;
-                var tableAlias = ConsumeIdentifier();
-                bool qualified = tableAlias is not null && MatchToken(".");
-                var columnName = qualified ? ConsumeIdentifier() ?? "" : tableAlias;
-
-                // A term that is not a column (CASE … END, id % 2, upper(name)) is an expression: only the column was
-                // read, so the rest was refused as trailing content.
-                bool isCase = !qualified && tableAlias is not null && tableAlias.Equals("CASE", StringComparison.OrdinalIgnoreCase);
-                if (columnName is null || isCase || ContinuesAsExpression())
+                // ROLLUP(…), CUBE(…) and GROUPING SETS (…) produce one result set per grouping set; a plain term is
+                // grouped in every set.
+                var construct = Regex.Match(
+                    _sql.Substring(_position),
+                    @"^\s*(ROLLUP|CUBE|GROUPING\s+SETS)\s*\(",
+                    RegexOptions.IgnoreCase,
+                    TimeSpan.FromSeconds(1));
+                if (construct.Success)
                 {
-                    _position = termStart;
-                    var expression = ParseExpression();
-                    node.Columns.Add(new ColumnReferenceNode { ColumnName = _sql[termStart.._position].Trim() });
-                    node.Expressions.Add(expression);
+                    _position += construct.Length;
+                    hasGroupingSets = true;
+                    var name = Regex.Replace(construct.Groups[1].Value, @"\s+", " ").ToUpperInvariant();
+                    List<List<int>> options;
+                    if (name == "GROUPING SETS")
+                    {
+                        options = ParseGroupingSetList(AddTerm);
+                        if (!MatchToken(")"))
+                        {
+                            throw new FormatException("Expected ')' after GROUPING SETS.");
+                        }
+                    }
+                    else
+                    {
+                        var members = ParseGroupingMemberList(AddTerm);
+                        options = name == "ROLLUP" ? RollupGroupingSets(members) : CubeGroupingSets(members);
+                    }
+
+                    sets = CombineGroupingSets(sets, options);
                     continue;
                 }
 
-                node.Columns.Add(new ColumnReferenceNode { TableAlias = qualified ? tableAlias : null, ColumnName = columnName });
-                node.Expressions.Add(null);
+                int index = ParseGroupingTerm(AddTerm);
+                foreach (var set in sets)
+                {
+                    set.Add(index);
+                }
             } while (MatchToken(","));
+
+            if (hasGroupingSets)
+            {
+                node.GroupingSets = sets;
+            }
         }
         catch (Exception ex)
         {
@@ -1481,6 +1524,129 @@ public partial class EnhancedSqlParser
         }
 
         return node;
+    }
+
+    /// <summary>Reads one GROUP BY term and returns its base-term index through <paramref name="addTerm"/>.</summary>
+    private int ParseGroupingTerm(Func<ColumnReferenceNode, ExpressionNode?, int> addTerm)
+    {
+        int termStart = _position;
+        var tableAlias = ConsumeIdentifier();
+        bool qualified = tableAlias is not null && MatchToken(".");
+        var columnName = qualified ? ConsumeIdentifier() ?? "" : tableAlias;
+
+        // A term that is not a column (CASE … END, id % 2, upper(name)) is an expression: only the column was
+        // read, so the rest was refused as trailing content.
+        bool isCase = !qualified && tableAlias is not null && tableAlias.Equals("CASE", StringComparison.OrdinalIgnoreCase);
+        if (columnName is null || isCase || ContinuesAsExpression())
+        {
+            _position = termStart;
+            var expression = ParseExpression();
+            return addTerm(new ColumnReferenceNode { ColumnName = _sql[termStart.._position].Trim() }, expression);
+        }
+
+        return addTerm(new ColumnReferenceNode { TableAlias = qualified ? tableAlias : null, ColumnName = columnName }, null);
+    }
+
+    /// <summary>Reads the comma-separated terms of a <c>ROLLUP(…)</c> or <c>CUBE(…)</c> list, after its opening parenthesis.</summary>
+    private List<int> ParseGroupingMemberList(Func<ColumnReferenceNode, ExpressionNode?, int> addTerm)
+    {
+        var members = new List<int>();
+        if (MatchToken(")"))
+        {
+            return members;
+        }
+
+        do
+        {
+            members.Add(ParseGroupingTerm(addTerm));
+        } while (MatchToken(","));
+
+        if (!MatchToken(")"))
+        {
+            throw new FormatException("Expected ')' after grouping columns.");
+        }
+
+        return members;
+    }
+
+    /// <summary>
+    /// Reads <c>GROUPING SETS ( (…), (…) )</c> after its opening parenthesis: each parenthesised list is one grouping
+    /// set, and an empty <c>()</c> is the grand total.
+    /// </summary>
+    private List<List<int>> ParseGroupingSetList(Func<ColumnReferenceNode, ExpressionNode?, int> addTerm)
+    {
+        var options = new List<List<int>>();
+        do
+        {
+            if (!MatchToken("("))
+            {
+                throw new FormatException("Expected '(' in GROUPING SETS.");
+            }
+
+            var members = new List<int>();
+            if (!MatchToken(")"))
+            {
+                do
+                {
+                    members.Add(ParseGroupingTerm(addTerm));
+                } while (MatchToken(","));
+
+                if (!MatchToken(")"))
+                {
+                    throw new FormatException("Expected ')' in GROUPING SETS.");
+                }
+            }
+
+            options.Add(members);
+        } while (MatchToken(","));
+
+        return options;
+    }
+
+    /// <summary>The grouping sets of <c>ROLLUP(a, b)</c>: (a, b), (a), ().</summary>
+    private static List<List<int>> RollupGroupingSets(List<int> members)
+    {
+        var options = new List<List<int>>();
+        for (int count = members.Count; count >= 0; count--)
+        {
+            options.Add([.. members.Take(count)]);
+        }
+
+        return options;
+    }
+
+    /// <summary>The grouping sets of <c>CUBE(a, b)</c>: every subset of its terms.</summary>
+    private static List<List<int>> CubeGroupingSets(List<int> members)
+    {
+        var options = new List<List<int>> { new() };
+        foreach (int member in members)
+        {
+            var expanded = new List<List<int>>(options.Count * 2);
+            foreach (var option in options)
+            {
+                expanded.Add([.. option, member]);
+                expanded.Add([.. option]);
+            }
+
+            options = expanded;
+        }
+
+        return options;
+    }
+
+    /// <summary>The cross product of the sets built so far and the options of the next grouping construct.</summary>
+    private static List<List<int>> CombineGroupingSets(List<List<int>> current, List<List<int>> options)
+    {
+        var combined = new List<List<int>>(current.Count * options.Count);
+        foreach (var set in current)
+        {
+            foreach (var option in options)
+            {
+                combined.Add([.. set, .. option]);
+            }
+        }
+
+        return combined;
     }
 
     private HavingNode ParseHaving()
