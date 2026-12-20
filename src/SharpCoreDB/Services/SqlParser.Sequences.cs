@@ -52,7 +52,7 @@ public partial class SqlParser
         if (isReadOnly)
             throw new ReadOnlyDatabaseException("Cannot create sequence in readonly mode");
 
-        var tokens = TokenizeSequenceStatement(sql);
+        var tokens = SqlStatementTokenizer.Tokenize(sql);
         int index = 2; // CREATE SEQUENCE
         bool ifNotExists = SkipSequenceWords(tokens, ref index, "IF", "NOT", "EXISTS");
         if (index >= tokens.Count)
@@ -118,7 +118,7 @@ public partial class SqlParser
         if (isReadOnly)
             throw new ReadOnlyDatabaseException("Cannot drop sequence in readonly mode");
 
-        var tokens = TokenizeSequenceStatement(sql);
+        var tokens = SqlStatementTokenizer.Tokenize(sql);
         int index = 2; // DROP SEQUENCE
         bool ifExists = SkipSequenceWords(tokens, ref index, "IF", "EXISTS");
         if (index >= tokens.Count)
@@ -240,53 +240,6 @@ public partial class SqlParser
         return true;
     }
 
-    /// <summary>Splits a sequence DDL statement into whitespace-separated tokens, keeping a quoted name in one token.</summary>
-    private static List<string> TokenizeSequenceStatement(string sql)
-    {
-        var tokens = new List<string>();
-        var span = sql.AsSpan().Trim();
-        int i = 0;
-        while (i < span.Length)
-        {
-            while (i < span.Length && (char.IsWhiteSpace(span[i]) || span[i] == ';'))
-            {
-                i++;
-            }
-
-            if (i >= span.Length)
-            {
-                break;
-            }
-
-            int start = i;
-            if (span[i] is '"' or '\'' or '`' or '[')
-            {
-                char closing = span[i] == '[' ? ']' : span[i];
-                i++;
-                while (i < span.Length && span[i] != closing)
-                {
-                    i++;
-                }
-
-                if (i < span.Length)
-                {
-                    i++;
-                }
-
-                tokens.Add(span[start..i].ToString());
-                continue;
-            }
-
-            while (i < span.Length && !char.IsWhiteSpace(span[i]) && span[i] != ';')
-            {
-                i++;
-            }
-
-            tokens.Add(span[start..i].ToString());
-        }
-
-        return tokens;
-    }
 }
 
 /// <summary>

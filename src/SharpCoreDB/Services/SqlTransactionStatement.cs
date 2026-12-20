@@ -127,7 +127,7 @@ internal static class SqlTransactionStatement
         command = Command.None;
         savepointName = string.Empty;
 
-        var tokens = Tokenize(sql);
+        var tokens = SqlStatementTokenizer.Tokenize(sql, splitOnCommas: true);
         if (tokens.Count == 0)
         {
             return false;
@@ -325,58 +325,6 @@ internal static class SqlTransactionStatement
 
     private static string Upper(List<string> tokens, int index) =>
         index < tokens.Count ? tokens[index].ToUpperInvariant() : string.Empty;
-
-    /// <summary>
-    /// Splits a statement into whitespace-separated tokens, keeping a quoted identifier in one token and dropping
-    /// statement separators and commas between options.
-    /// </summary>
-    private static List<string> Tokenize(string sql)
-    {
-        var tokens = new List<string>();
-        var span = sql.AsSpan().Trim();
-        int i = 0;
-
-        while (i < span.Length)
-        {
-            while (i < span.Length && (char.IsWhiteSpace(span[i]) || span[i] == ';' || span[i] == ','))
-            {
-                i++;
-            }
-
-            if (i >= span.Length)
-            {
-                break;
-            }
-
-            int start = i;
-            if (span[i] is '"' or '\'' or '`' or '[')
-            {
-                char closing = span[i] == '[' ? ']' : span[i];
-                i++;
-                while (i < span.Length && span[i] != closing)
-                {
-                    i++;
-                }
-
-                if (i < span.Length)
-                {
-                    i++;
-                }
-
-                tokens.Add(span[start..i].ToString());
-                continue;
-            }
-
-            while (i < span.Length && !char.IsWhiteSpace(span[i]) && span[i] != ';' && span[i] != ',')
-            {
-                i++;
-            }
-
-            tokens.Add(span[start..i].ToString());
-        }
-
-        return tokens;
-    }
 
     private static string Unquote(string token)
     {
