@@ -1456,57 +1456,19 @@ public partial class EnhancedSqlParser
             var sets = new List<List<int>> { new() };
             bool hasGroupingSets = false;
 
-            int AddTerm(ColumnReferenceNode column, ExpressionNode? expression)
-            {
-                var key = expression is not null
-                    ? "expr:" + column.ColumnName
-                    : "col:" + (column.TableAlias ?? "") + "." + column.ColumnName;
-                int existing = termKeys.FindIndex(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase));
-                if (existing >= 0)
-                {
-                    return existing;
-                }
-
-                node.Columns.Add(column);
-                node.Expressions.Add(expression);
-                termKeys.Add(key);
-                return node.Columns.Count - 1;
-            }
-
             do
             {
                 // ROLLUP(…), CUBE(…) and GROUPING SETS (…) produce one result set per grouping set; a plain term is
                 // grouped in every set.
-                var construct = Regex.Match(
-                    _sql.Substring(_position),
-                    @"^\s*(ROLLUP|CUBE|GROUPING\s+SETS)\s*\(",
-                    RegexOptions.IgnoreCase,
-                    TimeSpan.FromSeconds(1));
-                if (construct.Success)
+                var construct = MatchGroupingConstruct();
+                if (construct is not null)
                 {
-                    _position += construct.Length;
                     hasGroupingSets = true;
-                    var name = Regex.Replace(construct.Groups[1].Value, @"\s+", " ").ToUpperInvariant();
-                    List<List<int>> options;
-                    if (name == "GROUPING SETS")
-                    {
-                        options = ParseGroupingSetList(AddTerm);
-                        if (!MatchToken(")"))
-                        {
-                            throw new FormatException("Expected ')' after GROUPING SETS.");
-                        }
-                    }
-                    else
-                    {
-                        var members = ParseGroupingMemberList(AddTerm);
-                        options = name == "ROLLUP" ? RollupGroupingSets(members) : CubeGroupingSets(members);
-                    }
-
-                    sets = CombineGroupingSets(sets, options);
+                    sets = CombineGroupingSets(sets, ParseGroupingConstructOptions(node, termKeys, construct));
                     continue;
                 }
 
-                int index = ParseGroupingTerm(AddTerm);
+                int index = ParseGroupingTerm((column, expression) => AddGroupingTerm(node, termKeys, column, expression));
                 foreach (var set in sets)
                 {
                     set.Add(index);
@@ -1524,6 +1486,61 @@ public partial class EnhancedSqlParser
         }
 
         return node;
+    }
+
+    /// <summary>Consumes a leading <c>ROLLUP(</c>, <c>CUBE(</c> or <c>GROUPING SETS (</c> and returns its keyword.</summary>
+    private string? MatchGroupingConstruct()
+    {
+        var construct = Regex.Match(
+            _sql.Substring(_position),
+            @"^\s*(ROLLUP|CUBE|GROUPING\s+SETS)\s*\(",
+            RegexOptions.IgnoreCase,
+            TimeSpan.FromSeconds(1));
+        if (!construct.Success)
+        {
+            return null;
+        }
+
+        _position += construct.Length;
+        return construct.Groups[1].Value;
+    }
+
+    /// <summary>Reads the terms and options of one <c>ROLLUP</c>, <c>CUBE</c> or <c>GROUPING SETS</c> construct.</summary>
+    private List<List<int>> ParseGroupingConstructOptions(GroupByNode node, List<string> termKeys, string construct)
+    {
+        if (construct.StartsWith("GROUPING", StringComparison.OrdinalIgnoreCase))
+        {
+            var options = ParseGroupingSetList((column, expression) => AddGroupingTerm(node, termKeys, column, expression));
+            if (!MatchToken(")"))
+            {
+                throw new FormatException("Expected ')' after GROUPING SETS.");
+            }
+
+            return options;
+        }
+
+        var members = ParseGroupingMemberList((column, expression) => AddGroupingTerm(node, termKeys, column, expression));
+        return construct.StartsWith("ROLLUP", StringComparison.OrdinalIgnoreCase)
+            ? RollupGroupingSets(members)
+            : CubeGroupingSets(members);
+    }
+
+    /// <summary>Adds a base GROUP BY term once and returns its index.</summary>
+    private static int AddGroupingTerm(GroupByNode node, List<string> termKeys, ColumnReferenceNode column, ExpressionNode? expression)
+    {
+        var key = expression is not null
+            ? "expr:" + column.ColumnName
+            : "col:" + (column.TableAlias ?? "") + "." + column.ColumnName;
+        int existing = termKeys.FindIndex(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase));
+        if (existing >= 0)
+        {
+            return existing;
+        }
+
+        node.Columns.Add(column);
+        node.Expressions.Add(expression);
+        termKeys.Add(key);
+        return node.Columns.Count - 1;
     }
 
     /// <summary>Reads one GROUP BY term and returns its base-term index through <paramref name="addTerm"/>.</summary>
