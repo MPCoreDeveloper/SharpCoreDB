@@ -54,6 +54,9 @@ public sealed class OnConflictUpsertTests : IDisposable
     private static string Dump(IDatabase db, string sql)
         => string.Join(";", db.ExecuteQuery(sql).Select(row => string.Join("|", row.Values.Select(Val))));
 
+    private static string DumpRows(IEnumerable<Dictionary<string, object>> rows)
+        => string.Join(";", rows.Select(row => string.Join("|", row.Values.Select(Val))));
+
     private static string Val(object? value) => value switch
     {
         null or DBNull => "NULL",
@@ -166,6 +169,138 @@ public sealed class OnConflictUpsertTests : IDisposable
             db.ExecuteSQL("INSERT OR IGNORE INTO t VALUES (1, 'dup', 99)");
             Assert.Equal("1|a|10;2|b|20", Dump(db, "SELECT id, name, n FROM t ORDER BY id"));
             Assert.ThrowsAny<InvalidOperationException>(() => db.ExecuteSQL("INSERT INTO t VALUES (1, 'dup', 99)"));
+        });
+    }
+
+    [Fact]
+    public void DoUpdate_Returning_ReturnsUpdatedRow()
+    {
+        OnBoth(db =>
+        {
+            var rows = db.ExecuteQuery(
+                "INSERT INTO t VALUES (1, 'upd', 99) ON CONFLICT(id) DO UPDATE SET name = excluded.name, n = excluded.n RETURNING id, name, n");
+
+            Assert.Equal("1|upd|99", DumpRows(rows));
+            Assert.Equal("1|upd|99;2|b|20", Dump(db, "SELECT id, name, n FROM t ORDER BY id"));
+        });
+    }
+
+    [Fact]
+    public void DoUpdate_Returning_StarReturnsTheWholeUpdatedRow()
+    {
+        OnBoth(db =>
+        {
+            var rows = db.ExecuteQuery(
+                "INSERT INTO t VALUES (1, 'upd', 99) ON CONFLICT(id) DO UPDATE SET name = excluded.name RETURNING *");
+
+            Assert.Equal("1|upd|10", DumpRows(rows));
+        });
+    }
+
+    [Fact]
+    public void DoUpdate_Returning_NoRowWhenWhereSkips()
+    {
+        OnBoth(db =>
+        {
+            var rows = db.ExecuteQuery(
+                "INSERT INTO t VALUES (1, 'upd', 99) ON CONFLICT(id) DO UPDATE SET name = excluded.name WHERE n > 100 RETURNING *");
+
+            Assert.Empty(rows);
+            Assert.Equal("1|a|10;2|b|20", Dump(db, "SELECT id, name, n FROM t ORDER BY id"));
+        });
+    }
+
+    [Fact]
+    public void DoUpdate_ComplexSetExpressions_EvaluateOverExistingAndExcluded()
+    {
+        OnBoth(db =>
+        {
+            var rows = db.ExecuteQuery(
+                "INSERT INTO t VALUES (1, 'upd', 99) ON CONFLICT(id) DO UPDATE SET " +
+                "n = n + excluded.n, name = upper(excluded.name || '!') RETURNING id, name, n");
+
+            Assert.Equal("1|UPD!|109", DumpRows(rows));
+            Assert.Equal("1|UPD!|109;2|b|20", Dump(db, "SELECT id, name, n FROM t ORDER BY id"));
+        });
+    }
+
+    [Fact]
+    public void DoUpdate_ComplexSetCanUseTableQualifiedExistingColumn()
+    {
+        OnBoth(db =>
+        {
+            var rows = db.ExecuteQuery(
+                "INSERT INTO t VALUES (1, 'upd', 99) ON CONFLICT(id) DO UPDATE SET n = t.n + 5 RETURNING n");
+
+            Assert.Equal("15", DumpRows(rows));
+        });
+    }
+
+    [Fact]
+    public void DoUpdate_ComputedWhere_EvaluatesOverExistingAndExcluded()
+    {
+        OnBoth(db =>
+        {
+            var skipped = db.ExecuteQuery(
+                "INSERT INTO t VALUES (1, 'upd', 99) ON CONFLICT(id) DO UPDATE SET n = excluded.n WHERE n + excluded.n > 1000 RETURNING id");
+            Assert.Empty(skipped);
+
+            var updated = db.ExecuteQuery(
+                "INSERT INTO t VALUES (1, 'upd', 99) ON CONFLICT(id) DO UPDATE SET n = excluded.n WHERE n + excluded.n > 100 RETURNING id, n");
+            Assert.Equal("1|99", DumpRows(updated));
+        });
+    }
+
+    [Fact]
+    public void DoUpdate_UpdatesChangesCount()
+    {
+        OnBoth(db =>
+        {
+            db.ExecuteSQL("INSERT INTO t VALUES (1, 'upd', 99) ON CONFLICT(id) DO UPDATE SET n = excluded.n");
+            Assert.Equal("1", Dump(db, "SELECT changes()"));
+
+            db.ExecuteSQL("INSERT INTO t VALUES (1, 'skip', 5) ON CONFLICT(id) DO UPDATE SET n = excluded.n WHERE n > 1000");
+            Assert.Equal("0", Dump(db, "SELECT changes()"));
+        });
+    }
+
+    [Fact]
+    public void DoUpdate_ConflictTargetMustMatchTheUniqueConflict()
+    {
+        OnBoth(db =>
+        {
+            Assert.ThrowsAny<InvalidOperationException>(() =>
+                db.ExecuteSQL("INSERT INTO u VALUES (9, 'x', 99) ON CONFLICT(id) DO UPDATE SET n = excluded.n"));
+            Assert.Equal("1|x|10", Dump(db, "SELECT id, code, n FROM u ORDER BY id"));
+
+            var rows = db.ExecuteQuery(
+                "INSERT INTO u VALUES (9, 'x', 99) ON CONFLICT(code) DO UPDATE SET n = excluded.n RETURNING id, code, n");
+            Assert.Equal("1|x|99", DumpRows(rows));
+        });
+    }
+
+    [Fact]
+    public void MultiRow_Upsert_Returning_IncludesInsertsAndUpdates()
+    {
+        OnBoth(db =>
+        {
+            var rows = db.ExecuteQuery(
+                "INSERT INTO t VALUES (1, 'upd', 99), (3, 'c', 30) ON CONFLICT(id) DO UPDATE SET n = excluded.n RETURNING id, name, n");
+
+            Assert.Equal("1|a|99;3|c|30", DumpRows(rows));
+            Assert.Equal("1|a|99;2|b|20;3|c|30", Dump(db, "SELECT id, name, n FROM t ORDER BY id"));
+        });
+    }
+
+    [Fact]
+    public void InsertSelect_Upsert_Returning_ReturnsUpdatedRow()
+    {
+        OnBoth(db =>
+        {
+            var rows = db.ExecuteQuery(
+                "INSERT INTO t SELECT 1, 'sel', 50 ON CONFLICT(id) DO UPDATE SET n = excluded.n RETURNING id, name, n");
+
+            Assert.Equal("1|a|50", DumpRows(rows));
         });
     }
 }

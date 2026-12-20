@@ -91,11 +91,12 @@ SELECT id FROM orders WHERE total > 100
 ORDER BY id;
 ```
 
-**CTE.** The recursive form is the supported one: `WITH RECURSIVE name[(cols)] AS (anchor UNION ALL step) SELECT …`
-(see below). A plain `WITH c AS (SELECT …) SELECT … FROM c` is refused with
-`Unsupported WITH syntax (only single CTE supported)` (measured 2026-12-15) — write the subquery as a derived table
-instead. `UNION`, `UNION ALL`, `INTERSECT` and `EXCEPT` are answered by the set-operation executor; every arm's
-`WHERE`, a parameter inside an arm, and a trailing `ORDER BY` are honoured.
+**CTE.** Plain and recursive common table expressions are supported: `WITH c AS (SELECT …) SELECT … FROM c`, column
+lists (`WITH c(x, y) AS (…)`), multiple CTEs, `MATERIALIZED`, set operations inside a CTE, and `WITH … INSERT/UPDATE/DELETE`
+(pinned by `CommonTableExpressionTests`, both storage layouts). The recursive form
+`WITH RECURSIVE name[(cols)] AS (anchor UNION ALL step) SELECT …` works as below. `UNION`, `UNION ALL`, `INTERSECT` and
+`EXCEPT` are answered by the set-operation executor; every arm's `WHERE`, a parameter inside an arm, and a trailing
+`ORDER BY` are honoured.
 
 ```sql
 -- Recursive CTE
@@ -119,11 +120,11 @@ SharpCoreDB adds engine-specific keywords:
 | `_rowid`, `PRIMARY KEY AUTO` | hidden ULID row id + monotonic integer auto-increment |
 | `COLLATE` everywhere | per-expression collation |
 
-**Upserts are not in the dialect yet.** `INSERT … ON CONFLICT DO NOTHING / DO UPDATE` is parsed but not honoured: the
-insert still raises the key violation (`Primary key violation` in directory mode, `UNIQUE constraint failed` in
-single-file mode), measured 2026-12-15. `INSERT OR IGNORE`, `INSERT OR REPLACE` and `REPLACE INTO` are refused outright
-(`Unsupported SQL statement: INSERT OR`). Run `UPDATE`, then `INSERT` when the update affected no row — see
-[`docs/TOOL_AUTHORS.md`](../TOOL_AUTHORS.md).
+**Upserts are supported.** `INSERT … ON CONFLICT [(columns)] DO NOTHING | DO UPDATE SET … [WHERE …] [RETURNING …]`
+works on directory and single-file storage: a `(columns)` target filters which key conflicts react, DO UPDATE evaluates
+`excluded.*`, existing/qualified columns, literals and scalar expressions, an optional WHERE can skip the update, and
+RETURNING returns the stored row (or no row when the update is skipped) — pinned by `OnConflictUpsertTests`.
+`INSERT OR IGNORE`, `INSERT OR REPLACE` and `REPLACE INTO` are supported in both modes (`InsertOrReplaceTests`).
 
 
 ## 6.6 Query plan cache & prepared statements

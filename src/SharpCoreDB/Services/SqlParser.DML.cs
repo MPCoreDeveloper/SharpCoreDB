@@ -688,7 +688,9 @@ public partial class SqlParser
             // inserted no id.
             var destColumns = insertColumns ??
                 [.. table.Columns.Where(static c => !c.Equals(PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase))];
-            var insertedFromSelect = new List<Dictionary<string, object>>();
+            var affectedFromSelect = new List<Dictionary<string, object>>();
+            int insertedFromSelectCount = 0;
+            int updatedFromSelectCount = 0;
             foreach (var sourceRow in sourceRows)
             {
                 var newRow = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
@@ -706,19 +708,37 @@ public partial class SqlParser
                     }
                 }
                 FireTriggers(tableName, TriggerTiming.Before, TriggerEvent.Insert, newRow: newRow);
-                if (ApplyInsertConflictPolicies(tableName, table, newRow, conflictPolicy, onConflictClause))
+                if (ApplyInsertConflictPolicies(
+                        tableName, table, newRow, conflictPolicy, onConflictClause, out var updatedRow))
                 {
+                    if (updatedRow is not null)
+                    {
+                        updatedFromSelectCount++;
+                        if (returningColumns is not null)
+                        {
+                            affectedFromSelect.Add(updatedRow);
+                        }
+                    }
+
                     continue; // OR IGNORE / ON CONFLICT DO NOTHING skipped the row; DO UPDATE updated the stored one
                 }
 
                 table.Insert(newRow);
                 FireTriggers(tableName, TriggerTiming.After, TriggerEvent.Insert, newRow: newRow);
-                insertedFromSelect.Add(new Dictionary<string, object>(newRow, StringComparer.OrdinalIgnoreCase));
+                insertedFromSelectCount++;
+                if (returningColumns is not null)
+                {
+                    affectedFromSelect.Add(new Dictionary<string, object>(newRow, StringComparer.OrdinalIgnoreCase));
+                }
             }
-            _lastChanges = insertedFromSelect.Count;
-            _totalChanges += insertedFromSelect.Count;
-            if (insertedFromSelect.Count > 0) _lastInsertRowId++;
-            if (returningColumns is not null) _pendingQueryResults = ProjectReturningRows(insertedFromSelect, returningColumns);
+            int changedFromSelect = insertedFromSelectCount + updatedFromSelectCount;
+            _lastChanges = changedFromSelect;
+            _totalChanges += changedFromSelect;
+            if (insertedFromSelectCount > 0) _lastInsertRowId++;
+            if (returningColumns is not null)
+            {
+                _pendingQueryResults = ProjectReturningRows(affectedFromSelect, returningColumns);
+            }
             // §2 instrumentation: the INSERT … SELECT branch's per-statement WAL call, stamped like the
             // VALUES path's so the two cannot disagree about what wal-append costs.
             long walSelectStart = Diagnostics.WritePathProfiler.Stamp();
@@ -743,6 +763,7 @@ public partial class SqlParser
         var needsReturning = returningColumns is not null;
         List<Dictionary<string, object>>? returningRows = needsReturning ? [] : null;
         int insertedCount = 0;
+        int updatedCount = 0;
         Dictionary<string, object>? lastInsertedRow = null;
 
         // SQLite compatibility: last_insert_rowid reports the first INTEGER/Long column of the last
@@ -893,8 +914,18 @@ public partial class SqlParser
 
             FireTriggers(tableName, TriggerTiming.Before, TriggerEvent.Insert, newRow: row);
 
-            if (ApplyInsertConflictPolicies(tableName, table, row, conflictPolicy, onConflictClause))
+            if (ApplyInsertConflictPolicies(
+                    tableName, table, row, conflictPolicy, onConflictClause, out var updatedRow))
             {
+                if (updatedRow is not null)
+                {
+                    updatedCount++;
+                    if (needsReturning)
+                    {
+                        returningRows!.Add(updatedRow);
+                    }
+                }
+
                 continue; // OR IGNORE / ON CONFLICT DO NOTHING skipped the row; DO UPDATE updated the stored one
             }
 
@@ -963,8 +994,9 @@ public partial class SqlParser
                 }
             }
         }
-        _lastChanges = insertedCount;
-        _totalChanges += insertedCount;
+        int totalChanged = insertedCount + updatedCount;
+        _lastChanges = totalChanged;
+        _totalChanges += totalChanged;
         if (insertedCount > 0)
         {
             // SQLite compatibility: last_insert_rowid returns the first INTEGER column value
@@ -6634,37 +6666,11 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         // Process JOINs parsed by EnhancedSqlParser
         foreach (var join in from.Joins)
         {
-            var rightTableName = join.Table.TableName;
-            var rightAlias = string.IsNullOrWhiteSpace(join.Table.Alias) ? rightTableName : join.Table.Alias;
-
-            List<Dictionary<string, object>> rightRows;
-            Dictionary<string, object> rightNullTemplate;
-            IReadOnlyList<string>? rightColumns = null;
-            if (_commonTables.TryGetValue(rightTableName, out var rightCommonTable))
-            {
-                rightRows = rightCommonTable.Rows.ConvertAll(r => QualifyRow(r, rightAlias, rightTableName));
-                rightNullTemplate = BuildNullTemplateFor([], rightAlias, rightTableName, rightCommonTable.Columns);
-                if (needsJoinColumns)
-                {
-                    rightColumns = rightCommonTable.Columns;
-                }
-            }
-            else
-            {
-                if (!_tables.TryGetValue(rightTableName, out var rightTable))
-                    throw new InvalidOperationException($"Table '{rightTableName}' does not exist.");
-
-                rightRows = QualifiedTableRows(ReadTableRows(rightTableName, rightTable), rightAlias, rightTableName, cacheable: true);
-
-                // Build a null-template for unmatched LEFT/FULL join rows even when the right side
-                // has zero rows, so projection of right alias columns (e.g. v.Id) resolves to NULL
-                // instead of incorrectly falling back to left-side bare columns.
-                rightNullTemplate = BuildQualifiedNullTemplate(rightTable, rightAlias, rightTableName);
-                if (needsJoinColumns)
-                {
-                    rightColumns = rightTable.Columns;
-                }
-            }
+            var rightSource = ResolveJoinRightSource(join.Table, outerRow, needsJoinColumns);
+            var rightRows = rightSource.Rows;
+            var rightAlias = rightSource.Alias;
+            var rightNullTemplate = rightSource.NullTemplate;
+            var rightColumns = rightSource.Columns;
 
             // NATURAL and USING joins carry no ON expression: their condition is the equality of every resolved column
             // pair (SQLite's rule); a NATURAL join with no common column pairs every row, like a cross join.
@@ -6692,6 +6698,97 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         }
 
         return result;
+    }
+
+    /// <summary>One source on the right side of a JOIN: its rows, outer-join NULL template, columns and alias.</summary>
+    /// <param name="Rows">The source's rows, qualified with its alias when it has one.</param>
+    /// <param name="NullTemplate">The NULL template used for unmatched outer-join rows when the source has no rows.</param>
+    /// <param name="Columns">The declared columns when a NATURAL/USING join needs them, otherwise <see langword="null"/>.</param>
+    /// <param name="Alias">The source's alias (its name for a table, or the derived table's alias).</param>
+    private readonly record struct JoinRightSource(
+        List<Dictionary<string, object>> Rows,
+        Dictionary<string, object> NullTemplate,
+        IReadOnlyList<string>? Columns,
+        string Alias);
+
+    /// <summary>
+    /// Resolves one JOIN right-hand source: a table, a common table expression or a derived table
+    /// (<c>JOIN (SELECT …) AS d</c>).
+    /// </summary>
+    /// <param name="source">The right-hand table reference.</param>
+    /// <param name="outerRow">The enclosing row, for a correlated subquery.</param>
+    /// <param name="includeColumns">Whether the declared columns are needed for a NATURAL/USING join.</param>
+    /// <returns>The resolved source.</returns>
+    private JoinRightSource ResolveJoinRightSource(
+        FromNode source,
+        Dictionary<string, object>? outerRow,
+        bool includeColumns)
+    {
+        if (source.Subquery is not null)
+        {
+            var rows = ExecuteSelect(source.Subquery);
+            List<string> declared = source.Subquery.Columns.Any(static c => c.IsWildcard)
+                ? []
+                : source.Subquery.Columns.ConvertAll(static c => c.Alias ?? c.Name);
+            return BuildDerivedJoinSource(source.Alias, rows, declared, includeColumns);
+        }
+
+        if (source.WithSubquery is not null)
+        {
+            return BuildDerivedJoinSource(
+                source.Alias, ExecuteWithSubquery(source.WithSubquery, outerRow), [], includeColumns);
+        }
+
+        if (source.CompoundSubquery is not null)
+        {
+            return BuildDerivedJoinSource(
+                source.Alias, ExecuteSetOperation(source.CompoundSubquery, outerRow), [], includeColumns);
+        }
+
+        var tableName = source.TableName;
+        var alias = string.IsNullOrWhiteSpace(source.Alias) ? tableName : source.Alias;
+        if (_commonTables.TryGetValue(tableName, out var commonTable))
+        {
+            var rows = commonTable.Rows.ConvertAll(r => QualifyRow(r, alias, tableName));
+            return new JoinRightSource(
+                rows,
+                BuildNullTemplateFor([], alias, tableName, commonTable.Columns),
+                includeColumns ? commonTable.Columns : null,
+                alias);
+        }
+
+        if (!_tables.TryGetValue(tableName, out var table))
+            throw new InvalidOperationException($"Table '{tableName}' does not exist.");
+
+        return new JoinRightSource(
+            QualifiedTableRows(ReadTableRows(tableName, table), alias, tableName, cacheable: true),
+            BuildQualifiedNullTemplate(table, alias, tableName),
+            includeColumns ? table.Columns : null,
+            alias);
+    }
+
+    /// <summary>Qualifies a derived join source with its alias and builds its NULL template and column list.</summary>
+    /// <param name="aliasText">The derived table's alias, when it has one.</param>
+    /// <param name="rows">The derived table's rows.</param>
+    /// <param name="declaredColumns">Its declared output columns, or empty when not known.</param>
+    /// <param name="includeColumns">Whether the column list is needed for a NATURAL/USING join.</param>
+    /// <returns>The resolved source.</returns>
+    private static JoinRightSource BuildDerivedJoinSource(
+        string? aliasText,
+        List<Dictionary<string, object>> rows,
+        List<string> declaredColumns,
+        bool includeColumns)
+    {
+        var alias = string.IsNullOrWhiteSpace(aliasText) ? null : aliasText;
+        var qualified = alias is null ? rows : QualifyDerivedRows(rows, alias);
+        List<string> columns = declaredColumns;
+        if (columns.Count == 0 && qualified.Count > 0)
+        {
+            columns = [.. qualified[0].Keys.Where(static key => !key.Contains('.', StringComparison.Ordinal))];
+        }
+
+        var template = BuildNullTemplateFor(qualified, alias ?? string.Empty, alias ?? string.Empty, columns);
+        return new JoinRightSource(qualified, template, includeColumns ? columns : null, alias ?? string.Empty);
     }
 
     /// <summary>

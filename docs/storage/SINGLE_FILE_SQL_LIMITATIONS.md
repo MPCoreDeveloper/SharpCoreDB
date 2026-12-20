@@ -60,14 +60,14 @@ name-keyed blocks, so the change survives a reopen.
 | `ALTER TABLE … RENAME COLUMN … TO` | ✅ | ✅ | Persisted — schema, rows, unique constraints and foreign keys updated |
 | `ALTER TABLE … DROP COLUMN` | ✅ | ✅ | Persisted — removes the column and its value from every row |
 | `CREATE VIEW` / `CREATE VIEW IF NOT EXISTS` / `DROP VIEW` | ✅ accepted, queryable | ✅ accepted, queryable | The view is registered (`information_schema.tables` reports `table_type = VIEW`) and `SELECT … FROM <view>` expands it as a derived table (gap 1, fixed). `CREATE VIEW IF NOT EXISTS` used to register the view under the name `IF` — fixed 2.3.13 (#690) |
-| `CREATE TRIGGER` / `DROP TRIGGER` | ⚠️ accepted, ignored | ⚠️ accepted, ignored | Neither mode runs a trigger; the statement does not throw |
+| `CREATE TRIGGER` / `DROP TRIGGER` | ✅ | ✅ | Triggers execute and persist on both layouts (`TriggerScopeAndPersistenceTests`, `TriggerCrossTableDmlTests`) |
 | `STORAGE = COLUMNAR` | ⚠️ accepted, hint ignored | ✅ accepted | Single-file has one storage layout, so the hint cannot apply; the table is created normally (**verified**: it exists in both modes) |
 | Column types | ✅ | ✅ | INTEGER, TEXT, REAL, DECIMAL, DATETIME, BLOB, BOOLEAN, LONG, GUID/UUID, ULID |
 | `PRIMARY KEY`, `NOT NULL`, `AUTOINCREMENT` | ✅ | ✅ | |
 | `UNIQUE` column constraint | ✅ | ✅ | |
 | `DEFAULT` with comma-containing expressions | ✅ | ✅ | Quote-aware splitter |
 | `FOREIGN KEY` | ⚠️ parsed, not enforced | ⚠️ parsed, not enforced | Reported by `GetConstraints` / `information_schema`; no referential enforcement yet |
-| `CHECK` constraint | ⚠️ parsed, not enforced | ⚠️ parsed, not enforced | Same: metadata yes, enforcement no |
+| `CHECK` constraint | ✅ enforced | ✅ enforced | Enforced on INSERT and UPDATE on both layouts |
 
 ### DML — INSERT / UPDATE / DELETE
 
@@ -82,7 +82,7 @@ name-keyed blocks, so the change survives a reopen.
 | `DELETE FROM t WHERE …` | ✅ | ✅ | |
 | `DELETE FROM t` (no `WHERE`) | ✅ | ✅ | Deletes all rows |
 | Parameterized queries (`@param`, `?`) | ✅ | ✅ | |
-| `INSERT OR IGNORE` / `INSERT OR REPLACE` / `REPLACE INTO` | ⛔ `Unsupported SQL statement: INSERT OR` | ⛔ same | **Not supported in either mode** — the previous version of this file said ✅. `ON CONFLICT DO NOTHING` is not honoured either (the insert raises a key violation), so `SELECT` first or catch it |
+| `INSERT OR IGNORE` / `INSERT OR REPLACE` / `REPLACE INTO` | ✅ | ✅ | Supported in both modes (`InsertOrReplaceTests`); `ON CONFLICT [(columns)] DO NOTHING / DO UPDATE … [WHERE …] [RETURNING …]` works as well (`OnConflictUpsertTests`) |
 | `BEGIN` / `COMMIT` / `ROLLBACK` / `SAVEPOINT` as SQL | ⛔ `Unsupported SQL statement` | ⛔ `Unsupported SQL statement` | **Not** "silently ignored": the statement is rejected in both modes. Use the API — `SharpCoreDBTransaction`, or gRPC `BeginTransaction`/`CommitTransaction`/`RollbackTransaction` — not SQL text |
 
 ### SELECT — Query
@@ -100,8 +100,8 @@ Identical in both modes (measured row-for-row):
 | `GROUP BY`, `HAVING` | ✅ |
 | Aggregates `COUNT` / `SUM` / `MIN` / `MAX` / `AVG` | ✅ — a column holding `NULL` is skipped and `COUNT(col)` counts the non-`NULL` values (gap 3, fixed); `COUNT(*)` counts every row |
 | `GROUP_CONCAT(col[, sep])` / `STRING_AGG(col, sep)` | ✅ — `NULL` values skipped; a group holding only `NULL`s answers `NULL` (SQLite's rule, 2026-12-15) |
-| `STDDEV`, `VARIANCE`, `MEDIAN`, `PERCENTILE_*`, `CORRELATION` | ⛔ **not SQL** — measured 2026-12-15 the statement answered the table's rows unchanged. These are `SharpCoreDB.Analytics` API functions (`WindowFunctionTests`), as are the window functions below |
-| Window functions (`ROW_NUMBER() OVER …`, `LAG`, `RANK`, …) | ⛔ **not SQL** — measured 2026-12-15 the select list answered the table's columns unchanged. Use the `SharpCoreDB.Analytics` package (`SharpCoreDB.Analytics.WindowFunctions`) |
+| `STDDEV`, `VARIANCE`, `MEDIAN`, `PERCENTILE_*`, `CORRELATION` | ⛔ **not SQL** — these are `SharpCoreDB.Analytics` API functions |
+| Window functions (`ROW_NUMBER() OVER …`, `RANK`, `DENSE_RANK`, `LAG`, `LEAD`, `NTILE`, `FIRST_VALUE`/`LAST_VALUE`/`NTH_VALUE`, frames and named `WINDOW`) | ✅ |
 | `UNION` / `UNION ALL` / `INTERSECT` / `EXCEPT` | ✅ — each arm's `WHERE`, a parameter inside an arm and a trailing `ORDER BY` are honoured (measured 2026-12-15 in both layouts; see **Set operations** below) |
 | `WHERE NOT <comparison>`, unary `NOT`, `NOT ( … )`, `NOT EXISTS ( … )` | ✅ (#685/#688; `NOT kind = 'r'` used to return no rows) |
 | `CASE … WHEN … END` (simple and searched, including `WHEN x IS NULL`) | ✅ (#685/#688/#696) |
@@ -208,7 +208,7 @@ understood only `type = 'index'`) and the alias threw on directory mode. Both ha
 ```
 Need a portable, encrypted single file?   → SingleFile mode (.scdb)
 Need COLUMNAR/page-based storage hints?   → Directory mode (the hint is accepted and ignored on .scdb)
-Need a trigger to run?                    → neither mode runs one today
+Need a trigger to run?                    → both modes (triggers execute and persist)
 Need to query a view?                     → both modes (gap 1, fixed 2026-12-06); a JOIN against a view is still not expanded
 Need sqlite_master / sqlite_schema?       → both modes (gap 4, fixed 2026-12-06)
 Need UNION / INTERSECT / EXCEPT?          → both modes (set operations, fixed 2026-12-15)
@@ -240,10 +240,8 @@ it is read per open and is not part of the on-disk format. Pinned by `SingleFile
 
 | Error | Cause |
 |---|---|
-| `Unsupported SQL statement: BEGIN` (or `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `INSERT OR`, `REPLACE INTO`) | Not part of the SQL surface — use the transaction API, or a plain `INSERT` |
+| `Unsupported SQL statement: BEGIN` (or `COMMIT`, `ROLLBACK`, `SAVEPOINT`) | Not part of the SQL surface — use the transaction API |
 | `Table '<view>' does not exist` from a **JOIN against a view** | Still true (2026-12-15): a view is queryable on its own (`gap 1, fixed`) but not expanded inside a JOIN |
-| `Unsupported WITH syntax (only single CTE supported)` | A plain `WITH c AS (…)` — only `WITH RECURSIVE name[(cols)] AS (anchor UNION ALL step)` is supported; write the rest as a derived table |
-| `Primary key violation` / `UNIQUE constraint failed` on `INSERT … ON CONFLICT DO NOTHING` | The `ON CONFLICT` clause is not honoured yet — the insert still raises the key violation (see `manual/query.md` §6.5) |
 | `InvalidOperationException: Invalid CREATE TABLE syntax` | Malformed DDL (quoted identifiers before v1.7.2 — fixed) |
 | `InvalidOperationException: Table 'X' not found` | Table does not exist in this `.scdb` file |
 | `NotSupportedException: Query not supported in single-file mode` | A non-`SELECT` statement was passed to `ExecuteQuery`; DDL/DML goes through `ExecuteSQL` |
