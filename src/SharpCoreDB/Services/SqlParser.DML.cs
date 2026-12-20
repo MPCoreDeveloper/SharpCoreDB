@@ -8337,9 +8337,23 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         }
 
         var leftValue = EvaluateValue(binary.Left, row);
-        var leftAffinity = AffinityOf(binary.Left, leftValue);
+        return EvaluateQuantifierOverRows(
+            quantifier,
+            comparisonOp,
+            leftValue,
+            AffinityOf(binary.Left, leftValue),
+            ExecuteSubquery(subquery.Query, row));
+    }
+
+    private static bool? EvaluateQuantifierOverRows(
+        string quantifier,
+        string comparisonOp,
+        object? leftValue,
+        SqlScalarExpression.CompareAffinity leftAffinity,
+        List<Dictionary<string, object>> subqueryRows)
+    {
         bool unknown = false;
-        foreach (var subRow in ExecuteSubquery(subquery.Query, row))
+        foreach (var subRow in subqueryRows)
         {
             var candidate = subRow.Count == 0 ? null : subRow.Values.FirstOrDefault();
             var holds = CompareQuantifiedCandidate(leftValue, leftAffinity, candidate, comparisonOp);
@@ -8349,12 +8363,14 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 continue;
             }
 
-            if (quantifier == "ANY" && holds.Value)
+            if (quantifier == "ANY")
             {
-                return true;
+                if (holds.Value)
+                {
+                    return true;
+                }
             }
-
-            if (quantifier == "ALL" && !holds.Value)
+            else if (!holds.Value)
             {
                 return false;
             }
