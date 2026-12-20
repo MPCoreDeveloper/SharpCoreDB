@@ -7,6 +7,25 @@ namespace SharpCoreDB.Services.Cryptography;
 using System.Security.Cryptography;
 using System.Text;
 
+internal static class Pbkdf2Derivation
+{
+    public static byte[] Derive(
+        ReadOnlySpan<byte> inputKeyMaterial,
+        ReadOnlySpan<byte> salt,
+        KdfParameters parameters,
+        int outputLength,
+        HashAlgorithmName hashAlgorithm)
+    {
+        parameters.Validate();
+        if (outputLength < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(outputLength), "The derived key must have at least one byte.");
+        }
+
+        return Rfc2898DeriveBytes.Pbkdf2(inputKeyMaterial, salt, parameters.Iterations, hashAlgorithm, outputLength);
+    }
+}
+
 /// <summary>PBKDF2-HMAC-SHA256 suite (identifier 1): the legacy password KDF.</summary>
 public sealed class Pbkdf2Sha256V1Suite : IKdfSuite
 {
@@ -24,25 +43,8 @@ public sealed class Pbkdf2Sha256V1Suite : IKdfSuite
     public bool IsSupported => true;
 
     /// <inheritdoc />
-    public byte[] DeriveKey(
-        ReadOnlySpan<byte> inputKeyMaterial,
-        ReadOnlySpan<byte> salt,
-        KdfParameters parameters,
-        int outputLength)
-    {
-        parameters.Validate();
-        if (outputLength < 1)
-        {
-            throw new ArgumentOutOfRangeException(nameof(outputLength), "The derived key must have at least one byte.");
-        }
-
-        return Rfc2898DeriveBytes.Pbkdf2(
-            inputKeyMaterial,
-            salt,
-            parameters.Iterations,
-            HashAlgorithmName.SHA256,
-            outputLength);
-    }
+    public byte[] DeriveKey(ReadOnlySpan<byte> inputKeyMaterial, ReadOnlySpan<byte> salt, KdfParameters parameters, int outputLength) =>
+        Pbkdf2Derivation.Derive(inputKeyMaterial, salt, parameters, outputLength, HashAlgorithmName.SHA256);
 }
 
 /// <summary>PBKDF2-HMAC-SHA512 suite (identifier 2).</summary>
@@ -62,31 +64,11 @@ public sealed class Pbkdf2Sha512V1Suite : IKdfSuite
     public bool IsSupported => true;
 
     /// <inheritdoc />
-    public byte[] DeriveKey(
-        ReadOnlySpan<byte> inputKeyMaterial,
-        ReadOnlySpan<byte> salt,
-        KdfParameters parameters,
-        int outputLength)
-    {
-        parameters.Validate();
-        if (outputLength < 1)
-        {
-            throw new ArgumentOutOfRangeException(nameof(outputLength), "The derived key must have at least one byte.");
-        }
-
-        return Rfc2898DeriveBytes.Pbkdf2(
-            inputKeyMaterial,
-            salt,
-            parameters.Iterations,
-            HashAlgorithmName.SHA512,
-            outputLength);
-    }
+    public byte[] DeriveKey(ReadOnlySpan<byte> inputKeyMaterial, ReadOnlySpan<byte> salt, KdfParameters parameters, int outputLength) =>
+        Pbkdf2Derivation.Derive(inputKeyMaterial, salt, parameters, outputLength, HashAlgorithmName.SHA512);
 }
 
-/// <summary>
-/// HKDF-SHA256 suite (identifier 3): expands input key material into per-file subkeys and hybrid-wrap keys.
-/// The domain-separation context is <see cref="KdfParameters.Info"/>.
-/// </summary>
+/// <summary>HKDF-SHA256 suite (identifier 3): expands input key material into per-file subkeys and hybrid-wrap keys.</summary>
 public sealed class HkdfSha256V1Suite : IKdfSuite
 {
     /// <summary>Gets the singleton suite instance.</summary>
@@ -103,11 +85,7 @@ public sealed class HkdfSha256V1Suite : IKdfSuite
     public bool IsSupported => true;
 
     /// <inheritdoc />
-    public byte[] DeriveKey(
-        ReadOnlySpan<byte> inputKeyMaterial,
-        ReadOnlySpan<byte> salt,
-        KdfParameters parameters,
-        int outputLength)
+    public byte[] DeriveKey(ReadOnlySpan<byte> inputKeyMaterial, ReadOnlySpan<byte> salt, KdfParameters parameters, int outputLength)
     {
         if (outputLength < 1)
         {
@@ -115,9 +93,7 @@ public sealed class HkdfSha256V1Suite : IKdfSuite
         }
 
         var output = new byte[outputLength];
-        var info = string.IsNullOrEmpty(parameters.Info)
-            ? ReadOnlySpan<byte>.Empty
-            : Encoding.UTF8.GetBytes(parameters.Info);
+        var info = string.IsNullOrEmpty(parameters.Info) ? ReadOnlySpan<byte>.Empty : Encoding.UTF8.GetBytes(parameters.Info);
         HKDF.DeriveKey(HashAlgorithmName.SHA256, inputKeyMaterial, output, salt, info);
         return output;
     }
