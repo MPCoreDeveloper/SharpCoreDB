@@ -79,8 +79,7 @@ public sealed class UserAuthenticationService(
             return AuthenticationResult.Failed("Invalid username or password");
         }
 
-        var passwordHash = ComputeSha256Hash(password);
-        if (!PasswordHashMatches(passwordHash, user.PasswordHash))
+        if (!ConfiguredUserPasswordHasher.Verify(password, user.PasswordHash))
         {
             _failedLoginThrottle.RecordFailure(username);
             _logger.LogWarning("Authentication failed: invalid password for user '{Username}'", LogText.OneLine(username));
@@ -239,35 +238,6 @@ public sealed class UserAuthenticationService(
         "reader" => DatabaseRole.Reader,
         _ => DatabaseRole.Reader,
     };
-
-    private static string ComputeSha256Hash(string input)
-    {
-        var hashBytes = SHA256.HashData(Encoding.UTF8.GetBytes(input));
-        return Convert.ToHexStringLower(hashBytes);
-    }
-
-    /// <summary>
-    /// Compares a computed password hash against the configured one in fixed time.
-    /// </summary>
-    /// <param name="computedHash">Lower-case hex hash of the submitted password.</param>
-    /// <param name="configuredHash">Hash from server configuration, any hex case.</param>
-    /// <returns><see langword="true"/> when the hashes match.</returns>
-    /// <remarks>
-    /// Hardening: a byte-at-a-time equality check returns sooner on the first mismatching character, which
-    /// leaks how much of a guess was correct. Hex case is folded first so configurations that stored an
-    /// upper-case hash keep authenticating exactly as before.
-    /// </remarks>
-    private static bool PasswordHashMatches(string computedHash, string? configuredHash)
-    {
-        if (string.IsNullOrWhiteSpace(configuredHash))
-        {
-            return false;
-        }
-
-        var computed = Encoding.ASCII.GetBytes(computedHash.ToLowerInvariant());
-        var configured = Encoding.ASCII.GetBytes(configuredHash.Trim().ToLowerInvariant());
-        return CryptographicOperations.FixedTimeEquals(computed, configured);
-    }
 
     private void EmitLoginEvent(
         TenantSecurityEventType eventType,

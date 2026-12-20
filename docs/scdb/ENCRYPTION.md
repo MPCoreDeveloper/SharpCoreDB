@@ -297,3 +297,46 @@ Encrypted regions use the in-place page cipher (`[nonce(12)][ciphertext][tag(16)
   `EncryptPage`/`DecryptPage` region round-trip, wrong-KEK rejection, tamper detection.
 - `DatabaseOptions` validation — `EncryptionKey` vs `EncryptionPassword` mutual exclusivity.
 
+
+## 9. Cryptographic agility (issue #767)
+
+Algorithms are data, not architecture: a closed numeric suite registry (`SharpCoreDB.Services.Cryptography`) with
+`Aes256GcmV1` / `ChaCha20Poly1305V1` AEADs, `Pbkdf2Sha256V1` / `Pbkdf2Sha512V1` / `HkdfSha256V1` KDFs, the
+`Aes256GcmWrapV1` and hybrid `HybridMlKem768EcdhP256WrapV1` key wraps, ECDSA P-256 and composite ML-DSA-65
+signatures, and SHA-256/SHA-512 hashes. `CryptoPolicy` (on `DatabaseOptions`) selects readable suites, the write
+suite, revoked suites and migration options; unknown, unsupported and revoked suites fail closed with typed
+exceptions, and `RevokedCryptoSuiteException` names `UpgradeCryptoSuiteAsync`.
+
+```csharp
+var policy = CryptoPolicy.For(AeadSuiteId.ChaCha20Poly1305V1).WithFormatV3();
+var options = new DatabaseOptions
+{
+    StorageMode = StorageMode.SingleFile,
+    EnableEncryption = true,
+    EncryptionPassword = "Strong-Password-123!",
+    CryptoPolicy = policy,
+};
+var db = factory.CreateWithOptions("app.scdb", "Strong-Password-123!", options);
+
+var info = db.GetCryptoInfo();          // format, active suite, key id, wraps, allowed/revoked
+var result = await db.UpgradeCryptoSuiteAsync(
+    AeadSuiteId.ChaCha20Poly1305V1,
+    new CryptoMigrationOptions { Backup = true, Verify = true });
+```
+
+- **Default behaviour is unchanged:** the default policy writes the legacy AES-256-GCM v2 format; v3 is opt-in via
+  `WithFormatV3()`. v3 files carry a `CryptoBootstrap` (suite ids, file id, key id, wraps) after the header; frames
+  are AAD-bound to the file id, suite id, key id and context. Directory databases opt into a `.crypto` bootstrap
+  beside `.salt`.
+- **Migration** is crash-safe: a temp database under the target suite is verified by reopening it under a
+target-only policy and swapped in atomically, keeping the original as `.backup.scdb` (single file) or `.backup`
+(directory); failed pre-swap checkpoints leave the original intact.
+- **Revocation runbook:** ship the new suite, migrate with `UpgradeCryptoSuiteAsync`, then mark the old suite
+`RevokedSuites`; normal opens fail with `RevokedCryptoSuiteException`, while an admin policy with
+`AllowRevokedForMigration` can open the file solely to migrate it.
+- **Hybrid wrappers/signatures** use .NET 11 built-ins (ML-KEM-768 + ECDH P-256 through HKDF-SHA256; composite
+ML-DSA-65 + ECDSA P-256) behind capability probes; unsupported platforms throw `UnsupportedCryptoSuiteException`.
+- **Probe:** `DatabaseProbe.Identify(path)` reports the format version, AEAD/KDF suite ids and wrap count without a
+password.
+- **Server:** configured users use `pbkdf2-sha256$<iterations>$<salt>$<hash>` (legacy SHA-256 hex still accepted),
+JWT signing supports a key ring with `kid`, and the default minimum TLS version is TLS 1.3.

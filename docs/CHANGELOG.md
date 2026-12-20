@@ -26,6 +26,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Tests: `CryptoAgilityRegistryPolicyTests`, `CryptoAgilityAeadAdapterTests`, `CryptoAgilityKdfHashTests`,
     `CryptoAgilityLegacyTests` (register/policy fail-closed, adapter compatibility, KDF/wrap/hash/signature vectors,
     legacy single-file header v2 round-trip, zero-allocation span paths).
+- **Cryptographic agility (issue #767) — phases P2–P5: agile v3 format, suite migration, hybrid wrap/signatures, server credentials.**
+  - **Agile v3 single-file format (opt-in via `CryptoPolicy.WithFormatV3()`):** `FormatVersion = 3`,
+    `EncryptionMode = 3`, a checksum-verified TLV `CryptoBootstrap` (`SCCB`, random file id, closed suite ids,
+    key id, wrap list with SHA-256 checksum and wrap AAD over the core + wrap metadata) placed after the 512-byte
+    header; WAL layout starts after the bootstrap. v3 frames dispatch through the bootstrap's AEAD suite
+    (`SuiteFrameCipher`) with AAD binding the format version, suite id, key id, file id and a context tag
+    (`region`/`wal`/`block`), so tampered or swapped metadata fails closed. Legacy v2 files remain readable.
+  - **Directory `.crypto` bootstrap:** directory databases with the v3 policy write a `.crypto` bootstrap beside
+    `.salt` holding the DEK wrap; `DatabaseProbe.Identify` reports the AEAD/KDF suites and wrap count of v3 files
+    and `.crypto` directories without a password; `GetCryptoInfo()` returns `CryptoInfo` (format, suites, key id,
+    wraps, allowed/revoked policy).
+  - **O(1) password change:** single-file v3 and directory `.crypto` rewrap only the password wrap (blocks stay
+    byte-identical, header rotation counter/key id bumps).
+  - **Suite migration (`UpgradeCryptoSuiteAsync(targetSuite, CryptoMigrationOptions)`):** single-file re-encrypts
+    every block into a v3 temp file under the target suite, verifies it under a target-only policy and swaps it in
+    with the original kept as `.backup.scdb`, reloading the open handle; directory copies logically into a sibling
+    temp directory with a target-suite `.crypto`, verifies and swaps atomically keeping `.backup`; checkpoint
+    callbacks support crash testing. Revoked suites fail closed with `RevokedCryptoSuiteException`
+    (`UpgradeCryptoSuiteAsync` named); an admin policy with `AllowRevokedForMigration` can open a revoked file to
+    migrate it.
+  - **Hybrid cryptography (P4):** `HybridMlKem768EcdhP256WrapV1Suite` (ML-KEM-768 + ECDH P-256 combined through
+    HKDF-SHA256, DEK wrapped with AES-256-GCM, capability-probed) and `CompositeMlDsa65EcdsaP256V1Suite`
+    (Composite ML-DSA-65 + ECDSA P-256); unsupported platforms throw `UnsupportedCryptoSuiteException`.
+  - **Server credentials (P5):** configured-user passwords use versioned PHC-style hashes
+    (`pbkdf2-sha256$<iterations>$<salt>$<hash>`, 600k iterations) with fixed-time verification; legacy SHA-256 hex
+    hashes keep working during the compatibility window; `JwtTokenService` accepts a signing-key ring and emits
+    `kid`, validating against any ring key (legacy no-`kid` tokens honour `allowLegacyTokens`); default
+    `MinimumTlsVersion` is `Tls13`.
+  - Tests: `CryptoAgilityV3BootstrapTests`, `CryptoAgilityV3SingleFileTests`, `CryptoAgilityV3PolicyTests`,
+    `CryptoAgilitySwapSingleFileTests`, `CryptoAgilitySwapDirectoryTests`, `CryptoAgilitySwapCrashTests`,
+    `CryptoAgilityHybridTests` (22 crypto-agility tests) and `CryptoAgilityServerTests`; plan status updated.
 - **EF Core temporal period mappings (issue #802).**
   - `HasPeriodStart()` / `HasPeriodEnd()` model-builder extensions (in the `Microsoft.EntityFrameworkCore` namespace)
     map regular CLR properties to a temporal entity's period columns; the model customizer requires a valid

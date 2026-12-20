@@ -1,6 +1,6 @@
 # Cryptographic Agility and Hybrid Cryptography — Research and Implementation Plan
 
-**Status:** In progress — P1 implemented (suite registry, policy, adapters; no wire change), P2–P5 open  
+**Status:** Implemented — P1 (suite registry/policy/adapters), P2 (CryptoBootstrap/v3 + `.crypto`), P3 (swap/migration/revocation), P4 (hybrid wrap/signatures), P5 (PHC user hashes, JWT `kid`, TLS 1.3 default); owner decisions on default switch/auto-upgrade timing remain  
 **Date:** 2026-12-17  
 **Baseline reviewed:** `v2.3.13` (`7d6b6e23`)  
 **Scope:** `SharpCoreDB` at-rest formats, key wrapping, backups, user credentials, server authentication and signing surfaces  
