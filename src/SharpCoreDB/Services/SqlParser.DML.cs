@@ -58,6 +58,12 @@ public partial class SqlParser
     /// (<c>near "OFFSET": syntax error</c>); this engine used to ignore the OFFSET and return the first page,
     /// which is worse than an error because a client could believe it received page 2 (issue #546).
     /// </summary>
+    private static bool IsParenthesizedQuery(string sql)
+    {
+        var span = sql.AsSpan().TrimStart();
+        return span.Length > 0 && span[0] == '(';
+    }
+
     private static readonly Regex OffsetWithoutLimitRegex = new(
         @"\bOFFSET\s+[+-]?\d+\s*;?\s*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
@@ -281,6 +287,12 @@ public partial class SqlParser
         if (parts.Length == 0)
             throw new InvalidOperationException("SQL statement is empty");
 
+        if (IsParenthesizedQuery(sql))
+        {
+            _ = ExecuteQueryInternal(sql, parts, noEncrypt, wal: wal);
+            return;
+        }
+
         RewriteInTable(ref sql, ref parts);
 
         // §11 instrumentation (2026-09-16): the two uppercased word copies the dispatch switch used to need.
@@ -462,6 +474,16 @@ public partial class SqlParser
     {
         if (parts.Length == 0) return [];
         using var connection = SqlScalarExpression.UseConnection(this, sql);
+
+        // A parenthesized query expression — `(SELECT …) UNION ALL (SELECT …)` — is read by the AST parser and executor;
+        // the legacy paths expect the first token to be SELECT.
+        if (IsParenthesizedQuery(sql))
+        {
+            var queryText = parameters is { Count: > 0 } ? SqlParser.BindParameters(sql, parameters) : sql;
+            var queryParts = SqlLiteralScanner.SplitStatement(queryText);
+            RewriteInTable(ref queryText, ref queryParts);
+            return ExecuteQueryNode(new AstExecutor(this.tables, noEncrypt), ParseStrictWithEnhancedParser(queryText));
+        }
 
         // Issue #674: a non-SELECT statement that carries parameters goes through the parameter-object path when it is
         // an INSERT / UPDATE the AST reads completely (step 2); everything else keeps the behaviour it had, with the
@@ -1438,6 +1460,12 @@ public partial class SqlParser
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
 
+    /// <summary>Standard SQL paging syntax: <c>OFFSET n ROW[S]</c> and <c>FETCH FIRST|NEXT …</c>, which the AST path reads.</summary>
+    private static readonly Regex AnsiPagingRoutePattern = new(
+        @"\bFETCH\s+(?:FIRST|NEXT)\b|\bOFFSET\s+\d+\s+ROWS?\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromSeconds(1));
+
     private List<Dictionary<string, object>> ExecuteSelectQuery(
         string sql, string[] parts, bool noEncrypt, Dictionary<string, object?>? parameters = null)
 #pragma warning restore S1172
@@ -1553,6 +1581,7 @@ public partial class SqlParser
         // keyword FROM inside the call as the table clause.
         hasAstOnlySelectItem |= hasFrom && AnsiKeywordSyntaxPattern.IsMatch(sql);
         hasAstOnlySelectItem |= AnsiExpressionRoutePattern.IsMatch(sql);
+        hasAstOnlySelectItem |= AnsiPagingRoutePattern.IsMatch(sql);
 
         // ✅ Backwards-compatible routing: JOIN queries stay on the legacy path (the join executor is the reference
         // implementation for aliases, outer-join null templates and expression ON clauses).
@@ -6001,7 +6030,14 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 aggregated = SqlParser.RemoveDuplicateRows(aggregated);
             }
 
-            aggregated = ApplyWindowing(aggregated, selectNode.Offset, selectNode.Limit);
+            aggregated = ApplyWindowing(
+                aggregated,
+                selectNode.Offset,
+                selectNode.Limit,
+                selectNode.WithTies,
+                selectNode.WithTies
+                    ? OrderKeySelectors(selectNode.OrderBy, rowsAreProjected: true, keyFor: null)
+                    : null);
             return aggregated;
         }
 
@@ -6015,10 +6051,27 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         if (selectNode.IsDistinct)
         {
             var projected = SqlParser.RemoveDuplicateRows(ApplyProjection(sourceRows, selectNode.Columns, selectNode.From));
-            return ApplyWindowing(projected, selectNode.Offset, selectNode.Limit);
+            return ApplyWindowing(
+                projected,
+                selectNode.Offset,
+                selectNode.Limit,
+                selectNode.WithTies,
+                selectNode.WithTies
+                    ? OrderKeySelectors(selectNode.OrderBy, rowsAreProjected: true, keyFor: null)
+                    : null);
         }
 
-        sourceRows = ApplyWindowing(sourceRows, selectNode.Offset, selectNode.Limit);
+        sourceRows = ApplyWindowing(
+            sourceRows,
+            selectNode.Offset,
+            selectNode.Limit,
+            selectNode.WithTies,
+            selectNode.WithTies
+                ? OrderKeySelectors(
+                    selectNode.OrderBy,
+                    rowsAreProjected: false,
+                    keyFor: item => AliasOrderKey(item, selectNode.Columns))
+                : null);
 
         return ApplyProjection(sourceRows, selectNode.Columns, selectNode.From);
     }
@@ -6516,7 +6569,14 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         }
 
         combined = ApplyOrderBy(combined, setOp.OrderBy, rowsAreProjected: true);
-        combined = ApplyWindowing(combined, setOp.Offset, setOp.Limit);
+        combined = ApplyWindowing(
+            combined,
+            setOp.Offset,
+            setOp.Limit,
+            setOp.WithTies,
+            setOp.WithTies
+                ? OrderKeySelectors(setOp.OrderBy, rowsAreProjected: true, keyFor: null)
+                : null);
 
         return combined;
     }
@@ -6525,7 +6585,9 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     {
         SetOperationType.UnionAll => "UNION ALL",
         SetOperationType.Intersect => "INTERSECT",
+        SetOperationType.IntersectAll => "INTERSECT ALL",
         SetOperationType.Except => "EXCEPT",
+        SetOperationType.ExceptAll => "EXCEPT ALL",
         _ => "UNION",
     };
 
@@ -6567,9 +6629,48 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 var rightKeys = new HashSet<string>(right.Select(SqlParser.DistinctRowKey), StringComparer.Ordinal);
                 var keep = operation == SetOperationType.Intersect;
                 return SqlParser.RemoveDuplicateRows([.. left.Where(row => rightKeys.Contains(SqlParser.DistinctRowKey(row)) == keep)]);
+            case SetOperationType.IntersectAll:
+                return CombineMultiset(left, right, keepMatching: true);
+            case SetOperationType.ExceptAll:
+                return CombineMultiset(left, right, keepMatching: false);
             default:
                 throw new NotSupportedException($"Set operation '{operation}' is not supported.");
         }
+    }
+
+    /// <summary>
+    /// Multiset INTERSECT ALL / EXCEPT ALL: each left row consumes one matching right row; INTERSECT ALL keeps it when
+    /// it found one, EXCEPT ALL keeps it when it found none. Duplicates are counted, not deduplicated.
+    /// </summary>
+    private static List<Dictionary<string, object>> CombineMultiset(
+        List<Dictionary<string, object>> left,
+        List<Dictionary<string, object>> right,
+        bool keepMatching)
+    {
+        var rightCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var row in right)
+        {
+            var key = SqlParser.DistinctRowKey(row);
+            rightCounts[key] = rightCounts.GetValueOrDefault(key) + 1;
+        }
+
+        var result = new List<Dictionary<string, object>>();
+        foreach (var row in left)
+        {
+            var key = SqlParser.DistinctRowKey(row);
+            bool matched = rightCounts.TryGetValue(key, out var count) && count > 0;
+            if (matched)
+            {
+                rightCounts[key] = count - 1;
+            }
+
+            if (matched == keepMatching)
+            {
+                result.Add(row);
+            }
+        }
+
+        return result;
     }
 
     private List<Dictionary<string, object>> ResolveSourceRows(
@@ -7352,11 +7453,10 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
         var keyed = groups.Select(static g => (g.Output, g.Rows, Lookup: GroupLookup(g.Output, g.Rows))).ToList();
 
-        var comparer = Comparer<object?>.Create(CompareValues);
         IOrderedEnumerable<(Dictionary<string, object> Output, List<Dictionary<string, object>> Rows, Dictionary<string, object> Lookup)>? ordered = null;
         foreach (var item in orderBy.Items)
         {
-            ordered = SortBy(ordered, keyed, GroupOrderKey(item), item.IsAscending, comparer);
+            ordered = SortBy(ordered, keyed, GroupOrderKey(item), item.IsAscending, OrderItemComparer(item));
         }
 
         return [.. ordered!.Select(static entry => entry.Output)];
@@ -8105,19 +8205,74 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             return rows;
         }
 
-        var comparer = Comparer<object?>.Create(CompareValues);
         IOrderedEnumerable<Dictionary<string, object>>? ordered = null;
-
-        foreach (var item in orderBy.Items)
+        var selectors = OrderKeySelectors(orderBy, rowsAreProjected, keyFor);
+        for (int i = 0; i < orderBy.Items.Count; i++)
         {
-            Func<Dictionary<string, object>, object?> key =
-                rowsAreProjected && item.OrdinalPosition is int position
-                    ? row => position >= 1 && position <= row.Count ? row.ElementAt(position - 1).Value : null
-                    : keyFor?.Invoke(item) ?? RowOrderKey(item, rowsAreProjected);
-            ordered = SortBy(ordered, rows, key, item.IsAscending, comparer);
+            ordered = SortBy(ordered, rows, selectors[i], orderBy.Items[i].IsAscending, OrderItemComparer(orderBy.Items[i]));
         }
 
         return [.. ordered!];
+    }
+
+    /// <summary>The comparer for one ORDER BY item: SQLite's value order, with an explicit NULLS FIRST/LAST override.</summary>
+    private static IComparer<object?> OrderItemComparer(OrderByItem item)
+    {
+        if (item.NullsFirst is not { } nullsFirst)
+        {
+            return Comparer<object?>.Create(CompareValues);
+        }
+
+        // SortBy passes the comparer to OrderBy or OrderByDescending; the latter reverses the comparer, so the null
+        // order must be inverted for a descending key to keep NULLS FIRST/LAST independent of the key's direction.
+        bool comparerNullsFirst = item.IsAscending ? nullsFirst : !nullsFirst;
+        return Comparer<object?>.Create((left, right) =>
+        {
+            bool leftNull = left is null or DBNull;
+            bool rightNull = right is null or DBNull;
+            if (leftNull || rightNull)
+            {
+                if (leftNull && rightNull)
+                {
+                    return 0;
+                }
+
+                return leftNull == comparerNullsFirst ? -1 : 1;
+            }
+
+            return CompareValues(left, right);
+        });
+    }
+
+    /// <summary>The key selectors of an ORDER BY clause, in key order, for sorting and WITH TIES boundaries.</summary>
+    /// <param name="orderBy">The ORDER BY clause.</param>
+    /// <param name="rowsAreProjected">Whether the rows are the projected result columns.</param>
+    /// <param name="keyFor">The alias/expression key override for an item, when any.</param>
+    /// <returns>One function per ORDER BY item.</returns>
+    private List<Func<Dictionary<string, object>, object?>> OrderKeySelectors(
+        OrderByNode? orderBy,
+        bool rowsAreProjected,
+        Func<OrderByItem, Func<Dictionary<string, object>, object?>?>? keyFor)
+    {
+        var selectors = new List<Func<Dictionary<string, object>, object?>>();
+        if (orderBy?.Items.Count is not > 0)
+        {
+            return selectors;
+        }
+
+        foreach (var item in orderBy.Items)
+        {
+            if (rowsAreProjected && item.OrdinalPosition is int position)
+            {
+                selectors.Add(row => position >= 1 && position <= row.Count ? row.ElementAt(position - 1).Value : null);
+            }
+            else
+            {
+                selectors.Add(keyFor?.Invoke(item) ?? RowOrderKey(item, rowsAreProjected));
+            }
+        }
+
+        return selectors;
     }
 
     /// <summary>
@@ -8158,21 +8313,47 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             ? row => SqlScalarExpression.Evaluate(node, row)
             : row => GetValue(row, item.Column);
 
-    private static List<Dictionary<string, object>> ApplyWindowing(List<Dictionary<string, object>> rows, int? offset, int? limit)
+    private static List<Dictionary<string, object>> ApplyWindowing(
+        List<Dictionary<string, object>> rows,
+        int? offset,
+        int? limit,
+        bool withTies = false,
+        IReadOnlyList<Func<Dictionary<string, object>, object?>>? orderKeys = null)
     {
-        var result = rows.AsEnumerable();
-
-        if (offset is > 0)
+        int start = offset is > 0 ? Math.Min(offset.Value, rows.Count) : 0;
+        if (limit is not >= 0)
         {
-            result = result.Skip(offset.Value);
+            return [.. rows.Skip(start)];
         }
 
-        if (limit is >= 0)
+        int take = limit.Value;
+        int end = Math.Min(rows.Count, start + take);
+        if (withTies && take > 0 && orderKeys is { Count: > 0 } && end > start && end < rows.Count)
         {
-            result = result.Take(limit.Value);
+            var boundary = rows[end - 1];
+            while (end < rows.Count && TiesWithBoundary(boundary, rows[end], orderKeys))
+            {
+                end++;
+            }
         }
 
-        return [.. result];
+        return [.. rows.Skip(start).Take(end - start)];
+    }
+
+    private static bool TiesWithBoundary(
+        Dictionary<string, object> boundary,
+        Dictionary<string, object> candidate,
+        IReadOnlyList<Func<Dictionary<string, object>, object?>> orderKeys)
+    {
+        foreach (var key in orderKeys)
+        {
+            if (CompareValues(key(boundary), key(candidate)) != 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private bool EvaluateCondition(ExpressionNode condition, Dictionary<string, object> row)

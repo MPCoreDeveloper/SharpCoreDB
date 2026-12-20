@@ -230,7 +230,9 @@ public sealed partial class SqlToStringVisitor
             SetOperationType.Union => "UNION",
             SetOperationType.UnionAll => "UNION ALL",
             SetOperationType.Intersect => "INTERSECT",
+            SetOperationType.IntersectAll => "INTERSECT ALL",
             SetOperationType.Except => "EXCEPT",
+            SetOperationType.ExceptAll => "EXCEPT ALL",
             _ => "UNION",
         };
 
