@@ -378,6 +378,52 @@ public partial class EnhancedSqlParser
         };
     }
 
+    /// <summary>Parses a <c>VALUES (…), (…)</c> query expression or derived table.</summary>
+    /// <returns>The VALUES node.</returns>
+    private ValuesNode ParseValuesNode()
+    {
+        var node = new ValuesNode { Position = _position };
+
+        try
+        {
+            ConsumeKeyword(); // VALUES
+            do
+            {
+                if (!MatchToken("("))
+                {
+                    RecordError("Expected ( after VALUES");
+                    break;
+                }
+
+                var row = new List<ExpressionNode>();
+                var rest = _sql.AsSpan(_position).TrimStart();
+                if (rest.Length > 0 && rest[0] != ')')
+                {
+                    do
+                    {
+                        row.Add(ParseExpression());
+                    }
+                    while (MatchToken(","));
+                }
+
+                if (!MatchToken(")"))
+                {
+                    RecordError("Expected ) after VALUES row");
+                }
+
+                node.Rows.Add(row);
+            }
+            while (MatchToken(","));
+        }
+        catch (Exception ex)
+        {
+            RecordError($"Error parsing VALUES: {ex.Message}");
+        }
+
+        return node;
+    }
+
+
     /// <summary>
     /// Parses the SELECT inside a subquery's parentheses. A set operation there (<c>IN (SELECT a FROM t UNION SELECT 9)</c>,
     /// <c>FROM (… UNION …)</c>) was refused at its UNION; it is now read whole and wrapped as <c>SELECT * FROM</c> the
@@ -1149,7 +1195,15 @@ public partial class EnhancedSqlParser
     {
         if (MatchToken("("))
         {
-            node.Subquery = ParseSubquerySelect();
+            if (PeekKeyword()?.ToUpperInvariant() == "VALUES")
+            {
+                node.ValuesSubquery = ParseValuesNode();
+            }
+            else
+            {
+                node.Subquery = ParseSubquerySelect();
+            }
+
             if (!MatchToken(")"))
                 RecordError("Expected ) after subquery");
             return;
@@ -1174,13 +1228,38 @@ public partial class EnhancedSqlParser
         if (MatchKeyword("AS"))
         {
             node.Alias = ConsumeIdentifier();
+        }
+        else
+        {
+            // Implicit alias
+            var nextKeyword = PeekKeyword();
+            if (nextKeyword is not null && !IsReservedKeyword(nextKeyword))
+                node.Alias = ConsumeIdentifier();
+        }
+
+        // Optional derived-table column alias list: AS t(x, y).
+        if (!MatchToken("("))
+        {
             return;
         }
 
-        // Implicit alias
-        var nextKeyword = PeekKeyword();
-        if (nextKeyword is not null && !IsReservedKeyword(nextKeyword))
-            node.Alias = ConsumeIdentifier();
+        do
+        {
+            var column = ConsumeIdentifier();
+            if (column is null)
+            {
+                RecordError("Expected a column name in the table alias list");
+                break;
+            }
+
+            node.ColumnAliases.Add(column);
+        }
+        while (MatchToken(","));
+
+        if (!MatchToken(")"))
+        {
+            RecordError("Expected ) after the table alias list");
+        }
     }
 
     private JoinNode.JoinType? ParseJoinType()
@@ -1237,6 +1316,11 @@ public partial class EnhancedSqlParser
 
         try
         {
+            if (MatchKeyword("LATERAL"))
+            {
+                node.IsLateral = true;
+            }
+
             node.Table = ParseTableReference();
 
             if (isNatural)
