@@ -460,6 +460,13 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
         if (simple.WhereColumn is not null && !table.Columns.Contains(simple.WhereColumn))
             return false;
 
+        // A double-quoted select item that is not a column is SQLite's string literal, which the general path reads
+        // (SqlParser.DoubleQuotedNames); this path projected NULL for it.
+        if (simple.SelectColumn is { } selected && selected.StartsWith('"') &&
+            !table.Columns.Any(column => column.Equals(
+                SqlIdentifierScanner.IdentifierText(selected.AsSpan()), StringComparison.OrdinalIgnoreCase)))
+            return false;
+
         if (simple.WhereColumn is not null)
         {
             // SQLite refuses a WHERE on a column the table does not have ("no such column: xs"); the fast path

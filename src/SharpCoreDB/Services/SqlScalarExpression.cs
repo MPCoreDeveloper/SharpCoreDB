@@ -834,7 +834,12 @@ internal static class SqlScalarExpression
             switch (pending.Pop())
             {
                 case Column column:
-                    yield return (column.Qualifier, column.Name);
+                    // An unqualified "name" that matches no column is SQLite's string literal, never "no such column".
+                    if (!column.DoubleQuoted || column.Qualifier is not null)
+                    {
+                        yield return (column.Qualifier, column.Name);
+                    }
+
                     break;
                 case Call call:
                     for (int i = call.Args.Length - 1; i >= 0; i--)

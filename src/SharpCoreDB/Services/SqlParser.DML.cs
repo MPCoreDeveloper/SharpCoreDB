@@ -1733,6 +1733,16 @@ public partial class SqlParser
         // SQLite's "no such column", before any of the paths below reads a row (SqlParser.ColumnScope).
         if (!parts[fromIdx + 1].StartsWith('(') && this.tables.TryGetValue(tableName, out var scopeTable))
         {
+            // A double-quoted name the table cannot resolve is SQLite's string literal (SqlParser.DoubleQuotedNames).
+            var quoted = QuoteSelectStringLiterals(sql, parts, fromIdx, selectClause, tableName, scopeTable);
+            if (!ReferenceEquals(quoted, sql))
+            {
+                sql = quoted;
+                parts = SqlLiteralScanner.SplitStatement(sql);
+                selectClause = string.Join(" ", parts.Skip(1).TakeWhile(p => !p.Equals(SqlConstants.FROM, StringComparison.OrdinalIgnoreCase)));
+                fromIdx = IndexOfKeyword(parts, SqlConstants.FROM);
+            }
+
             ThrowIfSelectNamesUnknownColumn(parts, fromIdx, selectClause, tableName, scopeTable);
         }
 
@@ -4559,9 +4569,18 @@ public partial class SqlParser
         // take a value as text and matched nothing. A SET value is read by its column's type (ParseValue).
         whereClause = SqlScalarExpression.ReplaceHexIntegerLiterals(whereClause);
 
+        // A double-quoted name that is not a column is SQLite's string literal (SqlParser.DoubleQuotedNames).
+        whereClause = QuoteWhereStringLiterals(whereClause, tableName, table);
+
         // Bracket-aware split: `SET embedding = [0.5, 0.25]` is one assignment, not two
         // (SqlInPredicate.SplitTopLevelComma honours quotes, parentheses and bracketed literals).
-        var setClauses = SqlInPredicate.SplitTopLevelComma(setList);
+        // A double-quoted name in a SET value that is not a column is SQLite's string literal
+        // (SqlParser.DoubleQuotedNames): `SET s = upper("q")` stored the text upper("q").
+        var setClauses = SqlInPredicate.SplitTopLevelComma(setList)
+            .Select(clause => clause.IndexOf('=') is var eq and > 0
+                ? string.Concat(clause.AsSpan(0, eq + 1), QuoteWhereStringLiterals(clause[(eq + 1)..], tableName, table))
+                : clause)
+            .ToList();
 
         // SQLite's "no such column" in a SET value or the WHERE (SqlParser.ColumnScope): `SET s = upper(xs)` stored the
         // text "upper(xs)", and `WHERE xs = 1` updated nothing.
@@ -4720,6 +4739,9 @@ public partial class SqlParser
         // take a value as text and matched nothing.
         var whereClause = SqlScalarExpression.ReplaceHexIntegerLiterals(
             deleteMatch.Groups[2].Success ? deleteMatch.Groups[2].Value.Trim() : string.Empty);
+
+        // A double-quoted name that is not a column is SQLite's string literal (SqlParser.DoubleQuotedNames).
+        whereClause = QuoteWhereStringLiterals(whereClause, tableName, table);
 
         // Issue #8: single-pass delete — DeleteAffectedRows deletes AND returns the affected rows,
         // so RETURNING + affected-count no longer need a separate full Select pass (the old code
@@ -5833,7 +5855,9 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         ColumnReferenceNode column, List<KnownSource> sources, Dictionary<string, object>? outerRow)
     {
         var name = column.ColumnName;
-        if (string.IsNullOrWhiteSpace(name) || PseudoColumnNames.Contains(name))
+        // An unqualified "name" that matches no column is SQLite's string literal, never "no such column".
+        if (string.IsNullOrWhiteSpace(name) || PseudoColumnNames.Contains(name) ||
+            (column.IsDoubleQuoted && string.IsNullOrWhiteSpace(column.TableAlias)))
         {
             return;
         }
@@ -8110,6 +8134,16 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                         continue;
                     }
 
+                    if (column.IsDoubleQuoted && !SqlParser.RowHasKey(row, column.Name))
+                    {
+                        // SQLite reads a double-quoted name that no source has as a string literal.
+                        ProjectionKeyNameNormalizer.AddColumn(
+                            output,
+                            ProjectionKeyNameNormalizer.ResolveOutputName(column.Name, column.TableAlias, column.Alias, outputNameCounts),
+                            column.Name);
+                        continue;
+                    }
+
                     if (SqlParser.IsPlainColumnReference(column.Name) && !SqlParser.RowHasKey(row, column.Name))
                     {
                         var requested = string.IsNullOrWhiteSpace(column.TableAlias)
@@ -9325,6 +9359,13 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             SqlParser.TryEvaluateCurrentTimeKeyword(column.ColumnName, out var keywordValue))
         {
             return keywordValue;
+        }
+
+        // SQLite reads a double-quoted name that no source has as a string literal.
+        if (column.IsDoubleQuoted && string.IsNullOrWhiteSpace(column.TableAlias) &&
+            !SqlParser.RowHasKey(row, column.ColumnName))
+        {
+            return column.ColumnName;
         }
 
         // Most specific first: alias-qualified key.
