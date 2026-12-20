@@ -121,6 +121,13 @@ public sealed class DatabaseOptions
     public int EncryptionKeyDerivationIterations { get; set; } = Constants.CryptoConstants.PBKDF2_ITERATIONS;
 
     /// <summary>
+    /// Gets or sets the cryptographic-agility policy (issue #767): the writable AEAD suite, the readable
+    /// suites, revoked suites and migration options. The default policy writes the legacy AES-256-GCM suite
+    /// and reads all built-in suites, so existing databases keep their format unless a policy opts in.
+    /// </summary>
+    public Services.Cryptography.CryptoPolicy CryptoPolicy { get; set; } = Services.Cryptography.CryptoPolicy.Default;
+
+    /// <summary>
     /// Compression mode for block data in SingleFile storage.
     /// Compression is applied before encryption on write, and removed after decryption on read.
     /// No effect in Directory storage mode.

@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Cryptographic agility (issue #767) — phase P1: closed suite registry, policy and adapters (no wire change).**
+  - New `SharpCoreDB.Services.Cryptography` namespace: closed numeric suite IDs (`AeadSuiteId`, `KdfSuiteId`,
+    `KeyWrapSuiteId`, `SignatureSuiteId`, `HashSuiteId`), role contracts (`IAeadSuite`/`IAeadCipher`, `IKdfSuite`,
+    `IKeyWrapSuite`, `ISignatureSuite`, `IHashSuite`) and `CryptoSuiteRegistry` (`Require*`/`TryGetAead`); unknown
+    ids throw `UnknownCryptoSuiteException`, unavailable platforms throw `UnsupportedCryptoSuiteException`.
+  - Built-in suites: `Aes256GcmV1`, `ChaCha20Poly1305V1`, `Pbkdf2Sha256V1`, `Pbkdf2Sha512V1`, `HkdfSha256V1`,
+    `Aes256GcmWrapV1`, `EcdsaP256Sha256V1`, `Sha256V1`, `Sha512V1`.
+  - `CryptoPolicy` (allowed read suites, write suite, write KDF, revoked suites, `AllowRevokedForMigration`,
+    `RequireHybridWrap`, `MinKeyBits`, `AutoUpgradeOnOpen`) with fail-closed validation and
+    `RevokedCryptoSuiteException` (message names `UpgradeCryptoSuiteAsync`); exposed as `DatabaseOptions.CryptoPolicy`
+    (default writes the legacy AES-256-GCM suite).
+  - `AesGcmEncryption`, `CryptoService` and `BufferedAesEncryption` now resolve their ciphers, KDF and key wrap
+    through the registry; the legacy v2 wire format (`[nonce(12)][cipher][tag(16)]`, 60-byte wrapped DEK, PBKDF2
+    SHA-256 600k) is byte-identical and the span hot paths stay allocation-free.
+  - Tests: `CryptoAgilityRegistryPolicyTests`, `CryptoAgilityAeadAdapterTests`, `CryptoAgilityKdfHashTests`,
+    `CryptoAgilityLegacyTests` (register/policy fail-closed, adapter compatibility, KDF/wrap/hash/signature vectors,
+    legacy single-file header v2 round-trip, zero-allocation span paths).
 - **EF Core temporal period mappings (issue #802).**
   - `HasPeriodStart()` / `HasPeriodEnd()` model-builder extensions (in the `Microsoft.EntityFrameworkCore` namespace)
     map regular CLR properties to a temporal entity's period columns; the model customizer requires a valid

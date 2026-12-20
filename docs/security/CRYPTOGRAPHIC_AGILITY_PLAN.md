@@ -1,6 +1,6 @@
 # Cryptographic Agility and Hybrid Cryptography — Research and Implementation Plan
 
-**Status:** Proposed — research complete, implementation not started  
+**Status:** In progress — P1 implemented (suite registry, policy, adapters; no wire change), P2–P5 open  
 **Date:** 2026-12-17  
 **Baseline reviewed:** `v2.3.13` (`7d6b6e23`)  
 **Scope:** `SharpCoreDB` at-rest formats, key wrapping, backups, user credentials, server authentication and signing surfaces  
