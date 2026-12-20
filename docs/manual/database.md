@@ -64,6 +64,21 @@ using (var tx = db.BeginTransaction())
 `db.Flush()` forces buffered writes to disk. `db.Commit(force: true)` / `db.Commit(force: false)`
 control durability batching on the hot path.
 
+The same transaction engine is reachable through SQL text, on both storage layouts:
+
+```sql
+START TRANSACTION;                 -- or BEGIN / BEGIN TRANSACTION / BEGIN IMMEDIATE TRANSACTION
+INSERT INTO customers (name) VALUES ('A');
+COMMIT;                            -- or COMMIT WORK / COMMIT TRANSACTION
+-- ROLLBACK undoes the statement's INSERTs, UPDATEs and DELETEs the same way the API does
+```
+
+`SET TRANSACTION ISOLATION LEVEL {READ UNCOMMITTED | READ COMMITTED | REPEATABLE READ | SERIALIZABLE}`
+(optionally with `READ ONLY`/`READ WRITE` and `[NOT] DEFERRABLE`) is validated and accepted: the engine
+runs one write transaction at a time behind a single write lock, which already gives the strongest level.
+`SAVEPOINT`, `RELEASE SAVEPOINT` and `ROLLBACK TO SAVEPOINT` raise `NotSupportedException` — neither
+storage engine has savepoint or nested-transaction support (`AnsiPhase5Tests`).
+
 **What a commit and a rollback guarantee** (pinned by `AdoNetProviderTransactionTests`, both storage layouts):
 
 - After `Commit()`, the rows are visible **on the same connection** without reopening — the commit path

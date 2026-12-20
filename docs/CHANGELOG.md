@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ANSI SQL Phase 5a: transaction statements through SQL (issue #789, section E).**
+  - `BEGIN [DEFERRED|IMMEDIATE|EXCLUSIVE] [TRANSACTION]`, `START TRANSACTION [modes]`,
+    `COMMIT [WORK|TRANSACTION]` and `ROLLBACK [WORK|TRANSACTION]` execute on both directory and single-file storage,
+    wired to the transaction engine (`BeginBatchUpdate` / `EndBatchUpdate` / `CancelBatchUpdate`). They used to answer
+    `Unsupported SQL statement: BEGIN`; a rollback discards the statement's INSERTs, UPDATEs and DELETEs on both
+    layouts, and commit/rollback persist across a reopen.
+  - `SET TRANSACTION ISOLATION LEVEL {READ UNCOMMITTED | READ COMMITTED | REPEATABLE READ | SERIALIZABLE}`
+    (optionally with `READ ONLY`/`READ WRITE` and `[NOT] DEFERRABLE`) is validated and accepted — the engine's single
+    write transaction already provides the strongest isolation; an unknown level is rejected.
+  - `SAVEPOINT`, `RELEASE SAVEPOINT` and `ROLLBACK TO SAVEPOINT` raise `NotSupportedException` with a message naming
+    the missing engine support, instead of the parser's generic "Unsupported SQL statement".
+  - `AnsiPhase5Tests`: 14/14 on both storages (begin/commit/rollback, `START TRANSACTION` and modes, invalid
+    sequences, savepoint refusal, reopen persistence, rollback of UPDATE/DELETE); all 14 fail before the change.
 - **ANSI SQL Phase 4e: `GENERATED {ALWAYS|BY DEFAULT} AS IDENTITY` columns (issue #789, item D3).**
   - The standard identity clause is recognised in `CREATE TABLE` and `ALTER TABLE … ADD COLUMN` on both storages and
     makes the column a generated key: an INSERT that omits it (or writes `NULL`) receives the next value, and the
@@ -301,6 +314,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Whole-file batch snapshot no longer relies on `ArrayPool.Shared` retention across a Gen2 GC.**
+  `ArrayPool<byte>.Shared` trims its buckets on a Gen2 collection, so the warm-up snapshot buffer was dropped by the
+  `GC.Collect()` between warm-up and measurement and the next batch UPDATE/DELETE re-allocated the whole file
+  (2.6 MB on a 1.2 MB table — `WholeFileSnapshotTests.LargeBatchUpdate_ReusesThePooledSnapshot` fails deterministically
+  on a machine where the forced collection trims the pool). The snapshot now uses a single-slot buffer handed over
+  with `Interlocked.Exchange`, which survives the GC and keeps the one-snapshot-at-a-time promise the batch paths
+  need.
 - **Phase 4e docs encoding:** the merge of #812 wrote `docs/CHANGELOG.md` and `docs/FEATURE_MATRIX.md` through a
   PowerShell pipeline that decoded UTF-8 as cp1252 and prepended a BOM, mangling every non-ASCII character in both
   files. Both are restored to UTF-8 without a BOM, with their non-ASCII text and the Phase 4e entries intact.

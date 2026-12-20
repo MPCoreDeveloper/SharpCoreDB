@@ -5060,27 +5060,55 @@ public partial class Table
             return (null, 0);
         }
 
-        byte[] rented = ArrayPool<byte>.Shared.Rent(fileLength);
+        byte[] rented = RentWholeFileSnapshot(fileLength);
         if (this.storage.ReadBytesRange(DataFile, 0, fileLength, rented))
         {
             pooledSnapshot = rented;
             return (rented, fileLength);
         }
 
-        ArrayPool<byte>.Shared.Return(rented);
+        ReturnWholeFileSnapshot(rented);
 
         // A storage without the caller-buffer overload (or a failed range read) keeps the allocating path.
         var bytes = this.storage.ReadBytesRange(DataFile, 0, fileLength);
         return bytes is null ? (null, 0) : (bytes, fileLength);
     }
 
-    /// <summary>Returns a pooled whole-file snapshot to <see cref="ArrayPool{T}.Shared"/> (U5/D1).</summary>
+    /// <summary>
+    /// One reusable whole-file buffer for the batch UPDATE/DELETE snapshot (U5/D1). <see cref="ArrayPool{T}.Shared"/> is
+    /// deliberately not used: it trims its buckets on a Gen2 collection, so warm-up rent → <c>GC.Collect()</c> → rent
+    /// allocated a fresh buffer — exactly what <c>WholeFileSnapshotTests.LargeBatchUpdate_ReusesThePooledSnapshot</c>
+    /// caught (2.6 MB allocated on a 1.2 MB file). The batch paths need one snapshot at a time, so a single slot handed
+    /// over with <see cref="Interlocked.Exchange(ref byte[]?, byte[]?)"/> replaces the pool and survives a GC.
+    /// </summary>
+    private static byte[]? _wholeFileSnapshotBuffer;
+
+    /// <summary>
+    /// Rents the whole-file snapshot buffer: the cached one when it is large enough (and was returned), a new array
+    /// otherwise. Pair with <see cref="ReturnWholeFileSnapshot"/>.
+    /// </summary>
+    private static byte[] RentWholeFileSnapshot(int length)
+    {
+        var cached = System.Threading.Interlocked.Exchange(ref _wholeFileSnapshotBuffer, null);
+        return cached is not null && cached.Length >= length ? cached : new byte[length];
+    }
+
+    /// <summary>Returns a pooled whole-file snapshot (U5/D1) to the single-slot cache.</summary>
     private static void ReturnWholeFileSnapshot(byte[]? pooledSnapshot)
     {
-        if (pooledSnapshot is not null)
+        if (pooledSnapshot is null)
         {
-            ArrayPool<byte>.Shared.Return(pooledSnapshot);
+            return;
         }
+
+        // Keep the largest buffer seen; a concurrent batch that loses the race drops its copy to the GC.
+        var current = System.Threading.Volatile.Read(ref _wholeFileSnapshotBuffer);
+        if (current is not null && current.Length >= pooledSnapshot.Length)
+        {
+            return;
+        }
+
+        System.Threading.Interlocked.Exchange(ref _wholeFileSnapshotBuffer, pooledSnapshot);
     }
 
     private Dictionary<string, object>? DeserializeDeleteKeyRowFromFile(byte[] wholeFile, int wholeFileLength, long position, int[] wanted)
@@ -5195,14 +5223,14 @@ public partial class Table
         }
 
         bool encrypted = this.storage.AreRecordsEncrypted(DataFile);
-        byte[] rented = ArrayPool<byte>.Shared.Rent(fileLength);
+        byte[] rented = RentWholeFileSnapshot(fileLength);
         if (this.storage.ReadBytesRange(DataFile, 0, fileLength, rented))
         {
             pooledSnapshot = rented;
             return (rented, fileLength, encrypted);
         }
 
-        ArrayPool<byte>.Shared.Return(rented);
+        ReturnWholeFileSnapshot(rented);
 
         // A storage without the caller-buffer overload (or a failed range read) keeps the allocating path.
         var bytes = this.storage.ReadBytesRange(DataFile, 0, fileLength);

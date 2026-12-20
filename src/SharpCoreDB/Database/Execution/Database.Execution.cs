@@ -114,6 +114,11 @@ public partial class Database
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
 
+        if (SqlTransactionStatement.TryExecute(sql, this))
+        {
+            return;
+        }
+
         // §2 instrumentation (2026-09-15): on the standalone-statement shape the storage write measures 0.8 µs
         // and the WAL 0.02 µs, so ~75 % of a warm ~60 µs/statement is unattributed and lives in the statement
         // machinery below the table. This is one of the two phases that had no stamp at all.
@@ -193,6 +198,11 @@ public partial class Database
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
         ArgumentNullException.ThrowIfNull(parameters);
+
+        if (SqlTransactionStatement.TryExecute(sql, this))
+        {
+            return;
+        }
 
         // §5.5 instrumentation (2026-09-27, session 72): this overload and the two async siblings share the
         // single-argument shape but carried no stamp, so a caller that binds parameters paid a per-statement
@@ -276,6 +286,11 @@ public partial class Database
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
 
+        if (SqlTransactionStatement.TryExecute(sql, this))
+        {
+            return;
+        }
+
         // §5.5 (ii) follow-up (2026-09-27, session 75): the sync sibling has validated its statement since
         // 2026-09-15 and this overload never called the validator at all — so a caller that reached the
         // database asynchronously (ADO.NET async, EF Core, the Serilog sink) bypassed a security check its
@@ -344,6 +359,11 @@ public partial class Database
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
         ArgumentNullException.ThrowIfNull(parameters);
+
+        if (SqlTransactionStatement.TryExecute(sql, this))
+        {
+            return;
+        }
 
         // §5.5 (ii) follow-up (2026-09-27, session 75): the parameterized sync sibling validates the
         // statement *and* the parameter set (`StrictParameterValidation`); this overload did neither, so the
