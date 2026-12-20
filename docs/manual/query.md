@@ -128,6 +128,14 @@ works on directory and single-file storage: a `(columns)` target filters which k
 RETURNING returns the stored row (or no row when the update is skipped) — pinned by `OnConflictUpsertTests`.
 `INSERT OR IGNORE`, `INSERT OR REPLACE` and `REPLACE INTO` are supported in both modes (`InsertOrReplaceTests`).
 
+**MERGE upserts in one statement.** `MERGE INTO t [alias] USING source [alias] ON condition WHEN [NOT] MATCHED
+[AND condition] THEN action` works on directory and single-file storage; the source is a table or a parenthesised
+subquery, `WHEN MATCHED` takes `UPDATE SET col = expr, …` or `DELETE`, and `WHEN NOT MATCHED` takes
+`INSERT [(columns)] VALUES (exprs)`. Conditions and SET/VALUES expressions read the target columns (bare, `t.col` or
+the alias) and the source columns (alias-qualified, or bare when the target has no such column). Every match is decided
+before the first write and the actions run in a transaction, so a failing statement leaves no partial merge — pinned by
+`AnsiPhase4hTests`.
+
 
 ## 6.6 Query plan cache & prepared statements
 

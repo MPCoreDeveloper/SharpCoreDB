@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ANSI SQL Phase 4h: `MERGE INTO … USING … ON … WHEN [NOT] MATCHED THEN …` (issue #789, item D7).**
+  - `MERGE INTO target [alias] USING source [alias] ON condition WHEN [NOT] MATCHED [AND condition] THEN action`
+    runs on both storage layouts: the source is a table or a parenthesised subquery, `WHEN MATCHED` supports
+    `UPDATE SET col = expr, …` and `DELETE`, and `WHEN NOT MATCHED` supports `INSERT [(columns)] VALUES (exprs)`.
+  - Conditions and action expressions are evaluated with the shared scalar evaluator over a row carrying the target
+    columns (bare, `target.col` and alias-qualified) and the source columns (alias-qualified, and bare where the
+    target has no such column), so `SET n = t.n + s.n` reads both sides.
+  - Every match is decided over the rows as they were before the first write; a target row matching more than one
+    source row is an error, and the actions run in a transaction when none is active, so a failure leaves no partial
+    merge. It used to answer `Unsupported SQL statement: MERGE INTO`.
+  - `AnsiPhase4hTests`: six statement sets on both storages (12/12).
 - **ANSI SQL Phase 4g: computed generated columns — `GENERATED ALWAYS AS (expr) [STORED|VIRTUAL]` (issue #789, item D2).**
   - A column declared `b INTEGER GENERATED ALWAYS AS (a * 2) STORED` (or `VIRTUAL`) is computed on every INSERT and
     recomputed on every UPDATE on both storage layouts, from the shared scalar evaluator (`SqlScalarExpression`), and
