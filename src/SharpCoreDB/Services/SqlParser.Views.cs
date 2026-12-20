@@ -267,15 +267,44 @@ public partial class SqlParser
 /// <param name="Name">View name.</param>
 /// <param name="SelectQuery">The SELECT query that defines the view.</param>
 /// <param name="IsMaterialized">Whether results are pre-computed and cached.</param>
-/// <param name="Columns">The optional declared view column list, or <see langword="null"/>.</param>
-/// <param name="WithCheckOption">Whether the view was declared <c>WITH [LOCAL|CASCADED] CHECK OPTION</c>.</param>
 public sealed record ViewDefinition(
     string Name,
     string SelectQuery,
-    bool IsMaterialized,
-    IReadOnlyList<string>? Columns = null,
-    bool WithCheckOption = false)
+    bool IsMaterialized)
 {
+    /// <summary>
+    /// Gets the optional declared view column list, or <see langword="null"/> when the view declares none.
+    /// <para>
+    /// An init-only property rather than a primary-constructor parameter: the 3-argument constructor and its
+    /// 3-argument <c>Deconstruct</c> are the shipped public API (2.3.14). Widening the record's primary constructor
+    /// removed both from the assembly metadata, which ApiCompat reported as CP0002 in the pack job.
+    /// </para>
+    /// </summary>
+    public IReadOnlyList<string>? Columns { get; init; }
+
+    /// <summary>Gets whether the view was declared <c>WITH [LOCAL|CASCADED] CHECK OPTION</c>.</summary>
+    public bool WithCheckOption { get; init; }
+
+    /// <summary>
+    /// Creates a view definition that also carries its declared column list and check-option flag.
+    /// </summary>
+    /// <param name="name">View name.</param>
+    /// <param name="selectQuery">The SELECT query that defines the view.</param>
+    /// <param name="isMaterialized">Whether the view was declared <c>MATERIALIZED</c>.</param>
+    /// <param name="columns">The optional declared view column list, or <see langword="null"/>.</param>
+    /// <param name="withCheckOption">Whether the view was declared <c>WITH [LOCAL|CASCADED] CHECK OPTION</c>.</param>
+    public ViewDefinition(
+        string name,
+        string selectQuery,
+        bool isMaterialized,
+        IReadOnlyList<string>? columns,
+        bool withCheckOption)
+        : this(name, selectQuery, isMaterialized)
+    {
+        Columns = columns;
+        WithCheckOption = withCheckOption;
+    }
+
     /// <summary>
     /// Cached results for materialized views — <b>reserved</b>: nothing populates or reads this member. A view declared
     /// <c>MATERIALIZED</c> is stored as its definition and re-executed for every query
