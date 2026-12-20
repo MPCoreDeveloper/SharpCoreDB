@@ -1,75 +1,75 @@
-# SharpCoreDB Feature Matrix (2.3.15)
+﻿# SharpCoreDB Feature Matrix (2.3.15)
 
 > Consolidated feature coverage by package. The **published** release is **2.3.15** (`master`, net11.0 / C# 15); the
 > v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
 > Status measured 2026-12-15 on `master` (core suite re-measured 2026-12-20): core suite **6 916 / 0 failed / 1 skipped**, server integration
 > **467 / 0 / 0**, VectorSearch **372 / 0**, EF Core **116 / 0**, linq2db **99 / 0**, plus 12 further test projects
 > (Analytics, CQRS, EventSourcing, Functional.*, Graph.Advanced, HybridSearch, Identity, Projections, Provider.Sync,
-> Search — **1 264 / 0**): **6 101 tests, 0 failed**; `SharpCoreDB.CI.slnf` **0 errors** ·
-> Native AOT smoke verified (exit 0) · no deprecated, vulnerable or outdated package in `SharpCoreDB.sln`.
+> Search â€” **1 264 / 0**): **6 101 tests, 0 failed**; `SharpCoreDB.CI.slnf` **0 errors** Â·
+> Native AOT smoke verified (exit 0) Â· no deprecated, vulnerable or outdated package in `SharpCoreDB.sln`.
 > **2.3.15** is the milestone release: **ahead of SQLite on all four CRUD axes of the fair-PK `--pk-default`
-> chart arm for the first time** — the append-only record read cache (`Storage.RecordReadCache.cs`:
+> chart arm for the first time** â€” the append-only record read cache (`Storage.RecordReadCache.cs`:
 > generation-invalidated table-file pages, ciphertext pages, pooled buffers, writable handles only) serves a
 > point-read record from a cached page instead of one pread per record, and the INSERT regression it first
 > caused (`ConcurrentDictionary.IsEmpty` acquiring every lock on the buffered per-record `AppendBytes` path)
-> was root-caused and fixed with one `volatile bool` guard. Quiet box, 2×24-rep, 48 pooled reps: INSERT
+> was root-caused and fixed with one `volatile bool` guard. Quiet box, 2Ã—24-rep, 48 pooled reps: INSERT
 > **1.090x** (42/48, p < 0.0001), READ **1.495x** (43/48, p < 0.0001), UPDATE **1.451x** (38/48, p = 0.0001),
-> DELETE 1.197x (25/48, p = 0.89 — ahead on the point estimate, not yet significant) — see
-> [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.15]`.
+> DELETE 1.197x (25/48, p = 0.89 â€” ahead on the point estimate, not yet significant) â€” see
+> [`CHANGELOG.md`](CHANGELOG.md) â€º `[2.3.15]`.
 > **2.3.14** was the fair-PK CRUD parity release: DELETE without a payload decrypt (prefix proof), one-lock
 > contiguous UPDATE commit, the PK point-lookup READ fast path (single pread, header-probe memo, no per-read
 > closure), the uniform-slot tombstone commit, the literal-SQL UPDATE classifier's span fast paths, `DROP TABLE`
-> releasing the storage handles/memos of the table's file, and the fair SQLite INSERT/READ harness arms — see
-> [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.14]`. On the quiet box (8 paired reps) the SQL-free batch arm was ahead
+> releasing the storage handles/memos of the table's file, and the fair SQLite INSERT/READ harness arms â€” see
+> [`CHANGELOG.md`](CHANGELOG.md) â€º `[2.3.14]`. On the quiet box (8 paired reps) the SQL-free batch arm was ahead
 > of SQLite on UPDATE (+72 %), DELETE (+16 %) and INSERT (+11 %) and at parity on READ.
 > **2.3.13** was the performance, SQLite-compatibility and security release: the two published security advisories
-> (#686 — GHSA-86xv plaintext single file, GHSA-64x6 pool key), the strict parser and the SQL it refused or dropped
+> (#686 â€” GHSA-86xv plaintext single file, GHSA-64x6 pool key), the strict parser and the SQL it refused or dropped
 > silently (#685/#688), the tool surface for database tools (#676: `GetSchema("Indexes"|"DataTypes")`,
 > `SharpCoreDBErrorCode`, `DatabaseProbe.Identify`, `docs/DATABASE_FILES.md`, `docs/TOOL_AUTHORS.md`,
 > `SampleDatabase.Seed`, `ServerVersion`), the cross-process lock on both layouts (#675), read-only guarantees with
-> `ReadOnlyViolation` (#676 item 5), PostgreSQL transactions with Npgsql parity (#704–#708), SQLite
-> function/expression parity (#709–#723), parameters no longer rendered into the SQL text on the read path (#674),
+> `ReadOnlyViolation` (#676 item 5), PostgreSQL transactions with Npgsql parity (#704â€“#708), SQLite
+> function/expression parity (#709â€“#723), parameters no longer rendered into the SQL text on the read path (#674),
 > set operations that honour their arms, compiled queries with parameters, and the .NET 11 / C# 15 INSERT/READ/parser
-> allocation campaign (#758–#763) under the core PackageValidation gate (#764, baseline 2.3.12) — see
-> [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.13]`.
+> allocation campaign (#758â€“#763) under the core PackageValidation gate (#764, baseline 2.3.12) â€” see
+> [`CHANGELOG.md`](CHANGELOG.md) â€º `[2.3.13]`.
 > 2.3.12 was the patch release that fully released a directory database on `DisposeAsync`, so the folder swap behind
 > `DatabaseFactory.ChangePassword` works in the process that opened the database (issue #663), and fixed the four
-> SonarCloud sinks (no path-existence probe anywhere in the engine) — see [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.12]`.
+> SonarCloud sinks (no path-existence probe anywhere in the engine) â€” see [`CHANGELOG.md`](CHANGELOG.md) â€º `[2.3.12]`.
 > 2.3.11 adds the procedure metadata contract (both SQL views, gRPC, REST and the ADO.NET `Views`/`Procedures`
-> collections), the embedded backup API and the client's typed backup operations — see [`CHANGELOG.md`](CHANGELOG.md) ›
+> collections), the embedded backup API and the client's typed backup operations â€” see [`CHANGELOG.md`](CHANGELOG.md) â€º
 > `[2.3.11]`.
 > 2.3.9 carries the catalog persistence (CHECK/views/procedures/index definitions), the persisted vector-index artifact,
 > the logical migration + in-place password change, single-file `UNIQUE`/user-store/vector parity, and the projection/join
-> fixes — see [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.9]`.
+> fixes â€” see [`CHANGELOG.md`](CHANGELOG.md) â€º `[2.3.9]`.
 >
-> **What is new since 2.1.0:** schema discovery for clients (issue #546 — key identity, `PRAGMA table_info`,
-> `information_schema` constraint views, gRPC `GetSchema`, REST `/schema`), `CREATE TABLE … DEFAULT` persisted
+> **What is new since 2.1.0:** schema discovery for clients (issue #546 â€” key identity, `PRAGMA table_info`,
+> `information_schema` constraint views, gRPC `GetSchema`, REST `/schema`), `CREATE TABLE â€¦ DEFAULT` persisted
 > on both layouts, single-file `ALTER TABLE` persistence, the manifest-v2 / sealed-artifact round, and the
 > 2.2.x dependency + SQLite-expression-parity releases. See
-> [`CHANGELOG.md`](CHANGELOG.md) › `[2.2.0]`, `[2.2.1]`, `[2.3.0]`, `[2.3.1]`, `[2.3.2]`, `[2.3.3]`, `[2.3.4]`.
+> [`CHANGELOG.md`](CHANGELOG.md) â€º `[2.2.0]`, `[2.2.1]`, `[2.3.0]`, `[2.3.1]`, `[2.3.2]`, `[2.3.3]`, `[2.3.4]`.
 >
 > **Single-file mode SQL** shares the **same** `SqlParser` for DML and SELECT with the directory layout: `JOIN`
 > (INNER/LEFT/RIGHT/FULL), `GROUP BY` (including `ROLLUP`/`CUBE`/`GROUPING SETS` and `GROUPING(...)`), `HAVING`,
-> subqueries, aggregates (`COUNT`/`SUM`/`AVG`/`MIN`/`MAX`, `GROUP_CONCAT`/`STRING_AGG`, `FILTER (WHERE …)`,
-> `LISTAGG … WITHIN GROUP`), `UNION`/`INTERSECT`/`EXCEPT`, `CASE`, a correlated scalar subquery, `IS [NOT] NULL`,
+> subqueries, aggregates (`COUNT`/`SUM`/`AVG`/`MIN`/`MAX`, `GROUP_CONCAT`/`STRING_AGG`, `FILTER (WHERE â€¦)`,
+> `LISTAGG â€¦ WITHIN GROUP`), `UNION`/`INTERSECT`/`EXCEPT`, `CASE`, a correlated scalar subquery, `IS [NOT] NULL`,
 > `ORDER BY`, `LIMIT`/`OFFSET`, `ALTER TABLE` and `DELETE`/`UPDATE` without `WHERE` all return the same rows in both
-> layouts — measured row-for-row (re-checked 2026-12-15). What differs: a `.scdb` file holds one storage layout (the
+> layouts â€” measured row-for-row (re-checked 2026-12-15). What differs: a `.scdb` file holds one storage layout (the
 > `STORAGE = COLUMNAR` hint is accepted and ignored) and builds no physical index (a declared `UNIQUE INDEX` is still
 > enforced). The measured matrix, with the remaining known gap (`JOIN` against a view):
 > [`docs/storage/SINGLE_FILE_SQL_LIMITATIONS.md`](storage/SINGLE_FILE_SQL_LIMITATIONS.md).
 
-## Performance (v2.0 headline — ops/sec, two-run range)
+## Performance (v2.0 headline â€” ops/sec, two-run range)
 
 | Operation | SharpCoreDB v2.0 | SQLite | LiteDB |
 |-----------|-----------------:|-------:|-------:|
-| READ — Direct / StructRow | **70–126K** | 87–97K | 14–16K |
-| READ — SQL | 51–59K | 87–97K | 14–16K |
-| INSERT (batch) | 91–133K | 145–150K | 66–77K |
-| UPDATE (batch) | 41–59K | 241–296K | 10–11K |
-| DELETE (batch) | 30–142K | 320–367K | 13–14K |
+| READ â€” Direct / StructRow | **70â€“126K** | 87â€“97K | 14â€“16K |
+| READ â€” SQL | 51â€“59K | 87â€“97K | 14â€“16K |
+| INSERT (batch) | 91â€“133K | 145â€“150K | 66â€“77K |
+| UPDATE (batch) | 41â€“59K | 241â€“296K | 10â€“11K |
+| DELETE (batch) | 30â€“142K | 320â€“367K | 13â€“14K |
 | Columnar `GROUP BY` SUM (10M rows) | **~2 ms** | ~1,300 ms | n/a |
 
-> ✅ Point reads beat SQLite · every CRUD op beats LiteDB · analytics 100s of x faster than SQLite.
+> âœ… Point reads beat SQLite Â· every CRUD op beats LiteDB Â· analytics 100s of x faster than SQLite.
 > Full analysis: [`docs/manual/performance.md`](manual/performance.md)
 
 ## v2.0 engine fast paths
@@ -78,7 +78,7 @@
 |------------|--------|
 | `ExecuteQueryStruct(sql, params)` | First-class zero-allocation struct-row SQL reads + cached `VariableLengthSchema` |
 | `FindByPrimaryKey` / `FindByIndex` | No-SQL direct point reads (Direct API tier) |
-| `SimpleSelectPlan` | Zero-reparse SELECT fast path for `SELECT … WHERE key = @p` plans |
+| `SimpleSelectPlan` | Zero-reparse SELECT fast path for `SELECT â€¦ WHERE key = @p` plans |
 | `NormalizeSql` (regex-free) | Allocation short-circuit for query-plan-cache key generation |
 | Compiled regexes | Batch UPDATE/DELETE parsing, provider fast paths |
 | SIMD numeric WHERE | `Vector<T>` batch filters for Integer/Long columns |
@@ -111,7 +111,7 @@
 
 | Package | Purpose | Key capabilities in v2.0 |
 |---------|---------|--------------------------|
-| `SharpCoreDB.Analytics` | Analytics API (C#) — **not SQL functions** | 100+ aggregates, window functions, statistical analysis (`STDDEV`, `VARIANCE`, `PERCENTILE`, `CORRELATION`) through the package's C# API; measured 2026-12-15 the SQL engine does **not** evaluate `STDDEV(…)`/`OVER (…)` in a `SELECT` (see [`docs/analytics/README.md`](analytics/README.md)) |
+| `SharpCoreDB.Analytics` | Analytics API (C#) â€” **not SQL functions** | 100+ aggregates, window functions, statistical analysis (`STDDEV`, `VARIANCE`, `PERCENTILE`, `CORRELATION`) through the package's C# API; measured 2026-12-15 the SQL engine does **not** evaluate `STDDEV(â€¦)`/`OVER (â€¦)` in a `SELECT` (see [`docs/analytics/README.md`](analytics/README.md)) |
 | `SharpCoreDB.VectorSearch` | Vector retrieval | HNSW indexing, SIMD distance computations, quantization, sub-ms p50 at 10M+ vectors; a built index is persisted and restored on the next open (both storage layouts), so a restart does not rebuild the graph |
 | `SharpCoreDB.Graph` | Graph traversal engine | BFS/DFS/bidirectional traversal, A* pathfinding, graph query helpers |
 | `SharpCoreDB.Graph.Advanced` | Advanced graph analytics + GraphRAG | Community detection, centrality metrics, subgraph analysis, graph-aware ranking, DI-cached provider |
@@ -134,44 +134,44 @@
 
 | Package | Purpose | Key capabilities in v2.0 |
 |---------|---------|--------------------------|
-| `SharpCoreDB.Functional` | Functional façade | `Option<T>`, `Fin<T>`, `Seq<T>`, functional-first database APIs |
+| `SharpCoreDB.Functional` | Functional faÃ§ade | `Option<T>`, `Fin<T>`, `Seq<T>`, functional-first database APIs |
 | `SharpCoreDB.Functional.Dapper` | Functional Dapper adapter | Functional wrappers over Dapper read/write/query patterns |
 | `SharpCoreDB.Functional.EntityFrameworkCore` | Functional EF Core adapter | Functional wrappers over `DbContext` workflows |
 | `SharpCoreDB.Functional.Linq2DB` | linq2db adapter | Compile-time safe LINQ + `Option<T>`/`Fin<T>`/`Seq<T>` railway patterns, `BulkCopyAsync`, ULID/GUID/DateTime mappings, low-overhead queries |
 
-## Schema discovery and client metadata (v2.3 — issue #546)
+## Schema discovery and client metadata (v2.3 â€” issue #546)
 
 | Surface | Contract |
 |---------|----------|
-| `IMetadataProvider` (embedded) | `GetTables()` → `TableInfo` with `PrimaryKeyColumns`, `UniqueConstraints`, `RowIdColumn`; `GetColumns()` → `ColumnInfo` with `IsPrimaryKey`, `IsUnique`, `IsAutoIncrement`, `IsNullable`, `DefaultValue`, `DefaultExpression`, `Collation`, `IsHidden`. Both storage layouts report through one projection. |
-| `PRAGMA table_info(name)` | SQLite's row shape (`cid, name, type, notnull, dflt_value, pk`) on directory **and** single-file storage, quoted/bracketed/backticked, `PRAGMA table_info = name`, schema-qualified; unknown table → no rows. |
+| `IMetadataProvider` (embedded) | `GetTables()` â†’ `TableInfo` with `PrimaryKeyColumns`, `UniqueConstraints`, `RowIdColumn`; `GetColumns()` â†’ `ColumnInfo` with `IsPrimaryKey`, `IsUnique`, `IsAutoIncrement`, `IsNullable`, `DefaultValue`, `DefaultExpression`, `Collation`, `IsHidden`. Both storage layouts report through one projection. |
+| `PRAGMA table_info(name)` | SQLite's row shape (`cid, name, type, notnull, dflt_value, pk`) on directory **and** single-file storage, quoted/bracketed/backticked, `PRAGMA table_info = name`, schema-qualified; unknown table â†’ no rows. |
 | `information_schema` | `tables`, `columns`, `schemata`, `indexes` plus the constraint views `table_constraints`, `key_column_usage`, `referential_constraints`, `constraint_column_usage`, `check_constraints` and the routine views `routines`/`parameters` (one row per procedure and per declared parameter, issue #658). `indexes` lists the **declared** indexes (hash/B-tree/vector) from one reader (`IndexCatalog`) and they survive a reopen on both layouts; the engine's automatic per-column hash indexes are not reported, because a reopened handle could never reproduce them. Deterministic names: `PRIMARY_KEY:<table>`, `UNIQUE:<table>:<cols>`, `NOT_NULL:<table>:<col>`, `CHECK:<table>:<n>`, `FOREIGN_KEY:<table>:<col>:<ref>`. |
-| gRPC `GetSchema` | Tables, columns (+`ordinal`), `row_id_column`, `type`, constraints (with a foreign key's target, referenced key and `ON UPDATE`/`ON DELETE`), indexes, an optional round-trip `create_table_script` and — with `include_procedures` — the stored procedures with their parameters (issue #658); a session may only read its own database. Additive proto fields only. |
-| REST `/api/v1/schema` | Same reader as the RPC; columns carry `name`, `type`, `nullable`, `isPrimaryKey`, `isUnique`, `isAutoIncrement`, `ordinal`, `defaultValue`, `defaultExpression`; `RestTableInfo.type`/`rowIdColumn`/`constraints`, `procedures` — with `?includeProcedures=true` — and `createTableScript` with `?includeScripts=true`. |
+| gRPC `GetSchema` | Tables, columns (+`ordinal`), `row_id_column`, `type`, constraints (with a foreign key's target, referenced key and `ON UPDATE`/`ON DELETE`), indexes, an optional round-trip `create_table_script` and â€” with `include_procedures` â€” the stored procedures with their parameters (issue #658); a session may only read its own database. Additive proto fields only. |
+| REST `/api/v1/schema` | Same reader as the RPC; columns carry `name`, `type`, `nullable`, `isPrimaryKey`, `isUnique`, `isAutoIncrement`, `ordinal`, `defaultValue`, `defaultExpression`; `RestTableInfo.type`/`rowIdColumn`/`constraints`, `procedures` â€” with `?includeProcedures=true` â€” and `createTableScript` with `?includeScripts=true`. |
 | ADO.NET `GetSchema` | Collections `Tables`, `Columns` (with the key identity flags), `Constraints`, `ForeignKeys`, `CheckConstraints`, `TableScripts`, `Views` and `Procedures`; each accepts a table-name restriction where it makes sense, and `MetaDataCollections` names all of them (issues #570, #658). The `Procedures` row carries `PARAMETER_COUNT` and a `PARAMETERS` column spelled the way `CREATE PROCEDURE` accepts it. |
-| Views | A view is listed by `GetTables` with `Type = VIEW`, its columns are derived statically from its projection (never by executing it) and `information_schema.columns` answers the same list; `IMetadataProvider.GetViews()` carries the definition and the `MATERIALIZED` flag. A view **survives a reopen on both layouts**: the registry is persisted with the schema (`catalog` key in the directory metadata document, `sys:catalog` block in `.scdb`) and re-seeded lazily when the parser is created, so a read-only metadata handle pays nothing for it. Same for stored procedures (`CREATE/DROP PROCEDURE`, `EXEC`), which are per-database — they are no longer a process-wide registry. `MATERIALIZED` is a **declared** flag: the definition is re-executed per query, results are not cached and there is no `REFRESH`. Pinned by `ViewPersistenceTests`, `ProcedurePersistenceTests`, `MaterializedViewSemanticsTests` and `ProcedureMetadataTests` (procedures are reported by `IMetadataProvider.GetProcedures()` with their declared parameters, issue #658). |
+| Views | A view is listed by `GetTables` with `Type = VIEW`, its columns are derived statically from its projection (never by executing it) and `information_schema.columns` answers the same list; `IMetadataProvider.GetViews()` carries the definition and the `MATERIALIZED` flag. A view **survives a reopen on both layouts**: the registry is persisted with the schema (`catalog` key in the directory metadata document, `sys:catalog` block in `.scdb`) and re-seeded lazily when the parser is created, so a read-only metadata handle pays nothing for it. Same for stored procedures (`CREATE/DROP PROCEDURE`, `EXEC`), which are per-database â€” they are no longer a process-wide registry. `MATERIALIZED` is a **declared** flag: the definition is re-executed per query, results are not cached and there is no `REFRESH`. Pinned by `ViewPersistenceTests`, `ProcedurePersistenceTests`, `MaterializedViewSemanticsTests` and `ProcedureMetadataTests` (procedures are reported by `IMetadataProvider.GetProcedures()` with their declared parameters, issue #658). |
 | gRPC capability contract | `GrpcCapabilityContract` lists every RPC the proto declares with its state and every optional package with `overGrpc`/`overSql`; `supported_features` is generated from it, so the server cannot advertise a feature whose RPC answers `UNIMPLEMENTED`. Matrix: `docs/server/GRPC_CAPABILITY_MATRIX.md`; pinned by `GrpcCapabilityContractTests`. |
-| Live activity (Operate, #573) | `GET /api/v1/management/activity` (admin) reports the queries in flight (session, database, user, bounded SQL preview, elapsed) and the transaction conflicts — a write that waited on another open transaction until the gate timed out, with the holder named when it can be identified. In-memory and bounded (last 50 conflicts); also exposed over gRPC as `GetActivity` (admin, `Permission.ViewDiagnostics`). Pinned by `ManagementActivityTests`, `GrpcCapabilityContractTests` and `RbacServiceTests`. |
+| Live activity (Operate, #573) | `GET /api/v1/management/activity` (admin) reports the queries in flight (session, database, user, bounded SQL preview, elapsed) and the transaction conflicts â€” a write that waited on another open transaction until the gate timed out, with the holder named when it can be identified. In-memory and bounded (last 50 conflicts); also exposed over gRPC as `GetActivity` (admin, `Permission.ViewDiagnostics`). Pinned by `ManagementActivityTests`, `GrpcCapabilityContractTests` and `RbacServiceTests`. |
 | Query plan (EXPLAIN, #569) | `EXPLAIN <select>` returns a versioned JSON plan (`version`, `format`, `plan`); the same model over gRPC as the `Explain` RPC. Logical plan derived from the statement (operator tree: Project/Limit/Sort/Aggregate/Filter/Join/Scan); estimated/actual rows and cost are `null` in v1. Pinned by `QueryPlanExplainTests` and `GrpcCapabilityContractTests`. |
-| Security audit stream (#576) | `rpc GetSecurityAudit` (admin) returns recent security events — RLS policy hits (filtered/denied), failed connections and grant/provisioning events — from the bounded store; the REST `tenant-security/audit` endpoint serves the same data. Retention = last N (default 10 000), drop-oldest backpressure. Pinned by `GrpcCapabilityContractTests` and `RbacServiceTests`. |
-| Backups (Operate, #572/#612) | `POST /api/v1/backup/start?database=[&kind=full|differential|incremental][&baseId=]` (admin) flushes the engine and writes a backup under `<database root>/backups/<utc>-<kind>-<random>/` with a `manifest.json`; a **full** copies the database path, a **differential** stores the blocks changed since a named full, an **incremental** the blocks changed since the previous backup of any kind (`baseId` defaults to the newest). `GET /api/v1/backup/list` returns the manifests newest first (each with `baseId`), `POST /api/v1/backup/restore?database=&backupId=` restores any of them over the live database with validation and rollback, reconstructing a delta chain first. Also over gRPC: `StartBackup` (`kind`, `base_id`) / `ListBackups` / `RestoreBackup` (admin). Scheduled backups + retention are config-driven (`Server:Backups`, `DatabaseBackupSchedulerService`), and retention keeps every backup a retained one descends from. Pinned by `DatabaseBackupServiceTests`, `DatabaseBackupDifferentialTests`, `DatabaseBackupIncrementalTests`, `GrpcCapabilityContractTests` and `RbacServiceTests`. **Embedded** backups are separate and public since issue #660: `DatabaseFactory.CreateBackup` with `BackupMode.LogicalCopy` (schema as DDL, rows as SQL, catalogue replayed — either layout, either direction, a different target password) or `BackupMode.Snapshot` (a `.scdb` file copy under an exclusive handle, refused while the database is open and for a directory database); `BackupResult` reports `TablesCopied`/`RowsCopied` and a failed backup removes its target. Pinned by `EmbeddedBackupTests`. |
+| Security audit stream (#576) | `rpc GetSecurityAudit` (admin) returns recent security events â€” RLS policy hits (filtered/denied), failed connections and grant/provisioning events â€” from the bounded store; the REST `tenant-security/audit` endpoint serves the same data. Retention = last N (default 10 000), drop-oldest backpressure. Pinned by `GrpcCapabilityContractTests` and `RbacServiceTests`. |
+| Backups (Operate, #572/#612) | `POST /api/v1/backup/start?database=[&kind=full|differential|incremental][&baseId=]` (admin) flushes the engine and writes a backup under `<database root>/backups/<utc>-<kind>-<random>/` with a `manifest.json`; a **full** copies the database path, a **differential** stores the blocks changed since a named full, an **incremental** the blocks changed since the previous backup of any kind (`baseId` defaults to the newest). `GET /api/v1/backup/list` returns the manifests newest first (each with `baseId`), `POST /api/v1/backup/restore?database=&backupId=` restores any of them over the live database with validation and rollback, reconstructing a delta chain first. Also over gRPC: `StartBackup` (`kind`, `base_id`) / `ListBackups` / `RestoreBackup` (admin). Scheduled backups + retention are config-driven (`Server:Backups`, `DatabaseBackupSchedulerService`), and retention keeps every backup a retained one descends from. Pinned by `DatabaseBackupServiceTests`, `DatabaseBackupDifferentialTests`, `DatabaseBackupIncrementalTests`, `GrpcCapabilityContractTests` and `RbacServiceTests`. **Embedded** backups are separate and public since issue #660: `DatabaseFactory.CreateBackup` with `BackupMode.LogicalCopy` (schema as DDL, rows as SQL, catalogue replayed â€” either layout, either direction, a different target password) or `BackupMode.Snapshot` (a `.scdb` file copy under an exclusive handle, refused while the database is open and for a directory database); `BackupResult` reports `TablesCopied`/`RowsCopied` and a failed backup removes its target. Pinned by `EmbeddedBackupTests`. |
 | PostgreSQL wire | `pg_constraint`, `pg_index`, `pg_indexes` and the five `information_schema` constraint views are answered by executing the engine's views, so no protocol describes a table differently. |
-| DDL | `CREATE TABLE … DEFAULT` (constants, folded constants, `CURRENT_TIMESTAMP`/`GETDATE`/`GETUTCDATE`/`NEWID`/`NEWSEQUENTIALID`) parsed, enforced and persisted on both layouts; column-level `REFERENCES`; `ALTER TABLE` ADD/DROP/RENAME COLUMN and `RENAME TO` persisted on both layouts, with existing rows rewritten under the new column set. `CHECK` constraints (column- and table-level) are parsed, **enforced** and persisted on both layouts — single-file storage keeps the column expression in the column entry's reserved tail and the table-level ones in its catalog block. `COLLATE LOCALE(…)` persists its culture too. Declared indexes (`CREATE [UNIQUE] INDEX`, `CREATE VECTOR INDEX`) are persisted on both layouts and survive a reopen; a `UNIQUE` index keeps rejecting duplicates on both — single-file storage has no index objects, so it enforces the index's column list through the table's unique-key sets and rebuilds them on open. Database users (`CreateUser`/`Login`, plus `UserExists`/`GetUsers`/`DeleteUser`/`ChangeUserPassword`) work on both layouts: `users.json` beside a directory database, a `sys:users` block inside a `.scdb` file. `ALTER TABLE t ALTER [COLUMN] c SET DEFAULT … / DROP DEFAULT` changes a column's default on both layouts and survives a reopen (`AnsiPhase4cTests`). Named table constraints (`CONSTRAINT name CHECK (…)`) keep and persist their names on both layouts (single-file storage no longer reads them as a `CONSTRAINT` column), and `ALTER TABLE … ADD [CONSTRAINT name] CHECK (…)` / `DROP CONSTRAINT [IF EXISTS] name` validate stored rows, enforce later writes and survive a reopen (`AnsiPhase4dTests`). Pinned by `TableCheckConstraintTests`, `ConstraintPersistenceTests`, `IndexPersistenceTests`, `SingleFileUniqueIndexTests`, `SingleFileUserStoreTests`, `VectorArtifactPersistenceTests` and `VectorIndexPersistenceTests`. A vector index is stored as **data**, not only as its definition: the built graph is serialized into an artifact with a SHA-256 fingerprint of the vector column, written beside a directory database (`vec_<table>_<column>.bin`) or into a `sys:vec:<table>.<column>` block of a `.scdb` file, restored on open, and discarded when the vectors have changed since the build. |
-| Paging and ordering | `LIMIT n`, `LIMIT n OFFSET m`, `LIMIT m, n`, `LIMIT -1 OFFSET m`, `LIMIT 0`; a bare `OFFSET` is rejected (SQLite's syntax error) rather than ignored; `ORDER BY` reads the whole list — direction, expressions, aliases, ordinals, `COLLATE`, `NULLS FIRST|LAST`, quoted identifiers; clause keywords are matched case-insensitively. |
+| DDL | `CREATE TABLE â€¦ DEFAULT` (constants, folded constants, `CURRENT_TIMESTAMP`/`GETDATE`/`GETUTCDATE`/`NEWID`/`NEWSEQUENTIALID`) parsed, enforced and persisted on both layouts; column-level `REFERENCES`; `ALTER TABLE` ADD/DROP/RENAME COLUMN and `RENAME TO` persisted on both layouts, with existing rows rewritten under the new column set. `CHECK` constraints (column- and table-level) are parsed, **enforced** and persisted on both layouts â€” single-file storage keeps the column expression in the column entry's reserved tail and the table-level ones in its catalog block. `COLLATE LOCALE(â€¦)` persists its culture too. Declared indexes (`CREATE [UNIQUE] INDEX`, `CREATE VECTOR INDEX`) are persisted on both layouts and survive a reopen; a `UNIQUE` index keeps rejecting duplicates on both â€” single-file storage has no index objects, so it enforces the index's column list through the table's unique-key sets and rebuilds them on open. Database users (`CreateUser`/`Login`, plus `UserExists`/`GetUsers`/`DeleteUser`/`ChangeUserPassword`) work on both layouts: `users.json` beside a directory database, a `sys:users` block inside a `.scdb` file. `ALTER TABLE t ALTER [COLUMN] c SET DEFAULT â€¦ / DROP DEFAULT` changes a column's default on both layouts and survives a reopen (`AnsiPhase4cTests`). `GENERATED {ALWAYS|BY DEFAULT} AS IDENTITY` columns are generated keys on both layouts (the `AUTOINCREMENT` mechanism in standard spelling, `AnsiPhase4eTests`). Named table constraints (`CONSTRAINT name CHECK (â€¦)`) keep and persist their names on both layouts (single-file storage no longer reads them as a `CONSTRAINT` column), and `ALTER TABLE â€¦ ADD [CONSTRAINT name] CHECK (â€¦)` / `DROP CONSTRAINT [IF EXISTS] name` validate stored rows, enforce later writes and survive a reopen (`AnsiPhase4dTests`). Pinned by `TableCheckConstraintTests`, `ConstraintPersistenceTests`, `IndexPersistenceTests`, `SingleFileUniqueIndexTests`, `SingleFileUserStoreTests`, `VectorArtifactPersistenceTests` and `VectorIndexPersistenceTests`. A vector index is stored as **data**, not only as its definition: the built graph is serialized into an artifact with a SHA-256 fingerprint of the vector column, written beside a directory database (`vec_<table>_<column>.bin`) or into a `sys:vec:<table>.<column>` block of a `.scdb` file, restored on open, and discarded when the vectors have changed since the build. |
+| Paging and ordering | `LIMIT n`, `LIMIT n OFFSET m`, `LIMIT m, n`, `LIMIT -1 OFFSET m`, `LIMIT 0`; a bare `OFFSET` is rejected (SQLite's syntax error) rather than ignored; `ORDER BY` reads the whole list â€” direction, expressions, aliases, ordinals, `COLLATE`, `NULLS FIRST|LAST`, quoted identifiers; clause keywords are matched case-insensitively. |
 
-## Server mode (2.3.2 – 2.3.6)
+## Server mode (2.3.2 â€“ 2.3.6)
 
 | Surface | Contract |
 |---------|----------|
-| gRPC transactions | `BeginTransaction` is logical — two sessions can begin concurrently. The first write takes the database's single storage transaction (per-database `DatabaseTransactionGate`); `CommitTransaction` persists it, `RollbackTransaction` discards it, and every other statement serializes behind the owner so it never sees uncommitted rows (#560, #564 slice 1). |
-| Session removal | a session that ends — `Disconnect`, 30-minute expiry, quota cleanup or REST — rolls back its active storage transaction before it is dropped (`SessionManager.RemoveSessionAsync`). An abandoned client no longer leaves the database in batch mode for the life of the process (#563, 2.3.5). A graceful close sends `Disconnect` first, so the transaction is released immediately (#566, 2.3.6). |
+| gRPC transactions | `BeginTransaction` is logical â€” two sessions can begin concurrently. The first write takes the database's single storage transaction (per-database `DatabaseTransactionGate`); `CommitTransaction` persists it, `RollbackTransaction` discards it, and every other statement serializes behind the owner so it never sees uncommitted rows (#560, #564 slice 1). |
+| Session removal | a session that ends â€” `Disconnect`, 30-minute expiry, quota cleanup or REST â€” rolls back its active storage transaction before it is dropped (`SessionManager.RemoveSessionAsync`). An abandoned client no longer leaves the database in batch mode for the life of the process (#563, 2.3.5). A graceful close sends `Disconnect` first, so the transaction is released immediately (#566, 2.3.6). |
 | Session reaping | `SessionReaperService` runs `CleanupExpiredSessionsAsync` every minute against the 30-minute session timeout, so the expiry path is actually scheduled (#563, 2.3.5). |
 | Catalog over gRPC | `sqlite_master`/`sqlite_schema` answered from the engine metadata, honouring the SELECT projection and `ORDER BY`, with real `CREATE` DDL (#558). |
 | Result shape | zero-row results still carry their projection (#554); column metadata reports real types (#556); `rowsAffected` is the engine's own count (#557). The REST surface resolves the same projection through `QueryResultColumns` (2026-12-09), including correct ordinals. |
 | Client schema | `SharpCoreDBConnection.GetSchemaAsync` calls the `GetSchema` RPC with the session's own token (#559), forwarding `includeCreateTableScript` and `includeProcedures` (#574, #658). |
 | Client backups | `SharpCoreDBConnection.ListBackupsAsync`/`StartBackupAsync`/`RestoreBackupAsync` wrap the server's backup RPCs over the connection's own channel and token (#659): typed `BackupKind`/`BackupDescriptor`/`RestoreOutcome`, an unknown wire kind kept in `RawKind` instead of throwing, the differential `baseId` rule enforced locally, and one documented `BackupPermissionException` for the administrator-only refusal. Pinned by `BackupClientTests`. |
 | Observability | `GetServerInfo`, `GetMetrics`, `GetActivity`, `Explain` and `GetSecurityAudit` implemented; no RPC answers `UNIMPLEMENTED` (#555, #569, #573, #576). |
-| Backups | `StartBackup`/`ListBackups`/`RestoreBackup` over gRPC and REST `/api/v1/backup*`, full + incremental + differential, restorable as a chain, scheduled with retention (#572, #612 — since 2.3.7). |
+| Backups | `StartBackup`/`ListBackups`/`RestoreBackup` over gRPC and REST `/api/v1/backup*`, full + incremental + differential, restorable as a chain, scheduled with retention (#572, #612 â€” since 2.3.7). |
 | Hardening (since 2.3.7) | a configured `AllowedDatabases` scope is authoritative; `/api/v1/schema` and `/api/v1/databases` require the same two-layer authorization as a read; per-principal login lockout (`429` + `Retry-After`); constant-time password comparison; request limits shared by REST and gRPC (1 MiB statement, 1 000 statements / 4 MiB batch); health payloads carry an error code, never exception text; one resolver (`LogText.OneLine`) for every request-derived log value. |
 | Release gate | `tools/SharpCoreDB.ServerProbe` exercises a published image with only the client stack, wired into `docker-publish.yml` (#553); a nightly workflow probes `sharpcoredb-server:latest` (2.3.6). |
 
@@ -179,16 +179,16 @@
 
 - **5 551 core tests / 0 failures / 0 errors / 1 skipped** through the CI filter on `master` (2026-12-18) at 2.3.15
 - **Native AOT smoke test** publishes and runs successfully (CREATE/INSERT/query/StructRow/reopen, exit 0)
-- 2.x is **drop-in backward compatible** with 1.9.x — no public API breaking changes; 2.3.x add
+- 2.x is **drop-in backward compatible** with 1.9.x â€” no public API breaking changes; 2.3.x add
   members and proto fields, they remove none
 - **.NET 11 / C# 15 is the `master` line (2.3.15)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
-- **A studio consumes it end to end:** SCDMS pins the 2.3.x packages and every contract it advertises is verified —
+- **A studio consumes it end to end:** SCDMS pins the 2.3.x packages and every contract it advertises is verified â€”
   see [`SCDMS.md`](SCDMS.md)
 
 ## Related docs
 
 - `INDEX.md`
-- `manual/README.md` — full manual
-- `manual/performance.md` — performance guide
+- `manual/README.md` â€” full manual
+- `manual/performance.md` â€” performance guide
 - `../README.md`
 
