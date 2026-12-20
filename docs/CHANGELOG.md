@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ANSI SQL Phase 4b: view column lists and WITH [LOCAL|CASCADED] CHECK OPTION (issue #789).**
+  - `CREATE VIEW v (x, y) AS SELECT …` declares the view's column names; they rename the projection when the view is
+    queried, are reported by `GetViews()` / `information_schema.columns`, and survive a reopen on both storages.
+  - `WITH [LOCAL|CASCADED] CHECK OPTION` is recognized on a view definition instead of remaining in the SELECT text
+    or silently discarding the view; the flag and column list are persisted in the catalog for both storage layouts.
+  - `AnsiPhase4bTests`: 7 query cases on directory and single-file storage plus a reopen/persistence case for each
+    storage (16/16); related view/metadata suites 87/87.
 - **ANSI SQL Phase 3b: GROUP BY ROLLUP/CUBE/GROUPING SETS and GROUPING() (issue #789).**
   - `GROUP BY ROLLUP(…)`, `CUBE(…)` and `GROUPING SETS ((…), ())` execute one result set per grouping set; a term
     outside the active set outputs `NULL`, mixed ordinary terms cross with the grouping construct, and an empty
