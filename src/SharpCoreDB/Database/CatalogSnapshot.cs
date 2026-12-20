@@ -34,6 +34,8 @@ internal static class CatalogSnapshot
                 Name = view.Name,
                 SelectQuery = view.SelectQuery,
                 IsMaterialized = view.IsMaterialized,
+                Columns = view.Columns is null ? null : new List<string>(view.Columns),
+                WithCheckOption = view.WithCheckOption,
             }),
         ];
 
@@ -101,7 +103,8 @@ internal static class CatalogSnapshot
                 continue;
             }
 
-            parser.RegisterPersistedView(view.Name, view.SelectQuery, view.IsMaterialized);
+            parser.RegisterPersistedView(
+                view.Name, view.SelectQuery, view.IsMaterialized, view.Columns, view.WithCheckOption);
         }
 
         foreach (var procedure in catalog.Procedures ?? [])

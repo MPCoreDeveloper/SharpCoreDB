@@ -1823,7 +1823,7 @@ public partial class SqlParser
             if (TryGetView(tableName) is { } viewDefinition)
             {
                 return HandleDerivedTable(
-                    RewriteViewFromAsDerived(sql, tableName, viewDefinition.SelectQuery), noEncrypt);
+                    RewriteViewFromAsDerived(sql, tableName, viewDefinition.SelectQuery, viewDefinition.Columns), noEncrypt);
             }
 
             throw new InvalidOperationException($"Table {tableName} does not exist");
@@ -2881,7 +2881,8 @@ public partial class SqlParser
     /// <param name="viewName">The view name that appeared after <c>FROM</c>.</param>
     /// <param name="viewSelect">The view's defining SELECT.</param>
     /// <returns>The rewritten statement, or the original when no <c>FROM &lt;view&gt;</c> is found.</returns>
-    private static string RewriteViewFromAsDerived(string sql, string viewName, string viewSelect)
+    private static string RewriteViewFromAsDerived(
+        string sql, string viewName, string viewSelect, IReadOnlyList<string>? columns = null)
     {
         var regex = new System.Text.RegularExpressions.Regex(
             @"\bFROM\s+" + System.Text.RegularExpressions.Regex.Escape(viewName) + @"\b",
@@ -2893,7 +2894,8 @@ public partial class SqlParser
             return sql;
         }
 
-        return regex.Replace(sql, _ => $"FROM ({viewSelect}) AS {viewName}", 1);
+        var aliasColumns = columns is { Count: > 0 } ? $"({string.Join(", ", columns)})" : string.Empty;
+        return regex.Replace(sql, _ => $"FROM ({viewSelect}) AS {viewName}{aliasColumns}", 1);
     }
 
     private List<Dictionary<string, object>> HandleDerivedTable(string sql, bool noEncrypt, Dictionary<string, object?>? parameters = null)

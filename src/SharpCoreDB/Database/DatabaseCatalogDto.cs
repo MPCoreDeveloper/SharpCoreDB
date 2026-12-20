@@ -132,6 +132,12 @@ public sealed class PersistedViewDto
 
     /// <summary>Gets or sets whether the view was declared <c>MATERIALIZED</c>.</summary>
     public bool IsMaterialized { get; set; }
+
+    /// <summary>Gets or sets the optional declared view column list, in order.</summary>
+    public List<string>? Columns { get; set; }
+
+    /// <summary>Gets or sets whether the view was declared <c>WITH [LOCAL|CASCADED] CHECK OPTION</c>.</summary>
+    public bool WithCheckOption { get; set; }
 }
 
 /// <summary>One persisted stored procedure: its name, its parameters and its body.</summary>

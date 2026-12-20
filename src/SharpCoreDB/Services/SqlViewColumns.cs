@@ -36,7 +36,8 @@ internal static class SqlViewColumns
     internal static IReadOnlyList<ColumnInfo> Describe(
         string viewName,
         string? selectQuery,
-        Func<string, IReadOnlyList<ColumnInfo>> resolveTableColumns)
+        Func<string, IReadOnlyList<ColumnInfo>> resolveTableColumns,
+        IReadOnlyList<string>? declaredColumns = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(viewName);
         ArgumentNullException.ThrowIfNull(resolveTableColumns);
@@ -65,6 +66,14 @@ internal static class SqlViewColumns
             if (columns.Count >= MaxColumns)
             {
                 break;
+            }
+        }
+
+        if (declaredColumns is { Count: > 0 })
+        {
+            for (int i = 0; i < columns.Count && i < declaredColumns.Count; i++)
+            {
+                columns[i] = columns[i] with { Name = declaredColumns[i] };
             }
         }
 

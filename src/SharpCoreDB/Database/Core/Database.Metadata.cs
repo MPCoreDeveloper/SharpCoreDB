@@ -110,7 +110,8 @@ public partial class Database : IMetadataProvider
                 Columns = SharpCoreDB.Services.SqlViewColumns.Describe(
                     definition.Name,
                     definition.SelectQuery,
-                    ResolveBaseColumns),
+                    ResolveBaseColumns,
+                    definition.Columns),
             });
         }
 
