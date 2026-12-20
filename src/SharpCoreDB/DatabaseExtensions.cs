@@ -1336,6 +1336,12 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             return;
         }
 
+        // MERGE INTO … USING … ON … WHEN [NOT] MATCHED THEN … (ANSI SQL item D7) runs through its own reader.
+        if (SqlMergeStatement.TryExecute(sql, this))
+        {
+            return;
+        }
+
         // PERF: case-insensitive span checks — the previous sql.Trim().ToUpperInvariant() allocated an
         // upper-cased copy of the whole statement on every single-file ExecuteSQL (144 B for a no-op).
         ReadOnlySpan<char> sqlSpan = sql.AsSpan().Trim();

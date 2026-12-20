@@ -119,6 +119,13 @@ public partial class Database
             return;
         }
 
+        // MERGE INTO … USING … ON … WHEN [NOT] MATCHED THEN … (ANSI SQL item D7): not a parser shape, so it runs
+        // through its own reader on both layouts.
+        if (SqlMergeStatement.TryExecute(sql, this))
+        {
+            return;
+        }
+
         // §2 instrumentation (2026-09-15): on the standalone-statement shape the storage write measures 0.8 µs
         // and the WAL 0.02 µs, so ~75 % of a warm ~60 µs/statement is unattributed and lives in the statement
         // machinery below the table. This is one of the two phases that had no stamp at all.
@@ -200,6 +207,11 @@ public partial class Database
         ArgumentNullException.ThrowIfNull(parameters);
 
         if (SqlTransactionStatement.TryExecute(sql, this))
+        {
+            return;
+        }
+
+        if (SqlMergeStatement.TryExecute(sql, this))
         {
             return;
         }
@@ -291,6 +303,11 @@ public partial class Database
             return;
         }
 
+        if (SqlMergeStatement.TryExecute(sql, this))
+        {
+            return;
+        }
+
         // §5.5 (ii) follow-up (2026-09-27, session 75): the sync sibling has validated its statement since
         // 2026-09-15 and this overload never called the validator at all — so a caller that reached the
         // database asynchronously (ADO.NET async, EF Core, the Serilog sink) bypassed a security check its
@@ -361,6 +378,11 @@ public partial class Database
         ArgumentNullException.ThrowIfNull(parameters);
 
         if (SqlTransactionStatement.TryExecute(sql, this))
+        {
+            return;
+        }
+
+        if (SqlMergeStatement.TryExecute(sql, this))
         {
             return;
         }

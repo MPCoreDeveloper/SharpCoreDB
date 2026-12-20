@@ -32,32 +32,45 @@ internal static class SqlCheckClause
             return null;
         }
 
-        for (var index = definition.IndexOf(Keyword, StringComparison.OrdinalIgnoreCase);
-             index >= 0;
-             index = definition.IndexOf(Keyword, index + Keyword.Length, StringComparison.OrdinalIgnoreCase))
+        var keywordIndex = FindKeyword(definition, Keyword);
+        if (keywordIndex < 0)
         {
-            // A column *named* `check_date` is not a CHECK clause: the keyword must stand on its own.
+            return null;
+        }
+
+        var open = definition.IndexOf('(', keywordIndex + Keyword.Length);
+        return open < 0 ? null : ReadBalanced(definition, open);
+    }
+
+    /// <summary>
+    /// Finds the first occurrence of <paramref name="keyword"/> in a column definition that stands on its own — a
+    /// column *named* <c>check_date</c> is not a CHECK clause, and <c>GENERATEDX</c> is not GENERATED.
+    /// </summary>
+    /// <param name="definition">The column definition.</param>
+    /// <param name="keyword">The keyword to find.</param>
+    /// <returns>The keyword's index, or <c>-1</c>.</returns>
+    private static int FindKeyword(string definition, string keyword)
+    {
+        for (var index = definition.IndexOf(keyword, StringComparison.OrdinalIgnoreCase);
+             index >= 0;
+             index = definition.IndexOf(keyword, index + keyword.Length, StringComparison.OrdinalIgnoreCase))
+        {
             if (index > 0 && (char.IsLetterOrDigit(definition[index - 1]) || definition[index - 1] == '_'))
             {
                 continue;
             }
 
-            var open = definition.IndexOf('(', index + Keyword.Length);
-            if (open < 0)
+            int afterKeyword = index + keyword.Length;
+            if (afterKeyword < definition.Length &&
+                (char.IsLetterOrDigit(definition[afterKeyword]) || definition[afterKeyword] == '_'))
             {
-                return null;
+                continue;
             }
 
-            var expression = ReadBalanced(definition, open);
-            if (expression is not null)
-            {
-                return expression;
-            }
-
-            return null;
+            return index;
         }
 
-        return null;
+        return -1;
     }
 
     /// <summary>
@@ -74,46 +87,37 @@ internal static class SqlCheckClause
             return null;
         }
 
-        const string Keyword = "GENERATED";
-        for (var index = definition.IndexOf(Keyword, StringComparison.OrdinalIgnoreCase);
-             index >= 0;
-             index = definition.IndexOf(Keyword, index + Keyword.Length, StringComparison.OrdinalIgnoreCase))
+        var generatedIndex = FindKeyword(definition, "GENERATED");
+        if (generatedIndex < 0)
         {
-            if (index > 0 && (char.IsLetterOrDigit(definition[index - 1]) || definition[index - 1] == '_'))
-            {
-                continue;
-            }
-
-            int afterKeyword = index + Keyword.Length;
-            if (afterKeyword < definition.Length &&
-                (char.IsLetterOrDigit(definition[afterKeyword]) || definition[afterKeyword] == '_'))
-            {
-                continue;
-            }
-
-            var asIndex = definition.IndexOf("AS", afterKeyword, StringComparison.OrdinalIgnoreCase);
-            if (asIndex < 0 || (asIndex > 0 && (char.IsLetterOrDigit(definition[asIndex - 1]) || definition[asIndex - 1] == '_')))
-            {
-                continue;
-            }
-
-            var open = definition.IndexOf('(', asIndex + 2);
-            if (open < 0)
-            {
-                return null;
-            }
-
-            // Only whitespace may sit between AS and the parenthesis; `AS IDENTITY` (or anything else) is not a
-            // computed-column expression.
-            if (definition[(asIndex + 2)..open].Trim().Length != 0)
-            {
-                continue;
-            }
-
-            return ReadBalanced(definition, open);
+            return null;
         }
 
-        return null;
+        var asIndex = definition.IndexOf("AS", generatedIndex + "GENERATED".Length, StringComparison.OrdinalIgnoreCase);
+        if (asIndex < 0)
+        {
+            return null;
+        }
+
+        if (asIndex > 0 && (char.IsLetterOrDigit(definition[asIndex - 1]) || definition[asIndex - 1] == '_'))
+        {
+            return null;
+        }
+
+        var open = definition.IndexOf('(', asIndex + 2);
+        if (open < 0)
+        {
+            return null;
+        }
+
+        // Only whitespace may sit between AS and the parenthesis; `AS IDENTITY` (or anything else) is not a
+        // computed-column expression.
+        if (definition[(asIndex + 2)..open].Trim().Length != 0)
+        {
+            return null;
+        }
+
+        return ReadBalanced(definition, open);
     }
 
     private static string? ReadBalanced(string definition, int open)
