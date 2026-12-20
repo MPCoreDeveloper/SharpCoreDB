@@ -85,6 +85,26 @@ public partial class Database
 
 
     /// <summary>
+    /// The prologue the four <c>ExecuteSQL</c> entry points share. It reads a comment as whitespace
+    /// (<see cref="SqlComments"/>), and runs a transaction statement or a MERGE, neither of which is a parser shape.
+    /// </summary>
+    /// <param name="sql">The statement; on return, the statement without comments.</param>
+    /// <param name="written">The statement as written, which the validator reads.</param>
+    /// <returns><see langword="true"/> when nothing is left for the caller to run.</returns>
+    private bool TryExecuteOutsideParser(ref string sql, out string written)
+    {
+        written = sql;
+        sql = SqlComments.Strip(sql);
+
+        // MERGE INTO … USING … ON … WHEN [NOT] MATCHED THEN … (ANSI SQL item D7) runs through its own reader on both
+        // layouts.
+        return sql.Length == 0
+            || SqlTransactionStatement.TryExecute(sql, this)
+            || SqlMergeStatement.TryExecute(sql, this);
+    }
+
+
+    /// <summary>
     /// Returns the first whitespace-delimited token of a SQL statement as a span
     /// without allocating — replaces the hot-path <c>Trim().Split(' ')[0]</c> verb
     /// dispatch (which allocated a Trim substring, a string[] and one string per
@@ -114,22 +134,7 @@ public partial class Database
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
 
-        // A comment is whitespace (SqlComments); the validator still reads the statement as written.
-        var written = sql;
-        sql = SqlComments.Strip(sql);
-        if (sql.Length == 0)
-        {
-            return;
-        }
-
-        if (SqlTransactionStatement.TryExecute(sql, this))
-        {
-            return;
-        }
-
-        // MERGE INTO … USING … ON … WHEN [NOT] MATCHED THEN … (ANSI SQL item D7): not a parser shape, so it runs
-        // through its own reader on both layouts.
-        if (SqlMergeStatement.TryExecute(sql, this))
+        if (TryExecuteOutsideParser(ref sql, out var written))
         {
             return;
         }
@@ -214,20 +219,7 @@ public partial class Database
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
         ArgumentNullException.ThrowIfNull(parameters);
 
-        // A comment is whitespace (SqlComments); the validator still reads the statement as written.
-        var written = sql;
-        sql = SqlComments.Strip(sql);
-        if (sql.Length == 0)
-        {
-            return;
-        }
-
-        if (SqlTransactionStatement.TryExecute(sql, this))
-        {
-            return;
-        }
-
-        if (SqlMergeStatement.TryExecute(sql, this))
+        if (TryExecuteOutsideParser(ref sql, out var written))
         {
             return;
         }
@@ -314,20 +306,7 @@ public partial class Database
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
 
-        // A comment is whitespace (SqlComments); the validator still reads the statement as written.
-        var written = sql;
-        sql = SqlComments.Strip(sql);
-        if (sql.Length == 0)
-        {
-            return;
-        }
-
-        if (SqlTransactionStatement.TryExecute(sql, this))
-        {
-            return;
-        }
-
-        if (SqlMergeStatement.TryExecute(sql, this))
+        if (TryExecuteOutsideParser(ref sql, out var written))
         {
             return;
         }
@@ -401,20 +380,7 @@ public partial class Database
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
         ArgumentNullException.ThrowIfNull(parameters);
 
-        // A comment is whitespace (SqlComments); the validator still reads the statement as written.
-        var written = sql;
-        sql = SqlComments.Strip(sql);
-        if (sql.Length == 0)
-        {
-            return;
-        }
-
-        if (SqlTransactionStatement.TryExecute(sql, this))
-        {
-            return;
-        }
-
-        if (SqlMergeStatement.TryExecute(sql, this))
+        if (TryExecuteOutsideParser(ref sql, out var written))
         {
             return;
         }
