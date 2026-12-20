@@ -154,6 +154,45 @@ Common settings:
 - `Password` - encryption password for secured databases
 - `Pooling` - enables provider-side pooling behavior when supported
 
+## Temporal tables (period mappings)
+
+Issue #802 adds temporal-period mappings to the provider: map two regular `DateTime`/`DateTimeOffset` properties
+(not the primary key) with `HasPeriodStart()` / `HasPeriodEnd()` and the provider keeps every version.
+
+```csharp
+public sealed class Product
+{
+    public int Id { get; set; }
+    public string Name { get; set; } = "";
+    public decimal Price { get; set; }
+    public DateTime PeriodStart { get; set; }
+    public DateTime PeriodEnd { get; set; }
+}
+
+protected override void OnModelCreating(ModelBuilder modelBuilder)
+{
+    modelBuilder.Entity<Product>()
+        .HasPeriodStart(p => p.PeriodStart)
+        .HasPeriodEnd(p => p.PeriodEnd);
+}
+```
+
+- `EnsureCreated` / the migrations SQL generator create the history table `<table>_History` beside the table; the
+  period columns are `TEXT` in round-trip ISO-8601 UTC (`o`) format and are database-generated and read-only.
+- INSERT stamps `PeriodStart = now`, `PeriodEnd = 9999-12-31T23:59:59.0000000Z`. UPDATE and DELETE first copy the
+  current version into `<table>_History` (closing its period at `now`), then UPDATE re-opens the row's period.
+- Read history with the query operators on the `DbSet` root (apply them before other LINQ operators):
+
+```csharp
+var all = await context.Products.TemporalAll().AsNoTracking().ToListAsync();
+var asOf = await context.Products.TemporalAsOf(pointInTime).AsNoTracking().ToListAsync();
+```
+
+`TemporalAll()` returns the current rows plus every historical version; `TemporalAsOf(pointInTime)` returns the
+version whose period contains the point in time (UTC). With tracking enabled, EF identity resolution returns a
+single tracked instance per key, so use `AsNoTracking()` or a fresh context to see both versions of the same row.
+SQL `PERIOD FOR SYSTEM_TIME` / `SYSTEM_TIME` clauses are not supported; see `CONFORMANCE.md`.
+
 ## Recommended docs
 
 - `USAGE.md` - Maintained usage guide with end-to-end setup notes

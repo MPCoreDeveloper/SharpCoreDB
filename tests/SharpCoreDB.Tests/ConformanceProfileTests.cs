@@ -24,6 +24,15 @@ public sealed class ConformanceProfileTests
 
     private static readonly string[] AllowedStatuses = ["Supported", "Partial", "Not supported"];
 
+    // Rows of the EF Core provider (for example the temporal period mappings of issue #802) are pinned to the
+    // provider test project: the class must exist in its source file, and CI runs that test project alongside
+    // this one.
+    private static readonly Dictionary<string, string> ProviderTestClasses = new(StringComparer.Ordinal)
+    {
+        ["TemporalPeriodMappingTests"] = Path.Combine(
+            "tests", "SharpCoreDB.EntityFrameworkCore.Tests", "Temporal", "TemporalPeriodMappingTests.cs"),
+    };
+
     [Fact]
     public void Profile_KeepsItsSectionsAndRowsGated()
     {
@@ -52,11 +61,18 @@ public sealed class ConformanceProfileTests
             }
 
             Assert.NotEmpty(row.Pinned);
+            var repositoryRoot = Path.GetDirectoryName(FindProfile());
             foreach (var testClass in row.Pinned)
             {
+                if (knownTestClasses.Contains(testClass))
+                {
+                    continue;
+                }
+
                 Assert.True(
-                    knownTestClasses.Contains(testClass),
-                    $"CONFORMANCE.md pins '{testClass}' for '{row.Id}', but no test class has that name in SharpCoreDB.Tests.");
+                    PinsProviderTestClass(repositoryRoot, testClass),
+                    $"CONFORMANCE.md pins '{testClass}' for '{row.Id}', but no test class has that name in " +
+                    "SharpCoreDB.Tests or in the EF Core provider test sources.");
             }
         }
     }
@@ -140,6 +156,18 @@ public sealed class ConformanceProfileTests
         }
 
         return cells;
+    }
+
+    private static bool PinsProviderTestClass(string? repositoryRoot, string testClass)
+    {
+        if (repositoryRoot is null || !ProviderTestClasses.TryGetValue(testClass, out var relativePath))
+        {
+            return false;
+        }
+
+        var sourcePath = Path.Combine(repositoryRoot, relativePath);
+        return File.Exists(sourcePath) &&
+               File.ReadAllText(sourcePath).Contains($"class {testClass}", StringComparison.Ordinal);
     }
 
     private static string FindProfile()

@@ -325,16 +325,24 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
     {
         DateTime dt => DateTime.SpecifyKind(dt, dt.Kind == DateTimeKind.Unspecified ? DateTimeKind.Utc : dt.Kind).ToUniversalTime(),
         DateTimeOffset dto => dto.UtcDateTime,
+        // Period columns are TEXT: a raw ExecuteQuery returns the stored round-trip ISO-8601 text verbatim.
+        string text when DateTime.TryParse(
+            text,
+            System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.RoundtripKind,
+            out var parsed) => DateTime.SpecifyKind(
+                parsed,
+                parsed.Kind == DateTimeKind.Unspecified ? DateTimeKind.Utc : parsed.Kind).ToUniversalTime(),
         _ => null,
     };
 
     /// <summary>
-    /// Formats a UTC period timestamp as the literal the engine's DateTime parser reads without a time-zone
-    /// conversion ("yyyy-MM-dd HH:mm:ss.fff"). An ISO literal with a trailing Z is parsed as local time by the
-    /// engine, which also overflows for the year-9999 period-end sentinel.
+    /// Formats a UTC period timestamp as the round-trip ISO-8601 text the model's DateTime value converter reads
+    /// and writes. Period columns are TEXT, so the literal is stored verbatim and the lexical order of the stored
+    /// values matches the time order (<c>9999-12-31T23:59:59.0000000Z</c> sorts last).
     /// </summary>
     private static string FormatPeriodText(DateTime utc) =>
-        utc.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture);
+        utc.ToUniversalTime().ToString("o", System.Globalization.CultureInfo.InvariantCulture);
 
     private static string FormatPeriodValue(DateTime utc) => $"'{FormatPeriodText(utc)}'";
 

@@ -127,6 +127,53 @@ public sealed class TemporalPeriodMappingTests : IDisposable
     }
 
     [Fact]
+    public async Task TemporalAll_ReturnsCurrentAndHistoricalRows()
+    {
+        using var context = CreateContext();
+        await context.Database.EnsureCreatedAsync();
+
+        var product = new Product { Id = 1, Name = "Laptop", Price = 10m };
+        context.Products.Add(product);
+        await context.SaveChangesAsync();
+
+        product.Price = 20m;
+        await context.SaveChangesAsync();
+
+        using var reader = CreateContext();
+        var all = await reader.Products.TemporalAll().AsNoTracking().ToListAsync();
+        Assert.Equal(2, all.Count);
+        Assert.Contains(all, p => p.Price == 10m && p.PeriodEnd < DateTime.MaxValue);
+        Assert.Single(all, p => p.Price == 20m);
+        Assert.All(all, p => Assert.True(p.PeriodStart <= p.PeriodEnd));
+    }
+
+    [Fact]
+    public async Task TemporalAsOf_ReturnsTheVersionValidAtThePointInTime()
+    {
+        using var context = CreateContext();
+        await context.Database.EnsureCreatedAsync();
+
+        var product = new Product { Id = 1, Name = "Laptop", Price = 10m };
+        context.Products.Add(product);
+        await context.SaveChangesAsync();
+
+        var pointInTime = DateTime.UtcNow;
+        await Task.Delay(25);
+        product.Price = 20m;
+        await context.SaveChangesAsync();
+
+        using var reader = CreateContext();
+        var atPoint = await reader.Products.TemporalAsOf(pointInTime).AsNoTracking().SingleAsync();
+        Assert.Equal(10m, atPoint.Price);
+        Assert.True(atPoint.PeriodStart <= pointInTime);
+        Assert.True(atPoint.PeriodEnd > pointInTime);
+
+        using var currentReader = CreateContext();
+        var current = await currentReader.Products.TemporalAsOf(DateTime.UtcNow).AsNoTracking().SingleAsync();
+        Assert.Equal(20m, current.Price);
+    }
+
+    [Fact]
     public void PeriodMapping_WithoutEndPeriod_IsRejected()
     {
         using var context = CreateInvalidContext();

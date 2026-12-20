@@ -42,13 +42,14 @@ Only the packages listed here are declared; every other optional package is outs
 | SQL/PSM procedures | CREATE PROCEDURE / EXEC stored procedures | Partial | DdlProcedureViewTriggerTests |
 | SQL/JSON | JSON query functions (JSON_VALUE, JSON_QUERY, JSON_TABLE, IS JSON) | Not supported | — |
 | SQL/XML | XML functions and XML type | Not supported | — |
-| System-versioned temporal tables | PERIOD FOR SYSTEM_TIME, SYSTEM_TIME clauses | Not supported | — |
+| System-versioned temporal tables | SQL `PERIOD FOR SYSTEM_TIME` / `SYSTEM_TIME` clauses are not supported; the EF Core provider supports temporal period mappings — `HasPeriodStart`/`HasPeriodEnd`, the `<table>_History` table, the write path that versions UPDATE/DELETE, and the `TemporalAll`/`TemporalAsOf` query operators | Partial | TemporalPeriodMappingTests |
 | MATCH_RECOGNIZE | Row pattern recognition | Not supported | — |
 
 ## Open Core gaps
 
 None — every Core area above is `Supported` on both storage layouts. The optional packages marked `Not supported`
-(SQL/JSON, SQL/XML, system-versioned temporal tables, `MATCH_RECOGNIZE`) are declared out of scope, not Core gaps.
+(SQL/JSON, SQL/XML, `MATCH_RECOGNIZE`) are declared out of scope, not Core gaps; system-versioned temporal tables
+are `Partial` (SQL `SYSTEM_TIME` clauses unsupported, EF Core period mappings supported).
 
 Savepoints run inside an active transaction through per-layout snapshots: the directory layout snapshots its
 write-behind storage transaction buffers (`Storage.CaptureTransactionSavepoint`), single-file storage snapshots the
