@@ -135,6 +135,15 @@ public partial class Table : ITable, IDisposable
     public List<string> TableCheckConstraints { get; set; } = [];
 
     /// <summary>
+    /// Gets or sets the declared names of the table-level CHECK constraints, parallel to
+    /// <see cref="TableCheckConstraints"/>: a named <c>CONSTRAINT c_chk CHECK (…)</c> or
+    /// <c>ALTER TABLE … ADD CONSTRAINT c_chk CHECK (…)</c> keeps its name, and <see langword="null"/> marks an unnamed
+    /// constraint (which the metadata contract reports under the deterministic <c>CHECK:table:n</c> scheme). Persisted
+    /// with the table so <c>ALTER TABLE … DROP CONSTRAINT name</c> still resolves it after a reopen.
+    /// </summary>
+    public List<string?> TableCheckConstraintNames { get; set; } = [];
+
+    /// <summary>
     /// Gets or sets the unique constraints for the table.
     /// </summary>
     public List<List<string>> UniqueConstraints { get; set; } = [];
@@ -456,6 +465,7 @@ public partial class Table : ITable, IDisposable
         DefaultExpressions = schema.DefaultExpressions;
         ColumnCheckExpressions = schema.ColumnCheckExpressions;
         TableCheckConstraints = schema.TableCheckConstraints;
+        TableCheckConstraintNames = schema.TableCheckConstraintNames is null ? [] : [.. schema.TableCheckConstraintNames];
         ColumnCollations = schema.ColumnCollations;
         ColumnLocaleNames = schema.ColumnLocaleNames;
 

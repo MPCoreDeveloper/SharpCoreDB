@@ -71,6 +71,13 @@ public sealed class TableMetadataDto
     public List<string>? TableCheckConstraints { get; set; }
 
     /// <summary>
+    /// Gets or sets the declared names of the table-level CHECK constraints, parallel to
+    /// <see cref="TableCheckConstraints"/>; <see langword="null"/> entries are unnamed constraints. Persisted so
+    /// <c>ALTER TABLE … DROP CONSTRAINT name</c> resolves a declared name after a reopen.
+    /// </summary>
+    public List<string?>? TableCheckConstraintNames { get; set; }
+
+    /// <summary>
     /// Gets or sets the column-level CHECK constraint expressions, one entry per column (null when a column declares
     /// none). Missing in metadata written before 2.3.8, which carried no CHECK at all — such a table reopens with
     /// every other constraint and no check, the behaviour those files had.

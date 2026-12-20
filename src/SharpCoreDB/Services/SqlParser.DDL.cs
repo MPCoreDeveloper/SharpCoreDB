@@ -86,6 +86,7 @@ public partial class SqlParser
         var defaultExpressions = new List<string?>();
         var columnCheckExpressions = new List<string?>();
         var tableCheckConstraints = new List<string>();
+        var tableCheckConstraintNames = new List<string?>();
         
         // ✅ COLLATE Phase 2: Per-column collation types
         var columnCollations = new List<CollationType>();
@@ -136,7 +137,7 @@ public partial class SqlParser
             // A table constraint may carry a name (`CONSTRAINT pk_t PRIMARY KEY (a, b)`, as EF Core migrations write
             // it). SQLite uses the name only in messages; it is dropped here. Up to 2.1.4 such a definition was read
             // as a column called CONSTRAINT.
-            var def = StripConstraintName(colDefs[i]);
+            var def = StripConstraintName(colDefs[i], out var constraintName);
             var defUpper = def.ToUpperInvariant();
 
             // A table-level PRIMARY KEY (a, b). Up to 2.1.4 it was read as a column called PRIMARY that became the
@@ -160,6 +161,7 @@ public partial class SqlParser
             if (defUpper.StartsWith("CHECK", StringComparison.OrdinalIgnoreCase))
             {
                 tableCheckConstraints.Add(def);
+                tableCheckConstraintNames.Add(string.IsNullOrWhiteSpace(constraintName) ? null : constraintName);
                 continue;
             }
 
@@ -411,6 +413,7 @@ public partial class SqlParser
             DefaultExpressions = defaultExpressions,
             ColumnCheckExpressions = columnCheckExpressions,
             TableCheckConstraints = tableCheckConstraints,
+            TableCheckConstraintNames = tableCheckConstraintNames,
             ColumnCollations = columnCollations,
             ColumnLocaleNames = columnLocaleNames,
         });
@@ -506,15 +509,31 @@ public partial class SqlParser
         TimeSpan.FromSeconds(1));
 
     private static readonly Regex ConstraintNameRegex = new(
-        @"^\s*CONSTRAINT\s+(?:""[^""]*""|\[[^\]]*\]|`[^`]*`|[A-Za-z_][\w$]*)\s+",
+        @"^\s*CONSTRAINT\s+(""[^""]*""|\[[^\]]*\]|`[^`]*`|[A-Za-z_][\w$]*)\s+",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
 
     /// <summary>Drops a leading <c>CONSTRAINT name</c> from a table-constraint definition.</summary>
-    private static string StripConstraintName(string definition)
+    private static string StripConstraintName(string definition) => StripConstraintName(definition, out _);
+
+    /// <summary>
+    /// Drops a leading <c>CONSTRAINT name</c> from a table-constraint definition and reports the declared name, which
+    /// a table-level CHECK keeps so <c>ALTER TABLE … DROP CONSTRAINT name</c> can find it.
+    /// </summary>
+    /// <param name="definition">A table-constraint definition.</param>
+    /// <param name="constraintName">The declared name, unquoted, or <see langword="null"/> when there is none.</param>
+    /// <returns>The definition without the <c>CONSTRAINT name</c> prefix.</returns>
+    private static string StripConstraintName(string definition, out string? constraintName)
     {
         var match = ConstraintNameRegex.Match(definition);
-        return match.Success ? definition[match.Length..] : definition;
+        if (!match.Success)
+        {
+            constraintName = null;
+            return definition;
+        }
+
+        constraintName = UnquoteIdentifier(match.Groups[1].Value);
+        return definition[match.Length..];
     }
 
     /// <summary>
@@ -1327,10 +1346,90 @@ public partial class SqlParser
 
             wal?.Log(sql);
         }
+        else if (SqlIdentifierScanner.TrySkipKeyword(alterText, alterCursor, "ADD", out int afterAddConstraint))
+        {
+            // ALTER TABLE t ADD [CONSTRAINT name] CHECK (expr)
+            if (!TryReadAddedCheckConstraint(sql[afterAddConstraint..], out var addedConstraintName, out var addedExpression))
+            {
+                throw new InvalidOperationException(
+                    $"Unsupported ALTER TABLE operation: {string.Join(" ", parts.Skip(3))}");
+            }
+
+            TableConstraintAlterations.AddCheckConstraint(table, tableName, addedConstraintName, addedExpression);
+            wal?.Log(sql);
+        }
+        else if (SqlIdentifierScanner.TrySkipKeyword(alterText, alterCursor, "DROP", out int afterDropConstraint)
+            && SqlIdentifierScanner.TrySkipKeyword(alterText, afterDropConstraint, "CONSTRAINT", out int afterConstraintKeyword)
+            && TryReadDroppedConstraint(alterText, afterConstraintKeyword, out var droppedName, out bool dropIfExists))
+        {
+            // ALTER TABLE t DROP CONSTRAINT [IF EXISTS] name
+            TableConstraintAlterations.DropConstraint(table, tableName, droppedName, dropIfExists);
+            wal?.Log(sql);
+        }
         else
         {
             throw new InvalidOperationException($"Unsupported ALTER TABLE operation: {string.Join(" ", parts.Skip(3))}");
         }
+    }
+
+    /// <summary>
+    /// Reads the <c>[CONSTRAINT name] CHECK (expr)</c> tail of <c>ALTER TABLE … ADD</c>. The expression comes from the
+    /// shared <see cref="SqlCheckClause"/> reader, so a nested call or a <c>')'</c> inside a string literal stays part of
+    /// it (depth- and quote-aware, the same reader <c>CREATE TABLE</c> uses).
+    /// </summary>
+    /// <param name="definition">The text after <c>ADD</c>.</param>
+    /// <param name="name">The declared constraint name, or <see langword="null"/> when unnamed.</param>
+    /// <param name="expression">The expression text between the parentheses.</param>
+    /// <returns><see langword="true"/> when the text is an <c>ADD [CONSTRAINT name] CHECK (…)</c>.</returns>
+    private static bool TryReadAddedCheckConstraint(string definition, out string? name, out string expression)
+    {
+        name = null;
+        expression = string.Empty;
+        var text = definition.AsSpan();
+        int cursor = 0;
+
+        if (SqlIdentifierScanner.TrySkipKeyword(text, cursor, "CONSTRAINT", out int afterConstraint))
+        {
+            if (!TryReadDdlIdentifier(text, afterConstraint, out var declaredName, out int afterName))
+            {
+                return false;
+            }
+
+            name = declaredName;
+            cursor = afterName;
+        }
+
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, cursor, "CHECK", out _))
+        {
+            return false;
+        }
+
+        var read = SqlCheckClause.TryRead(definition[cursor..]);
+        if (read is null)
+        {
+            return false;
+        }
+
+        expression = read;
+        return true;
+    }
+
+    /// <summary>Reads the <c>[IF EXISTS] name</c> tail of <c>ALTER TABLE … DROP CONSTRAINT</c>.</summary>
+    /// <param name="text">The statement text.</param>
+    /// <param name="index">The cursor just after <c>CONSTRAINT</c>.</param>
+    /// <param name="name">The constraint name, unquoted.</param>
+    /// <param name="ifExists">Whether <c>IF EXISTS</c> preceded the name.</param>
+    /// <returns><see langword="true"/> when an identifier was read.</returns>
+    private static bool TryReadDroppedConstraint(ReadOnlySpan<char> text, int index, out string name, out bool ifExists)
+    {
+        ifExists = TrySkipKeywordSequence(text, index, ["IF", ExistsKeyword], out int afterIfExists);
+        if (TryReadDdlIdentifier(text, ifExists ? afterIfExists : index, out name, out _))
+        {
+            return true;
+        }
+
+        name = string.Empty;
+        return false;
     }
 
     /// <summary>
