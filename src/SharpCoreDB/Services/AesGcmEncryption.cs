@@ -9,6 +9,7 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Runtime.CompilerServices;
+using SharpCoreDB.Services.Cryptography;
 
 /// <summary>
 /// Zero-allocation AES-256-GCM encryption using stackalloc for small buffers and ArrayPool for large ones.
@@ -39,7 +40,7 @@ public sealed class AesGcmEncryption(byte[] key, bool disableEncrypt = false) : 
     /// operation</c> out of <c>AesGcm.EncryptCore</c>. A thread-affine instance keeps the key-import win
     /// with no lock, no contention and no cross-thread use of one native handle.
     /// </summary>
-    private readonly ConcurrentDictionary<int, AesGcm> _ciphersByThread = new();
+    private readonly ConcurrentDictionary<int, IAeadCipher> _ciphersByThread = new();
 
     /// <summary>
     /// SECURITY: the 64-bit random fixed field of this instance's GCM nonces; every nonce is
@@ -67,7 +68,7 @@ public sealed class AesGcmEncryption(byte[] key, bool disableEncrypt = false) : 
     /// <summary>
     /// This thread's cipher for the instance key, created once per thread and disposed with the instance.
     /// </summary>
-    private AesGcm Cipher
+    private IAeadCipher Cipher
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get
@@ -77,9 +78,10 @@ public sealed class AesGcmEncryption(byte[] key, bool disableEncrypt = false) : 
         }
     }
 
-    private AesGcm CreateCipher(int threadId)
+    private IAeadCipher CreateCipher(int threadId)
     {
-        var created = new AesGcm(_key, TagSize);
+        // Resolved through the closed suite registry (issue #767): the legacy AES-GCM frame is suite 1.
+        var created = CryptoSuiteRegistry.RequireAead(AeadSuiteId.Aes256GcmV1).CreateCipher(_key);
         var stored = _ciphersByThread.GetOrAdd(threadId, created);
         if (!ReferenceEquals(stored, created))
         {
@@ -106,9 +108,10 @@ public sealed class AesGcmEncryption(byte[] key, bool disableEncrypt = false) : 
         System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(nonce[NoncePrefixSize..], (uint)count);
     }
 
-    // Size constants for AES-GCM
-    private const int NonceSize = 12; // AesGcm.NonceByteSizes.MaxSize = 12
-    private const int TagSize = 16;   // AesGcm.TagByteSizes.MaxSize = 16
+    // Size constants of the Aes256GcmV1 suite (the legacy AES-GCM wire format). They are constants of the
+    // suite, not assumptions of this class: stackalloc/span sizes and the public OverheadSize derive from them.
+    private const int NonceSize = Aes256GcmV1Suite.NonceBytes;
+    private const int TagSize = Aes256GcmV1Suite.TagBytes;
     private const int StackAllocThreshold = 256; // Use stackalloc for buffers <= 256 bytes
 
     /// <summary>Total overhead (nonce + tag) added to every encrypted blob or page.</summary>
@@ -133,11 +136,11 @@ public sealed class AesGcmEncryption(byte[] key, bool disableEncrypt = false) : 
         var passwordBytes = System.Text.Encoding.UTF8.GetBytes(password);
         try
         {
-            return Rfc2898DeriveBytes.Pbkdf2(
+            var kdf = CryptoSuiteRegistry.RequireKdf(KdfSuiteId.Pbkdf2Sha256V1);
+            return kdf.DeriveKey(
                 passwordBytes,
                 salt,
-                iterations,
-                HashAlgorithmName.SHA256,
+                new KdfParameters(iterations),
                 Constants.CryptoConstants.AES_KEY_SIZE);
         }
         finally
@@ -158,25 +161,8 @@ public sealed class AesGcmEncryption(byte[] key, bool disableEncrypt = false) : 
         ArgumentNullException.ThrowIfNull(kek);
         ArgumentNullException.ThrowIfNull(dek);
 
-        using var aes = new AesGcm(kek, TagSize);
-
-        Span<byte> nonce = stackalloc byte[NonceSize];
-        Span<byte> tag = stackalloc byte[TagSize];
-        RandomNumberGenerator.Fill(nonce);
-
-        var cipher = new byte[dek.Length];
-        aes.Encrypt(nonce, dek, cipher, tag);
-
-        var result = new byte[NonceSize + dek.Length + TagSize];
-        nonce.CopyTo(result.AsSpan(0, NonceSize));
-        cipher.CopyTo(result.AsSpan(NonceSize, dek.Length));
-        tag.CopyTo(result.AsSpan(NonceSize + dek.Length, TagSize));
-
-        nonce.Clear();
-        tag.Clear();
-        CryptographicOperations.ZeroMemory(cipher);
-
-        return result;
+        var wrap = CryptoSuiteRegistry.RequireKeyWrap(KeyWrapSuiteId.Aes256GcmWrapV1);
+        return wrap.Wrap(kek, dek);
     }
 
     /// <summary>
@@ -189,19 +175,9 @@ public sealed class AesGcmEncryption(byte[] key, bool disableEncrypt = false) : 
     public static byte[] UnwrapKey(byte[] kek, ReadOnlySpan<byte> wrapped)
     {
         ArgumentNullException.ThrowIfNull(kek);
-        if (wrapped.Length <= NonceSize + TagSize)
-            throw new ArgumentException("Wrapped key blob is too short.", nameof(wrapped));
 
-        using var aes = new AesGcm(kek, TagSize);
-
-        var cipherLength = wrapped.Length - NonceSize - TagSize;
-        var plain = new byte[cipherLength];
-        aes.Decrypt(
-            wrapped[..NonceSize],
-            wrapped.Slice(NonceSize, cipherLength),
-            wrapped[(NonceSize + cipherLength)..],
-            plain);
-        return plain;
+        var wrap = CryptoSuiteRegistry.RequireKeyWrap(KeyWrapSuiteId.Aes256GcmWrapV1);
+        return wrap.Unwrap(kek, wrapped);
     }
 
     /// <summary>

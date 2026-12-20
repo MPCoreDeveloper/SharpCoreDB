@@ -6,6 +6,7 @@ namespace SharpCoreDB.Services;
 
 using SharpCoreDB.Constants;
 using SharpCoreDB.Interfaces;
+using SharpCoreDB.Services.Cryptography;
 using System;
 using System.Buffers;
 using System.Buffers.Binary;
@@ -92,7 +93,7 @@ public sealed class CryptoService : ICryptoService, IDisposable
 
     /// <summary>The last cipher this thread resolved (see <see cref="GetCipher"/>).</summary>
     [ThreadStatic]
-    private static AesGcm? _tlsCipher;
+    private static IAeadCipher? _tlsCipher;
 
     /// <summary>The generation the thread-static cipher belongs to (see <see cref="_cipherGeneration"/>).</summary>
     [ThreadStatic]
@@ -110,7 +111,7 @@ public sealed class CryptoService : ICryptoService, IDisposable
 
         internal byte[] KeyCopy { get; }
 
-        internal ConcurrentDictionary<int, AesGcm> ByThread { get; } = new();
+        internal ConcurrentDictionary<int, IAeadCipher> ByThread { get; } = new();
     }
 
     /// <summary>
@@ -173,11 +174,11 @@ public sealed class CryptoService : ICryptoService, IDisposable
             // SECURITY FIX: Derive key using PBKDF2 with 600,000 iterations (OWASP/NIST 2024 recommendation)
             // Previous value of 10,000 was dangerously low against GPU brute force attacks
             // See: https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html
-            return Rfc2898DeriveBytes.Pbkdf2(
-                passwordBytes[..passwordLen], 
-                saltBytes[..saltLen], 
-                CryptoConstants.PBKDF2_ITERATIONS,
-                HashAlgorithmName.SHA256, 
+            var kdf = CryptoSuiteRegistry.RequireKdf(KdfSuiteId.Pbkdf2Sha256V1);
+            return kdf.DeriveKey(
+                passwordBytes[..passwordLen],
+                saltBytes[..saltLen],
+                new KdfParameters(CryptoConstants.PBKDF2_ITERATIONS),
                 CryptoConstants.AES_KEY_SIZE);
         }
         finally
@@ -386,7 +387,7 @@ public sealed class CryptoService : ICryptoService, IDisposable
     /// key is a COPY of the caller's key: if a caller mutated its array in place, an entry built from the old
     /// bytes must never match the new bytes — that would encrypt with the wrong key.
     /// </summary>
-    private AesGcm GetCipher(byte[] key)
+    private IAeadCipher GetCipher(byte[] key)
     {
         // U4 fast path: same service, same generation, same key bytes → reuse the cipher without touching
         // either ConcurrentDictionary. Structural comparison (not ReferenceEquals) keeps the mutation
@@ -405,7 +406,7 @@ public sealed class CryptoService : ICryptoService, IDisposable
         int threadId = Environment.CurrentManagedThreadId;
         if (!bucket.ByThread.TryGetValue(threadId, out var cached))
         {
-            var created = new AesGcm(key, CryptoConstants.GCM_TAG_SIZE);
+            var created = CryptoSuiteRegistry.RequireAead(AeadSuiteId.Aes256GcmV1).CreateCipher(key);
             cached = bucket.ByThread.GetOrAdd(threadId, created);
             if (!ReferenceEquals(cached, created))
             {
@@ -421,7 +422,7 @@ public sealed class CryptoService : ICryptoService, IDisposable
     /// Reads the calling thread's single-entry cipher cache for <paramref name="owner"/>; null on any miss
     /// (other service, other generation after a Dispose, or different key bytes).
     /// </summary>
-    private static AesGcm? TryGetThreadCachedCipher(CryptoService owner, byte[] key)
+    private static IAeadCipher? TryGetThreadCachedCipher(CryptoService owner, byte[] key)
     {
         if (ReferenceEquals(_tlsCipherService, owner) &&
             _tlsCipherGeneration == Volatile.Read(ref owner._cipherGeneration) &&
@@ -436,7 +437,7 @@ public sealed class CryptoService : ICryptoService, IDisposable
     }
 
     /// <summary>Publishes the resolved cipher as this thread's fast-path entry for <paramref name="owner"/>.</summary>
-    private static void SetThreadCachedCipher(CryptoService owner, byte[] keyCopy, AesGcm cipher)
+    private static void SetThreadCachedCipher(CryptoService owner, byte[] keyCopy, IAeadCipher cipher)
     {
         _tlsCipherService = owner;
         _tlsCipherKey = keyCopy;

@@ -8,6 +8,7 @@ namespace SharpCoreDB.Optimizations;
 using System;
 using System.Buffers;
 using System.Security.Cryptography;
+using SharpCoreDB.Services.Cryptography;
 using System.Runtime.CompilerServices;
 
 /// <summary>
@@ -117,7 +118,7 @@ public sealed class BufferedAesEncryption : IDisposable
         if (_plaintextPosition == 0)
             return null; // Nothing to encrypt
         
-        using var aes = new AesGcm(_key, 16); // GCM tag size
+        using var aead = CryptoSuiteRegistry.RequireAead(AeadSuiteId.Aes256GcmV1).CreateCipher(_key);
         
         // Generate nonce for this batch
         RandomNumberGenerator.Fill(_currentNonce);
@@ -131,7 +132,7 @@ public sealed class BufferedAesEncryption : IDisposable
             Span<byte> plaintext = _plaintextBuffer.AsSpan(0, _plaintextPosition);
             
             // ✅ CRITICAL: Single AES operation for entire batch!
-            aes.Encrypt(_currentNonce.AsSpan(), plaintext, cipher, _currentTag.AsSpan());
+            aead.Encrypt(_currentNonce.AsSpan(), plaintext, cipher, _currentTag.AsSpan());
             
             // Build result: [nonce][cipher][tag]
             int totalSize = 12 + _plaintextPosition + 16;
@@ -166,7 +167,7 @@ public sealed class BufferedAesEncryption : IDisposable
         if (_plaintextPosition == 0)
             return null;
         
-        using var aes = new AesGcm(_key, 16);
+        using var aead = CryptoSuiteRegistry.RequireAead(AeadSuiteId.Aes256GcmV1).CreateCipher(_key);
         
         byte[] nonce = new byte[12];
         byte[] tag = new byte[16];
@@ -179,7 +180,7 @@ public sealed class BufferedAesEncryption : IDisposable
             Span<byte> cipher = cipherArray.AsSpan(0, _plaintextPosition);
             ReadOnlySpan<byte> plaintext = _plaintextBuffer.AsSpan(0, _plaintextPosition);
             
-            aes.Encrypt(nonce.AsSpan(), plaintext, cipher, tag.AsSpan());
+            aead.Encrypt(nonce.AsSpan(), plaintext, cipher, tag.AsSpan());
             
             int totalSize = 12 + _plaintextPosition + 16;
             var result = new byte[totalSize];
