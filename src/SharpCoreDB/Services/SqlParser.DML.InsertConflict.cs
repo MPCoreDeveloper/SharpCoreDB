@@ -13,7 +13,12 @@ using System.Text.RegularExpressions;
 /// </summary>
 public partial class SqlParser
 {
-    private bool ShouldSkipInsertForConflictPolicy(
+    /// <summary>The outcome of applying an INSERT's conflict policy to one row.</summary>
+    /// <param name="SkipInsert">Whether the row must not be inserted (skipped or updated in place).</param>
+    /// <param name="UpdatedRow">The stored row after <c>DO UPDATE</c>, or <see langword="null"/> when nothing was updated.</param>
+    private readonly record struct InsertConflictResult(bool SkipInsert, Dictionary<string, object>? UpdatedRow);
+
+    private InsertConflictResult ShouldSkipInsertForConflictPolicy(
         string tableName,
         ITable table,
         Dictionary<string, object> row,
@@ -27,31 +32,31 @@ public partial class SqlParser
         bool isDoUpdate  = onConflictAction is InsertOnConflictAction.DoUpdate;
 
         if (conflictPolicy is InsertConflictPolicy.None && !isDoNothing && !isDoUpdate)
-            return false;
+            return new InsertConflictResult(false, null);
 
         if (!TryDetectInsertConflict(table, row, conflictTargetColumns,
                 out var conflictingPrimaryKey, out var conflictMessage))
-            return false;
+            return new InsertConflictResult(false, null);
 
         if (isDoNothing)
-            return true;
+            return new InsertConflictResult(true, null);
 
         if (isDoUpdate && conflictingPrimaryKey is not null && doUpdateAssignments is not null)
         {
-            HandleDoUpdateConflict(tableName, table, conflictingPrimaryKey, row,
+            var updatedRow = HandleDoUpdateConflict(tableName, table, conflictingPrimaryKey, row,
                 doUpdateAssignments, doUpdateWhere);
-            return true;
+            return new InsertConflictResult(true, updatedRow);
         }
 
         return conflictPolicy switch
         {
-            InsertConflictPolicy.Ignore  => true,
+            InsertConflictPolicy.Ignore  => new InsertConflictResult(true, null),
             InsertConflictPolicy.Replace => conflictingPrimaryKey is not null
-                ? !HandleReplaceConflict(tableName, conflictingPrimaryKey)
+                ? new InsertConflictResult(!HandleReplaceConflict(tableName, conflictingPrimaryKey), null)
                 : throw new InvalidOperationException(conflictMessage),
             InsertConflictPolicy.Fail    => throw new InvalidOperationException(conflictMessage),
             InsertConflictPolicy.Abort   => throw new InvalidOperationException(conflictMessage),
-            _                            => false,
+            _                            => new InsertConflictResult(false, null),
         };
     }
 
@@ -90,7 +95,7 @@ public partial class SqlParser
         {
             // Single-file storage has no index objects; its unique-key sets and modelled primary-key tuple answer the
             // conflict (the primary-key column above already covered the key-typed form).
-            if (singleFile.FindConflictingPrimaryKeyKey(row) is { } singleFileKey)
+            if (singleFile.FindConflictingPrimaryKeyKey(row, conflictTargetColumns) is { } singleFileKey)
             {
                 conflictingPrimaryKey = singleFileKey;
                 conflictMessage = "Duplicate key value violates a UNIQUE constraint";
@@ -139,10 +144,11 @@ public partial class SqlParser
 
     /// <summary>
     /// Applies DO UPDATE SET assignments to the conflicting row.
-    /// Supports excluded.col references (incoming values), bare column names (existing values), and literals.
-    /// Optionally skips the update when doUpdateWhere evaluates to false.
+    /// Supports excluded.col references (incoming values), bare/qualified column names (existing values), literals and
+    /// scalar expressions. Optionally skips the update when doUpdateWhere evaluates to false.
     /// </summary>
-    private static void HandleDoUpdateConflict(
+    /// <returns>The stored row after the update, or <see langword="null"/> when the update was skipped.</returns>
+    private static Dictionary<string, object>? HandleDoUpdateConflict(
         string tableName,
         ITable table,
         object conflictingPrimaryKey,
@@ -152,12 +158,12 @@ public partial class SqlParser
     {
         var existingRow = table.FindByPrimaryKey(conflictingPrimaryKey);
         if (existingRow is null)
-            return;
+            return null;
 
         if (!string.IsNullOrWhiteSpace(whereExpression) &&
-            !EvaluateDoUpdateWhere(whereExpression, existingRow, incomingRow, table))
+            !EvaluateDoUpdateWhere(whereExpression, existingRow, incomingRow, table, tableName))
         {
-            return;
+            return null;
         }
 
         var updates = new Dictionary<string, object>();
@@ -167,54 +173,127 @@ public partial class SqlParser
             if (colIdx < 0)
                 continue;
 
-            var targetType = table.ColumnTypes[colIdx];
-            var value = ResolveDoUpdateExpression(exprStr, incomingRow, existingRow, targetType);
+            var value = ResolveDoUpdateExpression(
+                exprStr, tableName, incomingRow, existingRow, table.ColumnTypes[colIdx]);
             if (value is not null)
                 updates[colName] = value;
         }
 
-        if (updates.Count > 0)
-        {
-            // ITable.UpdateByPrimaryKey: the directory table's point update and single-file's cached-row update.
-            table.UpdateByPrimaryKey(conflictingPrimaryKey, updates);
-        }
+        if (updates.Count > 0 && !table.UpdateByPrimaryKey(conflictingPrimaryKey, updates))
+            return null;
+
+        // ITable.FindByPrimaryKey returns the row as stored after the point update (directory and single-file).
+        return table.FindByPrimaryKey(conflictingPrimaryKey) ?? existingRow;
     }
 
     /// <summary>
-    /// Resolves a DO UPDATE SET expression string to a concrete value.
-    /// Priority: excluded.col → bare existing column → literal.
+    /// Resolves a DO UPDATE SET expression string to a concrete value: a scalar expression over the existing row,
+    /// <c>excluded.col</c> (incoming values) and the table-qualified existing row, with literals and bare columns as
+    /// special cases.
     /// </summary>
     private static object? ResolveDoUpdateExpression(
         string expr,
+        string tableName,
         Dictionary<string, object> incomingRow,
         Dictionary<string, object> existingRow,
         DataType targetType)
     {
         expr = expr.Trim();
 
-        if (expr.StartsWith("excluded.", StringComparison.OrdinalIgnoreCase))
+        if (expr.StartsWith("excluded.", StringComparison.OrdinalIgnoreCase) &&
+            IsSimpleExcludedReference(expr, out var excludedColumn))
         {
-            var col = expr["excluded.".Length..].Trim();
-            return incomingRow.TryGetValue(col, out var v) ? v : null;
+            return incomingRow.TryGetValue(excludedColumn, out var value)
+                ? CoerceDoUpdateValue(value, targetType)
+                : DBNull.Value;
+        }
+
+        var evalRow = BuildDoUpdateEvaluationRow(tableName, existingRow, incomingRow);
+        if (SqlScalarExpression.TryParse(expr, out var node))
+        {
+            return CoerceDoUpdateValue(SqlScalarExpression.Evaluate(node, evalRow), targetType);
         }
 
         if (existingRow.TryGetValue(expr, out var existingVal))
-            return existingVal;
+            return CoerceDoUpdateValue(existingVal, targetType);
 
         return SqlParser.ParseValue(expr, targetType);
     }
 
+    /// <summary>Whether <paramref name="expr"/> is exactly <c>excluded.&lt;identifier&gt;</c>.</summary>
+    private static bool IsSimpleExcludedReference(string expr, out string column)
+    {
+        column = expr["excluded.".Length..].Trim();
+        if (column.Length == 0)
+            return false;
+
+        foreach (char c in column)
+        {
+            if (!char.IsLetterOrDigit(c) && c != '_' && c != '$')
+                return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>Builds the evaluation row for DO UPDATE SET and WHERE: existing, table-qualified and excluded columns.</summary>
+    private static Dictionary<string, object> BuildDoUpdateEvaluationRow(
+        string tableName,
+        Dictionary<string, object> existingRow,
+        Dictionary<string, object> incomingRow)
+    {
+        var evalRow = new Dictionary<string, object>(
+            existingRow.Count * 2 + incomingRow.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in existingRow)
+        {
+            evalRow[key] = value;
+            if (!string.IsNullOrEmpty(tableName))
+            {
+                evalRow[$"{tableName}.{key}"] = value;
+            }
+        }
+
+        foreach (var (key, value) in incomingRow)
+        {
+            evalRow[$"excluded.{key}"] = value;
+        }
+
+        return evalRow;
+    }
+
+    /// <summary>Coerces a computed DO UPDATE value to the target column's type.</summary>
+    private static object? CoerceDoUpdateValue(object? value, DataType targetType)
+    {
+        if (value is null or DBNull)
+            return DBNull.Value;
+
+        if ((value is DateTime && targetType is DataType.DateTime) ||
+            (value is bool && targetType is DataType.Boolean) ||
+            (value is string && targetType is DataType.String))
+        {
+            return value;
+        }
+
+        var text = Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
+        return SqlParser.ParseValue(text, targetType);
+    }
+
     /// <summary>
     /// Evaluates the DO UPDATE WHERE expression against the existing and incoming rows.
-    /// Supports IS NULL / IS NOT NULL, col op excluded.col, and col op literal.
+    /// Supports computed conditions, IS NULL / IS NOT NULL, col op excluded.col, and col op literal.
     /// </summary>
     private static bool EvaluateDoUpdateWhere(
         string whereExpr,
         Dictionary<string, object> existingRow,
         Dictionary<string, object> incomingRow,
-        ITable table)
+        ITable table,
+        string tableName)
     {
         whereExpr = whereExpr.Trim();
+
+        var evalRow = BuildDoUpdateEvaluationRow(tableName, existingRow, incomingRow);
+        if (SqlScalarExpression.TryEvaluateCondition(evalRow, whereExpr, out var evaluated))
+            return evaluated;
 
         var isNotNullMatch = Regex.Match(whereExpr, @"^(\w+)\s+IS\s+NOT\s+NULL$", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (isNotNullMatch.Success)
@@ -425,11 +504,13 @@ public partial class SqlParser
         ITable table,
         Dictionary<string, object> row,
         InsertConflictPolicy conflictPolicy,
-        InsertOnConflictClause? onConflict)
+        InsertOnConflictClause? onConflict,
+        out Dictionary<string, object>? updatedRow)
     {
+        updatedRow = null;
         if (onConflict is not null)
         {
-            return ShouldSkipInsertForConflictPolicy(
+            var result = ShouldSkipInsertForConflictPolicy(
                 tableName,
                 table,
                 row,
@@ -438,6 +519,8 @@ public partial class SqlParser
                 onConflict.TargetColumns,
                 onConflict.Assignments,
                 onConflict.Where);
+            updatedRow = result.UpdatedRow;
+            return result.SkipInsert;
         }
 
         return ApplyInsertConflictPolicy(table, row, conflictPolicy);

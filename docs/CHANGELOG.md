@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **SQLite upsert completion and JOIN over derived tables (issues #788, #791).**
+  - `INSERT … ON CONFLICT [(columns)] DO UPDATE … RETURNING` returns the stored updated row (and no row when the
+    DO UPDATE `WHERE` skips it); `changes()` counts the updated row, and multi-row/`INSERT … SELECT` upserts return
+    updated and inserted rows in statement order.
+  - DO UPDATE `SET` evaluates scalar expressions over the existing row, table-qualified columns and `excluded.*`
+    (`n = n + excluded.n`, `name = upper(excluded.name || '!')`, `n = t.n + 5`), and the DO UPDATE `WHERE` uses the
+    same shared evaluator (for example `WHERE n + excluded.n > 100`).
+  - A `(columns)` conflict target now filters conflicts in single-file storage as it already did in directory storage:
+    a conflict on a key outside the target raises the UNIQUE error instead of updating the wrong row.
+  - `JOIN (SELECT …) AS d` resolves derived tables on the right side of inner/outer/cross joins, including ON
+    conditions over the derived alias, `SELECT *` column order, `USING` over derived columns and chained joins with
+    derived tables on either side.
+  - `OnConflictUpsertTests` (10 new cases) and `DerivedTableJoinTests` (8 cases × both storages); every expected value
+    is SQLite 3.49's.
 - **ANSI SQL Phase 1b: intervals, temporal arithmetic, ISO temporal rendering, CAST to temporal/NUMERIC(p,s)/BOOLEAN,
   SIMILAR TO, quantified comparisons and the UNIQUE (subquery) predicate (issue #789).**
   - `INTERVAL 'n' UNIT` (YEAR/MONTH/DAY/HOUR/MINUTE/SECOND, singular or plural) parses into an interval value that

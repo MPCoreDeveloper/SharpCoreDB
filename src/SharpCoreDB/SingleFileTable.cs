@@ -113,10 +113,13 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     private bool _uniqueKeySetsBuilt;
 
     /// <summary>One enforced unique column list: its column ordinals, its SQLite-shaped name and its present tuple keys.</summary>
-    private sealed class UniqueKeySet(int[] columns, string displayName)
+    private sealed class UniqueKeySet(int[] columns, string[] columnNames, string displayName)
     {
         /// <summary>Gets the column ordinals the list spans.</summary>
         internal int[] Columns { get; } = columns;
+
+        /// <summary>Gets the declared column names of the list, for matching an <c>ON CONFLICT</c> target.</summary>
+        internal string[] ColumnNames { get; } = columnNames;
 
         /// <summary>Gets the name SQLite reports in <c>UNIQUE constraint failed: …</c>.</summary>
         internal string DisplayName { get; } = displayName;
@@ -2034,15 +2037,21 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// <c>Table.TryGetConflictingUniquePrimaryKey</c>.
     /// </summary>
     /// <param name="row">The row about to be inserted.</param>
+    /// <param name="conflictTargetColumns">The <c>ON CONFLICT (columns)</c> target, or empty for every conflict.</param>
     /// <returns>The conflicting row's primary-key key, or <see langword="null"/>.</returns>
-    internal string? FindConflictingPrimaryKeyKey(Dictionary<string, object> row)
+    internal string? FindConflictingPrimaryKeyKey(
+        Dictionary<string, object> row,
+        IReadOnlyList<string>? conflictTargetColumns = null)
     {
         ArgumentNullException.ThrowIfNull(row);
         EnsureCacheLoaded();
+        var targets = conflictTargetColumns ?? [];
+        bool restrictToTarget = targets.Count > 0;
 
         lock (_tableLock)
         {
             if (KeysModelled && PrimaryKeyColumnIndexes.Count > 0 &&
+                MatchesConflictTarget([.. PrimaryKeyColumnIndexes.Select(i => Columns[i])], targets) &&
                 GetTupleKey(row) is { } tupleKey && _pkTupleKeys.Contains(tupleKey))
             {
                 foreach (var existing in _rowCache)
@@ -2057,6 +2066,11 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             EnsureUniqueKeySets();
             foreach (var set in _uniqueKeySets.Values)
             {
+                if (restrictToTarget && !MatchesConflictTarget(set.ColumnNames, targets))
+                {
+                    continue;
+                }
+
                 var key = GetTupleKey(row, set.Columns);
                 if (key is null || !set.Keys.Contains(key))
                 {
@@ -2074,6 +2088,36 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
             return null;
         }
+    }
+
+    /// <summary>
+    /// Whether a key column list matches an <c>ON CONFLICT (columns)</c> target: an empty target matches every key,
+    /// otherwise the target lists exactly the key's columns in order (SQLite matches the conflict target's columns).
+    /// </summary>
+    /// <param name="columnNames">The key's column names.</param>
+    /// <param name="targets">The conflict target's column names.</param>
+    /// <returns><see langword="true"/> when a conflict on this key reacts to the clause.</returns>
+    private static bool MatchesConflictTarget(IReadOnlyList<string> columnNames, IReadOnlyList<string> targets)
+    {
+        if (targets.Count == 0)
+        {
+            return true;
+        }
+
+        if (columnNames.Count != targets.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < columnNames.Count; i++)
+        {
+            if (!columnNames[i].Equals(targets[i], StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -2114,6 +2158,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
             var set = new UniqueKeySet(
                 ordinals,
+                [.. ordinals.Select(i => Columns[i])],
                 string.Join(", ", ordinals.Select(i => $"{Name}.{Columns[i]}")));
 
             foreach (var row in _rowCache)
