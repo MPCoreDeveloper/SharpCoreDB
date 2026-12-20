@@ -650,6 +650,44 @@ public partial class EnhancedSqlParser
         return null;
     }
 
+    /// <summary>Parses the optional <c>FILTER (WHERE …)</c> and <c>WITHIN GROUP (ORDER BY …)</c> suffixes of an aggregate.</summary>
+    /// <param name="column">The aggregate column being parsed.</param>
+    private void ParseAggregateFilterAndWithinGroup(ColumnNode column)
+    {
+        if (MatchKeyword("FILTER"))
+        {
+            if (!MatchToken("(") || !MatchKeyword("WHERE"))
+            {
+                RecordError("Expected (WHERE after FILTER");
+            }
+            else
+            {
+                column.AggregateFilter = ParseExpression();
+                if (!MatchToken(")"))
+                {
+                    RecordError("Expected ) after FILTER clause");
+                }
+            }
+        }
+
+        if (!MatchKeyword("WITHIN"))
+        {
+            return;
+        }
+
+        if (!MatchKeyword("GROUP") || !MatchToken("(") || !MatchKeyword("ORDER") || !MatchKeyword("BY"))
+        {
+            RecordError("Expected WITHIN GROUP (ORDER BY …)");
+            return;
+        }
+
+        column.AggregateOrderBy = ParseOrderBy().Items;
+        if (!MatchToken(")"))
+        {
+            RecordError("Expected ) after WITHIN GROUP");
+        }
+    }
+
     private List<ColumnNode> ParseSelectColumns()
     {
         List<ColumnNode> columns = [];
@@ -735,7 +773,7 @@ public partial class EnhancedSqlParser
             // Check for aggregate function
             var funcMatch = Regex.Match(
                 _sql.Substring(_position),
-                @"^\s*(COUNT|SUM|AVG|MIN|MAX|STDDEV|STDDEV_SAMP|STDDEV_POP|VAR|VARIANCE|VAR_SAMP|VAR_POP|MEDIAN|PERCENTILE|MODE|CORR|CORRELATION|COVAR|COVARIANCE|COVAR_SAMP|COVAR_POP|GROUP_CONCAT|STRING_AGG|TOTAL)\s*\(",
+                @"^\s*(COUNT|SUM|AVG|MIN|MAX|STDDEV|STDDEV_SAMP|STDDEV_POP|VAR|VARIANCE|VAR_SAMP|VAR_POP|MEDIAN|PERCENTILE|MODE|CORR|CORRELATION|COVAR|COVARIANCE|COVAR_SAMP|COVAR_POP|GROUP_CONCAT|STRING_AGG|LISTAGG|TOTAL)\s*\(",
                 RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
             if (funcMatch.Success)
@@ -799,6 +837,8 @@ public partial class EnhancedSqlParser
 
                 if (!MatchToken(")"))
                     RecordError("Expected ) after aggregate function");
+
+                ParseAggregateFilterAndWithinGroup(column);
 
                 if (MatchKeyword("AS"))
                     column.Alias = ConsumeIdentifier();

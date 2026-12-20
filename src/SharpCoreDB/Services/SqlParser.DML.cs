@@ -1487,6 +1487,12 @@ public partial class SqlParser
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
 
+    /// <summary>ANSI aggregate extensions read by the AST path: FILTER (WHERE …), LISTAGG/WITHIN GROUP and grouping sets.</summary>
+    private static readonly Regex AnsiAggregateExtensionPattern = new(
+        @"\bFILTER\s*\(\s*WHERE\b|\bWITHIN\s+GROUP\b|\bLISTAGG\s*\(|\b(?:ROLLUP|CUBE|GROUPING\s+SETS)\s*\(|\bGROUPING\s*\(",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromSeconds(1));
+
     private List<Dictionary<string, object>> ExecuteSelectQuery(
         string sql, string[] parts, bool noEncrypt, Dictionary<string, object?>? parameters = null)
 #pragma warning restore S1172
@@ -1603,6 +1609,7 @@ public partial class SqlParser
         hasAstOnlySelectItem |= hasFrom && AnsiKeywordSyntaxPattern.IsMatch(sql);
         hasAstOnlySelectItem |= AnsiExpressionRoutePattern.IsMatch(sql);
         hasAstOnlySelectItem |= AnsiPagingRoutePattern.IsMatch(sql);
+        hasAstOnlySelectItem |= AnsiAggregateExtensionPattern.IsMatch(sql);
 
         // ✅ Backwards-compatible routing: JOIN queries stay on the legacy path (the join executor is the reference
         // implementation for aliases, outer-join null templates and expression ON clauses).
@@ -7594,7 +7601,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     }
 
     private static readonly Regex AggregateCallTextRegex = new(
-        @"^\s*(COUNT|SUM|AVG|MIN|MAX|TOTAL|GROUP_CONCAT|STRING_AGG)\s*\(\s*(DISTINCT\s+)?(?:(\*)|(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*))\s*\)\s*$",
+        @"^\s*(COUNT|SUM|AVG|MIN|MAX|TOTAL|GROUP_CONCAT|STRING_AGG|LISTAGG)\s*\(\s*(DISTINCT\s+)?(?:(\*)|(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*))\s*\)\s*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         TimeSpan.FromSeconds(1));
 
@@ -7712,21 +7719,33 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     }
 
     /// <summary>
-    /// Evaluates one aggregate function over one group. Counts are <see cref="long"/> (SQLite's INTEGER) and string
-    /// aggregates join with the statement's separator, defaulting to a comma.
+    /// Evaluates one aggregate function over one group, honouring its <c>FILTER (WHERE …)</c> predicate and
+    /// <c>WITHIN GROUP (ORDER BY …)</c> key list when present. Counts are <see cref="long"/> (SQLite's INTEGER) and
+    /// string aggregates join with the statement's separator, defaulting to a comma.
     /// </summary>
     /// <param name="column">The aggregate column.</param>
     /// <param name="group">The rows of the group.</param>
     /// <returns>The aggregate value.</returns>
-    private static object? EvaluateAggregate(ColumnNode column, List<Dictionary<string, object>> group)
+    private object? EvaluateAggregate(ColumnNode column, List<Dictionary<string, object>> group)
     {
+        var rows = group;
+        if (column.AggregateFilter is { } filter)
+        {
+            rows = rows.FindAll(row => IsTruthy(EvaluateExpression(filter, row)));
+        }
+
+        if (column.AggregateOrderBy is { Count: > 0 } orderBy)
+        {
+            rows = ApplyOrderBy(rows, new OrderByNode { Items = orderBy }, keyFor: null);
+        }
+
         var reference = new ColumnReferenceNode { TableAlias = column.TableAlias, ColumnName = column.Name };
         return EvaluateAggregate(
             column.AggregateFunction!,
             column.Name is "*" or "" ? null : row => GetValue(row, reference),
             column.AggregateDistinct,
             column.AggregateSeparator,
-            group);
+            rows);
     }
 
     /// <summary>
@@ -7747,7 +7766,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     private static bool IsAggregateCall(FunctionCallNode func) =>
         func.FunctionName.ToUpperInvariant() switch
         {
-            "COUNT" or "SUM" or "AVG" or "TOTAL" or "GROUP_CONCAT" or "STRING_AGG" => true,
+            "COUNT" or "SUM" or "AVG" or "TOTAL" or "GROUP_CONCAT" or "STRING_AGG" or "LISTAGG" => true,
             "MIN" or "MAX" => func.Arguments.Count == 1,
             _ => false,
         };
@@ -7795,7 +7814,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         {
             case "COUNT":
                 return (long)values.Count;
-            case "GROUP_CONCAT" or "STRING_AGG":
+            case "GROUP_CONCAT" or "STRING_AGG" or "LISTAGG":
                 // SQLite answers NULL when a group holds no non-NULL value (CastleSoft's PR #694 pinned it); joining an
                 // empty list returned the empty string instead.
                 return values.Count == 0

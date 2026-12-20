@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ANSI SQL Phase 3a: aggregate FILTER and LISTAGG/WITHIN GROUP (issue #789).**
+  - Aggregate `FILTER (WHERE …)` predicates (`count(*) FILTER (WHERE id > 2)`, `sum(n) FILTER (WHERE …)`,
+    `COUNT(DISTINCT …) FILTER (…)`) are parsed on aggregate select items and evaluated over only the matching rows.
+  - `LISTAGG(value, separator) WITHIN GROUP (ORDER BY …)` is parsed as a string aggregate, ordered by its
+    `WITHIN GROUP` keys before joining; `LISTAGG` also works as an aggregate call name in expressions.
+  - AST routing covers `FILTER (WHERE …)`, `WITHIN GROUP`, `LISTAGG`, grouping-set syntax and `GROUPING(...)`.
+  - `AnsiPhase3Tests`: 10 statements on directory and single-file storage; related aggregate/group-by/window
+    suites 401/401.
 - **ANSI SQL Phase 2b: VALUES, derived-table column alias lists and LATERAL joins (issue #789).**
   - Standalone `VALUES (1, 'a'), (2, 'b')` query expressions return rows named `column1`, `column2`, … and evaluate
     arbitrary expressions per item; `(VALUES …) AS t(x, y)` works as a derived table in FROM and JOIN sources.

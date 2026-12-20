@@ -142,6 +142,16 @@ public class ColumnNode : SqlNode
     public bool AggregateDistinct { get; set; }
 
     /// <summary>
+    /// Gets or sets the aggregate's <c>FILTER (WHERE …)</c> predicate, or <see langword="null"/> when it has none.
+    /// </summary>
+    public ExpressionNode? AggregateFilter { get; set; }
+
+    /// <summary>
+    /// Gets or sets the <c>WITHIN GROUP (ORDER BY …)</c> key list of a string aggregate (LISTAGG), or null.
+    /// </summary>
+    public List<OrderByItem>? AggregateOrderBy { get; set; }
+
+    /// <summary>
     /// Gets or sets the window function if any (ROW_NUMBER, RANK, etc.).
     /// </summary>
     public string? WindowFunction { get; set; }
