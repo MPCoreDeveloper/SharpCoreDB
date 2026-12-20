@@ -22,9 +22,10 @@ using System.Collections.Generic;
 /// level is satisfied by the stronger guarantee the engine already gives.
 /// </para>
 /// <para>
-/// <c>SAVEPOINT</c>, <c>RELEASE SAVEPOINT</c> and <c>ROLLBACK TO SAVEPOINT</c> have no counterpart in either storage
-/// engine — there is no nested-transaction or undo-log machinery — so they raise <see cref="NotSupportedException"/>
-/// instead of the parser's generic "Unsupported SQL statement", which used to hide which part is missing.
+/// <c>SAVEPOINT</c>, <c>RELEASE SAVEPOINT</c> and <c>ROLLBACK TO SAVEPOINT</c> run <em>inside</em> an active
+/// transaction through <see cref="SqlSavepointManager"/>: a savepoint is a logical snapshot of every table's rows
+/// (neither storage engine has nested transactions or an undo log), so rolling back to it restores the rows as they
+/// were when it was defined. The snapshot is discarded by commit, rollback or release.
 /// </para>
 /// </summary>
 internal static class SqlTransactionStatement
@@ -55,7 +56,6 @@ internal static class SqlTransactionStatement
     /// <param name="sql">The SQL statement.</param>
     /// <param name="database">The database whose transaction engine the statement drives.</param>
     /// <returns><see langword="true"/> when the statement was a transaction statement and has been executed.</returns>
-    /// <exception cref="NotSupportedException">A savepoint statement: neither storage engine has savepoint support.</exception>
     internal static bool TryExecute(string sql, IDatabase database)
     {
         ArgumentNullException.ThrowIfNull(database);
@@ -69,14 +69,17 @@ internal static class SqlTransactionStatement
         {
             case Command.Begin:
                 database.BeginBatchUpdate();
+                SqlSavepointManager.Reset(database);
                 return true;
 
             case Command.Commit:
                 database.EndBatchUpdate();
+                SqlSavepointManager.Reset(database);
                 return true;
 
             case Command.Rollback:
                 database.CancelBatchUpdate();
+                SqlSavepointManager.Reset(database);
                 return true;
 
             case Command.SetTransaction:
@@ -85,11 +88,16 @@ internal static class SqlTransactionStatement
                 return true;
 
             case Command.Savepoint:
+                SqlSavepointManager.Savepoint(database, savepointName);
+                return true;
+
             case Command.ReleaseSavepoint:
+                SqlSavepointManager.Release(database, savepointName);
+                return true;
+
             case Command.RollbackToSavepoint:
-                throw new NotSupportedException(
-                    $"SAVEPOINT '{savepointName}' is not supported: neither storage engine implements savepoints " +
-                    "(no nested transactions or undo log). Use a separate transaction instead.");
+                SqlSavepointManager.RollbackTo(database, savepointName);
+                return true;
 
             default:
                 return false;

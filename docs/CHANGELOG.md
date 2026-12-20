@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ANSI SQL Phase 5b: savepoints — `SAVEPOINT`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT` (issue #789, item E2).**
+  - The three statements now run inside an active transaction on both storage layouts instead of raising
+    `NotSupportedException`; `SAVEPOINT` without `BEGIN` is rejected with a clear message.
+  - Per-layout snapshots, because neither engine has nested transactions or an undo log: the **directory** layout
+    snapshots its write-behind storage transaction buffers (appends, in-place overwrites, delete tombstones —
+    `Storage.CaptureTransactionSavepoint`/`RestoreTransactionSavepoint`), which is the complete picture of the work
+    done since the savepoint; **single-file** storage snapshots every table's visible rows and restores them.
+  - Semantics: `ROLLBACK TO SAVEPOINT` undoes the inserts, updates and deletes made after it and keeps the savepoint
+    (discarding later savepoints); `RELEASE SAVEPOINT` keeps the work; same-name savepoints shadow each other; the
+    snapshots are discarded by commit or rollback.
+  - `AnsiPhase5SavepointTests` 16/16 (rollback/release of INSERT/UPDATE/DELETE, nesting, shadowing, no-PK tables,
+    outside-transaction and unknown-savepoint errors on both layouts); `AnsiPhase5Tests` 14/14.
+  - `CONFORMANCE.md`: E2 moves from "Not supported" to "Supported" — **every Core area of the profile is now
+    Supported** and the open Core gaps section is empty.
 - **ANSI SQL Phase 4j: foreign-key enforcement — orphan INSERT rejection and referential actions (issue #789, item D1).**
   - `INSERT` validates every foreign key on both layouts: a non-NULL value that does not exist in the referenced table
     is rejected (`FOREIGN KEY constraint failed…`), and a batch is validated before its first row is written.

@@ -16,9 +16,9 @@
   [`../storage/SINGLE_FILE_SQL_LIMITATIONS.md`](../storage/SINGLE_FILE_SQL_LIMITATIONS.md)): the
   `INSERT OR IGNORE` / `INSERT OR REPLACE` / `REPLACE INTO` spellings (`Unsupported SQL statement`)
   and `NOT (…)` / `NOT IN` around a nullable column. `BEGIN` / `START TRANSACTION` / `COMMIT` /
-  `ROLLBACK` work as SQL text, wired to the same transaction engine as the API; `SAVEPOINT`,
-  `RELEASE SAVEPOINT` and `ROLLBACK TO SAVEPOINT` raise `NotSupportedException`. Port an
-  `INSERT OR REPLACE` as a `SELECT` followed by an `UPDATE` or `INSERT`.
+  `ROLLBACK` work as SQL text, wired to the same transaction engine as the API, and `SAVEPOINT`,
+  `RELEASE SAVEPOINT` and `ROLLBACK TO SAVEPOINT` work inside a transaction (snapshot-based on both layouts).
+  Port an `INSERT OR REPLACE` as a `SELECT` followed by an `UPDATE` or `INSERT`.
 - **Data**: use the built-in migration tooling in `docs/migration/MIGRATION_GUIDE.md` to copy
   tables and rows programmatically.
 - **Vectors**: replace SQLite vector extensions with `SharpCoreDB.VectorSearch`
