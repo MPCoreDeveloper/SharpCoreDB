@@ -159,6 +159,7 @@ public partial class SqlParser
 
         _lastChanges = 0;
         FireTriggers(node.TableName, TriggerTiming.Before, TriggerEvent.Insert, newRow: row);
+        SqlForeignKeyEnforcement.ValidateInsert(tables, table, row);
         table.Insert(row);
         FireTriggers(node.TableName, TriggerTiming.After, TriggerEvent.Insert, newRow: row);
 

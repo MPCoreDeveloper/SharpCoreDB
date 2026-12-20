@@ -421,6 +421,7 @@ public sealed class WherePredicateDiscriminatingTests : IDisposable
         try
         {
             db.ExecuteSQL("CREATE TABLE authors (id INT PRIMARY KEY, name TEXT NOT NULL)");
+            db.ExecuteSQL("INSERT INTO authors (id, name) VALUES (1, 'author')"); // the foreign key is enforced (issue #789 D1)
             db.ExecuteSQL(
                 "CREATE TABLE booksx (id INT PRIMARY KEY, author_id INT, title TEXT, price DOUBLE, " +
                 "CONSTRAINT fk_author FOREIGN KEY (author_id) REFERENCES authors(id), CONSTRAINT ck_price CHECK (price >= 0))");
