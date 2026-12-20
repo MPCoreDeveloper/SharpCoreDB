@@ -69,12 +69,24 @@ internal static class CatalogSnapshot
             }),
         ];
 
+        List<PersistedSequenceDto> sequences =
+        [
+            .. parser.GetRegisteredSequences().Select(static sequence => new PersistedSequenceDto
+            {
+                Name = sequence.Name,
+                StartWith = sequence.StartWith,
+                IncrementBy = sequence.IncrementBy,
+                CurrentValue = sequence.CurrentValue,
+            }),
+        ];
+
         return new DatabaseCatalogDto
         {
             Version = DatabaseCatalogDto.CurrentVersion,
             Views = views,
             Procedures = procedures,
             Triggers = triggers,
+            Sequences = sequences,
 
             // Table-level CHECK constraints belong to the storage layout, not to the parser: carried through verbatim.
             TableChecks = loaded?.TableChecks,
@@ -138,6 +150,16 @@ internal static class CatalogSnapshot
             }
 
             parser.RegisterPersistedTrigger(trigger.Name, trigger.TableName, timing, triggerEvent, trigger.Body ?? string.Empty);
+        }
+
+        foreach (var sequence in catalog.Sequences ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(sequence?.Name))
+            {
+                continue;
+            }
+
+            parser.RegisterPersistedSequence(sequence.Name, sequence.StartWith, sequence.IncrementBy, sequence.CurrentValue);
         }
     }
 }

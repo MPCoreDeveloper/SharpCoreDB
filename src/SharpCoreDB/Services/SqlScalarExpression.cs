@@ -85,7 +85,8 @@ internal static class SqlScalarExpression
     internal static ConnectionScope UseConnection(SqlParser parser, string sql)
     {
         if (!sql.Contains("CHANGES", StringComparison.OrdinalIgnoreCase) &&
-            !sql.Contains("LAST_INSERT_ROWID", StringComparison.OrdinalIgnoreCase))
+            !sql.Contains("LAST_INSERT_ROWID", StringComparison.OrdinalIgnoreCase) &&
+            !sql.Contains("VALUE FOR", StringComparison.OrdinalIgnoreCase))
         {
             return default;
         }
@@ -1252,6 +1253,21 @@ internal static class SqlScalarExpression
                 int start = _pos;
                 var word = ReadWord();
                 SkipWhitespace();
+                if (word.Equals("NEXT", StringComparison.OrdinalIgnoreCase))
+                {
+                    // `NEXT VALUE FOR sequence` — the standard sequence generator expression. The sequence object lives
+                    // on the parser the statement runs on (the connection scope) and is read at evaluation time.
+                    int keywordStart = _pos;
+                    if (ReadKeyword("VALUE") && ReadKeyword("FOR"))
+                    {
+                        SkipWhitespace();
+                        var (sequenceName, _) = ReadIdentifier();
+                        return new Call("NEXT_VALUE_FOR", [new Literal(sequenceName)]);
+                    }
+
+                    _pos = keywordStart;
+                }
+
                 if (_pos < text.Length && text[_pos] == '\'' &&
                     word.ToUpperInvariant() is "N" or "X" or "DATE" or "TIME" or TimestampKind or "INTERVAL")
                 {
@@ -2473,6 +2489,19 @@ internal static class SqlScalarExpression
                     : SqlGlobPattern.IsMatch(ToText(Arg(1)), ToText(Arg(0))) ? 1L : 0L;
             case "LIKE":
                 return Like(a);
+            case "NEXT_VALUE_FOR":
+                if (a.Length != 1 || Arg(0) is null)
+                {
+                    return null;
+                }
+
+                if (Connection.Value is not { } sequenceOwner)
+                {
+                    throw new InvalidOperationException(
+                        $"NEXT VALUE FOR '{ToText(Arg(0))}' is only valid inside a statement.");
+                }
+
+                return sequenceOwner.NextSequenceValue(ToText(Arg(0)));
             case "CHANGES":
                 return a.Length == 0 && Connection.Value is { } changed ? (long)changed.LastChanges : null;
             case "TOTAL_CHANGES":

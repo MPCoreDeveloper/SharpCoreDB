@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ANSI SQL Phase 4f: sequence objects — `CREATE SEQUENCE`, `DROP SEQUENCE` and `NEXT VALUE FOR` (issue #789, item D12).**
+  - `CREATE SEQUENCE [IF NOT EXISTS] name [AS type] [START WITH n] [INCREMENT BY n]` registers a sequence;
+    `DROP SEQUENCE [IF EXISTS] name [CASCADE|RESTRICT]` removes it — an unknown name errors without `IF EXISTS` and a
+    duplicate errors without `IF NOT EXISTS`.
+  - `NEXT VALUE FOR name` evaluates in scalar expressions — an INSERT value, a SELECT list (`SELECT NEXT VALUE FOR s`,
+    or per row with `FROM`), a WHERE/SET expression — and advances the sequence: the first call answers `START WITH`,
+    every later one adds `INCREMENT BY`.
+  - The registry and each sequence's current value persist with the catalog on both layouts (metadata document and the
+    single-file `sys:catalog` `Sequences` entry), so a reopen continues where the sequence left off; single-file storage
+    saves the catalog block after a statement that advanced a sequence.
+  - `AnsiPhase4fTests`: six statement sets on both storages plus reopen persistence and invalid-operation cases per
+    storage (16/16); all 16 fail before the change.
 - **ANSI SQL Phase 5a: transaction statements through SQL (issue #789, section E).**
   - `BEGIN [DEFERRED|IMMEDIATE|EXCLUSIVE] [TRANSACTION]`, `START TRANSACTION [modes]`,
     `COMMIT [WORK|TRANSACTION]` and `ROLLBACK [WORK|TRANSACTION]` execute on both directory and single-file storage,

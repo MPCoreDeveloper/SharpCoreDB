@@ -362,6 +362,14 @@ public partial class SqlParser
                 ExecuteCreateTable(sql, parts, wal);
                 break;
 
+            case (SqlConstants.CREATE, "SEQUENCE") when parts.Length > 2:
+                ExecuteCreateSequence(sql);
+                break;
+
+            case ("DROP", "SEQUENCE") when parts.Length > 2:
+                ExecuteDropSequence(sql);
+                break;
+
             case ("TRUNCATE", "TABLE"):
                 ExecuteTruncateTable(sql, wal);
                 break;
