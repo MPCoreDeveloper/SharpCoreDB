@@ -1468,7 +1468,7 @@ public partial class SqlParser
     /// The legacy path read the keyword <c>FROM</c> inside the call as the table clause; the AST parser reads them.
     /// </summary>
     private static readonly Regex AnsiKeywordSyntaxPattern = new(
-        @"\bSUBSTRING\s*\([^)]*\bFROM\b|\bTRIM\s*\([^)]*\bFROM\b|\bPOSITION\s*\([^)]*\bIN\b|\bEXTRACT\s*\(\s*\w+\s+FROM\b|\bIS\s+(?:NOT\s+)?DISTINCT\s+FROM\b|\b(?:DATE|TIME|TIMESTAMP|INTERVAL)\s*'|(?<![A-Za-z0-9_'])[NX]'|\(\s*VALUES\b|\bLATERAL\b",
+        @"\bSUBSTRING\s*\([^)]*\bFROM\b|\bTRIM\s*\([^)]*\bFROM\b|\bPOSITION\s*\([^)]*\bIN\b|\bEXTRACT\s*\(\s*\w+\s+FROM\b|\bIS\s+(?:NOT\s+)?DISTINCT\s+FROM\b|\b(?:DATE|TIME|TIMESTAMP|INTERVAL)\s*'|(?<![A-Za-z0-9_'])[NX]'|\b(?:FROM|JOIN|,)\s*\(\s*VALUES\b|\bLATERAL\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
 
