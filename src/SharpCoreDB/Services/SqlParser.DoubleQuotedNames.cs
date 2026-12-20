@@ -66,18 +66,13 @@ public partial class SqlParser
         return QuoteStringLiterals(sql, isName);
     }
 
-    private static string LeadingSelectQuantifier(string item)
-    {
-        foreach (var quantifier in (string[])["DISTINCT ", "ALL "])
-        {
-            if (item.StartsWith(quantifier, StringComparison.OrdinalIgnoreCase))
-            {
-                return item[..quantifier.Length];
-            }
-        }
+    private static readonly string[] SelectQuantifiers = ["DISTINCT ", "ALL "];
 
-        return string.Empty;
-    }
+    private static string LeadingSelectQuantifier(string item) =>
+        SelectQuantifiers.FirstOrDefault(quantifier => item.StartsWith(quantifier, StringComparison.OrdinalIgnoreCase))
+            is { } quantifier
+            ? item[..quantifier.Length]
+            : string.Empty;
 
     private static bool IsDoubleQuotedWord(string text) =>
         text.Length >= 2 && text[0] == '"' && SkipQuoted(text, 0, '"') == text.Length;
