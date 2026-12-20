@@ -26,6 +26,9 @@ public static class SharpCoreDBTemporalPropertyExtensions
     /// <summary>The period end column of a temporal entity.</summary>
     public const string PeriodEnd = "End";
 
+    /// <summary>The suffix of the history table that holds the closed row versions of a temporal entity.</summary>
+    public const string HistoryTableSuffix = "_History";
+
     /// <summary>
     /// Maps the property to the period start column of a temporal entity.
     /// </summary>

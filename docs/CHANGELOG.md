@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **EF Core temporal period mappings — part 1 of #802 (model mapping, history table, write path).**
+  - `HasPeriodStart()` / `HasPeriodEnd()` model-builder extensions (in the `Microsoft.EntityFrameworkCore` namespace)
+    map regular CLR properties to a temporal entity's period columns; the model customizer requires a valid
+    DateTime/DateTimeOffset pair outside the primary key, marks the entity temporal and configures the period columns
+    as database-generated, read-only (`BeforeSaveBehavior`/`AfterSaveBehavior = Ignore`).
+  - The DDL generators (`SharpCoreDBDatabaseCreator` and `SharpCoreDBMigrationsSqlGenerator`) create the history table
+    `<table>_History` with the same column shape; period columns are stored as ISO-like text
+    (`yyyy-MM-dd HH:mm:ss.fff`) so ordered comparisons work as text.
+  - The write path keeps the history: INSERT stamps the open period (`PeriodStart = now`,
+    `PeriodEnd = 9999-12-31 23:59:59`), UPDATE/DELETE first copy the current version into `<table>_History` with
+    `PeriodEnd = now` and UPDATE re-opens the row's period.
+  - `TemporalPeriodMappingTests` (4/4): insert stamps the generated period, update and delete close the previous
+    version into the history table, a half period mapping is rejected.
+  - Follow-up for #802: `TemporalAll()` / `TemporalAsOf()` query operators, migration shape for existing databases
+    and provider docs.
 - **ANSI SQL Phase 5b: savepoints — `SAVEPOINT`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT` (issue #789, item E2).**
   - The three statements now run inside an active transaction on both storage layouts instead of raising
     `NotSupportedException`; `SAVEPOINT` without `BEGIN` is rejected with a clear message.
