@@ -39,7 +39,7 @@ public partial class SqlParser
         if (isDoNothing)
             return new InsertConflictResult(true, null);
 
-        if (isDoUpdate && conflictingPrimaryKey is not null && onConflict?.Assignments is not null)
+        if (onConflict is { Action: InsertOnConflictAction.DoUpdate } && conflictingPrimaryKey is not null)
         {
             var updatedRow = HandleDoUpdateConflict(tableName, table, conflictingPrimaryKey, row,
                 onConflict.Assignments, onConflict.Where);
