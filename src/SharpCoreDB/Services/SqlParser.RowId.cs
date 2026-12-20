@@ -1,0 +1,210 @@
+// <copyright file="SqlParser.RowId.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+// </copyright>
+namespace SharpCoreDB.Services;
+
+using SharpCoreDB.Interfaces;
+using System.Text;
+
+/// <summary>
+/// SqlParser partial: SQLite's <c>rowid</c> (also <c>oid</c> and <c>_rowid_</c>). In a table with an
+/// <c>INTEGER PRIMARY KEY</c> that column is the rowid, so each of the three names reads it:
+/// <c>SELECT rowid FROM t</c>, <c>WHERE rowid = 2</c>, <c>ORDER BY t.rowid</c>, <c>DELETE FROM t WHERE rowid = 1</c>.
+/// The statement readers did not know these names: a select item was refused ("no such column: rowid"), a WHERE
+/// condition read NULL, so it matched no row, and an UPDATE or DELETE by rowid changed nothing without an error.
+/// </summary>
+/// <remarks>
+/// A table without an INTEGER PRIMARY KEY has no integer row identifier in either storage layout (directory storage
+/// keys such a table by a hidden ULID column), so a rowid there is refused with an error naming the table, rather
+/// than answering NULL.
+/// </remarks>
+public partial class SqlParser
+{
+    /// <summary>Resolves rowid, oid and _rowid_ to the INTEGER PRIMARY KEY column, and splits the statement again.</summary>
+    private void ResolveRowIdNames(ref string sql, ref string[] parts)
+    {
+        if (parts.Length == 0 ||
+            !(parts[0].Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase) ||
+              parts[0].Equals("INSERT", StringComparison.OrdinalIgnoreCase) ||
+              parts[0].Equals("REPLACE", StringComparison.OrdinalIgnoreCase) ||
+              parts[0].Equals("UPDATE", StringComparison.OrdinalIgnoreCase) ||
+              parts[0].Equals("DELETE", StringComparison.OrdinalIgnoreCase)) ||
+            !(sql.Contains("rowid", StringComparison.OrdinalIgnoreCase) || sql.Contains("oid", StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        var rewritten = ResolveRowIdNames(sql, this.tables);
+        if (!ReferenceEquals(rewritten, sql))
+        {
+            sql = rewritten;
+            parts = SqlLiteralScanner.SplitStatement(sql);
+        }
+    }
+
+    /// <summary>
+    /// Writes each rowid name in <paramref name="sql"/> as the INTEGER PRIMARY KEY column of the table it reads. The
+    /// result column takes the key column's name, as SQLite names it (<c>SELECT rowid FROM k</c> answers a column id).
+    /// </summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="tables">The database's tables.</param>
+    /// <returns>The statement, rewritten, or <paramref name="sql"/> itself when it names no rowid.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// A rowid of a table without an INTEGER PRIMARY KEY, or an unqualified rowid with more than one table in scope.
+    /// </exception>
+    internal static string ResolveRowIdNames(string sql, Dictionary<string, ITable> tables)
+    {
+        List<(string Name, ITable Table)>? sources = null;
+        StringBuilder? rewritten = null;
+        int copied = 0;
+        foreach (var token in IdentifierTokens(sql))
+        {
+            if (token.Quote != '\0' || !IsRowIdName(sql, token))
+            {
+                continue;
+            }
+
+            int after = NextSignificant(sql, token.End);
+            if (after < sql.Length && sql[after] is '(' or '.')
+            {
+                continue;
+            }
+
+            sources ??= StatementSources(sql, tables);
+            var name = sql[token.Start..token.End];
+            if (sources.Exists(s => s.Table.Columns.Contains(name, StringComparer.OrdinalIgnoreCase)) ||
+                RowIdSource(sql, token, sources, name) is not { } source)
+            {
+                continue;
+            }
+
+            var keyColumn = IntegerPrimaryKey(source.Table) ?? throw new InvalidOperationException(
+                $"{name} is not available on table '{source.Name}': only a table with an INTEGER PRIMARY KEY has a rowid here");
+
+            rewritten ??= new StringBuilder(sql.Length + 16);
+            rewritten.Append(sql, copied, token.Start - copied).Append(Spell(keyColumn, '\0'));
+            copied = token.End;
+        }
+
+        return rewritten is null ? sql : rewritten.Append(sql, copied, sql.Length - copied).ToString();
+    }
+
+    private static bool IsRowIdName(string sql, IdentifierToken token)
+    {
+        var word = sql.AsSpan(token.Start, token.End - token.Start);
+        return word.Equals("rowid", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("oid", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("_rowid_", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// The source a rowid name reads: the one its qualifier names, or the only one in scope. <see langword="null"/> when
+    /// the qualifier names no table of the engine.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">An unqualified rowid with more than one table in scope.</exception>
+    private static (string Name, ITable Table)? RowIdSource(
+        string sql, IdentifierToken token, List<(string Name, ITable Table)> sources, string name)
+    {
+        int before = PreviousSignificant(sql, token.Start);
+        if (before >= 0 && sql[before] == '.')
+        {
+            int qualifierEnd = PreviousSignificant(sql, before) + 1;
+            int qualifierStart = qualifierEnd;
+            while (qualifierStart > 0 && IsWordChar(sql[qualifierStart - 1]))
+            {
+                qualifierStart--;
+            }
+
+            var qualifier = sql[qualifierStart..qualifierEnd];
+            int match = sources.FindIndex(s => s.Name.Equals(qualifier, StringComparison.OrdinalIgnoreCase));
+            return match < 0 ? null : sources[match];
+        }
+
+        var distinct = sources.Select(static s => s.Table).Distinct().ToList();
+        return distinct.Count switch
+        {
+            0 => null,
+            1 => sources[0],
+            _ => throw new InvalidOperationException($"ambiguous column name: {name}"),
+        };
+    }
+
+    /// <summary>
+    /// The tables of the engine the statement reads or writes, each under the name the statement gives it: its own name,
+    /// and its alias when it has one.
+    /// </summary>
+    private static List<(string Name, ITable Table)> StatementSources(string sql, Dictionary<string, ITable> tables)
+    {
+        var sources = new List<(string Name, ITable Table)>();
+        var listEnds = FromListEnds.GetAlternateLookup<ReadOnlySpan<char>>();
+        ITable? pending = null;
+        int pendingEnd = 0;
+        bool expectSource = false;
+        bool inSourceList = false;
+        foreach (var token in IdentifierTokens(sql))
+        {
+            var word = token.Quote == '\0' ? sql[token.Start..token.End] : Unquote(sql, token);
+            bool keyword = token.Quote == '\0' && StructuralKeywords.Contains(word);
+
+            // An alias follows its table directly or after AS: `FROM t x`, `FROM t AS x`.
+            if (pending is not null && !keyword && IsAliasGap(sql.AsSpan(pendingEnd, token.Start - pendingEnd)))
+            {
+                sources.Add((word, pending));
+                pending = null;
+                continue;
+            }
+
+            if (pending is not null && keyword && word.Equals("AS", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            pending = null;
+            if (keyword && (word.Equals(SqlConstants.FROM, StringComparison.OrdinalIgnoreCase) ||
+                            word.Equals("JOIN", StringComparison.OrdinalIgnoreCase) ||
+                            word.Equals("INTO", StringComparison.OrdinalIgnoreCase) ||
+                            word.Equals("UPDATE", StringComparison.OrdinalIgnoreCase)))
+            {
+                expectSource = true;
+                inSourceList = word.Equals(SqlConstants.FROM, StringComparison.OrdinalIgnoreCase);
+                continue;
+            }
+
+            if (keyword && listEnds.Contains(word))
+            {
+                inSourceList = false;
+            }
+
+            int before = PreviousSignificant(sql, token.Start);
+            bool listed = inSourceList && before >= 0 && sql[before] == ',';
+            if ((expectSource || listed) && tables.TryGetValue(word, out var table) && table is DataStructures.Table or SingleFileTable)
+            {
+                sources.Add((word, table));
+                pending = table;
+                pendingEnd = token.End;
+            }
+
+            expectSource = false;
+        }
+
+        return sources;
+    }
+
+    /// <summary>Whether the text between a table and the next name makes that name its alias: nothing, or AS.</summary>
+    private static bool IsAliasGap(ReadOnlySpan<char> gap)
+    {
+        gap = gap.Trim();
+        return gap.IsEmpty || gap.Equals("AS", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>The INTEGER PRIMARY KEY column of a table, which is its rowid, or <see langword="null"/> when it has none.</summary>
+    private static string? IntegerPrimaryKey(ITable table)
+    {
+        var key = table.PrimaryKeyOrdinals;
+        return key.Count == 1 && key[0] < table.Columns.Count && key[0] < table.ColumnTypes.Count &&
+               table.ColumnTypes[key[0]] is DataType.Integer or DataType.Long
+            ? table.Columns[key[0]]
+            : null;
+    }
+}

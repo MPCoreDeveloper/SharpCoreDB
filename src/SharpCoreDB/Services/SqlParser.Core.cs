@@ -467,6 +467,12 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
                 SqlIdentifierScanner.IdentifierText(selected.AsSpan()), StringComparison.OrdinalIgnoreCase)))
             return false;
 
+        // rowid, oid and _rowid_ read the INTEGER PRIMARY KEY, which the general path resolves (SqlParser.RowId); this
+        // path refused the select item as "no such column".
+        if (simple.SelectColumn is { } rowIdItem && rowIdItem[(rowIdItem.LastIndexOf('.') + 1)..] is var rowIdName &&
+            IsRowIdName(rowIdName) && !table.Columns.Contains(rowIdName, StringComparer.OrdinalIgnoreCase))
+            return false;
+
         if (simple.WhereColumn is not null)
         {
             // SQLite refuses a WHERE on a column the table does not have ("no such column: xs"); the fast path
