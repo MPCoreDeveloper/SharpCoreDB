@@ -5,6 +5,7 @@
 namespace SharpCoreDB.Services;
 
 using SharpCoreDB.Interfaces;
+using System.Linq;
 using System.Text.RegularExpressions;
 
 /// <summary>
@@ -44,6 +45,20 @@ public partial class SqlParser
         string[] parts, int fromIdx, string selectClause, string tableName, ITable table)
     {
         var tableAlias = ReadTableAlias(parts, fromIdx);
+        var (items, selectAliases) = ReadSelectItems(selectClause);
+
+        // The select list cannot name its own aliases; the other clauses can.
+        var isKnown = ColumnScope(table, tableName, tableAlias, selectAliases: null);
+        foreach (var item in items.Where(static item => item.Trim() != "*"))
+        {
+            ThrowIfUnknown(SqlScalarExpression.FindUnknownColumn(item, asCondition: false, isKnown));
+        }
+
+        ThrowIfClauseNamesUnknownColumn(parts, fromIdx, ColumnScope(table, tableName, tableAlias, selectAliases));
+    }
+
+    private static (List<string> Items, HashSet<string> Aliases) ReadSelectItems(string selectClause)
+    {
         var items = new List<string>();
         var selectAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var list = selectClause.Trim();
@@ -81,17 +96,12 @@ public partial class SqlParser
                 : expression);
         }
 
-        // The select list cannot name its own aliases; the other clauses can.
-        var isKnown = ColumnScope(table, tableName, tableAlias, selectAliases: null);
-        foreach (var item in items)
-        {
-            if (item.Trim() != "*")
-            {
-                ThrowIfUnknown(SqlScalarExpression.FindUnknownColumn(item, asCondition: false, isKnown));
-            }
-        }
+        return (items, selectAliases);
+    }
 
-        isKnown = ColumnScope(table, tableName, tableAlias, selectAliases);
+    private static void ThrowIfClauseNamesUnknownColumn(
+        string[] parts, int fromIdx, Func<string?, string, bool> isKnown)
+    {
         int whereIdx = IndexOfKeyword(parts, SqlConstants.WHERE, fromIdx);
         int groupIdx = IndexOfKeyword(parts, "GROUP", fromIdx);
         int havingIdx = IndexOfKeyword(parts, "HAVING", fromIdx);
@@ -157,39 +167,44 @@ public partial class SqlParser
     private static Func<string?, string, bool> ColumnScope(
         ITable table, string tableName, string? tableAlias, IReadOnlySet<string>? selectAliases)
     {
-        return (qualifier, name) =>
-        {
-            if (!AstExecutor.IsPlainName(name) || table is not (DataStructures.Table or SingleFileTable))
-            {
-                return true;
-            }
-
-            if (qualifier is not null &&
-                !qualifier.Equals(tableName, StringComparison.OrdinalIgnoreCase) &&
-                !(tableAlias?.Equals(qualifier, StringComparison.OrdinalIgnoreCase) ?? false))
-            {
-                return false;
-            }
-
-            if (name.Equals("rowid", StringComparison.OrdinalIgnoreCase) ||
-                name.Equals("oid", StringComparison.OrdinalIgnoreCase) ||
-                name.Equals("_rowid_", StringComparison.OrdinalIgnoreCase) ||
-                name.Equals(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            foreach (var column in table.Columns)
-            {
-                if (column.Equals(name, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-
-            return qualifier is null && selectAliases is not null && selectAliases.Contains(name);
-        };
+        return (qualifier, name) => IsKnownColumn(table, tableName, tableAlias, selectAliases, qualifier, name);
     }
+
+    private static bool IsKnownColumn(
+        ITable table,
+        string tableName,
+        string? tableAlias,
+        IReadOnlySet<string>? selectAliases,
+        string? qualifier,
+        string name)
+    {
+        if (!AstExecutor.IsPlainName(name) || table is not (DataStructures.Table or SingleFileTable))
+        {
+            return true;
+        }
+
+        if (qualifier is not null && !MatchesQualifier(qualifier, tableName, tableAlias))
+        {
+            return false;
+        }
+
+        if (IsRowIdName(name) || table.Columns.Any(column => column.Equals(name, StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        return qualifier is null && selectAliases is not null && selectAliases.Contains(name);
+    }
+
+    private static bool MatchesQualifier(string qualifier, string tableName, string? tableAlias) =>
+        qualifier.Equals(tableName, StringComparison.OrdinalIgnoreCase) ||
+        (tableAlias?.Equals(qualifier, StringComparison.OrdinalIgnoreCase) ?? false);
+
+    private static bool IsRowIdName(string name) =>
+        name.Equals("rowid", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("oid", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("_rowid_", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The alias after <c>FROM table</c> (<c>FROM t x</c>, <c>FROM t AS x</c>), or <see langword="null"/>.</summary>
     private static string? ReadTableAlias(string[] parts, int fromIdx)
@@ -230,17 +245,6 @@ public partial class SqlParser
         return SqlInPredicate.SplitTopLevelComma(clause);
     }
 
-    private static int NextClause(int keywordIdx, int[] ends)
-    {
-        int next = int.MaxValue;
-        foreach (var end in ends)
-        {
-            if (end > keywordIdx && end < next)
-            {
-                next = end;
-            }
-        }
-
-        return next;
-    }
+    private static int NextClause(int keywordIdx, int[] ends) =>
+        ends.Where(end => end > keywordIdx).DefaultIfEmpty(int.MaxValue).Min();
 }

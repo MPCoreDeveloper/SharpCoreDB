@@ -4,6 +4,8 @@
 // </copyright>
 namespace SharpCoreDB.Services;
 
+using System.Linq;
+
 /// <summary>
 /// AstExecutor partial: SQLite's "no such column" on the AST path (joins, CTEs, subqueries, derived tables). A name
 /// that no source of the statement has was read as NULL: <c>… JOIN u ON t.a = u.xs</c> joined nothing and
@@ -22,24 +24,10 @@ internal sealed partial class AstExecutor
     /// </summary>
     private sealed record ScopeSource(string Name, string? Alias, IReadOnlyList<string>? Columns)
     {
-        public bool Has(string column)
-        {
-            if (Columns is null)
-            {
-                return true;
-            }
-
-            foreach (var name in Columns)
-            {
-                if (name.Equals(column, StringComparison.OrdinalIgnoreCase) ||
-                    name.EndsWith("." + column, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
+        public bool Has(string column) =>
+            Columns is null ||
+            Columns.Any(name => name.Equals(column, StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith("." + column, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -74,14 +62,7 @@ internal sealed partial class AstExecutor
         }
 
         List<List<ScopeSource>> scopes = [sources, .. enclosing];
-        var selectAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in select.Columns)
-        {
-            if (!string.IsNullOrEmpty(item.Alias))
-            {
-                selectAliases.Add(item.Alias);
-            }
-        }
+        var selectAliases = SelectAliases(select);
 
         // The select list cannot read its own aliases; WHERE, GROUP BY, HAVING and ORDER BY can, as in SQLite.
         foreach (var item in select.Columns)
@@ -89,14 +70,36 @@ internal sealed partial class AstExecutor
             CheckItem(item, scopes);
         }
 
-        if (select.From is { } joined)
+        CheckJoinConditions(select.From, scopes);
+        CheckSelectClauses(select, scopes, selectAliases);
+    }
+
+    private static HashSet<string> SelectAliases(SelectNode select)
+    {
+        var selectAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in select.Columns.Where(static item => !string.IsNullOrEmpty(item.Alias)))
         {
-            foreach (var join in AllJoins(joined))
-            {
-                Check(join.OnCondition, scopes, selectAliases: null);
-            }
+            selectAliases.Add(item.Alias!);
         }
 
+        return selectAliases;
+    }
+
+    private void CheckJoinConditions(FromNode? from, List<List<ScopeSource>> scopes)
+    {
+        if (from is null)
+        {
+            return;
+        }
+
+        foreach (var join in AllJoins(from))
+        {
+            Check(join.OnCondition, scopes, selectAliases: null);
+        }
+    }
+
+    private void CheckSelectClauses(SelectNode select, List<List<ScopeSource>> scopes, HashSet<string> selectAliases)
+    {
         Check(select.Where?.Condition, scopes, selectAliases);
         if (select.GroupBy is { } groupBy)
         {
@@ -108,15 +111,14 @@ internal sealed partial class AstExecutor
         }
 
         Check(select.Having?.Condition, scopes, selectAliases);
-        if (select.OrderBy is { } orderBy)
+        if (select.OrderBy is not { } orderBy)
         {
-            foreach (var item in orderBy.Items)
-            {
-                if (item.OrdinalPosition is null)
-                {
-                    Check(item.Node ?? item.Column, scopes, selectAliases);
-                }
-            }
+            return;
+        }
+
+        foreach (var item in orderBy.Items.Where(static item => item.OrdinalPosition is null))
+        {
+            Check(item.Node ?? item.Column, scopes, selectAliases);
         }
     }
 
@@ -328,39 +330,37 @@ internal sealed partial class AstExecutor
         // Not a name: `*` (COUNT(*)), a number, a literal or an expression the parser kept as text (ORDER BY
         // LENGTH(name)). SQLite reads a double-quoted name that no source has as a string, and the CURRENT_* keywords
         // reach here as names.
-        if (!IsPlainName(name) ||
-            (doubleQuoted && string.IsNullOrEmpty(qualifier)) ||
-            SqlParser.IsCurrentTimeKeyword(name) ||
-            name.Equals("NULL", StringComparison.OrdinalIgnoreCase) ||
-            name.Equals("TRUE", StringComparison.OrdinalIgnoreCase) ||
-            name.Equals("FALSE", StringComparison.OrdinalIgnoreCase) ||
-            name.Equals("rowid", StringComparison.OrdinalIgnoreCase) ||
-            name.Equals("oid", StringComparison.OrdinalIgnoreCase) ||
-            name.Equals("_rowid_", StringComparison.OrdinalIgnoreCase) ||
-            name.Equals(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase))
+        if (!IsPlainName(name) || (doubleQuoted && string.IsNullOrEmpty(qualifier)) || IsAlwaysKnown(name))
         {
             return true;
         }
 
-        foreach (var scope in scopes)
+        foreach (var source in scopes.SelectMany(static scope => scope))
         {
-            foreach (var source in scope)
+            if (string.IsNullOrEmpty(qualifier))
             {
-                if (string.IsNullOrEmpty(qualifier))
+                if (source.Has(name))
                 {
-                    if (source.Has(name))
-                    {
-                        return true;
-                    }
+                    return true;
                 }
-                else if (qualifier.Equals(source.Alias ?? source.Name, StringComparison.OrdinalIgnoreCase) ||
-                         qualifier.Equals(source.Name, StringComparison.OrdinalIgnoreCase))
-                {
-                    return source.Has(name);
-                }
+            }
+            else if (qualifier.Equals(source.Alias ?? source.Name, StringComparison.OrdinalIgnoreCase) ||
+                     qualifier.Equals(source.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                return source.Has(name);
             }
         }
 
         return string.IsNullOrEmpty(qualifier) && selectAliases is not null && selectAliases.Contains(name);
     }
+
+    private static bool IsAlwaysKnown(string name) =>
+        SqlParser.IsCurrentTimeKeyword(name) ||
+        name.Equals("NULL", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("TRUE", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("FALSE", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("rowid", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("oid", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("_rowid_", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase);
 }

@@ -1,4 +1,4 @@
-﻿// <copyright file="SqlScalarExpression.cs" company="MPCoreDeveloper">
+// <copyright file="SqlScalarExpression.cs" company="MPCoreDeveloper">
 // Copyright (c) 2026 MPCoreDeveloper. All rights reserved.
 // Licensed under the MIT License. See LICENSE file in the project root for full license information.
 // </copyright>
@@ -694,7 +694,7 @@ internal static class SqlScalarExpression
 
     private static string? FindUnknownColumn(Condition condition, Func<string?, string, bool> isKnown)
     {
-        foreach (var operand in condition.Operands)
+        foreach (var operand in condition.Operands())
         {
             if (FindUnknownColumn(operand, isKnown) is { } unknown)
             {
@@ -702,7 +702,7 @@ internal static class SqlScalarExpression
             }
         }
 
-        foreach (var part in condition.Parts)
+        foreach (var part in condition.Parts())
         {
             if (FindUnknownColumn(part, isKnown) is { } unknown)
             {
@@ -719,9 +719,12 @@ internal static class SqlScalarExpression
         switch (node)
         {
             case Column column:
-                return (column.DoubleQuoted && column.Qualifier is null) || isKnown(column.Qualifier, column.Name)
-                    ? null
-                    : column.Qualifier is null ? column.Name : $"{column.Qualifier}.{column.Name}";
+                if ((column.DoubleQuoted && column.Qualifier is null) || isKnown(column.Qualifier, column.Name))
+                {
+                    return null;
+                }
+
+                return column.Qualifier is null ? column.Name : $"{column.Qualifier}.{column.Name}";
             case Predicate predicate:
                 return FindUnknownColumn(predicate.Condition, isKnown);
             case Call call:
@@ -3436,10 +3439,10 @@ internal static class SqlScalarExpression
         public virtual IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() => [];
 
         /// <summary>The operands this condition reads, for <see cref="FindUnknownColumn"/>.</summary>
-        public virtual IEnumerable<Node> Operands => [];
+        public virtual IEnumerable<Node> Operands() => [];
 
         /// <summary>The conditions this one combines (AND, OR, NOT), for <see cref="FindUnknownColumn"/>.</summary>
-        public virtual IEnumerable<Condition> Parts => [];
+        public virtual IEnumerable<Condition> Parts() => [];
     }
 
     private static IEnumerable<(string? Qualifier, string Name)> NodeColumns(Node? node) =>
@@ -3450,7 +3453,7 @@ internal static class SqlScalarExpression
         public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() =>
             parts.SelectMany(static part => part.ReferencedColumns());
 
-        public override IEnumerable<Condition> Parts => parts;
+        public override IEnumerable<Condition> Parts() => parts;
 
         public override bool? Evaluate(Dictionary<string, object> row)
         {
@@ -3475,7 +3478,7 @@ internal static class SqlScalarExpression
         public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() =>
             parts.SelectMany(static part => part.ReferencedColumns());
 
-        public override IEnumerable<Condition> Parts => parts;
+        public override IEnumerable<Condition> Parts() => parts;
 
         public override bool? Evaluate(Dictionary<string, object> row)
         {
@@ -3499,7 +3502,7 @@ internal static class SqlScalarExpression
     {
         public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() => inner.ReferencedColumns();
 
-        public override IEnumerable<Condition> Parts => [inner];
+        public override IEnumerable<Condition> Parts() => [inner];
 
         public override bool? Evaluate(Dictionary<string, object> row) => !inner.Evaluate(row);
     }
@@ -3514,7 +3517,7 @@ internal static class SqlScalarExpression
         public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() =>
             NodeColumns(left).Concat(NodeColumns(right));
 
-        public override IEnumerable<Node> Operands => [left, right];
+        public override IEnumerable<Node> Operands() => [left, right];
 
         public override bool? Evaluate(Dictionary<string, object> row)
         {
@@ -3546,7 +3549,7 @@ internal static class SqlScalarExpression
         public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() =>
             NodeColumns(left).Concat(NodeColumns(right));
 
-        public override IEnumerable<Node> Operands => [left, right];
+        public override IEnumerable<Node> Operands() => [left, right];
 
         public override bool? Evaluate(Dictionary<string, object> row)
         {
@@ -3569,7 +3572,7 @@ internal static class SqlScalarExpression
     {
         public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() => NodeColumns(operand);
 
-        public override IEnumerable<Node> Operands => [operand];
+        public override IEnumerable<Node> Operands() => [operand];
 
         public override bool? Evaluate(Dictionary<string, object> row)
         {
@@ -3593,7 +3596,7 @@ internal static class SqlScalarExpression
         public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() =>
             NodeColumns(left).Concat(NodeColumns(right));
 
-        public override IEnumerable<Node> Operands => [left, right];
+        public override IEnumerable<Node> Operands() => [left, right];
 
         public override bool? Evaluate(Dictionary<string, object> row)
         {
@@ -3612,7 +3615,7 @@ internal static class SqlScalarExpression
         public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() =>
             NodeColumns(value).Concat(NodeColumns(pattern)).Concat(NodeColumns(escape));
 
-        public override IEnumerable<Node> Operands => escape is null ? [value, pattern] : [value, pattern, escape];
+        public override IEnumerable<Node> Operands() => escape is null ? [value, pattern] : [value, pattern, escape];
 
         public override bool? Evaluate(Dictionary<string, object> row)
         {
@@ -3644,7 +3647,7 @@ internal static class SqlScalarExpression
         public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() =>
             NodeColumns(value).Concat(items.SelectMany(NodeColumns));
 
-        public override IEnumerable<Node> Operands => [value, .. items];
+        public override IEnumerable<Node> Operands() => [value, .. items];
 
         public override bool? Evaluate(Dictionary<string, object> row)
         {
@@ -3683,7 +3686,7 @@ internal static class SqlScalarExpression
         public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() =>
             NodeColumns(value).Concat(NodeColumns(low)).Concat(NodeColumns(high));
 
-        public override IEnumerable<Node> Operands => [value, low, high];
+        public override IEnumerable<Node> Operands() => [value, low, high];
 
         public override bool? Evaluate(Dictionary<string, object> row)
         {
@@ -3730,7 +3733,7 @@ internal static class SqlScalarExpression
     {
         public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() => NodeColumns(expression);
 
-        public override IEnumerable<Node> Operands => [expression];
+        public override IEnumerable<Node> Operands() => [expression];
 
         public override bool? Evaluate(Dictionary<string, object> row) => IsTrue(Eval(expression, row));
     }
