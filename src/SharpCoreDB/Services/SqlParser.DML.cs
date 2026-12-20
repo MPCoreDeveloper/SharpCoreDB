@@ -268,6 +268,7 @@ public partial class SqlParser
         SelectNode select => executor.ExecuteSelect(select),
         SetOperationNode setOperation => executor.ExecuteSetOperation(setOperation),
         WithNode with => executor.ExecuteWith(with),
+        ValuesNode values => executor.ExecuteValues(values),
         _ => throw new SqlSyntaxException(
             $"Cannot parse SQL statement: expected a query, got a {node.GetType().Name}.", string.Empty),
     };
@@ -287,7 +288,8 @@ public partial class SqlParser
         if (parts.Length == 0)
             throw new InvalidOperationException("SQL statement is empty");
 
-        if (IsParenthesizedQuery(sql))
+        if (IsParenthesizedQuery(sql) ||
+            parts[0].TrimEnd(';').Equals(SqlConstants.VALUES, StringComparison.OrdinalIgnoreCase))
         {
             _ = ExecuteQueryInternal(sql, parts, noEncrypt, wal: wal);
             return;
@@ -465,12 +467,14 @@ public partial class SqlParser
     /// <summary>Executes a statement that starts with a parenthesized query expression, when it is one.</summary>
     private bool TryExecuteParenthesizedQuery(
         string sql,
+        string[] parts,
         bool noEncrypt,
         Dictionary<string, object?>? parameters,
         out List<Dictionary<string, object>> rows)
     {
         rows = [];
-        if (!IsParenthesizedQuery(sql))
+        if (!IsParenthesizedQuery(sql) &&
+            !parts[0].TrimEnd(';').Equals(SqlConstants.VALUES, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
@@ -497,7 +501,7 @@ public partial class SqlParser
 
         // A parenthesized query expression — `(SELECT …) UNION ALL (SELECT …)` — is read by the AST parser and executor;
         // the legacy paths expect the first token to be SELECT.
-        if (TryExecuteParenthesizedQuery(sql, noEncrypt, parameters, out var parenthesizedRows))
+        if (TryExecuteParenthesizedQuery(sql, parts, noEncrypt, parameters, out var parenthesizedRows))
         {
             return parenthesizedRows;
         }
@@ -1464,7 +1468,7 @@ public partial class SqlParser
     /// The legacy path read the keyword <c>FROM</c> inside the call as the table clause; the AST parser reads them.
     /// </summary>
     private static readonly Regex AnsiKeywordSyntaxPattern = new(
-        @"\bSUBSTRING\s*\([^)]*\bFROM\b|\bTRIM\s*\([^)]*\bFROM\b|\bPOSITION\s*\([^)]*\bIN\b|\bEXTRACT\s*\(\s*\w+\s+FROM\b|\bIS\s+(?:NOT\s+)?DISTINCT\s+FROM\b|\b(?:DATE|TIME|TIMESTAMP|INTERVAL)\s*'|(?<![A-Za-z0-9_'])[NX]'",
+        @"\bSUBSTRING\s*\([^)]*\bFROM\b|\bTRIM\s*\([^)]*\bFROM\b|\bPOSITION\s*\([^)]*\bIN\b|\bEXTRACT\s*\(\s*\w+\s+FROM\b|\bIS\s+(?:NOT\s+)?DISTINCT\s+FROM\b|\b(?:DATE|TIME|TIMESTAMP|INTERVAL)\s*'|(?<![A-Za-z0-9_'])[NX]'|\(\s*VALUES\b|\bLATERAL\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
 
@@ -5862,6 +5866,24 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     private void CollectKnownSource(FromNode source, List<KnownSource> sources, ref bool unverifiable)
     {
         var alias = string.IsNullOrWhiteSpace(source.Alias) ? source.TableName : source.Alias;
+        if (source.ColumnAliases.Count > 0)
+        {
+            sources.Add(new KnownSource(
+                alias,
+                source.TableName,
+                new HashSet<string>(source.ColumnAliases, StringComparer.OrdinalIgnoreCase)));
+            return;
+        }
+
+        if (source.ValuesSubquery is { } values)
+        {
+            sources.Add(new KnownSource(
+                alias,
+                source.TableName,
+                new HashSet<string>(AstExecutor.ValuesColumnNames(values, null), StringComparer.OrdinalIgnoreCase)));
+            return;
+        }
+
         if (source.Subquery is { } subquery)
         {
             if (!TryReadSubqueryColumns(subquery, out var subqueryColumns))
@@ -6052,7 +6074,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
         // Window functions read the rows the WHERE kept, before ORDER BY, DISTINCT and LIMIT.
         sourceRows = ApplyWindowFunctions(sourceRows, selectNode);
-        sourceRows = ApplyOrderBy(sourceRows, selectNode.OrderBy, keyFor: item => AliasOrderKey(item, selectNode.Columns));
+        sourceRows = ApplyOrderBy(sourceRows, selectNode.OrderBy, keyFor: item => AliasOrderKey(item, selectNode.Columns, selectNode.From));
 
         // SELECT DISTINCT compares the projected rows: the source rows were compared whole, so SELECT DISTINCT aid FROM b
         // kept a row for every (aid, v) pair. The rows are sorted first, so the first of each set of duplicates is kept in
@@ -6078,7 +6100,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             Func<OrderByItem, Func<Dictionary<string, object>, object?>?>? keyFor = null;
             if (!rowsAreProjected)
             {
-                keyFor = item => AliasOrderKey(item, selectNode.Columns);
+                keyFor = item => AliasOrderKey(item, selectNode.Columns, selectNode.From);
             }
 
             keys = OrderKeySelectors(selectNode.OrderBy, rowsAreProjected, keyFor);
@@ -6184,6 +6206,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     {
         SelectNode select => ExecuteSelect(select, outerRow),
         SetOperationNode setOperation => ExecuteSetOperation(setOperation, outerRow),
+        ValuesNode values => ExecuteValues(values, outerRow),
         _ => throw new InvalidOperationException($"A {query.GetType().Name} is not a query."),
     };
 
@@ -6495,17 +6518,37 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         string.IsNullOrWhiteSpace(source.Alias) ? source.TableName : source.Alias;
 
     /// <summary>A source's declared columns for <see cref="StarSources"/>: a table's, a CTE's, or a derived table's select list.</summary>
-    private IReadOnlyList<string>? StarSourceColumns(FromNode source) => source switch
+    private IReadOnlyList<string>? StarSourceColumns(FromNode source)
     {
-        { CompoundSubquery: not null } => null,
-        { WithSubquery: not null } => null,
-        { Subquery: { } subquery } when !subquery.Columns.Exists(static c => c.IsWildcard) =>
-            subquery.Columns.ConvertAll(static c => c.Alias ?? c.Name),
-        { Subquery: not null } => null,
-        _ when _commonTables.TryGetValue(source.TableName, out var cte) => cte.Columns,
-        _ when _tables.TryGetValue(source.TableName, out var table) => table.Columns,
-        _ => null,
-    };
+        if (source.ColumnAliases.Count > 0)
+        {
+            return source.ColumnAliases;
+        }
+
+        if (source.ValuesSubquery is { } values)
+        {
+            return AstExecutor.ValuesColumnNames(values, null);
+        }
+
+        if (source.CompoundSubquery is not null || source.WithSubquery is not null)
+        {
+            return null;
+        }
+
+        if (source.Subquery is { } subquery)
+        {
+            return subquery.Columns.Exists(static c => c.IsWildcard)
+                ? null
+                : subquery.Columns.ConvertAll(static c => c.Alias ?? c.Name);
+        }
+
+        if (_commonTables.TryGetValue(source.TableName, out var cte))
+        {
+            return cte.Columns;
+        }
+
+        return _tables.TryGetValue(source.TableName, out var table) ? table.Columns : null;
+    }
 
     /// <summary>A joined row's columns for <c>SELECT *</c>: each source's columns, keyed alias.column, the row id left out.</summary>
     private static Dictionary<string, object> ProjectStarOverSources(
@@ -6708,27 +6751,42 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         if (from.CompoundSubquery is not null)
         {
             // A set operation as the source (a subquery that is one): its combined rows, under the first arm's names.
-            result = ExecuteSetOperation(from.CompoundSubquery, outerRow);
-            leftAliasForTemplate = string.Empty;
-            leftNameForTemplate = string.Empty;
-            leftDeclaredColumns = result.Count > 0 ? [.. result[0].Keys] : [];
+            var rows = RenameDerivedColumns(ExecuteSetOperation(from.CompoundSubquery, outerRow), from.ColumnAliases);
+            var alias = string.IsNullOrWhiteSpace(from.Alias) ? null : from.Alias;
+            result = alias is null ? rows : QualifyDerivedRows(rows, alias);
+            leftAliasForTemplate = alias ?? string.Empty;
+            leftNameForTemplate = leftAliasForTemplate;
+            leftDeclaredColumns = from.ColumnAliases.Count > 0
+                ? [.. from.ColumnAliases]
+                : result.Count > 0 ? [.. result[0].Keys] : [];
         }
         else if (from.WithSubquery is not null)
         {
             // A WITH clause inside a derived table: its CTEs are in scope for its own query (shadowing an enclosing CTE
             // of the same name only within it) and its outer query gives the rows.
-            var rows = ExecuteWithSubquery(from.WithSubquery, outerRow);
+            var rows = RenameDerivedColumns(ExecuteWithSubquery(from.WithSubquery, outerRow), from.ColumnAliases);
             var alias = string.IsNullOrWhiteSpace(from.Alias) ? null : from.Alias;
             result = alias is null ? rows : QualifyDerivedRows(rows, alias);
             leftAliasForTemplate = alias ?? string.Empty;
             leftNameForTemplate = leftAliasForTemplate;
-            leftDeclaredColumns = rows.Count > 0
-                ? [.. rows[0].Keys.Where(static key => !key.Contains('.', StringComparison.Ordinal))]
-                : [];
+            leftDeclaredColumns = from.ColumnAliases.Count > 0
+                ? [.. from.ColumnAliases]
+                : rows.Count > 0
+                    ? [.. rows[0].Keys.Where(static key => !key.Contains('.', StringComparison.Ordinal))]
+                    : [];
+        }
+        else if (from.ValuesSubquery is not null)
+        {
+            var rows = RenameDerivedColumns(ExecuteValues(from.ValuesSubquery, outerRow), from.ColumnAliases);
+            var alias = string.IsNullOrWhiteSpace(from.Alias) ? null : from.Alias;
+            result = alias is null ? rows : QualifyDerivedRows(rows, alias);
+            leftAliasForTemplate = alias ?? string.Empty;
+            leftNameForTemplate = leftAliasForTemplate;
+            leftDeclaredColumns = AstExecutor.ValuesColumnNames(from.ValuesSubquery, from.ColumnAliases);
         }
         else if (from.Subquery is not null)
         {
-            var rows = ExecuteSelect(from.Subquery);
+            var rows = RenameDerivedColumns(ExecuteSelect(from.Subquery), from.ColumnAliases);
             var alias = string.IsNullOrWhiteSpace(from.Alias) ? null : from.Alias;
 
             // A derived table re-qualifies its own output with its alias, so a qualified reference is an exact key.
@@ -6738,7 +6796,9 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             // `FROM (SELECT …) c0 LEFT JOIN t v` answered with the derived columns only and `v.*` resolved to nothing.
             leftAliasForTemplate = alias ?? string.Empty;
             leftNameForTemplate = leftAliasForTemplate;
-            leftDeclaredColumns = [.. from.Subquery.Columns.Select(static c => c.Alias ?? c.Name)];
+            leftDeclaredColumns = from.ColumnAliases.Count > 0
+                ? [.. from.ColumnAliases]
+                : [.. from.Subquery.Columns.Select(static c => c.Alias ?? c.Name)];
         }
         else if (_commonTables.TryGetValue(from.TableName, out var commonTable))
         {
@@ -6816,6 +6876,14 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         // Process JOINs parsed by EnhancedSqlParser
         foreach (var join in from.Joins)
         {
+            if (join.IsLateral)
+            {
+                var lateralAlias = string.IsNullOrWhiteSpace(join.Table.Alias) ? join.Table.TableName : join.Table.Alias;
+                result = ExecuteLateralJoin(result, join, outerRow);
+                joinedSources?.Add((lateralAlias, LateralColumns(join.Table)));
+                continue;
+            }
+
             var rightSource = ResolveJoinRightSource(join.Table, outerRow, needsJoinColumns);
             var rightRows = rightSource.Rows;
             var rightAlias = rightSource.Alias;
@@ -6876,23 +6944,27 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     {
         if (source.Subquery is not null)
         {
-            var rows = ExecuteSelect(source.Subquery);
-            List<string> declared = source.Subquery.Columns.Any(static c => c.IsWildcard)
-                ? []
-                : source.Subquery.Columns.ConvertAll(static c => c.Alias ?? c.Name);
-            return BuildDerivedJoinSource(source.Alias, rows, declared, includeColumns);
+            var rows = RenameDerivedColumns(ExecuteSelect(source.Subquery), source.ColumnAliases);
+            return BuildDerivedJoinSource(source.Alias, rows, DeclaredDerivedColumns(source), includeColumns);
+        }
+
+        if (source.ValuesSubquery is not null)
+        {
+            var rows = RenameDerivedColumns(ExecuteValues(source.ValuesSubquery, outerRow), source.ColumnAliases);
+            return BuildDerivedJoinSource(
+                source.Alias, rows, AstExecutor.ValuesColumnNames(source.ValuesSubquery, source.ColumnAliases), includeColumns);
         }
 
         if (source.WithSubquery is not null)
         {
-            return BuildDerivedJoinSource(
-                source.Alias, ExecuteWithSubquery(source.WithSubquery, outerRow), [], includeColumns);
+            var rows = RenameDerivedColumns(ExecuteWithSubquery(source.WithSubquery, outerRow), source.ColumnAliases);
+            return BuildDerivedJoinSource(source.Alias, rows, DeclaredDerivedColumns(source), includeColumns);
         }
 
         if (source.CompoundSubquery is not null)
         {
-            return BuildDerivedJoinSource(
-                source.Alias, ExecuteSetOperation(source.CompoundSubquery, outerRow), [], includeColumns);
+            var rows = RenameDerivedColumns(ExecuteSetOperation(source.CompoundSubquery, outerRow), source.ColumnAliases);
+            return BuildDerivedJoinSource(source.Alias, rows, DeclaredDerivedColumns(source), includeColumns);
         }
 
         var tableName = source.TableName;
@@ -6939,6 +7011,117 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
         var template = BuildNullTemplateFor(qualified, alias ?? string.Empty, alias ?? string.Empty, columns);
         return new JoinRightSource(qualified, template, includeColumns ? columns : null, alias ?? string.Empty);
+    }
+
+    /// <summary>Renames a derived table's rows by position to its <c>AS t(x, y)</c> column aliases.</summary>
+    private static List<Dictionary<string, object>> RenameDerivedColumns(
+        List<Dictionary<string, object>> rows, IReadOnlyList<string> aliases)
+    {
+        if (aliases.Count == 0)
+        {
+            return rows;
+        }
+
+        return [.. rows.Select(row =>
+        {
+            var renamed = new Dictionary<string, object>(aliases.Count, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < aliases.Count; i++)
+            {
+                renamed[aliases[i]] = i < row.Count ? row.ElementAt(i).Value : DBNull.Value;
+            }
+
+            return renamed;
+        })];
+    }
+
+    /// <summary>The declared output columns of a derived table: alias list, VALUES names, or the subquery's select list.</summary>
+    private static List<string> DeclaredDerivedColumns(FromNode source)
+    {
+        if (source.ColumnAliases.Count > 0)
+        {
+            return [.. source.ColumnAliases];
+        }
+
+        if (source.ValuesSubquery is { } values)
+        {
+            return AstExecutor.ValuesColumnNames(values, null);
+        }
+
+        if (source.Subquery is { } subquery && !subquery.Columns.Exists(static c => c.IsWildcard))
+        {
+            return subquery.Columns.ConvertAll(static c => c.Alias ?? c.Name);
+        }
+
+        return [];
+    }
+
+    /// <summary>The columns a <c>LATERAL</c> right source declares, for a following NATURAL/USING join.</summary>
+    private static IReadOnlyList<string> LateralColumns(FromNode source) => DeclaredDerivedColumns(source);
+
+    /// <summary>
+    /// Executes a <c>LATERAL</c> join: the right-hand subquery/values source is evaluated per left row with that row
+    /// as its outer row, then merged, ON-filtered and (for LEFT) null-extended like a normal join.
+    /// </summary>
+    private List<Dictionary<string, object>> ExecuteLateralJoin(
+        List<Dictionary<string, object>> left, JoinNode join, Dictionary<string, object>? outerRow)
+    {
+        var source = join.Table;
+        var alias = string.IsNullOrWhiteSpace(source.Alias) ? source.TableName : source.Alias;
+        var output = new List<Dictionary<string, object>>();
+        foreach (var leftRow in left)
+        {
+            var context = outerRow is null ? leftRow : MergeRows(outerRow, leftRow);
+            var (rightRows, declared) = ResolveLateralRows(source, context);
+            var qualified = alias.Length > 0 ? QualifyDerivedRows(rightRows, alias) : rightRows;
+            bool matched = false;
+            foreach (var rightRow in qualified)
+            {
+                var merged = MergeRows(leftRow, rightRow);
+                if (join.OnCondition is null || EvaluateCondition(join.OnCondition, merged))
+                {
+                    output.Add(merged);
+                    matched = true;
+                }
+            }
+
+            if (!matched && join.Type is JoinNode.JoinType.Left)
+            {
+                var template = BuildNullTemplateFor([], alias, alias, declared);
+                output.Add(MergeRows(leftRow, template.ToDictionary(static kv => kv.Key, static _ => (object)DBNull.Value)));
+            }
+        }
+
+        return output;
+    }
+
+    private (List<Dictionary<string, object>> Rows, IReadOnlyList<string> Declared) ResolveLateralRows(
+        FromNode source, Dictionary<string, object> context)
+    {
+        if (source.Subquery is not null)
+        {
+            return (RenameDerivedColumns(ExecuteSelect(source.Subquery, context), source.ColumnAliases),
+                DeclaredDerivedColumns(source));
+        }
+
+        if (source.ValuesSubquery is not null)
+        {
+            return (RenameDerivedColumns(ExecuteValues(source.ValuesSubquery, context), source.ColumnAliases),
+                AstExecutor.ValuesColumnNames(source.ValuesSubquery, source.ColumnAliases));
+        }
+
+        if (source.WithSubquery is not null)
+        {
+            return (RenameDerivedColumns(ExecuteWithSubquery(source.WithSubquery, context), source.ColumnAliases),
+                DeclaredDerivedColumns(source));
+        }
+
+        if (source.CompoundSubquery is not null)
+        {
+            return (RenameDerivedColumns(ExecuteSetOperation(source.CompoundSubquery, context), source.ColumnAliases),
+                DeclaredDerivedColumns(source));
+        }
+
+        return ([], []);
     }
 
     /// <summary>
@@ -7697,18 +7880,21 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             // over one returned each column twice (`t.name, name, t.kind, kind`) — issue #685 row 6. Project the derived
             // table's own output columns instead. A derived table with joins keeps the row as-is: `*` there legitimately
             // spans every joined table.
-            if (from is { Subquery: not null, Joins.Count: 0 }
-                && from.Subquery.Columns.Count > 0
-                && !from.Subquery.Columns.Any(static c => c.IsWildcard))
+            if (from is { Joins.Count: 0 } &&
+                (from.ColumnAliases.Count > 0 ||
+                 (from.Subquery is not null && from.Subquery.Columns.Count > 0 &&
+                  !from.Subquery.Columns.Any(static c => c.IsWildcard))))
             {
                 // A repeated name is the derived table's `name:1`, `name:2` (ProjectionKeyNameNormalizer.AddColumn): read
                 // by its bare name, every repeat answered the first column's value.
+                var derivedColumnNames = from.ColumnAliases.Count > 0
+                    ? from.ColumnAliases
+                    : from.Subquery!.Columns.Select(static c => c.Alias ?? c.Name).ToList();
                 var seen = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                var derivedNames = from.Subquery.Columns.Select(c =>
+                var derivedNames = derivedColumnNames.Select(name =>
                 {
-                    var name = c.Alias ?? c.Name;
                     var occurrence = seen[name] = seen.GetValueOrDefault(name) + 1;
-                    return (Name: name, Source: occurrence == 1 ? name : string.Create(CultureInfo.InvariantCulture, $"{name}:{occurrence - 1}"));
+                    return (Name: name, Source: name);
                 }).ToList();
                 return [.. rows.Select(row =>
                 {
@@ -8305,9 +8491,40 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// source rows do not hold: the expression's value for the row. The item read a column no row has, so every row
     /// had the same key and `ORDER BY n DESC, id` sorted by id alone. A name the row holds stays the column's.
     /// </summary>
-    private Func<Dictionary<string, object>, object?>? AliasOrderKey(OrderByItem item, List<ColumnNode> columns)
+    private Func<Dictionary<string, object>, object?>? AliasOrderKey(
+        OrderByItem item, List<ColumnNode> columns, FromNode? from = null)
     {
-        if (item.Expression is not null || item.OrdinalPosition is not null || !string.IsNullOrWhiteSpace(item.Column.TableAlias) ||
+        if (item.OrdinalPosition is int position && position >= 1)
+        {
+            if (columns.Count > 0 && !columns.Any(static c => c.IsWildcard) && position <= columns.Count)
+            {
+                var column = columns[position - 1];
+                if (column.Expression is not null)
+                {
+                    return row => EvaluateExpression(column.Expression, row);
+                }
+
+                var sourceName = string.IsNullOrWhiteSpace(column.Name) ? column.Alias : column.Name;
+                if (!string.IsNullOrWhiteSpace(sourceName))
+                {
+                    return row => GetValue(row, new ColumnReferenceNode
+                    {
+                        TableAlias = column.TableAlias,
+                        ColumnName = sourceName,
+                    });
+                }
+            }
+
+            if (from is not null && WildcardOutputNames(from) is { } names && position <= names.Count)
+            {
+                var ordinalName = names[position - 1];
+                return row => GetValue(row, new ColumnReferenceNode { ColumnName = ordinalName });
+            }
+
+            return null;
+        }
+
+        if (item.Expression is not null || !string.IsNullOrWhiteSpace(item.Column.TableAlias) ||
             columns.Find(c => c.Expression is not null &&
                               string.Equals(c.Alias, item.Column.ColumnName, StringComparison.OrdinalIgnoreCase)) is not { } aliased)
         {
@@ -8316,6 +8533,34 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
         var name = item.Column.ColumnName;
         return row => SqlParser.RowHasKey(row, name) ? GetValue(row, item.Column) : EvaluateExpression(aliased.Expression!, row);
+    }
+
+    /// <summary>The output column names of a wildcard source, for ORDER BY ordinal positions over source rows.</summary>
+    private IReadOnlyList<string>? WildcardOutputNames(FromNode from)
+    {
+        if (from.ColumnAliases.Count > 0)
+        {
+            return from.ColumnAliases;
+        }
+
+        if (from.ValuesSubquery is { } values)
+        {
+            return AstExecutor.ValuesColumnNames(values, null);
+        }
+
+        if (from.Subquery is { } subquery)
+        {
+            return subquery.Columns.Any(static c => c.IsWildcard)
+                ? null
+                : subquery.Columns.ConvertAll(static c => c.Alias ?? c.Name);
+        }
+
+        if (_commonTables.TryGetValue(from.TableName, out var commonTable))
+        {
+            return commonTable.Columns;
+        }
+
+        return _tables.TryGetValue(from.TableName, out var table) ? table.Columns : null;
     }
 
     /// <summary>The sort key of an ORDER BY item: its expression's value (<c>LENGTH(name)</c>), else the column's.</summary>

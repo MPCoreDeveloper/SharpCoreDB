@@ -777,8 +777,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // DELETE … RETURNING with a subquery took this branch only because the subquery's text held SELECT;
         // `INSERT OR REPLACE … VALUES (…) RETURNING …` has no SELECT and was refused as "Query not supported in
         // single-file mode".
+        var trimmedSql = sqlSpan.TrimStart();
         if (sqlSpan.Contains("SELECT", StringComparison.OrdinalIgnoreCase) ||
-            sqlSpan.Contains("RETURNING", StringComparison.OrdinalIgnoreCase))
+            sqlSpan.Contains("RETURNING", StringComparison.OrdinalIgnoreCase) ||
+            trimmedSql.StartsWith("VALUES", StringComparison.OrdinalIgnoreCase) ||
+            trimmedSql.StartsWith('('))
         {
             // Issue #674: a named-parameter SELECT travels as its TEMPLATE plus the dictionary — the parser resolves the
             // parameters by name and binds only for the shapes that still need it (a JOIN, a subquery, `?`,

@@ -55,6 +55,7 @@ public partial class EnhancedSqlParser(ISqlDialect? dialect = null)
                 : keyword?.ToUpperInvariant() switch
             {
                 "SELECT" => ParseSelectOrSetOperation(),
+                "VALUES" => ParseValuesNode(),
                 "WITH" => ParseWithCte(),
                 "INSERT" => ParseInsert(),
                 "UPDATE" => ParseUpdate(),
@@ -167,7 +168,7 @@ public partial class EnhancedSqlParser(ISqlDialect? dialect = null)
             "ON", "NATURAL", "USING", "GROUP", "BY", "HAVING", "ORDER", "LIMIT", "OFFSET",
             "GRAPH_RAG", "WITH", "SCORE", "CONTEXT", "TOP_K",
             "OPTIONALLY", "SOME", "NONE",
-            "UNION", "INTERSECT", "EXCEPT", "FETCH", "FIRST", "NEXT", "ROW", "ROWS", "ONLY", "TIES",
+            "UNION", "INTERSECT", "EXCEPT", "FETCH", "FIRST", "NEXT", "ROW", "ROWS", "ONLY", "TIES", "LATERAL",
             "RETURNING", "RECURSIVE", "SAVEPOINT", "RELEASE", "ROLLBACK",
             "BEGIN", "IMMEDIATE", "EXCLUSIVE", "EXPLAIN",
             // FROM a WINDOW w AS (…): read as the table's alias, the WINDOW clause was refused.

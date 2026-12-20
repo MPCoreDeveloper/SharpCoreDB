@@ -139,7 +139,19 @@ internal sealed partial class AstExecutor
     {
         if (from.Subquery is { } derived)
         {
-            sources.Add(new ScopeSource(from.Alias ?? from.TableName, from.Alias, DerivedColumns(derived)));
+            IReadOnlyList<string>? derivedColumns = from.ColumnAliases.Count > 0
+                ? from.ColumnAliases
+                : DerivedColumns(derived);
+            sources.Add(new ScopeSource(from.Alias ?? from.TableName, from.Alias, derivedColumns));
+            return;
+        }
+
+        if (from.ValuesSubquery is { } values)
+        {
+            sources.Add(new ScopeSource(
+                from.Alias ?? from.TableName,
+                from.Alias,
+                ValuesColumnNames(values, from.ColumnAliases)));
             return;
         }
 

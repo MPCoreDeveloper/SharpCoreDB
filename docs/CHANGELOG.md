@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ANSI SQL Phase 2b: VALUES, derived-table column alias lists and LATERAL joins (issue #789).**
+  - Standalone `VALUES (1, 'a'), (2, 'b')` query expressions return rows named `column1`, `column2`, … and evaluate
+    arbitrary expressions per item; `(VALUES …) AS t(x, y)` works as a derived table in FROM and JOIN sources.
+  - Derived tables accept column alias lists (`FROM (SELECT …) AS t(x, y)`, `FROM (VALUES …) AS t(x, y)`), renaming
+    the projection/star column names and scoping WHERE/JOIN validation to the aliases.
+  - `CROSS JOIN LATERAL (…)` / `JOIN LATERAL (…)` / `LEFT JOIN LATERAL (…)` evaluate the right-hand subquery or
+    VALUES derived table per left row with that row as the outer scope; correlated references, derived aliases and
+    unmatched LEFT null extension are supported.
+  - `AnsiPhase2bTests`: 14 statements on directory and single-file storage; related suites 485/485.
 - **ANSI SQL Phase 2a: standard paging, multiset set operations and parenthesized query expressions (issue #789).**
   - Standard paging `OFFSET n ROW[S]` and `FETCH FIRST|NEXT [n] ROW[S] ONLY|WITH TIES` is parsed and executed on
     single SELECTs and compound queries; `ORDER BY … NULLS FIRST|LAST` is now read by the AST path too, and

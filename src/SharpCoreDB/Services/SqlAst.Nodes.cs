@@ -230,6 +230,16 @@ public class FromNode : SqlNode
     /// </summary>
     public WithNode? WithSubquery { get; set; }
 
+    /// <summary>
+    /// Gets or sets a <c>(VALUES …)</c> derived table source.
+    /// </summary>
+    public ValuesNode? ValuesSubquery { get; set; }
+
+    /// <summary>
+    /// Gets the derived table's column aliases from <c>AS t(x, y)</c>, or an empty list when none were written.
+    /// </summary>
+    public List<string> ColumnAliases { get; } = [];
+
     /// <inheritdoc/>
     public override TResult Accept<TResult>(ISqlVisitor<TResult> visitor) => visitor.VisitFrom(this);
 }
@@ -282,6 +292,12 @@ public class JoinNode : SqlNode
     /// equality, with no ON or USING clause.
     /// </summary>
     public bool IsNatural { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the right source is <c>LATERAL</c>: its subquery is evaluated for each
+    /// left row and may reference the left row's columns.
+    /// </summary>
+    public bool IsLateral { get; set; }
 
     /// <summary>
     /// Gets or sets the columns a USING clause names: each must exist on both sides and is matched for equality.
@@ -664,6 +680,20 @@ public enum SetOperationType
 
     /// <summary>EXCEPT ALL — multiset difference (left multiplicity minus right multiplicity).</summary>
     ExceptAll,
+}
+
+/// <summary>
+/// Represents a standalone <c>VALUES (…), (…)</c> query expression: its rows are evaluated expressions and its column
+/// names are the first row's <c>column1</c>… defaults unless a derived table supplies an alias column list.
+/// </summary>
+public class ValuesNode : SqlNode
+{
+    /// <summary>Gets the rows of the VALUES expression; every row has the same width.</summary>
+    public List<List<ExpressionNode>> Rows { get; } = [];
+
+    /// <inheritdoc/>
+    public override TResult Accept<TResult>(ISqlVisitor<TResult> visitor)
+        => throw new NotSupportedException("VALUES does not participate in SQL visitor traversal directly.");
 }
 
 /// <summary>
