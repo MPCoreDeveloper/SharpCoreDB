@@ -16,6 +16,9 @@ using System.Text.RegularExpressions;
 /// </summary>
 public partial class SqlParser
 {
+    /// <summary>The <c>EXISTS</c> keyword of DDL clauses, as one literal.</summary>
+    private const string ExistsKeyword = "EXISTS";
+
     /// <summary>
     /// Executes CREATE TABLE statement with optional IF NOT EXISTS and STORAGE clause.
     /// Syntax: CREATE TABLE [IF NOT EXISTS] name (columns...) [STORAGE = COLUMNAR|PAGE_BASED]
@@ -35,7 +38,7 @@ public partial class SqlParser
         // token. The whitespace-split token cut a quoted name at its first space and registered the fragment as the
         // table name (or failed validation), so CREATE TABLE and every later statement disagreed about the name
         // (issue #778). IF NOT EXISTS is read by the same scan.
-        if (!TryReadDdlObjectName(sql, ["CREATE", "TABLE"], ["IF", "NOT", "EXISTS"], out var tableName, out bool ifNotExists))
+        if (!TryReadDdlObjectName(sql, [SqlConstants.CREATE, SqlConstants.TABLE], ["IF", "NOT", ExistsKeyword], out var tableName, out bool ifNotExists))
         {
             throw new InvalidOperationException($"Invalid CREATE TABLE syntax: {sql}");
         }
@@ -53,6 +56,15 @@ public partial class SqlParser
             }
 
             throw new InvalidOperationException($"Table '{tableName}' already exists.");
+        }
+
+        // CREATE TABLE name AS SELECT … (CTAS): the query supplies the column names and row values; the result columns
+        // infer the column types. It reached the column-list path with no parentheses and crashed on the substring.
+        if (TryReadCreateTableAsSelect(sql, out _, out _, out var ctasSelect))
+        {
+            ExecuteCreateTableAsSelect(tableName, ctasSelect);
+            wal?.Log(sql);
+            return;
         }
 
         var colsStart = sql.IndexOf('(');
@@ -540,6 +552,174 @@ public partial class SqlParser
         return -1;
     }
 
+    /// <summary>Whether the statement is <c>CREATE TABLE name AS SELECT …</c> and returns its name, flag and query text.</summary>
+    internal static bool TryReadCreateTableAsSelect(
+        string sql, out string tableName, out bool ifNotExists, out string selectSql)
+    {
+        tableName = string.Empty;
+        ifNotExists = false;
+        selectSql = string.Empty;
+        var text = sql.AsSpan();
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, SqlConstants.CREATE, out int cursor) ||
+            !SqlIdentifierScanner.TrySkipKeyword(text, cursor, SqlConstants.TABLE, out cursor))
+        {
+            return false;
+        }
+
+        if (TrySkipKeywordSequence(text, cursor, ["IF", "NOT", ExistsKeyword], out int afterIfNotExists))
+        {
+            ifNotExists = true;
+            cursor = afterIfNotExists;
+        }
+
+        if (!TryReadDdlIdentifier(text, cursor, out tableName, out int afterName) ||
+            !SqlIdentifierScanner.TrySkipKeyword(text, afterName, "AS", out int afterAs))
+        {
+            return false;
+        }
+
+        var candidate = sql[afterAs..].Trim().TrimEnd(';');
+        if (!candidate.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase) &&
+            !candidate.StartsWith("WITH", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        selectSql = candidate;
+        return true;
+    }
+
+    /// <summary>
+    /// Runs the SELECT of a CTAS, creates the table from the result's column names and inferred types, and inserts the
+    /// result rows.
+    /// </summary>
+    private void ExecuteCreateTableAsSelect(string tableName, string selectSql)
+    {
+        var rows = ExecuteQueryInternal(selectSql, SqlLiteralScanner.SplitStatement(selectSql));
+        var columnNames = rows.Count > 0 ? [.. rows[0].Keys] : DeriveSelectColumnNames(selectSql);
+        if (columnNames.Count == 0)
+        {
+            throw new InvalidOperationException($"CREATE TABLE '{tableName}' AS SELECT has no columns to create.");
+        }
+
+        var definitions = columnNames.Select(name =>
+            $"{TableDdlGenerator.QuoteIdentifier(name)} {InferSelectColumnType(rows, name)}");
+        var createSql = $"CREATE TABLE {TableDdlGenerator.QuoteIdentifier(tableName)} ({string.Join(", ", definitions)})";
+        ExecuteCreateTable(createSql, createSql.Split(' ', StringSplitOptions.RemoveEmptyEntries), wal: null);
+        if (!tables.TryGetValue(tableName, out var table))
+        {
+            throw new InvalidOperationException($"Table {tableName} was not created.");
+        }
+
+        foreach (var row in rows)
+        {
+            var newRow = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            foreach (var columnName in columnNames)
+            {
+                if (row.TryGetValue(columnName, out var value))
+                {
+                    newRow[columnName] = value;
+                }
+            }
+
+            table.Insert(newRow);
+        }
+    }
+
+    /// <summary>The output column names of a SELECT whose result has no rows, for CTAS.</summary>
+    internal static List<string> DeriveSelectColumnNames(string selectSql)
+    {
+        var names = new List<string>();
+        if (ParseStrictWithEnhancedParser(selectSql) is SelectNode select)
+        {
+            foreach (var column in select.Columns)
+            {
+                if (column.IsWildcard)
+                {
+                    continue;
+                }
+
+                var name = string.IsNullOrWhiteSpace(column.Alias) ? column.Name : column.Alias;
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    names.Add(name);
+                }
+            }
+        }
+
+        return names;
+    }
+
+    /// <summary>Infers the column type CTAS declares from a query result's values.</summary>
+    internal static string InferSelectColumnType(List<Dictionary<string, object>> rows, string name)
+    {
+        bool sawValue = false;
+        bool sawReal = false;
+        bool sawBlob = false;
+        bool sawText = false;
+        foreach (var row in rows)
+        {
+            if (!row.TryGetValue(name, out var value) || value is null or DBNull)
+            {
+                continue;
+            }
+
+            sawValue = true;
+            switch (value)
+            {
+                case byte[]:
+                    sawBlob = true;
+                    break;
+                case bool or byte or sbyte or short or ushort or int or uint or long or ulong:
+                    break;
+                case float or double or decimal:
+                    sawReal = true;
+                    break;
+                default:
+                    sawText = true;
+                    break;
+            }
+        }
+
+        if (!sawValue || sawText)
+        {
+            return "TEXT";
+        }
+
+        if (sawBlob)
+        {
+            return "BLOB";
+        }
+
+        if (sawReal)
+        {
+            return "REAL";
+        }
+
+        return "INTEGER";
+    }
+
+    /// <summary>Executes <c>TRUNCATE TABLE name</c> by deleting every row, as SQLite's <c>DELETE FROM name</c> does.</summary>
+    private void ExecuteTruncateTable(string sql, IWAL? wal)
+    {
+        if (isReadOnly)
+        {
+            throw new ReadOnlyDatabaseException("Cannot truncate table in readonly mode");
+        }
+
+        if (!TryReadDdlObjectName(sql, ["TRUNCATE", SqlConstants.TABLE], null, out var tableName, out _))
+        {
+            throw new InvalidOperationException($"Invalid TRUNCATE TABLE syntax: {sql}");
+        }
+
+        if (!tables.ContainsKey(tableName))
+        {
+            throw new InvalidOperationException($"Table {tableName} does not exist");
+        }
+
+        ExecuteDelete($"DELETE FROM {TableDdlGenerator.QuoteIdentifier(tableName)}", wal);
+    }
+
     private static string ReadColumnName(string definition)
     {
         if (SqlIdentifierScanner.TryReadIdentifier(definition, 0, out int start, out int end))
@@ -652,7 +832,7 @@ public partial class SqlParser
         // (or a quoted name with a space) names the same object the bare spelling does, and only the bare names are
         // catalogued — the whitespace-split tokens kept the quotes (issue #778).
         var text = sql.AsSpan();
-        if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, "CREATE", out int cursor))
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, SqlConstants.CREATE, out int cursor))
         {
             throw new InvalidOperationException("CREATE INDEX requires an index name");
         }
@@ -668,7 +848,7 @@ public partial class SqlParser
             throw new InvalidOperationException("CREATE INDEX requires ON clause");
         }
 
-        var ifNotExists = TrySkipKeywordSequence(text, cursor, ["IF", "NOT", "EXISTS"], out int afterIfNotExists);
+        var ifNotExists = TrySkipKeywordSequence(text, cursor, ["IF", "NOT", ExistsKeyword], out int afterIfNotExists);
         if (ifNotExists)
         {
             cursor = afterIfNotExists;
@@ -797,7 +977,7 @@ public partial class SqlParser
         // The name is read from the statement text: a quoted identifier ("t", [t], `t`, a name with a space) is one
         // token and names the same table as its bare spelling. The whitespace-split token kept the quotes, so the
         // lookup missed — and with IF EXISTS the miss returned silently and left the table in place (issue #778).
-        if (!TryReadDdlObjectName(sql, ["DROP", "TABLE"], ["IF", "EXISTS"], out var tableName, out bool ifExists))
+        if (!TryReadDdlObjectName(sql, ["DROP", SqlConstants.TABLE], ["IF", ExistsKeyword], out var tableName, out bool ifExists))
         {
             throw new InvalidOperationException($"Invalid DROP TABLE syntax: {sql}");
         }
@@ -912,7 +1092,7 @@ public partial class SqlParser
     {
         // Read from the statement text, like DROP TABLE: "ix", [ix], `ix` and a quoted name with a space resolve the
         // same index the (bare) definition is keyed by (issue #778).
-        if (!TryReadDdlObjectName(sql, ["DROP", "INDEX"], ["IF", "EXISTS"], out var indexName, out bool ifExists))
+        if (!TryReadDdlObjectName(sql, ["DROP", "INDEX"], ["IF", ExistsKeyword], out var indexName, out bool ifExists))
         {
             throw new InvalidOperationException("DROP INDEX requires an index name");
         }
@@ -938,7 +1118,7 @@ public partial class SqlParser
     {
         var alterText = sql.AsSpan();
         if (!SqlIdentifierScanner.TrySkipKeyword(alterText, 0, "ALTER", out int alterCursor)
-            || !SqlIdentifierScanner.TrySkipKeyword(alterText, alterCursor, "TABLE", out alterCursor)
+            || !SqlIdentifierScanner.TrySkipKeyword(alterText, alterCursor, SqlConstants.TABLE, out alterCursor)
             || !TryReadDdlIdentifier(alterText, alterCursor, out var tableName, out alterCursor))
         {
             throw new InvalidOperationException(
@@ -1104,7 +1284,7 @@ public partial class SqlParser
             && SqlIdentifierScanner.TrySkipKeyword(alterText, afterDrop, "COLUMN", out int afterDropColumn))
         {
             // ALTER TABLE t DROP COLUMN [IF EXISTS] colName
-            bool fromColumn = TrySkipKeywordSequence(alterText, afterDropColumn, ["IF", "EXISTS"], out int afterDropIfExists);
+            bool fromColumn = TrySkipKeywordSequence(alterText, afterDropColumn, ["IF", ExistsKeyword], out int afterDropIfExists);
             if (!TryReadDdlIdentifier(alterText, fromColumn ? afterDropIfExists : afterDropColumn, out var colName, out _))
                 throw new InvalidOperationException($"Unsupported ALTER TABLE operation: {string.Join(" ", parts.Skip(3))}");
 
@@ -1408,7 +1588,7 @@ public partial class SqlParser
         // Expected: CREATE VECTOR INDEX idx_name ON table(column) [USING FLAT|HNSW|DISKANN[(params)]]
         // Identifiers are read from the statement text and unquoted, like CREATE INDEX (issue #778).
         var text = sql.AsSpan();
-        if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, "CREATE", out int cursor)
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, SqlConstants.CREATE, out int cursor)
             || !SqlIdentifierScanner.TrySkipKeyword(text, cursor, "VECTOR", out cursor)
             || !SqlIdentifierScanner.TrySkipKeyword(text, cursor, "INDEX", out cursor)
             || !TryReadDdlIdentifier(text, cursor, out var indexName, out cursor)
