@@ -86,52 +86,68 @@ public sealed class SharpCoreDBModelCustomizer(ModelCustomizerDependencies depen
     {
         foreach (var entityType in modelBuilder.Model.GetEntityTypes())
         {
-            IMutableProperty? start = null;
-            IMutableProperty? end = null;
-            foreach (var property in entityType.GetProperties())
-            {
-                switch (property.FindAnnotation(SharpCoreDBTemporalPropertyExtensions.PeriodAnnotation)?.Value as string)
-                {
-                    case SharpCoreDBTemporalPropertyExtensions.PeriodStart:
-                        start = property;
-                        break;
-                    case SharpCoreDBTemporalPropertyExtensions.PeriodEnd:
-                        end = property;
-                        break;
-                }
-            }
-
+            var (start, end) = FindPeriodProperties(entityType);
             if (start is null && end is null)
             {
                 continue;
             }
 
-            if (start is null || end is null)
-            {
-                throw new InvalidOperationException(
-                    $"The temporal entity '{entityType.DisplayName()}' must map both period columns: call " +
-                    "HasPeriodStart() on one property and HasPeriodEnd() on another.");
-            }
-
-            ValidatePeriodProperty(entityType, start);
-            ValidatePeriodProperty(entityType, end);
-            if (start == end)
-            {
-                throw new InvalidOperationException(
-                    $"The temporal entity '{entityType.DisplayName()}' maps the same property as start and end period.");
-            }
-
+            var (startProperty, endProperty) = RequirePeriodPair(entityType, start, end);
             entityType.SetAnnotation(SharpCoreDBTemporalPropertyExtensions.TemporalAnnotation, true);
+            ConfigurePeriodProperty(modelBuilder, entityType.ClrType, startProperty.Name);
+            ConfigurePeriodProperty(modelBuilder, entityType.ClrType, endProperty.Name);
+        }
+    }
 
-            var entityBuilder = modelBuilder.Entity(entityType.ClrType);
-            foreach (var property in new[] { start, end })
+    private static (IMutableProperty? Start, IMutableProperty? End) FindPeriodProperties(IMutableEntityType entityType)
+    {
+        IMutableProperty? start = null;
+        IMutableProperty? end = null;
+        foreach (var property in entityType.GetProperties())
+        {
+            var period = property.FindAnnotation(SharpCoreDBTemporalPropertyExtensions.PeriodAnnotation)?.Value as string;
+            if (period == SharpCoreDBTemporalPropertyExtensions.PeriodStart)
             {
-                var propertyBuilder = entityBuilder.Property(property.Name);
-                propertyBuilder.ValueGeneratedOnAddOrUpdate();
-                propertyBuilder.Metadata.SetBeforeSaveBehavior(PropertySaveBehavior.Ignore);
-                propertyBuilder.Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore);
+                start = property;
+            }
+            else if (period == SharpCoreDBTemporalPropertyExtensions.PeriodEnd)
+            {
+                end = property;
             }
         }
+
+        return (start, end);
+    }
+
+    private static (IMutableProperty Start, IMutableProperty End) RequirePeriodPair(
+        IMutableEntityType entityType,
+        IMutableProperty? start,
+        IMutableProperty? end)
+    {
+        if (start is null || end is null)
+        {
+            throw new InvalidOperationException(
+                $"The temporal entity '{entityType.DisplayName()}' must map both period columns: call " +
+                "HasPeriodStart() on one property and HasPeriodEnd() on another.");
+        }
+
+        ValidatePeriodProperty(entityType, start);
+        ValidatePeriodProperty(entityType, end);
+        if (start == end)
+        {
+            throw new InvalidOperationException(
+                $"The temporal entity '{entityType.DisplayName()}' maps the same property as start and end period.");
+        }
+
+        return (start, end);
+    }
+
+    private static void ConfigurePeriodProperty(ModelBuilder modelBuilder, Type clrType, string propertyName)
+    {
+        var propertyBuilder = modelBuilder.Entity(clrType).Property(propertyName);
+        propertyBuilder.ValueGeneratedOnAddOrUpdate();
+        propertyBuilder.Metadata.SetBeforeSaveBehavior(PropertySaveBehavior.Ignore);
+        propertyBuilder.Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore);
     }
 
     private static void ValidatePeriodProperty(IReadOnlyEntityType entityType, IReadOnlyProperty property)

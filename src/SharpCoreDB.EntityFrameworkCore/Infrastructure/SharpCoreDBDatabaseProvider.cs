@@ -228,27 +228,18 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
         }
     }
 
-    private static IProperty? FindPeriodProperty(IEntityType entityType, string period)
-    {
-        foreach (var property in entityType.GetProperties())
-        {
-            if (string.Equals(
-                    property.FindAnnotation(SharpCoreDBTemporalPropertyExtensions.PeriodAnnotation)?.Value as string,
-                    period,
-                    StringComparison.Ordinal))
-            {
-                return property;
-            }
-        }
-
-        return null;
-    }
+    private static IProperty? FindPeriodProperty(IEntityType entityType, string period) =>
+        entityType.GetProperties()
+            .FirstOrDefault(property => string.Equals(
+                property.FindAnnotation(SharpCoreDBTemporalPropertyExtensions.PeriodAnnotation)?.Value as string,
+                period,
+                StringComparison.Ordinal));
 
     /// <summary>
     /// Builds the INSERT that closes the row's current version into the history table: the original column values
     /// with the row's original <c>PeriodStart</c> and <c>PeriodEnd</c> = <paramref name="now"/>.
     /// </summary>
-    private string BuildHistoryInsertSql(
+    private static string BuildHistoryInsertSql(
         SharpCoreDB.Interfaces.IDatabase database,
         IUpdateEntry entry,
         string tableName,

@@ -116,15 +116,10 @@ public class SharpCoreDBMigrationsSqlGenerator : MigrationsSqlGenerator
             return false;
         }
 
-        foreach (var entityType in model.GetEntityTypes())
-        {
-            if (string.Equals(entityType.GetTableName(), operation.Name, StringComparison.OrdinalIgnoreCase))
-            {
-                return entityType.FindAnnotation(SharpCoreDBTemporalPropertyExtensions.TemporalAnnotation)?.Value is true;
-            }
-        }
-
-        return false;
+        var entityType = model.GetEntityTypes()
+            .FirstOrDefault(candidate => string.Equals(
+                candidate.GetTableName(), operation.Name, StringComparison.OrdinalIgnoreCase));
+        return entityType?.FindAnnotation(SharpCoreDBTemporalPropertyExtensions.TemporalAnnotation)?.Value is true;
     }
 
     /// <summary>Generates the <c>CREATE TABLE &lt;name&gt;_History</c> command of a temporal entity.</summary>

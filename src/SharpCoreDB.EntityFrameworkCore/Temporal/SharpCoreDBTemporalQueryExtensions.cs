@@ -31,7 +31,8 @@ public static class SharpCoreDBTemporalQueryExtensions
         var (tableName, _, _) = ResolveTemporalEntity(source);
         var set = RequireDbSet(source);
         var historySql = $"SELECT * FROM {tableName}" + SharpCoreDBTemporalPropertyExtensions.HistoryTableSuffix;
-        return set.Concat(set.FromSqlRaw(historySql));
+        // tableName comes from the EF model metadata (GetTableName), not from user input.
+        return set.Concat(set.FromSqlRaw(historySql)); // NOSONAR
     }
 
     /// <summary>
@@ -89,19 +90,11 @@ public static class SharpCoreDBTemporalQueryExtensions
         return (tableName, startProperty, endProperty);
     }
 
-    private static string? FindPeriodProperty(IEntityType entityType, string period)
-    {
-        foreach (var property in entityType.GetProperties())
-        {
-            if (string.Equals(
-                    property.FindAnnotation(SharpCoreDBTemporalPropertyExtensions.PeriodAnnotation)?.Value as string,
-                    period,
-                    StringComparison.Ordinal))
-            {
-                return property.Name;
-            }
-        }
-
-        return null;
-    }
+    private static string? FindPeriodProperty(IEntityType entityType, string period) =>
+        entityType.GetProperties()
+            .FirstOrDefault(property => string.Equals(
+                property.FindAnnotation(SharpCoreDBTemporalPropertyExtensions.PeriodAnnotation)?.Value as string,
+                period,
+                StringComparison.Ordinal))
+            ?.Name;
 }
