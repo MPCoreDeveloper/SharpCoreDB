@@ -670,7 +670,7 @@ public partial class Table
 
         // Computed columns need the whole row as sources, so they are evaluated after every column is normalized and
         // written back into the column-ordered array. A table without computed columns pays one Count check.
-        if (this.GeneratedColumnExpressions.Count > 0)
+        if (GeneratedColumnEvaluator.AnyGenerated(this.GeneratedColumnExpressions))
         {
             var row = new Dictionary<string, object>(this.Columns.Count, System.StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < this.Columns.Count; i++)
@@ -1921,7 +1921,7 @@ public partial class Table
         // fails on its third row leaves the first two unchanged — SQLite's statement atomicity. Up to 2.1.4 each row
         // was validated as it was written and a failure kept the rows before it.
         bool hasCheckConstraints = HasCheckConstraints();
-        bool hasGeneratedColumns = this.GeneratedColumnExpressions.Count > 0;
+        bool hasGeneratedColumns = GeneratedColumnEvaluator.AnyGenerated(this.GeneratedColumnExpressions);
         foreach (var (_, row) in rows)
         {
             ValidateRowAfterUpdate(
