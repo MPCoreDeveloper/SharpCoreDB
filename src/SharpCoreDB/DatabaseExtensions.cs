@@ -1449,6 +1449,24 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     private void ExecuteCreateTableInternal(string sql)
     {
+        // CREATE TABLE name AS SELECT … (CTAS): run the query, create the table from its result columns and insert the
+        // result rows; the parenthesis-only path below refused the statement.
+        if (SqlParser.TryReadCreateTableAsSelect(sql, out var ctasTableName, out bool ctasIfNotExists, out var ctasSelect))
+        {
+            if (_tables.ContainsKey(ctasTableName))
+            {
+                if (ctasIfNotExists)
+                {
+                    return;
+                }
+
+                throw new InvalidOperationException($"Table '{ctasTableName}' already exists.");
+            }
+
+            ExecuteCreateTableAsSelectInternal(ctasTableName, ctasSelect);
+            return;
+        }
+
         // ✅ Support IF NOT EXISTS and quoted table names (e.g. "__SharpMigrations"); a quoted name may hold spaces.
         var ifNotExistsRegex = new Regex(
             @"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(" + SingleFileIdentifierPattern + @")\s*\((.*)\)",
@@ -1687,6 +1705,40 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// </summary>
     /// <param name="table">The table whose current schema is persisted.</param>
     /// <returns>One entry per column, in ordinal order.</returns>
+    /// <summary>Runs a single-file CTAS query, creates the table from its result columns and inserts its rows.</summary>
+    private void ExecuteCreateTableAsSelectInternal(string tableName, string selectSql)
+    {
+        var rows = ExecuteQuery(selectSql);
+        var columnNames = rows.Count > 0 ? [.. rows[0].Keys] : SqlParser.DeriveSelectColumnNames(selectSql);
+        if (columnNames.Count == 0)
+        {
+            throw new InvalidOperationException($"CREATE TABLE '{tableName}' AS SELECT has no columns to create.");
+        }
+
+        var definitions = columnNames.Select(name =>
+            $"{TableDdlGenerator.QuoteIdentifier(name)} {SqlParser.InferSelectColumnType(rows, name)}");
+        var createSql = $"CREATE TABLE {TableDdlGenerator.QuoteIdentifier(tableName)} ({string.Join(", ", definitions)})";
+        ExecuteCreateTableInternal(createSql);
+        if (!_tables.TryGetValue(tableName, out var table))
+        {
+            throw new InvalidOperationException($"Table {tableName} was not created.");
+        }
+
+        foreach (var row in rows)
+        {
+            var newRow = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            foreach (var columnName in columnNames)
+            {
+                if (row.TryGetValue(columnName, out var value))
+                {
+                    newRow[columnName] = value;
+                }
+            }
+
+            table.Insert(newRow);
+        }
+    }
+
     private static List<ColumnDefinitionEntry> BuildColumnEntries(SingleFileTable table)
     {
         var keyColumns = table.PrimaryKeyColumnIndexes;
