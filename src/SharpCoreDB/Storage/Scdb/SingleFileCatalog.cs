@@ -168,12 +168,59 @@ internal sealed class SingleFileCatalog
 
         if (list.Count == 0)
         {
-            this.RemoveTable(tableName);
+            // Only this table's CHECK entry goes. Calling RemoveTable here also dropped the table's indexes, unique
+            // constraints and auto-increment high-water mark, and PersistTableCatalog (run after every ALTER) restores
+            // only the first two — an ALTER on a table with no table-level CHECK used to wipe the persisted counter.
+            if (this._document.TableChecks is { } existing && existing.Remove(tableName) && existing.Count == 0)
+            {
+                this._document.TableChecks = null;
+            }
+
             return;
         }
 
         this._document.TableChecks ??= new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         this._document.TableChecks[tableName] = list;
+    }
+
+    /// <summary>
+    /// Gets the declared names of a table's table-level CHECK constraints, parallel to <see cref="GetTableChecks"/>.
+    /// </summary>
+    /// <param name="tableName">The table name.</param>
+    /// <returns>The declared names, in declaration order; a <see langword="null"/> entry is an unnamed constraint.</returns>
+    internal IReadOnlyList<string?> GetTableCheckNames(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        return this._document.TableCheckNames is { } names && names.TryGetValue(tableName, out var declared)
+            ? declared
+            : [];
+    }
+
+    /// <summary>Replaces the declared names of a table's table-level CHECK constraints.</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="names">The names, parallel to the expressions; empty removes the entry.</param>
+    internal void SetTableCheckNames(string tableName, IEnumerable<string?> names)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+        ArgumentNullException.ThrowIfNull(names);
+
+        List<string?> list = [.. names];
+
+        if (list.Count == 0)
+        {
+            if (this._document.TableCheckNames is { } existing &&
+                existing.Remove(tableName) &&
+                existing.Count == 0)
+            {
+                this._document.TableCheckNames = null;
+            }
+
+            return;
+        }
+
+        this._document.TableCheckNames ??= new Dictionary<string, List<string?>>(StringComparer.OrdinalIgnoreCase);
+        this._document.TableCheckNames[tableName] = list;
     }
 
     /// <summary>Drops a table's entry, as <c>DROP TABLE</c> does.</summary>
@@ -185,6 +232,11 @@ internal sealed class SingleFileCatalog
         if (this._document.TableChecks is { } checks && checks.Remove(tableName) && checks.Count == 0)
         {
             this._document.TableChecks = null;
+        }
+
+        if (this._document.TableCheckNames is { } checkNames && checkNames.Remove(tableName) && checkNames.Count == 0)
+        {
+            this._document.TableCheckNames = null;
         }
 
         if (this._document.TableIndexes is { } indexes && indexes.Remove(tableName) && indexes.Count == 0)
@@ -215,6 +267,12 @@ internal sealed class SingleFileCatalog
         {
             checks.Remove(oldName);
             checks[newName] = expressions;
+        }
+
+        if (this._document.TableCheckNames is { } checkNames && checkNames.TryGetValue(oldName, out var declaredNames))
+        {
+            checkNames.Remove(oldName);
+            checkNames[newName] = declaredNames;
         }
 
         if (this._document.TableIndexes is { } indexes && indexes.TryGetValue(oldName, out var indexDefinitions))
@@ -313,6 +371,7 @@ internal sealed class SingleFileCatalog
             (this._document.Views?.Count ?? 0) > 0 ||
             (this._document.Procedures?.Count ?? 0) > 0 ||
             (this._document.TableChecks?.Count ?? 0) > 0 ||
+            (this._document.TableCheckNames?.Count ?? 0) > 0 ||
             (this._document.TableIndexes?.Count ?? 0) > 0 ||
             (this._document.TableUniques?.Count ?? 0) > 0 ||
             (this._document.TableAutoIncrement?.Count ?? 0) > 0;

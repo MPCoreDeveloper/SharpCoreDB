@@ -45,6 +45,13 @@ public sealed class DatabaseCatalogDto
     public Dictionary<string, List<string>>? TableChecks { get; set; }
 
     /// <summary>
+    /// Gets or sets the declared names of a table's table-level <c>CHECK</c> constraints, keyed by table name and
+    /// parallel to <see cref="TableChecks"/> (a <see langword="null"/> entry is an unnamed constraint). Persisted beside
+    /// the expressions so <c>ALTER TABLE … DROP CONSTRAINT name</c> resolves a declared name on single-file storage too.
+    /// </summary>
+    public Dictionary<string, List<string?>>? TableCheckNames { get; set; }
+
+    /// <summary>
     /// Gets or sets the declared index definitions per table, keyed by table name. Single-file storage has no place for
     /// them in its table directory; directory storage keeps its own copy in <see cref="TableMetadataDto.Indexes"/>.
     /// </summary>

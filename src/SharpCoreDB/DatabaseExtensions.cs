@@ -1265,6 +1265,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 // A table-level CHECK has no slot in the table directory, so it travels in the database catalog: without
                 // this a reopened table kept every other constraint and silently dropped its table checks.
                 table.TableCheckConstraints = [.. _catalog.GetTableChecks(tableName)];
+                table.TableCheckConstraintNames = [.. _catalog.GetTableCheckNames(tableName)];
+                while (table.TableCheckConstraintNames.Count < table.TableCheckConstraints.Count)
+                {
+                    table.TableCheckConstraintNames.Add(null);
+                }
                 // Declared indexes come back the same way, replayed through the DDL's own registration path.
                 table.RestoreIndexDefinitions(_catalog.GetTableIndexes(tableName));
                 // And the declared UNIQUE column lists: without them a reopened single-file table enforced the key of its
@@ -1447,6 +1452,32 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         return SqlIdentifierScanner.IdentifierText(text);
     }
 
+    /// <summary>Matches a leading <c>CONSTRAINT name</c> on a table-constraint definition.</summary>
+    private static readonly Regex SingleFileConstraintNameRegex = new(
+        @"^\s*CONSTRAINT\s+(" + SingleFileIdentifierPattern + @")\s+",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    /// <summary>
+    /// Drops a leading <c>CONSTRAINT name</c> from a table-constraint definition and reports the name — the single-file
+    /// twin of the directory parser's <c>StripConstraintName</c>, so a named constraint is not read as a column.
+    /// </summary>
+    /// <param name="definition">The trimmed column definition.</param>
+    /// <param name="constraintName">The declared name, or <see langword="null"/> when the definition carries none.</param>
+    /// <returns>The definition without the <c>CONSTRAINT name</c> prefix.</returns>
+    private static string StripSingleFileConstraintName(string definition, out string? constraintName)
+    {
+        var match = SingleFileConstraintNameRegex.Match(definition);
+        if (!match.Success)
+        {
+            constraintName = null;
+            return definition;
+        }
+
+        constraintName = UnquoteSingleFileIdentifier(match.Groups[1].Value);
+        return definition[match.Length..];
+    }
+
     private void ExecuteCreateTableInternal(string sql)
     {
         // CREATE TABLE name AS SELECT … (CTAS): run the query, create the table from its result columns and insert the
@@ -1508,6 +1539,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var uniqueConstraints = new List<List<string>>();
         var columnCheckExpressions = new List<string?>();
         var tableCheckConstraints = new List<string>();
+        var tableCheckConstraintNames = new List<string?>();
         var defaultValues = new List<object?>();
         var defaultExpressions = new List<string?>();
 
@@ -1516,6 +1548,10 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         foreach (var colDef in SplitColumnDefinitions(columnDefs))
         {
             var trimmed = colDef.Trim();
+            // A table constraint may carry a name (`CONSTRAINT nc_chk CHECK (…)`, `CONSTRAINT nc_pk PRIMARY KEY (id)`):
+            // read it and drop it, as directory storage does. Before this the single-file parser read such a definition
+            // as a column called CONSTRAINT whose type was the constraint name (item D4 of the ANSI audit).
+            trimmed = StripSingleFileConstraintName(trimmed, out var constraintName);
             var upper = trimmed.ToUpperInvariant();
 
             // Skip table-level constraints (FOREIGN KEY, CHECK, PRIMARY KEY as table constraint)
@@ -1524,6 +1560,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 // A table-level CHECK used to be dropped outright, so the constraint vanished on single-file storage
                 // while directory storage kept it — the same DDL described two different tables (issue #574).
                 tableCheckConstraints.Add(trimmed);
+                tableCheckConstraintNames.Add(string.IsNullOrWhiteSpace(constraintName) ? null : constraintName);
                 continue;
             }
 
@@ -1675,6 +1712,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         table.ForeignKeys = foreignKeys;
         table.ColumnCheckExpressions = columnCheckExpressions;
         table.TableCheckConstraints = tableCheckConstraints;
+        table.TableCheckConstraintNames = tableCheckConstraintNames;
         table.UniqueConstraints = uniqueConstraints;
         table.ColumnCollations = columnCollations;
         table.DefaultValues = defaultValues;
@@ -2161,6 +2199,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     private void PersistTableCatalog(string tableName, ITable table)
     {
         _catalog.SetTableChecks(tableName, table.TableCheckConstraints);
+        _catalog.SetTableCheckNames(tableName, TableConstraintAlterations.TryGetCheckNames(table) ?? []);
         _catalog.SetTableIndexes(tableName, table.RegisteredIndexDefinitions);
         _catalog.SetTableUniques(tableName, table.UniqueConstraints);
         _catalog.Save();
@@ -2237,6 +2276,33 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             return;
         }
 
+        // ALTER TABLE tableName ADD [CONSTRAINT name] CHECK (expr)
+        var addConstraint = Regex.Match(sql,
+            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+ADD\s+(?:CONSTRAINT\s+(?<name>" + SingleFileIdentifierPattern + @")\s+)?CHECK\s*(?<clause>\(.*\))\s*;?\s*$",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
+        if (addConstraint.Success)
+        {
+            var tableName = UnquoteSingleFileIdentifier(addConstraint.Groups[1].Value);
+            if (!_tables.TryGetValue(tableName, out var constraintTable))
+            {
+                throw new InvalidOperationException($"Table {tableName} does not exist");
+            }
+
+            var expression = SqlCheckClause.TryRead("CHECK " + addConstraint.Groups["clause"].Value)
+                ?? throw new InvalidOperationException($"Unsupported ALTER TABLE operation: {sql}");
+            var declaredName = addConstraint.Groups["name"].Success
+                ? UnquoteSingleFileIdentifier(addConstraint.Groups["name"].Value)
+                : null;
+
+            TableConstraintAlterations.AddCheckConstraint(constraintTable, tableName, declaredName, expression);
+            if (constraintTable is SingleFileTable singleFileConstraint)
+            {
+                PersistSingleFileSchema(singleFileConstraint);
+            }
+
+            return;
+        }
+
         // ALTER TABLE tableName ADD [COLUMN] colName TYPE ... [constraints]
         var addCol = Regex.Match(sql,
             @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+ADD\s+(?:COLUMN\s+)?(?<definition>[^;]+)\s*;?\s*$",
@@ -2252,6 +2318,31 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                     PersistSingleFileSchema(singleFile);
                 }
             }
+            return;
+        }
+
+        // ALTER TABLE tableName DROP CONSTRAINT [IF EXISTS] name
+        var dropConstraint = Regex.Match(sql,
+            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+DROP\s+CONSTRAINT\s+(?<ifExists>IF\s+EXISTS\s+)?(?<name>" + SingleFileIdentifierPattern + @")\s*;?\s*$",
+            RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        if (dropConstraint.Success)
+        {
+            var tableName = UnquoteSingleFileIdentifier(dropConstraint.Groups[1].Value);
+            if (!_tables.TryGetValue(tableName, out var constraintTable))
+            {
+                throw new InvalidOperationException($"Table {tableName} does not exist");
+            }
+
+            TableConstraintAlterations.DropConstraint(
+                constraintTable,
+                tableName,
+                UnquoteSingleFileIdentifier(dropConstraint.Groups["name"].Value),
+                dropConstraint.Groups["ifExists"].Success);
+            if (constraintTable is SingleFileTable singleFileDropped)
+            {
+                PersistSingleFileSchema(singleFileDropped);
+            }
+
             return;
         }
 
