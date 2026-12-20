@@ -34,6 +34,12 @@ public sealed record TableSchemaDefinition
     /// <summary>Gets the inline CHECK expressions per column (may be null per entry).</summary>
     public required List<string?> ColumnCheckExpressions { get; init; }
 
+    /// <summary>
+    /// Gets the computed-column expressions per column (null = plain column) for
+    /// <c>GENERATED ALWAYS AS (expr) [STORED|VIRTUAL]</c>.
+    /// </summary>
+    public List<string?>? GeneratedColumnExpressions { get; init; }
+
     /// <summary>Gets the table-level CHECK constraint expressions.</summary>
     public required List<string> TableCheckConstraints { get; init; }
 

@@ -60,6 +60,62 @@ internal static class SqlCheckClause
         return null;
     }
 
+    /// <summary>
+    /// Reads the parenthesized expression of a <c>GENERATED ALWAYS AS (…)</c> column clause — the computed-column
+    /// expression of ANSI SQL (issue #789, item D2). <c>GENERATED … AS IDENTITY</c> has no parenthesis and answers
+    /// <see langword="null"/>, so the identity spelling stays the generated-key mechanism.
+    /// </summary>
+    /// <param name="definition">A column definition, e.g. <c>b INTEGER GENERATED ALWAYS AS (a * 2) STORED</c>.</param>
+    /// <returns>The expression between the parentheses, or <see langword="null"/> when the definition declares none.</returns>
+    internal static string? TryReadGeneratedExpression(string definition)
+    {
+        if (string.IsNullOrWhiteSpace(definition))
+        {
+            return null;
+        }
+
+        const string Keyword = "GENERATED";
+        for (var index = definition.IndexOf(Keyword, StringComparison.OrdinalIgnoreCase);
+             index >= 0;
+             index = definition.IndexOf(Keyword, index + Keyword.Length, StringComparison.OrdinalIgnoreCase))
+        {
+            if (index > 0 && (char.IsLetterOrDigit(definition[index - 1]) || definition[index - 1] == '_'))
+            {
+                continue;
+            }
+
+            int afterKeyword = index + Keyword.Length;
+            if (afterKeyword < definition.Length &&
+                (char.IsLetterOrDigit(definition[afterKeyword]) || definition[afterKeyword] == '_'))
+            {
+                continue;
+            }
+
+            var asIndex = definition.IndexOf("AS", afterKeyword, StringComparison.OrdinalIgnoreCase);
+            if (asIndex < 0 || (asIndex > 0 && (char.IsLetterOrDigit(definition[asIndex - 1]) || definition[asIndex - 1] == '_')))
+            {
+                continue;
+            }
+
+            var open = definition.IndexOf('(', asIndex + 2);
+            if (open < 0)
+            {
+                return null;
+            }
+
+            // Only whitespace may sit between AS and the parenthesis; `AS IDENTITY` (or anything else) is not a
+            // computed-column expression.
+            if (definition[(asIndex + 2)..open].Trim().Length != 0)
+            {
+                continue;
+            }
+
+            return ReadBalanced(definition, open);
+        }
+
+        return null;
+    }
+
     private static string? ReadBalanced(string definition, int open)
     {
         var depth = 0;

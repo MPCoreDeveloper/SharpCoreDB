@@ -130,6 +130,13 @@ public partial class Table : ITable, IDisposable
     public List<string?> ColumnCheckExpressions { get; set; } = [];
 
     /// <summary>
+    /// Gets or sets the computed-column expressions per column (null = plain column) for
+    /// <c>GENERATED ALWAYS AS (expr) [STORED|VIRTUAL]</c> — evaluated on every INSERT and UPDATE and persisted with the
+    /// table on both storage layouts (issue #789, item D2).
+    /// </summary>
+    public List<string?> GeneratedColumnExpressions { get; set; } = [];
+
+    /// <summary>
     /// Gets or sets the table-level CHECK constraints.
     /// </summary>
     public List<string> TableCheckConstraints { get; set; } = [];
@@ -464,6 +471,7 @@ public partial class Table : ITable, IDisposable
         ForeignKeys = schema.ForeignKeys;
         DefaultExpressions = schema.DefaultExpressions;
         ColumnCheckExpressions = schema.ColumnCheckExpressions;
+        GeneratedColumnExpressions = schema.GeneratedColumnExpressions is null ? [] : [.. schema.GeneratedColumnExpressions];
         TableCheckConstraints = schema.TableCheckConstraints;
         TableCheckConstraintNames = schema.TableCheckConstraintNames is null ? [] : [.. schema.TableCheckConstraintNames];
         ColumnCollations = schema.ColumnCollations;
@@ -513,6 +521,7 @@ public partial class Table : ITable, IDisposable
         DefaultValues.Add(columnDef.DefaultValue);
         DefaultExpressions.Add(columnDef.DefaultExpression);
         ColumnCheckExpressions.Add(columnDef.CheckExpression);
+        GeneratedColumnExpressions.Add(columnDef.GeneratedExpression);
         ColumnCollations.Add(columnDef.Collation); // ✅ COLLATE Phase 1
         ColumnLocaleNames.Add(columnDef.LocaleName); // ✅ Phase 9: Add locale name for LOCALE collations
 
@@ -558,6 +567,7 @@ public partial class Table : ITable, IDisposable
         if (idx < DefaultValues.Count) DefaultValues.RemoveAt(idx);
         if (idx < DefaultExpressions.Count) DefaultExpressions.RemoveAt(idx);
         if (idx < ColumnCheckExpressions.Count) ColumnCheckExpressions.RemoveAt(idx);
+        if (idx < GeneratedColumnExpressions.Count) GeneratedColumnExpressions.RemoveAt(idx);
         if (idx < ColumnCollations.Count) ColumnCollations.RemoveAt(idx);
         if (idx < ColumnLocaleNames.Count) ColumnLocaleNames.RemoveAt(idx);
 

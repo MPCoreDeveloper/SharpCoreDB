@@ -55,6 +55,13 @@ public sealed class DatabaseCatalogDto
     public Dictionary<string, List<string?>>? TableCheckNames { get; set; }
 
     /// <summary>
+    /// Gets or sets the computed-column expressions per table, keyed by table name and parallel to the table's columns
+    /// (a <see langword="null"/> entry is a plain column) — the <c>GENERATED ALWAYS AS (expr)</c> expressions of
+    /// single-file storage, which the table directory has no slot for.
+    /// </summary>
+    public Dictionary<string, List<string?>>? TableGeneratedColumns { get; set; }
+
+    /// <summary>
     /// Gets or sets the declared index definitions per table, keyed by table name. Single-file storage has no place for
     /// them in its table directory; directory storage keeps its own copy in <see cref="TableMetadataDto.Indexes"/>.
     /// </summary>

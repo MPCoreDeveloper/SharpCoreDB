@@ -279,6 +279,13 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// <inheritdoc />
     public List<string?> ColumnCheckExpressions { get; set; } = [];
 
+    /// <summary>
+    /// Gets or sets the computed-column expressions per column (null = plain column) for
+    /// <c>GENERATED ALWAYS AS (expr) [STORED|VIRTUAL]</c>; persisted in the catalog's
+    /// <c>TableGeneratedColumns</c> entry so a reopen recomputes the same values (issue #789, item D2).
+    /// </summary>
+    public List<string?> GeneratedColumnExpressions { get; set; } = [];
+
     /// <inheritdoc />
     public List<string> TableCheckConstraints { get; set; } = [];
 
@@ -1676,6 +1683,17 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         List<(Dictionary<string, object> Row, Dictionary<string, object> Values)> matched,
         bool updatesTouchKey)
     {
+        // A computed column is recomputed per matched row from the row the statement would leave: give each match its
+        // own values dictionary, so a shared SET dictionary cannot carry one row's computed value into the next.
+        if (GeneratedColumnExpressions.Count > 0)
+        {
+            for (int i = 0; i < matched.Count; i++)
+            {
+                var (row, values) = matched[i];
+                matched[i] = (row, WithGeneratedColumns(row, values));
+            }
+        }
+
         HashSet<string>? reserved = null;
         if (updatesTouchKey && KeysModelled && PrimaryKeyColumnIndexes.Count > 0)
         {
@@ -2602,6 +2620,50 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 row[col] = GenerateAutoValue(ColumnTypes[i]);
             }
         }
+
+        // Computed columns (`GENERATED ALWAYS AS (expr)`) are evaluated over the row the statement leaves — after
+        // defaults and auto keys — so an expression can read them.
+        if (GeneratedColumnExpressions.Count > 0)
+        {
+            GeneratedColumnEvaluator.Apply(Columns, GeneratedColumnExpressions, ColumnTypes, row);
+        }
+    }
+
+    /// <summary>
+    /// Returns the per-row SET values with every computed column added, evaluated over the row as the statement leaves
+    /// it; answers <paramref name="updates"/> unchanged when the table declares no computed column.
+    /// </summary>
+    private Dictionary<string, object> WithGeneratedColumns(Dictionary<string, object> row, Dictionary<string, object> updates)
+    {
+        if (GeneratedColumnExpressions.Count == 0)
+        {
+            return updates;
+        }
+
+        var prospective = new Dictionary<string, object>(row, row.Comparer);
+        foreach (var (column, value) in updates)
+        {
+            prospective[column] = value;
+        }
+
+        GeneratedColumnEvaluator.Apply(Columns, GeneratedColumnExpressions, ColumnTypes, prospective);
+
+        var values = new Dictionary<string, object>(updates, updates.Comparer);
+        for (int i = 0; i < GeneratedColumnExpressions.Count && i < Columns.Count; i++)
+        {
+            if (string.IsNullOrEmpty(GeneratedColumnExpressions[i]))
+            {
+                continue;
+            }
+
+            var column = Columns[i];
+            if (prospective.TryGetValue(column, out var computed))
+            {
+                values[column] = computed;
+            }
+        }
+
+        return values;
     }
 
     private object GenerateAutoValue(DataType type)
@@ -2767,6 +2829,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         ForeignKeys = schema.ForeignKeys;
         DefaultExpressions = schema.DefaultExpressions;
         ColumnCheckExpressions = schema.ColumnCheckExpressions;
+        GeneratedColumnExpressions = schema.GeneratedColumnExpressions is null ? [] : [.. schema.GeneratedColumnExpressions];
         TableCheckConstraints = schema.TableCheckConstraints;
         TableCheckConstraintNames = schema.TableCheckConstraintNames is null ? [] : [.. schema.TableCheckConstraintNames];
         ColumnCollations = schema.ColumnCollations;
@@ -2800,6 +2863,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         DefaultValues.Add(columnDef.DefaultValue);
         DefaultExpressions.Add(columnDef.DefaultExpression);
         ColumnCheckExpressions.Add(columnDef.CheckExpression);
+        GeneratedColumnExpressions.Add(columnDef.GeneratedExpression);
         ColumnCollations.Add(columnDef.Collation);
         ColumnLocaleNames.Add(columnDef.LocaleName);
 
@@ -2861,6 +2925,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             if (idx < DefaultValues.Count) DefaultValues.RemoveAt(idx);
             if (idx < DefaultExpressions.Count) DefaultExpressions.RemoveAt(idx);
             if (idx < ColumnCheckExpressions.Count) ColumnCheckExpressions.RemoveAt(idx);
+            if (idx < GeneratedColumnExpressions.Count) GeneratedColumnExpressions.RemoveAt(idx);
             if (idx < ColumnCollations.Count) ColumnCollations.RemoveAt(idx);
             if (idx < ColumnLocaleNames.Count) ColumnLocaleNames.RemoveAt(idx);
 
@@ -2972,6 +3037,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 DefaultValues = DefaultValues,
                 DefaultExpressions = DefaultExpressions,
                 ColumnCheckExpressions = ColumnCheckExpressions,
+                GeneratedColumnExpressions = GeneratedColumnExpressions,
                 TableCheckConstraints = TableCheckConstraints,
             };
 

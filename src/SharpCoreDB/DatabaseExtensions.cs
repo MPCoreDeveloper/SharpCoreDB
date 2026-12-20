@@ -1270,6 +1270,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 {
                     table.TableCheckConstraintNames.Add(null);
                 }
+                // Computed-column expressions live in the catalog block as well (the table directory has no slot), so
+                // a reopened table recomputes the same values; pad the list so it is parallel to the columns.
+                table.GeneratedColumnExpressions = [.. _catalog.GetTableGeneratedColumns(tableName)];
+                while (table.GeneratedColumnExpressions.Count < table.Columns.Count)
+                {
+                    table.GeneratedColumnExpressions.Add(null);
+                }
                 // Declared indexes come back the same way, replayed through the DDL's own registration path.
                 table.RestoreIndexDefinitions(_catalog.GetTableIndexes(tableName));
                 // And the declared UNIQUE column lists: without them a reopened single-file table enforced the key of its
@@ -1545,6 +1552,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var foreignKeys = new List<ForeignKeyConstraint>();
         var uniqueConstraints = new List<List<string>>();
         var columnCheckExpressions = new List<string?>();
+        var generatedExpressions = new List<string?>();
         var tableCheckConstraints = new List<string>();
         var tableCheckConstraintNames = new List<string?>();
         var defaultValues = new List<object?>();
@@ -1682,6 +1690,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             // regex this replaces (`CHECK\s*\((.+?)\)`) stopped at the first ')', so `CHECK (length(code) = 3)` was
             // stored as `length(code` and the table rejected every row: the same DDL described two different tables.
             columnCheckExpressions.Add(SqlCheckClause.TryRead(trimmed));
+            // `GENERATED ALWAYS AS (expr) [STORED|VIRTUAL]` — a computed column evaluated on every write (item D2).
+            generatedExpressions.Add(SqlCheckClause.TryReadGeneratedExpression(trimmed));
 
             isAuto.Add(autoInc);
             isNotNull.Add(notNull);
@@ -1718,6 +1728,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         table.KeysModelled = primaryKeyIndexes.Count > 0;
         table.ForeignKeys = foreignKeys;
         table.ColumnCheckExpressions = columnCheckExpressions;
+        table.GeneratedColumnExpressions = generatedExpressions;
         table.TableCheckConstraints = tableCheckConstraints;
         table.TableCheckConstraintNames = tableCheckConstraintNames;
         table.UniqueConstraints = uniqueConstraints;
@@ -2057,11 +2068,24 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         foreach (var (tableName, table) in _tables)
         {
             _catalog.SetTableChecks(tableName, table.TableCheckConstraints);
+            _catalog.SetTableGeneratedColumns(tableName, GetGeneratedColumnExpressions(table));
             _catalog.SetTableIndexes(tableName, table.RegisteredIndexDefinitions);
         }
 
         _catalog.Save();
     }
+
+    /// <summary>
+    /// Gets the computed-column expressions of a live table, whichever table implementation it is, for the catalog block.
+    /// </summary>
+    /// <param name="table">The live table.</param>
+    /// <returns>The per-column expressions (null = plain column).</returns>
+    private static IReadOnlyList<string?> GetGeneratedColumnExpressions(ITable table) => table switch
+    {
+        SingleFileTable singleFileTable => singleFileTable.GeneratedColumnExpressions,
+        SharpCoreDB.DataStructures.Table directoryTable => directoryTable.GeneratedColumnExpressions,
+        _ => [],
+    };
 
     /// <summary>
     /// Gets the stored procedures this database holds, for the logical copy (<see cref="LogicalDatabaseCopy"/>) — the
@@ -2220,6 +2244,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     {
         _catalog.SetTableChecks(tableName, table.TableCheckConstraints);
         _catalog.SetTableCheckNames(tableName, TableConstraintAlterations.TryGetCheckNames(table) ?? []);
+        _catalog.SetTableGeneratedColumns(tableName, GetGeneratedColumnExpressions(table));
         _catalog.SetTableIndexes(tableName, table.RegisteredIndexDefinitions);
         _catalog.SetTableUniques(tableName, table.UniqueConstraints);
         _catalog.Save();

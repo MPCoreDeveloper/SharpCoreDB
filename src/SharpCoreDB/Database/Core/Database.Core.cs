@@ -542,6 +542,12 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
                 {
                     table.ColumnCheckExpressions.Add(null);
                 }
+                // Backward compatible — metadata written before computed columns existed carries none: pad the list so
+                // it is parallel to the columns (null = plain column).
+                while (table.GeneratedColumnExpressions.Count < table.Columns.Count)
+                {
+                    table.GeneratedColumnExpressions.Add(null);
+                }
                 // Backward compatible — metadata written before the names existed carries none: pad so the parallel
                 // list matches the CHECK expressions (null = unnamed).
                 while (table.TableCheckConstraintNames.Count < table.TableCheckConstraints.Count)
@@ -644,6 +650,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
             DefaultValues = t.DefaultValues,
             DefaultExpressions = t.DefaultExpressions,
             ColumnCheckExpressions = t.ColumnCheckExpressions,  // CHECK constraints: enforced after a reopen too
+            GeneratedColumnExpressions = t.GeneratedColumnExpressions,
             TableCheckConstraints = t.TableCheckConstraints,
             TableCheckConstraintNames = t.TableCheckConstraintNames,
             ColumnLocaleNames = t.ColumnLocaleNames,  // the culture a LOCALE collation names, not just its type

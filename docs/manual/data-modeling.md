@@ -120,6 +120,23 @@ CREATE TABLE orders (
 
 Foreign keys, `ON DELETE`/`ON UPDATE` cascade rules, and deferrable constraints are supported.
 
+### 4.3.1 Computed columns
+
+```sql
+CREATE TABLE line_items (
+  qty        INTEGER,
+  price      REAL,
+  line_total REAL GENERATED ALWAYS AS (qty * price) STORED,
+  label      TEXT GENERATED ALWAYS AS ('Qty ' || qty) VIRTUAL
+);
+```
+
+A column declared `GENERATED ALWAYS AS (expr)` is computed when the row is written — the expression reads the row as
+the statement leaves it, defaults and auto keys included — and it is recomputed on every `UPDATE` of that row.
+`STORED` and `VIRTUAL` are both accepted and share one model: the value is computed on each write, and the expressions
+persist with the table, so a reopened database recomputes the same values. `GENERATED … AS IDENTITY` (no parenthesis)
+stays the generated-key spelling of [4.2 Primary keys & auto-generated IDs](#42-primary-keys--auto-generated-ids).
+
 ## 4.4 Collation
 
 | Collation | Behavior |

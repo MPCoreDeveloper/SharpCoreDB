@@ -239,6 +239,11 @@ internal sealed class SingleFileCatalog
             this._document.TableCheckNames = null;
         }
 
+        if (this._document.TableGeneratedColumns is { } generated && generated.Remove(tableName) && generated.Count == 0)
+        {
+            this._document.TableGeneratedColumns = null;
+        }
+
         if (this._document.TableIndexes is { } indexes && indexes.Remove(tableName) && indexes.Count == 0)
         {
             this._document.TableIndexes = null;
@@ -273,6 +278,12 @@ internal sealed class SingleFileCatalog
         {
             checkNames.Remove(oldName);
             checkNames[newName] = declaredNames;
+        }
+
+        if (this._document.TableGeneratedColumns is { } generated && generated.TryGetValue(oldName, out var generatedExpressions))
+        {
+            generated.Remove(oldName);
+            generated[newName] = generatedExpressions;
         }
 
         if (this._document.TableIndexes is { } indexes && indexes.TryGetValue(oldName, out var indexDefinitions))
@@ -334,6 +345,44 @@ internal sealed class SingleFileCatalog
         this._document.Sequences = list.Count == 0 ? null : list;
     }
 
+    /// <summary>Gets the computed-column expressions persisted for a table.</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <returns>The expressions, parallel to the table's columns; empty when none are declared.</returns>
+    internal IReadOnlyList<string?> GetTableGeneratedColumns(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        return this._document.TableGeneratedColumns is { } generated && generated.TryGetValue(tableName, out var expressions)
+            ? expressions
+            : [];
+    }
+
+    /// <summary>Replaces a table's computed-column expressions.</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="expressions">The expressions, parallel to the columns; empty removes the entry.</param>
+    internal void SetTableGeneratedColumns(string tableName, IEnumerable<string?> expressions)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+        ArgumentNullException.ThrowIfNull(expressions);
+
+        List<string?> list = [.. expressions];
+
+        if (list.Count == 0)
+        {
+            if (this._document.TableGeneratedColumns is { } existing &&
+                existing.Remove(tableName) &&
+                existing.Count == 0)
+            {
+                this._document.TableGeneratedColumns = null;
+            }
+
+            return;
+        }
+
+        this._document.TableGeneratedColumns ??= new Dictionary<string, List<string?>>(StringComparer.OrdinalIgnoreCase);
+        this._document.TableGeneratedColumns[tableName] = list;
+    }
+
     /// <summary>Gets the declared index definitions persisted for a table.</summary>
     /// <param name="tableName">The table name.</param>
     /// <returns>The definitions, in declaration order; empty when the table declares none.</returns>
@@ -383,6 +432,7 @@ internal sealed class SingleFileCatalog
             (this._document.Sequences?.Count ?? 0) > 0 ||
             (this._document.TableChecks?.Count ?? 0) > 0 ||
             (this._document.TableCheckNames?.Count ?? 0) > 0 ||
+            (this._document.TableGeneratedColumns?.Count ?? 0) > 0 ||
             (this._document.TableIndexes?.Count ?? 0) > 0 ||
             (this._document.TableUniques?.Count ?? 0) > 0 ||
             (this._document.TableAutoIncrement?.Count ?? 0) > 0;
