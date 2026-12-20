@@ -2,7 +2,7 @@
 
 > Consolidated feature coverage by package. The **published** release is **2.3.15** (`master`, net11.0 / C# 15); the
 > v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
-> Status measured 2026-12-15 on `master`: core suite **3 783 / 0 failed / 1 skipped**, server integration
+> Status measured 2026-12-15 on `master` (core suite re-measured 2026-12-20): core suite **6 916 / 0 failed / 1 skipped**, server integration
 > **467 / 0 / 0**, VectorSearch **372 / 0**, EF Core **116 / 0**, linq2db **99 / 0**, plus 12 further test projects
 > (Analytics, CQRS, EventSourcing, Functional.*, Graph.Advanced, HybridSearch, Identity, Projections, Provider.Sync,
 > Search — **1 264 / 0**): **6 101 tests, 0 failed**; `SharpCoreDB.CI.slnf` **0 errors** ·
@@ -54,8 +54,7 @@
 > `ORDER BY`, `LIMIT`/`OFFSET`, `ALTER TABLE` and `DELETE`/`UPDATE` without `WHERE` all return the same rows in both
 > layouts — measured row-for-row (re-checked 2026-12-15). What differs: a `.scdb` file holds one storage layout (the
 > `STORAGE = COLUMNAR` hint is accepted and ignored) and builds no physical index (a declared `UNIQUE INDEX` is still
-> enforced). The measured matrix, with the known gaps (`ON CONFLICT`, window functions, `WITH` without `RECURSIVE`,
-> `JOIN` against a view):
+> enforced). The measured matrix, with the remaining known gap (`JOIN` against a view):
 > [`docs/storage/SINGLE_FILE_SQL_LIMITATIONS.md`](storage/SINGLE_FILE_SQL_LIMITATIONS.md).
 
 ## Performance (v2.0 headline — ops/sec, two-run range)
