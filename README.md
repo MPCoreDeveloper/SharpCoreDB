@@ -937,6 +937,7 @@ dotnet add package SharpCoreDB.Functional.Linq2DB --version 2.0.0.3
 - **Roadmap:** [`ROADMAP.md`](./ROADMAP.md) — shipped features, near-term plans, long-term vision
 - Documentation hub: `docs/INDEX.md`
 - Feature matrix: `docs/FEATURE_MATRIX.md`
+- ANSI SQL conformance profile: `CONFORMANCE.md` (Core areas + declared optional packages, gated in CI)
 - Server docs: `docs/server/README.md` · Server quick start: `docs/server/QUICKSTART.md`
 - GraphRAG docs: `docs/graphrag/00_START_HERE.md`
 - SQL dialect: `docs/manual/query.md`
