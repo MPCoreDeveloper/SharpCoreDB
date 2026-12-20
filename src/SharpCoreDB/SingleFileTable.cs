@@ -282,6 +282,13 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// <inheritdoc />
     public List<string> TableCheckConstraints { get; set; } = [];
 
+    /// <summary>
+    /// Gets or sets the declared names of the table-level CHECK constraints, parallel to
+    /// <see cref="TableCheckConstraints"/> (a <see langword="null"/> entry is an unnamed constraint). Persisted in the
+    /// catalog's <c>sys:catalog</c> block beside the expressions, so <c>DROP CONSTRAINT name</c> survives a reopen.
+    /// </summary>
+    public List<string?> TableCheckConstraintNames { get; set; } = [];
+
     /// <inheritdoc />
     public List<bool> IsAuto { get; set; } = [];
 
@@ -2761,6 +2768,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         DefaultExpressions = schema.DefaultExpressions;
         ColumnCheckExpressions = schema.ColumnCheckExpressions;
         TableCheckConstraints = schema.TableCheckConstraints;
+        TableCheckConstraintNames = schema.TableCheckConstraintNames is null ? [] : [.. schema.TableCheckConstraintNames];
         ColumnCollations = schema.ColumnCollations;
         ColumnLocaleNames = schema.ColumnLocaleNames;
     }

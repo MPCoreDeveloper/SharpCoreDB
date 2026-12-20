@@ -37,6 +37,12 @@ public sealed record TableSchemaDefinition
     /// <summary>Gets the table-level CHECK constraint expressions.</summary>
     public required List<string> TableCheckConstraints { get; init; }
 
+    /// <summary>
+    /// Gets the declared names of the table-level CHECK constraints, parallel to
+    /// <see cref="TableCheckConstraints"/> (<see langword="null"/> entries are unnamed constraints).
+    /// </summary>
+    public List<string?>? TableCheckConstraintNames { get; init; }
+
     /// <summary>Gets the foreign key constraints.</summary>
     public required List<ForeignKeyConstraint> ForeignKeys { get; init; }
 

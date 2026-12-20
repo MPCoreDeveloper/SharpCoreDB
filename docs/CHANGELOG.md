@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ANSI SQL Phase 4d: named table constraints and `ALTER TABLE … ADD/DROP CONSTRAINT` (issue #789).**
+  - `CONSTRAINT name CHECK (…)` in `CREATE TABLE` keeps its name on both storages — single-file storage used to read
+    the definition as a column called `CONSTRAINT` (item D4 of the audit) — and reports it through
+    `information_schema`/`TableConstraints`; unnamed constraints keep the deterministic `CHECK:table:n` name.
+  - `ALTER TABLE t ADD [CONSTRAINT name] CHECK (expr)` validates the rows already stored (a violating row refuses the
+    constraint) and is enforced for every later INSERT/UPDATE; `ALTER TABLE t DROP CONSTRAINT [IF EXISTS] name` removes
+    a named constraint, whether declared in `CREATE TABLE`, added by `ALTER TABLE`, or addressed by its `CHECK:table:n`
+    scheme name.
+  - Names persist across a reopen on both layouts: the table metadata document (directory) and the catalog's
+    `TableCheckNames` entry in `sys:catalog` (single-file).
+  - Single-file storage: replacing a table's table-level CHECKs no longer drops its persisted index, unique and
+    auto-increment catalog entries — `SetTableChecks` called `RemoveTable`, so an ALTER on a table without table-level
+    CHECKs wiped the catalog's auto-increment high-water mark.
+  - `AnsiPhase4dTests`: 7 statements on both storages plus the named-constraint column check, add/drop enforcement,
+    refused-over-violating-rows and reopen persistence cases per storage (22/22).
 - **ANSI SQL Phase 4c: `ALTER TABLE … ALTER [COLUMN] c SET DEFAULT` / `DROP DEFAULT` (issue #789).**
   - `ALTER TABLE t ALTER [COLUMN] c SET DEFAULT <value>` sets a column's default — quoted and numeric constants,
     folded constants and the evaluated `CURRENT_TIMESTAMP` family — and `… DROP DEFAULT` (or `SET DEFAULT NULL`)

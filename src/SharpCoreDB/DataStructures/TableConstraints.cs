@@ -8,6 +8,7 @@ namespace SharpCoreDB.DataStructures;
 using System;
 using System.Collections.Generic;
 using SharpCoreDB.Interfaces;
+using SharpCoreDB.Services;
 
 /// <summary>Constraint kinds, in the SQL sense.</summary>
 public enum ConstraintKind
@@ -144,7 +145,9 @@ public static class TableConstraints
             return constraints;
         }
 
-        // Table-level CHECK constraints, as the expression kept between the parentheses.
+        // Table-level CHECK constraints, as the expression kept between the parentheses. A declared name wins over the
+        // deterministic CHECK:table:n scheme; an unnamed constraint keeps the scheme.
+        IReadOnlyList<string?>? checkNames = TableConstraintAlterations.TryGetCheckNames(table);
         for (int i = 0; i < table.TableCheckConstraints.Count; i++)
         {
             var expression = table.TableCheckConstraints[i];
@@ -153,8 +156,9 @@ public static class TableConstraints
                 continue;
             }
 
+            var declaredName = checkNames is not null && i < checkNames.Count ? checkNames[i] : null;
             constraints.Add(new ConstraintDescriptor(
-                $"CHECK:{info.Name}:{i + 1}",
+                string.IsNullOrWhiteSpace(declaredName) ? $"CHECK:{info.Name}:{i + 1}" : declaredName!,
                 ConstraintKind.Check,
                 [],
                 expression));

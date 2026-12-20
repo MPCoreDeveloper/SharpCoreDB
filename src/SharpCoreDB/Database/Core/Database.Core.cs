@@ -542,6 +542,12 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
                 {
                     table.ColumnCheckExpressions.Add(null);
                 }
+                // Backward compatible — metadata written before the names existed carries none: pad so the parallel
+                // list matches the CHECK expressions (null = unnamed).
+                while (table.TableCheckConstraintNames.Count < table.TableCheckConstraints.Count)
+                {
+                    table.TableCheckConstraintNames.Add(null);
+                }
                 // ✅ COLLATE Phase 1: Backward compatible — missing collations default to Binary
                 while (table.ColumnCollations.Count < table.Columns.Count)
                 {
@@ -639,6 +645,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
             DefaultExpressions = t.DefaultExpressions,
             ColumnCheckExpressions = t.ColumnCheckExpressions,  // CHECK constraints: enforced after a reopen too
             TableCheckConstraints = t.TableCheckConstraints,
+            TableCheckConstraintNames = t.TableCheckConstraintNames,
             ColumnLocaleNames = t.ColumnLocaleNames,  // the culture a LOCALE collation names, not just its type
             // Declared index definitions: an index — and with it a UNIQUE index's enforcement — survives a reopen.
             Indexes = t.RegisteredIndexDefinitions.Count > 0 ? [.. t.RegisteredIndexDefinitions] : null,
