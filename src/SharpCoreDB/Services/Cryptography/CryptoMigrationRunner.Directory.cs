@@ -5,19 +5,29 @@
 namespace SharpCoreDB.Services.Cryptography;
 
 /// <content>Crash-safe directory-layout suite migration.</content>
+internal sealed record DirectoryMigrationRequest(
+    IDatabase Source,
+    string DbPath,
+    string MasterPassword,
+    CryptoPolicy CurrentPolicy,
+    AeadSuiteId TargetSuite,
+    CryptoMigrationOptions Options,
+    Func<string, string, CryptoPolicy, IDatabase> OpenTarget,
+    Action? BeforeSwap);
+
 internal static partial class CryptoMigrationRunner
 {
     internal static async Task<CryptoMigrationResult> MigrateDirectoryAsync(
-        IDatabase source,
-        string dbPath,
-        string masterPassword,
-        CryptoPolicy currentPolicy,
-        AeadSuiteId targetSuite,
-        CryptoMigrationOptions options,
-        Func<string, string, CryptoPolicy, IDatabase> openTarget,
-        CancellationToken cancellationToken,
-        Action? beforeSwap = null)
+        DirectoryMigrationRequest request, CancellationToken cancellationToken)
     {
+        var source = request.Source;
+        var dbPath = request.DbPath;
+        var masterPassword = request.MasterPassword;
+        var currentPolicy = request.CurrentPolicy;
+        var targetSuite = request.TargetSuite;
+        var options = request.Options;
+        var openTarget = request.OpenTarget;
+        var beforeSwap = request.BeforeSwap;
         var targetPolicy = currentPolicy.WithWrite(targetSuite).WithFormatV3();
         try
         {

@@ -977,7 +977,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         CancellationToken cancellationToken = default)
     {
         options ??= new CryptoMigrationOptions();
-        return CryptoMigrationRunner.MigrateDirectoryAsync(
+        var request = new DirectoryMigrationRequest(
             this,
             _dbPath,
             _masterPassword,
@@ -996,8 +996,8 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
                     DatabaseCryptoPolicyScope.Set(null);
                 }
             },
-            cancellationToken,
-            beforeSwap: Dispose);
+            BeforeSwap: Dispose);
+        return CryptoMigrationRunner.MigrateDirectoryAsync(request, cancellationToken);
     }
 
     /// <inheritdoc />

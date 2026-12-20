@@ -32,42 +32,9 @@ internal static partial class CryptoMigrationRunner
         var wrap = CryptoEnvelope.CreatePasswordWrap(
             core, password, policy.WriteKdfSuite, Constants.CryptoConstants.PBKDF2_ITERATIONS, dek, "password");
         var bytes = (core with { Wraps = [wrap] }).Serialize();
+#pragma warning disable S2083 // fixed bootstrap file name inside the caller's own database directory
         System.IO.File.WriteAllBytes(System.IO.Path.Combine(directory, ".crypto"), bytes);
+#pragma warning restore S2083
     }
 
-    internal static DatabaseOptions CloneSingleFileOptions(DatabaseOptions source, CryptoPolicy policy)
-    {
-        var rawKey = source.EncryptionKey;
-        return new DatabaseOptions
-        {
-            StorageMode = StorageMode.SingleFile,
-            EnableEncryption = true,
-            CreateImmediately = true,
-            EncryptionPassword = source.EncryptionPassword,
-            EncryptionKey = rawKey is null ? null : [.. rawKey],
-            EncryptionKeyDerivationIterations = source.EncryptionKeyDerivationIterations,
-            PageSize = source.PageSize,
-            BlockCompression = source.BlockCompression,
-            CompressionThreshold = source.CompressionThreshold,
-            EnableMemoryMapping = source.EnableMemoryMapping,
-            WalBufferSizePages = source.WalBufferSizePages,
-            DatabaseConfig = source.DatabaseConfig,
-            CryptoPolicy = policy,
-        };
-    }
-
-    private static void TryDeleteFile(string path)
-    {
-        try
-        {
-            if (System.IO.File.Exists(path))
-            {
-                System.IO.File.Delete(path);
-            }
-        }
-        catch (IOException)
-        {
-            // best effort: a leftover temp file is not worth hiding the failure
-        }
-    }
 }

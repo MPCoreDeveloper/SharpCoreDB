@@ -20,6 +20,7 @@ public sealed class JwtTokenService
     private readonly string _activeKeyId;
     private readonly int _expirationHours;
     private readonly bool _allowLegacyTokens;
+    private const string DefaultKeyId = "default";
     private readonly JwtSecurityTokenHandler _tokenHandler = new();
 
     /// <summary>Initializes a service with a single signing key (the legacy constructor; key id "default").</summary>
@@ -30,9 +31,9 @@ public sealed class JwtTokenService
         : this(
             new Dictionary<string, string>(StringComparer.Ordinal)
             {
-                ["default"] = secretKey ?? throw new ArgumentNullException(nameof(secretKey)),
+                [DefaultKeyId] = secretKey ?? throw new ArgumentNullException(nameof(secretKey)),
             },
-            "default",
+            DefaultKeyId,
             expirationHours,
             allowLegacyTokens)
     {
@@ -45,7 +46,7 @@ public sealed class JwtTokenService
     /// <param name="signingKeys">The key ring (key id to HMAC secret).</param>
     /// <param name="activeKeyId">The key id used for new tokens.</param>
     /// <param name="expirationHours">Token expiration in hours.</param>
-    /// <param name="allowLegacyTokens">Whether tokens without a <c>kid</c> header are validated with the "default" key.</param>
+    /// <param name="allowLegacyTokens">Whether tokens without a <c>kid</c> header are validated with the legacy ("default") key.</param>
     public JwtTokenService(
         IReadOnlyDictionary<string, string> signingKeys,
         string activeKeyId,
@@ -128,12 +129,12 @@ public sealed class JwtTokenService
             var keyId = parsed.Header.Kid;
             if (string.IsNullOrEmpty(keyId))
             {
-                if (!_allowLegacyTokens || !_signingKeys.TryGetValue("default", out var legacySecret))
+                if (!_allowLegacyTokens || !_signingKeys.TryGetValue(DefaultKeyId, out _))
                 {
                     throw new SecurityTokenInvalidSignatureException("Token has no key id and legacy tokens are not accepted.");
                 }
 
-                keyId = "default";
+                keyId = DefaultKeyId;
             }
             else if (!_signingKeys.ContainsKey(keyId))
             {

@@ -21,9 +21,7 @@ public interface IDatabase : IAsyncDisposable
     /// </summary>
     /// <returns>The crypto information of the database.</returns>
     SharpCoreDB.Services.Cryptography.CryptoInfo GetCryptoInfo() =>
-        this is SharpCoreDB.Database database ? database.GetCryptoInfo()
-        : this is SharpCoreDB.SingleFileDatabase singleFile ? singleFile.GetCryptoInfo()
-        : throw new NotSupportedException("This database implementation does not expose crypto information.");
+        SharpCoreDB.Services.Cryptography.CryptoDatabaseBridge.GetCryptoInfo(this);
 
     /// <summary>
     /// Migrates this database to <paramref name="targetSuite"/> crash-safely (issue #767, phase P3): the database
@@ -38,11 +36,8 @@ public interface IDatabase : IAsyncDisposable
         SharpCoreDB.Services.Cryptography.AeadSuiteId targetSuite,
         SharpCoreDB.Services.Cryptography.CryptoMigrationOptions? options = null,
         CancellationToken cancellationToken = default) =>
-        this is SharpCoreDB.Database database
-            ? database.UpgradeCryptoSuiteAsync(targetSuite, options, cancellationToken)
-            : this is SharpCoreDB.SingleFileDatabase singleFile
-                ? singleFile.UpgradeCryptoSuiteAsync(targetSuite, options, cancellationToken)
-                : throw new NotSupportedException("This database implementation does not support crypto suite migration.");
+        SharpCoreDB.Services.Cryptography.CryptoDatabaseBridge.UpgradeCryptoSuiteAsync(
+            this, targetSuite, options, cancellationToken);
 
     /// <summary>
     /// Initializes the database with a master password.

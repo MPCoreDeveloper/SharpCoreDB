@@ -786,54 +786,57 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     /// Returns the resolved header, the DEK for a freshly created encrypted file, and the (possibly
     /// re-opened) file stream.
     /// </summary>
+    private static (ScdbFileHeader Header, byte[]? DekForNewFile, CryptoBootstrap? Bootstrap, byte[]? BootstrapBytes) PrepareNewFileState(
+        string filePath, DatabaseOptions options)
+    {
+        // Prepare the header bootstrap (ULID marker, encryption mode, nonce and — for password mode — the
+        // wrapped-DEK key bundle) BEFORE InitializeNewFile writes the initial metadata regions, so those
+        // regions are encrypted from the very first byte (no plaintext BREG/FSM window).
+        var header = ScdbFileHeader.CreateDefault((ushort)options.PageSize);
+        header.FeatureFlags |= ScdbFileHeader.FEATURE_ULID_SPEC;
+        if (!options.EnableEncryption)
+        {
+            return (header, null, null, null);
+        }
+
+        if (options.CryptoPolicy.UseFormatV3)
+        {
+            header.FormatVersion = ScdbFileHeader.FORMAT_VERSION_AGILE;
+            header.EncryptionMode = ScdbFileHeader.ENCRYPTION_MODE_AGILE;
+            header.EncryptionKeyId = 1;
+            header.FeatureFlags |= ScdbFileHeader.FEATURE_CRYPTO_BOOTSTRAP;
+            var (dek, bootstrap, bytes) = InitializeAgileBootstrap(options, filePath, ref header);
+            return (header, dek, bootstrap, bytes);
+        }
+
+        header.EncryptionMode = ScdbFileHeader.ENCRYPTION_MODE_FULL;
+        header.EncryptionKeyId = 1;
+        var nonce = new byte[12];
+        RandomNumberGenerator.Fill(nonce);
+        unsafe
+        {
+            var nonceSpan = new Span<byte>(header.Nonce, 12);
+            nonce.CopyTo(nonceSpan);
+        }
+
+        var legacyDek = !string.IsNullOrWhiteSpace(options.EncryptionPassword)
+            ? InitializeKeyBundle(options, ref header)
+            : options.EncryptionKey;
+        return (header, legacyDek, null, null);
+    }
+
     private static (ScdbFileHeader Header, byte[]? DekForNewFile, CryptoBootstrap? Bootstrap, FileStream FileStream) InitializeFileState(
         string filePath, DatabaseOptions options, FileStream fileStream)
     {
-        ScdbFileHeader header;
-        byte[]? dekForNewFile = null;
-        CryptoBootstrap? bootstrap = null;
-        byte[]? bootstrapBytes = null;
-
         if (fileStream.Length == 0)
         {
-            // Prepare the header bootstrap (ULID marker, encryption mode, nonce and — for
-            // password mode — the wrapped-DEK key bundle) BEFORE InitializeNewFile writes the
-            // initial metadata regions, so those regions are encrypted from the very first byte
-            // (no plaintext BREG/FSM window).
-            header = ScdbFileHeader.CreateDefault((ushort)options.PageSize);
-            header.FeatureFlags |= ScdbFileHeader.FEATURE_ULID_SPEC;
-
-            if (options.EnableEncryption && options.CryptoPolicy.UseFormatV3)
-            {
-                header.FormatVersion = ScdbFileHeader.FORMAT_VERSION_AGILE;
-                header.EncryptionMode = ScdbFileHeader.ENCRYPTION_MODE_AGILE;
-                header.EncryptionKeyId = 1;
-                header.FeatureFlags |= ScdbFileHeader.FEATURE_CRYPTO_BOOTSTRAP;
-                (dekForNewFile, bootstrap, bootstrapBytes) = InitializeAgileBootstrap(options, filePath, ref header);
-            }
-            else if (options.EnableEncryption)
-            {
-                header.EncryptionMode = ScdbFileHeader.ENCRYPTION_MODE_FULL;
-                header.EncryptionKeyId = 1;
-
-                var nonce = new byte[12];
-                RandomNumberGenerator.Fill(nonce);
-                unsafe
-                {
-                    var nonceSpan = new Span<byte>(header.Nonce, 12);
-                    nonce.CopyTo(nonceSpan);
-                }
-
-                dekForNewFile = !string.IsNullOrWhiteSpace(options.EncryptionPassword)
-                    ? InitializeKeyBundle(options, ref header)
-                    : options.EncryptionKey;
-            }
-
-            InitializeNewFile(fileStream, options, ref header, dekForNewFile, bootstrap, bootstrapBytes);
-            return (header, dekForNewFile, bootstrap, fileStream);
+            var (newHeader, dekForNewFile, newBootstrap, bootstrapBytes) = PrepareNewFileState(filePath, options);
+            InitializeNewFile(fileStream, options, ref newHeader, dekForNewFile, newBootstrap, bootstrapBytes);
+            return (newHeader, dekForNewFile, newBootstrap, fileStream);
         }
 
-        header = LoadHeader(fileStream);
+        CryptoBootstrap? bootstrap = null;
+        ScdbFileHeader header = LoadHeader(fileStream);
 
         // A plaintext file cannot honour a password: nothing in it is encrypted, so any password opens it. That is the
         // other half of GHSA-86xv-48fp-47r6, and it used to be silent. Say so instead of pretending, and name the way
