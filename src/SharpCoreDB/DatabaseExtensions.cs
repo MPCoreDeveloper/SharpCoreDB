@@ -2213,6 +2213,29 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             return;
         }
 
+        // ALTER TABLE tableName ALTER [COLUMN] colName SET DEFAULT <value> | DROP DEFAULT
+        var alterDefault = Regex.Match(sql,
+            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+ALTER\s+(?:COLUMN\s+)?(" + SingleFileIdentifierPattern + @")\s+(?:(?:SET\s+DEFAULT(?<value>[^;]+))|(?:DROP\s+DEFAULT))\s*;?\s*$",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
+        if (alterDefault.Success)
+        {
+            var tableName = UnquoteSingleFileIdentifier(alterDefault.Groups[1].Value);
+            var colName = UnquoteSingleFileIdentifier(alterDefault.Groups[2].Value);
+            if (!_tables.TryGetValue(tableName, out var defaultTable))
+            {
+                throw new InvalidOperationException($"Table {tableName} does not exist");
+            }
+
+            var defaultText = alterDefault.Groups["value"].Success ? alterDefault.Groups["value"].Value.Trim() : null;
+            SqlDefaultClause.ApplyColumnDefault(defaultTable, tableName, colName, defaultText);
+            if (defaultTable is SingleFileTable singleFileDefaults)
+            {
+                PersistSingleFileSchema(singleFileDefaults);
+            }
+
+            return;
+        }
+
         // ALTER TABLE tableName ADD [COLUMN] colName TYPE ... [constraints]
         var addCol = Regex.Match(sql,
             @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+ADD\s+(?:COLUMN\s+)?(?<definition>[^;]+)\s*;?\s*$",
