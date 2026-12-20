@@ -6756,9 +6756,14 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             result = alias is null ? rows : QualifyDerivedRows(rows, alias);
             leftAliasForTemplate = alias ?? string.Empty;
             leftNameForTemplate = leftAliasForTemplate;
-            leftDeclaredColumns = from.ColumnAliases.Count > 0
-                ? [.. from.ColumnAliases]
-                : result.Count > 0 ? [.. result[0].Keys] : [];
+            if (from.ColumnAliases.Count > 0)
+            {
+                leftDeclaredColumns = [.. from.ColumnAliases];
+            }
+            else
+            {
+                leftDeclaredColumns = result.Count > 0 ? [.. result[0].Keys] : [];
+            }
         }
         else if (from.WithSubquery is not null)
         {
@@ -6769,11 +6774,18 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             result = alias is null ? rows : QualifyDerivedRows(rows, alias);
             leftAliasForTemplate = alias ?? string.Empty;
             leftNameForTemplate = leftAliasForTemplate;
-            leftDeclaredColumns = from.ColumnAliases.Count > 0
-                ? [.. from.ColumnAliases]
-                : rows.Count > 0
-                    ? [.. rows[0].Keys.Where(static key => !key.Contains('.', StringComparison.Ordinal))]
-                    : [];
+            if (from.ColumnAliases.Count > 0)
+            {
+                leftDeclaredColumns = [.. from.ColumnAliases];
+            }
+            else if (rows.Count > 0)
+            {
+                leftDeclaredColumns = [.. rows[0].Keys.Where(static key => !key.Contains('.', StringComparison.Ordinal))];
+            }
+            else
+            {
+                leftDeclaredColumns = [];
+            }
         }
         else if (from.ValuesSubquery is not null)
         {
@@ -7890,18 +7902,12 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 var derivedColumnNames = from.ColumnAliases.Count > 0
                     ? from.ColumnAliases
                     : from.Subquery!.Columns.Select(static c => c.Alias ?? c.Name).ToList();
-                var seen = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                var derivedNames = derivedColumnNames.Select(name =>
-                {
-                    var occurrence = seen[name] = seen.GetValueOrDefault(name) + 1;
-                    return (Name: name, Source: name);
-                }).ToList();
                 return [.. rows.Select(row =>
                 {
                     var derived = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var (name, source) in derivedNames)
+                    foreach (var name in derivedColumnNames)
                     {
-                        ProjectionKeyNameNormalizer.AddColumn(derived, name, GetValue(row, source));
+                        ProjectionKeyNameNormalizer.AddColumn(derived, name, GetValue(row, name));
                     }
 
                     return derived;
@@ -8496,32 +8502,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     {
         if (item.OrdinalPosition is int position && position >= 1)
         {
-            if (columns.Count > 0 && !columns.Any(static c => c.IsWildcard) && position <= columns.Count)
-            {
-                var column = columns[position - 1];
-                if (column.Expression is not null)
-                {
-                    return row => EvaluateExpression(column.Expression, row);
-                }
-
-                var sourceName = string.IsNullOrWhiteSpace(column.Name) ? column.Alias : column.Name;
-                if (!string.IsNullOrWhiteSpace(sourceName))
-                {
-                    return row => GetValue(row, new ColumnReferenceNode
-                    {
-                        TableAlias = column.TableAlias,
-                        ColumnName = sourceName,
-                    });
-                }
-            }
-
-            if (from is not null && WildcardOutputNames(from) is { } names && position <= names.Count)
-            {
-                var ordinalName = names[position - 1];
-                return row => GetValue(row, new ColumnReferenceNode { ColumnName = ordinalName });
-            }
-
-            return null;
+            return OrdinalOrderKey(position, columns, from);
         }
 
         if (item.Expression is not null || !string.IsNullOrWhiteSpace(item.Column.TableAlias) ||
@@ -8533,6 +8514,38 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
         var name = item.Column.ColumnName;
         return row => SqlParser.RowHasKey(row, name) ? GetValue(row, item.Column) : EvaluateExpression(aliased.Expression!, row);
+    }
+
+    /// <summary>The sort key for an ORDER BY ordinal over the select list or a wildcard source's output columns.</summary>
+    private Func<Dictionary<string, object>, object?>? OrdinalOrderKey(
+        int position, List<ColumnNode> columns, FromNode? from)
+    {
+        if (columns.Count > 0 && !columns.Any(static c => c.IsWildcard) && position <= columns.Count)
+        {
+            var column = columns[position - 1];
+            if (column.Expression is not null)
+            {
+                return row => EvaluateExpression(column.Expression, row);
+            }
+
+            var sourceName = string.IsNullOrWhiteSpace(column.Name) ? column.Alias : column.Name;
+            if (!string.IsNullOrWhiteSpace(sourceName))
+            {
+                return row => GetValue(row, new ColumnReferenceNode
+                {
+                    TableAlias = column.TableAlias,
+                    ColumnName = sourceName,
+                });
+            }
+        }
+
+        if (from is not null && WildcardOutputNames(from) is { } names && position <= names.Count)
+        {
+            var ordinalName = names[position - 1];
+            return row => GetValue(row, new ColumnReferenceNode { ColumnName = ordinalName });
+        }
+
+        return null;
     }
 
     /// <summary>The output column names of a wildcard source, for ORDER BY ordinal positions over source rows.</summary>
