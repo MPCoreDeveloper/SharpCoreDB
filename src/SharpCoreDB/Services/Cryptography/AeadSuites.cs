@@ -7,6 +7,33 @@ namespace SharpCoreDB.Services.Cryptography;
 using System.Security.Cryptography;
 using SharpCoreDB.Constants;
 
+internal abstract class AeadCipherBase(ReadOnlySpan<byte> key) : IAeadCipher
+{
+    protected byte[] Key { get; } = key.ToArray();
+
+    public abstract void Encrypt(
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> plaintext,
+        Span<byte> ciphertext,
+        Span<byte> tag,
+        ReadOnlySpan<byte> associatedData = default);
+
+    public abstract void Decrypt(
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> ciphertext,
+        ReadOnlySpan<byte> tag,
+        Span<byte> plaintext,
+        ReadOnlySpan<byte> associatedData = default);
+
+    public void Dispose()
+    {
+        DisposeCore();
+        CryptographicOperations.ZeroMemory(Key);
+    }
+
+    protected abstract void DisposeCore();
+}
+
 /// <summary>
 /// AES-256-GCM suite (identifier 1): the legacy SharpCoreDB AEAD with a 12-byte nonce and a 16-byte tag.
 /// The legacy frame <c>[nonce(12)][cipher][tag(16)]</c> is defined in terms of this suite's sizes.
@@ -50,51 +77,38 @@ public sealed class Aes256GcmV1Suite : IAeadSuite
         if (key.Length != CryptoConstants.AES_KEY_SIZE)
         {
             throw new ArgumentException(
-                $"AES-256-GCM requires a {CryptoConstants.AES_KEY_SIZE}-byte key; got {key.Length}.",
-                nameof(key));
+                $"AES-256-GCM requires a {CryptoConstants.AES_KEY_SIZE}-byte key; got {key.Length}.", nameof(key));
         }
 
         return new AesGcmCipher(key, TagBytes);
     }
 
-    private sealed class AesGcmCipher : IAeadCipher
+    private sealed class AesGcmCipher : AeadCipherBase
     {
-        private readonly byte[] _key;
         private readonly AesGcm _cipher;
 
-        internal AesGcmCipher(ReadOnlySpan<byte> key, int tagSize)
+        public AesGcmCipher(ReadOnlySpan<byte> key, int tagSize)
+            : base(key)
         {
-            _key = key.ToArray();
-            _cipher = new AesGcm(_key, tagSize);
+            _cipher = new AesGcm(Key, tagSize);
         }
 
-        public void Encrypt(
-            ReadOnlySpan<byte> nonce,
-            ReadOnlySpan<byte> plaintext,
-            Span<byte> ciphertext,
-            Span<byte> tag,
+        public override void Encrypt(
+            ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> plaintext, Span<byte> ciphertext, Span<byte> tag,
             ReadOnlySpan<byte> associatedData = default) =>
             _cipher.Encrypt(nonce, plaintext, ciphertext, tag, associatedData);
 
-        public void Decrypt(
-            ReadOnlySpan<byte> nonce,
-            ReadOnlySpan<byte> ciphertext,
-            ReadOnlySpan<byte> tag,
-            Span<byte> plaintext,
+        public override void Decrypt(
+            ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> tag, Span<byte> plaintext,
             ReadOnlySpan<byte> associatedData = default) =>
             _cipher.Decrypt(nonce, ciphertext, tag, plaintext, associatedData);
 
-        public void Dispose()
-        {
-            _cipher.Dispose();
-            CryptographicOperations.ZeroMemory(_key);
-        }
+        protected override void DisposeCore() => _cipher.Dispose();
     }
 }
 
 /// <summary>
 /// ChaCha20-Poly1305 suite (identifier 2, RFC 8439): the second built-in AEAD, used for the suite-swap path.
-/// Same nonce/tag sizes as AES-256-GCM; availability is probed through <see cref="ChaCha20Poly1305.IsSupported"/>.
 /// </summary>
 public sealed class ChaCha20Poly1305V1Suite : IAeadSuite
 {
@@ -135,45 +149,32 @@ public sealed class ChaCha20Poly1305V1Suite : IAeadSuite
         if (key.Length != CryptoConstants.AES_KEY_SIZE)
         {
             throw new ArgumentException(
-                $"ChaCha20-Poly1305 requires a {CryptoConstants.AES_KEY_SIZE}-byte key; got {key.Length}.",
-                nameof(key));
+                $"ChaCha20-Poly1305 requires a {CryptoConstants.AES_KEY_SIZE}-byte key; got {key.Length}.", nameof(key));
         }
 
-        return new ChaChaCipher(key, TagBytes);
+        return new ChaChaCipher(key);
     }
 
-    private sealed class ChaChaCipher : IAeadCipher
+    private sealed class ChaChaCipher : AeadCipherBase
     {
-        private readonly byte[] _key;
         private readonly ChaCha20Poly1305 _cipher;
 
-        internal ChaChaCipher(ReadOnlySpan<byte> key, int tagSize)
+        public ChaChaCipher(ReadOnlySpan<byte> key)
+            : base(key)
         {
-            _key = key.ToArray();
-            _cipher = new ChaCha20Poly1305(_key);
-            _ = tagSize; // ChaCha20-Poly1305 has a fixed 16-byte tag.
+            _cipher = new ChaCha20Poly1305(Key);
         }
 
-        public void Encrypt(
-            ReadOnlySpan<byte> nonce,
-            ReadOnlySpan<byte> plaintext,
-            Span<byte> ciphertext,
-            Span<byte> tag,
+        public override void Encrypt(
+            ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> plaintext, Span<byte> ciphertext, Span<byte> tag,
             ReadOnlySpan<byte> associatedData = default) =>
             _cipher.Encrypt(nonce, plaintext, ciphertext, tag, associatedData);
 
-        public void Decrypt(
-            ReadOnlySpan<byte> nonce,
-            ReadOnlySpan<byte> ciphertext,
-            ReadOnlySpan<byte> tag,
-            Span<byte> plaintext,
+        public override void Decrypt(
+            ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> tag, Span<byte> plaintext,
             ReadOnlySpan<byte> associatedData = default) =>
             _cipher.Decrypt(nonce, ciphertext, tag, plaintext, associatedData);
 
-        public void Dispose()
-        {
-            _cipher.Dispose();
-            CryptographicOperations.ZeroMemory(_key);
-        }
+        protected override void DisposeCore() => _cipher.Dispose();
     }
 }
