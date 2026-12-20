@@ -38,7 +38,7 @@ public partial class SqlParser
         // token. The whitespace-split token cut a quoted name at its first space and registered the fragment as the
         // table name (or failed validation), so CREATE TABLE and every later statement disagreed about the name
         // (issue #778). IF NOT EXISTS is read by the same scan.
-        if (!TryReadDdlObjectName(sql, ["CREATE", SqlConstants.TABLE], ["IF", "NOT", ExistsKeyword], out var tableName, out bool ifNotExists))
+        if (!TryReadDdlObjectName(sql, [SqlConstants.CREATE, SqlConstants.TABLE], ["IF", "NOT", ExistsKeyword], out var tableName, out bool ifNotExists))
         {
             throw new InvalidOperationException($"Invalid CREATE TABLE syntax: {sql}");
         }
@@ -560,7 +560,7 @@ public partial class SqlParser
         ifNotExists = false;
         selectSql = string.Empty;
         var text = sql.AsSpan();
-        if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, "CREATE", out int cursor) ||
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, SqlConstants.CREATE, out int cursor) ||
             !SqlIdentifierScanner.TrySkipKeyword(text, cursor, SqlConstants.TABLE, out cursor))
         {
             return false;
@@ -832,7 +832,7 @@ public partial class SqlParser
         // (or a quoted name with a space) names the same object the bare spelling does, and only the bare names are
         // catalogued — the whitespace-split tokens kept the quotes (issue #778).
         var text = sql.AsSpan();
-        if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, "CREATE", out int cursor))
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, SqlConstants.CREATE, out int cursor))
         {
             throw new InvalidOperationException("CREATE INDEX requires an index name");
         }
@@ -1588,7 +1588,7 @@ public partial class SqlParser
         // Expected: CREATE VECTOR INDEX idx_name ON table(column) [USING FLAT|HNSW|DISKANN[(params)]]
         // Identifiers are read from the statement text and unquoted, like CREATE INDEX (issue #778).
         var text = sql.AsSpan();
-        if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, "CREATE", out int cursor)
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, SqlConstants.CREATE, out int cursor)
             || !SqlIdentifierScanner.TrySkipKeyword(text, cursor, "VECTOR", out cursor)
             || !SqlIdentifierScanner.TrySkipKeyword(text, cursor, "INDEX", out cursor)
             || !TryReadDdlIdentifier(text, cursor, out var indexName, out cursor)
