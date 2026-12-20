@@ -47,6 +47,8 @@ ORDER BY n DESC;
 - **SQL aggregates** (`SELECT … FROM t [GROUP BY …] [HAVING …]`): `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, and the
   string aggregates `GROUP_CONCAT` / `STRING_AGG` — `GROUP_CONCAT(col[, sep])` skips `NULL`, and a group holding only
   `NULL`s answers `NULL` (SQLite's rule). They work the same in both storage layouts and with or without `GROUP BY`.
+- **ANSI aggregate extensions**: aggregate `FILTER (WHERE …)`, `LISTAGG(value, separator) WITHIN GROUP (ORDER BY …)`,
+  `GROUP BY ROLLUP(…)` / `CUBE(…)` / `GROUPING SETS ((…), ())` and `GROUPING(term, …)` are supported on both layouts.
 - **Statistical aggregates and window functions are the `SharpCoreDB.Analytics` package API**, not SQL syntax:
   `STDDEV`/`VARIANCE`, `MEDIAN`/`PERCENTILE_*`, `CORRELATION`/`COVAR`, `ROW_NUMBER`, `RANK`, `DENSE_RANK`, `NTILE`,
   `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, running sums and frame clauses live in

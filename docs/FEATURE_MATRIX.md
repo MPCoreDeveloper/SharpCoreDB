@@ -49,8 +49,9 @@
 > [`CHANGELOG.md`](CHANGELOG.md) › `[2.2.0]`, `[2.2.1]`, `[2.3.0]`, `[2.3.1]`, `[2.3.2]`, `[2.3.3]`, `[2.3.4]`.
 >
 > **Single-file mode SQL** shares the **same** `SqlParser` for DML and SELECT with the directory layout: `JOIN`
-> (INNER/LEFT/RIGHT/FULL), `GROUP BY`, `HAVING`, subqueries, aggregates (`COUNT`/`SUM`/`AVG`/`MIN`/`MAX`,
-> `GROUP_CONCAT`/`STRING_AGG`), `UNION`/`INTERSECT`/`EXCEPT`, `CASE`, a correlated scalar subquery, `IS [NOT] NULL`,
+> (INNER/LEFT/RIGHT/FULL), `GROUP BY` (including `ROLLUP`/`CUBE`/`GROUPING SETS` and `GROUPING(...)`), `HAVING`,
+> subqueries, aggregates (`COUNT`/`SUM`/`AVG`/`MIN`/`MAX`, `GROUP_CONCAT`/`STRING_AGG`, `FILTER (WHERE …)`,
+> `LISTAGG … WITHIN GROUP`), `UNION`/`INTERSECT`/`EXCEPT`, `CASE`, a correlated scalar subquery, `IS [NOT] NULL`,
 > `ORDER BY`, `LIMIT`/`OFFSET`, `ALTER TABLE` and `DELETE`/`UPDATE` without `WHERE` all return the same rows in both
 > layouts — measured row-for-row (re-checked 2026-12-15). What differs: a `.scdb` file holds one storage layout (the
 > `STORAGE = COLUMNAR` hint is accepted and ignored) and builds no physical index (a declared `UNIQUE INDEX` is still

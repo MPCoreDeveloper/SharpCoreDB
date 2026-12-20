@@ -35,8 +35,8 @@ internal static class SqlFunctionNames
         "UNHEX", "DATEADD", "NOW", "GETDATE", "GETUTCDATE", "SYNC_TIMESTAMP", "CURRENT_TIMESTAMP", "CURRENT_DATE",
         "CURRENT_TIME",
 
-        // aggregates and window functions
-        "COUNT", "SUM", "AVG", "TOTAL", "GROUP_CONCAT", "STRING_AGG", "MEDIAN", "MODE", "STDDEV", "STDDEV_POP",
+        // aggregates, grouping sets and window functions
+        "COUNT", "SUM", "AVG", "TOTAL", "GROUP_CONCAT", "STRING_AGG", "LISTAGG", "GROUPING", "MEDIAN", "MODE", "STDDEV", "STDDEV_POP",
         "STDDEV_SAMP", "VARIANCE", "VAR_POP", "VAR_SAMP", "ROW_NUMBER", "RANK", "DENSE_RANK", "NTILE", "LAG", "LEAD",
         "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE", "PERCENT_RANK", "CUME_DIST",
 
