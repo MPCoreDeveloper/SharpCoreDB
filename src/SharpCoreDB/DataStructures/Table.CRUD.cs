@@ -69,6 +69,7 @@ public partial class Table
             }
         }
 
+        ApplyGeneratedColumns(row);
         ObserveExplicitGeneratedValues(row);
 
         // ✅ NOT NULL validation (outside lock)
@@ -600,6 +601,7 @@ public partial class Table
                 }
             }
 
+            ApplyGeneratedColumns(row);
             ObserveExplicitGeneratedValues(row);
 
             // ✅ NOT NULL validation for batch insert
@@ -664,6 +666,27 @@ public partial class Table
         for (int i = 0; i < this.Columns.Count; i++)
         {
             normalized[i] = NormalizeColumnValue(i, normalized[i], presentColumns[i], rowIdx);
+        }
+
+        // Computed columns need the whole row as sources, so they are evaluated after every column is normalized and
+        // written back into the column-ordered array. A table without computed columns pays one Count check.
+        if (this.GeneratedColumnExpressions.Count > 0)
+        {
+            var row = new Dictionary<string, object>(this.Columns.Count, System.StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < this.Columns.Count; i++)
+            {
+                row[this.Columns[i]] = normalized[i]!;
+            }
+
+            ApplyGeneratedColumns(row);
+
+            for (int i = 0; i < this.Columns.Count && i < this.GeneratedColumnExpressions.Count; i++)
+            {
+                if (!string.IsNullOrEmpty(this.GeneratedColumnExpressions[i]))
+                {
+                    normalized[i] = row[this.Columns[i]]!;
+                }
+            }
         }
 
         ValidateNotNullBatch(normalized, rowIdx);
@@ -1898,15 +1921,18 @@ public partial class Table
         // fails on its third row leaves the first two unchanged — SQLite's statement atomicity. Up to 2.1.4 each row
         // was validated as it was written and a failure kept the rows before it.
         bool hasCheckConstraints = HasCheckConstraints();
+        bool hasGeneratedColumns = this.GeneratedColumnExpressions.Count > 0;
         foreach (var (_, row) in rows)
         {
-            ValidateRowAfterUpdate(row, updates, hasCheckConstraints);
+            ValidateRowAfterUpdate(
+                row, hasGeneratedColumns ? WithGeneratedColumns(row, updates) : updates, hasCheckConstraints);
         }
 
         foreach (var (rowPos, row) in rows)
         {
             affected++;
-            UpdateSingleRow(row, engine, updates, rowPos);
+            UpdateSingleRow(
+                row, engine, hasGeneratedColumns ? WithGeneratedColumns(row, updates) : updates, rowPos);
         }
 
         // ✅ NEW: Auto-compact if threshold reached

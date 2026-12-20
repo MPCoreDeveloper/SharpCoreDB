@@ -84,7 +84,7 @@ public partial class Table
                     values[column] = compute(row)!;
                 }
 
-                rowUpdates.Add(values);
+                rowUpdates.Add(this.GeneratedColumnExpressions.Count > 0 ? WithGeneratedColumns(row, values) : values);
             }
 
             if (rows.Count > 0 && UpdateTouchesKeyColumns(rowUpdates[0]))

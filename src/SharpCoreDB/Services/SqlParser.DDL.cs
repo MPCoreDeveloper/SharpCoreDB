@@ -85,6 +85,7 @@ public partial class SqlParser
         // ✅ NEW: For Phase 2 integrity features
         var defaultExpressions = new List<string?>();
         var columnCheckExpressions = new List<string?>();
+        var generatedExpressions = new List<string?>();
         var tableCheckConstraints = new List<string>();
         var tableCheckConstraintNames = new List<string?>();
         
@@ -215,6 +216,8 @@ public partial class SqlParser
             // both storage layouts agree on the expression — including a nested call such as
             // `CHECK (length(code) = 3)`, which a regex that stops at the first ')' truncated.
             var colCheckExpr = SqlCheckClause.TryRead(def);
+            // `GENERATED ALWAYS AS (expr) [STORED|VIRTUAL]` — a computed column evaluated on every write (item D2).
+            var generatedExpression = SqlCheckClause.TryReadGeneratedExpression(def);
             columnTypes.Add(colType);
             isAuto.Add(isAutoGen);
             // An inline PRIMARY KEY is NOT NULL in this model, as single-file storage already records it. The
@@ -228,6 +231,7 @@ public partial class SqlParser
             defaultValues.Add(declaredDefault);
             defaultExpressions.Add(declaredDefaultExpression);
             columnCheckExpressions.Add(colCheckExpr); // Phase 2: Column CHECK constraints
+            generatedExpressions.Add(generatedExpression);
             columnCollations.Add(collation); // ✅ COLLATE Phase 2
             columnLocaleNames.Add(localeName); // ✅ Phase 9
             
@@ -277,6 +281,7 @@ public partial class SqlParser
             defaultValues.Insert(0, null); // Generated, not defaulted
             defaultExpressions.Insert(0, null);
             columnCheckExpressions.Insert(0, null);
+            generatedExpressions.Insert(0, null);
             columnCollations.Insert(0, CollationType.Binary);
             columnLocaleNames.Insert(0, null);
 
@@ -414,6 +419,7 @@ public partial class SqlParser
             ForeignKeys = foreignKeys,
             DefaultExpressions = defaultExpressions,
             ColumnCheckExpressions = columnCheckExpressions,
+            GeneratedColumnExpressions = generatedExpressions,
             TableCheckConstraints = tableCheckConstraints,
             TableCheckConstraintNames = tableCheckConstraintNames,
             ColumnCollations = columnCollations,

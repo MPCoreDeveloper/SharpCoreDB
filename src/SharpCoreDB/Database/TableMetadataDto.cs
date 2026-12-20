@@ -85,6 +85,12 @@ public sealed class TableMetadataDto
     public List<string?>? ColumnCheckExpressions { get; set; }
 
     /// <summary>
+    /// Gets or sets the computed-column expressions per column (null = plain column) for
+    /// <c>GENERATED ALWAYS AS (expr) [STORED|VIRTUAL]</c>, so the expressions survive a reopen.
+    /// </summary>
+    public List<string?>? GeneratedColumnExpressions { get; set; }
+
+    /// <summary>
     /// Gets or sets the per-column locale names for <see cref="CollationType.Locale"/> columns, parallel to
     /// <see cref="ColumnCollations"/>. The collation <em>type</em> has always travelled in the metadata; the culture it
     /// names did not, so a <c>COLLATE LOCALE('de-DE')</c> column came back as a locale collation without a locale.

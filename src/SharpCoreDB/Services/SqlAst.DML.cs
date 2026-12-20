@@ -284,6 +284,12 @@ public class ColumnDefinition
     public string? CheckExpression { get; set; }
 
     /// <summary>
+    /// Gets or sets the computed-column expression of <c>GENERATED ALWAYS AS (expr) [STORED|VIRTUAL]</c>, when the
+    /// column is a generated column (issue #789, item D2).
+    /// </summary>
+    public string? GeneratedExpression { get; set; }
+
+    /// <summary>
     /// Gets or sets the vector dimensions for VECTOR(N) columns.
     /// Null for non-vector columns.
     /// </summary>

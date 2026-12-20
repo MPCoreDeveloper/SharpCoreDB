@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ANSI SQL Phase 4g: computed generated columns — `GENERATED ALWAYS AS (expr) [STORED|VIRTUAL]` (issue #789, item D2).**
+  - A column declared `b INTEGER GENERATED ALWAYS AS (a * 2) STORED` (or `VIRTUAL`) is computed on every INSERT and
+    recomputed on every UPDATE on both storage layouts, from the shared scalar evaluator (`SqlScalarExpression`), and
+    coerced to the column's type. Both spellings store the value — one model, computed on each write.
+  - The expressions persist across a reopen — the metadata document on directory storage, the `sys:catalog`
+    `TableGeneratedColumns` entry on single-file storage — so a reopened table recomputes the same values; metadata
+    written before computed columns existed loads with plain columns.
+  - `AnsiPhase4gTests`: five statement sets on both storages plus reopen persistence (12/12); the SELECT cases answer
+    `NULL` in the computed column before the change.
 - **ANSI SQL Phase 4f: sequence objects — `CREATE SEQUENCE`, `DROP SEQUENCE` and `NEXT VALUE FOR` (issue #789, item D12).**
   - `CREATE SEQUENCE [IF NOT EXISTS] name [AS type] [START WITH n] [INCREMENT BY n]` registers a sequence;
     `DROP SEQUENCE [IF EXISTS] name [CASCADE|RESTRICT]` removes it — an unknown name errors without `IF EXISTS` and a
