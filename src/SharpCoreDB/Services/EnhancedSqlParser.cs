@@ -50,7 +50,9 @@ public partial class EnhancedSqlParser(ISqlDialect? dialect = null)
         {
             var keyword = PeekKeyword();
 
-            var result = keyword?.ToUpperInvariant() switch
+            var result = sql.TrimStart().StartsWith('(')
+                ? ParseSelectOrSetOperation()
+                : keyword?.ToUpperInvariant() switch
             {
                 "SELECT" => ParseSelectOrSetOperation(),
                 "WITH" => ParseWithCte(),
@@ -165,7 +167,7 @@ public partial class EnhancedSqlParser(ISqlDialect? dialect = null)
             "ON", "NATURAL", "USING", "GROUP", "BY", "HAVING", "ORDER", "LIMIT", "OFFSET",
             "GRAPH_RAG", "WITH", "SCORE", "CONTEXT", "TOP_K",
             "OPTIONALLY", "SOME", "NONE",
-            "UNION", "INTERSECT", "EXCEPT",
+            "UNION", "INTERSECT", "EXCEPT", "FETCH", "FIRST", "NEXT", "ROW", "ROWS", "ONLY", "TIES",
             "RETURNING", "RECURSIVE", "SAVEPOINT", "RELEASE", "ROLLBACK",
             "BEGIN", "IMMEDIATE", "EXCLUSIVE", "EXPLAIN",
             // FROM a WINDOW w AS (…): read as the table's alias, the WINDOW clause was refused.

@@ -61,6 +61,11 @@ public class SelectNode : SqlNode
     public int? Offset { get; set; }
 
     /// <summary>
+    /// Gets or sets whether <c>FETCH … WITH TIES</c> keeps rows tied with the last fetch row on the ORDER BY keys.
+    /// </summary>
+    public bool WithTies { get; set; }
+
+    /// <summary>
     /// Gets or sets whether this is a DISTINCT query.
     /// </summary>
     public bool IsDistinct { get; set; }
@@ -431,6 +436,12 @@ public class OrderByItem
     public bool IsAscending { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets whether NULLs sort first (<see langword="true"/>) or last (<see langword="false"/>); null when
+    /// the key has no explicit <c>NULLS FIRST|LAST</c> clause.
+    /// </summary>
+    public bool? NullsFirst { get; set; }
+
+    /// <summary>
     /// Gets or sets the 1-based ordinal column position (e.g., ORDER BY 2).
     /// Null when ordering by column name.
     /// </summary>
@@ -645,8 +656,14 @@ public enum SetOperationType
     /// <summary>INTERSECT — rows present in both arms.</summary>
     Intersect,
 
+    /// <summary>INTERSECT ALL — multiset intersection (minimum multiplicity per row).</summary>
+    IntersectAll,
+
     /// <summary>EXCEPT — rows in left arm but not in right arm.</summary>
     Except,
+
+    /// <summary>EXCEPT ALL — multiset difference (left multiplicity minus right multiplicity).</summary>
+    ExceptAll,
 }
 
 /// <summary>
@@ -690,6 +707,11 @@ public class SetOperationNode : SqlNode
     /// Gets or sets the optional outer OFFSET.
     /// </summary>
     public int? Offset { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether <c>FETCH … WITH TIES</c> keeps rows tied with the last fetch row on the ORDER BY keys.
+    /// </summary>
+    public bool WithTies { get; set; }
 
     /// <inheritdoc/>
     public override TResult Accept<TResult>(ISqlVisitor<TResult> visitor) => visitor.VisitSetOperation(this);

@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ANSI SQL Phase 2a: standard paging, multiset set operations and parenthesized query expressions (issue #789).**
+  - Standard paging `OFFSET n ROW[S]` and `FETCH FIRST|NEXT [n] ROW[S] ONLY|WITH TIES` is parsed and executed on
+    single SELECTs and compound queries; `ORDER BY … NULLS FIRST|LAST` is now read by the AST path too, and
+    `WITH TIES` keeps every row tied with the last fetched row on the ORDER BY keys.
+  - `INTERSECT ALL` and `EXCEPT ALL` count duplicates (multiset intersection/difference), while `INTERSECT` and
+    `EXCEPT` stay distinct; the set-operation keyword and visitor render the ALL forms.
+  - Parenthesized query expressions (`(SELECT …) UNION ALL (SELECT …) ORDER BY 1`), including nested compounds and
+    outer paging, are read and executed by the AST path.
+  - `AnsiPhase2Tests`: 21 statements on directory and single-file storage.
 - **Unknown-column detection as SQLite refuses it (issue #788 follow-up, PR #799).**
   - Single-table `SELECT`, `UPDATE` and `DELETE` validate the select list, `WHERE`, `GROUP BY`, `HAVING`,
     `ORDER BY` and `SET` values against the table's columns, its name/alias as a qualifier, its rowid names and

@@ -21,7 +21,7 @@ public partial class EnhancedSqlParser
     /// </summary>
     private SqlNode ParseSelectOrSetOperation()
     {
-        var left = ParseSelect();
+        var left = ParseQueryArm(stopBeforeOrderBy: false);
 
         var setOp = TryParseSetOperationType();
         if (setOp is null)
@@ -29,7 +29,7 @@ public partial class EnhancedSqlParser
             return left;
         }
 
-        var right = ParseSelect(stopBeforeOrderBy: true);
+        var right = ParseQueryArm(stopBeforeOrderBy: true);
 
         var node = new SetOperationNode
         {
@@ -42,7 +42,7 @@ public partial class EnhancedSqlParser
         // A third arm and more (a UNION b UNION c) were refused as trailing content.
         while (TryParseSetOperationType() is { } nextOperation)
         {
-            node.FollowingArms.Add((nextOperation, ParseSelect(stopBeforeOrderBy: true)));
+            node.FollowingArms.Add((nextOperation, ParseQueryArm(stopBeforeOrderBy: true)));
         }
 
         // Outer ORDER BY applies to the combined result
@@ -54,15 +54,121 @@ public partial class EnhancedSqlParser
                 node.OrderBy = ParseOrderBy();
         }
 
-        // Outer LIMIT/OFFSET applies to the combined result
-        if (MatchKeyword("LIMIT"))
-        {
-            node.Limit = ParseInteger();
-            if (MatchKeyword("OFFSET"))
-                node.Offset = ParseInteger();
-        }
+        // Outer standard paging (OFFSET … ROWS / FETCH …) applies to the combined result.
+        ParsePaging(out var limit, out var offset, out var withTies);
+        node.Limit = limit;
+        node.Offset = offset;
+        node.WithTies = withTies;
 
         return node;
+    }
+
+    /// <summary>
+    /// Parses one query arm of a set operation: a SELECT, or a parenthesized query expression
+    /// (<c>(SELECT …)</c>, <c>(SELECT … UNION SELECT …)</c>). A nested compound is wrapped as a derived-table
+    /// SELECT so the set-operation node's arms stay SELECT nodes, as every executor path expects.
+    /// </summary>
+    /// <param name="stopBeforeOrderBy">Whether a plain SELECT arm stops before an outer ORDER BY.</param>
+    /// <returns>The arm as a SELECT node.</returns>
+    private SelectNode ParseQueryArm(bool stopBeforeOrderBy)
+    {
+        if (!MatchToken("("))
+        {
+            return ParseSelect(stopBeforeOrderBy);
+        }
+
+        var inner = ParseSelectOrSetOperation();
+        if (!MatchToken(")"))
+        {
+            RecordError("Expected ) after query expression");
+        }
+
+        if (inner is SelectNode select)
+        {
+            return select;
+        }
+
+        if (inner is SetOperationNode compound)
+        {
+            return new SelectNode
+            {
+                Position = compound.Position,
+                Columns = [new ColumnNode { Name = "*", IsWildcard = true }],
+                From = new FromNode { Position = compound.Position, CompoundSubquery = compound },
+            };
+        }
+
+        RecordError("Expected a query expression inside parentheses");
+        return new SelectNode();
+    }
+
+    /// <summary>
+    /// Parses SQLite's LIMIT/OFFSET forms and the standard <c>OFFSET n ROW[S]</c> /
+    /// <c>FETCH FIRST|NEXT [n] ROW[S] ONLY|WITH TIES</c> paging clause.
+    /// </summary>
+    /// <param name="limit">The row limit, or <see langword="null"/> for all rows.</param>
+    /// <param name="offset">The rows to skip, or <see langword="null"/> for none.</param>
+    /// <param name="withTies">Whether <c>WITH TIES</c> was requested.</param>
+    private void ParsePaging(out int? limit, out int? offset, out bool withTies)
+    {
+        limit = null;
+        offset = null;
+        withTies = false;
+
+        if (MatchKeyword("LIMIT"))
+        {
+            limit = ParseInteger();
+            if (MatchKeyword("OFFSET"))
+            {
+                offset = ParseInteger();
+            }
+        }
+
+        if (MatchKeyword("OFFSET"))
+        {
+            offset = ParseInteger();
+            MatchKeyword("ROW");
+            MatchKeyword("ROWS");
+            if (MatchKeyword("FETCH"))
+            {
+                ParseFetchClause(ref limit, ref withTies);
+            }
+        }
+        else if (MatchKeyword("FETCH"))
+        {
+            ParseFetchClause(ref limit, ref withTies);
+        }
+    }
+
+    /// <summary>Parses <c>FIRST|NEXT [n] ROW|ROWS ONLY|WITH TIES</c> after <c>FETCH</c>.</summary>
+    /// <param name="limit">Receives the row count (1 when omitted).</param>
+    /// <param name="withTies">Receives whether <c>WITH TIES</c> was requested.</param>
+    private void ParseFetchClause(ref int? limit, ref bool withTies)
+    {
+        if (!MatchKeyword("FIRST") && !MatchKeyword("NEXT"))
+        {
+            RecordError("Expected FIRST or NEXT after FETCH");
+        }
+
+        limit = ParseInteger() ?? 1;
+        if (!MatchKeyword("ROW") && !MatchKeyword("ROWS"))
+        {
+            RecordError("Expected ROW or ROWS after FETCH FIRST/NEXT");
+        }
+
+        if (MatchKeyword("WITH"))
+        {
+            if (!MatchKeyword("TIES"))
+            {
+                RecordError("Expected TIES after WITH");
+            }
+
+            withTies = true;
+        }
+        else if (!MatchKeyword("ONLY"))
+        {
+            RecordError("Expected ONLY or WITH TIES after FETCH");
+        }
     }
 
     /// <summary>
@@ -77,12 +183,12 @@ public partial class EnhancedSqlParser
 
         if (MatchKeyword("INTERSECT"))
         {
-            return SetOperationType.Intersect;
+            return MatchKeyword("ALL") ? SetOperationType.IntersectAll : SetOperationType.Intersect;
         }
 
         if (MatchKeyword("EXCEPT"))
         {
-            return SetOperationType.Except;
+            return MatchKeyword("ALL") ? SetOperationType.ExceptAll : SetOperationType.Except;
         }
 
         return null;
@@ -374,13 +480,11 @@ public partial class EnhancedSqlParser
                         node.OrderBy = ParseOrderBy();
                 }
 
-                // Parse LIMIT/OFFSET clause
-                if (MatchKeyword("LIMIT"))
-                {
-                    node.Limit = ParseInteger();
-                    if (MatchKeyword("OFFSET"))
-                        node.Offset = ParseInteger();
-                }
+                // Parse LIMIT/OFFSET or standard OFFSET … ROWS / FETCH FIRST|NEXT … clause
+                ParsePaging(out var limit, out var offset, out var withTies);
+                node.Limit = limit;
+                node.Offset = offset;
+                node.WithTies = withTies;
             }
         }
         catch (Exception ex)
@@ -1390,13 +1494,36 @@ public partial class EnhancedSqlParser
                 return i;
             }
             else if (depth == 0 && char.IsWhiteSpace(c) &&
-                     Regex.IsMatch(_sql[(i + 1)..], @"^(LIMIT|OFFSET|UNION|INTERSECT|EXCEPT)\b", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1)))
+                     Regex.IsMatch(_sql[(i + 1)..], @"^(LIMIT|OFFSET|FETCH|UNION|INTERSECT|EXCEPT)\b", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1)))
             {
                 return i;
             }
         }
 
         return _sql.Length;
+    }
+
+    /// <summary>Parses the optional <c>NULLS FIRST|LAST</c> suffix of an ORDER BY item.</summary>
+    /// <param name="item">The item being parsed.</param>
+    private void ParseOrderNulls(OrderByItem item)
+    {
+        if (!MatchKeyword("NULLS"))
+        {
+            return;
+        }
+
+        if (MatchKeyword("FIRST"))
+        {
+            item.NullsFirst = true;
+        }
+        else if (MatchKeyword("LAST"))
+        {
+            item.NullsFirst = false;
+        }
+        else
+        {
+            RecordError("Expected FIRST or LAST after NULLS");
+        }
     }
 
     private OrderByNode ParseOrderBy()
@@ -1419,6 +1546,7 @@ public partial class EnhancedSqlParser
                         IsAscending = !MatchKeyword("DESC")
                     };
                     MatchKeyword("ASC");
+                    ParseOrderNulls(item);
                     node.Items.Add(item);
                 }
                 else
@@ -1472,6 +1600,7 @@ public partial class EnhancedSqlParser
                     };
 
                     MatchKeyword("ASC");
+                    ParseOrderNulls(item);
                     node.Items.Add(item);
                 }
             } while (MatchToken(","));
