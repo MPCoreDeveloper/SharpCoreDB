@@ -462,6 +462,26 @@ public partial class SqlParser
         }
     }
 
+    /// <summary>Executes a statement that starts with a parenthesized query expression, when it is one.</summary>
+    private bool TryExecuteParenthesizedQuery(
+        string sql,
+        bool noEncrypt,
+        Dictionary<string, object?>? parameters,
+        out List<Dictionary<string, object>> rows)
+    {
+        rows = [];
+        if (!IsParenthesizedQuery(sql))
+        {
+            return false;
+        }
+
+        var queryText = parameters is { Count: > 0 } ? SqlParser.BindParameters(sql, parameters) : sql;
+        var queryParts = SqlLiteralScanner.SplitStatement(queryText);
+        RewriteInTable(ref queryText, ref queryParts);
+        rows = ExecuteQueryNode(new AstExecutor(this.tables, noEncrypt), ParseStrictWithEnhancedParser(queryText));
+        return true;
+    }
+
     /// <summary>
     /// Internal method to execute a query and return results without printing to console.
     /// </summary>
@@ -477,12 +497,9 @@ public partial class SqlParser
 
         // A parenthesized query expression — `(SELECT …) UNION ALL (SELECT …)` — is read by the AST parser and executor;
         // the legacy paths expect the first token to be SELECT.
-        if (IsParenthesizedQuery(sql))
+        if (TryExecuteParenthesizedQuery(sql, noEncrypt, parameters, out var parenthesizedRows))
         {
-            var queryText = parameters is { Count: > 0 } ? SqlParser.BindParameters(sql, parameters) : sql;
-            var queryParts = SqlLiteralScanner.SplitStatement(queryText);
-            RewriteInTable(ref queryText, ref queryParts);
-            return ExecuteQueryNode(new AstExecutor(this.tables, noEncrypt), ParseStrictWithEnhancedParser(queryText));
+            return parenthesizedRows;
         }
 
         // Issue #674: a non-SELECT statement that carries parameters goes through the parameter-object path when it is
@@ -6030,15 +6047,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 aggregated = SqlParser.RemoveDuplicateRows(aggregated);
             }
 
-            aggregated = ApplyWindowing(
-                aggregated,
-                selectNode.Offset,
-                selectNode.Limit,
-                selectNode.WithTies,
-                selectNode.WithTies
-                    ? OrderKeySelectors(selectNode.OrderBy, rowsAreProjected: true, keyFor: null)
-                    : null);
-            return aggregated;
+            return ApplySelectWindowing(aggregated, selectNode, rowsAreProjected: true);
         }
 
         // Window functions read the rows the WHERE kept, before ORDER BY, DISTINCT and LIMIT.
@@ -6051,29 +6060,31 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         if (selectNode.IsDistinct)
         {
             var projected = SqlParser.RemoveDuplicateRows(ApplyProjection(sourceRows, selectNode.Columns, selectNode.From));
-            return ApplyWindowing(
-                projected,
-                selectNode.Offset,
-                selectNode.Limit,
-                selectNode.WithTies,
-                selectNode.WithTies
-                    ? OrderKeySelectors(selectNode.OrderBy, rowsAreProjected: true, keyFor: null)
-                    : null);
+            return ApplySelectWindowing(projected, selectNode, rowsAreProjected: true);
         }
 
-        sourceRows = ApplyWindowing(
-            sourceRows,
-            selectNode.Offset,
-            selectNode.Limit,
-            selectNode.WithTies,
-            selectNode.WithTies
-                ? OrderKeySelectors(
-                    selectNode.OrderBy,
-                    rowsAreProjected: false,
-                    keyFor: item => AliasOrderKey(item, selectNode.Columns))
-                : null);
+        sourceRows = ApplySelectWindowing(sourceRows, selectNode, rowsAreProjected: false);
 
         return ApplyProjection(sourceRows, selectNode.Columns, selectNode.From);
+    }
+
+    /// <summary>Applies a SELECT's OFFSET/LIMIT/FETCH paging, with WITH TIES keys over the requested row shape.</summary>
+    private List<Dictionary<string, object>> ApplySelectWindowing(
+        List<Dictionary<string, object>> rows, SelectNode selectNode, bool rowsAreProjected)
+    {
+        IReadOnlyList<Func<Dictionary<string, object>, object?>>? keys = null;
+        if (selectNode.WithTies)
+        {
+            Func<OrderByItem, Func<Dictionary<string, object>, object?>?>? keyFor = null;
+            if (!rowsAreProjected)
+            {
+                keyFor = item => AliasOrderKey(item, selectNode.Columns);
+            }
+
+            keys = OrderKeySelectors(selectNode.OrderBy, rowsAreProjected, keyFor);
+        }
+
+        return ApplyWindowing(rows, selectNode.Offset, selectNode.Limit, selectNode.WithTies, keys);
     }
 
     /// <summary>
@@ -8343,18 +8354,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     private static bool TiesWithBoundary(
         Dictionary<string, object> boundary,
         Dictionary<string, object> candidate,
-        IReadOnlyList<Func<Dictionary<string, object>, object?>> orderKeys)
-    {
-        foreach (var key in orderKeys)
-        {
-            if (CompareValues(key(boundary), key(candidate)) != 0)
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
+        IReadOnlyList<Func<Dictionary<string, object>, object?>> orderKeys) =>
+        orderKeys.All(key => CompareValues(key(boundary), key(candidate)) == 0);
 
     private bool EvaluateCondition(ExpressionNode condition, Dictionary<string, object> row)
     {
