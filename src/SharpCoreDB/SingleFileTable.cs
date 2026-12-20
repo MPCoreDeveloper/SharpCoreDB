@@ -2050,44 +2050,77 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
         lock (_tableLock)
         {
-            if (KeysModelled && PrimaryKeyColumnIndexes.Count > 0 &&
-                MatchesConflictTarget([.. PrimaryKeyColumnIndexes.Select(i => Columns[i])], targets) &&
-                GetTupleKey(row) is { } tupleKey && _pkTupleKeys.Contains(tupleKey))
+            if (FindConflictingKeyTuple(row, targets) is { } primaryKey)
             {
-                foreach (var existing in _rowCache)
-                {
-                    if (string.Equals(GetTupleKey(existing), tupleKey, StringComparison.Ordinal))
-                    {
-                        return GetPkKey(existing);
-                    }
-                }
+                return primaryKey;
             }
 
-            EnsureUniqueKeySets();
-            foreach (var set in _uniqueKeySets.Values)
-            {
-                if (restrictToTarget && !MatchesConflictTarget(set.ColumnNames, targets))
-                {
-                    continue;
-                }
+            return FindConflictingUniqueKey(row, restrictToTarget, targets);
+        }
+    }
 
-                var key = GetTupleKey(row, set.Columns);
-                if (key is null || !set.Keys.Contains(key))
-                {
-                    continue;
-                }
-
-                foreach (var existing in _rowCache)
-                {
-                    if (string.Equals(GetTupleKey(existing, set.Columns), key, StringComparison.Ordinal))
-                    {
-                        return GetPkKey(existing);
-                    }
-                }
-            }
-
+    /// <summary>The <c>GetPkKey</c> of the row whose modelled primary-key tuple <paramref name="row"/> repeats, or null.</summary>
+    /// <param name="row">The row about to be inserted.</param>
+    /// <param name="targets">The conflict target columns, or empty for every key.</param>
+    /// <returns>The conflicting row's primary-key key, or <see langword="null"/>.</returns>
+    private string? FindConflictingKeyTuple(Dictionary<string, object> row, IReadOnlyList<string> targets)
+    {
+        if (!KeysModelled || PrimaryKeyColumnIndexes.Count == 0 ||
+            !MatchesConflictTarget([.. PrimaryKeyColumnIndexes.Select(i => Columns[i])], targets))
+        {
             return null;
         }
+
+        if (GetTupleKey(row) is not { } tupleKey || !_pkTupleKeys.Contains(tupleKey))
+        {
+            return null;
+        }
+
+        foreach (var existing in _rowCache)
+        {
+            if (string.Equals(GetTupleKey(existing), tupleKey, StringComparison.Ordinal))
+            {
+                return GetPkKey(existing);
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The <c>GetPkKey</c> of the row whose declared UNIQUE key set <paramref name="row"/> repeats, or null.</summary>
+    /// <param name="row">The row about to be inserted.</param>
+    /// <param name="restrictToTarget">Whether the clause names conflict target columns.</param>
+    /// <param name="targets">The conflict target columns.</param>
+    /// <returns>The conflicting row's primary-key key, or <see langword="null"/>.</returns>
+    private string? FindConflictingUniqueKey(
+        Dictionary<string, object> row,
+        bool restrictToTarget,
+        IReadOnlyList<string> targets)
+    {
+        EnsureUniqueKeySets();
+        foreach (var set in _uniqueKeySets.Values)
+        {
+            if (restrictToTarget && !MatchesConflictTarget(set.ColumnNames, targets))
+            {
+                continue;
+            }
+
+            var key = GetTupleKey(row, set.Columns);
+            if (key is null || !set.Keys.Contains(key))
+            {
+                continue;
+            }
+
+            foreach (var existing in _rowCache)
+            {
+                if (string.Equals(GetTupleKey(existing, set.Columns), key, StringComparison.Ordinal))
+                {
+                    return GetPkKey(existing);
+                }
+            }
+        }
+
+        return null;
     }
 
     /// <summary>

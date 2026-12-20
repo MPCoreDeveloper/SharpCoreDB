@@ -6,6 +6,7 @@ namespace SharpCoreDB.Services;
 
 using SharpCoreDB.DataStructures;
 using SharpCoreDB.Interfaces;
+using System.Linq;
 using System.Text.RegularExpressions;
 
 /// <summary>
@@ -23,28 +24,25 @@ public partial class SqlParser
         ITable table,
         Dictionary<string, object> row,
         InsertConflictPolicy conflictPolicy,
-        InsertOnConflictAction onConflictAction,
-        List<string> conflictTargetColumns,
-        Dictionary<string, string>? doUpdateAssignments = null,
-        string? doUpdateWhere = null)
+        InsertOnConflictClause? onConflict)
     {
-        bool isDoNothing = onConflictAction is InsertOnConflictAction.DoNothing;
-        bool isDoUpdate  = onConflictAction is InsertOnConflictAction.DoUpdate;
+        bool isDoNothing = onConflict?.Action is InsertOnConflictAction.DoNothing;
+        bool isDoUpdate  = onConflict?.Action is InsertOnConflictAction.DoUpdate;
 
         if (conflictPolicy is InsertConflictPolicy.None && !isDoNothing && !isDoUpdate)
             return new InsertConflictResult(false, null);
 
-        if (!TryDetectInsertConflict(table, row, conflictTargetColumns,
+        if (!TryDetectInsertConflict(table, row, onConflict?.TargetColumns ?? [],
                 out var conflictingPrimaryKey, out var conflictMessage))
             return new InsertConflictResult(false, null);
 
         if (isDoNothing)
             return new InsertConflictResult(true, null);
 
-        if (isDoUpdate && conflictingPrimaryKey is not null && doUpdateAssignments is not null)
+        if (isDoUpdate && conflictingPrimaryKey is not null && onConflict?.Assignments is not null)
         {
             var updatedRow = HandleDoUpdateConflict(tableName, table, conflictingPrimaryKey, row,
-                doUpdateAssignments, doUpdateWhere);
+                onConflict.Assignments, onConflict.Where);
             return new InsertConflictResult(true, updatedRow);
         }
 
@@ -224,16 +222,8 @@ public partial class SqlParser
     private static bool IsSimpleExcludedReference(string expr, out string column)
     {
         column = expr["excluded.".Length..].Trim();
-        if (column.Length == 0)
-            return false;
-
-        foreach (char c in column)
-        {
-            if (!char.IsLetterOrDigit(c) && c != '_' && c != '$')
-                return false;
-        }
-
-        return true;
+        return column.Length > 0 &&
+            column.All(static c => char.IsLetterOrDigit(c) || c == '_' || c == '$');
     }
 
     /// <summary>Builds the evaluation row for DO UPDATE SET and WHERE: existing, table-qualified and excluded columns.</summary>
@@ -511,14 +501,7 @@ public partial class SqlParser
         if (onConflict is not null)
         {
             var result = ShouldSkipInsertForConflictPolicy(
-                tableName,
-                table,
-                row,
-                conflictPolicy,
-                onConflict.Action,
-                onConflict.TargetColumns,
-                onConflict.Assignments,
-                onConflict.Where);
+                tableName, table, row, conflictPolicy, onConflict);
             updatedRow = result.UpdatedRow;
             return result.SkipInsert;
         }
