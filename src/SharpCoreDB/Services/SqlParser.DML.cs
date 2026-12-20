@@ -296,6 +296,7 @@ public partial class SqlParser
         }
 
         RewriteInTable(ref sql, ref parts);
+        CanonicalizeColumnNames(ref sql, ref parts);
 
         // §11 instrumentation (2026-09-16): the two uppercased word copies the dispatch switch used to need.
         long classifyStart = Diagnostics.WritePathProfiler.Stamp();
@@ -505,6 +506,9 @@ public partial class SqlParser
         {
             return parenthesizedRows;
         }
+
+        // A column name in another case than the table declares is that column, as in SQLite (SqlParser.ColumnNameCase).
+        CanonicalizeColumnNames(ref sql, ref parts);
 
         // Issue #674: a non-SELECT statement that carries parameters goes through the parameter-object path when it is
         // an INSERT / UPDATE the AST reads completely (step 2); everything else keeps the behaviour it had, with the
