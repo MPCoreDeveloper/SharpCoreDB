@@ -362,6 +362,10 @@ public partial class SqlParser
                 ExecuteCreateTable(sql, parts, wal);
                 break;
 
+            case ("TRUNCATE", "TABLE"):
+                ExecuteTruncateTable(sql, wal);
+                break;
+
             case (SqlConstants.CREATE, "INDEX"):
                 ExecuteCreateIndex(sql, parts, wal);
                 break;

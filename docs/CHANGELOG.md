@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ANSI SQL Phase 4a: CTAS, TRUNCATE TABLE and DDL/DML parity checks (issue #789).**
+  - `CREATE TABLE name AS SELECT …` runs the query, creates the table from its result column names and inferred types
+    (`INTEGER`/`REAL`/`TEXT`/`BLOB`), inserts the result rows and supports `IF NOT EXISTS` on both directory and
+    single-file storage; an empty result derives its columns from the SELECT list.
+  - `TRUNCATE TABLE name` deletes every row on both storages, with the same `changes()` and WAL behaviour as
+    `DELETE FROM name`.
+  - Verified existing D4 (named table constraints) and D13 (`INSERT … DEFAULT VALUES`) behaviour on both storages.
+  - `AnsiPhase4aTests`: 7 cases on directory and single-file storage (14/14); related DDL/DML suites 201/201.
 - **ANSI SQL Phase 3b: GROUP BY ROLLUP/CUBE/GROUPING SETS and GROUPING() (issue #789).**
   - `GROUP BY ROLLUP(…)`, `CUBE(…)` and `GROUPING SETS ((…), ())` execute one result set per grouping set; a term
     outside the active set outputs `NULL`, mixed ordinary terms cross with the grouping construct, and an empty

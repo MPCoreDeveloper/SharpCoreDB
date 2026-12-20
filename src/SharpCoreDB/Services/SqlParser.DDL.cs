@@ -55,6 +55,15 @@ public partial class SqlParser
             throw new InvalidOperationException($"Table '{tableName}' already exists.");
         }
 
+        // CREATE TABLE name AS SELECT … (CTAS): the query supplies the column names and row values; the result columns
+        // infer the column types. It reached the column-list path with no parentheses and crashed on the substring.
+        if (TryReadCreateTableAsSelect(sql, out _, out _, out var ctasSelect))
+        {
+            ExecuteCreateTableAsSelect(tableName, ctasSelect);
+            wal?.Log(sql);
+            return;
+        }
+
         var colsStart = sql.IndexOf('(');
         var colsEnd = sql.LastIndexOf(')');
         var colsStr = sql.Substring(colsStart + 1, colsEnd - colsStart - 1);
@@ -538,6 +547,176 @@ public partial class SqlParser
         }
 
         return -1;
+    }
+
+    /// <summary>Whether the statement is <c>CREATE TABLE name AS SELECT …</c> and returns its name, flag and query text.</summary>
+    internal static bool TryReadCreateTableAsSelect(
+        string sql, out string tableName, out bool ifNotExists, out string selectSql)
+    {
+        tableName = string.Empty;
+        ifNotExists = false;
+        selectSql = string.Empty;
+        var text = sql.AsSpan();
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, "CREATE", out int cursor) ||
+            !SqlIdentifierScanner.TrySkipKeyword(text, cursor, "TABLE", out cursor))
+        {
+            return false;
+        }
+
+        if (TrySkipKeywordSequence(text, cursor, ["IF", "NOT", "EXISTS"], out int afterIfNotExists))
+        {
+            ifNotExists = true;
+            cursor = afterIfNotExists;
+        }
+
+        if (!TryReadDdlIdentifier(text, cursor, out tableName, out int afterName) ||
+            !SqlIdentifierScanner.TrySkipKeyword(text, afterName, "AS", out int afterAs))
+        {
+            return false;
+        }
+
+        var candidate = sql[afterAs..].Trim().TrimEnd(';');
+        if (!candidate.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase) &&
+            !candidate.StartsWith("WITH", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        selectSql = candidate;
+        return true;
+    }
+
+    /// <summary>
+    /// Runs the SELECT of a CTAS, creates the table from the result's column names and inferred types, and inserts the
+    /// result rows.
+    /// </summary>
+    private void ExecuteCreateTableAsSelect(string tableName, string selectSql)
+    {
+        var rows = ExecuteQueryInternal(selectSql, SqlLiteralScanner.SplitStatement(selectSql));
+        var columnNames = rows.Count > 0 ? [.. rows[0].Keys] : DeriveSelectColumnNames(selectSql);
+        if (columnNames.Count == 0)
+        {
+            throw new InvalidOperationException($"CREATE TABLE '{tableName}' AS SELECT has no columns to create.");
+        }
+
+        var definitions = columnNames.Select(name =>
+            $"{TableDdlGenerator.QuoteIdentifier(name)} {InferSelectColumnType(rows, name)}");
+        var createSql = $"CREATE TABLE {TableDdlGenerator.QuoteIdentifier(tableName)} ({string.Join(", ", definitions)})";
+        ExecuteCreateTable(createSql, createSql.Split(' ', StringSplitOptions.RemoveEmptyEntries), wal: null);
+        if (!tables.TryGetValue(tableName, out var table))
+        {
+            throw new InvalidOperationException($"Table {tableName} was not created.");
+        }
+
+        foreach (var row in rows)
+        {
+            var newRow = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            foreach (var columnName in columnNames)
+            {
+                if (row.TryGetValue(columnName, out var value))
+                {
+                    newRow[columnName] = value;
+                }
+            }
+
+            table.Insert(newRow);
+        }
+    }
+
+    /// <summary>The output column names of a SELECT whose result has no rows, for CTAS.</summary>
+    internal static List<string> DeriveSelectColumnNames(string selectSql)
+    {
+        var names = new List<string>();
+        if (ParseStrictWithEnhancedParser(selectSql) is SelectNode select)
+        {
+            foreach (var column in select.Columns)
+            {
+                if (column.IsWildcard)
+                {
+                    continue;
+                }
+
+                var name = string.IsNullOrWhiteSpace(column.Alias) ? column.Name : column.Alias;
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    names.Add(name);
+                }
+            }
+        }
+
+        return names;
+    }
+
+    /// <summary>Infers the column type CTAS declares from a query result's values.</summary>
+    internal static string InferSelectColumnType(List<Dictionary<string, object>> rows, string name)
+    {
+        bool sawValue = false;
+        bool sawInteger = false;
+        bool sawReal = false;
+        bool sawBlob = false;
+        bool sawText = false;
+        foreach (var row in rows)
+        {
+            if (!row.TryGetValue(name, out var value) || value is null or DBNull)
+            {
+                continue;
+            }
+
+            sawValue = true;
+            switch (value)
+            {
+                case byte[]:
+                    sawBlob = true;
+                    break;
+                case bool or byte or sbyte or short or ushort or int or uint or long or ulong:
+                    sawInteger = true;
+                    break;
+                case float or double or decimal:
+                    sawReal = true;
+                    break;
+                default:
+                    sawText = true;
+                    break;
+            }
+        }
+
+        if (!sawValue || sawText)
+        {
+            return "TEXT";
+        }
+
+        if (sawBlob)
+        {
+            return "BLOB";
+        }
+
+        if (sawReal)
+        {
+            return "REAL";
+        }
+
+        return sawInteger ? "INTEGER" : "TEXT";
+    }
+
+    /// <summary>Executes <c>TRUNCATE TABLE name</c> by deleting every row, as SQLite's <c>DELETE FROM name</c> does.</summary>
+    private void ExecuteTruncateTable(string sql, IWAL? wal)
+    {
+        if (isReadOnly)
+        {
+            throw new ReadOnlyDatabaseException("Cannot truncate table in readonly mode");
+        }
+
+        if (!TryReadDdlObjectName(sql, ["TRUNCATE", "TABLE"], null, out var tableName, out _))
+        {
+            throw new InvalidOperationException($"Invalid TRUNCATE TABLE syntax: {sql}");
+        }
+
+        if (!tables.ContainsKey(tableName))
+        {
+            throw new InvalidOperationException($"Table {tableName} does not exist");
+        }
+
+        ExecuteDelete($"DELETE FROM {TableDdlGenerator.QuoteIdentifier(tableName)}", wal);
     }
 
     private static string ReadColumnName(string definition)
