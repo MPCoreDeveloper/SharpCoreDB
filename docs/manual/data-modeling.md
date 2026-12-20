@@ -68,6 +68,8 @@ Regression coverage: `DeclaredTypeAffinityTests` (the affinity and extraction ta
 | `ALTER TABLE t DROP [COLUMN] c` | removes the column and its value from every row. A primary-key column cannot be dropped. |
 | `ALTER TABLE t RENAME COLUMN a TO b` | renames the column wherever it is referenced (rows, unique constraints, foreign keys). |
 | `ALTER TABLE t RENAME TO u` | renames the table. On single-file storage the name-keyed blocks move with it and the old name's blocks are removed. |
+| `ALTER TABLE t ALTER [COLUMN] c SET DEFAULT value` | sets the column's default — a quoted or numeric constant, a folded constant, or an evaluated `CURRENT_TIMESTAMP`-family expression; `NULL` clears it. Rows already stored keep their values. |
+| `ALTER TABLE t ALTER [COLUMN] c DROP DEFAULT` | removes the column's default; later inserts that omit the column store `NULL`. |
 
 Both storage layouts persist these. Directory storage rewrites the table's metadata; single-file storage flushes
 the rows in the new shape (the fixed-width record layout is positional, so an ADD/DROP re-serializes every record),

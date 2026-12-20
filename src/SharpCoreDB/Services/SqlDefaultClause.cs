@@ -5,6 +5,7 @@
 
 namespace SharpCoreDB.Services;
 
+using SharpCoreDB.Interfaces;
 using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
@@ -292,5 +293,67 @@ internal static class SqlDefaultClause
         }
 
         return text;
+    }
+
+    /// <summary>
+    /// Applies <c>ALTER TABLE … ALTER COLUMN c SET DEFAULT &lt;value&gt;</c> — or <c>DROP DEFAULT</c> when
+    /// <paramref name="valueText"/> is <see langword="null"/> — to a table, for both storage layouts. One writer so the
+    /// directory and single-file parsers cannot disagree about which column a default lands on or how it is parsed;
+    /// the storage paths persist the mutated lists themselves (metadata document / column block).
+    /// </summary>
+    /// <param name="table">The live table whose column default changes.</param>
+    /// <param name="tableName">The table name, for the error message.</param>
+    /// <param name="columnName">The column named after <c>ALTER COLUMN</c>, in any case.</param>
+    /// <param name="valueText">The text after <c>SET DEFAULT</c>, or <see langword="null"/> for <c>DROP DEFAULT</c>.</param>
+    /// <exception cref="InvalidOperationException">The column does not exist, or the default text is not a value the engine understands.</exception>
+    internal static void ApplyColumnDefault(
+        ITable table,
+        string tableName,
+        string columnName,
+        string? valueText)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+
+        int columnIndex = -1;
+        for (int i = 0; i < table.Columns.Count; i++)
+        {
+            if (string.Equals(table.Columns[i], columnName, StringComparison.OrdinalIgnoreCase))
+            {
+                columnIndex = i;
+                break;
+            }
+        }
+
+        if (columnIndex < 0)
+        {
+            throw new InvalidOperationException(
+                $"Column '{columnName}' does not exist in table '{tableName}'.");
+        }
+
+        object? value = null;
+        string? expression = null;
+        if (valueText is not null && !valueText.Equals("NULL", StringComparison.OrdinalIgnoreCase))
+        {
+            // Reuse the column-definition reader: the text after SET DEFAULT is the same grammar as the value after a
+            // DEFAULT keyword in CREATE TABLE (quoted constants, numbers, parenthesised constants, known expressions).
+            if (!TryRead($"c DEFAULT {valueText}", out value, out expression))
+            {
+                throw new InvalidOperationException(
+                    $"Unsupported DEFAULT value for column '{columnName}' in table '{tableName}': {valueText}");
+            }
+        }
+
+        while (table.DefaultValues.Count <= columnIndex)
+        {
+            table.DefaultValues.Add(null);
+        }
+
+        while (table.DefaultExpressions.Count <= columnIndex)
+        {
+            table.DefaultExpressions.Add(null);
+        }
+
+        table.DefaultValues[columnIndex] = value;
+        table.DefaultExpressions[columnIndex] = expression;
     }
 }

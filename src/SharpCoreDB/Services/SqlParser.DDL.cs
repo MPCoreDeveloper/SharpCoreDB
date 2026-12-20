@@ -1304,10 +1304,51 @@ public partial class SqlParser
 
             wal?.Log(sql);
         }
+        else if (SqlIdentifierScanner.TrySkipKeyword(alterText, alterCursor, "ALTER", out int afterAlter)
+            && TryReadAlterColumnName(alterText, afterAlter, out var alterColumnName, out int afterAlterColumn))
+        {
+            // ALTER TABLE t ALTER [COLUMN] c SET DEFAULT <value> | DROP DEFAULT
+            if (SqlIdentifierScanner.TrySkipKeyword(alterText, afterAlterColumn, "SET", out int afterSet)
+                && SqlIdentifierScanner.TrySkipKeyword(alterText, afterSet, "DEFAULT", out int afterSetDefault))
+            {
+                SqlDefaultClause.ApplyColumnDefault(
+                    table, tableName, alterColumnName, sql[afterSetDefault..].Trim().TrimEnd(';'));
+            }
+            else if (SqlIdentifierScanner.TrySkipKeyword(alterText, afterAlterColumn, "DROP", out int afterDropDefault)
+                && SqlIdentifierScanner.TrySkipKeyword(alterText, afterDropDefault, "DEFAULT", out _))
+            {
+                SqlDefaultClause.ApplyColumnDefault(table, tableName, alterColumnName, null);
+            }
+            else
+            {
+                throw new InvalidOperationException(
+                    $"Unsupported ALTER TABLE operation: {string.Join(" ", parts.Skip(3))}");
+            }
+
+            wal?.Log(sql);
+        }
         else
         {
             throw new InvalidOperationException($"Unsupported ALTER TABLE operation: {string.Join(" ", parts.Skip(3))}");
         }
+    }
+
+    /// <summary>
+    /// Reads the column named after <c>ALTER TABLE … ALTER</c>, accepting both the standard <c>ALTER COLUMN c</c> and
+    /// the short <c>ALTER c</c> spelling (the optional <c>COLUMN</c> keyword is skipped when it is not there).
+    /// </summary>
+    /// <param name="text">The statement text.</param>
+    /// <param name="index">The cursor just after the second <c>ALTER</c>.</param>
+    /// <param name="columnName">The column name, unquoted.</param>
+    /// <param name="next">The cursor just after the column name.</param>
+    /// <returns><see langword="true"/> when an identifier was read.</returns>
+    private static bool TryReadAlterColumnName(ReadOnlySpan<char> text, int index, out string columnName, out int next)
+    {
+        int afterColumn = SqlIdentifierScanner.TrySkipKeyword(text, index, "COLUMN", out int skipped)
+            ? skipped
+            : index;
+
+        return TryReadDdlIdentifier(text, afterColumn, out columnName, out next);
     }
 
     /// <summary>

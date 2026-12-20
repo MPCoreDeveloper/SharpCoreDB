@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ANSI SQL Phase 4c: `ALTER TABLE … ALTER [COLUMN] c SET DEFAULT` / `DROP DEFAULT` (issue #789).**
+  - `ALTER TABLE t ALTER [COLUMN] c SET DEFAULT <value>` sets a column's default — quoted and numeric constants,
+    folded constants and the evaluated `CURRENT_TIMESTAMP` family — and `… DROP DEFAULT` (or `SET DEFAULT NULL`)
+    removes it, on both directory and single-file storage (the single-file parser used to ignore the statement).
+  - Inserts that omit the column take the new default, and `NULL` after the drop; the default is persisted with the
+    column definition (metadata document / column block), so a reopened database keeps it.
+  - `AnsiPhase4cTests`: 7 statements on directory and single-file storage plus a set/drop reopen case and an
+    unknown-column/table error case per storage (18/18).
 - **ANSI SQL Phase 4b: view column lists and WITH [LOCAL|CASCADED] CHECK OPTION (issue #789).**
   - `CREATE VIEW v (x, y) AS SELECT …` declares the view's column names; they rename the projection when the view is
     queried, are reported by `GetViews()` / `information_schema.columns`, and survive a reopen on both storages.
