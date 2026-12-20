@@ -175,7 +175,7 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
                     // DEBUG: Log CREATE TABLE
                     try
                     {
-                        System.IO.File.AppendAllText("D:\\create_table.log",
+                        SharpCoreDBDebugLog.TryAppend("D:\\create_table.log",
                             $"[{DateTime.Now:HH:mm:ss.fff}] {sql}\n");
                     }
                     catch { /* Intentionally empty */ }
@@ -204,7 +204,7 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
         try
         {
             var path = _connection.DbConnection is SharpCoreDBConnection sc ? sc.DataSource : "unknown";
-            System.IO.File.AppendAllText("D:\\create_table.log",
+            SharpCoreDBDebugLog.TryAppend("D:\\create_table.log",
                 $"[{DateTime.Now:HH:mm:ss.fff}] Creating tables for: {path}\n");
         }
         catch { /* Intentionally empty */ }
@@ -224,7 +224,7 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
                     // DEBUG: Log CREATE TABLE
                     try
                     {
-                        System.IO.File.AppendAllText("D:\\create_table.log",
+                        SharpCoreDBDebugLog.TryAppend("D:\\create_table.log",
                             $"[{DateTime.Now:HH:mm:ss.fff}] {sql}\n");
                     }
                     catch { /* Intentionally empty */ }

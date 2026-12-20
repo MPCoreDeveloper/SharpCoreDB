@@ -53,7 +53,7 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
         if (_connection.DbConnection.State != System.Data.ConnectionState.Open)
             await _connection.OpenAsync(cancellationToken);
 
-        System.IO.File.AppendAllText(@"D:\sfd_batch.log", 
+        SharpCoreDBDebugLog.TryAppend(@"D:\sfd_batch.log", 
             $"[{DateTime.Now:HH:mm:ss.fff}] SaveChangesAsync: Processing {entries.Count} entries\n");
 
         foreach (var entry in entries)
@@ -65,7 +65,7 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
         if (_connection.DbConnection is SharpCoreDBConnection conn)
         {
             var isInTransaction = conn.DbInstance?.IsBatchUpdateActive ?? false;
-            System.IO.File.AppendAllText(@"D:\sfd_batch.log", 
+            SharpCoreDBDebugLog.TryAppend(@"D:\sfd_batch.log", 
                 $"[{DateTime.Now:HH:mm:ss.fff}] SaveChangesAsync: IsInTransaction = {isInTransaction}\n");
             if (!isInTransaction)
             {
@@ -131,7 +131,7 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
             // DEBUG: Log INSERT SQL
             try
             {
-                System.IO.File.AppendAllText("D:\\ef_dml_provider.log",
+                SharpCoreDBDebugLog.TryAppend("D:\\ef_dml_provider.log",
                     $"[{DateTime.Now:HH:mm:ss.fff}] INSERT: {sql}\n");
             }
             catch { /* Intentionally empty */ }
@@ -185,7 +185,7 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
             // DEBUG: Log UPDATE SQL
             try
             {
-                System.IO.File.AppendAllText("D:\\ef_dml_provider.log",
+                SharpCoreDBDebugLog.TryAppend("D:\\ef_dml_provider.log",
                     $"[{DateTime.Now:HH:mm:ss.fff}] UPDATE: {sql}\n");
             }
             catch { /* Intentionally empty */ }
@@ -213,7 +213,7 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
             // DEBUG: Log DELETE SQL
             try
             {
-                System.IO.File.AppendAllText("D:\\ef_dml_provider.log",
+                SharpCoreDBDebugLog.TryAppend("D:\\ef_dml_provider.log",
                     $"[{DateTime.Now:HH:mm:ss.fff}] DELETE: {sql}\n");
             }
             catch { /* Intentionally empty */ }

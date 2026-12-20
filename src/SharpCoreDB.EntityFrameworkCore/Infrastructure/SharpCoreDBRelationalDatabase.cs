@@ -89,7 +89,7 @@ public class SharpCoreDBRelationalDatabase : RelationalDatabase
             // DEBUG: Log INSERT SQL
             try
             {
-                System.IO.File.AppendAllText("D:\\ef_insert.log",
+                SharpCoreDBDebugLog.TryAppend("D:\\ef_insert.log",
                     $"[{DateTime.Now:HH:mm:ss.fff}] INSERT SQL: {sql}\n");
             }
             catch { /* Intentionally empty */ }
@@ -139,7 +139,7 @@ public class SharpCoreDBRelationalDatabase : RelationalDatabase
             // DEBUG: Log UPDATE SQL
             try
             {
-                System.IO.File.AppendAllText("D:\\ef_update.log",
+                SharpCoreDBDebugLog.TryAppend("D:\\ef_update.log",
                     $"[{DateTime.Now:HH:mm:ss.fff}] UPDATE SQL: {sql}\n");
             }
             catch { /* Intentionally empty */ }
@@ -163,7 +163,7 @@ public class SharpCoreDBRelationalDatabase : RelationalDatabase
             // DEBUG: Log DELETE SQL
             try
             {
-                System.IO.File.AppendAllText("D:\\ef_delete.log",
+                SharpCoreDBDebugLog.TryAppend("D:\\ef_delete.log",
                     $"[{DateTime.Now:HH:mm:ss.fff}] DELETE SQL: {sql}\n");
             }
             catch { /* Intentionally empty */ }
