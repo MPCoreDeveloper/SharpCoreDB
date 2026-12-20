@@ -116,18 +116,7 @@ internal readonly struct SqlInterval : IEquatable<SqlInterval>
     public override string ToString()
     {
         bool negative = Months < 0 || Time < TimeSpan.Zero;
-        int months = Math.Abs(Months);
         long ticks = Math.Abs(Time.Ticks);
-        int years = months / 12;
-        int remainingMonths = months % 12;
-        int days = (int)(ticks / TimeSpan.TicksPerDay);
-        ticks %= TimeSpan.TicksPerDay;
-        int hours = (int)(ticks / TimeSpan.TicksPerHour);
-        ticks %= TimeSpan.TicksPerHour;
-        int minutes = (int)(ticks / TimeSpan.TicksPerMinute);
-        ticks %= TimeSpan.TicksPerMinute;
-        decimal seconds = (decimal)ticks / TimeSpan.TicksPerSecond;
-
         var builder = new StringBuilder();
         if (negative)
         {
@@ -135,38 +124,10 @@ internal readonly struct SqlInterval : IEquatable<SqlInterval>
         }
 
         builder.Append('P');
-        if (years > 0)
+        AppendDateComponents(builder, Math.Abs(Months), ticks);
+        if (HasTimeComponents(ticks))
         {
-            builder.Append(years.ToString(CultureInfo.InvariantCulture)).Append('Y');
-        }
-
-        if (remainingMonths > 0)
-        {
-            builder.Append(remainingMonths.ToString(CultureInfo.InvariantCulture)).Append('M');
-        }
-
-        if (days > 0)
-        {
-            builder.Append(days.ToString(CultureInfo.InvariantCulture)).Append('D');
-        }
-
-        if (hours > 0 || minutes > 0 || seconds > 0)
-        {
-            builder.Append('T');
-            if (hours > 0)
-            {
-                builder.Append(hours.ToString(CultureInfo.InvariantCulture)).Append('H');
-            }
-
-            if (minutes > 0)
-            {
-                builder.Append(minutes.ToString(CultureInfo.InvariantCulture)).Append('M');
-            }
-
-            if (seconds > 0)
-            {
-                builder.Append(seconds.ToString("0.#########", CultureInfo.InvariantCulture)).Append('S');
-            }
+            AppendTimeComponents(builder, ticks);
         }
 
         if (builder.Length == 1 || (builder.Length == 2 && negative))
@@ -176,4 +137,54 @@ internal readonly struct SqlInterval : IEquatable<SqlInterval>
 
         return builder.ToString();
     }
+
+    private static void AppendDateComponents(StringBuilder builder, int months, long ticks)
+    {
+        int years = months / 12;
+        int remainingMonths = months % 12;
+        int days = (int)(ticks / TimeSpan.TicksPerDay);
+        if (years > 0)
+        {
+            AppendComponent(builder, years.ToString(CultureInfo.InvariantCulture), 'Y');
+        }
+
+        if (remainingMonths > 0)
+        {
+            AppendComponent(builder, remainingMonths.ToString(CultureInfo.InvariantCulture), 'M');
+        }
+
+        if (days > 0)
+        {
+            AppendComponent(builder, days.ToString(CultureInfo.InvariantCulture), 'D');
+        }
+    }
+
+    private static bool HasTimeComponents(long ticks) => ticks % TimeSpan.TicksPerDay != 0;
+
+    private static void AppendTimeComponents(StringBuilder builder, long ticks)
+    {
+        long timeTicks = ticks % TimeSpan.TicksPerDay;
+        int hours = (int)(timeTicks / TimeSpan.TicksPerHour);
+        timeTicks %= TimeSpan.TicksPerHour;
+        int minutes = (int)(timeTicks / TimeSpan.TicksPerMinute);
+        timeTicks %= TimeSpan.TicksPerMinute;
+        decimal seconds = (decimal)timeTicks / TimeSpan.TicksPerSecond;
+        builder.Append('T');
+        if (hours > 0)
+        {
+            AppendComponent(builder, hours.ToString(CultureInfo.InvariantCulture), 'H');
+        }
+
+        if (minutes > 0)
+        {
+            AppendComponent(builder, minutes.ToString(CultureInfo.InvariantCulture), 'M');
+        }
+
+        if (seconds > 0)
+        {
+            AppendComponent(builder, seconds.ToString("0.#########", CultureInfo.InvariantCulture), 'S');
+        }
+    }
+
+    private static void AppendComponent(StringBuilder builder, string value, char unit) => builder.Append(value).Append(unit);
 }

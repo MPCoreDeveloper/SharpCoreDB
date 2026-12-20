@@ -804,24 +804,9 @@ public partial class EnhancedSqlParser
             return new LiteralNode { Position = _position, Value = "?" };
         }
 
-        // ANSI SQL INTERVAL 'n' UNIT literal.
-        var intervalMatch = Regex.Match(
-            _sql.Substring(_position),
-            @"^\s*INTERVAL\s*'((?:[^']|'')*)'\s+(YEAR|MONTH|DAY|HOUR|MINUTE|SECOND)S?\b",
-            RegexOptions.IgnoreCase,
-            TimeSpan.FromSeconds(1));
-        if (intervalMatch.Success)
+        if (ParseIntervalLiteral() is { } intervalLiteral)
         {
-            var payload = intervalMatch.Groups[1].Value.Replace("''", "'", StringComparison.Ordinal);
-            var unit = intervalMatch.Groups[2].Value;
-            _position += intervalMatch.Length;
-            if (SqlInterval.TryParse(payload, unit, out var interval))
-            {
-                return new LiteralNode { Position = _position, Value = interval };
-            }
-
-            RecordError("Invalid INTERVAL literal");
-            return new LiteralNode { Position = _position, Value = null };
+            return intervalLiteral;
         }
 
         // ANSI SQL typed literals: DATE '…', TIME '…', TIMESTAMP '…', N'…' (national character string) and X'…'
@@ -884,6 +869,31 @@ public partial class EnhancedSqlParser
             return new LiteralNode { Position = _position, Value = false };
 
         return null;
+    }
+
+    /// <summary>Reads an ANSI <c>INTERVAL 'n' UNIT</c> literal, or returns <see langword="null"/> when none starts here.</summary>
+    private LiteralNode? ParseIntervalLiteral()
+    {
+        var intervalMatch = Regex.Match(
+            _sql.Substring(_position),
+            @"^\s*INTERVAL\s*'((?:[^']|'')*)'\s+(YEAR|MONTH|DAY|HOUR|MINUTE|SECOND)S?\b",
+            RegexOptions.IgnoreCase,
+            TimeSpan.FromSeconds(1));
+        if (!intervalMatch.Success)
+        {
+            return null;
+        }
+
+        var payload = intervalMatch.Groups[1].Value.Replace("''", "'", StringComparison.Ordinal);
+        var unit = intervalMatch.Groups[2].Value;
+        _position += intervalMatch.Length;
+        if (SqlInterval.TryParse(payload, unit, out var interval))
+        {
+            return new LiteralNode { Position = _position, Value = interval };
+        }
+
+        RecordError("Invalid INTERVAL literal");
+        return new LiteralNode { Position = _position, Value = null };
     }
 
     /// <summary>

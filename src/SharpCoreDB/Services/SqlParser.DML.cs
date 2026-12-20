@@ -5116,6 +5116,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     private const string IsNotDistinctFrom = "IS NOT DISTINCT FROM";
     private const string IsDistinctFrom = "IS DISTINCT FROM";
     private const string IsNot = "IS NOT";
+    private const string SimilarTo = "SIMILAR TO";
+    private const string NotSimilarTo = "NOT SIMILAR TO";
 
     public AstExecutor(Dictionary<string, ITable> tables, bool noEncrypt, Dictionary<string, object?>? parameters = null)
     {
@@ -7876,7 +7878,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             };
         }
 
-        if (binary.Operator is "SIMILAR TO" or "NOT SIMILAR TO")
+        if (binary.Operator is SimilarTo or NotSimilarTo)
         {
             if (binary.Left is null || binary.Right is null)
             {
@@ -7892,7 +7894,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
             bool similar = SqlSimilarTo.IsMatch(
                 SqlScalarExpression.ToText(similarLeft), SqlScalarExpression.ToText(similarRight));
-            return (binary.Operator == "SIMILAR TO" ? similar : !similar) ? 1L : 0L;
+            bool matches = binary.Operator == SimilarTo ? similar : !similar;
+            return matches ? 1L : 0L;
         }
 
         if (binary.Operator is IsDistinctFrom or IsNotDistinctFrom)
@@ -7902,7 +7905,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             bool distinct = ValuesDistinct(
                 distinctLeft, AffinityOf(binary.Left, distinctLeft),
                 distinctRight, AffinityOf(binary.Right, distinctRight));
-            return (binary.Operator == IsDistinctFrom ? distinct : !distinct) ? 1L : 0L;
+            bool isDistinct = binary.Operator == IsDistinctFrom ? distinct : !distinct;
+            return isDistinct ? 1L : 0L;
         }
 
         if (binary.Operator is "=" or "!=" or "<>" or "<" or "<=" or ">" or ">=")
@@ -8225,17 +8229,17 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         }
 
         // LIKE, GLOB or REGEXP with a NULL operand is UNKNOWN, and a WHERE keeps only true rows.
-        if ((op is "LIKE" or "NOT LIKE" or "GLOB" or "NOT GLOB" or "REGEXP" or "NOT REGEXP" or "SIMILAR TO" or "NOT SIMILAR TO") &&
+        if ((op is "LIKE" or "NOT LIKE" or "GLOB" or "NOT GLOB" or "REGEXP" or "NOT REGEXP" or SimilarTo or NotSimilarTo) &&
             (leftValue is null or DBNull || rightValue is null or DBNull))
         {
             return false;
         }
 
-        if (op is "SIMILAR TO" or "NOT SIMILAR TO")
+        if (op is SimilarTo or NotSimilarTo)
         {
             bool similar = SqlSimilarTo.IsMatch(
                 SqlScalarExpression.ToText(leftValue), SqlScalarExpression.ToText(rightValue));
-            return op == "SIMILAR TO" ? similar : !similar;
+            return op == SimilarTo ? similar : !similar;
         }
 
         return op switch
@@ -8333,42 +8337,24 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         }
 
         var leftValue = EvaluateValue(binary.Left, row);
-        var subqueryRows = ExecuteSubquery(subquery.Query, row);
+        var leftAffinity = AffinityOf(binary.Left, leftValue);
         bool unknown = false;
-        foreach (var subRow in subqueryRows)
+        foreach (var subRow in ExecuteSubquery(subquery.Query, row))
         {
             var candidate = subRow.Count == 0 ? null : subRow.Values.FirstOrDefault();
-            if (leftValue is null or DBNull || candidate is null or DBNull)
+            var holds = CompareQuantifiedCandidate(leftValue, leftAffinity, candidate, comparisonOp);
+            if (holds is null)
             {
                 unknown = true;
                 continue;
             }
 
-            if (!SqlScalarExpression.TryCompareWithAffinity(
-                    leftValue, AffinityOf(binary.Left, leftValue),
-                    candidate, SqlScalarExpression.CompareAffinity.None, false, out var comparison))
+            if (quantifier == "ANY" && holds.Value)
             {
-                unknown = true;
-                continue;
+                return true;
             }
 
-            bool holds = comparisonOp switch
-            {
-                "=" => comparison == 0,
-                "!=" => comparison != 0,
-                "<" => comparison < 0,
-                "<=" => comparison <= 0,
-                ">" => comparison > 0,
-                _ => comparison >= 0,
-            };
-            if (quantifier == "ANY")
-            {
-                if (holds)
-                {
-                    return true;
-                }
-            }
-            else if (!holds)
+            if (quantifier == "ALL" && !holds.Value)
             {
                 return false;
             }
@@ -8380,6 +8366,27 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         }
 
         return unknown ? null : true;
+    }
+
+    private static bool? CompareQuantifiedCandidate(
+        object? leftValue, SqlScalarExpression.CompareAffinity leftAffinity, object? candidate, string comparisonOp)
+    {
+        if (leftValue is null or DBNull || candidate is null or DBNull ||
+            !SqlScalarExpression.TryCompareWithAffinity(
+                leftValue, leftAffinity, candidate, SqlScalarExpression.CompareAffinity.None, false, out var comparison))
+        {
+            return null;
+        }
+
+        return comparisonOp switch
+        {
+            "=" => comparison == 0,
+            "!=" => comparison != 0,
+            "<" => comparison < 0,
+            "<=" => comparison <= 0,
+            ">" => comparison > 0,
+            _ => comparison >= 0,
+        };
     }
 
     /// <summary>
@@ -8396,34 +8403,9 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
         for (int i = 0; i < rows.Count; i++)
         {
-            var leftValues = rows[i].Values.ToList();
             for (int j = i + 1; j < rows.Count; j++)
             {
-                var rightValues = rows[j].Values.ToList();
-                if (leftValues.Count != rightValues.Count)
-                {
-                    continue;
-                }
-
-                bool equal = true;
-                for (int k = 0; k < leftValues.Count; k++)
-                {
-                    var leftValue = leftValues[k];
-                    var rightValue = rightValues[k];
-                    if (leftValue is null or DBNull || rightValue is null or DBNull)
-                    {
-                        equal = false;
-                        break;
-                    }
-
-                    if (!SqlScalarExpression.TryCompare(leftValue, rightValue, out var comparison) || comparison != 0)
-                    {
-                        equal = false;
-                        break;
-                    }
-                }
-
-                if (equal)
+                if (RowsEqual(rows[i], rows[j]))
                 {
                     return false;
                 }
@@ -8431,6 +8413,36 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         }
 
         return true;
+    }
+
+    private static bool RowsEqual(Dictionary<string, object> left, Dictionary<string, object> right)
+    {
+        var leftValues = left.Values.ToList();
+        var rightValues = right.Values.ToList();
+        if (leftValues.Count != rightValues.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < leftValues.Count; i++)
+        {
+            if (!UniqueValuesEqual(leftValues[i], rightValues[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool UniqueValuesEqual(object? left, object? right)
+    {
+        if (left is null or DBNull || right is null or DBNull)
+        {
+            return false;
+        }
+
+        return SqlScalarExpression.TryCompare(left, right, out var comparison) && comparison == 0;
     }
 
     /// <summary>Whether a comparison operand is the parser's <c>COLLATE NOCASE</c> wrapper node.</summary>

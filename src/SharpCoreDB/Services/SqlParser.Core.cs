@@ -321,31 +321,6 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     }
 
     /// <summary>
-    /// Renders DateTime values in query result rows as ISO-8601 text (a date alone at midnight), so DATE/TIMESTAMP
-    /// columns display the same on every culture, as ANSI SQL values do.
-    /// </summary>
-    private static List<Dictionary<string, object>> NormalizeTemporalRows(List<Dictionary<string, object>> rows)
-    {
-        foreach (var row in rows)
-        {
-            foreach (var key in new List<string>(row.Keys))
-            {
-                switch (row[key])
-                {
-                    case DateTime dateTime:
-                        row[key] = SqlTemporalArithmetic.FormatForResult(dateTime);
-                        break;
-                    case DateTimeOffset offset:
-                        row[key] = SqlTemporalArithmetic.FormatForResult(offset.DateTime);
-                        break;
-                }
-            }
-        }
-
-        return rows;
-    }
-
-    /// <summary>
     /// Executes a query and returns the results with optional encryption bypass.
     /// </summary>
     /// <param name="sql">The SQL query.</param>
@@ -382,6 +357,31 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     /// <returns>The query results.</returns>
     public List<Dictionary<string, object>> ExecuteQuery(CachedQueryPlan plan, Dictionary<string, object?>? parameters = null)
         => NormalizeTemporalRows(ExecuteQueryPlan(plan, parameters));
+
+    /// <summary>
+    /// Renders DateTime values in query result rows as ISO-8601 text (a date alone at midnight), so DATE/TIMESTAMP
+    /// columns display the same on every culture, as ANSI SQL values do.
+    /// </summary>
+    private static List<Dictionary<string, object>> NormalizeTemporalRows(List<Dictionary<string, object>> rows)
+    {
+        foreach (var row in rows)
+        {
+            foreach (var key in new List<string>(row.Keys))
+            {
+                switch (row[key])
+                {
+                    case DateTime dateTime:
+                        row[key] = SqlTemporalArithmetic.FormatForResult(dateTime);
+                        break;
+                    case DateTimeOffset offset:
+                        row[key] = SqlTemporalArithmetic.FormatForResult(offset.DateTime);
+                        break;
+                }
+            }
+        }
+
+        return rows;
+    }
 
     private List<Dictionary<string, object>> ExecuteQueryPlan(CachedQueryPlan plan, Dictionary<string, object?>? parameters = null)
     {

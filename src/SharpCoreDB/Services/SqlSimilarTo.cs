@@ -45,7 +45,8 @@ internal static class SqlSimilarTo
         var builder = new StringBuilder(pattern.Length + 4);
         builder.Append('^');
         bool inClass = false;
-        for (int i = 0; i < pattern.Length; i++)
+        int i = 0;
+        while (i < pattern.Length)
         {
             char c = pattern[i];
             if (inClass)
@@ -56,6 +57,7 @@ internal static class SqlSimilarTo
                     inClass = false;
                 }
 
+                i++;
                 continue;
             }
 
@@ -79,6 +81,8 @@ internal static class SqlSimilarTo
                     builder.Append(c);
                     break;
             }
+
+            i++;
         }
 
         if (inClass)
