@@ -38,6 +38,9 @@ public sealed class DatabaseCatalogDto
     /// <summary>Gets or sets the registered triggers.</summary>
     public List<PersistedTriggerDto>? Triggers { get; set; }
 
+    /// <summary>Gets or sets the registered sequences (<c>CREATE SEQUENCE</c>), each with its current value.</summary>
+    public List<PersistedSequenceDto>? Sequences { get; set; }
+
     /// <summary>
     /// Gets or sets the table-level <c>CHECK</c> expressions per table, keyed by table name. Only single-file storage
     /// needs this: its table directory has a per-column slot for a column CHECK but none for a table constraint.
@@ -193,4 +196,23 @@ public sealed class PersistedTriggerDto
 
     /// <summary>Gets or sets the SQL body between <c>BEGIN</c> and <c>END</c>.</summary>
     public string? Body { get; set; }
+}
+
+/// <summary>
+/// One persisted sequence: its name, declared start and step, and the value it last handed out — so a sequence and its
+/// position survive a reopen on both storage layouts (<c>CREATE SEQUENCE</c> / <c>NEXT VALUE FOR</c>, issue #789).
+/// </summary>
+public sealed class PersistedSequenceDto
+{
+    /// <summary>Gets or sets the sequence name.</summary>
+    public string? Name { get; set; }
+
+    /// <summary>Gets or sets the declared <c>START WITH</c> value.</summary>
+    public long StartWith { get; set; } = 1;
+
+    /// <summary>Gets or sets the declared <c>INCREMENT BY</c> step.</summary>
+    public long IncrementBy { get; set; } = 1;
+
+    /// <summary>Gets or sets the value last handed out, or <see langword="null"/> before the first next-value call.</summary>
+    public long? CurrentValue { get; set; }
 }

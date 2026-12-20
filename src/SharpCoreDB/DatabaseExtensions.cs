@@ -1989,6 +1989,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             parser.Execute(sql, parameters);
         else
             parser.Execute(sql);
+
+        // A `NEXT VALUE FOR` advanced a sequence: its position is catalog state, and this layout only writes the catalog
+        // block on demand — persist it now, or a reopen restarts the sequence from its declared START WITH.
+        if (parser.ConsumeSequenceChange())
+        {
+            PersistCatalog();
+        }
     }
 
     /// <summary>
@@ -2016,7 +2023,12 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var isVectorIndex = trimmedSql.StartsWith("CREATE VECTOR", StringComparison.OrdinalIgnoreCase)
             || trimmedSql.StartsWith("DROP VECTOR", StringComparison.OrdinalIgnoreCase);
 
-        if (!isView && !isProcedure && !isTrigger && !isVectorIndex)
+        // A sequence is a parser-registry object like a view: persisted to the catalog block straight after the
+        // statement, so a reopened handle sees it and its current value.
+        var isSequence = trimmedSql.StartsWith("CREATE SEQUENCE", StringComparison.OrdinalIgnoreCase)
+            || trimmedSql.StartsWith("DROP SEQUENCE", StringComparison.OrdinalIgnoreCase);
+
+        if (!isView && !isProcedure && !isTrigger && !isVectorIndex && !isSequence)
         {
             return false;
         }
@@ -2078,6 +2090,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         _catalog.SetViews(captured.Views ?? []);
         _catalog.SetProcedures(captured.Procedures ?? []);
         _catalog.SetTriggers(captured.Triggers ?? []);
+        _catalog.SetSequences(captured.Sequences ?? []);
         _catalog.Save();
     }
     private void ExecuteDropTableInternal(string sql)

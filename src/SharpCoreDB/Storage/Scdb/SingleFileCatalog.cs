@@ -324,6 +324,16 @@ internal sealed class SingleFileCatalog
         this._document.Triggers = list.Count == 0 ? null : list;
     }
 
+    /// <summary>Replaces the persisted sequences.</summary>
+    /// <param name="sequences">The sequences, in name order.</param>
+    internal void SetSequences(IEnumerable<PersistedSequenceDto> sequences)
+    {
+        ArgumentNullException.ThrowIfNull(sequences);
+
+        List<PersistedSequenceDto> list = [.. sequences];
+        this._document.Sequences = list.Count == 0 ? null : list;
+    }
+
     /// <summary>Gets the declared index definitions persisted for a table.</summary>
     /// <param name="tableName">The table name.</param>
     /// <returns>The definitions, in declaration order; empty when the table declares none.</returns>
@@ -370,6 +380,7 @@ internal sealed class SingleFileCatalog
         var hasContent =
             (this._document.Views?.Count ?? 0) > 0 ||
             (this._document.Procedures?.Count ?? 0) > 0 ||
+            (this._document.Sequences?.Count ?? 0) > 0 ||
             (this._document.TableChecks?.Count ?? 0) > 0 ||
             (this._document.TableCheckNames?.Count ?? 0) > 0 ||
             (this._document.TableIndexes?.Count ?? 0) > 0 ||
