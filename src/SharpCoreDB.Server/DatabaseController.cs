@@ -75,6 +75,7 @@ public sealed class DatabaseController(
 
         try
         {
+            using var dialectScope = session.PushDialect();
             await tenantQuotaEnforcementService
                 .EnsureRequestQuotaAsync(session.TenantId, "REST/query", cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
@@ -176,6 +177,7 @@ public sealed class DatabaseController(
 
         try
         {
+            using var dialectScope = session.PushDialect();
             await tenantQuotaEnforcementService
                 .EnsureRequestQuotaAsync(session.TenantId, "REST/execute", cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
@@ -262,6 +264,7 @@ public sealed class DatabaseController(
 
         try
         {
+            using var dialectScope = session.PushDialect();
             await tenantQuotaEnforcementService
                 .EnsureRequestQuotaAsync(
                     session.TenantId,
@@ -975,6 +978,23 @@ public sealed class DatabaseController(
 
         var role = RbacService.GetRoleFromPrincipal(User);
         var tenantId = User.GetTenantId() ?? authService.GetUserTenantId(User.Identity?.Name ?? string.Empty) ?? "default";
+        SqlDialectKind? requestedDialect = null;
+        string? dialectText = HttpContext.Request.Headers["X-SharpCoreDB-Dialect"].FirstOrDefault()
+            ?? HttpContext.Request.Query["dialect"].FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(dialectText))
+        {
+            if (!SessionDialectSelection.TryParse(dialectText, out var parsedDialect))
+            {
+                return (null, null, BadRequest(new ErrorResponse
+                {
+                    Error = "Unknown SQL dialect",
+                    Code = "INVALID_DIALECT",
+                    Details = $"Unknown SQL dialect '{dialectText}'. Supported: Native, Sqlite, Postgres, TSql.",
+                }));
+            }
+
+            requestedDialect = parsedDialect;
+        }
 
         ClientSession session;
         try
@@ -986,7 +1006,8 @@ public sealed class DatabaseController(
                 role,
                 tenantId,
                 User,
-                cancellationToken);
+                cancellationToken,
+                dialect: requestedDialect);
         }
         catch (UnauthorizedAccessException ex)
         {

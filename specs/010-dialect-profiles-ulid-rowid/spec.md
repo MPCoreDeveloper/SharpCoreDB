@@ -310,8 +310,9 @@ INSERT INTO logs (message) VALUES ('from ' || ULID_TIMESTAMP(ULID()));
   wording are implemented; SQLite `rowid`/`oid` names are refused with PostgreSQL wording. Tests:
   `PostgresProfileTests`, `PostgresPhase3Tests`, `PostgresDifferentialProbeTests`; the checked-in probe cases
   (`tests/Probes/Postgres/probes.json`) are verified against a real PostgreSQL 17 container by
-  `scripts/run-postgres-probe.ps1`. pgwire/server sessions select the profile explicitly through
-  `ServerConfiguration.Dialect`; protocol auto-selection is tracked with the Phase 4 session work.
+  `scripts/run-postgres-probe.ps1`. Server sessions select the profile explicitly through
+  `ServerConfiguration.Dialect` and the per-session option (`DialectContext`); protocol-level auto-selection for
+  pgwire remains optional future work.
 - Enable `Postgres` for pgwire sessions (auto-selected by protocol; explicit for embedded/connection string).
 - Grammar: `::`, `ILIKE`, `RETURNING`, `ON CONFLICT`, `LIMIT`/`FETCH`, dollar-quoted strings, `$1` params,
   `GENERATED ... AS IDENTITY`/`SERIAL`, sequences, `DELETE ... USING`.
@@ -327,17 +328,21 @@ INSERT INTO logs (message) VALUES ('from ' || ULID_TIMESTAMP(ULID()));
 
 - **Implemented (issue #848):** `SqlDialectKind.TSql` opens through `DatabaseConfig.SqlDialect`, connection strings
   (`Dialect=TSql`/`sqlserver`/`mssql`), ADO.NET/EF and `ServerConfiguration.Dialect`. Grammar: `TOP`/`TOP (n)`,
-  `[ident]`, `DECLARE @var`/`SET @var`, `IDENTITY(seed, step)` (auto-increment mapping), `OUTPUT INSERTED/DELETED`
+  `[ident]`, `DECLARE @var`/`SET @var`, `IDENTITY(seed, step)` (real seed/step persisted per column on both
+  storages and across reopen), `OUTPUT INSERTED/DELETED`
   (insert/update/delete rewritten to `RETURNING`), `MERGE`, `OFFSET … FETCH NEXT … ROWS ONLY`, `GO` batch splitting
   (sync/async, both storages), and `UPDATE/DELETE … FROM` join rewrites. Semantics: T-SQL string `+`,
   case-insensitive `LIKE`/identifiers, SQLite-compatible NULL ordering and SQL Server error wording
   (`Invalid object name 'x'.`, `Invalid column name 'rowid'.`). Functions/catalogs: `LEN`, `ISNULL`,
   `GETDATE`/`GETUTCDATE`/`SYSDATETIME`, `DATEADD`, `DATEDIFF`, `CONVERT`, `SCOPE_IDENTITY()`,
-  `@@IDENTITY`/`@@ROWCOUNT`, and `sys.tables`/`sys.columns`/`sys.objects`/`sys.schemas`/`sys.databases`/`sys.types`
-  plus the existing `INFORMATION_SCHEMA` views. Tests: `TsqlProfileTests`; checked-in probe cases
+  `@@IDENTITY`/`@@ROWCOUNT`, `OBJECT_ID()`/`DB_NAME()`/`SCHEMA_NAME()`/`TYPE_NAME()`, and
+  `sys.tables`/`sys.columns`/`sys.objects`/`sys.views`/`sys.indexes`/`sys.procedures`/`sys.schemas`/`sys.databases`/
+  `sys.types` plus the existing `INFORMATION_SCHEMA` views. Per-session/protocol selection is implemented through
+  `ClientSession.Dialect` + `Services.DialectContext` with gRPC `ConnectionProperties["dialect"]`, binary startup
+  `dialect`/`options=-c dialect=TSql`, WebSocket `dialect` and REST `X-SharpCoreDB-Dialect`/`?dialect=`; T-SQL
+  `@variables` are session-scoped. Tests: `TsqlProfileTests` and `TsqlPhase4CompletionTests`; checked-in probe cases
   (`tests/Probes/Tsql/probes.json`) are asserted by `TsqlDifferentialProbeTests` and re-runnable against a SQL
-  Server container with `scripts/run-tsql-probe.ps1`. Server/protocol per-session auto-selection remains a
-  follow-up (explicit `ServerConfiguration.Dialect` selects the profile).
+  Server container with `scripts/run-tsql-probe.ps1`.
 
 ### Phase 5 — migration, docs and tooling
 

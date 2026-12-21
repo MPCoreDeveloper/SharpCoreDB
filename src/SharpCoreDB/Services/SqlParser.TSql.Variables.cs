@@ -11,12 +11,13 @@ using System.Text.RegularExpressions;
 /// <summary>SqlParser partial: T-SQL variables, DECLARE/SET, IDENTITY(...), CONVERT(...) and @@ system variables.</summary>
 public partial class SqlParser
 {
-    private readonly Dictionary<string, object?> _tsqlVariables = new(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Dictionary<string, object?>> _tsqlVariableSessions =
+        new(StringComparer.Ordinal);
 
-    private static readonly Regex TsqlIdentityPattern = new(
-        @"\bIDENTITY\s*\(\s*-?\d+\s*,\s*-?\d+\s*\)",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
-        TimeSpan.FromSeconds(1));
+    private Dictionary<string, object?> TsqlVariables =>
+        _tsqlVariableSessions.GetOrAdd(
+            DialectContext.CurrentSessionKey ?? string.Empty,
+            static _ => new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase));
 
     private static readonly Regex TsqlConvertPattern = new(
         @"\bCONVERT\s*\(\s*(?<type>[A-Za-z]+)\s*(?:\([^)]*\))?\s*,\s*(?<expr>(?:[^()]|\([^()]*\))+?)(?:\s*,\s*(?:[^()]|\([^()]*\))+?)?\s*\)",
@@ -37,11 +38,6 @@ public partial class SqlParser
         sql.Contains("DATE", StringComparison.OrdinalIgnoreCase)
             ? TsqlDatePartArgumentPattern.Replace(sql, static match =>
                 $"{match.Groups["fn"].Value}('{match.Groups["unit"].Value}',")
-            : sql;
-
-    private static string RewriteTsqlIdentityClause(string sql) =>
-        sql.Contains("IDENTITY", StringComparison.OrdinalIgnoreCase)
-            ? TsqlIdentityPattern.Replace(sql, "AUTO")
             : sql;
 
     private static string RewriteTsqlConvert(string sql)
@@ -134,7 +130,7 @@ public partial class SqlParser
             string rest = item[nameEnd..].Trim();
             int equals = FindTopLevelEquals(rest);
             string expression = equals >= 0 ? rest[(equals + 1)..].Trim() : string.Empty;
-            _tsqlVariables[name] = EvaluateTsqlExpression(expression);
+            TsqlVariables[name] = EvaluateTsqlExpression(expression);
         }
     }
 
@@ -152,7 +148,7 @@ public partial class SqlParser
             throw new InvalidOperationException($"Invalid T-SQL set variable: {name}");
         }
 
-        _tsqlVariables[name[1..]] = EvaluateTsqlExpression(assignment[(equals + 1)..].Trim());
+        TsqlVariables[name[1..]] = EvaluateTsqlExpression(assignment[(equals + 1)..].Trim());
     }
 
     private object? EvaluateTsqlExpression(string expression)
@@ -176,7 +172,7 @@ public partial class SqlParser
 
     private string RewriteTsqlVariables(string sql)
     {
-        if (_tsqlVariables.Count == 0 || !sql.Contains('@', StringComparison.Ordinal))
+        if (TsqlVariables.Count == 0 || !sql.Contains('@', StringComparison.Ordinal))
         {
             return sql;
         }
@@ -234,7 +230,7 @@ public partial class SqlParser
         }
 
         string name = sql[(index + 1)..end];
-        if (!_tsqlVariables.TryGetValue(name, out var value))
+        if (!TsqlVariables.TryGetValue(name, out var value))
         {
             return false;
         }

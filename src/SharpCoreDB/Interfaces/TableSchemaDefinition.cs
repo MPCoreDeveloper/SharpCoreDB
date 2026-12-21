@@ -22,6 +22,12 @@ public sealed record TableSchemaDefinition
     /// <summary>Gets the auto-generation flags per column.</summary>
     public required List<bool> IsAuto { get; init; }
 
+    /// <summary>Gets the identity/auto-increment seed per column (1 when omitted).</summary>
+    public List<long>? AutoIncrementSeeds { get; init; }
+
+    /// <summary>Gets the identity/auto-increment step per column (1 when omitted).</summary>
+    public List<long>? AutoIncrementSteps { get; init; }
+
     /// <summary>Gets the NOT NULL constraint flags per column.</summary>
     public required List<bool> IsNotNull { get; init; }
 

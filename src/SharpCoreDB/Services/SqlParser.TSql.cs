@@ -34,7 +34,8 @@ public partial class SqlParser
         TimeSpan.FromSeconds(1));
 
     /// <summary>Whether this parser runs the T-SQL dialect profile.</summary>
-    internal bool IsTSqlProfile => config?.SqlDialect == SqlDialectKind.TSql;
+    internal bool IsTSqlProfile =>
+        DialectContext.Effective(config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql;
 
     /// <summary>Applies T-SQL statement rewrites when the T-SQL profile is active.</summary>
     private string PreprocessTSqlSql(string sql)
@@ -45,7 +46,6 @@ public partial class SqlParser
         }
 
         sql = RewriteTsqlVariables(sql);
-        sql = RewriteTsqlIdentityClause(sql);
         sql = RewriteTsqlTop(sql);
         sql = RewriteTsqlUpdateDeleteFrom(sql);
         sql = RewriteTsqlOutput(sql);

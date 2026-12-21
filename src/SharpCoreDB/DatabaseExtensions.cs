@@ -802,7 +802,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var trimmedSql = sqlSpan.TrimStart();
         if (sqlSpan.Contains("SELECT", StringComparison.OrdinalIgnoreCase) ||
             sqlSpan.Contains("RETURNING", StringComparison.OrdinalIgnoreCase) ||
-            (_options.DatabaseConfig?.SqlDialect == SqlDialectKind.TSql &&
+            (Services.DialectContext.Effective(_options.DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql &&
              sqlSpan.Contains("OUTPUT", StringComparison.OrdinalIgnoreCase)) ||
             trimmedSql.StartsWith("VALUES", StringComparison.OrdinalIgnoreCase) ||
             trimmedSql.StartsWith('('))
@@ -1362,6 +1362,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                     table.InvalidateUniqueKeySets();
                 }
 
+                table.ApplyIdentityOptions(
+                    _catalog.GetTableIdentitySeeds(tableName),
+                    _catalog.GetTableIdentitySteps(tableName));
                 // The key sequence's high-water mark: without it a key deleted from the top of the range would be handed out
                 // again by the next open (see DatabaseCatalogDto.TableAutoIncrement).
                 if (_catalog.GetTableAutoIncrement(tableName) is { } lastUsed)
@@ -1403,7 +1406,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     public void ExecuteSQL(string sql, Dictionary<string, object?> parameters)
     {
-        if (_options.DatabaseConfig?.SqlDialect == SqlDialectKind.TSql &&
+        if (Services.DialectContext.Effective(_options.DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql &&
             TsqlBatchSplitter.TrySplit(sql, out var batches))
         {
             foreach (var batch in batches)
@@ -1648,6 +1651,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var columns = new List<string>();
         var columnTypes = new List<DataType>();
         var isAuto = new List<bool>();
+        var autoIncrementSeeds = new List<long>();
+        var autoIncrementSteps = new List<long>();
         var isNotNull = new List<bool>();
         var isUnique = new List<bool>();
         var columnCollations = new List<CollationType>();
@@ -1770,8 +1775,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
             // Parse column constraints from the full definition string
             var isPrimary = upper.Contains("PRIMARY") && upper.Contains("KEY");
+            bool hasIdentity = SqlIdentityClause.TryRead(
+                trimmed,
+                allowTsqlIdentity: Services.DialectContext.Effective(_options.DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql,
+                out long identitySeed,
+                out long identityStep);
             var autoInc = upper.Contains("AUTOINCREMENT") || upper.Contains("AUTO_INCREMENT") || upper.Contains("AUTO ") ||
-                          SqlIdentityClause.IsIdentity(trimmed);
+                          hasIdentity;
             var notNull = upper.Contains("NOT NULL") || isPrimary; // PRIMARY KEY implies NOT NULL
             var unique = upper.Contains(UniqueKeyword) || isPrimary; // PRIMARY KEY implies UNIQUE
 
@@ -1803,6 +1813,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             generatedExpressions.Add(SqlCheckClause.TryReadGeneratedExpression(trimmed));
 
             isAuto.Add(autoInc);
+            autoIncrementSeeds.Add(autoInc ? (hasIdentity ? identitySeed : 1) : 1);
+            autoIncrementSteps.Add(autoInc ? (hasIdentity ? identityStep : 1) : 1);
             isNotNull.Add(notNull);
             isUnique.Add(unique);
 
@@ -1839,6 +1851,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             columnTypes.Insert(0, DataType.Ulid);
             isAuto.Insert(0, true);
             isNotNull.Insert(0, true);
+            autoIncrementSeeds.Insert(0, 1);
+            autoIncrementSteps.Insert(0, 1);
             columnCollations.Insert(0, CollationType.Binary);
             defaultValues.Insert(0, null);
             defaultExpressions.Insert(0, null);
@@ -1855,6 +1869,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 columns.Add(SharpCoreDB.Constants.PersistenceConstants.VirtualRowIdColumnName);
                 columnTypes.Add(DataType.Long);
                 isAuto.Add(true);
+                autoIncrementSeeds.Add(1);
+                autoIncrementSteps.Add(1);
                 isNotNull.Add(true);
                 columnCollations.Add(CollationType.Binary);
                 defaultValues.Add(null);
@@ -1876,6 +1892,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         table.ForeignKeys = foreignKeys;
         table.ColumnCheckExpressions = columnCheckExpressions;
         table.GeneratedColumnExpressions = generatedExpressions;
+        table.ApplyIdentityOptions(autoIncrementSeeds, autoIncrementSteps);
         table.TableCheckConstraints = tableCheckConstraints;
         table.TableCheckConstraintNames = tableCheckConstraintNames;
         table.UniqueConstraints = uniqueConstraints;
@@ -2450,6 +2467,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         _catalog.SetTableGeneratedColumns(tableName, GetGeneratedColumnExpressions(table));
         _catalog.SetTableIndexes(tableName, table.RegisteredIndexDefinitions);
         _catalog.SetTableUniques(tableName, table.UniqueConstraints);
+        if (table is SingleFileTable singleFileTable)
+        {
+            _catalog.SetTableIdentity(tableName, singleFileTable.AutoIncrementSeeds, singleFileTable.AutoIncrementSteps);
+        }
+
         _catalog.Save();
     }
 
@@ -2622,7 +2644,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// </summary>
     /// <param name="definition">The text after <c>ADD [COLUMN]</c>.</param>
     /// <returns>The parsed column definition.</returns>
-    private static ColumnDefinition ParseAddedColumn(string definition)
+    private ColumnDefinition ParseAddedColumn(string definition)
     {
         var trimmed = definition.Trim();
 
@@ -2649,7 +2671,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         {
             Name = name,
             DataType = SqlTypeAffinity.Resolve(tokens[0], useSqliteIntegerAffinity: false).ToString(),
-            IsAutoIncrement = upper.Contains("AUTO", StringComparison.Ordinal) || SqlIdentityClause.IsIdentity(trimmed),
+            IsAutoIncrement = upper.Contains("AUTO", StringComparison.Ordinal) || SqlIdentityClause.IsIdentity(
+                trimmed,
+                allowTsqlIdentity: Services.DialectContext.Effective(_options.DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql),
             IsNotNull = upper.Contains("NOT NULL", StringComparison.Ordinal),
             IsPrimaryKey = upper.Contains("PRIMARY", StringComparison.Ordinal) &&
                            upper.Contains("KEY", StringComparison.Ordinal),

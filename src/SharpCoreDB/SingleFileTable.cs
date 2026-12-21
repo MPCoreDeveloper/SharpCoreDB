@@ -141,6 +141,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
     private bool _isDirty;
     private long _nextId = 1;
+    private long _identityStep = 1;
+    private int _identityColumnIndex = -1;
 
     // ✅ Transaction-aware cache snapshot for rollback support
     private List<Dictionary<string, object>>? _transactionSnapshot;
@@ -305,6 +307,37 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
     /// <inheritdoc />
     public List<bool> IsAuto { get; set; } = [];
+
+    /// <summary>Gets or sets the identity/auto-increment seed per column.</summary>
+    public List<long> AutoIncrementSeeds { get; set; } = [];
+
+    /// <summary>Gets or sets the identity/auto-increment step per column.</summary>
+    public List<long> AutoIncrementSteps { get; set; } = [];
+
+    /// <summary>Applies persisted identity seed/step options and seeds the single-file generator.</summary>
+    internal void ApplyIdentityOptions(IReadOnlyList<long>? seeds, IReadOnlyList<long>? steps)
+    {
+        AutoIncrementSeeds = seeds is null ? [] : [.. seeds];
+        AutoIncrementSteps = steps is null ? [] : [.. steps];
+        _identityColumnIndex = -1;
+        for (int i = 0; i < IsAuto.Count; i++)
+        {
+            if (IsAuto[i])
+            {
+                _identityColumnIndex = i;
+                break;
+            }
+        }
+
+        if (_identityColumnIndex < 0)
+        {
+            return;
+        }
+
+        long seed = _identityColumnIndex < AutoIncrementSeeds.Count ? AutoIncrementSeeds[_identityColumnIndex] : 1;
+        _identityStep = _identityColumnIndex < AutoIncrementSteps.Count ? AutoIncrementSteps[_identityColumnIndex] : 1;
+        _nextId = seed;
+    }
 
     /// <inheritdoc />
     public List<bool> IsNotNull { get; set; } = [];
@@ -2353,15 +2386,15 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// Single-file storage keeps one generator per table; directory storage keeps one per auto column. This is the
     /// table-wide value, which is what a table-wide generator means.
     /// </remarks>
-    internal long AutoIncrementLastUsed => _nextId - 1;
+    internal long AutoIncrementLastUsed => _nextId - _identityStep;
 
     /// <summary>Raises the key generator so the next value it hands out is above <paramref name="lastUsed"/>.</summary>
     /// <param name="lastUsed">The last value the sequence has used.</param>
     internal void ApplyAutoIncrementLastUsed(long lastUsed)
     {
-        if (lastUsed >= _nextId)
+        if (lastUsed + _identityStep >= _nextId)
         {
-            _nextId = lastUsed + 1;
+            _nextId = lastUsed + _identityStep;
         }
     }
 
@@ -2386,9 +2419,9 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 _ => (long?)null,
             };
 
-            if (numeric is { } lastUsed && lastUsed >= _nextId)
+            if (numeric is { } lastUsed && lastUsed + _identityStep > _nextId)
             {
-                _nextId = lastUsed + 1;
+                _nextId = lastUsed + _identityStep;
             }
         }
     }
@@ -2691,7 +2724,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             {
                 if (shouldAuto)
                 {
-                    row[col] = GenerateAutoValue(ColumnTypes[i]);
+                    row[col] = GenerateAutoValue(ColumnTypes[i], i);
                 }
                 else if (i < DefaultExpressions.Count && DefaultExpressions[i] is { } expression)
                 {
@@ -2715,7 +2748,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             {
                 // SQLite assigns a generated key for an explicit NULL: INSERT INTO t VALUES (NULL, 'x').
                 // Directory storage does the same; single-file storage stored the NULL and failed NOT NULL.
-                row[col] = GenerateAutoValue(ColumnTypes[i]);
+                row[col] = GenerateAutoValue(ColumnTypes[i], i);
             }
         }
 
@@ -2764,15 +2797,23 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         return values;
     }
 
-    private object GenerateAutoValue(DataType type)
+    private object GenerateAutoValue(DataType type, int columnIndex)
     {
+        long step = columnIndex == _identityColumnIndex ? _identityStep : 1;
+        long Next()
+        {
+            long value = _nextId;
+            _nextId += step;
+            return value;
+        }
+
         return type switch
         {
             DataType.Ulid => Ulid.NewUlid(),
             DataType.Guid => Guid.NewGuid(),
-            DataType.Integer => (int)_nextId++,
-            DataType.Long => _nextId++,
-            _ => _nextId++
+            DataType.Integer => (int)Next(),
+            DataType.Long => Next(),
+            _ => Next(),
         };
     }
 
@@ -2961,6 +3002,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         TableCheckConstraintNames = schema.TableCheckConstraintNames is null ? [] : [.. schema.TableCheckConstraintNames];
         ColumnCollations = schema.ColumnCollations;
         ColumnLocaleNames = schema.ColumnLocaleNames;
+        ApplyIdentityOptions(schema.AutoIncrementSeeds, schema.AutoIncrementSteps);
     }
 
     /// <summary>
@@ -3027,6 +3069,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             Columns.Insert(0, Constants.PersistenceConstants.InternalRowIdColumnName);
             ColumnTypes.Insert(0, DataType.Ulid);
             IsAuto.Insert(0, true);
+            AutoIncrementSeeds.Insert(0, 1);
+            AutoIncrementSteps.Insert(0, 1);
             IsNotNull.Insert(0, true);
             DefaultValues.Insert(0, null);
             DefaultExpressions.Insert(0, null);
@@ -3140,6 +3184,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         Columns.Add(columnDef.Name);
         ColumnTypes.Add(dataType);
         IsAuto.Add(columnDef.IsAutoIncrement);
+        AutoIncrementSeeds.Add(1);
+        AutoIncrementSteps.Add(1);
         IsNotNull.Add(columnDef.IsNotNull);
         DefaultValues.Add(columnDef.DefaultValue);
         DefaultExpressions.Add(columnDef.DefaultExpression);
@@ -3202,6 +3248,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             Columns.RemoveAt(idx);
             ColumnTypes.RemoveAt(idx);
             if (idx < IsAuto.Count) IsAuto.RemoveAt(idx);
+            if (idx < AutoIncrementSeeds.Count) AutoIncrementSeeds.RemoveAt(idx);
+            if (idx < AutoIncrementSteps.Count) AutoIncrementSteps.RemoveAt(idx);
             if (idx < IsNotNull.Count) IsNotNull.RemoveAt(idx);
             if (idx < DefaultValues.Count) DefaultValues.RemoveAt(idx);
             if (idx < DefaultExpressions.Count) DefaultExpressions.RemoveAt(idx);

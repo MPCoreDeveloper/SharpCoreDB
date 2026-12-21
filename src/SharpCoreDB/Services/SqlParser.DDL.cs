@@ -79,6 +79,8 @@ public partial class SqlParser
         // ✅ NEW: For Phase 1 DDL features
         var isNotNull = new List<bool>();
         var defaultValues = new List<object?>();
+        var autoIncrementSeeds = new List<long>();
+        var autoIncrementSteps = new List<long>();
         var uniqueConstraints = new List<List<string>>();
         var foreignKeys = new List<ForeignKeyConstraint>();  // Added for Phase 1.2
         
@@ -186,7 +188,7 @@ public partial class SqlParser
 
             // PostgreSQL profile: SERIAL/SMALLSERIAL/BIGSERIAL are an integer type with an implicit auto-increment.
             string serialType = declaredType;
-            bool postgresSerial = this.config?.SqlDialect == SqlDialectKind.Postgres &&
+            bool postgresSerial = DialectContext.Effective(this.config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.Postgres &&
                 TryMapPostgresSerial(declaredType, out serialType);
             if (postgresSerial)
             {
@@ -195,8 +197,14 @@ public partial class SqlParser
 
             var isPrimary = defUpper.Contains("PRIMARY") && defUpper.Contains("KEY");
             // AUTO / AUTOINCREMENT, or the standard identity clause `GENERATED {ALWAYS|BY DEFAULT} AS IDENTITY` (D3 of
-            // the ANSI audit: the clause was ignored, so an omitted key was NULL and the directory path refused it).
-            var isAutoGen = defUpper.Contains("AUTO") || SqlIdentityClause.IsIdentity(def) || postgresSerial;
+            // the ANSI audit: the clause was ignored, so an omitted key was NULL and the directory path refused it),
+            // or T-SQL IDENTITY(seed, step).
+            bool hasIdentity = SqlIdentityClause.TryRead(
+                def,
+                allowTsqlIdentity: DialectContext.Effective(this.config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql,
+                out long identitySeed,
+                out long identityStep);
+            var isAutoGen = defUpper.Contains("AUTO") || hasIdentity || postgresSerial;
             var isNotNullCol = defUpper.Contains("NOT NULL") || postgresSerial;
             var isUniqueCol = defUpper.Contains("UNIQUE");
 
@@ -229,6 +237,8 @@ public partial class SqlParser
             var generatedExpression = SqlCheckClause.TryReadGeneratedExpression(def);
             columnTypes.Add(colType);
             isAuto.Add(isAutoGen);
+            autoIncrementSeeds.Add(isAutoGen ? (hasIdentity ? identitySeed : 1) : 1);
+            autoIncrementSteps.Add(isAutoGen ? (hasIdentity ? identityStep : 1) : 1);
             // An inline PRIMARY KEY is NOT NULL in this model, as single-file storage already records it. The
             // metadata contract (issue #546) reports nullability from these flags, so the two storage modes must
             // agree for the same DDL; directory storage does not enforce NOT NULL, so this is a metadata-only bit.
@@ -285,6 +295,8 @@ public partial class SqlParser
             // Insert _rowid as the FIRST column (index 0) so all user columns shift by 1
             columns.Insert(0, PersistenceConstants.InternalRowIdColumnName);
             columnTypes.Insert(0, DataType.Ulid);
+            autoIncrementSeeds.Insert(0, 1);
+            autoIncrementSteps.Insert(0, 1);
             isAuto.Insert(0, true);        // Auto-generated via Ulid.NewUlid()
             isNotNull.Insert(0, true);     // Never null
             defaultValues.Insert(0, null); // Generated, not defaulted
@@ -304,6 +316,8 @@ public partial class SqlParser
             {
                 columns.Add(PersistenceConstants.VirtualRowIdColumnName);
                 columnTypes.Add(DataType.Long);
+                autoIncrementSeeds.Add(1);
+                autoIncrementSteps.Add(1);
                 isAuto.Add(true);
                 isNotNull.Add(true);
                 defaultValues.Add(null);
@@ -435,6 +449,8 @@ public partial class SqlParser
             Columns = columns,
             ColumnTypes = columnTypes,
             IsAuto = isAuto,
+            AutoIncrementSeeds = autoIncrementSeeds,
+            AutoIncrementSteps = autoIncrementSteps,
             PrimaryKeyIndex = primaryKeyIndex,
             HasInternalRowId = hasInternalRowId,
             DataFilePath = dataFilePath,
@@ -1499,7 +1515,7 @@ public partial class SqlParser
     /// Parses a column definition string into a ColumnDefinition object.
     /// Used for ALTER TABLE ADD COLUMN parsing.
     /// </summary>
-    private static ColumnDefinition ParseColumnDefinitionFromSql(string columnDefStr)
+    private ColumnDefinition ParseColumnDefinitionFromSql(string columnDefStr)
     {
         // The column name is an identifier and may be quoted with spaces in it ("my col" TEXT): read it as one token,
         // then the type and constraints are the words after it.
@@ -1522,7 +1538,9 @@ public partial class SqlParser
         };
 
         // `ALTER TABLE … ADD COLUMN id INTEGER GENERATED ALWAYS AS IDENTITY` — the added column is a generated key.
-        if (SqlIdentityClause.IsIdentity(definition))
+        if (SqlIdentityClause.IsIdentity(
+                definition,
+                allowTsqlIdentity: DialectContext.Effective(this.config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql))
         {
             column.IsAutoIncrement = true;
         }

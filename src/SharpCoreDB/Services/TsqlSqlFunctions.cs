@@ -12,7 +12,8 @@ internal static class TsqlSqlFunctions
 {
     /// <summary>Whether <paramref name="upperName"/> is a T-SQL profile function.</summary>
     internal static bool IsTsqlFunction(string upperName) => upperName is
-        "ISNULL" or "GETDATE" or "GETUTCDATE" or "SYSDATETIME" or "SCOPE_IDENTITY" or "DATEADD" or "DATEDIFF";
+        "ISNULL" or "GETDATE" or "GETUTCDATE" or "SYSDATETIME" or "SCOPE_IDENTITY" or "DATEADD" or "DATEDIFF"
+        or "OBJECT_ID" or "DB_NAME" or "SCHEMA_NAME" or "TYPE_NAME";
 
     /// <summary>Evaluates a T-SQL profile scalar function.</summary>
     internal static object? Evaluate(string upperName, IReadOnlyList<object?> arguments, SqlParser? connection)
@@ -34,6 +35,31 @@ internal static class TsqlSqlFunctions
             case "DATEDIFF":
                 RequireCount(upperName, arguments, 3);
                 return DateDiff(arguments[0], arguments[1], arguments[2]);
+            case "OBJECT_ID":
+                if (arguments.Count is not (1 or 2) || IsNull(arguments[0]))
+                {
+                    return null;
+                }
+
+                return connection?.GetTsqlObjectId(arguments[0]!.ToString() ?? string.Empty);
+            case "DB_NAME":
+                if (arguments.Count > 1)
+                {
+                    throw new InvalidOperationException("wrong number of arguments to function db_name()");
+                }
+
+                return connection?.GetTsqlDatabaseName();
+            case "SCHEMA_NAME":
+                if (arguments.Count > 1)
+                {
+                    throw new InvalidOperationException("wrong number of arguments to function schema_name()");
+                }
+
+                return arguments.Count == 0 || (arguments[0] is not null and not DBNull &&
+                    Convert.ToInt64(arguments[0], CultureInfo.InvariantCulture) == 1) ? "dbo" : null;
+            case "TYPE_NAME":
+                RequireCount(upperName, arguments, 1);
+                return TypeName(arguments[0]);
             default:
                 throw new ArgumentOutOfRangeException(nameof(upperName), upperName, "not a T-SQL SQL function");
         }
@@ -49,6 +75,28 @@ internal static class TsqlSqlFunctions
     }
 
     private static bool IsNull(object? value) => value is null or DBNull;
+
+    private static string? TypeName(object? value)
+    {
+        if (IsNull(value))
+        {
+            return null;
+        }
+
+        return Convert.ToInt64(value, CultureInfo.InvariantCulture) switch
+        {
+            56 or 48 => "int",
+            127 => "bigint",
+            231 or 239 => "nvarchar",
+            61 or 42 => "datetime",
+            104 => "bit",
+            62 or 59 => "float",
+            106 or 108 => "decimal",
+            36 => "uniqueidentifier",
+            165 or 173 => "varbinary",
+            _ => null,
+        };
+    }
 
     private static object? DateAdd(object? unitValue, object? amountValue, object? dateValue)
     {

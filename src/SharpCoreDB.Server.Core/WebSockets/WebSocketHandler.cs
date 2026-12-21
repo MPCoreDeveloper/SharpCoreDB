@@ -201,6 +201,19 @@ public sealed class WebSocketHandler(
             // Create a session for this WebSocket connection
             var databaseName = request.Database ?? _config.DefaultDatabase;
             var role = RbacService.GetRoleFromPrincipal(principal);
+            SqlDialectKind? requestedDialect = null;
+            if (!string.IsNullOrWhiteSpace(request.Dialect))
+            {
+                if (!SessionDialectSelection.TryParse(request.Dialect, out var parsedDialect))
+                {
+                    await SendErrorAsync(webSocket, request.Id, "AUTH_FAILED",
+                        $"Unknown SQL dialect '{request.Dialect}'.", cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+
+                requestedDialect = parsedDialect;
+            }
+
             _session = await _sessionManager.CreateSessionAsync(
                 databaseName,
                 username,
@@ -208,7 +221,8 @@ public sealed class WebSocketHandler(
                 role,
                 tenantId: principal.GetTenantId() ?? "default",
                 principal: principal,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                dialect: requestedDialect).ConfigureAwait(false);
 
             _logger.LogInformation(
                 "WebSocket authenticated: User={Username}, Session={SessionId}, Role={Role}",
@@ -249,6 +263,7 @@ public sealed class WebSocketHandler(
 
         try
         {
+            using var dialectScope = _session.PushDialect();
             var start = Stopwatch.GetTimestamp();
             await using var connection = await _session.DatabaseInstance
                 .GetConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -329,6 +344,7 @@ public sealed class WebSocketHandler(
 
         try
         {
+            using var dialectScope = _session.PushDialect();
             await using var connection = await _session.DatabaseInstance
                 .GetConnectionAsync(cancellationToken).ConfigureAwait(false);
 
@@ -369,6 +385,7 @@ public sealed class WebSocketHandler(
 
         try
         {
+            using var dialectScope = _session.PushDialect();
             await using var connection = await _session.DatabaseInstance
                 .GetConnectionAsync(cancellationToken).ConfigureAwait(false);
 

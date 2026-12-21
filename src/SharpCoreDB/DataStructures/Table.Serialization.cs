@@ -1783,45 +1783,36 @@ public partial class Table
     /// Generates the next auto-increment INTEGER value for the specified column.
     /// Thread-safe atomic increment.
     /// </summary>
-    private int GenerateAutoIncrementInteger(int columnIndex)
-    {
-        // Initialize counter from persisted value if not already initialized
-        if (!_autoIncrementCounters.ContainsKey(columnIndex))
-        {
-            var initialValue = AutoIncrementCounters.TryGetValue(columnIndex, out var persisted) ? persisted : 0;
-            _autoIncrementCounters.TryAdd(columnIndex, initialValue);
-        }
-
-        // Atomic increment and return
-        var nextValue = _autoIncrementCounters.AddOrUpdate(columnIndex, 1, (_, current) => current + 1);
-
-        // Update persisted value for next metadata save
-        AutoIncrementCounters[columnIndex] = nextValue;
-
-        return (int)nextValue;
-    }
+    private int GenerateAutoIncrementInteger(int columnIndex) => (int)GenerateAutoIncrementValue(columnIndex);
 
     /// <summary>
     /// Generates the next auto-increment LONG value for the specified column.
-    /// Thread-safe atomic increment.
+    /// Thread-safe atomic increment; honours the column's identity seed and step.
     /// </summary>
-    private long GenerateAutoIncrementLong(int columnIndex)
+    private long GenerateAutoIncrementLong(int columnIndex) => GenerateAutoIncrementValue(columnIndex);
+
+    private long GenerateAutoIncrementValue(int columnIndex)
     {
-        // Initialize counter from persisted value if not already initialized
+        long seed = GetAutoIncrementSeed(columnIndex);
+        long step = GetAutoIncrementStep(columnIndex);
         if (!_autoIncrementCounters.ContainsKey(columnIndex))
         {
-        var initialValue = AutoIncrementCounters.TryGetValue(columnIndex, out var persisted) ? persisted : 0;
+            long initialValue = AutoIncrementCounters.TryGetValue(columnIndex, out var persisted)
+                ? persisted
+                : seed - step;
             _autoIncrementCounters.TryAdd(columnIndex, initialValue);
         }
 
-        // Atomic increment and return
-        var nextValue = _autoIncrementCounters.AddOrUpdate(columnIndex, 1, (_, current) => current + 1);
-
-        // Update persisted value for next metadata save
+        long nextValue = _autoIncrementCounters.AddOrUpdate(columnIndex, seed, (_, current) => current + step);
         AutoIncrementCounters[columnIndex] = nextValue;
-
         return nextValue;
     }
+
+    private long GetAutoIncrementSeed(int columnIndex) =>
+        columnIndex >= 0 && columnIndex < AutoIncrementSeeds.Count ? AutoIncrementSeeds[columnIndex] : 1;
+
+    private long GetAutoIncrementStep(int columnIndex) =>
+        columnIndex >= 0 && columnIndex < AutoIncrementSteps.Count ? AutoIncrementSteps[columnIndex] : 1;
 
     /// <summary>
     /// Initializes auto-increment counters from existing table data.
@@ -1838,8 +1829,8 @@ public partial class Table
                 if (AutoIncrementCounters.ContainsKey(i))
                     continue;
 
-                // Find max value in existing data
-                long maxValue = 0;
+                // Find max value in existing data; with no rows the counter starts one step before the seed.
+                long maxValue = long.MinValue;
                 try
                 {
                     var allRows = Select();  // Read all rows
@@ -1851,7 +1842,7 @@ public partial class Table
                             {
                                 int intVal => intVal,
                                 long longVal => longVal,
-                                _ => 0
+                                _ => long.MinValue
                             };
 
                             if (currentValue > maxValue)
@@ -1861,13 +1852,14 @@ public partial class Table
                 }
                 catch
                 {
-                    // If we can't read data, start from 0
-                    maxValue = 0;
+                    maxValue = long.MinValue;
                 }
 
-                // Initialize counter to max + 1 (so next insert gets max+1)
-                AutoIncrementCounters[i] = maxValue;
-                _autoIncrementCounters.TryAdd(i, maxValue);
+                long initialCounter = maxValue == long.MinValue
+                    ? GetAutoIncrementSeed(i) - GetAutoIncrementStep(i)
+                    : maxValue;
+                AutoIncrementCounters[i] = initialCounter;
+                _autoIncrementCounters.TryAdd(i, initialCounter);
             }
         }
     }
@@ -1936,6 +1928,11 @@ public partial class Table
     /// <param name="lastUsed">The last value the sequence has used.</param>
     internal void ApplyAutoIncrementLastUsed(int columnIndex, long lastUsed)
     {
+        if (AutoIncrementCounters.TryGetValue(columnIndex, out var persisted) && persisted > lastUsed)
+        {
+            return;
+        }
+
         this.AutoIncrementCounters[columnIndex] = lastUsed;
         this._autoIncrementCounters.AddOrUpdate(columnIndex, lastUsed, (_, current) => Math.Max(current, lastUsed));
     }

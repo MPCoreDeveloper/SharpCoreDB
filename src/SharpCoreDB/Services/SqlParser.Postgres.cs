@@ -22,7 +22,8 @@ public partial class SqlParser
         TimeSpan.FromSeconds(1));
 
     /// <summary>Whether this parser runs the PostgreSQL dialect profile.</summary>
-    internal bool IsPostgresProfile => config?.SqlDialect == SqlDialectKind.Postgres;
+    internal bool IsPostgresProfile =>
+        DialectContext.Effective(config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.Postgres;
 
     /// <summary>
     /// Applies the PostgreSQL profile statement rewrites in order: dollar-quoted strings, casts, default NULL

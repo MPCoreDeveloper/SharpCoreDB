@@ -55,6 +55,56 @@ public sealed class ServerDialectConfigurationTests : IAsyncDisposable
         Assert.True(db.TryGetTable("t", out _));
     }
 
+    [Fact]
+    public void SessionDialectSelection_ParsesPropertiesAndStartupOptions()
+    {
+        Assert.Equal(SqlDialectKind.TSql, SessionDialectSelection.Parse("sqlserver"));
+        Assert.Equal(SqlDialectKind.Postgres, SessionDialectSelection.Parse("postgresql"));
+        Assert.Null(SessionDialectSelection.FromProperties(null));
+        var properties = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["SQL_Dialect"] = "TSql",
+        };
+        Assert.Equal(SqlDialectKind.TSql, SessionDialectSelection.FromProperties(properties));
+        Assert.Equal(
+            SqlDialectKind.TSql,
+            SessionDialectSelection.FromStartupParameters(new Dictionary<string, string>
+            {
+                ["options"] = "-c dialect=TSql application_name=tool",
+            }));
+        Assert.Null(SessionDialectSelection.FromStartupParameters(new Dictionary<string, string>
+        {
+            ["application_name"] = "tool",
+        }));
+        Assert.False(SessionDialectSelection.TryParse("not-a-dialect", out _));
+    }
+
+    [Fact]
+    public async Task ClientSession_PushDialect_AppliesTsqlOnNativeDatabase()
+    {
+        await using var registry = CreateRegistry(new DatabaseInstanceConfiguration
+        {
+            Name = "nativedb",
+            DatabasePath = Path.Combine(_tempRoot, "nativedb"),
+            Dialect = SqlDialectKind.Native,
+        });
+
+        await registry.InitializeAsync();
+        var instance = registry.GetDatabase("nativedb")!;
+        var db = instance.Database;
+        db.ExecuteSQL("CREATE TABLE base (id INTEGER, name TEXT)");
+        var session = new ClientSession(
+            "sess-tsql", instance, "tester", "local", DateTimeOffset.UtcNow, DatabaseRole.Admin, "default", SqlDialectKind.TSql);
+
+        using (session.PushDialect())
+        {
+            db.ExecuteSQL("INSERT INTO [base] ([id], [name]) VALUES (1, 'a')");
+            Assert.Single(db.ExecuteQuery("SELECT TOP 1 [id] FROM [base]"));
+        }
+
+        Assert.ThrowsAny<Exception>(() => db.ExecuteQuery("SELECT GETDATE() AS g"));
+    }
+
     private DatabaseRegistry CreateRegistry(params DatabaseInstanceConfiguration[] databases)
     {
         var config = new ServerConfiguration

@@ -52,6 +52,12 @@ public sealed class TableMetadataDto
     /// <summary>Gets or sets auto-increment flags per column.</summary>
     public List<bool>? IsAuto { get; set; }
 
+    /// <summary>Gets or sets identity/auto-increment seeds per column.</summary>
+    public List<long>? AutoIncrementSeeds { get; set; }
+
+    /// <summary>Gets or sets identity/auto-increment steps per column.</summary>
+    public List<long>? AutoIncrementSteps { get; set; }
+
     /// <summary>Gets or sets NOT NULL flags per column.</summary>
     public List<bool>? IsNotNull { get; set; }
 
