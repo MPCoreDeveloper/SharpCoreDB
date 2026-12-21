@@ -158,12 +158,13 @@ public partial class SqlParser
     private static int FindTsqlAssignmentEquals(string text)
     {
         int depth = 0;
-        for (int i = 0; i < text.Length; i++)
+        int i = 0;
+        while (i < text.Length)
         {
             char c = text[i];
             if (c is '\'' or '"')
             {
-                i = SkipTsqlQuoted(text, i, c) - 1;
+                i = SkipTsqlQuoted(text, i, c);
                 continue;
             }
 
@@ -179,6 +180,8 @@ public partial class SqlParser
             {
                 return i;
             }
+
+            i++;
         }
 
         return -1;
@@ -218,36 +221,20 @@ public partial class SqlParser
             char c = sql[i];
             if (c is '\'' or '"' or '`')
             {
-                int end = SkipTsqlQuoted(sql, i, c);
-                output.Append(sql, i, end - i);
-                i = end;
+                AppendTsqlQuoted(sql, ref i, output, c);
                 continue;
             }
 
             if (c == '[')
             {
-                int end = SkipTsqlQuoted(sql, i, ']');
-                output.Append(sql, i, end - i);
-                i = end;
+                AppendTsqlQuoted(sql, ref i, output, ']');
                 continue;
             }
 
-            if (c == '@' && i + 1 < sql.Length && sql[i + 1] != '@' && IsTsqlVariableStart(sql[i + 1]))
+            if (TryAppendTsqlVariable(sql, ref i, output))
             {
-                int end = i + 2;
-                while (end < sql.Length && IsTsqlVariablePart(sql[end]))
-                {
-                    end++;
-                }
-
-                string name = sql[(i + 1)..end];
-                if (_tsqlVariables.TryGetValue(name, out var value))
-                {
-                    output.Append(ParameterBinder.FormatParameter(value));
-                    i = end;
-                    changed = true;
-                    continue;
-                }
+                changed = true;
+                continue;
             }
 
             output.Append(c);
@@ -255,6 +242,38 @@ public partial class SqlParser
         }
 
         return changed ? output.ToString() : sql;
+    }
+
+    private static void AppendTsqlQuoted(string sql, ref int index, StringBuilder output, char closeChar)
+    {
+        int end = SkipTsqlQuoted(sql, index, closeChar);
+        output.Append(sql, index, end - index);
+        index = end;
+    }
+
+    private bool TryAppendTsqlVariable(string sql, ref int index, StringBuilder output)
+    {
+        if (sql[index] != '@' || index + 1 >= sql.Length || sql[index + 1] == '@' ||
+            !IsTsqlVariableStart(sql[index + 1]))
+        {
+            return false;
+        }
+
+        int end = index + 2;
+        while (end < sql.Length && IsTsqlVariablePart(sql[end]))
+        {
+            end++;
+        }
+
+        string name = sql[(index + 1)..end];
+        if (!_tsqlVariables.TryGetValue(name, out var value))
+        {
+            return false;
+        }
+
+        output.Append(ParameterBinder.FormatParameter(value));
+        index = end;
+        return true;
     }
 
     private static bool IsTsqlVariableStart(char c) => char.IsLetter(c) || c is '_' or '#';

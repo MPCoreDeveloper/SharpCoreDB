@@ -54,12 +54,13 @@ public partial class SqlParser
     private static int FindTopLevelEquals(string text)
     {
         int depth = 0;
-        for (int i = 0; i < text.Length; i++)
+        int i = 0;
+        while (i < text.Length)
         {
             char c = text[i];
             if (c is '\'' or '"')
             {
-                i = SkipTsqlQuoted(text, i, c) - 1;
+                i = SkipTsqlQuoted(text, i, c);
                 continue;
             }
 
@@ -75,6 +76,8 @@ public partial class SqlParser
             {
                 return i;
             }
+
+            i++;
         }
 
         return -1;
@@ -146,28 +149,13 @@ public partial class SqlParser
         {
             if (includeColumns)
             {
-                int columnId = 0;
-                for (int i = 0; i < pair.Value.Columns.Count; i++)
-                {
-                    string columnName = pair.Value.Columns[i];
-                    if (Constants.PersistenceConstants.IsHiddenInternalColumnName(columnName))
-                    {
-                        continue;
-                    }
-
-                    columnId++;
-                    string typeName = TsqlTypeName(i < pair.Value.ColumnTypes.Count ? pair.Value.ColumnTypes[i] : DataType.String);
-                    rows.Add(
-                        $"SELECT {ParameterBinder.FormatParameter(columnName)} AS name, {objectId} AS object_id, " +
-                        $"{columnId} AS column_id, {ParameterBinder.FormatParameter(typeName)} AS data_type, " +
-                        $"1 AS is_nullable, {ParameterBinder.FormatParameter(pair.Key)} AS table_name");
-                }
+                AddTsqlColumnRows(rows, pair.Key, pair.Value, objectId);
             }
             else
             {
                 rows.Add(
                     $"SELECT {ParameterBinder.FormatParameter(pair.Key)} AS name, {objectId} AS object_id, " +
-                    $"1 AS schema_id, 'dbo' AS schema_name, 'U' AS type, 'USER_TABLE' AS type_desc, 0 AS is_ms_shipped");
+                    "1 AS schema_id, 'dbo' AS schema_name, 'U' AS type, 'USER_TABLE' AS type_desc, 0 AS is_ms_shipped");
             }
 
             objectId++;
@@ -176,6 +164,26 @@ public partial class SqlParser
         return rows.Count == 0
             ? "SELECT NULL AS name WHERE 1 = 0"
             : string.Join(" UNION ALL ", rows);
+    }
+
+    private static void AddTsqlColumnRows(List<string> rows, string tableName, Interfaces.ITable table, int objectId)
+    {
+        int columnId = 0;
+        for (int i = 0; i < table.Columns.Count; i++)
+        {
+            string columnName = table.Columns[i];
+            if (Constants.PersistenceConstants.IsHiddenInternalColumnName(columnName))
+            {
+                continue;
+            }
+
+            columnId++;
+            string typeName = TsqlTypeName(i < table.ColumnTypes.Count ? table.ColumnTypes[i] : DataType.String);
+            rows.Add(
+                $"SELECT {ParameterBinder.FormatParameter(columnName)} AS name, {objectId} AS object_id, " +
+                $"{columnId} AS column_id, {ParameterBinder.FormatParameter(typeName)} AS data_type, " +
+                $"1 AS is_nullable, {ParameterBinder.FormatParameter(tableName)} AS table_name");
+        }
     }
 
     private static string TsqlTypeName(DataType type) => type switch

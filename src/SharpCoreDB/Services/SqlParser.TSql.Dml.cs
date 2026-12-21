@@ -10,6 +10,8 @@ using System.Text.RegularExpressions;
 /// <summary>SqlParser partial: T-SQL UPDATE/DELETE ... FROM rewrites.</summary>
 public partial class SqlParser
 {
+    private const string WhereGroup = "where";
+
     private static readonly Regex TsqlUpdateFromPattern = new(
         @"^\s*UPDATE\s+(?<target>\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_]*)(?:\s+(?:AS\s+)?(?<talias>(?!SET\b)[A-Za-z_][A-Za-z0-9_]*))?\s+SET\s+(?<set>.+?)\s+FROM\s+(?<from>.+?)(?:\s+WHERE\s+(?<where>.+?))?\s*;?\s*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline | RegexOptions.Compiled,
@@ -37,7 +39,7 @@ public partial class SqlParser
         if (sql.TrimStart().StartsWith("UPDATE", StringComparison.OrdinalIgnoreCase))
         {
             var match = TsqlUpdateFromPattern.Match(sql);
-            if (match.Success && TryParseTsqlFrom(match.Groups["from"].Value, match.Groups["where"], out var join))
+            if (match.Success && TryParseTsqlFrom(match.Groups["from"].Value, match.Groups[WhereGroup], out var join))
             {
                 return BuildTsqlUpdateFrom(match, join);
             }
@@ -45,13 +47,13 @@ public partial class SqlParser
         else if (sql.TrimStart().StartsWith("DELETE", StringComparison.OrdinalIgnoreCase))
         {
             var match = TsqlDeleteFromPattern.Match(sql);
-            if (match.Success && TryParseTsqlFrom(match.Groups["from"].Value, match.Groups["where"], out var join))
+            if (match.Success && TryParseTsqlFrom(match.Groups["from"].Value, match.Groups[WhereGroup], out var join))
             {
                 string alias = UnquoteTsqlIdentifier(match.Groups["alias"].Value);
                 string condition = ReplaceTsqlAlias(join.Condition, alias, join.Target, join.TargetAlias);
-                if (match.Groups["where"].Success)
+                if (match.Groups[WhereGroup].Success)
                 {
-                    condition += " AND (" + ReplaceTsqlAlias(match.Groups["where"].Value.Trim(), alias, join.Target, join.TargetAlias) + ")";
+                    condition += " AND (" + ReplaceTsqlAlias(match.Groups[WhereGroup].Value.Trim(), alias, join.Target, join.TargetAlias) + ")";
                 }
 
                 string sourceAlias = join.SourceAlias is null ? string.Empty : " " + join.SourceAlias;
