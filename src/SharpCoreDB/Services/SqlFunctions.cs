@@ -300,6 +300,7 @@ public static class SqlFunctions
             "CHAR" => Char([.. arguments.Select(ConvertToCharCodePoint)]),
             "UNICODE" => arguments.Count >= 1 ? Unicode(arguments[0]?.ToString()) : null,
             _ when UlidSqlFunctions.IsUlidFunction(upperName) => UlidSqlFunctions.Evaluate(upperName, arguments),
+            _ when PostgresSqlFunctions.IsPostgresFunction(upperName) => PostgresSqlFunctions.Evaluate(upperName, arguments, null),
             _ => EvaluateCustomFunction(upperName, arguments, customProviders),
         };
     }

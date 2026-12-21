@@ -26,6 +26,13 @@ public partial class SqlParser
     /// <summary>Resolves rowid, oid and _rowid_ to the column that holds the rowid, and splits the statement again.</summary>
     private void ResolveRowIdNames(ref string sql, ref string[] parts)
     {
+        if (config?.SqlDialect == SqlDialectKind.Postgres)
+        {
+            // PostgreSQL has no SQLite rowid names; leave them unrewritten so they resolve as ordinary (missing)
+            // columns / file a PostgreSQL-worded error rather than silently mapping to the hidden ULID.
+            return;
+        }
+
         if (parts.Length == 0 ||
             !(parts[0].Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase) ||
               parts[0].Equals("WITH", StringComparison.OrdinalIgnoreCase) ||

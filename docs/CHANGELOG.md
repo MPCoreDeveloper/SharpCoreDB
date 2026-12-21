@@ -23,6 +23,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `SqlDialectFactory.Create(SqlDialectKind)` maps the profile kind to the dialect formatter.
   - Tests: `DialectProfileTests` (Native/Sqlite affinity on both storages, unsupported-profile rejection,
     SQLite profile + VirtualInteger rowid, connection-string/pool selection and factory mapping).
+- **PostgreSQL dialect profile — Phase 3a (issue #847).**
+  - `SqlDialectKind.Postgres` is now implemented and no longer fails closed: opens/creates databases on both
+    storages with 32-bit `INTEGER` mapping.
+  - PostgreSQL `expr::type` casts are rewritten to ANSI `CAST(expr AS type)` (including chained casts) while
+    Native/SQLite keep the explicit refusal.
+  - `SERIAL`/`SERIAL4`/`BIGSERIAL`/`SERIAL8`/`SMALLSERIAL`/`SERIAL2` map to their integer types with implicit
+    auto-increment; PostgreSQL SQLite-rowid names (`rowid`/`oid`) are refused rather than rewritten.
+  - Scalar functions `NOW()`, `gen_random_uuid()`, `lastval()` and a `to_char(value, pattern)` subset work through
+    the shared scalar/AST evaluator (and `SqlFunctions`).
+  - Tests: new `PostgresProfileTests` (both storages: opening/Int32, casts, SERIAL, functions, rowid refusal);
+    updated `DialectProfileTests` / `ProviderDialectSelectionTests` (TSql remains fail-closed).
+  - Remaining Phase 3 work (tracked in #847): full grammar (dollar-quoted strings, `$1` embedded, `DELETE … USING`,
+    sequences), strict semantics/error wording/catalogs, and the Docker PostgreSQL differential probe harness.
 - **Rowid follow-ups: cached virtual rowid max, `SELECT *` view projection, `pragma_table_info(...)` (issues #850–#852).**
   - `VirtualInteger` tables cache the highest virtual rowid (`_virtualRowIdMaxCache`) on both storage layouts so
     single-row INSERTs no longer scan the table; the cache advances on inserts (including explicit rowids), is

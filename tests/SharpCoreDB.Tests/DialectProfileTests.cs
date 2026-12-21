@@ -58,6 +58,12 @@ public sealed class DialectProfileTests : IDisposable
         Assert.True(sqlite.SupportsSqliteRowIdNames);
         Assert.True(new DatabaseConfig { SqlDialect = SqlDialectKind.Sqlite }.UseSqliteIntegerAffinity);
         Assert.True(new DatabaseConfig { UseSqliteIntegerAffinity = true }.UseSqliteIntegerAffinity);
+
+        var postgres = DialectProfile.For(SqlDialectKind.Postgres);
+        Assert.True(postgres.IsImplemented);
+        Assert.False(postgres.SupportsSqliteRowIdNames);
+        Assert.False(postgres.ImpliesSqliteIntegerAffinity);
+        Assert.False(DialectProfile.For(SqlDialectKind.TSql).IsImplemented);
     }
 
     [Theory]
@@ -100,8 +106,6 @@ public sealed class DialectProfileTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, SqlDialectKind.Postgres, "PostgreSQL", "Phase 3")]
-    [InlineData(true, SqlDialectKind.Postgres, "PostgreSQL", "Phase 3")]
     [InlineData(false, SqlDialectKind.TSql, "T-SQL", "Phase 4")]
     [InlineData(true, SqlDialectKind.TSql, "T-SQL", "Phase 4")]
     public void UnimplementedProfiles_AreRejectedAtCreation(

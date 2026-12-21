@@ -63,6 +63,7 @@ internal static class SqlScalarExpression
         "CHANGES", "TOTAL_CHANGES", "LAST_INSERT_ROWID", "HEX", "ZEROBLOB", "PRINTF", "FORMAT",
         "CHARACTER_LENGTH", "CHAR_LENGTH", "LEN", "OCTET_LENGTH", "BIT_LENGTH", "EXTRACT", "CONCAT_WS", "BITNOT",
         "ULID", "ULID_NEW", "NEWULID", "ULID_EPOCH", "ULID_TIMESTAMP",
+        "NOW", "GEN_RANDOM_UUID", "LASTVAL", "TO_CHAR",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -87,6 +88,7 @@ internal static class SqlScalarExpression
     {
         if (!sql.Contains("CHANGES", StringComparison.OrdinalIgnoreCase) &&
             !sql.Contains("LAST_INSERT_ROWID", StringComparison.OrdinalIgnoreCase) &&
+            !sql.Contains("LASTVAL", StringComparison.OrdinalIgnoreCase) &&
             !sql.Contains("VALUE FOR", StringComparison.OrdinalIgnoreCase))
         {
             return default;
@@ -2236,6 +2238,11 @@ internal static class SqlScalarExpression
         if (UlidSqlFunctions.IsUlidFunction(name))
         {
             return UlidSqlFunctions.Evaluate(name, a);
+        }
+
+        if (PostgresSqlFunctions.IsPostgresFunction(name))
+        {
+            return PostgresSqlFunctions.Evaluate(name, a, Connection.Value?.LastInsertRowId);
         }
 
         if (SqlDateTimeFunctions.IsDateTimeFunction(name))

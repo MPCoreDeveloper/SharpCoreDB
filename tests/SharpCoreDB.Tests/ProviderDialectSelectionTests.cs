@@ -74,10 +74,10 @@ public sealed class ProviderDialectSelectionTests : IDisposable
     [Fact]
     public void Open_UnimplementedDialect_ThrowsNotSupported()
     {
-        var path = Path.Combine(_root, "postgres-profile");
-        using var connection = new SharpCoreDBConnection($"Path={path};Password=pw;Dialect=Postgres");
+        var path = Path.Combine(_root, "tsql-profile");
+        using var connection = new SharpCoreDBConnection($"Path={path};Password=pw;Dialect=TSql");
         var error = Assert.Throws<NotSupportedException>(() => connection.Open());
-        Assert.Contains("PostgreSQL", error.Message);
-        Assert.Contains("Phase 3", error.Message);
+        Assert.Contains("T-SQL", error.Message);
+        Assert.Contains("Phase 4", error.Message);
     }
 }
