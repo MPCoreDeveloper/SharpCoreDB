@@ -1651,12 +1651,16 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             }
 
             var parts = trimmed.Split([' ', '\n', '\r', '\t'], StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length < 2)
+            if (parts.Length == 0)
                 continue;
 
             // ✅ Strip surrounding quotes from column names (e.g. "Version" → Version)
             var colName = parts[0].Trim('"', '`', '[', ']', '\'');
-            var typeStr = parts[1].ToUpperInvariant();
+
+            // A column may have no type (`CREATE TABLE t(x)`, `x PRIMARY KEY`, `x DEFAULT 5`): SQLite gives it BLOB
+            // affinity, as the directory storage does. A definition of one word used to be skipped, so the table was
+            // created without the column, and a constraint word was read as the type.
+            var typeStr = parts.Length >= 2 && !IsColumnConstraintWord(parts[1]) ? parts[1].ToUpperInvariant() : string.Empty;
 
             columns.Add(colName);
 
@@ -1887,6 +1891,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// column definition, and the scan now reads the definition as a span without slicing it into strings.
     /// </summary>
     private static readonly SearchValues<char> CollationNameStopChars = SearchValues.Create(" \n\r\t,)".AsSpan());
+
+    /// <summary>Whether a column definition's second word starts a constraint, so the column has no declared type.</summary>
+    private static bool IsColumnConstraintWord(string word) =>
+        word.ToUpperInvariant() is "PRIMARY" or "NOT" or "NULL" or "DEFAULT" or "UNIQUE" or "CHECK" or "REFERENCES" or
+            "COLLATE" or "CONSTRAINT" or "GENERATED" or "AS";
 
     private static CollationType ParseDeclaredCollation(string upperColumnDefinition)
     {

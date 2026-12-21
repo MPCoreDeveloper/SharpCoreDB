@@ -44,7 +44,7 @@ public class CompiledQueryExecutor
         // Get the table
         if (!tables.TryGetValue(plan.TableName, out var table))
         {
-            throw new InvalidOperationException($"Table {plan.TableName} does not exist");
+            throw new InvalidOperationException(SqlErrors.NoSuchTable(plan.TableName));
         }
 
         // ✅ PHASE 2.4: Dispatch to optimized path if column indices available
@@ -283,7 +283,7 @@ public class CompiledQueryExecutor
         // Get the table
         if (!tables.TryGetValue(plan.TableName, out var table))
         {
-            throw new InvalidOperationException($"Table {plan.TableName} does not exist");
+            throw new InvalidOperationException(SqlErrors.NoSuchTable(plan.TableName));
         }
 
         // Extract WHERE clause and bind parameters

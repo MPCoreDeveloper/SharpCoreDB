@@ -33,6 +33,11 @@ internal sealed class AggregateSelectItem
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline,
         TimeSpan.FromSeconds(1));
 
+    private static readonly Regex TrailingCollationPattern = new(
+        @"^(?<operand>.+?)\s+COLLATE\s+(?<name>[A-Za-z_]\w*)$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline,
+        TimeSpan.FromSeconds(1));
+
     private static readonly Regex ColumnReferencePattern = new(
         @"^(?:(?:[A-Za-z_]\w*|\[[^\]]+\]|""[^""]+""|`[^`]+`)\s*\.\s*)?(?:[A-Za-z_]\w*|\[[^\]]+\]|""[^""]+""|`[^`]+`)$",
         RegexOptions.CultureInvariant,
@@ -57,6 +62,12 @@ internal sealed class AggregateSelectItem
     /// <summary>Gets whether the aggregate reads each distinct value once.</summary>
     public bool Distinct { get; private set; }
 
+    /// <summary>
+    /// Gets the collation the item's value compares with: the argument's for an aggregate, the expression's otherwise.
+    /// It is the one an explicit <c>COLLATE</c> names, or the declared collation of a column read bare.
+    /// </summary>
+    public CollationType Collation { get; private set; }
+
     /// <summary>Gets the value read from a row: the aggregate's argument, or the plain value; <see langword="null"/> for <c>*</c>.</summary>
     public Func<Dictionary<string, object>, object?>? ValueOf { get; private set; }
 
@@ -72,7 +83,9 @@ internal sealed class AggregateSelectItem
     /// <summary>Reads one select-list item.</summary>
     /// <param name="item">The item's text.</param>
     /// <returns>The item.</returns>
-    public static AggregateSelectItem Parse(string item)
+    /// <param name="item">The select item's text.</param>
+    /// <param name="columnCollation">The declared collation of a column, by name; <see langword="null"/> for none.</param>
+    public static AggregateSelectItem Parse(string item, Func<string, CollationType>? columnCollation = null)
     {
         // `expr AS alias` or `expr alias`, taken only when what precedes the alias reads as an expression, so `a || b`
         // is not read as `a ||` aliased b. The scalar parser alone does not read COUNT(*), so `COUNT(*) AS n` and
@@ -97,6 +110,7 @@ internal sealed class AggregateSelectItem
                 argument = argument[8..].Trim();
             }
 
+            parsed.Collation = CollationOf(argument, columnCollation);
             parsed.ValueOf = argument == "*"
                 ? null
                 : ValueReader(argument) ?? throw new InvalidOperationException($"Aggregate argument is not supported: {argument}");
@@ -108,11 +122,38 @@ internal sealed class AggregateSelectItem
         else
         {
             // An expression around aggregate calls: each call is computed over the group and read back as a column.
+            parsed.Collation = CollationOf(expression, columnCollation);
             var rewritten = ReplaceEmbeddedAggregates(expression, parsed.EmbeddedCalls);
             parsed.ValueOf = ValueReader(rewritten) ?? throw new InvalidOperationException($"Select item is not supported: {expression}");
         }
 
         return parsed;
+    }
+
+    /// <summary>
+    /// The collation an expression compares with, as SQLite picks it: the one a trailing <c>COLLATE</c> names, else
+    /// the declared collation of a column the expression is, else BINARY.
+    /// </summary>
+    /// <param name="expression">The expression.</param>
+    /// <param name="columnCollation">The declared collation of a column, by name; <see langword="null"/> for none.</param>
+    /// <returns>The collation.</returns>
+    internal static CollationType CollationOf(string expression, Func<string, CollationType>? columnCollation)
+    {
+        expression = expression.Trim();
+        var collated = TrailingCollationPattern.Match(expression);
+        if (collated.Success)
+        {
+            return collated.Groups["name"].Value.ToUpperInvariant() switch
+            {
+                "NOCASE" => CollationType.NoCase,
+                "RTRIM" => CollationType.RTrim,
+                _ => CollationType.Binary,
+            };
+        }
+
+        return columnCollation is not null && ColumnReferencePattern.IsMatch(expression)
+            ? columnCollation(BareColumn(expression))
+            : CollationType.Binary;
     }
 
     private static bool IsReadable(string expression) =>
@@ -258,7 +299,7 @@ internal sealed class AggregateSelectItem
         object? value;
         if (Aggregate is not null)
         {
-            value = AggregateValues.Compute(Aggregate, ValueOf, Distinct, rows);
+            value = AggregateValues.Compute(Aggregate, ValueOf, Distinct, rows, Collation);
         }
         else if (EmbeddedCalls.Count > 0)
         {
@@ -395,9 +436,18 @@ internal static class AggregateValues
     /// <summary>The key two values share when SQLite counts them as equal: 1 and 1.0 group together, 1 and '1' do not.</summary>
     /// <param name="value">A non-NULL value.</param>
     /// <returns>The key.</returns>
-    public static string GroupKey(object value) => value switch
+    public static string GroupKey(object value) => GroupKey(value, CollationType.Binary);
+
+    /// <summary>
+    /// The key two values share when SQLite counts them as equal under <paramref name="collation"/>: under NOCASE,
+    /// 'b' and 'B' share one; under RTRIM, 'a' and 'a '.
+    /// </summary>
+    /// <param name="value">A non-NULL value.</param>
+    /// <param name="collation">The collation text compares with.</param>
+    /// <returns>The key.</returns>
+    public static string GroupKey(object value, CollationType collation) => value switch
     {
-        string text => "s:" + text,
+        string text => "s:" + Collated(text, collation),
         byte[] blob => "b:" + Convert.ToBase64String(blob),
         _ when IsNumber(value) => "n:" + ToDouble(value).ToString("R", CultureInfo.InvariantCulture),
         _ => "o:" + Convert.ToString(value, CultureInfo.InvariantCulture),
@@ -413,12 +463,14 @@ internal static class AggregateValues
     /// <param name="valueOf">The argument, or <see langword="null"/> for <c>COUNT(*)</c>.</param>
     /// <param name="distinct">Whether each distinct value is read once.</param>
     /// <param name="rows">The group's rows.</param>
+    /// <param name="collation">The collation text values compare with, for DISTINCT, MIN and MAX.</param>
     /// <returns>The aggregate, or <see langword="null"/> for SQL NULL.</returns>
     public static object? Compute(
         string function,
         Func<Dictionary<string, object>, object?>? valueOf,
         bool distinct,
-        List<Dictionary<string, object>> rows)
+        List<Dictionary<string, object>> rows,
+        CollationType collation = CollationType.Binary)
     {
         if (valueOf is null)
         {
@@ -429,7 +481,7 @@ internal static class AggregateValues
         if (distinct)
         {
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            values = [.. values.Where(v => seen.Add(GroupKey(v)))];
+            values = [.. values.Where(v => seen.Add(GroupKey(v, collation)))];
         }
 
         switch (function)
@@ -437,9 +489,9 @@ internal static class AggregateValues
             case "COUNT":
                 return (long)values.Count;
             case "MIN":
-                return values.Count == 0 ? null : values.Aggregate((left, right) => Compare(left, right) <= 0 ? left : right);
+                return values.Count == 0 ? null : values.Aggregate((left, right) => Compare(left, right, collation) <= 0 ? left : right);
             case "MAX":
-                return values.Count == 0 ? null : values.Aggregate((left, right) => Compare(left, right) >= 0 ? left : right);
+                return values.Count == 0 ? null : values.Aggregate((left, right) => Compare(left, right, collation) >= 0 ? left : right);
             case "TOTAL":
                 return values.Sum(ToDouble);
             case "SUM":
@@ -470,6 +522,31 @@ internal static class AggregateValues
                 throw new NotSupportedException($"Aggregate function '{function}' is not supported.");
         }
     }
+
+    /// <summary>
+    /// Text as <paramref name="collation"/> compares it: NOCASE folds the ASCII letters only (SQLite's NOCASE), RTRIM
+    /// drops trailing spaces.
+    /// </summary>
+    internal static string Collated(string text, CollationType collation) => collation switch
+    {
+        CollationType.NoCase => string.Create(text.Length, text, static (span, source) =>
+        {
+            for (int i = 0; i < source.Length; i++)
+            {
+                char c = source[i];
+                span[i] = c is >= 'a' and <= 'z' ? (char)(c - 32) : c;
+            }
+        }),
+        CollationType.RTrim => text.TrimEnd(' '),
+        CollationType.UnicodeCaseInsensitive => text.ToUpperInvariant(),
+        _ => text,
+    };
+
+    /// <summary>Compares two values in SQLite's order, text with <paramref name="collation"/>.</summary>
+    internal static int Compare(object? left, object? right, CollationType collation) =>
+        collation != CollationType.Binary && left is string leftText && right is string rightText
+            ? string.CompareOrdinal(Collated(leftText, collation), Collated(rightText, collation))
+            : Compare(left, right);
 
     private static int Compare(object? left, object? right)
     {

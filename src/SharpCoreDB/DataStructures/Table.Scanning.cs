@@ -258,7 +258,7 @@ public partial class Table
             return false;
         }
 
-        bool truth = row.TryGetValue(column, out var value) && SqlBooleanValue.IsTrue(value);
+        bool truth = SqlBooleanValue.IsNameTrue(row, column);
         result = negate ? !truth : truth;
         return true;
     }

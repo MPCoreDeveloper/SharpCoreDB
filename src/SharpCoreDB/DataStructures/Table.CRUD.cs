@@ -131,8 +131,9 @@ public partial class Table
                     bool pkTaken = IsPrimaryKeyTaken(pkVal);
                     Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.RowLocate, probeStart);
 
+                    // SQLite's wording, which the single-file storage already used; it was "Primary key violation".
                     if (pkTaken)
-                        throw new InvalidOperationException("Primary key violation");
+                        throw new InvalidOperationException($"UNIQUE constraint failed: {this.Name}.{this.Columns[this.PrimaryKeyIndex]}");
                 }
 
                 List<string>? unloadedIndexes = null;
@@ -172,8 +173,7 @@ public partial class Table
 
                         if (HashIndexHoldsLiveRow(hashIndex, value))
                         {
-                            throw new InvalidOperationException(
-                                $"Duplicate key value '{value}' violates unique constraint on index '{registeredCol}'");
+                            throw new InvalidOperationException($"UNIQUE constraint failed: {this.Name}.{registeredCol}");
                         }
                     }
                 }

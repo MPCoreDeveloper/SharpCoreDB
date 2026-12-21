@@ -3356,7 +3356,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         if (IsBareColumnReference(truthCandidate))
         {
             var bareColumn = NormalizeColumnName(truthCandidate);
-            bool truth = row.TryGetValue(bareColumn, out var bareValue) && SqlBooleanValue.IsTrue(bareValue);
+            bool truth = SqlBooleanValue.IsNameTrue(row, bareColumn);
             return negatedTruthTest ? !truth : truth;
         }
 

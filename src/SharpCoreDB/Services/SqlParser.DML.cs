@@ -296,6 +296,7 @@ public partial class SqlParser
         }
 
         RewriteInTable(ref sql, ref parts);
+        RewritePostfixNullTests(ref sql, ref parts);
         ResolveRowIdNames(ref sql, ref parts);
         ResolveWhereAliases(ref sql, ref parts);
         CanonicalizeColumnNames(ref sql, ref parts);
@@ -531,7 +532,9 @@ public partial class SqlParser
 
         // rowid reads the INTEGER PRIMARY KEY (SqlParser.RowId), WHERE reads a select-list alias that is no column
         // (SqlParser.WhereAliases), and a column name in another case
-        // than the table declares is that column (SqlParser.ColumnNameCase), as in SQLite.
+        // than the table declares is that column (SqlParser.ColumnNameCase), and x ISNULL is x IS NULL
+        // (SqlParser.PostfixNull), as in SQLite.
+        RewritePostfixNullTests(ref sql, ref parts);
         ResolveRowIdNames(ref sql, ref parts);
         ResolveWhereAliases(ref sql, ref parts);
         CanonicalizeColumnNames(ref sql, ref parts);
@@ -688,7 +691,13 @@ public partial class SqlParser
 
         var tableName = SqlIdentifierScanner.IdentifierText(insertSql[tableStart..tableEnd]);
         if (!this.tables.TryGetValue(tableName, out var table))
-            throw new InvalidOperationException($"Table {tableName} does not exist");
+            throw new InvalidOperationException(SqlErrors.NoSuchTable(tableName));
+
+        if (returningColumns is not null)
+        {
+            ThrowIfUnknownReturningColumn(returningColumns, table);
+        }
+
         var rest = insertSql[tableEnd..].ToString();
         List<string>? insertColumns = null;
         if (rest.TrimStart().StartsWith('('))
@@ -1334,7 +1343,7 @@ public partial class SqlParser
             ?? SelectFallbackTableName(selectParts);
 
         if (!this.tables.ContainsKey(tableName))
-            throw new InvalidOperationException($"Table {tableName} does not exist");
+            throw new InvalidOperationException(SqlErrors.NoSuchTable(tableName));
 
         // Issue #569: one versioned, serializable plan row instead of a Console line — the same model the gRPC Explain
         // RPC returns, so a plan explorer can render/compare it without scraping engine internals.
@@ -1788,7 +1797,10 @@ public partial class SqlParser
         // The search for an aggregate call skips string literals: `SELECT id, 'sum(' || name` held no aggregate and was
         // answered by the aggregate path as one row.
         var selectCode = selectClause.Contains('\'') ? StringLiteralPattern.Replace(selectClause, "''") : selectClause;
-        if (IsSingleCountStarProjection(selectClause))
+        // The COUNT(*) shortcut counts the whole table: with GROUP BY (or HAVING) it answered one total where SQLite
+        // answers one count per group.
+        if (IsSingleCountStarProjection(selectClause) &&
+            IndexOfKeyword(parts, "GROUP") < 0 && IndexOfKeyword(parts, "HAVING") < 0)
             return ExecuteCountStar(selectClause, parts);
         else if (selectCode.Contains("COUNT(", StringComparison.OrdinalIgnoreCase) ||
                  selectCode.Contains("SUM(", StringComparison.OrdinalIgnoreCase) ||
@@ -1871,7 +1883,7 @@ public partial class SqlParser
                     RewriteViewFromAsDerived(sql, tableName, viewDefinition.SelectQuery, viewDefinition.Columns), noEncrypt);
             }
 
-            throw new InvalidOperationException($"Table {tableName} does not exist");
+            throw new InvalidOperationException(SqlErrors.NoSuchTable(tableName));
         }
 
         TrackColumnUsage(tableName, whereStr);
@@ -1940,7 +1952,7 @@ public partial class SqlParser
 
         if (distinct)
         {
-            results = RemoveDuplicateRows(results);
+            results = RemoveDuplicateRows(results, ColumnCollationReader(this.tables[tableName]));
             if (offset is > 0)
                 results = [.. results.Skip(offset.Value)];
             if (limit is >= 0)
@@ -2783,7 +2795,7 @@ public partial class SqlParser
         var tableName = ExtractMainTableNameFromSql(sql, 0) ?? SelectFallbackTableName(parts.Skip(1).ToArray());
 
         if (!this.tables.ContainsKey(tableName))
-            throw new InvalidOperationException($"Table {tableName} does not exist");
+            throw new InvalidOperationException(SqlErrors.NoSuchTable(tableName));
 
         string? whereStr = ExtractWhereClause(parts, IndexOfKeyword(parts, SqlConstants.WHERE));
 
@@ -3017,7 +3029,7 @@ public partial class SqlParser
             sql, fromPos + SqlConstants.FROM.Length, joinsEnd >= 0 ? joinsEnd : sql.Length);
 
         if (!this.tables.TryGetValue(firstSource.TableName, out var firstTable))
-            throw new InvalidOperationException($"Table '{firstSource.TableName}' does not exist");
+            throw new InvalidOperationException(SqlErrors.NoSuchTable(firstSource.TableName));
 
         var currentRows = firstTable.Select(null, null, true, false);
         var currentAlias = firstSource.Alias;
@@ -3056,7 +3068,7 @@ public partial class SqlParser
         foreach (var source in joinSources)
         {
             if (!this.tables.TryGetValue(source.TableName, out var joinTable))
-                throw new InvalidOperationException($"Table '{source.TableName}' does not exist");
+                throw new InvalidOperationException(SqlErrors.NoSuchTable(source.TableName));
 
             var joinAlias = source.Alias;
             var rightRows = joinTable.Select(null, null, true, false);
@@ -3916,20 +3928,38 @@ public partial class SqlParser
         return [.. rows.Where(row => seen.Add(DistinctRowKey(row)))];
     }
 
+    /// <summary>
+    /// Removes duplicate rows, comparing a column's text with the column's declared collation: over a NOCASE column,
+    /// SELECT DISTINCT keeps one of 'b' and 'B', as SQLite does.
+    /// </summary>
+    /// <param name="rows">The projected rows.</param>
+    /// <param name="collationOf">The declared collation of an output column, by its name.</param>
+    private static List<Dictionary<string, object>> RemoveDuplicateRows(
+        List<Dictionary<string, object>> rows, Func<string, CollationType> collationOf)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        return [.. rows.Where(row => seen.Add(string.Join('\u0001', row.Select(column => column.Value is string text
+            ? "s" + AggregateValues.Collated(text, collationOf(column.Key))
+            : DistinctValueKey(column.Value)))))];
+    }
+
     /// <summary>Whether a select list starts with the word DISTINCT.</summary>
     internal static bool StartsWithDistinct(string selectClause) =>
         selectClause.Length > 8 && selectClause.StartsWith("DISTINCT", StringComparison.OrdinalIgnoreCase) && char.IsWhiteSpace(selectClause[8]);
 
     /// <summary>A key equal for two projected rows that SELECT DISTINCT counts as the same: NULLs equal, 1 and '1' not.</summary>
     internal static string DistinctRowKey(Dictionary<string, object> row) =>
-        string.Join('\u0001', row.Values.Select(static v => v switch
-        {
-            null or DBNull => "\u0000",
-            string text => "s" + text,
-            byte[] blob => "b" + Convert.ToBase64String(blob),
-            int or long or short or byte or double or float or decimal => "n" + Convert.ToDouble(v, System.Globalization.CultureInfo.InvariantCulture).ToString("R", System.Globalization.CultureInfo.InvariantCulture),
-            _ => "o" + Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture),
-        }));
+        string.Join('\u0001', row.Values.Select(DistinctValueKey));
+
+    /// <summary>The key of one value of a projected row, as <see cref="DistinctRowKey"/> compares it.</summary>
+    private static string DistinctValueKey(object? value) => value switch
+    {
+        null or DBNull => "\u0000",
+        string text => "s" + text,
+        byte[] blob => "b" + Convert.ToBase64String(blob),
+        int or long or short or byte or double or float or decimal => "n" + Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture).ToString("R", System.Globalization.CultureInfo.InvariantCulture),
+        _ => "o" + Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture),
+    };
 
     /// <summary>
     /// Projects joined rows to match SELECT column aliases.
@@ -4563,7 +4593,7 @@ public partial class SqlParser
 
         if (!tables.TryGetValue(tableName, out _))
         {
-            throw new InvalidOperationException($"Table {tableName} does not exist");
+            throw new InvalidOperationException(SqlErrors.NoSuchTable(tableName));
         }
     }
 
@@ -4586,7 +4616,12 @@ public partial class SqlParser
 
         var tableName = SqlIdentifierScanner.IdentifierText(updateMatch.Groups[1].Value.AsSpan()).Trim('\'');
         if (!tables.TryGetValue(tableName, out var table))
-            throw new InvalidOperationException($"Table {tableName} does not exist");
+            throw new InvalidOperationException(SqlErrors.NoSuchTable(tableName));
+
+        if (returningColumns is not null)
+        {
+            ThrowIfUnknownReturningColumn(returningColumns, table);
+        }
 
         var (setList, whereClause) = SplitUpdateSetAndWhere(updateMatch.Groups[2].Value);
 
@@ -4774,7 +4809,12 @@ public partial class SqlParser
 
         var tableName = SqlIdentifierScanner.IdentifierText(deleteMatch.Groups[1].Value.AsSpan()).Trim('\'');
         if (!tables.TryGetValue(tableName, out var table))
-            throw new InvalidOperationException($"Table {tableName} does not exist");
+            throw new InvalidOperationException(SqlErrors.NoSuchTable(tableName));
+
+        if (returningColumns is not null)
+        {
+            ThrowIfUnknownReturningColumn(returningColumns, table);
+        }
 
         // A hexadecimal literal in the WHERE (id = 0x2) is read in decimal, as SQLite reads it: the table's evaluators
         // take a value as text and matched nothing.
@@ -4902,7 +4942,7 @@ public partial class SqlParser
             .SelectMany(item => item.Trim() == "*"
                 ? table.Columns.Where(static c => !c.Equals(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase))
                 : [item.Trim()])
-            .Select(static item => AggregateSelectItem.Parse(item))
+            .Select(item => AggregateSelectItem.Parse(item, ColumnCollationReader(table)))
             .ToList();
         // An unaliased COUNT(*) is "cnt", as the COUNT(*) fast path names it; an aliased one takes its alias.
         AggregateSelectItem.AssignOutputNames(items, "cnt");
@@ -4910,11 +4950,11 @@ public partial class SqlParser
         // GROUP BY: a list of expressions, positions or select-list aliases. It used to read the single token after BY, so
         // GROUP BY id % 2 grouped by id, and a NULL key became the text "NULL".
         var groupIdx = IndexOfKeyword(parts, "GROUP");
-        List<Func<Dictionary<string, object>, object?>>? groupKeys = null;
+        List<(Func<Dictionary<string, object>, object?> Value, CollationType Collation)>? groupKeys = null;
         if (groupIdx > 0 && groupIdx + 1 < parts.Length && parts[groupIdx + 1].Equals(SqlConstants.BY, StringComparison.OrdinalIgnoreCase))
         {
             var groupText = string.Join(" ", parts, groupIdx + 2, ClauseEnd(parts, groupIdx, "HAVING", SqlConstants.ORDER, SqlConstants.LIMIT) - groupIdx - 2);
-            groupKeys = [.. SqlInPredicate.SplitTopLevelComma(groupText).Select(term => GroupKey(term.Trim(), items, table.Columns))];
+            groupKeys = [.. SqlInPredicate.SplitTopLevelComma(groupText).Select(term => GroupKey(term.Trim(), items, table))];
         }
 
         var groups = new List<List<Dictionary<string, object>>>();
@@ -4928,7 +4968,7 @@ public partial class SqlParser
             var byKey = new Dictionary<string, List<Dictionary<string, object>>>(StringComparer.Ordinal);
             foreach (var row in allRows)
             {
-                var key = string.Join('\u0001', groupKeys.Select(k => k(row) is { } v and not DBNull ? AggregateValues.GroupKey(v) : "\u0000"));
+                var key = string.Join('\u0001', groupKeys.Select(k => k.Value(row) is { } v and not DBNull ? AggregateValues.GroupKey(v, k.Collation) : "\u0000"));
                 if (!byKey.TryGetValue(key, out var groupRows))
                 {
                     byKey[key] = groupRows = [];
@@ -4937,6 +4977,10 @@ public partial class SqlParser
 
                 groupRows.Add(row);
             }
+
+            // SQLite groups by sorting on the GROUP BY key, so without an ORDER BY the groups come out in key order
+            // (with each key's collation); they came out in the order their first rows were met.
+            groups.Sort((left, right) => CompareGroupKeys(groupKeys, left[0], right[0]));
         }
 
         var grouped = new List<(Dictionary<string, object> Result, List<Dictionary<string, object>> Rows)>(groups.Count);
@@ -4975,7 +5019,7 @@ public partial class SqlParser
         IEnumerable<Dictionary<string, object>> results = grouped.Select(static g => g.Result);
         if (distinct)
         {
-            results = RemoveDuplicateRows([.. results]);
+            results = RemoveDuplicateRows([.. results], ColumnCollationReader(table));
         }
 
         var limitIdx = IndexOfKeyword(parts, SqlConstants.LIMIT);
@@ -5009,24 +5053,52 @@ public partial class SqlParser
     /// <summary>
     /// A GROUP BY term: a select-list position (GROUP BY 1), a select-list alias, or an expression. A name that is both a
     /// column of the table and a select-list alias is the column, as SQLite reads it: <c>SELECT UPPER(b) AS b … GROUP BY b</c>
-    /// groups by the column b, not by UPPER(b).
+    /// groups by the column b, not by UPPER(b). The key compares with the term's collation (SQLite's rule: an explicit
+    /// COLLATE, else a column's declared one), so a NOCASE column groups 'b' and 'B' together.
     /// </summary>
-    private static Func<Dictionary<string, object>, object?> GroupKey(string term, List<AggregateSelectItem> items, IReadOnlyList<string> columns)
+    private static (Func<Dictionary<string, object>, object?> Value, CollationType Collation) GroupKey(
+        string term, List<AggregateSelectItem> items, ITable table)
     {
         if (int.TryParse(term, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var position) &&
             position >= 1 && position <= items.Count && items[position - 1].Aggregate is null)
         {
-            return items[position - 1].ValueOf!;
+            return (items[position - 1].ValueOf!, items[position - 1].Collation);
         }
 
         var name = term.Trim('`', '"', '[', ']');
-        var aliased = columns.Contains(name, StringComparer.OrdinalIgnoreCase)
+        var aliased = table.Columns.Contains(name, StringComparer.OrdinalIgnoreCase)
             ? null
             : items.Find(i => i.Aggregate is null && i.Alias is not null && i.Alias.Equals(name, StringComparison.OrdinalIgnoreCase));
         return aliased is not null
-            ? aliased.ValueOf!
-            : AggregateSelectItem.ValueReader(term) ?? throw new InvalidOperationException($"GROUP BY term is not supported: {term}");
+            ? (aliased.ValueOf!, aliased.Collation)
+            : (AggregateSelectItem.ValueReader(term) ?? throw new InvalidOperationException($"GROUP BY term is not supported: {term}"),
+               AggregateSelectItem.CollationOf(term, ColumnCollationReader(table)));
     }
+
+    /// <summary>Compares two groups by their GROUP BY keys, read from one row of each, in SQLite's order.</summary>
+    private static int CompareGroupKeys(
+        List<(Func<Dictionary<string, object>, object?> Value, CollationType Collation)> keys,
+        Dictionary<string, object> left,
+        Dictionary<string, object> right)
+    {
+        foreach (var (value, collation) in keys)
+        {
+            int comparison = AggregateValues.Compare(value(left), value(right), collation);
+            if (comparison != 0)
+            {
+                return comparison;
+            }
+        }
+
+        return 0;
+    }
+
+    /// <summary>The declared collation of a column of <paramref name="table"/>, by name (BINARY for an unknown name).</summary>
+    private static Func<string, CollationType> ColumnCollationReader(ITable table) => name =>
+    {
+        int index = table.Columns.FindIndex(column => column.Equals(name, StringComparison.OrdinalIgnoreCase));
+        return index >= 0 && index < table.ColumnCollations.Count ? table.ColumnCollations[index] : CollationType.Binary;
+    };
 
     /// <summary>
     /// An ORDER BY key of an aggregate query: a position (ORDER BY 2), an aggregate call (ORDER BY COUNT(*)), an output
@@ -6914,7 +6986,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         {
             if (!_tables.TryGetValue(from.TableName, out var table))
             {
-                throw new InvalidOperationException($"Table '{from.TableName}' does not exist.");
+                throw new InvalidOperationException(SqlErrors.NoSuchTable(from.TableName));
             }
 
             // ✅ AUTO-ROWID: Use SelectIncludingRowId when _rowid is explicitly requested
@@ -7081,7 +7153,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         }
 
         if (!_tables.TryGetValue(tableName, out var table))
-            throw new InvalidOperationException($"Table '{tableName}' does not exist.");
+            throw new InvalidOperationException(SqlErrors.NoSuchTable(tableName));
 
         return new JoinRightSource(
             QualifiedTableRows(ReadTableRows(tableName, table), alias, tableName, cacheable: true),

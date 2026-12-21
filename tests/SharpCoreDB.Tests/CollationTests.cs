@@ -345,7 +345,8 @@ public sealed class CollationTests : IDisposable
             db.ExecuteSQL("INSERT INTO Users (Username, Email) VALUES ('ALICE', 'alice2@example.com')");
         });
 
-        Assert.Contains("Primary key", exception.Message, StringComparison.OrdinalIgnoreCase);
+        // SQLite's wording for a key that collides under the column's collation.
+        Assert.Equal("UNIQUE constraint failed: Users.Username", exception.Message);
     }
 
     [Fact]

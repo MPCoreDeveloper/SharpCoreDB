@@ -94,7 +94,7 @@ public class DdlTests : IDisposable
         // Assert - table should not exist anymore
         var ex = Assert.Throws<InvalidOperationException>(() =>
             this.db.ExecuteSQL("INSERT INTO temp VALUES (2, 'Test2')"));
-        Assert.Contains("does not exist", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("no such table", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -144,7 +144,7 @@ public class DdlTests : IDisposable
         // Assert
         var ex = Assert.Throws<InvalidOperationException>(() =>
             this.db.ExecuteSQL("SELECT * FROM temp"));
-        Assert.Contains("does not exist", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("no such table", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     // ==================== DROP INDEX TESTS ====================
@@ -235,7 +235,7 @@ public class DdlTests : IDisposable
         // Old name should fail
         var ex = Assert.Throws<InvalidOperationException>(() =>
             this.db.ExecuteSQL("INSERT INTO old_name VALUES (3, 'Test3')"));
-        Assert.Contains("does not exist", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("no such table", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -330,7 +330,7 @@ public class DdlTests : IDisposable
         // Verify table is gone
         var ex = Assert.Throws<InvalidOperationException>(() =>
             this.db.ExecuteSQL("SELECT * FROM customers"));
-        Assert.Contains("does not exist", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("no such table", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

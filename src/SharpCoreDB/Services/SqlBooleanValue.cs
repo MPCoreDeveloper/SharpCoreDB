@@ -20,6 +20,23 @@ using System.Globalization;
 internal static class SqlBooleanValue
 {
     /// <summary>
+    /// The truth of a condition that is one name: the row's column of that name, or for TRUE and FALSE (no column of
+    /// the row) the constant. <c>WHERE true</c> was read as a column the row lacks, so it matched no row.
+    /// </summary>
+    /// <param name="row">The row.</param>
+    /// <param name="column">The name, unquoted and unqualified.</param>
+    /// <returns><c>true</c> when SQLite would treat the condition as true.</returns>
+    internal static bool IsNameTrue(Dictionary<string, object> row, string column)
+    {
+        if (row.TryGetValue(column, out var value))
+        {
+            return IsTrue(value);
+        }
+
+        return column.Equals("TRUE", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Evaluates a stored value as a SQLite condition.
     /// </summary>
     /// <param name="value">The stored value.</param>
