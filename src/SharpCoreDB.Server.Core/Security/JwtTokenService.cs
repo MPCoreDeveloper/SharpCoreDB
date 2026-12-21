@@ -14,15 +14,57 @@ namespace SharpCoreDB.Server.Core.Security;
 /// Produces and validates JWT bearer tokens for gRPC clients.
 /// C# 15: Primary constructor with immutable fields.
 /// </summary>
-public sealed class JwtTokenService(
-    string secretKey,
-    int expirationHours = 24,
-    bool allowLegacyTokens = true)
+public sealed class JwtTokenService
 {
-    private readonly string _secretKey = secretKey ?? throw new ArgumentNullException(nameof(secretKey));
-    private readonly int _expirationHours = expirationHours;
-    private readonly bool _allowLegacyTokens = allowLegacyTokens;
+    private readonly IReadOnlyDictionary<string, string> _signingKeys;
+    private readonly string _activeKeyId;
+    private readonly int _expirationHours;
+    private readonly bool _allowLegacyTokens;
+    private const string DefaultKeyId = "default";
     private readonly JwtSecurityTokenHandler _tokenHandler = new();
+
+    /// <summary>Initializes a service with a single signing key (the legacy constructor; key id "default").</summary>
+    /// <param name="secretKey">The HMAC signing secret.</param>
+    /// <param name="expirationHours">Token expiration in hours.</param>
+    /// <param name="allowLegacyTokens">Whether tokens without a <c>kid</c> header are validated with the default key.</param>
+    public JwtTokenService(string secretKey, int expirationHours = 24, bool allowLegacyTokens = true)
+        : this(
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [DefaultKeyId] = secretKey ?? throw new ArgumentNullException(nameof(secretKey)),
+            },
+            DefaultKeyId,
+            expirationHours,
+            allowLegacyTokens)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a service with a signing-key ring for rotation (issue #767, phase P5): new tokens are signed
+    /// with <paramref name="activeKeyId"/> and carry it as <c>kid</c>; validation accepts any key in the ring.
+    /// </summary>
+    /// <param name="signingKeys">The key ring (key id to HMAC secret).</param>
+    /// <param name="activeKeyId">The key id used for new tokens.</param>
+    /// <param name="expirationHours">Token expiration in hours.</param>
+    /// <param name="allowLegacyTokens">Whether tokens without a <c>kid</c> header are validated with the legacy ("default") key.</param>
+    public JwtTokenService(
+        IReadOnlyDictionary<string, string> signingKeys,
+        string activeKeyId,
+        int expirationHours = 24,
+        bool allowLegacyTokens = true)
+    {
+        ArgumentNullException.ThrowIfNull(signingKeys);
+        ArgumentException.ThrowIfNullOrWhiteSpace(activeKeyId);
+        if (signingKeys.Count == 0 || !signingKeys.ContainsKey(activeKeyId))
+        {
+            throw new ArgumentException("The signing key ring must contain the active key id.", nameof(signingKeys));
+        }
+
+        _signingKeys = new Dictionary<string, string>(signingKeys, StringComparer.Ordinal);
+        _activeKeyId = activeKeyId;
+        _expirationHours = expirationHours;
+        _allowLegacyTokens = allowLegacyTokens;
+    }
 
     /// <summary>
     /// Generates a new JWT token for the specified username and session.
@@ -36,9 +78,9 @@ public sealed class JwtTokenService(
         ArgumentException.ThrowIfNullOrWhiteSpace(username);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
 
-        var key = Encoding.ASCII.GetBytes(_secretKey);
+        var key = Encoding.ASCII.GetBytes(_signingKeys[_activeKeyId]);
         var signingCredentials = new SigningCredentials(
-            new SymmetricSecurityKey(key),
+            new SymmetricSecurityKey(key) { KeyId = _activeKeyId },
             SecurityAlgorithms.HmacSha256Signature);
 
         var claims = new List<Claim>
@@ -83,11 +125,27 @@ public sealed class JwtTokenService(
 
         try
         {
-            var key = Encoding.ASCII.GetBytes(_secretKey);
+            var parsed = _tokenHandler.ReadJwtToken(token);
+            var keyId = parsed.Header.Kid;
+            if (string.IsNullOrEmpty(keyId))
+            {
+                if (!_allowLegacyTokens || !_signingKeys.TryGetValue(DefaultKeyId, out _))
+                {
+                    throw new SecurityTokenInvalidSignatureException("Token has no key id and legacy tokens are not accepted.");
+                }
+
+                keyId = DefaultKeyId;
+            }
+            else if (!_signingKeys.ContainsKey(keyId))
+            {
+                throw new SecurityTokenInvalidSignatureException($"Token signing key '{keyId}' is not in the key ring.");
+            }
+
+            var key = Encoding.ASCII.GetBytes(_signingKeys[keyId]);
             var tokenValidationParameters = new TokenValidationParameters
             {
                 ValidateIssuerSigningKey = true,
-                IssuerSigningKey = new SymmetricSecurityKey(key),
+                IssuerSigningKey = new SymmetricSecurityKey(key) { KeyId = keyId },
                 ValidateIssuer = true,
                 ValidIssuer = "sharpcoredb-server",
                 ValidateAudience = true,

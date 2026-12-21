@@ -16,6 +16,30 @@ using SharpCoreDB.Storage;
 public interface IDatabase : IAsyncDisposable
 {
     /// <summary>
+    /// Gets what protects this database (issue #767): the active AEAD/KDF suites, key id, wraps and the active
+    /// policy's allowed/revoked suites.
+    /// </summary>
+    /// <returns>The crypto information of the database.</returns>
+    SharpCoreDB.Services.Cryptography.CryptoInfo GetCryptoInfo() =>
+        SharpCoreDB.Services.Cryptography.CryptoDatabaseBridge.GetCryptoInfo(this);
+
+    /// <summary>
+    /// Migrates this database to <paramref name="targetSuite"/> crash-safely (issue #767, phase P3): the database
+    /// is logically copied into a sibling temp database protected by the target suite, verified by reopening it
+    /// under the target policy, and swapped in atomically with the original kept as <c>.backup</c>.
+    /// </summary>
+    /// <param name="targetSuite">The AEAD suite to migrate to.</param>
+    /// <param name="options">Migration options (backup, verify, checkpoint callback).</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The migration result.</returns>
+    Task<SharpCoreDB.Services.Cryptography.CryptoMigrationResult> UpgradeCryptoSuiteAsync(
+        SharpCoreDB.Services.Cryptography.AeadSuiteId targetSuite,
+        SharpCoreDB.Services.Cryptography.CryptoMigrationOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        SharpCoreDB.Services.Cryptography.CryptoDatabaseBridge.UpgradeCryptoSuiteAsync(
+            this, targetSuite, options, cancellationToken);
+
+    /// <summary>
     /// Initializes the database with a master password.
     /// </summary>
     /// <param name="dbPath">The database path.</param>

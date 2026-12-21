@@ -28,11 +28,13 @@ public static class CryptoSuiteRegistry
     private static readonly Dictionary<KeyWrapSuiteId, IKeyWrapSuite> KeyWrapSuites = new()
     {
         [KeyWrapSuiteId.Aes256GcmWrapV1] = Aes256GcmWrapV1Suite.Instance,
+        [KeyWrapSuiteId.HybridMlKem768EcdhP256WrapV1] = HybridMlKem768EcdhP256WrapV1Suite.Instance,
     };
 
     private static readonly Dictionary<SignatureSuiteId, ISignatureSuite> SignatureSuites = new()
     {
         [SignatureSuiteId.EcdsaP256Sha256V1] = EcdsaP256Sha256V1Suite.Instance,
+        [SignatureSuiteId.CompositeMlDsa65EcdsaP256V1] = CompositeMlDsa65EcdsaP256V1Suite.Instance,
     };
 
     private static readonly Dictionary<HashSuiteId, IHashSuite> HashSuites = new()
@@ -87,6 +89,38 @@ public static class CryptoSuiteRegistry
     /// <returns>The supported suite.</returns>
     public static IKeyWrapSuite RequireKeyWrap(KeyWrapSuiteId id) =>
         Require(KeyWrapSuites, id, "key wrap", static suite => suite.IsSupported);
+
+    /// <summary>
+    /// Resolves a key-wrap suite when the platform supports it; returns null for a known but unsupported suite
+    /// (and throws for an unknown id).
+    /// </summary>
+    /// <param name="id">The key-wrap suite identifier.</param>
+    /// <returns>The suite, or null when the platform does not support it.</returns>
+    public static IKeyWrapSuite? RequireKeyWrapIfSupported(KeyWrapSuiteId id)
+    {
+        if (!KeyWrapSuites.TryGetValue(id, out var suite))
+        {
+            throw new UnknownCryptoSuiteException("key wrap", (int)id);
+        }
+
+        return suite.IsSupported ? suite : null;
+    }
+
+    /// <summary>
+    /// Resolves a signature suite when the platform supports it; returns null for a known but unsupported suite
+    /// (and throws for an unknown id).
+    /// </summary>
+    /// <param name="id">The signature suite identifier.</param>
+    /// <returns>The suite, or null when the platform does not support it.</returns>
+    public static ISignatureSuite? RequireSignatureIfSupported(SignatureSuiteId id)
+    {
+        if (!SignatureSuites.TryGetValue(id, out var suite))
+        {
+            throw new UnknownCryptoSuiteException("signature", (int)id);
+        }
+
+        return suite.IsSupported ? suite : null;
+    }
 
     /// <summary>Resolves a signature suite and verifies that the platform can use it.</summary>
     /// <param name="id">The signature suite identifier.</param>

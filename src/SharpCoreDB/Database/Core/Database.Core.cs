@@ -13,6 +13,7 @@ namespace SharpCoreDB;
 using Microsoft.Extensions.DependencyInjection;
 using SharpCoreDB.Core.Cache;
 using SharpCoreDB.Interfaces;
+using SharpCoreDB.Services.Cryptography;
 using SharpCoreDB.Storage;
 using System.Diagnostics.CodeAnalysis;
 using SharpCoreDB.Storage.Engines;
@@ -72,6 +73,12 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
     // Null when using legacy directory-based storage (IStorage)
     // Non-null when using modern SCDB single-file storage
     private readonly IStorageProvider? _storageProvider;
+
+    // Issue #767: master password (for crash-safe directory suite migration), the directory .crypto bootstrap
+    // when present and the active crypto policy.
+    private readonly string _masterPassword;
+    private CryptoBootstrap? _directoryBootstrap;
+    private CryptoPolicy _cryptoPolicy = CryptoPolicy.Default;
 
     // Issue #675: the process-level lock of a directory-layout database, so two processes cannot write one database.
     // Null for the single-file layout (its provider holds the lock) and for a lock-free read-only open.
@@ -169,6 +176,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
 
         _serviceProvider = services;
         _dbPath = Path.GetFullPath(dbPath);
+        _masterPassword = masterPassword;
         this.isReadOnly = isReadOnly;
         this.config = config ?? DatabaseConfig.Default;
         _storageProvider = storageProvider;  // ✅ SCDB Phase 1: Store storage provider
@@ -195,9 +203,11 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
 
         var crypto = services.GetRequiredService<ICryptoService>();
         
-        // SECURITY: Database-specific salt prevents rainbow table attacks
+        // SECURITY: Database-specific salt prevents rainbow table attacks. A directory with a .crypto bootstrap
+        // (issue #767) unwraps its DEK from the bootstrap under the active policy instead of deriving the key
+        // straight from .salt; legacy directories keep the .salt path.
         var dbSalt = GetDatabaseSalt(_dbPath, allowCreate: !isReadOnly);
-        var masterKey = crypto.DeriveKey(masterPassword, dbSalt);
+        var masterKey = ResolveDirectoryKeyMaterial(_dbPath, masterPassword, dbSalt, crypto);
         
         // Initialize PageCache if enabled
         if (this.config.EnablePageCache)
@@ -815,6 +825,49 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         || trimmedStart.StartsWith("DROP ", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
+    /// Resolves the directory content key: the <c>.crypto</c> bootstrap (issue #767) when present (policy-validated,
+    /// password wrap unwrapped), otherwise the legacy <c>.salt</c> derivation.
+    /// </summary>
+    private byte[] ResolveDirectoryKeyMaterial(
+        string dbPath, string masterPassword, string dbSalt, ICryptoService crypto)
+    {
+        _cryptoPolicy = DatabaseCryptoPolicyScope.Pending ?? _cryptoPolicy;
+        var cryptoPath = Path.Combine(Path.GetFullPath(dbPath), ".crypto");
+        if (!File.Exists(cryptoPath))
+        {
+            return crypto.DeriveKey(masterPassword, dbSalt);
+        }
+
+        byte[] bytes;
+        try
+        {
+            bytes = File.ReadAllBytes(cryptoPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new InvalidOperationException($"Failed to read the .crypto bootstrap: {ex.Message}", ex);
+        }
+
+        var bootstrap = CryptoBootstrap.Parse(bytes);
+        _cryptoPolicy.ValidateRead(bootstrap.AeadSuite, cryptoPath, migration: _cryptoPolicy.AllowRevokedForMigration);
+        var wrap = bootstrap.Wraps.FirstOrDefault(static candidate =>
+            candidate.Salt.Length > 0 && candidate.WrappedKey.Length > 0)
+            ?? throw new InvalidDataException("The .crypto bootstrap has no usable password wrap.");
+        try
+        {
+            var dek = CryptoEnvelope.UnwrapPasswordWrap(bootstrap, wrap, masterPassword);
+            _directoryBootstrap = bootstrap;
+            return dek;
+        }
+        catch (CryptographicException ex)
+        {
+            throw new InvalidOperationException(
+                "The password could not unwrap the directory data key (wrong password or tampered .crypto bootstrap).",
+                ex);
+        }
+    }
+
+    /// <summary>
     /// Gets or creates the database-specific salt for key derivation.
     /// </summary>
     /// <param name="dbPath">The database path.</param>
@@ -891,6 +944,61 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
 
     /// <inheritdoc />
     public IDatabase Initialize(string dbPath, string masterPassword) => this;
+
+    /// <summary>Gets what protects this database (issue #767): suites, key id, wraps and policy.</summary>
+    /// <returns>The crypto information of the database.</returns>
+    public SharpCoreDB.Services.Cryptography.CryptoInfo GetCryptoInfo()
+    {
+        if (_storageProvider is Storage.SingleFileStorageProvider single)
+        {
+            return single.GetCryptoInfo();
+        }
+
+        if (_directoryBootstrap is not null)
+        {
+            return CryptoInfo.FromBootstrap(_directoryBootstrap, _cryptoPolicy);
+        }
+
+        return CryptoInfo.Legacy(keyId: 1, isPasswordMode: true, _cryptoPolicy);
+    }
+
+    /// <summary>
+    /// Migrates this directory database to <paramref name="targetSuite"/> crash-safely (issue #767): the data is
+    /// logically copied into a sibling temp directory with a target-suite <c>.crypto</c> bootstrap, verified and
+    /// swapped in with the original kept as <c>.backup</c>.
+    /// </summary>
+    /// <param name="targetSuite">The target AEAD suite.</param>
+    /// <param name="options">Migration options.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The migration result.</returns>
+    public Task<CryptoMigrationResult> UpgradeCryptoSuiteAsync(
+        AeadSuiteId targetSuite,
+        CryptoMigrationOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        options ??= new CryptoMigrationOptions();
+        var request = new DirectoryMigrationRequest(
+            this,
+            _dbPath,
+            _masterPassword,
+            _cryptoPolicy,
+            targetSuite,
+            options,
+            (tempPath, password, policy) =>
+            {
+                DatabaseCryptoPolicyScope.Set(policy);
+                try
+                {
+                    return new Database(_serviceProvider, tempPath, password, isReadOnly: false, config);
+                }
+                finally
+                {
+                    DatabaseCryptoPolicyScope.Set(null);
+                }
+            },
+            BeforeSwap: Dispose);
+        return CryptoMigrationRunner.MigrateDirectoryAsync(request, cancellationToken);
+    }
 
     /// <inheritdoc />
     public void Flush()

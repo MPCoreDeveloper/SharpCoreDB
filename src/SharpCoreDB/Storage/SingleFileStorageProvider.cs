@@ -6,9 +6,11 @@
 namespace SharpCoreDB.Storage;
 
 using SharpCoreDB.Services;
+using SharpCoreDB.Services.Cryptography;
 using SharpCoreDB.Storage.Scdb;
 using System;
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
@@ -16,6 +18,7 @@ using System.IO.MemoryMappedFiles;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
@@ -119,7 +122,10 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     // regions including the block registry, the free space map, and the WAL when full encryption
     // is active; the header and key bundle stay plaintext bootstrap only. The DEK is either the
     // caller-supplied raw key or a random key wrapped by a password-derived KEK (envelope encryption).
-    private AesGcmEncryption? _encryption;
+    private IScdbContentCipher? _encryption;
+
+    // The agile crypto bootstrap of a v3 file (issue #767): null for legacy v2 files.
+    private CryptoBootstrap? _cryptoBootstrap;
 
     // The current data-encryption-key bytes. Kept so password rotation can re-wrap the same DEK
     // and DEK rotation can re-encrypt every region under a fresh DEK. Zeroized on dispose.
@@ -138,7 +144,7 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     /// <param name="mmf">Optional memory-mapped file</param>
     /// <param name="header">File header structure</param>
     private SingleFileStorageProvider(string filePath, DatabaseOptions options, FileStream fileStream, 
-        MemoryMappedFile? mmf, ScdbFileHeader header, DatabaseFileLock fileLock)
+        MemoryMappedFile? mmf, ScdbFileHeader header, DatabaseFileLock fileLock, CryptoBootstrap? bootstrap)
     {
         _filePath = filePath;
         _options = options;
@@ -146,13 +152,14 @@ public sealed class SingleFileStorageProvider : IStorageProvider
         _memoryMappedFile = mmf;
         _header = header;
         _fileLock = fileLock;
+        _cryptoBootstrap = bootstrap;
         _blockCache = new ConcurrentDictionary<string, BlockMetadata>();
 
-        // Resolve the data-encryption-key (raw caller key or password-derived wrapped DEK) and
-        // create the AES-256-GCM cipher before any subsystem loads block data (table directory,
-        // metadata, registry reads) so encrypted regions decrypt on first access.
-        _dek = ResolveDataEncryptionKey(options, header);
-        _encryption = _dek is not null ? new AesGcmEncryption(_dek) : null;
+        // Resolve the data-encryption-key (raw caller key or wrapped DEK) and create the content cipher
+        // before any subsystem loads block data (table directory, metadata, registry reads) so encrypted
+        // regions decrypt on first access. v3 files dispatch through the bootstrap's suite with AAD.
+        _dek = ResolveKeyMaterial(options, header, filePath, bootstrap);
+        _encryption = CreateContentCipher(header, _dek, bootstrap);
 
         // ✅ Compression: store the compression mode for use in write/read paths.
         _compressionMode = options.BlockCompression;
@@ -223,6 +230,166 @@ public sealed class SingleFileStorageProvider : IStorageProvider
             "EncryptionKey or EncryptionPassword is required when EnableEncryption is true.");
     }
 
+    /// <summary>
+    /// Resolves the content key for v2 or v3 files: v3 unwraps/reads the DEK through the verified
+    /// <see cref="CryptoBootstrap"/> under the active <see cref="CryptoPolicy"/>; v2 keeps the legacy header bundle.
+    /// </summary>
+    private static byte[]? ResolveKeyMaterial(
+        DatabaseOptions options, ScdbFileHeader header, string filePath, CryptoBootstrap? bootstrap)
+    {
+        if (!options.EnableEncryption)
+        {
+            return null;
+        }
+
+        if (!header.IsAgileFormat)
+        {
+            return ResolveDataEncryptionKey(options, header);
+        }
+
+        if (bootstrap is null)
+        {
+            throw new InvalidDataException("The agile SCDB file has no parsed crypto bootstrap.");
+        }
+
+        var policy = options.CryptoPolicy ?? CryptoPolicy.Default;
+        policy.ValidateRead(bootstrap.AeadSuite, filePath, migration: policy.AllowRevokedForMigration);
+        if (bootstrap.KeyMaterialKind == CryptoBootstrap.KeyMaterialRaw)
+        {
+            if (options.EncryptionKey is not { Length: Constants.CryptoConstants.AES_KEY_SIZE } rawKey)
+            {
+                throw new InvalidOperationException(
+                    "This agile SCDB file uses a raw encryption key; provide EncryptionKey (32 bytes).");
+            }
+
+            return [.. rawKey];
+        }
+
+        if (string.IsNullOrWhiteSpace(options.EncryptionPassword))
+        {
+            throw new InvalidOperationException(
+                "This agile SCDB file is password-protected; provide EncryptionPassword to unwrap its data key.");
+        }
+
+        var wrap = bootstrap.Wraps.FirstOrDefault(static candidate =>
+            candidate.Salt.Length > 0 && candidate.WrappedKey.Length > 0)
+            ?? throw new InvalidDataException(
+                "The crypto bootstrap has no usable password wrap for password-based encryption.");
+        try
+        {
+            return CryptoEnvelope.UnwrapPasswordWrap(bootstrap, wrap, options.EncryptionPassword);
+        }
+        catch (CryptographicException ex)
+        {
+            throw new InvalidOperationException(
+                "The password could not unwrap the data-encryption key (wrong password or tampered crypto bootstrap).",
+                ex);
+        }
+    }
+
+    private static IScdbContentCipher? CreateContentCipher(
+        ScdbFileHeader header, byte[]? dek, CryptoBootstrap? bootstrap)
+    {
+        if (dek is null)
+        {
+            return null;
+        }
+
+        return header.IsAgileFormat && bootstrap is not null
+            ? new SuiteFrameCipher(bootstrap.AeadSuite, dek, bootstrap.FileId, bootstrap.FormatVersion, bootstrap.KeyId)
+            : new LegacyAesGcmContentCipher(dek);
+    }
+
+    /// <summary>Creates the header bootstrap and DEK of a new agile v3 file.</summary>
+    private static (byte[] Dek, CryptoBootstrap Bootstrap, byte[] Bytes) InitializeAgileBootstrap(
+        DatabaseOptions options, string filePath, ref ScdbFileHeader header)
+    {
+        var policy = options.CryptoPolicy ?? CryptoPolicy.Default;
+        policy.ValidateWrite(policy.WriteSuite, filePath);
+        var isPassword = !string.IsNullOrWhiteSpace(options.EncryptionPassword);
+        byte[] dek;
+        if (isPassword)
+        {
+            dek = RandomNumberGenerator.GetBytes(Constants.CryptoConstants.AES_KEY_SIZE);
+        }
+        else if (options.EncryptionKey is { Length: Constants.CryptoConstants.AES_KEY_SIZE } rawKey)
+        {
+            dek = [.. rawKey];
+        }
+        else
+        {
+            throw new InvalidOperationException(
+                "EncryptionKey or EncryptionPassword is required when EnableEncryption is true.");
+        }
+
+        var fileId = RandomNumberGenerator.GetBytes(CryptoBootstrap.FileIdSize);
+        var bootstrap = new CryptoBootstrap
+        {
+            FormatVersion = ScdbFileHeader.FORMAT_VERSION_AGILE,
+            FileId = fileId,
+            AeadSuite = policy.WriteSuite,
+            KdfSuite = policy.WriteKdfSuite,
+            KeyId = 1,
+            KeyMaterialKind = isPassword ? CryptoBootstrap.KeyMaterialWrapped : CryptoBootstrap.KeyMaterialRaw,
+        };
+        if (isPassword)
+        {
+            var wrap = CryptoEnvelope.CreatePasswordWrap(
+                bootstrap,
+                options.EncryptionPassword!,
+                policy.WriteKdfSuite,
+                options.EncryptionKeyDerivationIterations,
+                dek,
+                "password");
+            bootstrap = bootstrap with { Wraps = [wrap] };
+            header.KeyMaterialPresent = ScdbFileHeader.KEY_MATERIAL_WRAPPED_DEK;
+        }
+        else
+        {
+            header.KeyMaterialPresent = ScdbFileHeader.KEY_MATERIAL_RAW;
+        }
+
+        var bytes = bootstrap.Serialize();
+        Span<byte> field = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32LittleEndian(field, ScdbFileHeader.CRYPTO_BOOTSTRAP_OFFSET);
+        SetHeaderBytes(ref header, ScdbFileHeader.CRYPTO_BOOTSTRAP_OFFSET_FIELD, field);
+        BinaryPrimitives.WriteUInt32LittleEndian(field, (uint)bytes.Length);
+        SetHeaderBytes(ref header, ScdbFileHeader.CRYPTO_BOOTSTRAP_LENGTH_FIELD, field);
+        Span<byte> checksum = stackalloc byte[CryptoBootstrap.ChecksumSize];
+        SHA256.HashData(bytes, checksum);
+        SetHeaderBytes(ref header, ScdbFileHeader.CRYPTO_BOOTSTRAP_CHECKSUM_FIELD, checksum);
+        return (dek, bootstrap, bytes);
+    }
+
+    /// <summary>Reads, checksum-verifies and parses the CryptoBootstrap record of an existing v3 file.</summary>
+    private static CryptoBootstrap LoadAgileBootstrap(FileStream fileStream, ScdbFileHeader header)
+    {
+        var offset = BinaryPrimitives.ReadUInt32LittleEndian(
+            ReadHeaderBytes(header, ScdbFileHeader.CRYPTO_BOOTSTRAP_OFFSET_FIELD, 4));
+        var length = BinaryPrimitives.ReadUInt32LittleEndian(
+            ReadHeaderBytes(header, ScdbFileHeader.CRYPTO_BOOTSTRAP_LENGTH_FIELD, 4));
+        if (offset != ScdbFileHeader.CRYPTO_BOOTSTRAP_OFFSET ||
+            length < CryptoBootstrap.CoreSize + CryptoBootstrap.ChecksumSize ||
+            length > CryptoBootstrap.MaxSerializedSize)
+        {
+            throw new InvalidDataException(
+                $"The CryptoBootstrap reference in the header is invalid (offset={offset}, length={length}).");
+        }
+
+        var bytes = new byte[length];
+        fileStream.Position = offset;
+        fileStream.ReadExactly(bytes);
+        var expected = ReadHeaderBytes(header, ScdbFileHeader.CRYPTO_BOOTSTRAP_CHECKSUM_FIELD, CryptoBootstrap.ChecksumSize);
+        Span<byte> actual = stackalloc byte[CryptoBootstrap.ChecksumSize];
+        SHA256.HashData(bytes, actual);
+        if (!CryptographicOperations.FixedTimeEquals(actual, expected))
+        {
+            throw new InvalidDataException("The CryptoBootstrap record does not match the header checksum.");
+        }
+
+        return CryptoBootstrap.Parse(bytes);
+    }
+
     private static byte[] ReadHeaderBytes(ScdbFileHeader header, int offset, int length)
     {
         var bytes = MemoryMarshal.AsBytes(new ReadOnlySpan<ScdbFileHeader>(in header));
@@ -290,7 +457,8 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     /// False for unencrypted files and for legacy block-data-only encrypted files (#341).
     /// </summary>
     internal bool IsMetadataEncrypted
-        => _encryption is not null && _header.EncryptionMode == ScdbFileHeader.ENCRYPTION_MODE_FULL;
+        => _encryption is not null && (_header.EncryptionMode == ScdbFileHeader.ENCRYPTION_MODE_FULL ||
+            _header.EncryptionMode == ScdbFileHeader.ENCRYPTION_MODE_AGILE);
 
     /// <summary>
     /// Encrypts a fixed-size region buffer in place (block registry / FSM). No-op when not
@@ -300,7 +468,7 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     {
         if (IsMetadataEncrypted && _encryption is { } encryption)
         {
-            encryption.EncryptPage(buffer);
+            encryption.EncryptPage(buffer, "region"u8);
         }
     }
 
@@ -312,7 +480,7 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     {
         if (IsMetadataEncrypted && _encryption is { } encryption)
         {
-            encryption.DecryptPage(buffer);
+            encryption.DecryptPage(buffer, "region"u8);
         }
     }
 
@@ -429,7 +597,7 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     {
         if (IsMetadataEncrypted && _encryption is { } encryption)
         {
-            encryption.EncryptPage(entrySlot);
+            encryption.EncryptPage(entrySlot, "wal"u8);
         }
     }
 
@@ -440,7 +608,7 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     {
         if (IsMetadataEncrypted && _encryption is { } encryption)
         {
-            encryption.DecryptPage(entrySlot);
+            encryption.DecryptPage(entrySlot, "wal"u8);
         }
     }
 
@@ -448,6 +616,19 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     /// Gets a copy of the current data-encryption-key (for rotation operations).
     /// </summary>
     internal byte[]? GetEncryptionKey() => _dek is null ? null : [.. _dek];
+
+    /// <summary>Gets the cryptographic-agility information of this file (issue #767).</summary>
+    internal CryptoInfo GetCryptoInfo()
+    {
+        var policy = _options.CryptoPolicy ?? CryptoPolicy.Default;
+        if (_cryptoBootstrap is not null)
+        {
+            return CryptoInfo.FromBootstrap(_cryptoBootstrap, policy);
+        }
+
+        var isPassword = _header.KeyMaterialPresent == ScdbFileHeader.KEY_MATERIAL_WRAPPED_DEK;
+        return CryptoInfo.Legacy(_header.EncryptionKeyId, isPassword, policy);
+    }
 
     /// <summary>
     /// Opens or creates a single-file storage provider.
@@ -556,7 +737,8 @@ public sealed class SingleFileStorageProvider : IStorageProvider
 
         ScdbFileHeader header;
         byte[]? dekForNewFile;
-        (header, dekForNewFile, fileStream) = InitializeFileState(filePath, options, fileStream);
+        CryptoBootstrap? bootstrap;
+        (header, dekForNewFile, bootstrap, fileStream) = InitializeFileState(filePath, options, fileStream);
 
         // Create memory-mapped file if enabled
         MemoryMappedFile? mmf = null;
@@ -578,7 +760,24 @@ public sealed class SingleFileStorageProvider : IStorageProvider
             }
         }
 
-        return new SingleFileStorageProvider(filePath, options, fileStream, mmf, header, fileLock);
+        try
+        {
+            return new SingleFileStorageProvider(filePath, options, fileStream, mmf, header, fileLock, bootstrap);
+        }
+        catch
+        {
+            try
+            {
+                mmf?.Dispose();
+            }
+            catch
+            {
+                // best effort: release the mapping before the stream
+            }
+
+            fileStream.Dispose();
+            throw;
+        }
     }
 
     /// <summary>
@@ -587,49 +786,63 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     /// Returns the resolved header, the DEK for a freshly created encrypted file, and the (possibly
     /// re-opened) file stream.
     /// </summary>
-    private static (ScdbFileHeader Header, byte[]? DekForNewFile, FileStream FileStream) InitializeFileState(
-        string filePath, DatabaseOptions options, FileStream fileStream)
+    private static (ScdbFileHeader Header, byte[]? DekForNewFile, CryptoBootstrap? Bootstrap, byte[]? BootstrapBytes) PrepareNewFileState(
+        string filePath, DatabaseOptions options)
     {
-        ScdbFileHeader header;
-        byte[]? dekForNewFile = null;
-
-        if (fileStream.Length == 0)
+        // Prepare the header bootstrap (ULID marker, encryption mode, nonce and — for password mode — the
+        // wrapped-DEK key bundle) BEFORE InitializeNewFile writes the initial metadata regions, so those
+        // regions are encrypted from the very first byte (no plaintext BREG/FSM window).
+        var header = ScdbFileHeader.CreateDefault((ushort)options.PageSize);
+        header.FeatureFlags |= ScdbFileHeader.FEATURE_ULID_SPEC;
+        if (!options.EnableEncryption)
         {
-            // Prepare the header bootstrap (ULID marker, encryption mode, nonce and — for
-            // password mode — the wrapped-DEK key bundle) BEFORE InitializeNewFile writes the
-            // initial metadata regions, so those regions are encrypted from the very first byte
-            // (no plaintext BREG/FSM window).
-            header = ScdbFileHeader.CreateDefault((ushort)options.PageSize);
-            header.FeatureFlags |= ScdbFileHeader.FEATURE_ULID_SPEC;
-
-            if (options.EnableEncryption)
-            {
-                header.EncryptionMode = ScdbFileHeader.ENCRYPTION_MODE_FULL;
-                header.EncryptionKeyId = 1;
-
-                var nonce = new byte[12];
-                RandomNumberGenerator.Fill(nonce);
-                unsafe
-                {
-                    var nonceSpan = new Span<byte>(header.Nonce, 12);
-                    nonce.CopyTo(nonceSpan);
-                }
-
-                dekForNewFile = !string.IsNullOrWhiteSpace(options.EncryptionPassword)
-                    ? InitializeKeyBundle(options, ref header)
-                    : options.EncryptionKey;
-            }
-
-            InitializeNewFile(fileStream, options, ref header, dekForNewFile);
-            return (header, dekForNewFile, fileStream);
+            return (header, null, null, null);
         }
 
-        header = LoadHeader(fileStream);
+        if (options.CryptoPolicy.UseFormatV3)
+        {
+            header.FormatVersion = ScdbFileHeader.FORMAT_VERSION_AGILE;
+            header.EncryptionMode = ScdbFileHeader.ENCRYPTION_MODE_AGILE;
+            header.EncryptionKeyId = 1;
+            header.FeatureFlags |= ScdbFileHeader.FEATURE_CRYPTO_BOOTSTRAP;
+            var (dek, bootstrap, bytes) = InitializeAgileBootstrap(options, filePath, ref header);
+            return (header, dek, bootstrap, bytes);
+        }
+
+        header.EncryptionMode = ScdbFileHeader.ENCRYPTION_MODE_FULL;
+        header.EncryptionKeyId = 1;
+        var nonce = new byte[12];
+        RandomNumberGenerator.Fill(nonce);
+        unsafe
+        {
+            var nonceSpan = new Span<byte>(header.Nonce, 12);
+            nonce.CopyTo(nonceSpan);
+        }
+
+        var legacyDek = !string.IsNullOrWhiteSpace(options.EncryptionPassword)
+            ? InitializeKeyBundle(options, ref header)
+            : options.EncryptionKey;
+        return (header, legacyDek, null, null);
+    }
+
+    private static (ScdbFileHeader Header, byte[]? DekForNewFile, CryptoBootstrap? Bootstrap, FileStream FileStream) InitializeFileState(
+        string filePath, DatabaseOptions options, FileStream fileStream)
+    {
+        if (fileStream.Length == 0)
+        {
+            var (newHeader, dekForNewFile, newBootstrap, bootstrapBytes) = PrepareNewFileState(filePath, options);
+            InitializeNewFile(fileStream, options, ref newHeader, dekForNewFile, newBootstrap, bootstrapBytes);
+            return (newHeader, dekForNewFile, newBootstrap, fileStream);
+        }
+
+        CryptoBootstrap? bootstrap = null;
+        ScdbFileHeader header = LoadHeader(fileStream);
 
         // A plaintext file cannot honour a password: nothing in it is encrypted, so any password opens it. That is the
         // other half of GHSA-86xv-48fp-47r6, and it used to be silent. Say so instead of pretending, and name the way
         // out; a host that must keep serving such a file can set AllowPlaintextFileWithPassword.
         if (header.EncryptionMode != ScdbFileHeader.ENCRYPTION_MODE_FULL &&
+            header.EncryptionMode != ScdbFileHeader.ENCRYPTION_MODE_AGILE &&
             (!string.IsNullOrWhiteSpace(options.EncryptionPassword) || options.EncryptionKey is not null) &&
             !options.AllowPlaintextFileWithPassword)
         {
@@ -647,13 +860,25 @@ public sealed class SingleFileStorageProvider : IStorageProvider
         // "open it encrypted" — detection, not a default change: a NEW file still follows options.EnableEncryption
         // exactly, so nothing starts being encrypted behind a caller's back.
         if (!options.EnableEncryption &&
-            header.EncryptionMode == ScdbFileHeader.ENCRYPTION_MODE_FULL &&
+            (header.EncryptionMode == ScdbFileHeader.ENCRYPTION_MODE_FULL ||
+                header.EncryptionMode == ScdbFileHeader.ENCRYPTION_MODE_AGILE) &&
             (!string.IsNullOrWhiteSpace(options.EncryptionPassword) || options.EncryptionKey is not null))
         {
             options.EnableEncryption = true;
         }
 
         ValidateHeader(header, options);
+
+        if (header.IsAgileFormat)
+        {
+            if (!header.SupportsCryptoBootstrap)
+            {
+                throw new InvalidDataException(
+                    "This SCDB file uses the agile format (v3) but carries no CryptoBootstrap feature flag.");
+            }
+
+            bootstrap = LoadAgileBootstrap(fileStream, header);
+        }
 
         // ✅ Issue #345 Phase 2: migrate legacy format-v1 files (fixed-offset metadata) to the
         // dynamic-metadata layout (v2) on open. The file is rebuilt via a temp file and
@@ -674,7 +899,7 @@ public sealed class SingleFileStorageProvider : IStorageProvider
                 options.FileShareMode, bufferSize: 0, FileOptions.RandomAccess);
         }
 
-        return (header, null, fileStream);
+        return (header, null, bootstrap, fileStream);
     }
 
     /// <summary>
@@ -923,7 +1148,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
 
         if (_encryption is not null)
         {
-            data = _encryption.Encrypt(data.ToArray());
+            data = _encryption.Encrypt(data.ToArray(), "block"u8);
             isOwned = true;
         }
 
@@ -1396,7 +1621,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 // authentication exception instead of silently returning garbage.
                 if (_encryption is not null)
                 {
-                    result = _encryption.Decrypt(result);
+                    result = _encryption.Decrypt(result, "block"u8);
                 }
 
                 // ✅ Compression: decompress after decrypt. ValidateHeader has already proved the file's
@@ -2164,7 +2389,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
     /// </summary>
     private static void WriteRootRegistryChunk(
         FileStream fs, ulong registryRootOffset, ulong registryRootLength,
-        ulong fsmBlockOffset, ulong fsmBlockLength, byte[]? dek)
+        ulong fsmBlockOffset, ulong fsmBlockLength, IScdbContentCipher? cipher)
     {
         var regionSize = checked((int)registryRootLength);
         var region = ArrayPool<byte>.Shared.Rent(regionSize);
@@ -2193,10 +2418,9 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             MemoryMarshal.Write(regionSpan[..RegistryChunkHeader.SIZE], in chunkHeader);
             MemoryMarshal.Write(regionSpan.Slice(RegistryChunkHeader.SIZE, BlockEntry.SIZE), in namedFsmEntry);
 
-            if (dek is not null)
+            if (cipher is not null)
             {
-                using var cipher = new AesGcmEncryption(dek);
-                cipher.EncryptPage(regionSpan);
+                cipher.EncryptPage(regionSpan, "region"u8);
             }
 
             fs.Position = (long)registryRootOffset;
@@ -2204,7 +2428,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(region, clearArray: dek is not null);
+            ArrayPool<byte>.Shared.Return(region, clearArray: cipher is not null);
         }
     }
 
@@ -2213,7 +2437,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
     /// </summary>
     private static void WriteFsmBlock(
         FileStream fs, ulong fsmBlockOffset, ulong fsmBlockLength,
-        FreeSpaceMapHeader fsmHeader, ulong reservedPages, byte[]? dek)
+        FreeSpaceMapHeader fsmHeader, ulong reservedPages, IScdbContentCipher? cipher)
     {
         var fsmRegionSize = checked((int)fsmBlockLength);
         var fsmRegion = ArrayPool<byte>.Shared.Rent(fsmRegionSize);
@@ -2237,10 +2461,9 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             // Write L2 extent count (0 extents)
             MemoryMarshal.Write(fsmSpan.Slice(FreeSpaceMapHeader.SIZE + bitmapSizeBytes), 0);
 
-            if (dek is not null)
+            if (cipher is not null)
             {
-                using var cipher = new AesGcmEncryption(dek);
-                cipher.EncryptPage(fsmSpan);
+                cipher.EncryptPage(fsmSpan, "region"u8);
             }
 
             fs.Position = (long)fsmBlockOffset;
@@ -2248,7 +2471,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(fsmRegion, clearArray: dek is not null);
+            ArrayPool<byte>.Shared.Return(fsmRegion, clearArray: cipher is not null);
         }
     }
 
@@ -2289,7 +2512,13 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         }
     }
 
-    private static void InitializeNewFile(FileStream fs, DatabaseOptions options, ref ScdbFileHeader header, byte[]? dek)
+    private static void InitializeNewFile(
+        FileStream fs,
+        DatabaseOptions options,
+        ref ScdbFileHeader header,
+        byte[]? dek,
+        CryptoBootstrap? bootstrap,
+        byte[]? cryptoBootstrap)
     {
         // Note: header bootstrap (ULID marker, encryption mode/nonce, wrapped-DEK key bundle)
         // is prepared by Open() BEFORE this method so the initial metadata can be encrypted
@@ -2309,8 +2538,9 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
 
         // ✅ Dynamic metadata layout (issue #345): WAL + TableDir remain fixed regions; the
         // BlockRegistry is a single growable block and the FSM is a named block (sys:fsm).
-        // Layout: [Header][WAL][TableDir][RegistryRootChunk][FSM block (sys:fsm)][data...]
-        header.WalOffset = AlignToPage(ScdbFileHeader.HEADER_SIZE, options.PageSize);
+        // Layout: [Header][CryptoBootstrap (v3)][WAL][TableDir][RegistryRootChunk][FSM block (sys:fsm)][data...]
+        header.WalOffset = AlignToPage(
+            ScdbFileHeader.HEADER_SIZE + (ulong)(cryptoBootstrap?.Length ?? 0), options.PageSize);
         header.WalLength = (ulong)options.PageSize * (ulong)options.WalBufferSizePages;
 
         header.TableDirOffset = header.WalOffset + header.WalLength;
@@ -2342,9 +2572,16 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         header.WriteTo(headerBuffer);
         fs.Write(headerBuffer);
 
+        if (cryptoBootstrap is { Length: > 0 })
+        {
+            fs.Position = ScdbFileHeader.CRYPTO_BOOTSTRAP_OFFSET;
+            fs.Write(cryptoBootstrap);
+        }
+
         // ✅ Write the root block-registry chunk with the sys:fsm entry so the FSM block can be
         // located on reopen. Format: [RegistryChunkHeader(64)][BlockEntry(96)].
-        WriteRootRegistryChunk(fs, header.RegistryRootOffset, registryRootLength, fsmBlockOffset, fsmBlockLength, dek);
+        using var initCipher = CreateContentCipher(header, dek, bootstrap);
+        WriteRootRegistryChunk(fs, header.RegistryRootOffset, registryRootLength, fsmBlockOffset, fsmBlockLength, initCipher);
 
         // ✅ Write the FSM block marking all metadata pages as allocated.
         var reservedPages = totalMetadataSize / (ulong)options.PageSize;
@@ -2361,7 +2598,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             ExtentMapOffset = (uint)(FreeSpaceMapHeader.SIZE + 128)
         };
 
-        WriteFsmBlock(fs, fsmBlockOffset, fsmBlockLength, fsmHeader, reservedPages, dek);
+        WriteFsmBlock(fs, fsmBlockOffset, fsmBlockLength, fsmHeader, reservedPages, initCipher);
 
         // Re-write header with updated AllocatedPages
         fs.Position = 0;
@@ -2909,7 +3146,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             if (newDek is not null)
             {
                 _encryption?.Dispose();
-                _encryption = new AesGcmEncryption(newDek);
+                _encryption = CreateContentCipher(_header, newDek, _cryptoBootstrap);
                 _dek = newDek;
             }
 
@@ -3051,6 +3288,11 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             // Make sure buffered writes are durable before touching the key bundle.
             await FlushAsync(cancellationToken).ConfigureAwait(false);
 
+            if (_header.IsAgileFormat)
+            {
+                return RewrapAgilePassword(newPassword);
+            }
+
             var salt = RandomNumberGenerator.GetBytes(ScdbFileHeader.KDF_SALT_SIZE);
             var kek = AesGcmEncryption.DeriveKeyFromPassword(
                 newPassword, salt, _options.EncryptionKeyDerivationIterations);
@@ -3091,6 +3333,72 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         {
             _ioGate.Release();
         }
+    }
+
+    /// <summary>
+    /// Re-wraps the data key of a v3 file under a new password (O(1): blocks are untouched; only the bootstrap
+    /// password wrap and its AAD-covered metadata change, the data-key id stays stable for the frame AAD).
+    /// </summary>
+    private EncryptionRotationResult RewrapAgilePassword(string newPassword)
+    {
+        if (_cryptoBootstrap is null || _dek is null)
+        {
+            return EncryptionRotationResult.Failed(
+                EncryptionRotationOperation.PasswordChanged, "The agile crypto bootstrap is not loaded.");
+        }
+
+        var wraps = _cryptoBootstrap.Wraps.ToList();
+        var index = wraps.FindIndex(static wrap => wrap.Salt.Length > 0 && wrap.WrappedKey.Length > 0);
+        if (index < 0)
+        {
+            return EncryptionRotationResult.Failed(
+                EncryptionRotationOperation.PasswordChanged, "The crypto bootstrap has no password wrap to replace.");
+        }
+
+        var kdfSuite = _options.CryptoPolicy?.WriteKdfSuite ?? KdfSuiteId.Pbkdf2Sha256V1;
+        var replacement = CryptoEnvelope.CreatePasswordWrap(
+            _cryptoBootstrap,
+            newPassword,
+            kdfSuite,
+            _options.EncryptionKeyDerivationIterations,
+            _dek,
+            wraps[index].Recipient);
+        wraps[index] = replacement;
+        var updated = _cryptoBootstrap with { Wraps = wraps };
+        var bytes = updated.Serialize();
+        var previousLength = BinaryPrimitives.ReadUInt32LittleEndian(
+            ReadHeaderBytes(_header, ScdbFileHeader.CRYPTO_BOOTSTRAP_LENGTH_FIELD, 4));
+        if ((uint)bytes.Length > previousLength)
+        {
+            return EncryptionRotationResult.Failed(
+                EncryptionRotationOperation.PasswordChanged,
+                "The new crypto bootstrap no longer fits its reserved area; rotate the key instead.");
+        }
+
+        _fileStream.Position = ScdbFileHeader.CRYPTO_BOOTSTRAP_OFFSET;
+        _fileStream.Write(bytes);
+        if (bytes.Length < previousLength)
+        {
+            _fileStream.Write(new byte[previousLength - bytes.Length]);
+        }
+
+        Span<byte> field = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32LittleEndian(field, (uint)bytes.Length);
+        SetHeaderBytes(ref _header, ScdbFileHeader.CRYPTO_BOOTSTRAP_LENGTH_FIELD, field);
+        Span<byte> checksum = stackalloc byte[CryptoBootstrap.ChecksumSize];
+        SHA256.HashData(bytes, checksum);
+        SetHeaderBytes(ref _header, ScdbFileHeader.CRYPTO_BOOTSTRAP_CHECKSUM_FIELD, checksum);
+        _header.EncryptionKeyId = checked((ushort)(_header.EncryptionKeyId + 1));
+        PersistHeader(_fileStream, ref _header);
+        _cryptoBootstrap = updated;
+        _options.EncryptionPassword = newPassword;
+        return new EncryptionRotationResult
+        {
+            Operation = EncryptionRotationOperation.PasswordChanged,
+            KeyId = _header.EncryptionKeyId,
+            BlocksReEncrypted = 0,
+            Success = true,
+        };
     }
 
     /// <summary>
@@ -3144,7 +3452,12 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 EncryptionKeyDerivationIterations = _options.EncryptionKeyDerivationIterations,
                 WalBufferSizePages = _options.WalBufferSizePages,
                 EnableMemoryMapping = false,
-                CreateImmediately = true
+                CreateImmediately = true,
+                CryptoPolicy = _header.IsAgileFormat
+                    ? (_options.CryptoPolicy ?? CryptoPolicy.Default)
+                        .WithWrite(_cryptoBootstrap?.AeadSuite ?? AeadSuiteId.Aes256GcmV1)
+                        .WithFormatV3()
+                    : _options.CryptoPolicy,
             };
 
             var (newDek, blocksReEncrypted) = await ReEncryptToTempFileAsync(tempPath, tempOptions, cancellationToken).ConfigureAwait(false);
@@ -3175,6 +3488,116 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             TryDeleteFile(tempPath);
             return EncryptionRotationResult.Failed(EncryptionRotationOperation.KeyRotated, ex.Message);
         }
+    }
+
+    /// <summary>
+    /// Migrates this file to <paramref name="targetSuite"/> (issue #767, phase P3): every block is re-encrypted
+    /// into a temp file under a fresh v3 CryptoBootstrap with the target suite, verified by reopening the temp
+    /// file under a target-only policy, then swapped in with the original kept as <c>.backup</c>. The open handle
+    /// is reloaded onto the new file, so callers can keep using the same database instance.
+    /// </summary>
+    internal async Task<CryptoMigrationResult> UpgradeCryptoSuiteAsync(
+        AeadSuiteId targetSuite, CryptoMigrationOptions options, CancellationToken cancellationToken = default)
+    {
+        var currentPolicy = _options.CryptoPolicy ?? CryptoPolicy.Default;
+        var targetPolicy = currentPolicy.WithWrite(targetSuite).WithFormatV3();
+        try
+        {
+            targetPolicy.ValidateWrite(targetSuite, _filePath);
+        }
+        catch (CryptoAgilityException ex)
+        {
+            return CryptoMigrationResult.Fail(targetSuite, ex.Message);
+        }
+
+        if (!_options.EnableEncryption)
+        {
+            return CryptoMigrationResult.Fail(targetSuite, "Suite migration requires an encrypted database.");
+        }
+
+        var tempPath = _filePath + ".migrate.tmp.scdb";
+        var backupPath = _filePath + ".backup.scdb";
+        try
+        {
+            TryDeleteFile(tempPath);
+            if (options.Backup)
+            {
+                if (File.Exists(backupPath))
+                {
+                    File.Delete(backupPath);
+                }
+
+                // Back up the on-disk file as opened (validated by the open itself) before touching it.
+                File.Copy(_filePath, backupPath, overwrite: true);
+            }
+
+            await FlushAsync(cancellationToken).ConfigureAwait(false);
+            options.OnCheckpoint?.Invoke("before-copy");
+            var tempOptions = new DatabaseOptions
+            {
+                StorageMode = StorageMode.SingleFile,
+                PageSize = _options.PageSize,
+                EnableEncryption = true,
+                EncryptionKey = _options.EncryptionKey,
+                EncryptionPassword = _options.EncryptionPassword,
+                EncryptionKeyDerivationIterations = _options.EncryptionKeyDerivationIterations,
+                WalBufferSizePages = _options.WalBufferSizePages,
+                EnableMemoryMapping = false,
+                CreateImmediately = true,
+                CryptoPolicy = targetPolicy,
+            };
+            var (newDek, blocksReEncrypted) = await ReEncryptToTempFileAsync(tempPath, tempOptions, cancellationToken)
+                .ConfigureAwait(false);
+            if (newDek is null)
+            {
+                return CryptoMigrationResult.Fail(targetSuite, "Failed to resolve the migrated data-encryption-key.");
+            }
+
+            options.OnCheckpoint?.Invoke("after-copy");
+            if (options.Verify && !VerifyMigratedFile(tempPath, targetSuite))
+            {
+                TryDeleteFile(tempPath);
+                return CryptoMigrationResult.Fail(targetSuite, "The migrated file did not verify under the target suite.");
+            }
+
+            options.OnCheckpoint?.Invoke("after-verify");
+            options.OnCheckpoint?.Invoke("before-swap");
+            await SwapInRotatedFileAsync(
+                tempPath,
+                backupPath,
+                newDek,
+                _options.EncryptionKey,
+                _options.EncryptionPassword,
+                keepBackup: false).ConfigureAwait(false);
+            _options.CryptoPolicy = targetPolicy;
+            options.OnCheckpoint?.Invoke("after-swap");
+            _ = blocksReEncrypted;
+            return CryptoMigrationResult.Ok(targetSuite, options.Backup ? backupPath : null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException
+            or InvalidOperationException or CryptoAgilityException)
+        {
+            TryDeleteFile(tempPath);
+            return CryptoMigrationResult.Fail(targetSuite, ex.Message);
+        }
+    }
+
+    private bool VerifyMigratedFile(string tempPath, AeadSuiteId targetSuite)
+    {
+        var verifyOptions = new DatabaseOptions
+        {
+            StorageMode = StorageMode.SingleFile,
+            PageSize = _options.PageSize,
+            EnableEncryption = true,
+            EncryptionKey = _options.EncryptionKey is null ? null : [.. _options.EncryptionKey],
+            EncryptionPassword = _options.EncryptionPassword,
+            EncryptionKeyDerivationIterations = _options.EncryptionKeyDerivationIterations,
+            EnableMemoryMapping = false,
+            IsReadOnly = true,
+            CryptoPolicy = CryptoPolicy.For(targetSuite).WithFormatV3(),
+        };
+        using var verify = SingleFileStorageProvider.Open(tempPath, verifyOptions);
+        return verify.GetCryptoInfo().ActiveAead == targetSuite;
     }
 
     private static void TryDeleteFile(string path)
@@ -3213,20 +3636,27 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
     }
 
     private async Task SwapInRotatedFileAsync(
-        string tempPath, string backupPath, byte[] newDek, byte[]? newKey, string? newPassword)
+        string tempPath, string backupPath, byte[] newDek, byte[]? newKey, string? newPassword, bool keepBackup = true)
     {
         // Swap files (Issue #343 pattern: direct field assignment, no reflection).
         _memoryMappedFile?.Dispose();
         await _fileStream.FlushAsync(CancellationToken.None).ConfigureAwait(false);
         _fileStream.Close();
 
-        if (File.Exists(backupPath))
+        if (keepBackup)
         {
-            File.Delete(backupPath);
-        }
+            if (File.Exists(backupPath))
+            {
+                File.Delete(backupPath);
+            }
 
-        File.Move(_filePath, backupPath);
-        File.Move(tempPath, _filePath);
+            File.Move(_filePath, backupPath);
+            File.Move(tempPath, _filePath);
+        }
+        else
+        {
+            File.Move(tempPath, _filePath, overwrite: true);
+        }
 
         var newFileStream = new FileStream(
             _filePath,
@@ -3250,9 +3680,10 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
 
         SwapFileStream(newFileStream, newMmf);
         _header = LoadHeader(newFileStream);
+        _cryptoBootstrap = _header.IsAgileFormat ? LoadAgileBootstrap(newFileStream, _header) : null;
 
         _encryption?.Dispose();
-        _encryption = new AesGcmEncryption(newDek);
+        _encryption = CreateContentCipher(_header, newDek, _cryptoBootstrap);
         _dek = newDek;
 
         // Update options so later opens/vacuum use the new key material.

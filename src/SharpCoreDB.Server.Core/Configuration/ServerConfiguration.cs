@@ -158,7 +158,7 @@ public sealed class SecurityConfiguration
     public bool TlsEnabled { get; init; } = true;
 
     /// <summary>Minimum TLS version.</summary>
-    public string MinimumTlsVersion { get; init; } = "Tls12";
+    public string MinimumTlsVersion { get; init; } = "Tls13";
 
     /// <summary>TLS certificate file path.</summary>
     public required string TlsCertificatePath { get; init; }
