@@ -18,30 +18,13 @@ using Xunit;
 /// ordering and case-sensitive LIKE.</summary>
 public sealed class PostgresPhase3Tests : IDisposable
 {
-    private readonly DatabaseFactory _factory;
-    private readonly ServiceProvider _provider;
-    private readonly string _root = Path.Combine(Path.GetTempPath(), $"SCDB_PG3_{Guid.NewGuid():N}");
+    private readonly DialectProfileTestHost _host = new("SCDB_PG3", "pg3");
 
-    public PostgresPhase3Tests()
-    {
-        var services = new ServiceCollection();
-        services.AddSharpCoreDB();
-        _provider = services.BuildServiceProvider();
-        _factory = _provider.GetRequiredService<DatabaseFactory>();
-        Directory.CreateDirectory(_root);
-    }
+    public void Dispose() => _host.Dispose();
 
-    public void Dispose()
-    {
-        try { if (Directory.Exists(_root)) Directory.Delete(_root, true); } catch { }
-        _provider.Dispose();
-    }
+    private IDatabase Open(bool singleFile) => _host.Open(SqlDialectKind.Postgres, singleFile);
 
-    private IDatabase Open(bool singleFile) => _factory.Create(
-        Path.Combine(_root, singleFile ? "pg3.scdb" : "pg3dir"), "pw",
-        config: new DatabaseConfig { SqlDialect = SqlDialectKind.Postgres });
-
-    private static string Text(object? value) => Convert.ToString(value, CultureInfo.InvariantCulture) ?? "NULL";
+    private static string Text(object? value) => DialectProfileTestHost.Text(value);
 
     [Theory]
     [InlineData(false)]

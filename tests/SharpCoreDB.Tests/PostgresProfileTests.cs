@@ -17,31 +17,13 @@ using Xunit;
 /// <summary>Phase 3 PostgreSQL profile first slice: opening, casts, SERIAL, scalar functions and rowid refusal.</summary>
 public sealed class PostgresProfileTests : IDisposable
 {
-    private readonly DatabaseFactory _factory;
-    private readonly ServiceProvider _provider;
-    private readonly string _root = Path.Combine(Path.GetTempPath(), $"SCDB_Postgres_{Guid.NewGuid():N}");
+    private readonly DialectProfileTestHost _host = new("SCDB_Postgres", "pg");
 
-    public PostgresProfileTests()
-    {
-        var services = new ServiceCollection();
-        services.AddSharpCoreDB();
-        _provider = services.BuildServiceProvider();
-        _factory = _provider.GetRequiredService<DatabaseFactory>();
-        Directory.CreateDirectory(_root);
-    }
+    public void Dispose() => _host.Dispose();
 
-    public void Dispose()
-    {
-        try { if (Directory.Exists(_root)) Directory.Delete(_root, true); } catch { }
-        _provider.Dispose();
-    }
+    private IDatabase Open(bool singleFile) => _host.Open(SqlDialectKind.Postgres, singleFile);
 
-    private string PathFor(bool singleFile) => Path.Combine(_root, singleFile ? "pg.scdb" : "pgdir");
-
-    private IDatabase Open(bool singleFile) =>
-        _factory.Create(PathFor(singleFile), "pw", config: new DatabaseConfig { SqlDialect = SqlDialectKind.Postgres });
-
-    private static string Text(object? value) => Convert.ToString(value, CultureInfo.InvariantCulture) ?? "NULL";
+    private static string Text(object? value) => DialectProfileTestHost.Text(value);
 
     [Theory]
     [InlineData(false)]
