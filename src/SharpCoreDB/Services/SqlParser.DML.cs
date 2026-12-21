@@ -1913,9 +1913,9 @@ public partial class SqlParser
         // the filter had worked. Evaluating against an all-NULL probe row answers "supported" (any value) or raises.
         EnsureWhereClauseIsEvaluable(tableObj, whereStr);
 
-        bool requestsRowId = (tableObj.HasInternalRowId &&
+        bool requestsRowId = (HasInternalRowId(tableObj) &&
                 selectClause.Contains(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase)) ||
-            (tableObj.Columns.Contains(Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparer.OrdinalIgnoreCase) &&
+            (HasVirtualRowIdColumn(tableObj) &&
                 selectClause.Contains(Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparison.OrdinalIgnoreCase));
 
         var scanOrderBy = orderTerms is null ? orderBy : null;
@@ -7010,9 +7010,9 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
             // ✅ AUTO-ROWID: Use SelectIncludingRowId when a hidden storage column is explicitly requested
             bool requestsRowId = columns.Any(c =>
-                (table.HasInternalRowId &&
+                (SqlParser.HasInternalRowId(table) &&
                  c.Name.Contains(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase)) ||
-                (table.Columns.Contains(Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparer.OrdinalIgnoreCase) &&
+                (SqlParser.HasVirtualRowIdColumn(table) &&
                  c.Name.Contains(Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparison.OrdinalIgnoreCase)));
 
             List<Dictionary<string, object>> tableRows;

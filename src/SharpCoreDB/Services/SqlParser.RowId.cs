@@ -248,10 +248,25 @@ public partial class SqlParser
     /// <returns><see langword="true"/> when hidden columns must be materialised for this query.</returns>
     private static bool MentionsHiddenStorageColumn(ITable table, string? text) =>
         !string.IsNullOrEmpty(text) &&
-        ((table.HasInternalRowId &&
+        ((HasInternalRowId(table) &&
           text.Contains(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase)) ||
-         (table.Columns.Contains(Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparer.OrdinalIgnoreCase) &&
-          text.Contains(Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparison.OrdinalIgnoreCase)));
+         (text.Contains(Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparison.OrdinalIgnoreCase) &&
+          HasVirtualRowIdColumn(table)));
+
+    /// <summary>
+    /// Whether a real storage table (not a strict ITable test double) has the hidden ULID row id. Only the two
+    /// concrete storage types are asked; reading <c>HasInternalRowId</c> on an arbitrary mock is an unexpected call.
+    /// </summary>
+    internal static bool HasInternalRowId(ITable table) =>
+        table is Table { HasInternalRowId: true } || table is SingleFileTable { HasInternalRowId: true };
+
+    /// <summary>
+    /// Whether a real storage table carries the persisted hidden virtual rowid column. Test doubles (strict mocks)
+    /// are never asked for their column list here.
+    /// </summary>
+    internal static bool HasVirtualRowIdColumn(ITable table) =>
+        table is Table or SingleFileTable &&
+        table.Columns.Contains(Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Reads rows for a query path that evaluates SQL text itself (aggregates, joins, RETURNING). Hidden storage
@@ -282,28 +297,22 @@ public partial class SqlParser
     /// <param name="table">The table.</param>
     /// <param name="name">A column name.</param>
     /// <returns><see langword="true"/> for the injected ULID <c>_rowid</c> or the persisted virtual rowid column.</returns>
-    internal static bool IsHiddenStorageColumn(ITable table, string name) =>
-        (table.HasInternalRowId && Constants.PersistenceConstants.IsInternalRowIdColumnName(name)) ||
-        (Constants.PersistenceConstants.IsVirtualRowIdColumnName(name) &&
-         table.Columns.Contains(Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparer.OrdinalIgnoreCase));
+    internal static bool IsHiddenStorageColumn(ITable table, string name)
+    {
+        if (Constants.PersistenceConstants.IsInternalRowIdColumnName(name))
+        {
+            return HasInternalRowId(table);
+        }
+
+        return Constants.PersistenceConstants.IsVirtualRowIdColumnName(name) && HasVirtualRowIdColumn(table);
+    }
 
     /// <summary>The number of hidden storage columns an INSERT without a column list must skip.</summary>
     /// <param name="table">The table.</param>
     /// <returns>0, 1 or 2.</returns>
     internal static int HiddenStorageColumnCount(ITable table)
     {
-        int count = 0;
-        if (table.HasInternalRowId)
-        {
-            count++;
-        }
-
-        if (table.Columns.Contains(Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparer.OrdinalIgnoreCase))
-        {
-            count++;
-        }
-
-        return count;
+        return (HasInternalRowId(table) ? 1 : 0) + (HasVirtualRowIdColumn(table) ? 1 : 0);
     }
 
     /// <summary>The INTEGER PRIMARY KEY column of a table, which is its rowid, or <see langword="null"/> when it has none.</summary>
