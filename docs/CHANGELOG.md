@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `SqlDialectFactory.Create(SqlDialectKind)` maps the profile kind to the dialect formatter.
   - Tests: `DialectProfileTests` (Native/Sqlite affinity on both storages, unsupported-profile rejection,
     SQLite profile + VirtualInteger rowid, connection-string/pool selection and factory mapping).
+- **Keyless-table rowid migration helper (issue #849, spec 010 Phase 5).**
+  `db.MigrateKeylessRowIds(new RowIdMigrationOptions { AddVirtualIntegerRowId = true })` migrates pre-existing
+  keyless tables on both storage layouts: adds/backfills the persisted hidden virtual integer rowid
+  `__scdb_vrowid` (sequential `1..n`/max+1) and adds the hidden ULID `_rowid` with generated values to legacy
+  single-file keyless tables that lack it. Explicit-primary-key tables are left alone; schema and rows persist
+  across reopen; the helper is idempotent, refuses read-only databases, and returns a `RowIdMigrationReport`
+  with scanned/migrated tables and backfilled row counts. Tests: `RowIdMigrationTests` (both storages,
+  reopen, idempotence, legacy single-file schema, read-only refusal); docs updated in `docs/manual/migration.md`.
 - **Dialect and SQLite rowid selection through ADO.NET, EF Core and server configuration (issue #839, spec 010 Phase 5 wiring).**
   `ConnectionStringBuilder` and `DatabasePool` now parse/build `Dialect=` and `SqliteRowIdMode=`
   (`NativeUlid`/`VirtualInteger`); the ADO.NET `SharpCoreDBConnectionStringBuilder` exposes typed

@@ -27,6 +27,12 @@ using System.Runtime.InteropServices;
 /// Uses an in-memory cache with explicit flush to the storage provider.
 /// ✅ CRITICAL FIX: Transaction-aware cache to support proper rollback semantics.
 /// </summary>
+/// <summary>The outcome of <see cref="SingleFileTable.MigrateHiddenRowIdColumns"/>.</summary>
+internal readonly record struct SingleFileRowIdMigration(
+    bool SchemaChanged,
+    int UlidRowIdsBackfilled,
+    int VirtualRowIdsBackfilled);
+
 public sealed class SingleFileTable(string tableName, IStorageProvider storageProvider) : ITable, ITableSchemaApplicator
 {
     /// <summary>Leading WHERE keyword used when normalizing a WHERE condition for lookup.</summary>
@@ -2936,6 +2942,154 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         TableCheckConstraintNames = schema.TableCheckConstraintNames is null ? [] : [.. schema.TableCheckConstraintNames];
         ColumnCollations = schema.ColumnCollations;
         ColumnLocaleNames = schema.ColumnLocaleNames;
+    }
+
+    /// <summary>
+    /// Migrates a pre-existing keyless table to the hidden row identity columns of spec 010 (Phase 5): adds
+    /// <c>_rowid</c> (ULID) when a legacy single-file table lacks it and, when requested, appends and backfills
+    /// the persisted virtual integer rowid <c>__scdb_vrowid</c>.
+    /// </summary>
+    /// <param name="addVirtualIntegerRowId">Whether to add/backfill the virtual integer rowid mapping.</param>
+    /// <returns>What changed and how many rows received a new hidden value.</returns>
+    internal SingleFileRowIdMigration MigrateHiddenRowIdColumns(bool addVirtualIntegerRowId)
+    {
+        EnsureCacheLoaded();
+
+        bool schemaChanged = false;
+        int ulidBackfilled = 0;
+        int virtualBackfilled = 0;
+
+        lock (_tableLock)
+        {
+            bool keyless = HasInternalRowId || (PrimaryKeyIndex < 0 && PrimaryKeyColumnIndexes.Count == 0);
+            if (!keyless)
+            {
+                return default;
+            }
+
+            if (!HasInternalRowId)
+            {
+                schemaChanged = AddLegacyRowIdColumnLocked(out ulidBackfilled);
+            }
+
+            if (addVirtualIntegerRowId)
+            {
+                schemaChanged |= EnsureVirtualRowIdColumnLocked();
+                virtualBackfilled = BackfillVirtualRowIdsLocked();
+            }
+
+            if (schemaChanged)
+            {
+                _fixedWidthLayout = null;
+                RebuildPkIndex();
+            }
+
+            if (schemaChanged || ulidBackfilled > 0 || virtualBackfilled > 0)
+            {
+                _isDirty = true;
+            }
+        }
+
+        if (AutoFlush && !_isInTransaction)
+        {
+            FlushCache();
+        }
+
+        return new SingleFileRowIdMigration(schemaChanged, ulidBackfilled, virtualBackfilled);
+    }
+
+    private bool AddLegacyRowIdColumnLocked(out int backfilled)
+    {
+        bool schemaChanged = false;
+        if (Columns.FindIndex(c =>
+                c.Equals(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase)) < 0)
+        {
+            Columns.Insert(0, Constants.PersistenceConstants.InternalRowIdColumnName);
+            ColumnTypes.Insert(0, DataType.Ulid);
+            IsAuto.Insert(0, true);
+            IsNotNull.Insert(0, true);
+            DefaultValues.Insert(0, null);
+            DefaultExpressions.Insert(0, null);
+            ColumnCheckExpressions.Insert(0, null);
+            GeneratedColumnExpressions.Insert(0, null);
+            ColumnCollations.Insert(0, CollationType.Binary);
+            ColumnLocaleNames.Insert(0, null);
+            for (int i = 0; i < PrimaryKeyColumnIndexes.Count; i++)
+            {
+                PrimaryKeyColumnIndexes[i]++;
+            }
+
+            PrimaryKeyColumnIndexes.Insert(0, 0);
+            PrimaryKeyIndex = 0;
+            KeysModelled = true;
+            schemaChanged = true;
+        }
+
+        HasInternalRowId = true;
+        backfilled = 0;
+        foreach (var row in _rowCache)
+        {
+            if (!row.TryGetValue(Constants.PersistenceConstants.InternalRowIdColumnName, out var value) ||
+                value is null or DBNull)
+            {
+                row[Constants.PersistenceConstants.InternalRowIdColumnName] = Ulid.NewUlid();
+                backfilled++;
+            }
+        }
+
+        return schemaChanged;
+    }
+
+    private bool EnsureVirtualRowIdColumnLocked()
+    {
+        if (Columns.Contains(Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparer.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        Columns.Add(Constants.PersistenceConstants.VirtualRowIdColumnName);
+        ColumnTypes.Add(DataType.Long);
+        IsAuto.Add(true);
+        IsNotNull.Add(true);
+        DefaultValues.Add(null);
+        DefaultExpressions.Add(null);
+        ColumnCheckExpressions.Add(null);
+        GeneratedColumnExpressions.Add(null);
+        ColumnCollations.Add(CollationType.Binary);
+        ColumnLocaleNames.Add(null);
+        return true;
+    }
+
+    private int BackfillVirtualRowIdsLocked()
+    {
+        long next = NextVirtualRowIdLocked();
+        int backfilled = 0;
+        foreach (var row in _rowCache)
+        {
+            if (!row.TryGetValue(Constants.PersistenceConstants.VirtualRowIdColumnName, out var value) ||
+                value is null or DBNull)
+            {
+                row[Constants.PersistenceConstants.VirtualRowIdColumnName] = next++;
+                backfilled++;
+            }
+        }
+
+        return backfilled;
+    }
+
+    private long NextVirtualRowIdLocked()
+    {
+        long max = 0;
+        foreach (var row in _rowCache)
+        {
+            if (row.TryGetValue(Constants.PersistenceConstants.VirtualRowIdColumnName, out var value) &&
+                value is not null and not DBNull)
+            {
+                max = Math.Max(max, Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture));
+            }
+        }
+
+        return max + 1;
     }
 
     /// <inheritdoc />

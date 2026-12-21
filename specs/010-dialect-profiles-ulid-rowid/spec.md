@@ -2,7 +2,7 @@
 
 **Feature Branch**: `[010-dialect-profiles-ulid-rowid]`
 **Created**: 2026-12-21
-**Status**: **IN PROGRESS — Phase 1 merged (PR #840, `23f6a427`); Phase 2 foundation merged (PR #842, `3aafe9ba`) plus join rowid fix (PR #843, `24bb4df6`); ADO.NET/EF/server dialect & rowid selection implemented in `feat/ado-server-dialect`; PostgreSQL/T-SQL semantics (Phases 3–4) and the migration helper remain planned.**
+**Status**: **IN PROGRESS — Phase 1 merged (PR #840, `23f6a427`); Phase 2 foundation merged (PR #842, `3aafe9ba`) plus join rowid fix (PR #843, `24bb4df6`); ADO.NET/EF/server dialect & rowid selection merged (PR #844, `31b071af`); full `VirtualInteger` rowid SQL surface merged (PR #846, `43f0e8bf`); Phase 5 migration helper implemented (`feat/phase5-rowid-migration`, issue #849). Phases 3–4 (PostgreSQL/T-SQL profiles) tracked in issues #847/#848.**
 **Related**: issue #839 (design discussion, `@CastleSoft` notified), PR #827, PR #828, issue #788 (SQLite compatibility audit), issue #789 (ANSI audit)
 
 ## 1. Problem statement
@@ -326,6 +326,12 @@ INSERT INTO logs (message) VALUES ('from ' || ULID_TIMESTAMP(ULID()));
 
 ### Phase 5 — migration, docs and tooling
 
+- **Implemented (issue #849):** `db.MigrateKeylessRowIds(new RowIdMigrationOptions { AddVirtualIntegerRowId = true })`
+  (extension on `IDatabase`) adds/backfills the hidden persisted virtual integer rowid on pre-existing
+  keyless directory and single-file tables, and adds the hidden ULID `_rowid` to legacy single-file keyless
+  tables that predate it; explicit-primary-key tables are untouched, the operation is idempotent, persists
+  across reopen, refuses read-only databases, and returns a `RowIdMigrationReport` (scanned/migrated tables,
+  ULID/virtual rows backfilled). Tests: `RowIdMigrationTests`.
 - Migrate/backfill helper for pre-existing keyless tables (add `_rowid` ULID and, when requested, the
   persisted virtual integer mapping) on both storages; document upgrade/downgrade and canary coverage.
 - Document profile selection, rowid/ULID guidance, SQLite/PostgreSQL/T-SQL migration cookbook; update
