@@ -32,6 +32,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   database; unimplemented `Postgres`/`TSql` profiles fail closed at startup (and provider open) with a clear
   `NotSupportedException`. Tests: `ProviderDialectSelectionTests`, `ServerDialectConfigurationTests` and
   extended `DialectProfileTests`.
+- **`VirtualInteger` rowid answers as SQLite does in every clause and on every write (issue #839).**
+  With `SqliteRowIdMode.VirtualInteger`, 74 of 172 SQLite-generated cases failed on both storages; all pass now.
+  - A rowid named outside the select list is read: `ORDER BY rowid` sorted nothing, and `max(rowid)`,
+    `IN (SELECT rowid …)` and a correlated `t2.rowid = t.rowid + 1` matched no row.
+  - A rowid a statement sets is checked as SQLite checks it: a value in use is `UNIQUE constraint failed: t.rowid`
+    (an UPDATE row by row in rowid order, so `SET rowid = rowid + 1` fails and `rowid + 10` does not), a value that
+    is not an integer (or NULL in an UPDATE) is `datatype mismatch`, and `2.0` is rowid 2. Duplicate rowids were
+    stored without an error. The check runs only for a statement that names the rowid.
+  - `INSERT OR REPLACE`, `INSERT OR IGNORE` and `ON CONFLICT (rowid) DO NOTHING | DO UPDATE … WHERE …` act on the
+    row holding the rowid; they inserted a second row with it, or left the old row unchanged.
+  - The rowid resolves in a view and a CTE body (`no such column: rowid` before), and `RETURNING rowid` after an
+    UPDATE returns it.
+  - `SELECT rowid, *`, `RETURNING *` and `SELECT *` over a GROUP BY or a subquery no longer show `_rowid` or
+    `__scdb_vrowid`.
+  - Tests: `SqliteRowIdTests` (168 SQLite 3.53 cases plus reopen and schema discovery, both storages).
 - **Virtual rowid columns resolve in JOIN queries (issue #839, spec 010 Phase 1 follow-up).**
   `rowid`/`oid`/`_rowid_` (and `_rowid`) selected or filtered on either side of an inner/outer/comma join now
   read the hidden storage column on both directory and single-file tables; previously the join path read rows

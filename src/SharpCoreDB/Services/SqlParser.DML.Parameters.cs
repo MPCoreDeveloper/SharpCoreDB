@@ -125,6 +125,11 @@ public partial class SqlParser
         bool skipInternalRowId = node.Columns.Count == 0;
 
         List<string> columns;
+        if (node.Columns.Exists(Constants.PersistenceConstants.IsVirtualRowIdColumnName))
+        {
+            return false;   // a statement that sets the rowid itself: the bound path checks it for uniqueness
+        }
+
         if (node.Columns.Count > 0)
         {
             columns = node.Columns;
@@ -165,15 +170,7 @@ public partial class SqlParser
 
         // SQLite compatibility, the rule ExecuteInsert applies: last_insert_rowid reports the first INTEGER/Long column of
         // the inserted row, else it advances by one.
-        int firstIntColIdx = -1;
-        for (int i = 0; i < table.ColumnTypes.Count; i++)
-        {
-            if (table.ColumnTypes[i] is DataType.Integer or DataType.Long)
-            {
-                firstIntColIdx = i;
-                break;
-            }
-        }
+        int firstIntColIdx = LastInsertRowIdColumn(table);
 
         if (firstIntColIdx >= 0
             && row.TryGetValue(table.Columns[firstIntColIdx], out var idVal)
@@ -238,7 +235,7 @@ public partial class SqlParser
         {
             // The predicate form: the table runs its usual two-phase update (position-aware, in-place when the record
             // fits, the same constraint checks) and only the row match comes from the AST with the parameter dictionary.
-            var executor = new AstExecutor(this.tables, noEncrypt: false, parameters);
+            var executor = new AstExecutor(this.tables, noEncrypt: false, parameters) { ReadsHiddenColumns = _readsHiddenColumns };
             affected = table.UpdateAffectedCount(
                 row => executor.MatchesWhere(node.Where, row, node.TableName), updates);
         }

@@ -44,7 +44,9 @@ public partial class SqlParser
     {
         if (returningColumns.Count == 1 && returningColumns[0] == "*")
         {
-            return [.. rows.Select(r => new Dictionary<string, object>(r, StringComparer.OrdinalIgnoreCase))];
+            // `*` is the declared columns: the hidden ones (the ULID _rowid, the integer rowid) stay out, as in SELECT *.
+            return [.. rows.Select(static r => new Dictionary<string, object>(
+                r.Where(static pair => !Constants.PersistenceConstants.IsHiddenInternalColumnName(pair.Key)), StringComparer.OrdinalIgnoreCase))];
         }
 
         var items = returningColumns.ConvertAll(ReturningItem.Read);
@@ -109,7 +111,10 @@ public partial class SqlParser
             {
                 foreach (var (column, value) in row)
                 {
-                    projected[column] = value;
+                    if (!Constants.PersistenceConstants.IsHiddenInternalColumnName(column))
+                    {
+                        projected[column] = value;
+                    }
                 }
 
                 return;
