@@ -75,7 +75,7 @@ public partial class SqlParser
             throw new SqlSyntaxException($"Cannot parse SQL statement: expected an UPDATE: {sql}", sql);
         }
 
-        executor ??= new AstExecutor(this.tables, noEncrypt: false) { ReadOncePerStatement = true };
+        executor ??= new AstExecutor(this.tables, noEncrypt: false) { ReadsHiddenColumns = _readsHiddenColumns, ReadOncePerStatement = true };
         var updates = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
         var computed = new List<KeyValuePair<string, Func<Dictionary<string, object>, object?>>>();
         foreach (var (assigned, expression) in node.Assignments)
@@ -127,7 +127,7 @@ public partial class SqlParser
             throw new SqlSyntaxException($"Cannot parse SQL statement: expected a DELETE: {sql}", sql);
         }
 
-        executor ??= new AstExecutor(this.tables, noEncrypt: false) { ReadOncePerStatement = true };
+        executor ??= new AstExecutor(this.tables, noEncrypt: false) { ReadsHiddenColumns = _readsHiddenColumns, ReadOncePerStatement = true };
         var where = node.Where;
         return table.DeleteAffectedRows(row => executor.MatchesWhere(where, row, tableName));
     }
