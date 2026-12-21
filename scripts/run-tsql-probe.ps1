@@ -40,13 +40,37 @@ $sqlcmd = '/opt/mssql-tools18/bin/sqlcmd'
 function Invoke-ProbeBatch {
     param([Parameter(Mandatory)][string]$Sql)
 
+    # SET NOCOUNT ON gets its own batch: SQL Server requires CREATE VIEW/PROCEDURE/FUNCTION/TRIGGER to be the first
+    # statement in a batch, and the setup/query pair is sometimes preceded by one of those statements.
     $output = & docker exec $ContainerName $sqlcmd -S localhost -U sa -P $probeAuth -C -h -1 -W -s '|' `
-        -Q "SET NOCOUNT ON; $Sql" 2>$null
+        -Q "SET NOCOUNT ON`nGO`n$Sql" 2>$null
     if ($LASTEXITCODE -ne 0) {
         throw "sqlcmd failed (exit $LASTEXITCODE) for: $Sql"
     }
 
     return @($output | ForEach-Object { $_.TrimEnd("`r").Trim() } | Where-Object { $_ -ne '' })
+}
+
+function Join-ProbeStatements {
+    param([Parameter(Mandatory)][string[]]$Statements)
+
+    $lines = [System.Collections.Generic.List[string]]::new()
+    foreach ($statement in $Statements) {
+        $trimmed = $statement.Trim().TrimEnd(';')
+        if ($trimmed -match '^(?i:CREATE\s+(?:OR\s+ALTER\s+)?(?:VIEW|PROC(?:EDURE)?|FUNCTION|TRIGGER))\b') {
+            if ($lines.Count -gt 0 -and $lines[$lines.Count - 1] -ne 'GO') {
+                $lines.Add('GO')
+            }
+
+            $lines.Add("$trimmed;")
+            $lines.Add('GO')
+            continue
+        }
+
+        $lines.Add("$trimmed;")
+    }
+
+    return $lines -join "`n"
 }
 
 try {
@@ -88,7 +112,7 @@ try {
             }
 
             $statements += ([string]$case.query).Trim().TrimEnd(';')
-            $actual = @(Invoke-ProbeBatch -Sql ($statements -join ";`n"))
+            $actual = @(Invoke-ProbeBatch -Sql (Join-ProbeStatements -Statements $statements))
             $expected = @($case.expected | ForEach-Object { [string]$_ })
             if ($actual.Count -ne $expected.Count) {
                 $failures.Add("$name`: expected [$($expected -join ', ')], actual [$($actual -join ', ')]")
