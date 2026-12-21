@@ -99,15 +99,14 @@ public partial class DatabaseFactory(IServiceProvider services)
         DatabaseCryptoPolicyScope.Set(options.CryptoPolicy);
         try
         {
-#pragma warning disable S2083, S6549 // caller-named database directory; the factory creates/initialises this path (same contract as Database)
+            var normalizedDbPath = Path.GetFullPath(dbPath);
             if (!options.IsReadOnly && options.CryptoPolicy.UseFormatV3 &&
-                !File.Exists(Path.Combine(Path.GetFullPath(dbPath), ".crypto"))) // NOSONAR: caller's own database directory
+                !File.Exists(Path.Combine(normalizedDbPath, ".crypto")))
             {
-                Directory.CreateDirectory(dbPath); // NOSONAR: caller's own database directory
-                Services.Cryptography.CryptoMigrationRunner.WriteDirectoryBootstrap( // NOSONAR
-                    dbPath, masterPassword, options.CryptoPolicy);
+                Directory.CreateDirectory(normalizedDbPath);
+                Services.Cryptography.CryptoMigrationRunner.WriteDirectoryBootstrap(
+                    normalizedDbPath, masterPassword, options.CryptoPolicy);
             }
-#pragma warning restore S2083, S6549
 
             return new Database(services, dbPath, masterPassword, options.IsReadOnly, config);
         }

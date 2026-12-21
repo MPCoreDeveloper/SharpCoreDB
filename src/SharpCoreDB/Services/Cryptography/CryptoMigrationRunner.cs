@@ -32,9 +32,9 @@ internal static partial class CryptoMigrationRunner
         var wrap = CryptoEnvelope.CreatePasswordWrap(
             core, password, policy.WriteKdfSuite, Constants.CryptoConstants.PBKDF2_ITERATIONS, dek, "password");
         var bytes = (core with { Wraps = [wrap] }).Serialize();
-#pragma warning disable S2083 // fixed bootstrap file name inside the caller's own database directory
-        System.IO.File.WriteAllBytes(System.IO.Path.Combine(directory, ".crypto"), bytes); // NOSONAR: fixed bootstrap name in the database directory
-#pragma warning restore S2083
+        var fullDirectory = System.IO.Path.GetFullPath(directory);
+        var cryptoPath = System.IO.Path.Combine(fullDirectory, ".crypto");
+        System.IO.File.WriteAllBytes(cryptoPath, bytes);
     }
 
 }
