@@ -18,6 +18,41 @@ internal static partial class CryptoMigrationRunner
     /// <param name="policy">The crypto policy (write suite and KDF).</param>
     internal static void WriteDirectoryBootstrap(string directory, string password, CryptoPolicy policy)
     {
+        var fullDirectory = System.IO.Path.GetFullPath(directory);
+        var cryptoPath = System.IO.Path.Combine(fullDirectory, ".crypto");
+        System.IO.File.WriteAllBytes(cryptoPath, BuildDirectoryBootstrap(password, policy, directory));
+    }
+
+    /// <summary>
+    /// Creates the <c>.crypto</c> bootstrap of a new directory database if it does not exist yet. The create is
+    /// attempted with <see cref="FileMode.CreateNew"/> so no separate existence probe is needed.
+    /// </summary>
+    /// <param name="directory">The database directory.</param>
+    /// <param name="password">The master password.</param>
+    /// <param name="policy">The crypto policy (write suite and KDF).</param>
+    internal static void EnsureDirectoryBootstrap(string directory, string password, CryptoPolicy policy)
+    {
+        var fullDirectory = System.IO.Path.GetFullPath(directory);
+        System.IO.Directory.CreateDirectory(fullDirectory);
+        var cryptoPath = System.IO.Path.Combine(fullDirectory, ".crypto");
+        var bytes = BuildDirectoryBootstrap(password, policy, directory);
+        try
+        {
+            using var stream = new System.IO.FileStream(
+                cryptoPath,
+                System.IO.FileMode.CreateNew,
+                System.IO.FileAccess.Write,
+                System.IO.FileShare.None);
+            stream.Write(bytes);
+        }
+        catch (System.IO.IOException)
+        {
+            // The directory already has a crypto bootstrap; keep it.
+        }
+    }
+
+    private static byte[] BuildDirectoryBootstrap(string password, CryptoPolicy policy, string directory)
+    {
         policy.ValidateWrite(policy.WriteSuite, directory);
         var dek = RandomNumberGenerator.GetBytes(Constants.CryptoConstants.AES_KEY_SIZE);
         var core = new CryptoBootstrap
@@ -31,10 +66,6 @@ internal static partial class CryptoMigrationRunner
         };
         var wrap = CryptoEnvelope.CreatePasswordWrap(
             core, password, policy.WriteKdfSuite, Constants.CryptoConstants.PBKDF2_ITERATIONS, dek, "password");
-        var bytes = (core with { Wraps = [wrap] }).Serialize();
-        var fullDirectory = System.IO.Path.GetFullPath(directory);
-        var cryptoPath = System.IO.Path.Combine(fullDirectory, ".crypto");
-        System.IO.File.WriteAllBytes(cryptoPath, bytes);
+        return (core with { Wraps = [wrap] }).Serialize();
     }
-
 }

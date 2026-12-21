@@ -99,13 +99,10 @@ public partial class DatabaseFactory(IServiceProvider services)
         DatabaseCryptoPolicyScope.Set(options.CryptoPolicy);
         try
         {
-            var normalizedDbPath = Path.GetFullPath(dbPath);
-            if (!options.IsReadOnly && options.CryptoPolicy.UseFormatV3 &&
-                !File.Exists(Path.Combine(normalizedDbPath, ".crypto")))
+            if (!options.IsReadOnly && options.CryptoPolicy.UseFormatV3)
             {
-                Directory.CreateDirectory(normalizedDbPath);
-                Services.Cryptography.CryptoMigrationRunner.WriteDirectoryBootstrap(
-                    normalizedDbPath, masterPassword, options.CryptoPolicy);
+                Services.Cryptography.CryptoMigrationRunner.EnsureDirectoryBootstrap(
+                    dbPath, masterPassword, options.CryptoPolicy);
             }
 
             return new Database(services, dbPath, masterPassword, options.IsReadOnly, config);
