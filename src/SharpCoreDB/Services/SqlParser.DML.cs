@@ -296,6 +296,8 @@ public partial class SqlParser
         }
 
         RewriteInTable(ref sql, ref parts);
+        ResolveRowIdNames(ref sql, ref parts);
+        ResolveWhereAliases(ref sql, ref parts);
         CanonicalizeColumnNames(ref sql, ref parts);
 
         // §11 instrumentation (2026-09-16): the two uppercased word copies the dispatch switch used to need.
@@ -527,7 +529,11 @@ public partial class SqlParser
             return parenthesizedRows;
         }
 
-        // A column name in another case than the table declares is that column, as in SQLite (SqlParser.ColumnNameCase).
+        // rowid reads the INTEGER PRIMARY KEY (SqlParser.RowId), WHERE reads a select-list alias that is no column
+        // (SqlParser.WhereAliases), and a column name in another case
+        // than the table declares is that column (SqlParser.ColumnNameCase), as in SQLite.
+        ResolveRowIdNames(ref sql, ref parts);
+        ResolveWhereAliases(ref sql, ref parts);
         CanonicalizeColumnNames(ref sql, ref parts);
 
         // Issue #674: a non-SELECT statement that carries parameters goes through the parameter-object path when it is
@@ -4908,7 +4914,7 @@ public partial class SqlParser
         if (groupIdx > 0 && groupIdx + 1 < parts.Length && parts[groupIdx + 1].Equals(SqlConstants.BY, StringComparison.OrdinalIgnoreCase))
         {
             var groupText = string.Join(" ", parts, groupIdx + 2, ClauseEnd(parts, groupIdx, "HAVING", SqlConstants.ORDER, SqlConstants.LIMIT) - groupIdx - 2);
-            groupKeys = [.. SqlInPredicate.SplitTopLevelComma(groupText).Select(term => GroupKey(term.Trim(), items))];
+            groupKeys = [.. SqlInPredicate.SplitTopLevelComma(groupText).Select(term => GroupKey(term.Trim(), items, table.Columns))];
         }
 
         var groups = new List<List<Dictionary<string, object>>>();
@@ -5000,8 +5006,12 @@ public partial class SqlParser
         return parts.Length;
     }
 
-    /// <summary>A GROUP BY term: a select-list position (GROUP BY 1), a select-list alias, or an expression.</summary>
-    private static Func<Dictionary<string, object>, object?> GroupKey(string term, List<AggregateSelectItem> items)
+    /// <summary>
+    /// A GROUP BY term: a select-list position (GROUP BY 1), a select-list alias, or an expression. A name that is both a
+    /// column of the table and a select-list alias is the column, as SQLite reads it: <c>SELECT UPPER(b) AS b … GROUP BY b</c>
+    /// groups by the column b, not by UPPER(b).
+    /// </summary>
+    private static Func<Dictionary<string, object>, object?> GroupKey(string term, List<AggregateSelectItem> items, IReadOnlyList<string> columns)
     {
         if (int.TryParse(term, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var position) &&
             position >= 1 && position <= items.Count && items[position - 1].Aggregate is null)
@@ -5009,7 +5019,10 @@ public partial class SqlParser
             return items[position - 1].ValueOf!;
         }
 
-        var aliased = items.Find(i => i.Aggregate is null && i.Alias is not null && i.Alias.Equals(term.Trim('`', '"', '[', ']'), StringComparison.OrdinalIgnoreCase));
+        var name = term.Trim('`', '"', '[', ']');
+        var aliased = columns.Contains(name, StringComparer.OrdinalIgnoreCase)
+            ? null
+            : items.Find(i => i.Aggregate is null && i.Alias is not null && i.Alias.Equals(name, StringComparison.OrdinalIgnoreCase));
         return aliased is not null
             ? aliased.ValueOf!
             : AggregateSelectItem.ValueReader(term) ?? throw new InvalidOperationException($"GROUP BY term is not supported: {term}");

@@ -1685,7 +1685,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     {
         // A computed column is recomputed per matched row from the row the statement would leave: give each match its
         // own values dictionary, so a shared SET dictionary cannot carry one row's computed value into the next.
-        if (GeneratedColumnExpressions.Count > 0)
+        if (GeneratedColumnEvaluator.AnyGenerated(GeneratedColumnExpressions))
         {
             for (int i = 0; i < matched.Count; i++)
             {
@@ -2623,7 +2623,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
         // Computed columns (`GENERATED ALWAYS AS (expr)`) are evaluated over the row the statement leaves — after
         // defaults and auto keys — so an expression can read them.
-        if (GeneratedColumnExpressions.Count > 0)
+        if (GeneratedColumnEvaluator.AnyGenerated(GeneratedColumnExpressions))
         {
             GeneratedColumnEvaluator.Apply(Columns, GeneratedColumnExpressions, ColumnTypes, row);
         }
@@ -2635,7 +2635,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// </summary>
     private Dictionary<string, object> WithGeneratedColumns(Dictionary<string, object> row, Dictionary<string, object> updates)
     {
-        if (GeneratedColumnExpressions.Count == 0)
+        if (!GeneratedColumnEvaluator.AnyGenerated(GeneratedColumnExpressions))
         {
             return updates;
         }

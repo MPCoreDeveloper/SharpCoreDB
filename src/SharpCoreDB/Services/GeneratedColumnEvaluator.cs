@@ -17,6 +17,17 @@ using System.Collections.Generic;
 internal static class GeneratedColumnEvaluator
 {
     /// <summary>
+    /// Whether any column has a generated expression. The list carries one entry per column, null for a plain column,
+    /// so its length says nothing: every table created through SQL, loaded from disk or built with <c>AddColumn</c>
+    /// has one entry per column, and a length test sent every UPDATE of such a table through the per-row copy and
+    /// evaluation that only computed columns need.
+    /// </summary>
+    /// <param name="expressions">The generated expressions, one per column (null = plain column).</param>
+    /// <returns><see langword="true"/> when at least one column is computed.</returns>
+    internal static bool AnyGenerated(List<string?> expressions) =>
+        expressions.Exists(static expression => !string.IsNullOrWhiteSpace(expression));
+
+    /// <summary>
     /// Computes every generated column of <paramref name="columns"/> into <paramref name="row"/>.
     /// </summary>
     /// <param name="columns">The table's column names.</param>

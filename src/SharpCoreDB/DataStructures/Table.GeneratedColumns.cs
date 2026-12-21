@@ -19,7 +19,7 @@ public partial class Table
     /// <param name="row">The row about to be stored.</param>
     private void ApplyGeneratedColumns(Dictionary<string, object> row)
     {
-        if (this.GeneratedColumnExpressions.Count > 0)
+        if (GeneratedColumnEvaluator.AnyGenerated(this.GeneratedColumnExpressions))
         {
             GeneratedColumnEvaluator.Apply(this.Columns, this.GeneratedColumnExpressions, this.ColumnTypes, row);
         }
@@ -34,7 +34,7 @@ public partial class Table
     /// <returns>The values to apply, including each computed column.</returns>
     private Dictionary<string, object> WithGeneratedColumns(Dictionary<string, object> row, Dictionary<string, object> updates)
     {
-        if (this.GeneratedColumnExpressions.Count == 0)
+        if (!GeneratedColumnEvaluator.AnyGenerated(this.GeneratedColumnExpressions))
         {
             return updates;
         }
