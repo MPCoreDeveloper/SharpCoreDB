@@ -673,6 +673,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     public SharpCoreDB.DataStructures.PreparedStatement Prepare(string sql)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
+        sql = SqlComments.Strip(sql);
 
         if (!_preparedPlans.TryGetValue(sql, out var plan))
         {
@@ -733,6 +734,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     [Obsolete("SingleFileDatabase.ExecuteQuery routes DML/SELECT through SqlParser. DDL (CREATE/DROP TABLE) uses a regex path with full compatibility for standard syntax. For advanced DDL features (STORAGE mode, complex indexes), prefer the directory-mode Database class.")]
     public List<Dictionary<string, object>> ExecuteQuery(string sql, Dictionary<string, object?>? parameters = null)
     {
+        // A comment is whitespace (SqlComments); a statement that is nothing but comments returns no rows.
+        sql = SqlComments.Strip(sql);
+        if (sql is { Length: 0 })
+        {
+            return [];
+        }
+
         if (IsBatchLogEnabled())
         {
             WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] ExecuteQuery: {sql.Substring(0, Math.Min(100, sql.Length))}\n");
@@ -1329,6 +1337,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     public void ExecuteSQL(string sql, Dictionary<string, object?> parameters)
     {
+        // A comment is whitespace (SqlComments): the readers below never see one.
+        sql = SqlComments.Strip(sql);
+        if (sql is { Length: 0 })
+        {
+            return;
+        }
+
         // Transaction statements (BEGIN / START TRANSACTION / COMMIT / ROLLBACK) drive the transaction engine directly:
         // they are not DDL/DML, and routing them through the parser ended in "Unsupported SQL statement: BEGIN".
         if (SqlTransactionStatement.TryExecute(sql, this))
