@@ -374,6 +374,20 @@ internal static class SqlDateTimeFunctions
             month = a.Month;
         }
 
+        var from = WalkBackToReach(a, b, step, ref years, ref months, year, month);
+        var rest = step < 0 ? a - from : from - a;
+        double seconds = rest.Seconds + (rest.Milliseconds / 1000.0);
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"{(step < 0 ? '+' : '-')}{years:D4}-{months:D2}-{rest.Days:D2} {rest.Hours:D2}:{rest.Minutes:D2}:{seconds:00.000}");
+    }
+
+    /// <summary>
+    /// Steps the month counted from back, one at a time, while the date it gives (B's day and time on that month) has
+    /// overshot A: each step takes one month off the difference. Returns the date reached.
+    /// </summary>
+    private static DateTime WalkBackToReach(DateTime a, DateTime b, int step, ref int years, ref int months, int year, int month)
+    {
         var from = OnMonth(b, year, month);
         while (step < 0 ? a < from : a > from)
         {
@@ -393,11 +407,7 @@ internal static class SqlDateTimeFunctions
             from = OnMonth(b, year, month);
         }
 
-        var rest = step < 0 ? a - from : from - a;
-        double seconds = rest.Seconds + (rest.Milliseconds / 1000.0);
-        return string.Create(
-            CultureInfo.InvariantCulture,
-            $"{(step < 0 ? '+' : '-')}{years:D4}-{months:D2}-{rest.Days:D2} {rest.Hours:D2}:{rest.Minutes:D2}:{seconds:00.000}");
+        return from;
     }
 
     /// <summary><paramref name="value"/>'s day of the month and time of day, on another year and month.</summary>

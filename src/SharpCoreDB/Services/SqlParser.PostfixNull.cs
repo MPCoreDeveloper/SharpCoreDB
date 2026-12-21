@@ -80,9 +80,13 @@ public partial class SqlParser
         var word = sql.AsSpan(token.Start, token.End - token.Start);
         if (word.Equals("ISNULL", StringComparison.OrdinalIgnoreCase) || word.Equals("NOTNULL", StringComparison.OrdinalIgnoreCase))
         {
-            return EndsExpression(sql, 0, token.Start)
-                ? (token.Start, word[0] is 'I' or 'i' ? "IS NULL" : "IS NOT NULL")
-                : null;
+            if (!EndsExpression(sql, 0, token.Start))
+            {
+                return null;
+            }
+
+            var test = word[0] is 'I' or 'i' ? "IS NULL" : "IS NOT NULL";
+            return (token.Start, test);
         }
 
         return word.Equals("NULL", StringComparison.OrdinalIgnoreCase) &&

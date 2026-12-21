@@ -2942,7 +2942,7 @@ internal static class SqlScalarExpression
                 "-" => IntegerDifference(li, ri),
                 "*" => IntegerProduct(li, ri),
                 "/" => ri == 0 ? null : IntegerQuotient(li, ri),
-                "%" => ri == 0 ? null : (ri == -1 ? 0L : li % ri),
+                "%" => ri == 0 ? null : IntegerRemainder(li, ri),
                 _ => null,
             };
         }
@@ -2983,6 +2983,9 @@ internal static class SqlScalarExpression
         long high = Math.BigMul(left, right, out long low);
         return high != (low >> 63) ? (double)left * right : (object)low;
     }
+
+    /// <summary>SQLite's integer <c>%</c>: any value modulo -1 is 0 (the smallest integer modulo -1 overflowed).</summary>
+    private static long IntegerRemainder(long left, long right) => right == -1 ? 0L : left % right;
 
     /// <summary>SQLite's integer <c>/</c>: the one quotient past the range, the smallest integer over -1, is a REAL.</summary>
     private static object IntegerQuotient(long left, long right) =>

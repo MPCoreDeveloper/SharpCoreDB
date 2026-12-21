@@ -102,7 +102,7 @@ public partial class SqlParser
         foreach (var source in FromSources(sql))
         {
             bool known = source.Name is { } name
-                ? AddSourceColumns(name.Quote == '\0' ? sql[name.Start..name.End] : Unquote(sql, name), tables, ctes, columns)
+                ? AddSourceColumns(TokenName(sql, name), tables, ctes, columns)
                 : AddDerivedColumns(sql, source.Open, tables, ctes, columns);
             if (!known)
             {
@@ -204,12 +204,11 @@ public partial class SqlParser
             }
 
             var word = select.AsSpan(token.Start, token.End - token.Start);
-            if (start < 0)
-            {
-                start = token.End;
-            }
-            else if (token.Start == NextSignificant(select, start) &&
-                     (word.Equals("DISTINCT", StringComparison.OrdinalIgnoreCase) || word.Equals("ALL", StringComparison.OrdinalIgnoreCase)))
+
+            // The list starts after SELECT, and after a DISTINCT or ALL that follows it directly.
+            if (start < 0 ||
+                (token.Start == NextSignificant(select, start) &&
+                 (word.Equals("DISTINCT", StringComparison.OrdinalIgnoreCase) || word.Equals("ALL", StringComparison.OrdinalIgnoreCase))))
             {
                 start = token.End;
             }
@@ -422,6 +421,10 @@ public partial class SqlParser
 
         return scope;
     }
+
+    /// <summary>The name a token spells: its text, or for a quoted name the name without its quotes.</summary>
+    private static string TokenName(string sql, IdentifierToken token) =>
+        token.Quote == '\0' ? sql[token.Start..token.End] : Unquote(sql, token);
 
     /// <summary>The name a plain or qualified column, or a quoted name, is known by; other text is its own name.</summary>
     private static string NameText(string text)

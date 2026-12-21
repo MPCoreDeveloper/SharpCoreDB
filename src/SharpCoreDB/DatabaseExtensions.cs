@@ -1894,8 +1894,15 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     /// <summary>Whether a column definition's second word starts a constraint, so the column has no declared type.</summary>
     private static bool IsColumnConstraintWord(string word) =>
-        word.ToUpperInvariant() is "PRIMARY" or "NOT" or "NULL" or "DEFAULT" or "UNIQUE" or "CHECK" or "REFERENCES" or
-            "COLLATE" or "CONSTRAINT" or "GENERATED" or "AS";
+        ColumnConstraintWords.Contains(word);
+
+    /// <summary>The words that start a column constraint.</summary>
+    private static readonly System.Collections.Frozen.FrozenSet<string> ColumnConstraintWords = System.Collections.Frozen.FrozenSet.Create(
+        StringComparer.OrdinalIgnoreCase,
+        "PRIMARY", "NOT", "NULL", "DEFAULT", UniqueKeyword, "CHECK", "REFERENCES", "COLLATE", "CONSTRAINT", "GENERATED", "AS");
+
+    /// <summary>The UNIQUE keyword, a constraint word of a column definition.</summary>
+    private const string UniqueKeyword = "UNIQUE";
 
     private static CollationType ParseDeclaredCollation(string upperColumnDefinition)
     {
