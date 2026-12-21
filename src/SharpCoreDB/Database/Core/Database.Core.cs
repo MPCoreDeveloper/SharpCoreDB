@@ -527,6 +527,14 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
                 {
                     table.IsAuto.Add(false);
                 }
+                while (table.AutoIncrementSeeds.Count < table.Columns.Count)
+                {
+                    table.AutoIncrementSeeds.Add(1);
+                }
+                while (table.AutoIncrementSteps.Count < table.Columns.Count)
+                {
+                    table.AutoIncrementSteps.Add(1);
+                }
                 while (table.IsNotNull.Count < table.Columns.Count)
                 {
                     table.IsNotNull.Add(false);
@@ -657,6 +665,8 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
             DataFile = ToPersistedDataFile(t.DataFile),
             StorageMode = t.StorageMode,
             IsAuto = t.IsAuto,
+            AutoIncrementSeeds = t.AutoIncrementSeeds,
+            AutoIncrementSteps = t.AutoIncrementSteps,
             IsNotNull = t.IsNotNull,
             DefaultValues = t.DefaultValues,
             DefaultExpressions = t.DefaultExpressions,

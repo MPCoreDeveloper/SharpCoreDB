@@ -91,6 +91,8 @@ internal static class CatalogSnapshot
 
             // Table-level CHECK constraints belong to the storage layout, not to the parser: carried through verbatim.
             TableChecks = loaded?.TableChecks,
+            TableIdentitySeeds = loaded?.TableIdentitySeeds,
+            TableIdentitySteps = loaded?.TableIdentitySteps,
         };
     }
 

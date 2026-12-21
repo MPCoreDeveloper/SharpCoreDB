@@ -72,6 +72,7 @@ public sealed class DatabaseService(
         Dictionary<string, object?> parameters,
         ServerCallContext context)
     {
+        using var dialectScope = session.PushDialect();
         var gate = session.DatabaseInstance.TransactionGate;
 
         if (session.HasActiveTransaction)
@@ -282,6 +283,15 @@ public sealed class DatabaseService(
             }
 
             var tenantId = _authService.GetUserTenantId(request.UserName ?? string.Empty) ?? "default";
+            SqlDialectKind? requestedDialect;
+            try
+            {
+                requestedDialect = SessionDialectSelection.FromProperties(request.ConnectionProperties);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new RpcException(new Status(StatusCode.InvalidArgument, ex.Message));
+            }
 
             // Create session with authenticated role
             var session = await _sessionManager.CreateSessionAsync(
@@ -292,7 +302,8 @@ public sealed class DatabaseService(
                 tenantId,
                 principal: null,
                 cancellationToken: context.CancellationToken,
-                sessionId: sessionId).ConfigureAwait(false);
+                sessionId: sessionId,
+                dialect: requestedDialect).ConfigureAwait(false);
 
             EmitConnectEvent(
                 requestedUser,
@@ -433,6 +444,7 @@ public sealed class DatabaseService(
             .EnsureRequestQuotaAsync(session.TenantId, method, cancellationToken: context.CancellationToken)
             .ConfigureAwait(false);
 
+        using var dialectScope = session.PushDialect();
         await using var connection = await session.DatabaseInstance.GetConnectionAsync(context.CancellationToken).ConfigureAwait(false);
 
         var totalBytesReceived = 128 + (request.Sql?.Length ?? 0);

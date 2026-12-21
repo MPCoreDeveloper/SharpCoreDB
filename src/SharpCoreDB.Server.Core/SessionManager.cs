@@ -62,7 +62,8 @@ public sealed class SessionManager(
         string tenantId = "default",
         System.Security.Claims.ClaimsPrincipal? principal = null,
         CancellationToken cancellationToken = default,
-        string? sessionId = null)
+        string? sessionId = null,
+        SqlDialectKind? dialect = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
 
@@ -71,6 +72,9 @@ public sealed class SessionManager(
         {
             throw new ArgumentException($"Database '{databaseName}' not found", nameof(databaseName));
         }
+
+        SqlDialectKind sessionDialect = dialect ?? database.Configuration.Dialect;
+        SharpCoreDB.Services.DialectProfile.EnsureImplemented(sessionDialect);
 
         // Enforce JWT claims scope if principal is provided
         if (principal is not null && role != DatabaseRole.Admin)
@@ -149,7 +153,7 @@ public sealed class SessionManager(
         var newSessionId = string.IsNullOrWhiteSpace(sessionId)
             ? Guid.NewGuid().ToString()
             : sessionId;
-        var session = new ClientSession(newSessionId, database, userName, clientAddress, DateTimeOffset.UtcNow, role, tenantId);
+        var session = new ClientSession(newSessionId, database, userName, clientAddress, DateTimeOffset.UtcNow, role, tenantId, sessionDialect);
 
         if (!_sessions.TryAdd(newSessionId, session))
         {
@@ -334,12 +338,19 @@ public sealed class ClientSession(
     string clientAddress,
     DateTimeOffset createdAt,
     DatabaseRole role = DatabaseRole.Reader,
-    string tenantId = "default")
+    string tenantId = "default",
+    SqlDialectKind? dialect = null)
 {
     /// <summary>
     /// Gets the unique session identifier.
     /// </summary>
     public string SessionId { get; } = sessionId;
+
+    /// <summary>Gets the SQL dialect profile selected for this session (database default unless overridden).</summary>
+    public SqlDialectKind Dialect { get; } = dialect ?? databaseInstance.Configuration.Dialect;
+
+    /// <summary>Pushes this session's dialect (and session key for T-SQL variables) for the current statement.</summary>
+    public IDisposable PushDialect() => SharpCoreDB.Services.DialectContext.Push(Dialect, SessionId);
 
     /// <summary>
     /// Gets the target database instance.

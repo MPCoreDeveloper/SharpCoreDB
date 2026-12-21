@@ -101,7 +101,7 @@ public partial class Database
         return sql.Length == 0
             || SqlTransactionStatement.TryExecute(sql, this)
             || SqlMergeStatement.TryExecute(sql, this)
-            || (config?.SqlDialect == SqlDialectKind.TSql &&
+            || (SharpCoreDB.Services.DialectContext.Effective(config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql &&
                 GetSharedSqlParser().TryExecuteTsqlDeclaration(sql, wal: null));
     }
 
@@ -136,7 +136,7 @@ public partial class Database
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
 
-        if (config?.SqlDialect == SqlDialectKind.TSql && TsqlBatchSplitter.TrySplit(sql, out var batches))
+        if (SharpCoreDB.Services.DialectContext.Effective(config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql && TsqlBatchSplitter.TrySplit(sql, out var batches))
         {
             foreach (var batch in batches)
             {
@@ -231,7 +231,7 @@ public partial class Database
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
         ArgumentNullException.ThrowIfNull(parameters);
 
-        if (config?.SqlDialect == SqlDialectKind.TSql && TsqlBatchSplitter.TrySplit(sql, out var batches))
+        if (SharpCoreDB.Services.DialectContext.Effective(config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql && TsqlBatchSplitter.TrySplit(sql, out var batches))
         {
             foreach (var batch in batches)
             {
@@ -328,7 +328,7 @@ public partial class Database
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
 
-        if (config?.SqlDialect == SqlDialectKind.TSql && TsqlBatchSplitter.TrySplit(sql, out var batches))
+        if (SharpCoreDB.Services.DialectContext.Effective(config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql && TsqlBatchSplitter.TrySplit(sql, out var batches))
         {
             foreach (var batch in batches)
             {
@@ -412,7 +412,7 @@ public partial class Database
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
         ArgumentNullException.ThrowIfNull(parameters);
 
-        if (config?.SqlDialect == SqlDialectKind.TSql && TsqlBatchSplitter.TrySplit(sql, out var batches))
+        if (SharpCoreDB.Services.DialectContext.Effective(config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql && TsqlBatchSplitter.TrySplit(sql, out var batches))
         {
             foreach (var batch in batches)
             {

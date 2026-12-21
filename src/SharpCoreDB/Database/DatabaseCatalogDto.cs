@@ -94,6 +94,12 @@ public sealed class DatabaseCatalogDto
     /// </para>
     /// </summary>
     public Dictionary<string, long>? TableAutoIncrement { get; set; }
+
+    /// <summary>Gets or sets the identity/auto-increment seeds per table, keyed by table name.</summary>
+    public Dictionary<string, List<long>>? TableIdentitySeeds { get; set; }
+
+    /// <summary>Gets or sets the identity/auto-increment steps per table, keyed by table name.</summary>
+    public Dictionary<string, List<long>>? TableIdentitySteps { get; set; }
 }
 
 /// <summary>

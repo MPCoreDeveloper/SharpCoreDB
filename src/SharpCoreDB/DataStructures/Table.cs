@@ -109,6 +109,12 @@ public partial class Table : ITable, IDisposable
     /// </summary>
     public List<bool> IsAuto { get; set; } = [];
 
+    /// <summary>Gets or sets the identity/auto-increment seed per column (parallel to <see cref="Columns"/>).</summary>
+    public List<long> AutoIncrementSeeds { get; set; } = [];
+
+    /// <summary>Gets or sets the identity/auto-increment step per column (parallel to <see cref="Columns"/>).</summary>
+    public List<long> AutoIncrementSteps { get; set; } = [];
+
     /// <summary>
     /// Gets or sets which columns are NOT NULL.
     /// </summary>
@@ -479,6 +485,8 @@ public partial class Table : ITable, IDisposable
         DefaultExpressions = schema.DefaultExpressions;
         ColumnCheckExpressions = schema.ColumnCheckExpressions;
         GeneratedColumnExpressions = schema.GeneratedColumnExpressions is null ? [] : [.. schema.GeneratedColumnExpressions];
+        AutoIncrementSeeds = schema.AutoIncrementSeeds is null ? [] : [.. schema.AutoIncrementSeeds];
+        AutoIncrementSteps = schema.AutoIncrementSteps is null ? [] : [.. schema.AutoIncrementSteps];
         TableCheckConstraints = schema.TableCheckConstraints;
         TableCheckConstraintNames = schema.TableCheckConstraintNames is null ? [] : [.. schema.TableCheckConstraintNames];
         ColumnCollations = schema.ColumnCollations;
@@ -524,6 +532,8 @@ public partial class Table : ITable, IDisposable
         Columns.Add(columnDef.Name);
         ColumnTypes.Add(columnType);
         IsAuto.Add(columnDef.IsAutoIncrement);
+        AutoIncrementSeeds.Add(1);
+        AutoIncrementSteps.Add(1);
         IsNotNull.Add(columnDef.IsNotNull);
         DefaultValues.Add(columnDef.DefaultValue);
         DefaultExpressions.Add(columnDef.DefaultExpression);
@@ -570,6 +580,8 @@ public partial class Table : ITable, IDisposable
         Columns.RemoveAt(idx);
         ColumnTypes.RemoveAt(idx);
         if (idx < IsAuto.Count) IsAuto.RemoveAt(idx);
+        if (idx < AutoIncrementSeeds.Count) AutoIncrementSeeds.RemoveAt(idx);
+        if (idx < AutoIncrementSteps.Count) AutoIncrementSteps.RemoveAt(idx);
         if (idx < IsNotNull.Count) IsNotNull.RemoveAt(idx);
         if (idx < DefaultValues.Count) DefaultValues.RemoveAt(idx);
         if (idx < DefaultExpressions.Count) DefaultExpressions.RemoveAt(idx);

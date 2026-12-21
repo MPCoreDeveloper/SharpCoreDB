@@ -75,5 +75,23 @@
     ],
     "query": "SELECT table_name FROM INFORMATION_SCHEMA.TABLES WHERE table_name = 'probe_info'",
     "expected": ["probe_info"]
+  },
+  {
+    "name": "identity_seed_step",
+    "setup": [
+      "CREATE TABLE [probe_ident_step] ([id] INTEGER IDENTITY(10,5) PRIMARY KEY, [name] TEXT)",
+      "INSERT INTO [probe_ident_step] ([name]) VALUES ('a'), ('b')"
+    ],
+    "query": "SELECT [id], [name] FROM [probe_ident_step] ORDER BY [id]",
+    "expected": ["10|a", "15|b"]
+  },
+  {
+    "name": "sys_views",
+    "setup": [
+      "CREATE TABLE [probe_view_src] ([id] INTEGER)",
+      "CREATE VIEW [probe_view] AS SELECT [id] FROM [probe_view_src]"
+    ],
+    "query": "SELECT name FROM sys.views WHERE name = 'probe_view'",
+    "expected": ["probe_view"]
   }
 ]

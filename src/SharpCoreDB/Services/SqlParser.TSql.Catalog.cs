@@ -10,8 +10,11 @@ using System.Text.RegularExpressions;
 /// <summary>SqlParser partial: T-SQL UPDATE ... FROM helpers and sys.* catalog rewrites.</summary>
 public partial class SqlParser
 {
+    private const string TsqlEmptyCatalog = "SELECT NULL AS name WHERE 1 = 0";
+    private const string TsqlUnionAll = " UNION ALL ";
+
     private static readonly Regex TsqlSysCatalogPattern = new(
-        @"\bFROM\s+(?:\[sys\]|sys)\s*\.\s*(?<view>\[tables\]|tables|\[columns\]|columns|\[objects\]|objects|\[schemas\]|schemas|\[databases\]|databases|\[types\]|types)",
+        @"\bFROM\s+(?:\[sys\]|sys)\s*\.\s*(?<view>\[tables\]|tables|\[columns\]|columns|\[objects\]|objects|\[views\]|views|\[indexes\]|indexes|\[procedures\]|procedures|\[schemas\]|schemas|\[databases\]|databases|\[types\]|types)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
 
@@ -132,16 +135,19 @@ public partial class SqlParser
 
     private string BuildTsqlCatalogQuery(string view) => view switch
     {
-        "tables" => BuildTsqlObjectRows(includeColumns: false),
-        "objects" => BuildTsqlObjectRows(includeColumns: false),
-        "columns" => BuildTsqlObjectRows(includeColumns: true),
-        "schemas" => "SELECT 'dbo' AS name UNION ALL SELECT 'sys' AS name UNION ALL SELECT 'INFORMATION_SCHEMA' AS name",
-        "databases" => "SELECT 'master' AS name UNION ALL SELECT 'SharpCoreDB' AS name",
-        "types" => "SELECT 'int' AS name, 56 AS system_type_id UNION ALL SELECT 'bigint' AS name, 127 AS system_type_id UNION ALL SELECT 'nvarchar' AS name, 231 AS system_type_id UNION ALL SELECT 'datetime' AS name, 61 AS system_type_id UNION ALL SELECT 'bit' AS name, 104 AS system_type_id UNION ALL SELECT 'float' AS name, 62 AS system_type_id",
-        _ => "SELECT NULL AS name WHERE 1 = 0",
+        "tables" => BuildTsqlObjectRows(includeColumns: false, includeViews: false),
+        "objects" => BuildTsqlObjectRows(includeColumns: false, includeViews: true),
+        "columns" => BuildTsqlObjectRows(includeColumns: true, includeViews: false),
+        "views" => BuildTsqlViewRows(),
+        "indexes" => BuildTsqlIndexRows(),
+        "procedures" => BuildTsqlProcedureRows(),
+        "schemas" => "SELECT 1 AS schema_id, 'dbo' AS name UNION ALL SELECT 4 AS schema_id, 'sys' AS name UNION ALL SELECT 3 AS schema_id, 'INFORMATION_SCHEMA' AS name",
+        "databases" => "SELECT 1 AS database_id, 'master' AS name UNION ALL SELECT 2 AS database_id, 'SharpCoreDB' AS name",
+        "types" => "SELECT 'int' AS name, 56 AS system_type_id UNION ALL SELECT 'bigint' AS name, 127 AS system_type_id UNION ALL SELECT 'nvarchar' AS name, 231 AS system_type_id UNION ALL SELECT 'datetime' AS name, 61 AS system_type_id UNION ALL SELECT 'bit' AS name, 104 AS system_type_id UNION ALL SELECT 'float' AS name, 62 AS system_type_id UNION ALL SELECT 'decimal' AS name, 106 AS system_type_id UNION ALL SELECT 'uniqueidentifier' AS name, 36 AS system_type_id UNION ALL SELECT 'varbinary' AS name, 165 AS system_type_id",
+        _ => TsqlEmptyCatalog,
     };
 
-    private string BuildTsqlObjectRows(bool includeColumns)
+    private string BuildTsqlObjectRows(bool includeColumns, bool includeViews)
     {
         var rows = new List<string>();
         int objectId = 1;
@@ -161,10 +167,123 @@ public partial class SqlParser
             objectId++;
         }
 
+        if (includeViews)
+        {
+            foreach (var view in GetRegisteredViews())
+            {
+                rows.Add(
+                    $"SELECT {ParameterBinder.FormatParameter(view.Name)} AS name, {objectId} AS object_id, " +
+                    "1 AS schema_id, 'dbo' AS schema_name, 'V' AS type, 'VIEW' AS type_desc, 0 AS is_ms_shipped");
+                objectId++;
+            }
+        }
+
         return rows.Count == 0
-            ? "SELECT NULL AS name WHERE 1 = 0"
-            : string.Join(" UNION ALL ", rows);
+            ? TsqlEmptyCatalog
+            : string.Join(TsqlUnionAll, rows);
     }
+
+    private string BuildTsqlViewRows()
+    {
+        var rows = new List<string>();
+        int objectId = tables.Count + 1;
+        foreach (var view in GetRegisteredViews())
+        {
+            rows.Add(
+                $"SELECT {ParameterBinder.FormatParameter(view.Name)} AS name, {objectId} AS object_id, " +
+                "1 AS schema_id, 'dbo' AS schema_name, 'V' AS type, 'VIEW' AS type_desc, 0 AS is_ms_shipped");
+            objectId++;
+        }
+
+        return rows.Count == 0 ? TsqlEmptyCatalog : string.Join(TsqlUnionAll, rows);
+    }
+
+    private string BuildTsqlIndexRows()
+    {
+        var rows = new List<string>();
+        int objectId = 1;
+        foreach (var pair in tables)
+        {
+            int indexId = 1;
+            foreach (var index in pair.Value.RegisteredIndexDefinitions)
+            {
+                rows.Add(
+                    $"SELECT {ParameterBinder.FormatParameter(index.Name)} AS name, {objectId} AS object_id, " +
+                    $"{indexId} AS index_id, {ParameterBinder.FormatParameter(index.Kind ?? "HASH")} AS type_desc, " +
+                    $"{(index.IsUnique ? 1 : 0)} AS is_unique, {ParameterBinder.FormatParameter(pair.Key)} AS table_name");
+                indexId++;
+            }
+
+            objectId++;
+        }
+
+        return rows.Count == 0 ? TsqlEmptyCatalog : string.Join(TsqlUnionAll, rows);
+    }
+
+    private string BuildTsqlProcedureRows()
+    {
+        var rows = new List<string>();
+        int objectId = tables.Count + GetRegisteredViews().Count + 1;
+        foreach (var procedure in GetRegisteredProcedures())
+        {
+            rows.Add(
+                $"SELECT {ParameterBinder.FormatParameter(procedure.Name)} AS name, {objectId} AS object_id, " +
+                "1 AS schema_id, 'dbo' AS schema_name, 'P' AS type, 'SQL_STORED_PROCEDURE' AS type_desc, 0 AS is_ms_shipped");
+            objectId++;
+        }
+
+        return rows.Count == 0 ? TsqlEmptyCatalog : string.Join(TsqlUnionAll, rows);
+    }
+
+    /// <summary>Resolves a table/view/procedure name to the deterministic T-SQL object id used by sys.*.</summary>
+    internal int? GetTsqlObjectId(string name)
+    {
+        string normalized = UnquoteTsqlIdentifier(name);
+        int dot = normalized.LastIndexOf('.');
+        if (dot >= 0)
+        {
+            normalized = UnquoteTsqlIdentifier(normalized[(dot + 1)..]);
+        }
+
+        int id = 1;
+        foreach (var pair in tables)
+        {
+            if (pair.Key.Equals(normalized, StringComparison.OrdinalIgnoreCase))
+            {
+                return id;
+            }
+
+            id++;
+        }
+
+        foreach (var view in GetRegisteredViews())
+        {
+            if (view.Name.Equals(normalized, StringComparison.OrdinalIgnoreCase))
+            {
+                return id;
+            }
+
+            id++;
+        }
+
+        foreach (var procedure in GetRegisteredProcedures())
+        {
+            if (procedure.Name.Equals(normalized, StringComparison.OrdinalIgnoreCase))
+            {
+                return id;
+            }
+
+            id++;
+        }
+
+        return null;
+    }
+
+    /// <summary>The current database name exposed to T-SQL <c>DB_NAME()</c>.</summary>
+    internal string GetTsqlDatabaseName() =>
+        string.IsNullOrWhiteSpace(dbPath)
+            ? "SharpCoreDB"
+            : Path.GetFileNameWithoutExtension(dbPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
 
     private static void AddTsqlColumnRows(List<string> rows, string tableName, Interfaces.ITable table, int objectId)
     {
@@ -179,10 +298,12 @@ public partial class SqlParser
 
             columnId++;
             string typeName = TsqlTypeName(i < table.ColumnTypes.Count ? table.ColumnTypes[i] : DataType.String);
+            bool isIdentity = i < table.IsAuto.Count && table.IsAuto[i];
             rows.Add(
                 $"SELECT {ParameterBinder.FormatParameter(columnName)} AS name, {objectId} AS object_id, " +
                 $"{columnId} AS column_id, {ParameterBinder.FormatParameter(typeName)} AS data_type, " +
-                $"1 AS is_nullable, {ParameterBinder.FormatParameter(tableName)} AS table_name");
+                $"1 AS is_nullable, {(isIdentity ? 1 : 0)} AS is_identity, " +
+                $"{ParameterBinder.FormatParameter(tableName)} AS table_name");
         }
     }
 

@@ -142,6 +142,42 @@ internal sealed class SingleFileCatalog
         this._document.TableAutoIncrement[tableName] = lastUsed;
     }
 
+    /// <summary>Gets the persisted identity seeds for a table, or empty when it uses the defaults.</summary>
+    internal List<long> GetTableIdentitySeeds(string tableName) =>
+        this._document.TableIdentitySeeds is { } seeds && seeds.TryGetValue(tableName, out var values) ? values : [];
+
+    /// <summary>Gets the persisted identity steps for a table, or empty when it uses the defaults.</summary>
+    internal List<long> GetTableIdentitySteps(string tableName) =>
+        this._document.TableIdentitySteps is { } steps && steps.TryGetValue(tableName, out var values) ? values : [];
+
+    /// <summary>Persists non-default identity seed/step lists for a table.</summary>
+    internal void SetTableIdentity(string tableName, IReadOnlyList<long> seeds, IReadOnlyList<long> steps)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+        bool nonDefaultSeeds = seeds.Any(static value => value != 1);
+        bool nonDefaultSteps = steps.Any(static value => value != 1);
+
+        if (!nonDefaultSeeds && !nonDefaultSteps)
+        {
+            if (this._document.TableIdentitySeeds is { } existingSeeds && existingSeeds.Remove(tableName) && existingSeeds.Count == 0)
+            {
+                this._document.TableIdentitySeeds = null;
+            }
+
+            if (this._document.TableIdentitySteps is { } existingSteps && existingSteps.Remove(tableName) && existingSteps.Count == 0)
+            {
+                this._document.TableIdentitySteps = null;
+            }
+
+            return;
+        }
+
+        this._document.TableIdentitySeeds ??= new Dictionary<string, List<long>>(StringComparer.OrdinalIgnoreCase);
+        this._document.TableIdentitySteps ??= new Dictionary<string, List<long>>(StringComparer.OrdinalIgnoreCase);
+        this._document.TableIdentitySeeds[tableName] = [.. seeds];
+        this._document.TableIdentitySteps[tableName] = [.. steps];
+    }
+
     /// <summary>
     /// Gets the table-level CHECK expressions persisted for a table.
     /// </summary>
@@ -258,6 +294,16 @@ internal sealed class SingleFileCatalog
         {
             this._document.TableAutoIncrement = null;
         }
+
+        if (this._document.TableIdentitySeeds is { } seeds && seeds.Remove(tableName) && seeds.Count == 0)
+        {
+            this._document.TableIdentitySeeds = null;
+        }
+
+        if (this._document.TableIdentitySteps is { } steps && steps.Remove(tableName) && steps.Count == 0)
+        {
+            this._document.TableIdentitySteps = null;
+        }
     }
 
     /// <summary>Re-keys a table's entry, as <c>ALTER TABLE … RENAME TO</c> does.</summary>
@@ -302,6 +348,18 @@ internal sealed class SingleFileCatalog
         {
             counters.Remove(oldName);
             counters[newName] = lastUsed;
+        }
+
+        if (this._document.TableIdentitySeeds is { } seeds && seeds.TryGetValue(oldName, out var seedValues))
+        {
+            seeds.Remove(oldName);
+            seeds[newName] = seedValues;
+        }
+
+        if (this._document.TableIdentitySteps is { } steps && steps.TryGetValue(oldName, out var stepValues))
+        {
+            steps.Remove(oldName);
+            steps[newName] = stepValues;
         }
     }
 
@@ -446,7 +504,9 @@ internal sealed class SingleFileCatalog
             (this._document.TableGeneratedColumns?.Count ?? 0) > 0 ||
             (this._document.TableIndexes?.Count ?? 0) > 0 ||
             (this._document.TableUniques?.Count ?? 0) > 0 ||
-            (this._document.TableAutoIncrement?.Count ?? 0) > 0;
+            (this._document.TableAutoIncrement?.Count ?? 0) > 0 ||
+            (this._document.TableIdentitySeeds?.Count ?? 0) > 0 ||
+            (this._document.TableIdentitySteps?.Count ?? 0) > 0;
 
         if (!hasContent)
         {

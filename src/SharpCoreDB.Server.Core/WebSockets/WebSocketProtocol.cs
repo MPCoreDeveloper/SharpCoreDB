@@ -88,6 +88,10 @@ public sealed record WebSocketRequest
     /// <summary>Batch SQL statements.</summary>
     [JsonPropertyName("statements")]
     public List<string>? Statements { get; init; }
+
+    /// <summary>Optional per-session SQL dialect profile (Native, Sqlite, Postgres, TSql).</summary>
+    [JsonPropertyName("dialect")]
+    public string? Dialect { get; init; }
 }
 
 /// <summary>

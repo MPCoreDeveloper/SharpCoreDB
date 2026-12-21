@@ -351,6 +351,17 @@ public sealed class BinaryProtocolHandler(
                 }
             }
 
+            SqlDialectKind? requestedDialect;
+            try
+            {
+                requestedDialect = SessionDialectSelection.FromStartupParameters(startup.Parameters);
+            }
+            catch (ArgumentException ex)
+            {
+                await writer.WriteFatalErrorResponseAsync("42601", ex.Message, cancellationToken);
+                return null;
+            }
+
             // Binary protocol clients default to reader role until full auth is implemented
             var session = await _sessionManager.CreateSessionAsync(
                 startup.Database,
@@ -359,7 +370,8 @@ public sealed class BinaryProtocolHandler(
                 DatabaseRole.Reader,
                 tenantId: principal.GetTenantId() ?? "default",
                 principal: principal,
-                cancellationToken: cancellationToken);
+                cancellationToken: cancellationToken,
+                dialect: requestedDialect);
 
             // Send authentication success
             await writer.WriteAuthenticationOkAsync(cancellationToken);
@@ -685,6 +697,7 @@ public sealed class BinaryProtocolHandler(
         BinaryProtocolWriter writer,
         CancellationToken cancellationToken)
     {
+        using var dialectScope = session.PushDialect();
         var command = PgWireTransaction.Classify(statement);
         if (command != PgTransactionCommand.None)
         {
@@ -929,6 +942,7 @@ public sealed class BinaryProtocolHandler(
         BinaryProtocolWriter writer,
         CancellationToken cancellationToken)
     {
+        using var dialectScope = session.PushDialect();
         var reader = new MemoryStream(message.Payload);
         var portalName = await ReadNullTerminatedStringAsync(reader);
 
@@ -1101,6 +1115,7 @@ public sealed class BinaryProtocolHandler(
         BinaryProtocolWriter writer,
         CancellationToken cancellationToken)
     {
+        using var dialectScope = session.PushDialect();
         if (message.Payload.Length == 0)
         {
             await writer.WriteParameterDescriptionAsync([], cancellationToken);
