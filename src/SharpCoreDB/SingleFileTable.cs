@@ -364,16 +364,9 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             HashSet<string>? batchKeys = KeysModelled && PrimaryKeyColumnIndexes.Count > 0
                 ? new HashSet<string>(StringComparer.Ordinal)
                 : null;
-            string? virtualRowIdColumn = Columns.Find(Constants.PersistenceConstants.IsVirtualRowIdColumnName);
-            long nextVirtualRowId = virtualRowIdColumn is not null ? NextVirtualRowId() : 0;
+            AssignVirtualRowIds(rows);
             for (int i = 0; i < rows.Count; i++)
             {
-                if (virtualRowIdColumn is not null &&
-                    (!rows[i].TryGetValue(virtualRowIdColumn, out var rowVirtual) || rowVirtual is null or DBNull))
-                {
-                    rows[i][virtualRowIdColumn] = nextVirtualRowId++;
-                }
-
                 ApplyDefaults(rows[i]);
                 ValidateNotNull(rows[i], rowIndex: i);
                 ValidateCheckConstraints(rows[i]);
@@ -430,7 +423,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
     /// <inheritdoc />
     public List<Dictionary<string, object>> Select(string? where, string? orderBy, bool asc, bool noEncrypt)
-        => SelectCore(where, orderBy, asc, noEncrypt, stripHidden: true);
+        => SelectCore(where, orderBy, asc, stripHidden: true);
 
     /// <summary>
     /// Selects rows including the hidden internal storage columns (<c>_rowid</c> and, in
@@ -443,9 +436,9 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// <param name="noEncrypt">If true, bypasses encryption for this query.</param>
     /// <returns>The matching rows including hidden columns.</returns>
     public List<Dictionary<string, object>> SelectIncludingRowId(string? where, string? orderBy, bool asc, bool noEncrypt)
-        => SelectCore(where, orderBy, asc, noEncrypt, stripHidden: false);
+        => SelectCore(where, orderBy, asc, stripHidden: false);
 
-    private List<Dictionary<string, object>> SelectCore(string? where, string? orderBy, bool asc, bool noEncrypt, bool stripHidden)
+    private List<Dictionary<string, object>> SelectCore(string? where, string? orderBy, bool asc, bool stripHidden)
     {
         EnsureCacheLoaded();
 
@@ -482,6 +475,27 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             }
 
             return rows;
+        }
+    }
+
+    /// <summary>
+    /// Gives every row of a batch its virtual SQLite rowid (<c>max + 1</c>, consecutive within the batch).
+    /// </summary>
+    private void AssignVirtualRowIds(List<Dictionary<string, object>> rows)
+    {
+        string? virtualRowIdColumn = Columns.Find(Constants.PersistenceConstants.IsVirtualRowIdColumnName);
+        if (virtualRowIdColumn is null)
+        {
+            return;
+        }
+
+        long nextVirtualRowId = NextVirtualRowId();
+        for (int i = 0; i < rows.Count; i++)
+        {
+            if (!rows[i].TryGetValue(virtualRowIdColumn, out var rowVirtual) || rowVirtual is null or DBNull)
+            {
+                rows[i][virtualRowIdColumn] = nextVirtualRowId++;
+            }
         }
     }
 
@@ -1534,8 +1548,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         // injected shape on reopen so SELECT * hides it and metadata reports RowIdColumn = "_rowid".
         HasInternalRowId = columns.Count > 0 &&
             Constants.PersistenceConstants.IsInternalRowIdColumnName(columns[0]) &&
-            types.Count > 0 && types[0] == DataType.Ulid &&
-            isAuto.Count > 0 && isAuto[0] &&
+            types[0] == DataType.Ulid &&
+            isAuto[0] &&
             primaryKeyColumns.Contains(0);
     }
 
@@ -3696,22 +3710,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 {
                     // Convert JsonElement to the appropriate CLR type. A ULID is stored as its 26-character
                     // string and restored to Ulid using the column's declared type.
-                    var typeIndex = Columns.IndexOf(key);
-                    bool isUlidColumn = typeIndex >= 0 && typeIndex < ColumnTypes.Count &&
-                        ColumnTypes[typeIndex] == DataType.Ulid;
-                    result[key] = element.ValueKind switch
-                    {
-                        JsonValueKind.Number => ConvertJsonNumber(element),
-                        JsonValueKind.String when isUlidColumn =>
-                            new Ulid(Ulid.TryParse(element.GetString() ?? string.Empty, out var parsed) && parsed is not null
-                                ? parsed.Value
-                                : element.GetString() ?? string.Empty),
-                        JsonValueKind.String => element.GetString() ?? string.Empty,
-                        JsonValueKind.True => true,
-                        JsonValueKind.False => false,
-                        JsonValueKind.Null => DBNull.Value,
-                        _ => value
-                    };
+                    result[key] = ConvertJsonElement(element, key, value);
                 }
             }
             else
@@ -3722,6 +3721,33 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
         return result;
     }
+
+    /// <summary>Converts a non-vector JSON element back to its CLR value, restoring ULID columns to <see cref="Ulid"/>.</summary>
+    private object ConvertJsonElement(JsonElement element, string key, object fallback)
+    {
+        bool isUlidColumn = IsUlidColumn(key);
+        return element.ValueKind switch
+        {
+            JsonValueKind.Number => ConvertJsonNumber(element),
+            JsonValueKind.String when isUlidColumn => ToUlid(element.GetString()),
+            JsonValueKind.String => element.GetString() ?? string.Empty,
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.Null => DBNull.Value,
+            _ => fallback
+        };
+    }
+
+    private bool IsUlidColumn(string key)
+    {
+        int typeIndex = Columns.IndexOf(key);
+        return typeIndex >= 0 && typeIndex < ColumnTypes.Count && ColumnTypes[typeIndex] == DataType.Ulid;
+    }
+
+    private static Ulid ToUlid(string? text) =>
+        Ulid.TryParse(text ?? string.Empty, out var parsed) && parsed is not null
+            ? parsed
+            : new Ulid(text ?? string.Empty);
 
     private static object ConvertJsonNumber(JsonElement element)
     {
