@@ -153,7 +153,7 @@ public partial class SqlParser
     {
         if (unknown is not null)
         {
-            throw new InvalidOperationException($"no such column: {unknown}");
+            throw new InvalidOperationException(SqlErrors.NoSuchColumn(unknown));
         }
     }
 

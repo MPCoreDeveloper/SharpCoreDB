@@ -2,7 +2,7 @@
 
 **Feature Branch**: `[010-dialect-profiles-ulid-rowid]`
 **Created**: 2026-12-21
-**Status**: **IN PROGRESS — Phase 1 merged (PR #840, `23f6a427`); Phase 2 foundation merged (PR #842, `3aafe9ba`) plus join rowid fix (PR #843, `24bb4df6`); ADO.NET/EF/server dialect & rowid selection merged (PR #844, `31b071af`); full `VirtualInteger` rowid SQL surface merged (PR #846, `43f0e8bf`); Phase 5 migration helper implemented (`feat/phase5-rowid-migration`, issue #849). Phases 3–4 (PostgreSQL/T-SQL profiles) tracked in issues #847/#848.**
+**Status**: **IN PROGRESS — Phase 1 merged (PR #840, `23f6a427`); Phase 2 foundation merged (PR #842, `3aafe9ba`) plus join rowid fix (PR #843, `24bb4df6`); ADO.NET/EF/server dialect & rowid selection merged (PR #844, `31b071af`); full `VirtualInteger` rowid SQL surface merged (PR #846, `43f0e8bf`); Phase 5 migration helper implemented (`feat/phase5-rowid-migration`, issue #849). Phase 3 (PostgreSQL profile, issue #847) completed in feat/phase3-postgres-complete (dollar-quoted strings, $1 parameters, ILIKE, DELETE USING, sequence functions, PostgreSQL NULL ordering/LIKE/error wording, Docker PostgreSQL differential probe harness); Phase 4 (T-SQL profile) tracked in issue #848.**
 **Related**: issue #839 (design discussion, `@CastleSoft` notified), PR #827, PR #828, issue #788 (SQLite compatibility audit), issue #789 (ANSI audit)
 
 ## 1. Problem statement
@@ -302,10 +302,16 @@ INSERT INTO logs (message) VALUES ('from ' || ULID_TIMESTAMP(ULID()));
 
 ### Phase 3 — PostgreSQL profile
 
-- **Implemented slice (issue #847):** `SqlDialectKind.Postgres` opens on both storages; `expr::type` casts are
-  rewritten to `CAST`; `SERIAL`/`BIGSERIAL`/`SMALLSERIAL` map to auto-increment integer columns; `NOW()`,
-  `gen_random_uuid()`, `lastval()` and a `to_char()` subset are available; SQLite `rowid`/`oid` names are refused.
-  Tests: `PostgresProfileTests`. Remaining below.
+- **Implemented (issue #847):** `SqlDialectKind.Postgres` opens on both storages; `expr::type` casts are
+  rewritten to `CAST`; `SERIAL`/`BIGSERIAL`/`SMALLSERIAL` and `GENERATED … AS IDENTITY` map to auto-increment
+  integer columns; dollar-quoted strings (`$$…$$`, `$tag$…$tag$`), positional `$1` parameters, `ILIKE`,
+  `DELETE … USING`, `nextval()`/`currval()`/`setval()`/`lastval()` over the persisted sequence catalog,
+  `NOW()`, `gen_random_uuid()`, `to_char()` and PostgreSQL default NULL ordering/case-sensitive `LIKE`/error
+  wording are implemented; SQLite `rowid`/`oid` names are refused with PostgreSQL wording. Tests:
+  `PostgresProfileTests`, `PostgresPhase3Tests`, `PostgresDifferentialProbeTests`; the checked-in probe cases
+  (`tests/Probes/Postgres/probes.json`) are verified against a real PostgreSQL 17 container by
+  `scripts/run-postgres-probe.ps1`. pgwire/server sessions select the profile explicitly through
+  `ServerConfiguration.Dialect`; protocol auto-selection is tracked with the Phase 4 session work.
 - Enable `Postgres` for pgwire sessions (auto-selected by protocol; explicit for embedded/connection string).
 - Grammar: `::`, `ILIKE`, `RETURNING`, `ON CONFLICT`, `LIMIT`/`FETCH`, dollar-quoted strings, `$1` params,
   `GENERATED ... AS IDENTITY`/`SERIAL`, sequences, `DELETE ... USING`.

@@ -1,0 +1,96 @@
+[
+  {
+    "name": "cast",
+    "setup": [],
+    "query": "SELECT '42'::int AS a, 2::text AS b",
+    "expected": ["42|2"]
+  },
+  {
+    "name": "serial",
+    "setup": [
+      "DROP TABLE IF EXISTS probe_serial",
+      "CREATE TABLE probe_serial (id SERIAL PRIMARY KEY, name TEXT)",
+      "INSERT INTO probe_serial (name) VALUES ('a'), ('b')"
+    ],
+    "query": "SELECT id, name FROM probe_serial ORDER BY id",
+    "expected": ["1|a", "2|b"]
+  },
+  {
+    "name": "dollar_quotes",
+    "setup": [],
+    "query": "SELECT $$hello 'world'$$ AS a, $tag$line1$tag$ AS b",
+    "expected": ["hello 'world'|line1"]
+  },
+  {
+    "name": "like_case_sensitive",
+    "setup": [
+      "DROP TABLE IF EXISTS probe_like",
+      "CREATE TABLE probe_like (id INTEGER, name TEXT)",
+      "INSERT INTO probe_like (id, name) VALUES (1, 'Abc'), (2, 'abc'), (3, 'xyz')"
+    ],
+    "query": "SELECT id, name FROM probe_like WHERE name LIKE 'a%' ORDER BY id",
+    "expected": ["2|abc"]
+  },
+  {
+    "name": "ilike_case_insensitive",
+    "setup": [
+      "DROP TABLE IF EXISTS probe_like",
+      "CREATE TABLE probe_like (id INTEGER, name TEXT)",
+      "INSERT INTO probe_like (id, name) VALUES (1, 'Abc'), (2, 'abc'), (3, 'xyz')"
+    ],
+    "query": "SELECT id, name FROM probe_like WHERE name ILIKE 'a%' ORDER BY id",
+    "expected": ["1|Abc", "2|abc"]
+  },
+  {
+    "name": "null_order_asc",
+    "setup": [
+      "DROP TABLE IF EXISTS probe_nulls",
+      "CREATE TABLE probe_nulls (id INTEGER, v INTEGER)",
+      "INSERT INTO probe_nulls (id, v) VALUES (1, 2), (2, NULL), (3, 1)"
+    ],
+    "query": "SELECT id FROM probe_nulls ORDER BY v",
+    "expected": ["3", "1", "2"]
+  },
+  {
+    "name": "null_order_desc",
+    "setup": [
+      "DROP TABLE IF EXISTS probe_nulls",
+      "CREATE TABLE probe_nulls (id INTEGER, v INTEGER)",
+      "INSERT INTO probe_nulls (id, v) VALUES (1, 2), (2, NULL), (3, 1)"
+    ],
+    "query": "SELECT id FROM probe_nulls ORDER BY v DESC",
+    "expected": ["2", "1", "3"]
+  },
+  {
+    "name": "delete_using",
+    "setup": [
+      "DROP TABLE IF EXISTS probe_du",
+      "DROP TABLE IF EXISTS probe_du_src",
+      "CREATE TABLE probe_du (id INTEGER, name TEXT)",
+      "CREATE TABLE probe_du_src (id INTEGER)",
+      "INSERT INTO probe_du (id, name) VALUES (1, 'a'), (2, 'b'), (3, 'c')",
+      "INSERT INTO probe_du_src (id) VALUES (2), (3)",
+      "DELETE FROM probe_du USING probe_du_src WHERE probe_du.id = probe_du_src.id"
+    ],
+    "query": "SELECT id, name FROM probe_du ORDER BY id",
+    "expected": ["1|a"]
+  },
+  {
+    "name": "sequences",
+    "setup": [
+      "DROP SEQUENCE IF EXISTS probe_seq",
+      "CREATE SEQUENCE probe_seq START WITH 5 INCREMENT BY 2"
+    ],
+    "query": "SELECT nextval('probe_seq') AS a, currval('probe_seq') AS b, setval('probe_seq', 100, false) AS c, nextval('probe_seq') AS d, lastval() AS e",
+    "expected": ["5|5|100|100|100"]
+  },
+  {
+    "name": "information_schema_tables",
+    "setup": [
+      "DROP TABLE IF EXISTS probe_cat",
+      "CREATE TABLE probe_cat (id INTEGER)"
+    ],
+    "query": "SELECT table_name FROM information_schema.tables WHERE table_name = 'probe_cat'",
+    "expected": ["probe_cat"]
+  }
+]

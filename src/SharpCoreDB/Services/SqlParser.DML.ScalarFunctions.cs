@@ -336,7 +336,7 @@ public partial class SqlParser
             ((literal[0] == '\'' && literal[^1] == '\'') ||
              (literal[0] == '"' && literal[^1] == '"')))
         {
-            return literal[1..^1];
+            return SqlLiteralScanner.Unquote(literal);
         }
 
         if (int.TryParse(literal, NumberStyles.Integer, CultureInfo.InvariantCulture, out var intValue))

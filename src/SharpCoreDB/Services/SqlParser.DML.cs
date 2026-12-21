@@ -522,6 +522,16 @@ public partial class SqlParser
         string sql, string[] parts, bool noEncrypt = false, Dictionary<string, object?>? parameters = null, IWAL? wal = null)
     {
         if (parts.Length == 0) return [];
+        string pgSql = PreprocessPostgresSql(sql);
+        var pgParameters = parameters;
+        bool pgParametersChanged = TryNormalizePostgresParameters(ref pgSql, ref pgParameters);
+        if (pgSql != sql || pgParametersChanged)
+        {
+            sql = pgSql;
+            parameters = pgParameters;
+            parts = SqlLiteralScanner.SplitStatement(sql);
+        }
+
         using var connection = SqlScalarExpression.UseConnection(this, sql);
 
         // A parenthesized query expression — `(SELECT …) UNION ALL (SELECT …)` — is read by the AST parser and executor;
