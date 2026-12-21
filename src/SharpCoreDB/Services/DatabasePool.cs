@@ -45,22 +45,28 @@ public sealed class DatabasePool(IServiceProvider services, int maxPoolSize = 10
         ObjectDisposedException.ThrowIf(_disposed, this);  // ✅ C# 15: modern throw helper
         
         var builder = new ConnectionStringBuilder(connectionString);
-        return GetDatabase(builder.DataSource, builder.Password, builder.ReadOnly);
+        return GetDatabase(builder.DataSource, builder.Password, builder.ReadOnly, builder.Dialect);
     }
 
     /// <summary>
     /// Gets or creates a database instance from the pool.
     /// </summary>
-    public IDatabase GetDatabase(string dbPath, string masterPassword, bool isReadOnly = false)
+    public IDatabase GetDatabase(string dbPath, string masterPassword, bool isReadOnly = false) =>
+        GetDatabase(dbPath, masterPassword, isReadOnly, SqlDialectKind.Native);
+
+    private IDatabase GetDatabase(string dbPath, string masterPassword, bool isReadOnly, SqlDialectKind dialect)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        var key = $"{dbPath}|{isReadOnly}";
+        var key = dialect == SqlDialectKind.Native
+            ? $"{dbPath}|{isReadOnly}"
+            : $"{dbPath}|{isReadOnly}|{dialect}";
 
         var pooled = _pool.GetOrAdd(key, _ =>
         {
             var factory = services.GetRequiredService<DatabaseFactory>();
-            var db = factory.Create(dbPath, masterPassword, isReadOnly);
+            var config = dialect == SqlDialectKind.Native ? null : new DatabaseConfig { SqlDialect = dialect };
+            var db = factory.Create(dbPath, masterPassword, isReadOnly, config);
             return new PooledDatabase(db, key);
         });
 

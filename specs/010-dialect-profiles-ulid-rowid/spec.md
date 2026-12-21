@@ -2,7 +2,7 @@
 
 **Feature Branch**: `[010-dialect-profiles-ulid-rowid]`
 **Created**: 2026-12-21
-**Status**: **IN PROGRESS — Phase 1 implemented in the first PR (`feat/sqlite-rowid-ulid-functions`); Phases 2–5 planned.**
+**Status**: **IN PROGRESS — Phase 1 merged (PR #840, `23f6a427`); Phase 2 implemented in `feat/dialect-profile-foundation`; Phases 3–5 planned.**
 **Related**: issue #839 (design discussion, `@CastleSoft` notified), PR #827, PR #828, issue #788 (SQLite compatibility audit), issue #789 (ANSI audit)
 
 ## 1. Problem statement
@@ -283,17 +283,22 @@ INSERT INTO logs (message) VALUES ('from ' || ULID_TIMESTAMP(ULID()));
   storages and in every scalar-expression path.
 - Tests (see §7), docs/CHANGELOG updates.
 
-### Phase 2 — dialect profile foundation
+### Phase 2 — dialect profile foundation (implemented in this PR)
 
-- Add `SqlDialectKind` + a real `DialectProfile` contract (see §4), wired from `DatabaseOptions`/connection
-  string and from the server protocol/session layer.
-- Keep `Native` exactly equal to current behaviour; add `Sqlite` profile that implies
-  `UseSqliteIntegerAffinity` and exposes `SqliteRowIdMode` as a profile option. Validate and reject
-  contradictory combinations at open/connection time.
-- Wire profile hooks into parser validation, evaluator semantics (NULL ordering, LIKE, identifier folding),
-  type mapping, functions, catalog/error wording and parameter syntax.
-- Add conflict-matrix tests that pin Native/Sqlite current behaviour and red/green behaviour for profile
-  selection; no PostgreSQL/T-SQL semantics claimed yet.
+- `SqlDialectKind` (`Native`, `Sqlite`, `Postgres`, `TSql`) and `Services.DialectProfile` (`For`,
+  `EnsureImplemented`, `SupportsSqliteRowIdNames`, `ImpliesSqliteIntegerAffinity`, `IsImplemented`).
+- `DatabaseConfig.SqlDialect` (default `Native`); `Sqlite` implies `UseSqliteIntegerAffinity = true` (so
+  declared `INTEGER` maps to 64-bit `DataType.Long` on both storages) while `Native` keeps its existing
+  opt-in behaviour. `DatabaseOptions.Validate()` rejects the not-yet-implemented `Postgres` (Phase 3) and
+  `TSql` (Phase 4) profiles with a clear `NotSupportedException` instead of silently executing them with
+  Native semantics.
+- Connection strings: `ConnectionStringBuilder.Dialect` parses/builds `Dialect=Native|Sqlite|Postgres|TSql`
+  (aliases `postgresql`, `pgsql`, `sqlserver`, `mssql` accepted); `DatabasePool.GetDatabase(connectionString)`
+  creates a connection with the requested dialect and keys the pool by it. `SqlDialectFactory.Create(kind)`
+  maps the profile kind to the existing formatter skeleton.
+- Still planned for the next PRs inside Phase 2/3: parser-level rejection of foreign dialect syntax,
+  evaluator semantics hooks (NULL ordering/LIKE/identifier folding), PostgreSQL/T-SQL semantics and their
+  real-engine probe suites. No PostgreSQL/T-SQL behaviour is claimed yet.
 
 ### Phase 3 — PostgreSQL profile
 

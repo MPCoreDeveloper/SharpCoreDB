@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Dialect-profile foundation (issue #839, spec 010 Phase 2).**
+  - `SqlDialectKind` (`Native`, `Sqlite`, `Postgres`, `TSql`) and `Services.DialectProfile` (`For`,
+    `EnsureImplemented`, `SupportsSqliteRowIdNames`, `ImpliesSqliteIntegerAffinity`, `IsImplemented`).
+  - `DatabaseConfig.SqlDialect` (default `Native`): `Sqlite` implies `UseSqliteIntegerAffinity = true`
+    (declared `INTEGER` maps to 64-bit `DataType.Long` on both storages) and combines with
+    `SqliteRowIdMode`; `Native` keeps its existing opt-in behaviour. `Postgres` and `TSql` are declared
+    profiles but fail closed at database creation with an actionable `NotSupportedException` naming Phase
+    3/4 until their semantics are implemented.
+  - Connection-string support: `ConnectionStringBuilder.Dialect` parses/builds
+    `Dialect=Native|Sqlite|Postgres|TSql` (with PostgreSQL/SQL Server aliases), and
+    `DatabasePool.GetDatabase(connectionString)` creates and keys pooled connections by that dialect.
+    `SqlDialectFactory.Create(SqlDialectKind)` maps the profile kind to the dialect formatter.
+  - Tests: `DialectProfileTests` (Native/Sqlite affinity on both storages, unsupported-profile rejection,
+    SQLite profile + VirtualInteger rowid, connection-string/pool selection and factory mapping).
 - **Native ULID row identity parity, persisted virtual SQLite rowid and ULID SQL functions (issue #839, spec 010).**
   - **Single-file AUTO-ROWID parity:** a keyless table created through the single-file DDL now receives the same
     hidden first-column ULID `_rowid` (`DataType.Ulid`, auto, primary key) as directory storage; inserts generate

@@ -274,6 +274,7 @@ public sealed class DatabaseOptions
     /// </summary>
     public void Validate()
     {
+        Services.DialectProfile.EnsureImplemented(DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native);
         ValidatePageSize();
         ValidateEncryption();
         ValidateWalAndRegionSizes();

@@ -30,6 +30,12 @@ public class ConnectionStringBuilder
     public string Cache { get; set; } = "Private";
 
     /// <summary>
+    /// Gets or sets the SQL dialect profile (spec 010). Default: <see cref="SqlDialectKind.Native"/>.
+    /// Accepted values: Native, Sqlite, Postgres (PostgreSQL), TSql (SQL Server).
+    /// </summary>
+    public SqlDialectKind Dialect { get; set; } = SqlDialectKind.Native;
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="ConnectionStringBuilder"/> class.
     /// </summary>
     public ConnectionStringBuilder()
@@ -85,6 +91,11 @@ public class ConnectionStringBuilder
                 case "cache":
                     this.Cache = value;
                     break;
+                case "dialect":
+                case "sql dialect":
+                case "sqldialect":
+                    this.Dialect = ParseDialect(value);
+                    break;
             }
         }
     }
@@ -117,8 +128,27 @@ public class ConnectionStringBuilder
             parts.Add($"Cache={this.Cache}");
         }
 
+        if (this.Dialect != SqlDialectKind.Native)
+        {
+            parts.Add($"Dialect={this.Dialect}");
+        }
+
         return string.Join(";", parts);
     }
+
+    /// <summary>Parses a dialect name from a connection string into its profile kind.</summary>
+    /// <param name="value">The connection-string value.</param>
+    /// <returns>The dialect kind.</returns>
+    /// <exception cref="ArgumentException">The value names no known dialect.</exception>
+    private static SqlDialectKind ParseDialect(string value) => value.Trim().ToLowerInvariant() switch
+    {
+        "native" or "sharpcoredb" or "sharpcore" => SqlDialectKind.Native,
+        "sqlite" => SqlDialectKind.Sqlite,
+        "postgres" or "postgresql" or "pgsql" => SqlDialectKind.Postgres,
+        "tsql" or "sqlserver" or "sql server" or "mssql" => SqlDialectKind.TSql,
+        _ => throw new ArgumentException(
+            $"Unknown Dialect '{value}'. Supported values: Native, Sqlite, Postgres, TSql."),
+    };
 
     /// <summary>
     /// Returns the connection string representation.
