@@ -64,7 +64,6 @@ internal static class SqlScalarExpression
         "CHARACTER_LENGTH", "CHAR_LENGTH", "LEN", "OCTET_LENGTH", "BIT_LENGTH", "EXTRACT", "CONCAT_WS", "BITNOT",
         "ULID", "ULID_NEW", "NEWULID", "ULID_EPOCH", "ULID_TIMESTAMP",
         "NOW", "GEN_RANDOM_UUID", "LASTVAL", "TO_CHAR", "NEXTVAL", "CURRVAL", "SETVAL",
-        "ISNULL", "GETDATE", "GETUTCDATE", "SYSDATETIME", "SCOPE_IDENTITY", "DATEADD", "DATEDIFF",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -138,14 +137,22 @@ internal static class SqlScalarExpression
     /// <summary>Parses <paramref name="text"/> as one complete scalar expression (cached).</summary>
     internal static bool TryParse(string text, out Node node)
     {
+        string cacheKey = CacheKeyForProfile(text);
         node = ConcurrentCacheGate.GetOrAdd(
             ExpressionCache,
             ref ExpressionCacheCount,
             CacheCapacity,
-            text,
-            static t => new Parser(t).ParseWhole())!;
+            cacheKey,
+            _ => new Parser(text).ParseWhole())!;
         return node is not null;
     }
+
+    /// <summary>
+    /// Profile-qualifies a parse-cache key: T-SQL-only functions (GETDATE, ISNULL, DATEADD, ...) parse only when
+    /// the T-SQL profile is active, so the same expression must not share a cached parse across profiles.
+    /// </summary>
+    private static string CacheKeyForProfile(string text) =>
+        IsTSqlProfileActive ? text + "\0tsql" : text;
 
     /// <summary>
     /// Rewrites each hexadecimal integer literal outside quotes (<c>0x10</c>, <c>0XFF</c>) as its decimal value, as SQLite
@@ -534,8 +541,8 @@ internal static class SqlScalarExpression
         ConditionCache,
         ref ConditionCacheCount,
         CacheCapacity,
-        condition,
-        static c => ConditionCompiler.Compile(c));
+        CacheKeyForProfile(condition),
+        _ => ConditionCompiler.Compile(condition));
 
     /// <summary>
     /// A cheap test, outside quotes, for what a computed condition needs: a parenthesis (a call or CAST), an arithmetic
@@ -1387,7 +1394,8 @@ internal static class SqlScalarExpression
                 return standardCall;
             }
 
-            if (!ScalarFunctions.Contains(name))
+            if (!ScalarFunctions.Contains(name) &&
+                !(IsTSqlProfileActive && TsqlSqlFunctions.IsTsqlFunction(name)))
             {
                 throw new ParseFailure();   // aggregates, unknown and engine-state functions stay on their own paths
             }
@@ -2259,7 +2267,7 @@ internal static class SqlScalarExpression
             return PostgresSqlFunctions.Evaluate(name, a, Connection.Value);
         }
 
-        if (TsqlSqlFunctions.IsTsqlFunction(name))
+        if (IsTSqlProfileActive && TsqlSqlFunctions.IsTsqlFunction(name))
         {
             return TsqlSqlFunctions.Evaluate(name, a, Connection.Value);
         }

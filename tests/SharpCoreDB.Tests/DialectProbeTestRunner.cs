@@ -5,8 +5,6 @@
 
 namespace SharpCoreDB.Tests;
 
-using Microsoft.Extensions.DependencyInjection;
-using SharpCoreDB.Interfaces;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -40,20 +38,8 @@ internal static class DialectProbeTestRunner
 
     internal static List<string> RunWithFreshFactory(string relativeProbePath, SqlDialectKind dialect)
     {
-        var services = new ServiceCollection();
-        services.AddSharpCoreDB();
-        using var provider = services.BuildServiceProvider();
-        var factory = provider.GetRequiredService<DatabaseFactory>();
-        string root = Path.Combine(Path.GetTempPath(), $"SCDB_Probe_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(root);
-        try
-        {
-            return Run(factory, root, relativeProbePath, dialect);
-        }
-        finally
-        {
-            try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
-        }
+        using var host = new DialectProfileTestHost("SCDB_Probe", "probe");
+        return Run(host.Factory, host.Root, relativeProbePath, dialect);
     }
 
     internal static List<string> Run(
