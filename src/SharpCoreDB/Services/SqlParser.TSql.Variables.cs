@@ -132,7 +132,7 @@ public partial class SqlParser
 
             string name = item[1..nameEnd];
             string rest = item[nameEnd..].Trim();
-            int equals = FindTsqlAssignmentEquals(rest);
+            int equals = FindTopLevelEquals(rest);
             string expression = equals >= 0 ? rest[(equals + 1)..].Trim() : string.Empty;
             _tsqlVariables[name] = EvaluateTsqlExpression(expression);
         }
@@ -140,7 +140,7 @@ public partial class SqlParser
 
     private void AssignTsqlVariable(string assignment)
     {
-        int equals = FindTsqlAssignmentEquals(assignment);
+        int equals = FindTopLevelEquals(assignment);
         if (equals < 0)
         {
             throw new InvalidOperationException($"Invalid T-SQL SET statement: {assignment}");
@@ -153,38 +153,6 @@ public partial class SqlParser
         }
 
         _tsqlVariables[name[1..]] = EvaluateTsqlExpression(assignment[(equals + 1)..].Trim());
-    }
-
-    private static int FindTsqlAssignmentEquals(string text)
-    {
-        int depth = 0;
-        int i = 0;
-        while (i < text.Length)
-        {
-            char c = text[i];
-            if (c is '\'' or '"')
-            {
-                i = SkipTsqlQuoted(text, i, c);
-                continue;
-            }
-
-            if (c == '(')
-            {
-                depth++;
-            }
-            else if (c == ')')
-            {
-                depth--;
-            }
-            else if (c == '=' && depth == 0)
-            {
-                return i;
-            }
-
-            i++;
-        }
-
-        return -1;
     }
 
     private object? EvaluateTsqlExpression(string expression)

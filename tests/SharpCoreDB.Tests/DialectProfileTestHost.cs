@@ -31,6 +31,8 @@ internal sealed class DialectProfileTestHost : IDisposable
 
     internal DatabaseFactory Factory { get; }
 
+    internal string Root => _root;
+
     internal IDatabase Open(SqlDialectKind dialect, bool singleFile) => Factory.Create(
         Path.Combine(_root, singleFile ? _filePrefix + ".scdb" : _filePrefix + "dir"), "pw",
         config: new DatabaseConfig { SqlDialect = dialect });
