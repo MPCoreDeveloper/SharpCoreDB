@@ -97,8 +97,8 @@
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Extensions.ObjectPool" Version="11.0.1" />
-    <PackageVersion Include="Microsoft.Identity.Client" Version="4.93.0" />
-    <PackageVersion Include="Microsoft.Identity.Client.Extensions.Msal" Version="4.93.0" />
+    <PackageVersion Include="Microsoft.Identity.Client" Version="4.94.0" />
+    <PackageVersion Include="Microsoft.Identity.Client.Extensions.Msal" Version="4.94.0" />
     <!-- CVE-2026-80092 (GHSA-699m-v2jh-245p, Moderate): <3.16.0, 4.0.0-4.15.0 and 4.16.0 are affected; the fix is
          4.16.1. OrchardCore's sample pulls 4.10.0 transitively, so the pin raises it. -->
     <PackageVersion Include="Microsoft.Identity.Web" Version="4.19.0" />
