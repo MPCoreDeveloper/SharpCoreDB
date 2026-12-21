@@ -124,6 +124,12 @@ SharpCoreDB adds engine-specific keywords:
 | `DatabaseConfig.SqliteRowIdMode = VirtualInteger` | opt-in persisted integer mapping for `rowid`/`oid`/`_rowid_` on keyless tables (`max + 1`, stable; hidden from `SELECT *`/metadata); `_rowid` remains the ULID. Default `NativeUlid` refuses those names on keyless tables |
 | `DatabaseConfig.SqlDialect = Sqlite` / `Dialect=Sqlite` connection string | selects the SQLite profile (implies 64-bit `INTEGER` affinity; can combine with `SqliteRowIdMode`). Default `Native` keeps existing behaviour; `Postgres`/`TSql` profiles are reserved and rejected with a clear `NotSupportedException` until Phases 3–4 |
 | `SqliteRowIdMode=VirtualInteger` connection string / `DatabaseInstanceConfiguration.SqliteRowIdMode` | same persisted virtual integer rowid mapping as `DatabaseConfig.SqliteRowIdMode`, selectable from ADO.NET/EF connection strings and per server-hosted database configuration |
+
+SQLite's table-valued schema probe is also available: `SELECT * FROM pragma_table_info('t')` (or with a
+parameter, alias, `WHERE` and `ORDER BY`) returns the same columns as `PRAGMA table_info('t')`. A view defined
+as `SELECT * FROM t` keeps its columns once when queried with `SELECT * FROM view`. In `VirtualInteger` mode
+the next rowid is cached per table so single-row inserts do not rescan the table; explicit rowid writes,
+UPDATE/DELETE and schema rewrites invalidate the cache and retain SQLite `max + 1` semantics.
 | `COLLATE` everywhere | per-expression collation |
 
 **Upserts are supported.** `INSERT … ON CONFLICT [(columns)] DO NOTHING | DO UPDATE SET … [WHERE …] [RETURNING …]`

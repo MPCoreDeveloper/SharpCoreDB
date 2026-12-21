@@ -574,6 +574,14 @@ public partial class SqlParser
             return pragmaRows;
         }
 
+        // SQLite's table-valued pragma_table_info(name) form: rewrite it into a derived VALUES table so the normal
+        // SELECT/WHERE/ORDER/GROUP paths answer it exactly like PRAGMA table_info (issue #852).
+        if (SqlPragma.TryRewriteTableValued(sql, this.tables, parameters, out var pragmaTableValuedSql))
+        {
+            sql = pragmaTableValuedSql;
+            parts = SqlLiteralScanner.SplitStatement(sql);
+        }
+
         // ─── WITH [RECURSIVE] CTE ─────────────────────────────────────────
         // Parsed in full and run by the AST executor: any number of CTEs, each a SELECT or a set operation, recursive
         // ones included, read by the outer query and its subqueries like tables. The regex handler this replaces read
@@ -8296,6 +8304,29 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                     }
 
                     return derived;
+                })];
+            }
+
+            // A derived table whose own SELECT list is `*` has no static column list to project from. Its rows still
+            // carry the qualified alias and bare keys added by QualifyDerivedRows, so copy only the bare keys: a view
+            // defined as `SELECT * FROM t` otherwise answered `v.a, a, v.b, b` (issue #851).
+            if (from is { Joins.Count: 0, Subquery: not null } &&
+                from.Subquery.Columns.Any(static c => c.IsWildcard) &&
+                columns.Any(static c => c.IsWildcard))
+            {
+                return [.. rows.Select(static row =>
+                {
+                    var bare = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var (key, value) in row)
+                    {
+                        if (!key.Contains('.', StringComparison.Ordinal) &&
+                            !Constants.PersistenceConstants.IsHiddenInternalColumnName(key))
+                        {
+                            bare[key] = value;
+                        }
+                    }
+
+                    return bare.Count > 0 ? bare : new Dictionary<string, object>(row, StringComparer.OrdinalIgnoreCase);
                 })];
             }
 

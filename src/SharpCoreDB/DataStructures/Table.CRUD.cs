@@ -192,6 +192,12 @@ public partial class Table
                 long position = engine.Insert(Name, rowData);
                 Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.EngineWrite, engineWriteStart);
 
+                int virtualIndex = this.Columns.FindIndex(Constants.PersistenceConstants.IsVirtualRowIdColumnName);
+                if (virtualIndex >= 0 && row.TryGetValue(this.Columns[virtualIndex], out var insertedVirtualRowId))
+                {
+                    ObserveVirtualRowId(insertedVirtualRowId);
+                }
+
                 // ✅ NEW: Track last_insert_rowid() for SQLite compatibility.
                 // Store the auto-generated PRIMARY KEY value (not the storage position),
                 // so that GetLastInsertRowId() returns the entity's actual PK after insert.
@@ -918,6 +924,7 @@ public partial class Table
         {
             long engineStart = Diagnostics.WritePathProfiler.Stamp();
             long[] positions = engine.InsertBatch(Name, serializedRows);
+            InvalidateVirtualRowIdCache();
             Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.EngineWrite, engineStart);
 
             if (positions.Length > 0)
@@ -1021,6 +1028,7 @@ public partial class Table
             // most of a multi-row INSERT's wall time had no attribution at all.
             long engineStart = Diagnostics.WritePathProfiler.Stamp();
             long[] positions = engine.InsertBatch(Name, serializedRows);
+            InvalidateVirtualRowIdCache();
             Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.EngineWrite, engineStart);
 
             // ✅ NEW: Track last_insert_rowid() for SQLite compatibility (last row in batch)
@@ -1250,6 +1258,7 @@ public partial class Table
 
             // Step 3: ✅ ROUTE TO ENGINE: Single InsertBatch() call (within transaction)!
             long[] positions = engine.InsertBatch(Name, serializedRows);
+            InvalidateVirtualRowIdCache();
 
             // Step 4: Update indexes
             var unloadedIndexes = new List<string>();
@@ -1363,6 +1372,7 @@ public partial class Table
 
             // Step 3: ✅ ROUTE TO ENGINE: Single InsertBatch() call (within transaction)!
             long[] positions = engine.InsertBatch(Name, serializedRows);
+            InvalidateVirtualRowIdCache();
 
             // Step 4: Update indexes
             var unloadedIndexes = new List<string>();
@@ -1968,6 +1978,7 @@ public partial class Table
 
     private void UpdateSingleRow(Dictionary<string, object> row, IStorageEngine engine, UpdateSet updates, long rowPos)
     {
+        InvalidateVirtualRowIdCache();
         // S2 (plan §4): HOT's precondition (a) — see UpdateTouchesAnyLoadedIndex. Computed from the
         // STATEMENT's column set, before the row is mutated, so it means "this statement could invalidate
         // an index entry", not the weaker "the value happened not to change".
@@ -3845,6 +3856,7 @@ public partial class Table
         if (recordsToDelete.Count == 0)
             return;
 
+        InvalidateVirtualRowIdCache();
         var engine = GetOrCreateStorageEngine();
 
         // Physical deletes (PageBased marks slots deleted; Columnar/AppendOnly are logical).
@@ -6408,6 +6420,7 @@ public partial class Table
         if (this.PrimaryKeyIndex < 0)
             return false;
 
+        InvalidateVirtualRowIdCache();
         this.rwLock.EnterWriteLock();
         try
         {
@@ -6619,19 +6632,38 @@ public partial class Table
     /// </summary>
     internal long NextVirtualRowId()
     {
-        long max = 0;
-        var rows = SelectIncludingRowId(where: null, orderBy: null, asc: true, noEncrypt: false);
-        for (int i = 0; i < rows.Count; i++)
+        if (_virtualRowIdMaxCache < 0)
         {
-            if (rows[i].TryGetValue(Constants.PersistenceConstants.VirtualRowIdColumnName, out var value) &&
-                value is not null and not DBNull)
+            long max = 0;
+            var rows = SelectIncludingRowId(where: null, orderBy: null, asc: true, noEncrypt: false);
+            for (int i = 0; i < rows.Count; i++)
             {
-                max = Math.Max(max, Convert.ToInt64(value, CultureInfo.InvariantCulture));
+                if (rows[i].TryGetValue(Constants.PersistenceConstants.VirtualRowIdColumnName, out var value) &&
+                    value is not null and not DBNull)
+                {
+                    max = Math.Max(max, Convert.ToInt64(value, CultureInfo.InvariantCulture));
+                }
             }
+
+            _virtualRowIdMaxCache = max;
         }
 
-        return max + 1;
+        return _virtualRowIdMaxCache + 1;
     }
+
+    /// <summary>Records a virtual rowid written by an insert so the cached maximum stays exact (issue #850).</summary>
+    private void ObserveVirtualRowId(object? value)
+    {
+        if (_virtualRowIdMaxCache >= 0 && value is not null and not DBNull &&
+            long.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture), NumberStyles.Integer,
+                CultureInfo.InvariantCulture, out long id))
+        {
+            _virtualRowIdMaxCache = Math.Max(_virtualRowIdMaxCache, id);
+        }
+    }
+
+    /// <summary>Forgets the cached virtual rowid maximum; the next allocation scans the table once (issue #850).</summary>
+    internal void InvalidateVirtualRowIdCache() => _virtualRowIdMaxCache = -1;
 
     /// <summary>Whether a WHERE/ORDER fragment names the internal <c>_rowid</c> column.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

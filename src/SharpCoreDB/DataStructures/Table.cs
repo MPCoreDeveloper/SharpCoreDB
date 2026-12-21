@@ -287,6 +287,13 @@ public partial class Table : ITable, IDisposable
     private OverflowArena? _overflowArena;
 
     /// <summary>
+    /// Cached highest hidden virtual rowid of this table, or -1 when unknown (issue #850). Advanced on
+    /// single-row inserts and invalidated on explicit rowid changes, updates, deletes and schema rewrites so
+    /// single-row INSERT does not scan the whole table per call while SQLite's <c>max + 1</c> semantics stay exact.
+    /// </summary>
+    private long _virtualRowIdMaxCache = -1;
+
+    /// <summary>
     /// Gets or sets whether this table uses the fixed-width record layout (out-of-line overflow).
     /// Persisted in table metadata so a database created with the flag reopens correctly.
     /// </summary>

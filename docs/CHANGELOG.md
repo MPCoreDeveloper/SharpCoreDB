@@ -23,6 +23,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `SqlDialectFactory.Create(SqlDialectKind)` maps the profile kind to the dialect formatter.
   - Tests: `DialectProfileTests` (Native/Sqlite affinity on both storages, unsupported-profile rejection,
     SQLite profile + VirtualInteger rowid, connection-string/pool selection and factory mapping).
+- **Rowid follow-ups: cached virtual rowid max, `SELECT *` view projection, `pragma_table_info(...)` (issues #850–#852).**
+  - `VirtualInteger` tables cache the highest virtual rowid (`_virtualRowIdMaxCache`) on both storage layouts so
+    single-row INSERTs no longer scan the table; the cache advances on inserts (including explicit rowids), is
+    invalidated on updates/deletes/schema rewrites/rollbacks, and preserves SQLite `max + 1` semantics after
+    deleting the highest row.
+  - A view defined as `SELECT * FROM t` now projects each column once (`v.a, a, v.b, b` duplicate keys removed)
+    on both storages.
+  - SQLite's table-valued `pragma_table_info('t')` / `pragma_table_info(?)` form is rewritten to a derived
+    table and supports WHERE/ORDER/aliases, matching `PRAGMA table_info` rows and returning no rows for a
+    missing table.
+  - Tests: `RowIdFollowupTests` (6 cases, both storages).
 - **Keyless-table rowid migration helper (issue #849, spec 010 Phase 5).**
   `db.MigrateKeylessRowIds(new RowIdMigrationOptions { AddVirtualIntegerRowId = true })` migrates pre-existing
   keyless tables on both storage layouts: adds/backfills the persisted hidden virtual integer rowid
