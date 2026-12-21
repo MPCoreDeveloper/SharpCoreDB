@@ -39,7 +39,7 @@ public sealed class ServerDialectConfigurationTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task ConfiguredDatabase_UnimplementedDialect_FailsClosedAtStartup()
+    public async Task ConfiguredDatabase_TsqlDialect_StartsAndRuns()
     {
         await using var registry = CreateRegistry(new DatabaseInstanceConfiguration
         {
@@ -48,9 +48,11 @@ public sealed class ServerDialectConfigurationTests : IAsyncDisposable
             Dialect = SqlDialectKind.TSql,
         });
 
-        var error = await Assert.ThrowsAsync<NotSupportedException>(() => registry.InitializeAsync());
-        Assert.Contains("T-SQL", error.Message);
-        Assert.Contains("Phase 4", error.Message);
+        await registry.InitializeAsync();
+
+        var db = registry.GetDatabase("tdb")!.Database;
+        db.ExecuteSQL("CREATE TABLE [t] ([id] INTEGER)");
+        Assert.True(db.TryGetTable("t", out _));
     }
 
     private DatabaseRegistry CreateRegistry(params DatabaseInstanceConfiguration[] databases)

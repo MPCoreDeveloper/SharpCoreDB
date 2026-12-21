@@ -63,7 +63,7 @@ public sealed class DialectProfileTests : IDisposable
         Assert.True(postgres.IsImplemented);
         Assert.False(postgres.SupportsSqliteRowIdNames);
         Assert.False(postgres.ImpliesSqliteIntegerAffinity);
-        Assert.False(DialectProfile.For(SqlDialectKind.TSql).IsImplemented);
+        Assert.True(DialectProfile.For(SqlDialectKind.TSql).IsImplemented);
     }
 
     [Theory]
@@ -106,16 +106,22 @@ public sealed class DialectProfileTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, SqlDialectKind.TSql, "T-SQL", "Phase 4")]
-    [InlineData(true, SqlDialectKind.TSql, "T-SQL", "Phase 4")]
-    public void UnimplementedProfiles_AreRejectedAtCreation(
-        bool singleFile, SqlDialectKind kind, string name, string phase)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TsqlProfile_OpensOnBothStorages(bool singleFile)
     {
-        var error = Assert.Throws<NotSupportedException>(() =>
-            _factory.Create(PathFor(singleFile), "pw", config: new DatabaseConfig { SqlDialect = kind }));
-        Assert.Contains(name, error.Message);
-        Assert.Contains(phase, error.Message);
-        Assert.Contains("not implemented", error.Message);
+        var db = _factory.Create(PathFor(singleFile), "pw", config: new DatabaseConfig { SqlDialect = SqlDialectKind.TSql });
+        try
+        {
+            db.ExecuteSQL("CREATE TABLE [t] ([id] INTEGER, [name] TEXT)");
+            db.ExecuteSQL("INSERT INTO [t] ([id], [name]) VALUES (1, 'a')");
+            Assert.Equal(["1|a"], db.ExecuteQuery("SELECT [id], [name] FROM [t]")
+                .Select(static r => $"{r["id"]}|{r["name"]}"));
+        }
+        finally
+        {
+            (db as IDisposable)?.Dispose();
+        }
     }
 
     [Theory]
@@ -173,9 +179,9 @@ public sealed class DialectProfileTests : IDisposable
             Assert.Equal(DataType.Long, table.ColumnTypes[table.Columns.IndexOf("id")]);
             Assert.Contains("__scdb_vrowid", table.Columns);
 
-            var error = Assert.Throws<NotSupportedException>(() =>
-                pool.GetDatabase($"Data Source={PathFor(true)};Password=pw;Dialect=tsql"));
-            Assert.Contains("T-SQL", error.Message);
+            var tsql = pool.GetDatabase($"Data Source={PathFor(true)};Password=pw;Dialect=tsql");
+            tsql.ExecuteSQL("CREATE TABLE [tsql_probe] ([id] INTEGER)");
+            Assert.True(tsql.TryGetTable("tsql_probe", out _));
         }
     }
 

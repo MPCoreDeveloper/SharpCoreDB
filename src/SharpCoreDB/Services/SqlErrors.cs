@@ -16,7 +16,9 @@ internal static class SqlErrors
     internal static string NoSuchTable(string table) =>
         SqlScalarExpression.IsPostgresProfileActive
             ? $"relation \"{table}\" does not exist"
-            : $"no such table: {table}";
+            : SqlScalarExpression.IsTSqlProfileActive
+                ? $"Invalid object name '{table}'."
+                : $"no such table: {table}";
 
     /// <summary>A statement that names a column the table does not have.</summary>
     /// <param name="column">The column name as the statement wrote it.</param>
@@ -24,5 +26,7 @@ internal static class SqlErrors
     internal static string NoSuchColumn(string column) =>
         SqlScalarExpression.IsPostgresProfileActive
             ? $"column \"{column}\" does not exist"
-            : $"no such column: {column}";
+            : SqlScalarExpression.IsTSqlProfileActive
+                ? $"Invalid column name '{column}'."
+                : $"no such column: {column}";
 }

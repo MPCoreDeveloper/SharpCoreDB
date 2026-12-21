@@ -2,7 +2,7 @@
 
 **Feature Branch**: `[010-dialect-profiles-ulid-rowid]`
 **Created**: 2026-12-21
-**Status**: **IN PROGRESS — Phase 1 merged (PR #840, `23f6a427`); Phase 2 foundation merged (PR #842, `3aafe9ba`) plus join rowid fix (PR #843, `24bb4df6`); ADO.NET/EF/server dialect & rowid selection merged (PR #844, `31b071af`); full `VirtualInteger` rowid SQL surface merged (PR #846, `43f0e8bf`); Phase 5 migration helper implemented (`feat/phase5-rowid-migration`, issue #849). Phase 3 (PostgreSQL profile, issue #847) completed in feat/phase3-postgres-complete (dollar-quoted strings, $1 parameters, ILIKE, DELETE USING, sequence functions, PostgreSQL NULL ordering/LIKE/error wording, Docker PostgreSQL differential probe harness); Phase 4 (T-SQL profile) tracked in issue #848.**
+**Status**: **IN PROGRESS — Phase 1 merged (PR #840, `23f6a427`); Phase 2 foundation merged (PR #842, `3aafe9ba`) plus join rowid fix (PR #843, `24bb4df6`); ADO.NET/EF/server dialect & rowid selection merged (PR #844, `31b071af`); full `VirtualInteger` rowid SQL surface merged (PR #846, `43f0e8bf`); Phase 5 migration helper implemented (`feat/phase5-rowid-migration`, issue #849). Phase 3 (PostgreSQL profile, issue #847) completed in feat/phase3-postgres-complete (dollar-quoted strings, $1 parameters, ILIKE, DELETE USING, sequence functions, PostgreSQL NULL ordering/LIKE/error wording, Docker PostgreSQL differential probe harness); Phase 4 (T-SQL profile, issue #848) completed in feat/phase4-tsql-complete (TOP, OUTPUT, DECLARE/GO, IDENTITY, UPDATE/DELETE FROM, T-SQL functions/catalogs, SQL Server error wording, T-SQL probe harness).**
 **Related**: issue #839 (design discussion, `@CastleSoft` notified), PR #827, PR #828, issue #788 (SQLite compatibility audit), issue #789 (ANSI audit)
 
 ## 1. Problem statement
@@ -325,14 +325,19 @@ INSERT INTO logs (message) VALUES ('from ' || ULID_TIMESTAMP(ULID()));
 
 ### Phase 4 — T-SQL profile
 
-- Select `TSql` via a dedicated endpoint/session option; embedded connection-string option for tools.
-- Grammar: `TOP`, `[ident]`, `@variables`/`DECLARE`, `IDENTITY(seed, step)`, `OUTPUT INSERTED/DELETED`,
-  `MERGE`, `OFFSET ... FETCH NEXT ... ROWS ONLY`, `GO` batch splitting, `UPDATE/DELETE ... FROM`.
-- Semantics: T-SQL identifier/collation defaults, implicit conversions, string `+`, NULL ordering, error
-  wording (`Invalid object name 'x'`, `Invalid column name 'rowid'`).
-- Functions/catalogs: `LEN`, `ISNULL`, `GETDATE`, `DATEADD`, `CONVERT`, `SCOPE_IDENTITY`, `@@IDENTITY`,
-  `sys.*` and `INFORMATION_SCHEMA` views used by common tools.
-- Differential/probe suite with SQL Server expected results; conflict-matrix tests.
+- **Implemented (issue #848):** `SqlDialectKind.TSql` opens through `DatabaseConfig.SqlDialect`, connection strings
+  (`Dialect=TSql`/`sqlserver`/`mssql`), ADO.NET/EF and `ServerConfiguration.Dialect`. Grammar: `TOP`/`TOP (n)`,
+  `[ident]`, `DECLARE @var`/`SET @var`, `IDENTITY(seed, step)` (auto-increment mapping), `OUTPUT INSERTED/DELETED`
+  (insert/update/delete rewritten to `RETURNING`), `MERGE`, `OFFSET … FETCH NEXT … ROWS ONLY`, `GO` batch splitting
+  (sync/async, both storages), and `UPDATE/DELETE … FROM` join rewrites. Semantics: T-SQL string `+`,
+  case-insensitive `LIKE`/identifiers, SQLite-compatible NULL ordering and SQL Server error wording
+  (`Invalid object name 'x'.`, `Invalid column name 'rowid'.`). Functions/catalogs: `LEN`, `ISNULL`,
+  `GETDATE`/`GETUTCDATE`/`SYSDATETIME`, `DATEADD`, `DATEDIFF`, `CONVERT`, `SCOPE_IDENTITY()`,
+  `@@IDENTITY`/`@@ROWCOUNT`, and `sys.tables`/`sys.columns`/`sys.objects`/`sys.schemas`/`sys.databases`/`sys.types`
+  plus the existing `INFORMATION_SCHEMA` views. Tests: `TsqlProfileTests`; checked-in probe cases
+  (`tests/Probes/Tsql/probes.json`) are asserted by `TsqlDifferentialProbeTests` and re-runnable against a SQL
+  Server container with `scripts/run-tsql-probe.ps1`. Server/protocol per-session auto-selection remains a
+  follow-up (explicit `ServerConfiguration.Dialect` selects the profile).
 
 ### Phase 5 — migration, docs and tooling
 

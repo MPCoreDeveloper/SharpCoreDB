@@ -72,12 +72,16 @@ public sealed class ProviderDialectSelectionTests : IDisposable
     }
 
     [Fact]
-    public void Open_UnimplementedDialect_ThrowsNotSupported()
+    public void Open_TsqlDialect_AppliesProfile()
     {
         var path = Path.Combine(_root, "tsql-profile");
         using var connection = new SharpCoreDBConnection($"Path={path};Password=pw;Dialect=TSql");
-        var error = Assert.Throws<NotSupportedException>(() => connection.Open());
-        Assert.Contains("T-SQL", error.Message);
-        Assert.Contains("Phase 4", error.Message);
+        connection.Open();
+        var db = connection.DbInstance!;
+        db.ExecuteSQL("CREATE TABLE [tsql_items] ([id] INTEGER IDENTITY(1,1) PRIMARY KEY, [name] TEXT)");
+        db.ExecuteSQL("INSERT INTO [tsql_items] ([name]) VALUES ('a')");
+        var rows = db.ExecuteQuery("SELECT TOP 1 [id], [name] FROM [tsql_items]");
+        Assert.Single(rows);
+        Assert.Equal("1", Convert.ToString(rows[0]["id"], System.Globalization.CultureInfo.InvariantCulture));
     }
 }

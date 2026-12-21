@@ -276,6 +276,10 @@ public static class SqlFunctions
     public static object? EvaluateFunction(string functionName, List<object?> arguments, IReadOnlyList<ICustomFunctionProvider>? customProviders = null)
     {
         var upperName = functionName.ToUpperInvariant();
+        if (SqlScalarExpression.IsTSqlProfileActive && TsqlSqlFunctions.IsTsqlFunction(upperName))
+        {
+            return TsqlSqlFunctions.Evaluate(upperName, arguments, SqlScalarExpression.CurrentConnection);
+        }
 
         return upperName switch
         {

@@ -802,6 +802,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var trimmedSql = sqlSpan.TrimStart();
         if (sqlSpan.Contains("SELECT", StringComparison.OrdinalIgnoreCase) ||
             sqlSpan.Contains("RETURNING", StringComparison.OrdinalIgnoreCase) ||
+            (_options.DatabaseConfig?.SqlDialect == SqlDialectKind.TSql &&
+             sqlSpan.Contains("OUTPUT", StringComparison.OrdinalIgnoreCase)) ||
             trimmedSql.StartsWith("VALUES", StringComparison.OrdinalIgnoreCase) ||
             trimmedSql.StartsWith('('))
         {
@@ -1401,6 +1403,17 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     public void ExecuteSQL(string sql, Dictionary<string, object?> parameters)
     {
+        if (_options.DatabaseConfig?.SqlDialect == SqlDialectKind.TSql &&
+            TsqlBatchSplitter.TrySplit(sql, out var batches))
+        {
+            foreach (var batch in batches)
+            {
+                ExecuteSQL(batch, parameters);
+            }
+
+            return;
+        }
+
         // A comment is whitespace (SqlComments): the readers below never see one.
         sql = SqlComments.Strip(sql);
         if (sql is { Length: 0 })
