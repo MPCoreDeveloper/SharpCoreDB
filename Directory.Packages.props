@@ -62,7 +62,7 @@
     <PackageVersion Include="KubernetesClient" Version="21.0.41" />
     <PackageVersion Include="LiteDB" Version="5.0.21" />
     <PackageVersion Include="linq2db" Version="6.6.0" />
-    <PackageVersion Include="MailKit" Version="5.1.0" />
+    <PackageVersion Include="MailKit" Version="5.1.1" />
     <PackageVersion Include="Markdig" Version="1.8.0" />
     <PackageVersion Include="MessagePack" Version="4.1.1" />
     <PackageVersion Include="Npgsql" Version="11.0.0" />
