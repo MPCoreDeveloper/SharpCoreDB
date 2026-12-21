@@ -170,6 +170,7 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     public void Execute(string sql, IWAL? wal = null)
     {
         sql = SqlComments.Strip(sql);   // a comment is whitespace
+        sql = PreprocessPostgresSql(sql);
         ParameterBinder.ThrowIfPositionalUnbound(sql, null);
         // Fast path for statements without parameters (the common ExecuteSQL call): tokenize through
         // the query cache and dispatch directly. The previous form allocated an empty
@@ -209,6 +210,8 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     public void Execute(string sql, Dictionary<string, object?> parameters, IWAL? wal = null)
     {
         sql = SqlComments.Strip(sql);   // a comment is whitespace
+        sql = PreprocessPostgresSql(sql);
+        TryNormalizePostgresParameters(ref sql, ref parameters);
         ParameterBinder.ThrowIfPositionalUnbound(sql, parameters);
         string? originalSql = null;
         if (parameters != null && parameters.Count > 0)
@@ -500,7 +503,7 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
                 !TryEvaluateCurrentTimeKeyword(simple.WhereColumn, out _) &&
                 !table.Columns.Any(column => column.Equals(simple.WhereColumn, StringComparison.OrdinalIgnoreCase)))
             {
-                throw new InvalidOperationException($"no such column: {simple.WhereColumn}");
+                throw new InvalidOperationException(SqlErrors.NoSuchColumn(simple.WhereColumn));
             }
 
             // B8: direct hash-index point lookup for `WHERE indexed_col = @param|literal`. This

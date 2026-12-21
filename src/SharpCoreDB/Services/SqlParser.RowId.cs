@@ -125,7 +125,9 @@ public partial class SqlParser
                 Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparer.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException(
-                $"{name} is not available on table '{source.Name}': only a table with an INTEGER PRIMARY KEY has a rowid here");
+                SqlScalarExpression.IsPostgresProfileActive
+                    ? SqlErrors.NoSuchColumn(name)
+                    : $"{name} is not available on table '{source.Name}': only a table with an INTEGER PRIMARY KEY has a rowid here");
         }
 
         return (name, keyColumn ?? Constants.PersistenceConstants.VirtualRowIdColumnName);

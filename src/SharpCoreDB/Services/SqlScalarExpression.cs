@@ -63,7 +63,7 @@ internal static class SqlScalarExpression
         "CHANGES", "TOTAL_CHANGES", "LAST_INSERT_ROWID", "HEX", "ZEROBLOB", "PRINTF", "FORMAT",
         "CHARACTER_LENGTH", "CHAR_LENGTH", "LEN", "OCTET_LENGTH", "BIT_LENGTH", "EXTRACT", "CONCAT_WS", "BITNOT",
         "ULID", "ULID_NEW", "NEWULID", "ULID_EPOCH", "ULID_TIMESTAMP",
-        "NOW", "GEN_RANDOM_UUID", "LASTVAL", "TO_CHAR",
+        "NOW", "GEN_RANDOM_UUID", "LASTVAL", "TO_CHAR", "NEXTVAL", "CURRVAL", "SETVAL",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -86,10 +86,14 @@ internal static class SqlScalarExpression
     /// <returns>The scope, which restores the enclosing statement's parser when disposed.</returns>
     internal static ConnectionScope UseConnection(SqlParser parser, string sql)
     {
-        if (!sql.Contains("CHANGES", StringComparison.OrdinalIgnoreCase) &&
+        if (!parser.IsPostgresProfile &&
+            !sql.Contains("CHANGES", StringComparison.OrdinalIgnoreCase) &&
             !sql.Contains("LAST_INSERT_ROWID", StringComparison.OrdinalIgnoreCase) &&
             !sql.Contains("LASTVAL", StringComparison.OrdinalIgnoreCase) &&
-            !sql.Contains("VALUE FOR", StringComparison.OrdinalIgnoreCase))
+            !sql.Contains("VALUE FOR", StringComparison.OrdinalIgnoreCase) &&
+            !sql.Contains("NEXTVAL", StringComparison.OrdinalIgnoreCase) &&
+            !sql.Contains("CURRVAL", StringComparison.OrdinalIgnoreCase) &&
+            !sql.Contains("SETVAL", StringComparison.OrdinalIgnoreCase))
         {
             return default;
         }
@@ -98,6 +102,12 @@ internal static class SqlScalarExpression
         Connection.Value = parser;
         return scope;
     }
+
+    /// <summary>Whether the statement currently running uses the PostgreSQL dialect profile.</summary>
+    internal static bool IsPostgresProfileActive => Connection.Value?.IsPostgresProfile == true;
+
+    /// <summary>The parser of the statement currently running, when a connection scope is active.</summary>
+    internal static SqlParser? CurrentConnection => Connection.Value;
 
     /// <summary>Restores the parser of the enclosing statement, if <see cref="UseConnection"/> replaced it.</summary>
     internal readonly struct ConnectionScope : IDisposable
@@ -2242,7 +2252,7 @@ internal static class SqlScalarExpression
 
         if (PostgresSqlFunctions.IsPostgresFunction(name))
         {
-            return PostgresSqlFunctions.Evaluate(name, a, Connection.Value?.LastInsertRowId);
+            return PostgresSqlFunctions.Evaluate(name, a, Connection.Value);
         }
 
         if (SqlDateTimeFunctions.IsDateTimeFunction(name))

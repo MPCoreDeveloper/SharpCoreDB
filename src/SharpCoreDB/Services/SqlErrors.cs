@@ -12,6 +12,17 @@ internal static class SqlErrors
 {
     /// <summary>A SELECT, INSERT, UPDATE or DELETE that names a table the database does not have.</summary>
     /// <param name="table">The table name as the statement wrote it.</param>
-    /// <returns>SQLite's message: <c>no such table: name</c>.</returns>
-    internal static string NoSuchTable(string table) => $"no such table: {table}";
+    /// <returns>SQLite's message (<c>no such table: name</c>) or PostgreSQL's (<c>relation "name" does not exist</c>).</returns>
+    internal static string NoSuchTable(string table) =>
+        SqlScalarExpression.IsPostgresProfileActive
+            ? $"relation \"{table}\" does not exist"
+            : $"no such table: {table}";
+
+    /// <summary>A statement that names a column the table does not have.</summary>
+    /// <param name="column">The column name as the statement wrote it.</param>
+    /// <returns>The active profile's message.</returns>
+    internal static string NoSuchColumn(string column) =>
+        SqlScalarExpression.IsPostgresProfileActive
+            ? $"column \"{column}\" does not exist"
+            : $"no such column: {column}";
 }

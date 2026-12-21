@@ -22,15 +22,15 @@ internal static class PostgresSqlFunctions
 
     /// <summary>Whether <paramref name="upperName"/> is one of the PostgreSQL profile functions.</summary>
     internal static bool IsPostgresFunction(string upperName) => upperName is
-        "NOW" or "GEN_RANDOM_UUID" or "LASTVAL" or "TO_CHAR";
+        "NOW" or "GEN_RANDOM_UUID" or "LASTVAL" or "TO_CHAR" or "NEXTVAL" or "CURRVAL" or "SETVAL";
 
     /// <summary>Evaluates a PostgreSQL profile scalar function.</summary>
     /// <param name="upperName">The upper-case function name.</param>
     /// <param name="arguments">The evaluated arguments.</param>
-    /// <param name="lastInsertRowId">The connection's last inserted row id, for <c>lastval()</c>.</param>
+    /// <param name="connection">The active parser/connection, for <c>lastval()</c> and sequence functions.</param>
     /// <returns>The function result.</returns>
     /// <exception cref="InvalidOperationException">The function received the wrong number of arguments.</exception>
-    internal static object? Evaluate(string upperName, IReadOnlyList<object?> arguments, long? lastInsertRowId)
+    internal static object? Evaluate(string upperName, IReadOnlyList<object?> arguments, SqlParser? connection)
     {
         switch (upperName)
         {
@@ -44,7 +44,25 @@ internal static class PostgresSqlFunctions
 
             case "LASTVAL":
                 RequireCount(upperName, arguments, 0);
-                return lastInsertRowId;
+                return connection?.LastSequenceValue ?? connection?.LastInsertRowId;
+
+            case "NEXTVAL":
+                RequireCount(upperName, arguments, 1);
+                return RequireConnection(upperName, connection).NextSequenceValue(SequenceName(arguments[0]));
+
+            case "CURRVAL":
+                RequireCount(upperName, arguments, 1);
+                return RequireConnection(upperName, connection).CurrentSequenceValue(SequenceName(arguments[0]));
+
+            case "SETVAL":
+                if (arguments.Count is not (2 or 3))
+                {
+                    throw new InvalidOperationException("wrong number of arguments to function setval()");
+                }
+
+                return RequireConnection(upperName, connection).SetSequenceValue(
+                    SequenceName(arguments[0]), ToInt64(arguments[1]),
+                    arguments.Count < 3 || ToBoolean(arguments[2]));
 
             case "TO_CHAR":
                 RequireCount(upperName, arguments, 2);
@@ -54,6 +72,46 @@ internal static class PostgresSqlFunctions
                 throw new ArgumentOutOfRangeException(nameof(upperName), upperName, "not a PostgreSQL SQL function");
         }
     }
+
+    private static SqlParser RequireConnection(string functionName, SqlParser? connection) =>
+        connection ?? throw new InvalidOperationException(
+            $"{functionName.ToLowerInvariant()}() requires an active database connection");
+
+    private static string SequenceName(object? value)
+    {
+        if (value is null or DBNull)
+        {
+            throw new InvalidOperationException("sequence name must not be null");
+        }
+
+        string name = value.ToString()?.Trim() ?? string.Empty;
+        if (name.Length >= 2 && ((name[0] == '\'' && name[^1] == '\'') || (name[0] == '"' && name[^1] == '"')))
+        {
+            name = name[1..^1];
+        }
+
+        return name;
+    }
+
+    private static long ToInt64(object? value)
+    {
+        if (value is null or DBNull)
+        {
+            throw new InvalidOperationException("setval() expects an integer value");
+        }
+
+        return Convert.ToInt64(value, CultureInfo.InvariantCulture);
+    }
+
+    private static bool ToBoolean(object? value) => value switch
+    {
+        null or DBNull => true,
+        bool flag => flag,
+        string text => text.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                       text.Equals("t", StringComparison.OrdinalIgnoreCase) ||
+                       text.Equals("1", StringComparison.Ordinal),
+        _ => Convert.ToInt64(value, CultureInfo.InvariantCulture) != 0,
+    };
 
     private static void RequireCount(string upperName, IReadOnlyList<object?> arguments, int expected)
     {

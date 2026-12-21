@@ -29,6 +29,13 @@ public partial class SqlParser
     /// <summary>Set when <c>NEXT VALUE FOR</c> advanced a sequence, so the owning database can persist the catalog.</summary>
     private bool _sequenceValueAdvanced;
 
+    private long _lastSequenceValue;
+
+    private bool _hasLastSequenceValue;
+
+    /// <summary>The last value returned by <c>nextval()</c> or <c>setval()</c> in this session, or none yet.</summary>
+    internal long? LastSequenceValue => _hasLastSequenceValue ? _lastSequenceValue : null;
+
     /// <summary>
     /// Reports whether a sequence value advanced since the last call and clears the flag. A <c>NEXT VALUE FOR</c>
     /// changes catalog state, and single-file storage only writes its catalog block on demand — without this the block
@@ -157,8 +164,64 @@ public partial class SqlParser
             sequence.CurrentValue = sequence.CurrentValue is null
                 ? sequence.StartWith
                 : sequence.CurrentValue + sequence.IncrementBy;
+            _lastSequenceValue = sequence.CurrentValue.Value;
+            _hasLastSequenceValue = true;
             _sequenceValueAdvanced = true;
             return sequence.CurrentValue.Value;
+        }
+    }
+
+    /// <summary>
+    /// Returns the current value of <paramref name="name"/> without advancing it — PostgreSQL <c>currval()</c>.
+    /// </summary>
+    /// <param name="name">The sequence name.</param>
+    /// <returns>The last value produced by the sequence in this session.</returns>
+    /// <exception cref="InvalidOperationException">No sequence has that name or it has not produced a value yet.</exception>
+    internal long CurrentSequenceValue(string name)
+    {
+        lock (_sequenceLock)
+        {
+            if (!_sequences.TryGetValue(name, out var sequence))
+            {
+                throw new InvalidOperationException($"Sequence '{name}' does not exist.");
+            }
+
+            if (sequence.CurrentValue is null)
+            {
+                throw new InvalidOperationException(
+                    $"currval of sequence \"{name}\" is not yet defined in this session.");
+            }
+
+            return sequence.CurrentValue.Value;
+        }
+    }
+
+    /// <summary>
+    /// Sets the current value of a sequence — PostgreSQL <c>setval(name, value[, is_called])</c>. With
+    /// <paramref name="isCalled"/> false the next <c>nextval()</c> returns <paramref name="value"/>.
+    /// </summary>
+    /// <param name="name">The sequence name.</param>
+    /// <param name="value">The value to set.</param>
+    /// <param name="isCalled">Whether the value counts as already handed out.</param>
+    /// <returns>The supplied value.</returns>
+    internal long SetSequenceValue(string name, long value, bool isCalled = true)
+    {
+        lock (_sequenceLock)
+        {
+            if (!_sequences.TryGetValue(name, out var sequence))
+            {
+                throw new InvalidOperationException($"Sequence '{name}' does not exist.");
+            }
+
+            sequence.CurrentValue = isCalled ? value : value - sequence.IncrementBy;
+            if (isCalled)
+            {
+                _lastSequenceValue = value;
+                _hasLastSequenceValue = true;
+            }
+
+            _sequenceValueAdvanced = true;
+            return value;
         }
     }
 

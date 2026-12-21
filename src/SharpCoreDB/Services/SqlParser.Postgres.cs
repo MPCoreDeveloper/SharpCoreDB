@@ -21,6 +21,29 @@ public partial class SqlParser
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
 
+    /// <summary>Whether this parser runs the PostgreSQL dialect profile.</summary>
+    internal bool IsPostgresProfile => config?.SqlDialect == SqlDialectKind.Postgres;
+
+    /// <summary>
+    /// Applies the PostgreSQL profile statement rewrites in order: dollar-quoted strings, casts, default NULL
+    /// ordering and <c>DELETE … USING</c>. Native/SQLite statements are returned unchanged.
+    /// </summary>
+    /// <param name="sql">The statement.</param>
+    /// <returns>The statement as the engine parser reads it.</returns>
+    private string PreprocessPostgresSql(string sql)
+    {
+        if (!IsPostgresProfile)
+        {
+            return sql;
+        }
+
+        sql = RewriteDollarQuotedStrings(sql);
+        sql = RewritePostgresCasts(sql);
+        sql = RewritePostgresILike(sql);
+        sql = RewritePostgresOrderNulls(sql);
+        return RewritePostgresDeleteUsing(sql);
+    }
+
     /// <summary>
     /// Rewrites PostgreSQL <c>value::type</c> casts to <c>CAST(value AS type)</c> when the active profile is
     /// PostgreSQL; returns the input unchanged otherwise.
@@ -29,7 +52,7 @@ public partial class SqlParser
     /// <returns>The rewritten statement.</returns>
     private string RewritePostgresCasts(string sql)
     {
-        if (config?.SqlDialect != SqlDialectKind.Postgres ||
+        if (!IsPostgresProfile ||
             !sql.Contains("::", StringComparison.Ordinal))
         {
             return sql;

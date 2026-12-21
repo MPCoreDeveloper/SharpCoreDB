@@ -57,10 +57,13 @@ internal static class SqlLikePattern
 
         regex.Append('$');
 
+        // PostgreSQL LIKE is case-sensitive; SQLite/native LIKE folds ASCII case.
+        RegexOptions options = RegexOptions.Singleline |
+            (SqlScalarExpression.IsPostgresProfileActive ? RegexOptions.None : RegexOptions.IgnoreCase);
         return Regex.IsMatch(
             value,
             regex.ToString(),
-            RegexOptions.IgnoreCase | RegexOptions.Singleline,
+            options,
             TimeSpan.FromSeconds(1));
     }
 }

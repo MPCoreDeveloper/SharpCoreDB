@@ -34,8 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the shared scalar/AST evaluator (and `SqlFunctions`).
   - Tests: new `PostgresProfileTests` (both storages: opening/Int32, casts, SERIAL, functions, rowid refusal);
     updated `DialectProfileTests` / `ProviderDialectSelectionTests` (TSql remains fail-closed).
-  - Remaining Phase 3 work (tracked in #847): full grammar (dollar-quoted strings, `$1` embedded, `DELETE … USING`,
-    sequences), strict semantics/error wording/catalogs, and the Docker PostgreSQL differential probe harness.
+  - **Phase 3 complete (issue #847):** dollar-quoted strings (`$$…$$`, `$tag$…$tag$`), positional `$1` parameters in
+    embedded queries, `ILIKE`, `DELETE … USING`, `nextval()`/`currval()`/`setval()`/`lastval()` over the persisted
+    sequence catalog, PostgreSQL default NULL ordering (`ASC` → `NULLS LAST`, `DESC` → `NULLS FIRST`) and
+    case-sensitive `LIKE`. PostgreSQL error wording for missing relations/columns/rowid names
+    (`relation "x" does not exist`, `column "rowid" does not exist`). The checked-in differential probe cases in
+    `tests/Probes/Postgres/probes.json` are asserted against SharpCoreDB (`PostgresDifferentialProbeTests`) and
+    verified against a disposable real PostgreSQL container by `scripts/run-postgres-probe.ps1`.
 - **Rowid follow-ups: cached virtual rowid max, `SELECT *` view projection, `pragma_table_info(...)` (issues #850–#852).**
   - `VirtualInteger` tables cache the highest virtual rowid (`_virtualRowIdMaxCache`) on both storage layouts so
     single-row INSERTs no longer scan the table; the cache advances on inserts (including explicit rowids), is
@@ -61,7 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Dialect`/`SqliteRowIdMode` properties, `SharpCoreDBConnection` passes the config into pooled and read-only
   opens (the instance pool keys non-default profiles separately), and EF Core uses the same core builder /
   config. `DatabaseInstanceConfiguration.Dialect` and `SqliteRowIdMode` configure each server-hosted
-  database; unimplemented `Postgres`/`TSql` profiles fail closed at startup (and provider open) with a clear
+  database; the not-yet-implemented `TSql` profile fails closed at startup (and provider open) with a clear
   `NotSupportedException`. Tests: `ProviderDialectSelectionTests`, `ServerDialectConfigurationTests` and
   extended `DialectProfileTests`.
 - **`VirtualInteger` rowid answers as SQLite does in every clause and on every write (issue #839).**
