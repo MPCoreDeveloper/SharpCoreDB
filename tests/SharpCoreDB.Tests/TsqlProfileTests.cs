@@ -16,30 +16,13 @@ using Xunit;
 /// <summary>Phase 4 T-SQL profile: brackets, TOP, IDENTITY, OUTPUT, DECLARE/@variables, GO, functions and errors.</summary>
 public sealed class TsqlProfileTests : IDisposable
 {
-    private readonly ServiceProvider _provider;
-    private readonly DatabaseFactory _factory;
-    private readonly string _root = Path.Combine(Path.GetTempPath(), $"SCDB_TSql_{Guid.NewGuid():N}");
+    private readonly DialectProfileTestHost _host = new("SCDB_TSql", "tsql");
 
-    public TsqlProfileTests()
-    {
-        var services = new ServiceCollection();
-        services.AddSharpCoreDB();
-        _provider = services.BuildServiceProvider();
-        _factory = _provider.GetRequiredService<DatabaseFactory>();
-        Directory.CreateDirectory(_root);
-    }
+    public void Dispose() => _host.Dispose();
 
-    public void Dispose()
-    {
-        try { if (Directory.Exists(_root)) Directory.Delete(_root, true); } catch { }
-        _provider.Dispose();
-    }
+    private IDatabase Open(bool singleFile) => _host.Open(SqlDialectKind.TSql, singleFile);
 
-    private IDatabase Open(bool singleFile) => _factory.Create(
-        Path.Combine(_root, singleFile ? "tsql.scdb" : "tsqldir"), "pw",
-        config: new DatabaseConfig { SqlDialect = SqlDialectKind.TSql });
-
-    private static string Text(object? value) => Convert.ToString(value, CultureInfo.InvariantCulture) ?? "NULL";
+    private static string Text(object? value) => DialectProfileTestHost.Text(value);
 
     [Theory]
     [InlineData(false)]

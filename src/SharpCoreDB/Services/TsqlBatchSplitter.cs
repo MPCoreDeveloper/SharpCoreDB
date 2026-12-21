@@ -7,12 +7,17 @@ namespace SharpCoreDB.Services;
 
 using System.Text.RegularExpressions;
 
-/// <summary>
-/// Splits a T-SQL script on lines that contain only <c>GO</c> (optionally followed by a repeat count), the
-/// batch separator SQL Server tools emit. Lines inside string literals or block comments are never delimiters.
-/// </summary>
+/// <summary>Splits a T-SQL script on lines that contain only <c>GO</c> (optionally with a repeat count).</summary>
 internal static class TsqlBatchSplitter
 {
+    private enum QuoteState
+    {
+        None,
+        Single,
+        Double,
+        BlockComment,
+    }
+
     private static readonly Regex GoLinePattern = new(
         @"^\s*GO(?:\s+(?<count>\d+))?\s*(?:--.*)?$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
@@ -25,36 +30,22 @@ internal static class TsqlBatchSplitter
         string[] lines = sql.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
         var current = new List<string>();
         bool foundDelimiter = false;
-        bool inSingleQuote = false;
-        bool inDoubleQuote = false;
-        bool inBlockComment = false;
+        QuoteState state = QuoteState.None;
 
         foreach (string line in lines)
         {
-            if (!inSingleQuote && !inDoubleQuote && !inBlockComment)
+            if (state == QuoteState.None)
             {
                 var match = GoLinePattern.Match(line);
                 if (match.Success)
                 {
                     foundDelimiter = true;
-                    int repeat = match.Groups["count"].Success
-                        ? Math.Max(1, int.Parse(match.Groups["count"].Value, System.Globalization.CultureInfo.InvariantCulture))
-                        : 1;
-                    for (int i = 0; i < repeat; i++)
-                    {
-                        string batch = string.Join("\n", current).Trim();
-                        if (batch.Length > 0)
-                        {
-                            batches.Add(batch);
-                        }
-                    }
-
-                    current.Clear();
+                    AddRepeatedBatch(batches, current, ReadRepeatCount(match));
                     continue;
                 }
             }
 
-            TrackTsqlQuoteState(line, ref inSingleQuote, ref inDoubleQuote, ref inBlockComment);
+            ScanLine(line, ref state);
             current.Add(line);
         }
 
@@ -64,78 +55,94 @@ internal static class TsqlBatchSplitter
             return false;
         }
 
-        string trailing = string.Join("\n", current).Trim();
-        if (trailing.Length > 0)
-        {
-            batches.Add(trailing);
-        }
-
+        AddRepeatedBatch(batches, current, 1);
         return batches.Count > 0;
     }
 
-    private static void TrackTsqlQuoteState(string line, ref bool inSingleQuote, ref bool inDoubleQuote, ref bool inBlockComment)
+    private static void AddRepeatedBatch(List<string> batches, List<string> current, int repeat)
     {
-        for (int i = 0; i < line.Length; i++)
+        string batch = string.Join("\n", current).Trim();
+        current.Clear();
+        if (batch.Length == 0)
+        {
+            return;
+        }
+
+        for (int i = 0; i < repeat; i++)
+        {
+            batches.Add(batch);
+        }
+    }
+
+    private static int ReadRepeatCount(Match match) => match.Groups["count"].Success
+        ? Math.Max(1, int.Parse(match.Groups["count"].Value, System.Globalization.CultureInfo.InvariantCulture))
+        : 1;
+
+    private static void ScanLine(string line, ref QuoteState state)
+    {
+        int i = 0;
+        while (i < line.Length)
         {
             char c = line[i];
-            if (inBlockComment)
+            if (state == QuoteState.Single)
             {
-                if (c == '*' && i + 1 < line.Length && line[i + 1] == '/')
-                {
-                    inBlockComment = false;
-                    i++;
-                }
-
+                i = AdvanceSingleQuote(line, i, ref state);
                 continue;
             }
 
-            if (inSingleQuote)
+            if (state == QuoteState.Double)
             {
-                if (c == '\'')
-                {
-                    if (i + 1 < line.Length && line[i + 1] == '\'')
-                    {
-                        i++;
-                    }
-                    else
-                    {
-                        inSingleQuote = false;
-                    }
-                }
-
+                state = c == '"' ? QuoteState.None : QuoteState.Double;
+                i++;
                 continue;
             }
 
-            if (inDoubleQuote)
+            if (state == QuoteState.BlockComment)
             {
-                if (c == '"')
-                {
-                    inDoubleQuote = false;
-                }
-
+                bool closed = c == '*' && i + 1 < line.Length && line[i + 1] == '/';
+                state = closed ? QuoteState.None : QuoteState.BlockComment;
+                i += closed ? 2 : 1;
                 continue;
             }
 
             if (c == '-' && i + 1 < line.Length && line[i + 1] == '-')
             {
-                break;
+                return;
             }
 
             if (c == '/' && i + 1 < line.Length && line[i + 1] == '*')
             {
-                inBlockComment = true;
-                i++;
+                state = QuoteState.BlockComment;
+                i += 2;
                 continue;
             }
 
             if (c == '\'')
             {
-                inSingleQuote = true;
+                state = QuoteState.Single;
             }
             else if (c == '"')
             {
-                inDoubleQuote = true;
+                state = QuoteState.Double;
             }
+
+            i++;
         }
+    }
+
+    private static int AdvanceSingleQuote(string line, int index, ref QuoteState state)
+    {
+        if (line[index] != '\'')
+        {
+            return index + 1;
+        }
+
+        if (index + 1 < line.Length && line[index + 1] == '\'')
+        {
+            return index + 2;
+        }
+
+        state = QuoteState.None;
+        return index + 1;
     }
 }
