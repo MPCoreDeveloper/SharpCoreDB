@@ -20,6 +20,8 @@ public sealed class SharpCoreDBConnection : DbConnection
     private string? _dataSource;
     private string? _password;
     private bool _readOnly;
+    private SqlDialectKind _dialect = SqlDialectKind.Native;
+    private SqliteRowIdMode _sqliteRowIdMode = SqliteRowIdMode.NativeUlid;
 
     /// <summary>
     /// Set when this connection owns its database instance instead of borrowing a pooled one — a read-only connection
@@ -175,13 +177,15 @@ public sealed class SharpCoreDBConnection : DbConnection
 
             // Acquire database instance from pool (or create new one)
             var password = PoolKeyPassword;
+            var config = BuildConfig();
 
             if (_readOnly)
             {
                 // A read-only connection is deliberately not pooled. A pooled instance answers from the state it opened,
                 // so a second open would hand back a stale snapshot once another instance has written. One fresh
                 // instance per open costs a schema read and always shows the data as it is now.
-                (_database, _ownedServices) = SharpCoreDBInstancePool.CreateUnpooled(_dataSource, password, readOnly: true);
+                (_database, _ownedServices) = SharpCoreDBInstancePool.CreateUnpooled(
+                    _dataSource, password, readOnly: true, config);
             }
             else
             {
@@ -189,7 +193,8 @@ public sealed class SharpCoreDBConnection : DbConnection
                     _dataSource,
                     password,
                     _connectionString,
-                    _readOnly);
+                    _readOnly,
+                    config);
             }
 
             _state = ConnectionState.Open;
@@ -201,6 +206,13 @@ public sealed class SharpCoreDBConnection : DbConnection
             // A refusal this provider already knows the cause of (issue #676 items 3 and 4) passes straight through: it
             // carries the code a tool branches on, and wrapping it would lose nothing but add a second prefix.
             if (ex is SharpCoreDBException alreadyCoded && alreadyCoded.Code != SharpCoreDBErrorCode.Unknown)
+            {
+                throw;
+            }
+
+            // A declared but unimplemented dialect profile (Phase 3/4) reports its actionable NotSupportedException
+            // directly instead of being wrapped as an opaque open failure.
+            if (ex is NotSupportedException)
             {
                 throw;
             }
@@ -302,7 +314,7 @@ public sealed class SharpCoreDBConnection : DbConnection
             }
             else if (_database != null && !string.IsNullOrWhiteSpace(_dataSource))
             {
-                SharpCoreDBInstancePool.Instance.ReleaseInstance(_dataSource, PoolKeyPassword, _readOnly);
+                SharpCoreDBInstancePool.Instance.ReleaseInstance(_dataSource, PoolKeyPassword, _readOnly, BuildConfig());
             }
             
             _database = null;
@@ -907,7 +919,15 @@ public sealed class SharpCoreDBConnection : DbConnection
         _dataSource = builder.Path;
         _password = builder.Password;
         _readOnly = builder.ReadOnly;
+        _dialect = builder.Dialect;
+        _sqliteRowIdMode = builder.SqliteRowIdMode;
     }
+
+    private DatabaseConfig BuildConfig() => new()
+    {
+        SqlDialect = _dialect,
+        SqliteRowIdMode = _sqliteRowIdMode,
+    };
 
     /// <summary>
     /// Disposes the connection.

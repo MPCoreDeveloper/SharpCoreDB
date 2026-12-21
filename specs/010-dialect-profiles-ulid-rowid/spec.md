@@ -2,7 +2,7 @@
 
 **Feature Branch**: `[010-dialect-profiles-ulid-rowid]`
 **Created**: 2026-12-21
-**Status**: **IN PROGRESS — Phase 1 merged (PR #840, `23f6a427`); Phase 2 implemented in `feat/dialect-profile-foundation`; Phases 3–5 planned.**
+**Status**: **IN PROGRESS — Phase 1 merged (PR #840, `23f6a427`); Phase 2 foundation merged (PR #842, `3aafe9ba`) plus join rowid fix (PR #843, `24bb4df6`); ADO.NET/EF/server dialect & rowid selection implemented in `feat/ado-server-dialect`; PostgreSQL/T-SQL semantics (Phases 3–4) and the migration helper remain planned.**
 **Related**: issue #839 (design discussion, `@CastleSoft` notified), PR #827, PR #828, issue #788 (SQLite compatibility audit), issue #789 (ANSI audit)
 
 ## 1. Problem statement
@@ -331,6 +331,12 @@ INSERT INTO logs (message) VALUES ('from ' || ULID_TIMESTAMP(ULID()));
 - Document profile selection, rowid/ULID guidance, SQLite/PostgreSQL/T-SQL migration cookbook; update
   `docs/manual/query.md`, `docs/manual/migration.md`, `docs/FEATURE_MATRIX.md`, `docs/CHANGELOG.md`.
 - Expose `SqliteRowIdMode`/dialect selection through ADO.NET connection strings and server configuration.
+  - **Implemented:** core `ConnectionStringBuilder` and `DatabasePool` accept `Dialect=` and
+    `SqliteRowIdMode=`; the ADO.NET `SharpCoreDBConnectionStringBuilder` exposes typed `Dialect` /
+    `SqliteRowIdMode` properties and the provider passes the resulting `DatabaseConfig` into pooled and
+    unpooled opens (the provider pool keys non-default profiles separately); EF Core's connection uses the
+    same core builder/config; `DatabaseInstanceConfiguration.Dialect` / `SqliteRowIdMode` configure each
+    hosted server database and fail closed on unimplemented profiles at startup.
 
 ## 7. Acceptance tests (Phase 1)
 

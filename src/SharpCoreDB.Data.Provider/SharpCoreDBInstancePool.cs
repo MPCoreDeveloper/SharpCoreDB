@@ -74,11 +74,17 @@ internal sealed class SharpCoreDBInstancePool
     /// <param name="password">Database password, exactly as supplied.</param>
     /// <param name="connectionString">The full connection string (kept for diagnostics).</param>
     /// <param name="readOnly">Whether the database should be opened in read-only mode.</param>
+    /// <param name="config">Optional dialect/rowid configuration selected by the connection string.</param>
     /// <returns>A database instance that must be released via ReleaseInstance.</returns>
     /// <exception cref="InvalidOperationException">
     /// The path is already open with a password that differs from this one.
     /// </exception>
-    public IDatabase AcquireInstance(string dbPath, string password, string connectionString, bool readOnly = false)
+    public IDatabase AcquireInstance(
+        string dbPath,
+        string password,
+        string connectionString,
+        bool readOnly = false,
+        DatabaseConfig? config = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dbPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(password);
@@ -88,7 +94,7 @@ internal sealed class SharpCoreDBInstancePool
         // hash let two different databases share an instance and let a password that differed only in case in
         // (GHSA-64x6-xm68-562m). The mode is part of the key so a read-only reader and a read-write writer of the same
         // database are two instances that can live side by side in one process.
-        var cacheKey = GenerateCacheKey(dbPath, password, readOnly);
+        var cacheKey = GenerateCacheKey(dbPath, password, readOnly, config);
         var normalizedPath = Path.GetFullPath(dbPath);
 
         lock (_lockObject)
@@ -137,7 +143,7 @@ internal sealed class SharpCoreDBInstancePool
             try
             {
                 var factory = serviceProvider.GetRequiredService<DatabaseFactory>();
-                var database = factory.Create(dbPath, password, isReadOnly: readOnly);
+                var database = factory.Create(dbPath, password, isReadOnly: readOnly, config: config);
 
                 var instance = new PooledInstance
                 {
@@ -169,14 +175,15 @@ internal sealed class SharpCoreDBInstancePool
     /// <param name="dbPath">Path to the database file or directory (for cache key lookup).</param>
     /// <param name="password">The database password, exactly as supplied when it was acquired.</param>
     /// <param name="readOnly">The mode it was acquired in; a reader and a writer are separate instances.</param>
-    public void ReleaseInstance(string dbPath, string password, bool readOnly = false)
+    /// <param name="config">The same dialect/rowid configuration passed to <see cref="AcquireInstance"/>.</param>
+    public void ReleaseInstance(string dbPath, string password, bool readOnly = false, DatabaseConfig? config = null)
     {
         if (string.IsNullOrWhiteSpace(dbPath) || string.IsNullOrWhiteSpace(password))
         {
             return;
         }
 
-        var cacheKey = GenerateCacheKey(dbPath, password, readOnly);
+        var cacheKey = GenerateCacheKey(dbPath, password, readOnly, config);
 
         lock (_lockObject)
         {
@@ -265,8 +272,13 @@ internal sealed class SharpCoreDBInstancePool
     /// <param name="dbPath">Path to the database file or directory.</param>
     /// <param name="password">Database password, exactly as supplied.</param>
     /// <param name="readOnly">Whether the instance is opened read-only (this helper exists for the read-only case).</param>
+    /// <param name="config">Optional dialect/rowid configuration selected by the connection string.</param>
     /// <returns>The instance and the service provider that owns it, both of which the caller disposes.</returns>
-    internal static (IDatabase Database, IDisposable Services) CreateUnpooled(string dbPath, string password, bool readOnly)
+    internal static (IDatabase Database, IDisposable Services) CreateUnpooled(
+        string dbPath,
+        string password,
+        bool readOnly,
+        DatabaseConfig? config = null)
     {
         var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
         services.AddSharpCoreDB();
@@ -275,7 +287,7 @@ internal sealed class SharpCoreDBInstancePool
         try
         {
             var factory = provider.GetRequiredService<DatabaseFactory>();
-            return (factory.Create(dbPath, password, readOnly), provider);
+            return (factory.Create(dbPath, password, readOnly, config), provider);
         }
         catch
         {
@@ -293,8 +305,9 @@ internal sealed class SharpCoreDBInstancePool
     /// <param name="dbPath">Path to the database file or directory.</param>
     /// <param name="password">Database password, exactly as supplied.</param>
     /// <param name="readOnly">Whether the instance is opened read-only.</param>
+    /// <param name="config">Optional dialect/rowid configuration; non-default values form a separate pool entry.</param>
     /// <returns>The pool key.</returns>
-    private static string GenerateCacheKey(string dbPath, string password, bool readOnly)
+    private static string GenerateCacheKey(string dbPath, string password, bool readOnly, DatabaseConfig? config = null)
     {
         var fullPath = Path.GetFullPath(dbPath);
         if (OperatingSystem.IsWindows())
@@ -303,7 +316,14 @@ internal sealed class SharpCoreDBInstancePool
         }
 
         // '\n' cannot occur in a path on any supported platform, so no path/password pair can be spelled like another.
-        return fullPath + "\n" + (readOnly ? "read-only" : "read-write") + "\n" + password;
+        var key = fullPath + "\n" + (readOnly ? "read-only" : "read-write") + "\n" + password;
+        if (config is not null &&
+            (config.SqlDialect != SqlDialectKind.Native || config.SqliteRowIdMode != SqliteRowIdMode.NativeUlid))
+        {
+            key += "\n" + config.SqlDialect + "\n" + config.SqliteRowIdMode;
+        }
+
+        return key;
     }
 
     /// <summary>
