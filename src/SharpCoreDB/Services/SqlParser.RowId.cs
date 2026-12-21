@@ -66,45 +66,19 @@ public partial class SqlParser
         int copied = 0;
         foreach (var token in IdentifierTokens(sql))
         {
-            if (token.Quote != '\0' || !IsRowIdName(sql, token))
+            if (ResolveRowIdToken(sql, token, tables, ref sources) is not { } replacement)
             {
                 continue;
             }
-
-            int after = NextSignificant(sql, token.End);
-            if (after < sql.Length && sql[after] is '(' or '.')
-            {
-                continue;
-            }
-
-            sources ??= StatementSources(sql, tables);
-            var name = sql[token.Start..token.End];
-            if (sources.Exists(s => s.Table.Columns.Contains(name, StringComparer.OrdinalIgnoreCase)) ||
-                RowIdSource(sql, token, sources, name) is not { } source)
-            {
-                continue;
-            }
-
-            var keyColumn = IntegerPrimaryKey(source.Table);
-            if (keyColumn is null &&
-                !source.Table.Columns.Contains(
-                    Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparer.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException(
-                    $"{name} is not available on table '{source.Name}': only a table with an INTEGER PRIMARY KEY has a rowid here");
-            }
-
-            keyColumn ??= Constants.PersistenceConstants.VirtualRowIdColumnName;
 
             rewritten ??= new StringBuilder(sql.Length + 16);
-            rewritten.Append(sql, copied, token.Start - copied).Append(Spell(keyColumn, '\0'));
-            if (Constants.PersistenceConstants.IsVirtualRowIdColumnName(keyColumn) && IsBareSelectItem(sql, token) &&
-                (aliases ??= new(StringComparer.OrdinalIgnoreCase)).Add(name))
+            rewritten.Append(sql, copied, token.Start - copied).Append(Spell(replacement.KeyColumn, '\0'));
+            if (NeedsRowIdAlias(sql, token, replacement.Name, replacement.KeyColumn, ref aliases))
             {
                 // The result column is named as the statement wrote it (rowid, oid, _rowid_), never by the storage name.
                 // A second item of the same name (t.rowid, u.rowid) keeps the column's name: the engine refuses a
                 // repeated alias, where SQLite would answer two columns named rowid.
-                rewritten.Append(" AS ").Append(name);
+                rewritten.Append(" AS ").Append(replacement.Name);
             }
 
             copied = token.End;
@@ -112,6 +86,53 @@ public partial class SqlParser
 
         return rewritten is null ? sql : rewritten.Append(sql, copied, sql.Length - copied).ToString();
     }
+
+    private static (string Name, string KeyColumn)? ResolveRowIdToken(
+        string sql,
+        IdentifierToken token,
+        Dictionary<string, ITable> tables,
+        ref List<(string Name, ITable Table)>? sources)
+    {
+        if (token.Quote != '\0' || !IsRowIdName(sql, token))
+        {
+            return null;
+        }
+
+        int after = NextSignificant(sql, token.End);
+        if (after < sql.Length && sql[after] is '(' or '.')
+        {
+            return null;
+        }
+
+        sources ??= StatementSources(sql, tables);
+        var name = sql[token.Start..token.End];
+        if (sources.Exists(s => s.Table.Columns.Contains(name, StringComparer.OrdinalIgnoreCase)) ||
+            RowIdSource(sql, token, sources, name) is not { } source)
+        {
+            return null;
+        }
+
+        var keyColumn = IntegerPrimaryKey(source.Table);
+        if (keyColumn is null &&
+            !source.Table.Columns.Contains(
+                Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"{name} is not available on table '{source.Name}': only a table with an INTEGER PRIMARY KEY has a rowid here");
+        }
+
+        return (name, keyColumn ?? Constants.PersistenceConstants.VirtualRowIdColumnName);
+    }
+
+    private static bool NeedsRowIdAlias(
+        string sql,
+        IdentifierToken token,
+        string name,
+        string keyColumn,
+        ref HashSet<string>? aliases) =>
+        Constants.PersistenceConstants.IsVirtualRowIdColumnName(keyColumn) &&
+        IsBareSelectItem(sql, token) &&
+        (aliases ??= new(StringComparer.OrdinalIgnoreCase)).Add(name);
 
     private static bool IsRowIdName(string sql, IdentifierToken token)
     {

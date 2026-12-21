@@ -194,7 +194,7 @@ public partial class SqlParser
     /// </summary>
     /// <returns><see langword="true"/> when the row is not to be inserted (skipped, or the stored row updated).</returns>
     /// <exception cref="InvalidOperationException">The rowid is taken and nothing resolves the conflict.</exception>
-    private bool ResolveRowIdConflict(
+    private static bool ResolveRowIdConflict(
         RowIdGuard guard,
         string tableName,
         ITable table,
@@ -210,31 +210,10 @@ public partial class SqlParser
         }
 
         var where = $"{PersistenceConstants.VirtualRowIdColumnName} = {rowId.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
-        bool targetsRowId = onConflict is not null &&
-            (onConflict.TargetColumns.Count == 0 ||
-             onConflict.TargetColumns.Exists(static c => c.Equals(PersistenceConstants.VirtualRowIdColumnName, StringComparison.OrdinalIgnoreCase) || IsRowIdName(c)));
-        if (targetsRowId && onConflict!.Action == InsertOnConflictAction.DoNothing)
+        if (TargetsRowId(onConflict))
         {
-            return true;
-        }
-
-        if (targetsRowId && onConflict!.Action == InsertOnConflictAction.DoUpdate)
-        {
-            var existing = SelectWithHiddenColumns(table, where, orderBy: null, asc: true, noEncrypt: false);
-            if (existing.Count == 0 ||
-                DoUpdateValues(tableName, table, existing[0], row, onConflict.Assignments, onConflict.Where) is not { } updates)
-            {
-                return true;
-            }
-
-            if (updates.Count > 0)
-            {
-                table.Update(where, updates);
-            }
-
-            var stored = SelectWithHiddenColumns(table, where, orderBy: null, asc: true, noEncrypt: false);
-            updatedRow = stored.Count > 0 ? stored[0] : existing[0];
-            return true;
+            return onConflict!.Action == InsertOnConflictAction.DoNothing ||
+                ApplyRowIdDoUpdate(tableName, table, where, row, onConflict, out updatedRow);
         }
 
         if (onConflict is null && conflictPolicy == InsertConflictPolicy.Ignore)
@@ -251,6 +230,38 @@ public partial class SqlParser
         throw new InvalidOperationException($"UNIQUE constraint failed: {guard.TableName}.rowid");
     }
 
+    private static bool TargetsRowId(InsertOnConflictClause? onConflict) =>
+        onConflict is not null &&
+        (onConflict.TargetColumns.Count == 0 ||
+         onConflict.TargetColumns.Exists(static c =>
+             c.Equals(PersistenceConstants.VirtualRowIdColumnName, StringComparison.OrdinalIgnoreCase) || IsRowIdName(c)));
+
+    private static bool ApplyRowIdDoUpdate(
+        string tableName,
+        ITable table,
+        string where,
+        Dictionary<string, object> row,
+        InsertOnConflictClause onConflict,
+        out Dictionary<string, object>? updatedRow)
+    {
+        updatedRow = null;
+        var existing = SelectWithHiddenColumns(table, where, orderBy: null, asc: true, noEncrypt: false);
+        if (existing.Count == 0 ||
+            DoUpdateValues(tableName, table, existing[0], row, onConflict.Assignments, onConflict.Where) is not { } updates)
+        {
+            return true;
+        }
+
+        if (updates.Count > 0)
+        {
+            table.Update(where, updates);
+        }
+
+        var stored = SelectWithHiddenColumns(table, where, orderBy: null, asc: true, noEncrypt: false);
+        updatedRow = stored.Count > 0 ? stored[0] : existing[0];
+        return true;
+    }
+
     /// <summary>
     /// Checks an UPDATE that sets the integer rowid before it changes anything, as SQLite checks it: row by row in rowid
     /// order, each new rowid against every rowid in use at that moment, so <c>SET rowid = rowid + 1</c> over rows 1 and 2
@@ -265,6 +276,24 @@ public partial class SqlParser
             return;
         }
 
+        if (RowIdSetExpression(setList) is not { } expression || !SqlScalarExpression.TryParse(expression, out var node))
+        {
+            return;
+        }
+
+        var where = string.IsNullOrWhiteSpace(whereClause) ? null : whereClause;
+        var inUse = new HashSet<long>(
+            SelectWithHiddenColumns(table, where: null, orderBy: null, asc: true, noEncrypt: false).Select(RowIdOf));
+        var matched = SelectWithHiddenColumns(table, where, orderBy: null, asc: true, noEncrypt: false);
+        matched.Sort(static (l, r) => RowIdOf(l).CompareTo(RowIdOf(r)));
+        foreach (var row in matched)
+        {
+            ThrowIfRowIdUpdateTake(row, node, inUse, tableName);
+        }
+    }
+
+    private static string? RowIdSetExpression(string setList)
+    {
         string? expression = null;
         foreach (var assignment in SqlInPredicate.SplitTopLevelComma(setList))
         {
@@ -276,36 +305,28 @@ public partial class SqlParser
             }
         }
 
-        if (expression is null || !SqlScalarExpression.TryParse(expression, out var node))
-        {
-            return;
-        }
-
-        var where = string.IsNullOrWhiteSpace(whereClause) ? null : whereClause;
-        var inUse = new HashSet<long>();
-        foreach (var row in SelectWithHiddenColumns(table, where: null, orderBy: null, asc: true, noEncrypt: false))
-        {
-            inUse.Add(RowIdOf(row));
-        }
-
-        var matched = SelectWithHiddenColumns(table, where, orderBy: null, asc: true, noEncrypt: false);
-        matched.Sort(static (l, r) => RowIdOf(l).CompareTo(RowIdOf(r)));
-        foreach (var row in matched)
-        {
-            var value = SqlScalarExpression.Evaluate(node, row);
-            long newRowId = value is null or DBNull ? throw new InvalidOperationException("datatype mismatch") : ToRowId(value);
-            inUse.Remove(RowIdOf(row));
-            if (!inUse.Add(newRowId))
-            {
-                throw new InvalidOperationException($"UNIQUE constraint failed: {tableName}.rowid");
-            }
-        }
-
-        static long RowIdOf(Dictionary<string, object> row) =>
-            row.TryGetValue(PersistenceConstants.VirtualRowIdColumnName, out var id) && id is not null and not DBNull
-                ? Convert.ToInt64(id, System.Globalization.CultureInfo.InvariantCulture)
-                : 0;
+        return expression;
     }
+
+    private static void ThrowIfRowIdUpdateTake(
+        Dictionary<string, object> row,
+        SqlScalarExpression.Node node,
+        HashSet<long> inUse,
+        string tableName)
+    {
+        var value = SqlScalarExpression.Evaluate(node, row);
+        long newRowId = value is null or DBNull ? throw new InvalidOperationException("datatype mismatch") : ToRowId(value);
+        inUse.Remove(RowIdOf(row));
+        if (!inUse.Add(newRowId))
+        {
+            throw new InvalidOperationException($"UNIQUE constraint failed: {tableName}.rowid");
+        }
+    }
+
+    private static long RowIdOf(Dictionary<string, object> row) =>
+        row.TryGetValue(PersistenceConstants.VirtualRowIdColumnName, out var id) && id is not null and not DBNull
+            ? Convert.ToInt64(id, System.Globalization.CultureInfo.InvariantCulture)
+            : 0;
 
     /// <summary>
     /// Reads a VALUES literal for the integer rowid: an integer, or a real that the rowid check then takes or refuses
@@ -345,7 +366,7 @@ public partial class SqlParser
                 return i;
             case short or byte or sbyte or ushort or uint:
                 return Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture);
-            case double d when d == Math.Floor(d) && d >= long.MinValue && d < 9.2233720368547758e18:
+            case double d when IsIntegralDouble(d):
                 return (long)d;
             case decimal m when m == decimal.Truncate(m) && m >= long.MinValue && m <= long.MaxValue:
                 return (long)m;
@@ -355,6 +376,14 @@ public partial class SqlParser
                 throw new InvalidOperationException("datatype mismatch");
         }
     }
+
+    /// <summary>Whether a real value is an exact integer in the long range (2.0 is 2, 2.5 is not).</summary>
+    private static bool IsIntegralDouble(double value) =>
+        !double.IsNaN(value) &&
+        !double.IsInfinity(value) &&
+        value >= long.MinValue &&
+        value < 9.2233720368547758e18 &&
+        Math.Abs(value - Math.Truncate(value)) < 1e-9;
 
     /// <summary>Whether <paramref name="text"/> contains <paramref name="word"/> as a whole word, case ignored.</summary>
     private static bool NamesWord(string text, string word)
