@@ -158,6 +158,8 @@ public partial class SqlParser
         if (existingRow is null)
             return null;
 
+        incomingRow = WithColumnDefaults(table, incomingRow);
+
         if (!string.IsNullOrWhiteSpace(whereExpression) &&
             !EvaluateDoUpdateWhere(whereExpression, existingRow, incomingRow, table, tableName))
         {
@@ -182,6 +184,27 @@ public partial class SqlParser
 
         // ITable.FindByPrimaryKey returns the row as stored after the point update (directory and single-file).
         return table.FindByPrimaryKey(conflictingPrimaryKey) ?? existingRow;
+    }
+
+    /// <summary>
+    /// The row the INSERT would have stored, for <c>excluded</c>: a column the statement leaves out takes its DEFAULT
+    /// (or NULL), as SQLite fills it in before the conflict is found. <c>excluded.qty</c> of
+    /// <c>INSERT INTO u (id, name) …</c> read NULL where the column's default was due.
+    /// </summary>
+    private static Dictionary<string, object> WithColumnDefaults(ITable table, Dictionary<string, object> incomingRow)
+    {
+        Dictionary<string, object>? filled = null;
+        for (int i = 0; i < table.Columns.Count; i++)
+        {
+            var column = table.Columns[i];
+            if (incomingRow.ContainsKey(column) || incomingRow.Keys.Any(key => key.Equals(column, StringComparison.OrdinalIgnoreCase)))
+                continue;
+
+            filled ??= new Dictionary<string, object>(incomingRow, StringComparer.OrdinalIgnoreCase);
+            filled[column] = i < table.DefaultValues.Count && table.DefaultValues[i] is { } value ? value : DBNull.Value;
+        }
+
+        return filled ?? incomingRow;
     }
 
     /// <summary>
@@ -284,6 +307,11 @@ public partial class SqlParser
         var evalRow = BuildDoUpdateEvaluationRow(tableName, existingRow, incomingRow);
         if (SqlScalarExpression.TryEvaluateCondition(evalRow, whereExpr, out var evaluated))
             return evaluated;
+
+        // A plain comparison over qualified names (excluded.qty > 100, t.qty < excluded.qty) is no computed condition,
+        // and the readers below take only bare names: it fell through to "update" and the WHERE was ignored.
+        if (SqlScalarExpression.TryEvaluateAnyCondition(evalRow, whereExpr, out var compared))
+            return compared;
 
         var isNotNullMatch = Regex.Match(whereExpr, @"^(\w+)\s+IS\s+NOT\s+NULL$", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (isNotNullMatch.Success)

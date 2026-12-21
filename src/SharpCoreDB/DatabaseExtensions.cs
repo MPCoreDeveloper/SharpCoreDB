@@ -1653,7 +1653,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             }
 
             // Handle table-level UNIQUE (col1, col2, ...)
-            if (upper.StartsWith("UNIQUE"))
+            if (upper.StartsWith(UniqueKeyword))
             {
                 var uniqueMatch = Regex.Match(trimmed, @"UNIQUE\s*\(\s*([^)]+)\s*\)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
                 if (uniqueMatch.Success)
@@ -1666,12 +1666,16 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             }
 
             var parts = trimmed.Split([' ', '\n', '\r', '\t'], StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length < 2)
+            if (parts.Length == 0)
                 continue;
 
             // ✅ Strip surrounding quotes from column names (e.g. "Version" → Version)
             var colName = parts[0].Trim('"', '`', '[', ']', '\'');
-            var typeStr = parts[1].ToUpperInvariant();
+
+            // A column may have no type (`CREATE TABLE t(x)`, `x PRIMARY KEY`, `x DEFAULT 5`): SQLite gives it BLOB
+            // affinity, as the directory storage does. A definition of one word used to be skipped, so the table was
+            // created without the column, and a constraint word was read as the type.
+            var typeStr = parts.Length >= 2 && !IsColumnConstraintWord(parts[1]) ? parts[1].ToUpperInvariant() : string.Empty;
 
             columns.Add(colName);
 
@@ -1692,7 +1696,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             var autoInc = upper.Contains("AUTOINCREMENT") || upper.Contains("AUTO_INCREMENT") || upper.Contains("AUTO ") ||
                           SqlIdentityClause.IsIdentity(trimmed);
             var notNull = upper.Contains("NOT NULL") || isPrimary; // PRIMARY KEY implies NOT NULL
-            var unique = upper.Contains("UNIQUE") || isPrimary; // PRIMARY KEY implies UNIQUE
+            var unique = upper.Contains(UniqueKeyword) || isPrimary; // PRIMARY KEY implies UNIQUE
 
             // Check for column-level FOREIGN KEY
             var fkIndex = upper.IndexOf("REFERENCES", StringComparison.OrdinalIgnoreCase);
@@ -1902,6 +1906,18 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// column definition, and the scan now reads the definition as a span without slicing it into strings.
     /// </summary>
     private static readonly SearchValues<char> CollationNameStopChars = SearchValues.Create(" \n\r\t,)".AsSpan());
+
+    /// <summary>Whether a column definition's second word starts a constraint, so the column has no declared type.</summary>
+    private static bool IsColumnConstraintWord(string word) =>
+        ColumnConstraintWords.Contains(word);
+
+    /// <summary>The words that start a column constraint.</summary>
+    private static readonly System.Collections.Frozen.FrozenSet<string> ColumnConstraintWords = System.Collections.Frozen.FrozenSet.Create(
+        StringComparer.OrdinalIgnoreCase,
+        "PRIMARY", "NOT", "NULL", "DEFAULT", UniqueKeyword, "CHECK", "REFERENCES", "COLLATE", "CONSTRAINT", "GENERATED", "AS");
+
+    /// <summary>The UNIQUE keyword, a constraint word of a column definition.</summary>
+    private const string UniqueKeyword = "UNIQUE";
 
     private static CollationType ParseDeclaredCollation(string upperColumnDefinition)
     {
@@ -2522,7 +2538,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             IsNotNull = upper.Contains("NOT NULL", StringComparison.Ordinal),
             IsPrimaryKey = upper.Contains("PRIMARY", StringComparison.Ordinal) &&
                            upper.Contains("KEY", StringComparison.Ordinal),
-            IsUnique = upper.Contains("UNIQUE", StringComparison.Ordinal),
+            IsUnique = upper.Contains(UniqueKeyword, StringComparison.Ordinal),
             DefaultValue = defaultValue,
             DefaultExpression = defaultExpression,
             Collation = ParseDeclaredCollation(upper),

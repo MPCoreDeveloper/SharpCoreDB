@@ -58,7 +58,7 @@ internal static class SqlScalarExpression
     {
         "UPPER", "LOWER", "LENGTH", "SUBSTR", "SUBSTRING", "TRIM", "LTRIM", "RTRIM", "REPLACE", "INSTR",
         "COALESCE", "IFNULL", "NULLIF", "IIF", "TYPEOF", "ABS", "ROUND", "SIGN", "MIN", "MAX", "QUOTE", "CONCAT",
-        "DATE", "TIME", "DATETIME", "JULIANDAY", "UNIXEPOCH", "STRFTIME",
+        "DATE", "TIME", "DATETIME", "JULIANDAY", "UNIXEPOCH", "STRFTIME", "TIMEDIFF",
         "CEIL", "CEILING", "FLOOR", "MOD", "POW", "POWER", "SQRT", "CHAR", "UNICODE", "UNHEX", "GLOB", "LIKE",
         "CHANGES", "TOTAL_CHANGES", "LAST_INSERT_ROWID", "HEX", "ZEROBLOB", "PRINTF", "FORMAT",
         "CHARACTER_LENGTH", "CHAR_LENGTH", "LEN", "OCTET_LENGTH", "BIT_LENGTH", "EXTRACT", "CONCAT_WS", "BITNOT",
@@ -954,13 +954,15 @@ internal static class SqlScalarExpression
 
     /// <summary>
     /// <c>operand COLLATE name</c>: carries a comparison collation. <c>NOCASE</c> makes the comparison the operand
-    /// takes part in compare text case-insensitively; the value itself is unchanged.
+    /// takes part in compare text case-insensitively, and <c>RTRIM</c> makes it ignore trailing spaces; the value
+    /// itself is unchanged.
     /// </summary>
     private sealed class Collate(Node operand, string name) : Node
     {
         public Node Operand { get; } = operand;
         public string Name { get; } = name;
         public bool NoCase { get; } = name.Equals("NOCASE", StringComparison.OrdinalIgnoreCase);
+        public bool RTrim { get; } = name.Equals("RTRIM", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -1919,12 +1921,20 @@ internal static class SqlScalarExpression
     private static object? EvalBinaryNode(Binary binary, Dictionary<string, object> row)
     {
         bool noCase = false;
-        var leftNode = UnwrapCollation(binary.Left, ref noCase);
-        var rightNode = UnwrapCollation(binary.Right, ref noCase);
+        bool rTrim = false;
+        var leftNode = UnwrapCollation(binary.Left, ref noCase, ref rTrim);
+        var rightNode = UnwrapCollation(binary.Right, ref noCase, ref rTrim);
         var left = Eval(leftNode, row);
         var right = Eval(rightNode, row);
         if (binary.Op is "=" or "==" or "!=" or "<>" or "<" or "<=" or ">" or ">=")
         {
+            // RTRIM compares text as BINARY does once trailing spaces are dropped: 'a ' = 'a' COLLATE RTRIM is true.
+            if (rTrim && left is string leftText && right is string rightText)
+            {
+                left = leftText.TrimEnd(' ');
+                right = rightText.TrimEnd(' ');
+            }
+
             return CompareNodeValues(binary.Op, leftNode, left, rightNode, right, noCase);
         }
 
@@ -1964,11 +1974,12 @@ internal static class SqlScalarExpression
         _ => CompareAffinity.None,
     };
 
-    private static Node UnwrapCollation(Node node, ref bool noCase)
+    private static Node UnwrapCollation(Node node, ref bool noCase, ref bool rTrim)
     {
         while (node is Collate collate)
         {
             noCase |= collate.NoCase;
+            rTrim |= collate.RTrim;
             node = collate.Operand;
         }
 
@@ -2927,11 +2938,11 @@ internal static class SqlScalarExpression
         {
             return op switch
             {
-                "+" => li + ri,
-                "-" => li - ri,
-                "*" => li * ri,
-                "/" => ri == 0 ? null : li / ri,
-                "%" => ri == 0 ? null : li % ri,
+                "+" => IntegerSum(li, ri),
+                "-" => IntegerDifference(li, ri),
+                "*" => IntegerProduct(li, ri),
+                "/" => ri == 0 ? null : IntegerQuotient(li, ri),
+                "%" => ri == 0 ? null : IntegerRemainder(li, ri),
                 _ => null,
             };
         }
@@ -2948,6 +2959,37 @@ internal static class SqlScalarExpression
             _ => null,
         };
     }
+
+    /// <summary>
+    /// SQLite's integer <c>+</c>: a sum past the 64-bit range is a REAL, as in SQLite
+    /// (<c>9223372036854775807 + 1</c> is 9.22337203685478e+18), where it used to wrap to a negative integer.
+    /// </summary>
+    private static object IntegerSum(long left, long right)
+    {
+        long sum = unchecked(left + right);
+        return ((left ^ sum) & (right ^ sum)) < 0 ? (double)left + right : (object)sum;
+    }
+
+    /// <summary>SQLite's integer <c>-</c>: a difference past the 64-bit range is a REAL.</summary>
+    private static object IntegerDifference(long left, long right)
+    {
+        long difference = unchecked(left - right);
+        return ((left ^ right) & (left ^ difference)) < 0 ? (double)left - right : (object)difference;
+    }
+
+    /// <summary>SQLite's integer <c>*</c>: a product past the 64-bit range is a REAL.</summary>
+    private static object IntegerProduct(long left, long right)
+    {
+        long high = Math.BigMul(left, right, out long low);
+        return high != (low >> 63) ? (double)left * right : (object)low;
+    }
+
+    /// <summary>SQLite's integer <c>%</c>: any value modulo -1 is 0 (the smallest integer modulo -1 overflowed).</summary>
+    private static long IntegerRemainder(long left, long right) => right == -1 ? 0L : left % right;
+
+    /// <summary>SQLite's integer <c>/</c>: the one quotient past the range, the smallest integer over -1, is a REAL.</summary>
+    private static object IntegerQuotient(long left, long right) =>
+        left == long.MinValue && right == -1 ? -(double)long.MinValue : (object)(left / right);
 
     /// <summary>
     /// SQLite's <c>&lt;&lt;</c>: a shift of 64 or more is 0, and a negative count shifts right instead
@@ -3547,7 +3589,7 @@ internal static class SqlScalarExpression
     /// (<c>id = '1'</c> matches the integer 1), while two expressions without affinity compare by storage class
     /// (<c>'1' = 1</c> is false; <c>10 &lt; '2'</c> is true).
     /// </summary>
-    private sealed class CompareCondition(string op, Node left, Node right, bool noCase = false) : Condition
+    private sealed class CompareCondition(string op, Node left, Node right, bool noCase = false, bool rTrim = false) : Condition
     {
         public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() =>
             NodeColumns(left).Concat(NodeColumns(right));
@@ -3558,6 +3600,14 @@ internal static class SqlScalarExpression
         {
             var leftValue = Eval(left, row);
             var rightValue = Eval(right, row);
+
+            // RTRIM compares text as BINARY does once trailing spaces are dropped.
+            if (rTrim && leftValue is string leftText && rightValue is string rightText)
+            {
+                leftValue = leftText.TrimEnd(' ');
+                rightValue = rightText.TrimEnd(' ');
+            }
+
             if (!TryCompareWithAffinity(
                     leftValue, AffinityForNode(left, leftValue),
                     rightValue, AffinityForNode(right, rightValue),
@@ -3984,9 +4034,10 @@ internal static class SqlScalarExpression
             var lhs = ParseSubject(text[..at]);
             var rhs = ParseOperand(text[(at + op.Length)..]);
             bool noCase = lhs is Collate { NoCase: true } || rhs is Collate { NoCase: true };
-            _needsThisEvaluator |= op == "==" || noCase;
+            bool rTrim = lhs is Collate { RTrim: true } || rhs is Collate { RTrim: true };
+            _needsThisEvaluator |= op == "==" || noCase || rTrim;
             _needsThisEvaluator |= IsNullLiteral(lhs) || IsNullLiteral(rhs);
-            return lhs is null || rhs is null ? null : new CompareCondition(op, lhs, rhs, noCase);
+            return lhs is null || rhs is null ? null : new CompareCondition(op, lhs, rhs, noCase, rTrim);
         }
 
         /// <summary><c>x [NOT] BETWEEN low AND high</c>.</summary>

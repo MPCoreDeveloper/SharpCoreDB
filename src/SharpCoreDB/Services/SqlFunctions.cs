@@ -292,7 +292,7 @@ public static class SqlFunctions
             "STRFTIME" => arguments.Count >= 2 && arguments[0] is DateTime dt2 && arguments[1] is string fmt
                 ? StrFTime(dt2, fmt)
                 : SqlDateTimeFunctions.Evaluate("STRFTIME", [.. arguments]),
-            "TIME" or "DATETIME" or "JULIANDAY" or "UNIXEPOCH" => SqlDateTimeFunctions.Evaluate(upperName, [.. arguments]),
+            "TIME" or "DATETIME" or "JULIANDAY" or "UNIXEPOCH" or "TIMEDIFF" => SqlDateTimeFunctions.Evaluate(upperName, [.. arguments]),
             "DATEADD" => arguments.Count >= 3 && arguments[0] is DateTime dt3 && arguments[1] is int val && arguments[2] is string unit
                 ? DateAdd(dt3, val, unit) : null,
             "UNHEX" => arguments.Count >= 1 && arguments[0] is not null ? Unhex(arguments[0].ToString() ?? string.Empty) : null,

@@ -43,7 +43,7 @@ public sealed class QueryExecutor
         // Get table
         if (!tables.TryGetValue(plan.TableName, out var table))
         {
-            throw new InvalidOperationException($"Table '{plan.TableName}' does not exist");
+            throw new InvalidOperationException(SqlErrors.NoSuchTable(plan.TableName));
         }
 
         // ✅ OPTIMIZATION: Try StructRow path for Table instances
@@ -75,7 +75,7 @@ public sealed class QueryExecutor
         // Get table
         if (!tables.TryGetValue(plan.TableName, out var table))
         {
-            throw new InvalidOperationException($"Table '{plan.TableName}' does not exist");
+            throw new InvalidOperationException(SqlErrors.NoSuchTable(plan.TableName));
         }
 
         // ✅ OPTIMIZATION: Use StructRow path for Table instances
@@ -94,7 +94,7 @@ public sealed class QueryExecutor
     public IEnumerable<StructRow> ExecuteStruct(ExecutionPlan plan)
     {
         if (!tables.TryGetValue(plan.TableName, out var table))
-            throw new InvalidOperationException($"Table '{plan.TableName}' does not exist");
+            throw new InvalidOperationException(SqlErrors.NoSuchTable(plan.TableName));
 
         if (table is Table concreteTable)
         {

@@ -37,13 +37,14 @@ public partial class SqlParser
     {
         if (parts.Length == 0 ||
             !(parts[0].Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase) ||
+              parts[0].Equals("WITH", StringComparison.OrdinalIgnoreCase) ||
               parts[0].Equals("INSERT", StringComparison.OrdinalIgnoreCase) ||
               parts[0].Equals("REPLACE", StringComparison.OrdinalIgnoreCase)))
         {
             return;
         }
 
-        var rewritten = ResolveWhereAliases(sql, this.tables);
+        var rewritten = ResolveWhereAliases(sql, this.tables, _views);
         if (!ReferenceEquals(rewritten, sql))
         {
             sql = rewritten;
@@ -52,15 +53,44 @@ public partial class SqlParser
     }
 
     /// <summary>
-    /// Replaces each name in a WHERE clause that is a select-list alias of its SELECT and no column of its tables with
-    /// the aliased expression in parentheses. Each arm of a compound SELECT reads its own aliases, and the SELECT of an
-    /// <c>INSERT … SELECT</c> is read as a SELECT.
+    /// Replaces each name in a WHERE clause that is a select-list alias of its SELECT and no column of its sources with
+    /// the aliased expression in parentheses. Each arm of a compound SELECT reads its own aliases, as does each subquery,
+    /// and the SELECT of an <c>INSERT … SELECT</c> is read as a SELECT. A source is a table, a CTE, a view or a derived
+    /// table; an alias written without AS is read as one written with it.
     /// </summary>
     /// <param name="sql">The statement.</param>
     /// <param name="tables">The database's tables.</param>
+    /// <param name="views">The database's views, read as sources by their column names.</param>
     /// <returns>The statement, rewritten, or <paramref name="sql"/> itself when no WHERE reads an alias.</returns>
-    internal static string ResolveWhereAliases(string sql, Dictionary<string, ITable> tables)
+    internal static string ResolveWhereAliases(
+        string sql, Dictionary<string, ITable> tables, IReadOnlyDictionary<string, ViewDefinition>? views = null)
     {
+        sql = ExplicitAliases(sql);
+        return ResolveSelects(sql, tables, WithViews(new(StringComparer.OrdinalIgnoreCase), views, tables));
+    }
+
+    /// <summary>
+    /// Resolves the WHERE aliases of a statement or a subquery: its subqueries' first, then its own arms', reading
+    /// the CTEs it defines along with <paramref name="outer"/>, the CTEs and views of the statement around it.
+    /// </summary>
+    private static string ResolveSelects(string sql, Dictionary<string, ITable> tables, Dictionary<string, List<string>?> outer)
+    {
+        if (CommonTableExpressions(sql, tables) is not { } ctes)
+        {
+            return sql;
+        }
+
+        var sources = outer;
+        if (ctes.Count != 0)
+        {
+            sources = new Dictionary<string, List<string>?>(outer, StringComparer.OrdinalIgnoreCase);
+            foreach (var (name, columns) in ctes)
+            {
+                sources[name] = columns;
+            }
+        }
+
+        sql = ResolveSubqueries(sql, tables, sources);
         if (SelectArms(sql) is not { } arms)
         {
             return sql;
@@ -71,7 +101,7 @@ public partial class SqlParser
         foreach (var (start, end) in arms)
         {
             var arm = sql[start..end];
-            var resolved = ResolveArm(arm, tables);
+            var resolved = ResolveArm(arm, tables, sources);
             if (!ReferenceEquals(resolved, arm))
             {
                 rewritten ??= new StringBuilder(sql.Length + 32);
@@ -83,10 +113,31 @@ public partial class SqlParser
         return rewritten is null ? sql : rewritten.Append(sql, copied, sql.Length - copied).ToString();
     }
 
+    /// <summary>Resolves the WHERE aliases inside each subquery of <paramref name="sql"/>, CTE bodies among them.</summary>
+    private static string ResolveSubqueries(string sql, Dictionary<string, ITable> tables, Dictionary<string, List<string>?> sources)
+    {
+        StringBuilder? rewritten = null;
+        int copied = 0;
+        foreach (var (open, close) in SubqueryRanges(sql, 0, sql.Length))
+        {
+            int innerEnd = sql[close - 1] == ')' ? close - 1 : close;
+            var inner = sql[(open + 1)..innerEnd];
+            var resolved = ResolveSelects(inner, tables, sources);
+            if (!ReferenceEquals(resolved, inner))
+            {
+                rewritten ??= new StringBuilder(sql.Length + 32);
+                rewritten.Append(sql, copied, open + 1 - copied).Append(resolved);
+                copied = innerEnd;
+            }
+        }
+
+        return rewritten is null ? sql : rewritten.Append(sql, copied, sql.Length - copied).ToString();
+    }
+
     /// <summary>
     /// The SELECT arms of a statement, from each arm's SELECT to the compound operator after it (or the end): the
-    /// statement itself for a single SELECT, the SELECT part of <c>INSERT … SELECT</c>. <see langword="null"/> for any
-    /// other statement, a WITH among them.
+    /// statement itself for a single SELECT, the main query after a WITH clause, the SELECT part of
+    /// <c>INSERT … SELECT</c>. <see langword="null"/> for any other statement.
     /// </summary>
     private static List<(int Start, int End)>? SelectArms(string sql)
     {
@@ -126,14 +177,18 @@ public partial class SqlParser
         return arms.Count == 0 ? null : arms;
     }
 
-    /// <summary>Whether a statement that starts with <paramref name="word"/> can have SELECT arms: SELECT, INSERT or REPLACE.</summary>
+    /// <summary>Whether a statement that starts with <paramref name="word"/> can have SELECT arms: SELECT, WITH, INSERT or REPLACE.</summary>
     private static bool OpensSelectArms(ReadOnlySpan<char> word) =>
         word.Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("WITH", StringComparison.OrdinalIgnoreCase) ||
         word.Equals("INSERT", StringComparison.OrdinalIgnoreCase) ||
         word.Equals("REPLACE", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Resolves the WHERE aliases of one SELECT (no compound operator at its top level).</summary>
-    private static string ResolveArm(string sql, Dictionary<string, ITable> tables)
+    /// <param name="sql">The SELECT.</param>
+    /// <param name="tables">The database's tables.</param>
+    /// <param name="sources">The CTEs of the statement and the database's views, each with its column names.</param>
+    private static string ResolveArm(string sql, Dictionary<string, ITable> tables, Dictionary<string, List<string>?> sources)
     {
         if (TopLevelClauses(sql) is not { } clauses)
         {
@@ -141,12 +196,11 @@ public partial class SqlParser
         }
 
         var aliases = ReadableAliases(sql, clauses.SelectListStart, clauses.From);
-        if (aliases.Count == 0 || !SourcesAreTables(sql, tables))
+        if (aliases.Count == 0 || SourceColumns(sql, tables, sources) is not { } columns)
         {
             return sql;
         }
 
-        var columns = ScopeColumns(sql, tables) ?? [];
         StringBuilder? rewritten = null;
         int copied = 0;
         foreach (var token in IdentifierTokens(sql))
@@ -220,7 +274,7 @@ public partial class SqlParser
         sql.AsSpan(token.Start, token.End - token.Start).Equals(keyword, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The aliases of the select list (<c>expression AS alias</c>), by name, each with its expression and kind; an
+    /// The aliases of the select list (<c>expression AS alias</c> or <c>expression alias</c>), by name, each with its expression and kind; an
     /// aggregate's alias carries the aggregate's name. The first item wins when two share an alias.
     /// </summary>
     private static Dictionary<string, SelectAlias> ReadableAliases(string sql, int start, int end)
@@ -228,28 +282,9 @@ public partial class SqlParser
         var aliases = new Dictionary<string, SelectAlias>(StringComparer.OrdinalIgnoreCase);
         foreach (var (itemStart, itemEnd) in TopLevelItems(sql, start, end))
         {
-            IdentifierToken? last = null;
-            IdentifierToken? beforeLast = null;
-            foreach (var token in IdentifierTokens(sql[..itemEnd]))
-            {
-                if (token.Start < itemStart)
-                {
-                    continue;
-                }
-
-                beforeLast = last;
-                last = token;
-            }
-
-            if (last is not { } alias || beforeLast is not { } asWord || alias.Depth != 0 ||
-                sql.AsSpan(alias.End, itemEnd - alias.End).Trim().Length != 0 ||
-                asWord.Quote != '\0' || !sql.AsSpan(asWord.Start, asWord.End - asWord.Start).Equals("AS", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            var expression = sql[itemStart..asWord.Start].Trim();
-            if (expression.Length == 0)
+            var item = SplitSelectItem(sql, itemStart, itemEnd);
+            var expression = sql[item.ExpressionStart..item.ExpressionEnd].Trim();
+            if (item.Alias is not { } name || expression.Length == 0)
             {
                 continue;
             }
@@ -265,9 +300,7 @@ public partial class SqlParser
                 kind = AliasKind.Aggregate;
             }
 
-            aliases.TryAdd(
-                alias.Quote == '\0' ? sql[alias.Start..alias.End] : Unquote(sql, alias),
-                new SelectAlias(kind == AliasKind.Aggregate ? aggregate! : expression, kind));
+            aliases.TryAdd(name, new SelectAlias(kind == AliasKind.Aggregate ? aggregate! : expression, kind));
         }
 
         return aliases;
@@ -366,17 +399,6 @@ public partial class SqlParser
         StringComparer.OrdinalIgnoreCase,
         "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "WINDOW", "ON", "USING", "UNION", "INTERSECT", "EXCEPT", "RETURNING");
 
-    /// <summary>
-    /// Whether every source a FROM or JOIN of the statement names, its subqueries' included, is a table of the engine,
-    /// so the columns in scope are known. A derived table, a view or a CTE could have a column of an alias's name, which
-    /// WHERE would then read instead.
-    /// </summary>
-    private static bool SourcesAreTables(string sql, Dictionary<string, ITable> tables) =>
-        FromSources(sql).TrueForAll(source =>
-            source.Name is { } name &&
-            tables.TryGetValue(name.Quote == '\0' ? sql[name.Start..name.End] : Unquote(sql, name), out var table) &&
-            table is DataStructures.Table or SingleFileTable);
-
     /// <summary>A source a FROM or JOIN names: a table's (or CTE's, or view's) name, or a derived table's parenthesis.</summary>
     private readonly record struct FromSource(IdentifierToken? Name, int Open);
 
@@ -393,7 +415,7 @@ public partial class SqlParser
         foreach (var token in IdentifierTokens(sql))
         {
             var word = token.Quote == '\0' ? sql.AsSpan(token.Start, token.End - token.Start) : [];
-            if (word.Equals(SqlConstants.FROM, StringComparison.OrdinalIgnoreCase) || word.Equals("JOIN", StringComparison.OrdinalIgnoreCase))
+            if (OpensSourceList(word))
             {
                 int next = NextSignificant(sql, token.End);
                 expectSource = next >= sql.Length || sql[next] != '(';
@@ -402,10 +424,7 @@ public partial class SqlParser
                 continue;
             }
 
-            if (token.Depth < listDepth || (token.Depth == listDepth && listEnds.Contains(word)))
-            {
-                listDepth = -1;
-            }
+            listDepth = ListDepthAfter(token, word, listDepth, listEnds);
 
             if (expectSource || FollowsListComma(sql, token.Start, token.Depth == listDepth))
             {
@@ -421,6 +440,15 @@ public partial class SqlParser
 
         return sources;
     }
+
+    /// <summary>Whether a word starts a source list: FROM, or JOIN for the one source after it.</summary>
+    private static bool OpensSourceList(ReadOnlySpan<char> word) =>
+        word.Equals(SqlConstants.FROM, StringComparison.OrdinalIgnoreCase) || word.Equals("JOIN", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The depth of the source list still open after <paramref name="token"/>: -1 once the list has ended.</summary>
+    private static int ListDepthAfter(
+        IdentifierToken token, ReadOnlySpan<char> word, int listDepth, FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> listEnds) =>
+        token.Depth < listDepth || (token.Depth == listDepth && listEnds.Contains(word)) ? -1 : listDepth;
 
     /// <summary>Adds the derived table that opens at <paramref name="open"/>, unless a name follows FROM or JOIN instead.</summary>
     private static void AddDerivedSource(List<FromSource> sources, string sql, int open, bool named)

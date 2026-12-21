@@ -323,7 +323,7 @@ public class BenchmarkDatabaseHelper : IDisposable
             
             insertedIds.Add(id);
         }
-        catch (InvalidOperationException ex) when (ex.Message.Contains("Primary key violation"))
+        catch (InvalidOperationException ex) when (ex.Message.Contains("UNIQUE constraint failed"))
         {
             // Primary key violation - update instead
             UpdateUser(id, name, email, age, createdAt, isActive);

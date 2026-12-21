@@ -42,7 +42,7 @@ internal static class SqlDateTimeFunctions
 
     /// <summary>Returns <c>true</c> for the names this class evaluates.</summary>
     internal static bool IsDateTimeFunction(string upperName) => upperName is
-        "DATE" or "TIME" or "DATETIME" or "JULIANDAY" or "UNIXEPOCH" or "STRFTIME";
+        "DATE" or "TIME" or "DATETIME" or "JULIANDAY" or "UNIXEPOCH" or "STRFTIME" or "TIMEDIFF";
 
     /// <summary>
     /// Evaluates one of the date/time functions. Returns NULL (<c>null</c>) when SQLite does: a missing or unreadable
@@ -52,6 +52,13 @@ internal static class SqlDateTimeFunctions
     /// <param name="args">The evaluated arguments.</param>
     internal static object? Evaluate(string upperName, ReadOnlySpan<object?> args)
     {
+        if (upperName == "TIMEDIFF")
+        {
+            return args.Length == 2 && TryParseTimeValue(args[0], out var later) && TryParseTimeValue(args[1], out var earlier)
+                ? TimeDiff(later, earlier)
+                : null;
+        }
+
         string? format = null;
         if (upperName == "STRFTIME")
         {
@@ -322,6 +329,11 @@ internal static class SqlDateTimeFunctions
                 case 'T': sb.Append(value.ToString("HH:mm:ss", inv)); break;
                 case 'u': sb.Append(value.DayOfWeek == DayOfWeek.Sunday ? '7' : (char)('0' + (int)value.DayOfWeek)); break;
                 case 'w': sb.Append((char)('0' + (int)value.DayOfWeek)); break;
+                case 'U': sb.Append(((value.DayOfYear - 1 + 7 - (int)value.DayOfWeek) / 7).ToString("D2", inv)); break;
+                case 'W': sb.Append(((value.DayOfYear - 1 + 7 - (((int)value.DayOfWeek + 6) % 7)) / 7).ToString("D2", inv)); break;
+                case 'V': sb.Append(System.Globalization.ISOWeek.GetWeekOfYear(value).ToString("D2", inv)); break;
+                case 'G': sb.Append(System.Globalization.ISOWeek.GetYear(value).ToString("D4", inv)); break;
+                case 'g': sb.Append((System.Globalization.ISOWeek.GetYear(value) % 100).ToString("D2", inv)); break;
                 case 'Y': sb.Append(value.Year.ToString("D4", inv)); break;
                 case '%': sb.Append('%'); break;
                 default: return null;
@@ -330,6 +342,77 @@ internal static class SqlDateTimeFunctions
 
         return sb.ToString();
     }
+
+    /// <summary>
+    /// SQLite's <c>timediff(A, B)</c>: the time to add to B to reach A, as <c>(+|-)YYYY-MM-DD HH:MM:SS.SSS</c>. Whole
+    /// years and months are counted on the calendar from B (B's day of the month kept, overflowing into the next month
+    /// as SQLite's Julian-day arithmetic does); the rest is days and time.
+    /// </summary>
+    /// <param name="a">The time value reached.</param>
+    /// <param name="b">The time value counted from.</param>
+    /// <returns>The difference, as SQLite formats it.</returns>
+    internal static string TimeDiff(DateTime a, DateTime b)
+    {
+        int step = a >= b ? -1 : 1;
+        int years = Math.Abs(a.Year - b.Year);
+        int year = a.Year;
+        int month = b.Month;
+        int months = step < 0 ? a.Month - b.Month : b.Month - a.Month;
+        if (years == 0)
+        {
+            year = b.Year;
+        }
+
+        if (months < 0)
+        {
+            years--;
+            months += 12;
+        }
+
+        if (months != 0)
+        {
+            month = a.Month;
+        }
+
+        var from = WalkBackToReach(a, b, step, ref years, ref months, year, month);
+        var rest = step < 0 ? a - from : from - a;
+        double seconds = rest.Seconds + (rest.Milliseconds / 1000.0);
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"{(step < 0 ? '+' : '-')}{years:D4}-{months:D2}-{rest.Days:D2} {rest.Hours:D2}:{rest.Minutes:D2}:{seconds:00.000}");
+    }
+
+    /// <summary>
+    /// Steps the month counted from back, one at a time, while the date it gives (B's day and time on that month) has
+    /// overshot A: each step takes one month off the difference. Returns the date reached.
+    /// </summary>
+    private static DateTime WalkBackToReach(DateTime a, DateTime b, int step, ref int years, ref int months, int year, int month)
+    {
+        var from = OnMonth(b, year, month);
+        while (step < 0 ? a < from : a > from)
+        {
+            if (--months < 0)
+            {
+                months = 11;
+                years--;
+            }
+
+            month += step;
+            if (month is < 1 or > 12)
+            {
+                month = month < 1 ? 12 : 1;
+                year += step;
+            }
+
+            from = OnMonth(b, year, month);
+        }
+
+        return from;
+    }
+
+    /// <summary><paramref name="value"/>'s day of the month and time of day, on another year and month.</summary>
+    private static DateTime OnMonth(DateTime value, int year, int month) =>
+        new DateTime(year, month, 1, 0, 0, 0, value.Kind).AddDays(value.Day - 1).Add(value.TimeOfDay);
 
     private static double ToJulianDay(DateTime value) =>
         UnixEpochJulianDay + ((value - UnixEpoch).TotalSeconds / 86400.0);

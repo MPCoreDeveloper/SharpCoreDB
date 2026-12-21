@@ -188,10 +188,10 @@ public sealed class SelectAliasTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Where_AliasOverDerivedTable_IsLeftToTheEngine(bool singleFile)
+    public void Where_NameOfDerivedTableColumn_ReadsTheColumnNotTheAlias(bool singleFile)
     {
-        // A CTE or a derived table could have a column of the alias's name, which WHERE would then read instead; the
-        // rewrite leaves such a statement as written, so it keeps the engine's own answer.
+        // A derived table's (or a CTE's) output column of the alias's name is what WHERE reads, as SQLite resolves it:
+        // the rewrite reads the source's output names and leaves such a name alone.
         var db = Open(singleFile);
         try
         {
