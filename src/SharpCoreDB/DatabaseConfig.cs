@@ -43,8 +43,8 @@ using SharpCoreDB.Interfaces;
 /// </para>
 /// </remarks>
 /// <summary>
-/// The active SQL dialect profile for a database/session (spec 010). Native and Sqlite are implemented; the
-/// PostgreSQL and T-SQL profiles are reserved for Phases 3–4 and are rejected with a clear error until then.
+/// The active SQL dialect profile for a database/session (spec 010). Native, Sqlite and the Phase 3 PostgreSQL
+/// profile are implemented; the T-SQL profile is reserved for Phase 4 and is rejected with a clear error until then.
 /// </summary>
 public enum SqlDialectKind
 {
@@ -54,7 +54,7 @@ public enum SqlDialectKind
     /// <summary>Strict SQLite compatibility profile; implies SQLite INTEGER affinity (64-bit).</summary>
     Sqlite = 1,
 
-    /// <summary>PostgreSQL semantics profile (planned Phase 3; not implemented yet).</summary>
+    /// <summary>PostgreSQL profile (Phase 3; casts, SERIAL, PostgreSQL functions; rowid names refused).</summary>
     Postgres = 2,
 
     /// <summary>T-SQL / SQL Server semantics profile (planned Phase 4; not implemented yet).</summary>
@@ -133,8 +133,9 @@ public class DatabaseConfig
     /// <summary>
     /// Gets the active SQL dialect profile (spec 010). Default: <see cref="SqlDialectKind.Native"/>, which keeps
     /// every existing behaviour. <see cref="SqlDialectKind.Sqlite"/> implies 64-bit <c>INTEGER</c> affinity and
-    /// leaves the SQLite rowid compatibility mode to <see cref="SqliteRowIdMode"/>. PostgreSQL and T-SQL profiles
-    /// are planned Phases 3–4 and are rejected at database creation until implemented.
+    /// leaves the SQLite rowid compatibility mode to <see cref="SqliteRowIdMode"/>. The Phase 3 PostgreSQL profile
+    /// enables PostgreSQL casts, SERIAL, functions and rowid-name refusal; T-SQL is planned Phase 4 and is rejected
+    /// at database creation until implemented.
     /// </summary>
     public SqlDialectKind SqlDialect { get; init; } = SqlDialectKind.Native;
 

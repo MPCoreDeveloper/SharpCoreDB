@@ -302,6 +302,10 @@ INSERT INTO logs (message) VALUES ('from ' || ULID_TIMESTAMP(ULID()));
 
 ### Phase 3 — PostgreSQL profile
 
+- **Implemented slice (issue #847):** `SqlDialectKind.Postgres` opens on both storages; `expr::type` casts are
+  rewritten to `CAST`; `SERIAL`/`BIGSERIAL`/`SMALLSERIAL` map to auto-increment integer columns; `NOW()`,
+  `gen_random_uuid()`, `lastval()` and a `to_char()` subset are available; SQLite `rowid`/`oid` names are refused.
+  Tests: `PostgresProfileTests`. Remaining below.
 - Enable `Postgres` for pgwire sessions (auto-selected by protocol; explicit for embedded/connection string).
 - Grammar: `::`, `ILIKE`, `RETURNING`, `ON CONFLICT`, `LIMIT`/`FETCH`, dollar-quoted strings, `$1` params,
   `GENERATED ... AS IDENTITY`/`SERIAL`, sequences, `DELETE ... USING`.

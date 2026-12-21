@@ -7,8 +7,8 @@ namespace SharpCoreDB.Services;
 
 /// <summary>
 /// The semantic contract of one active SQL dialect profile (spec 010). A profile is selected per database/session
-/// in configuration or a connection string; the engine never guesses a dialect per statement. Native and Sqlite
-/// are implemented in Phase 2; PostgreSQL (Phase 3) and T-SQL (Phase 4) are declared but rejected until implemented.
+/// in configuration or a connection string; the engine never guesses a dialect per statement. Native/Sqlite are
+/// Phase 2; the PostgreSQL profile is Phase 3; T-SQL (Phase 4) is declared but rejected until implemented.
 /// </summary>
 public sealed class DialectProfile
 {
@@ -60,8 +60,7 @@ public sealed class DialectProfile
             isImplemented: true, notImplementedReason: null),
         SqlDialectKind.Postgres => new DialectProfile(
             kind, "PostgreSQL", supportsSqliteRowIdNames: false, impliesSqliteIntegerAffinity: false,
-            isImplemented: false,
-            notImplementedReason: "The PostgreSQL dialect profile is planned for Phase 3 (specs/010-dialect-profiles-ulid-rowid/spec.md) and is not implemented yet."),
+            isImplemented: true, notImplementedReason: null),
         SqlDialectKind.TSql => new DialectProfile(
             kind, "T-SQL", supportsSqliteRowIdNames: false, impliesSqliteIntegerAffinity: false,
             isImplemented: false,

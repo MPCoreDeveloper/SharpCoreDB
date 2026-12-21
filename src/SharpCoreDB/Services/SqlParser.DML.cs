@@ -531,6 +531,13 @@ public partial class SqlParser
             return parenthesizedRows;
         }
 
+        // PostgreSQL profile: rewrite `expr::type` casts into ANSI CAST before the legacy cast refusal below.
+        if (RewritePostgresCasts(sql) is { } castRewritten && !ReferenceEquals(castRewritten, sql) && castRewritten != sql)
+        {
+            sql = castRewritten;
+            parts = SqlLiteralScanner.SplitStatement(sql);
+        }
+
         // rowid reads the INTEGER PRIMARY KEY (SqlParser.RowId), WHERE reads a select-list alias that is no column
         // (SqlParser.WhereAliases), and a column name in another case
         // than the table declares is that column (SqlParser.ColumnNameCase), and x ISNULL is x IS NULL

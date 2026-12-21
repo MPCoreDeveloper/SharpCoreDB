@@ -184,11 +184,20 @@ public partial class SqlParser
             // UNSIGNED BIG INT) stay intact. No type token at all is legal in SQLite.
             var declaredType = SqlTypeAffinity.ExtractDeclaredType(partsDef);
 
+            // PostgreSQL profile: SERIAL/SMALLSERIAL/BIGSERIAL are an integer type with an implicit auto-increment.
+            string serialType = declaredType;
+            bool postgresSerial = this.config?.SqlDialect == SqlDialectKind.Postgres &&
+                TryMapPostgresSerial(declaredType, out serialType);
+            if (postgresSerial)
+            {
+                declaredType = serialType;
+            }
+
             var isPrimary = defUpper.Contains("PRIMARY") && defUpper.Contains("KEY");
             // AUTO / AUTOINCREMENT, or the standard identity clause `GENERATED {ALWAYS|BY DEFAULT} AS IDENTITY` (D3 of
             // the ANSI audit: the clause was ignored, so an omitted key was NULL and the directory path refused it).
-            var isAutoGen = defUpper.Contains("AUTO") || SqlIdentityClause.IsIdentity(def);
-            var isNotNullCol = defUpper.Contains("NOT NULL");
+            var isAutoGen = defUpper.Contains("AUTO") || SqlIdentityClause.IsIdentity(def) || postgresSerial;
+            var isNotNullCol = defUpper.Contains("NOT NULL") || postgresSerial;
             var isUniqueCol = defUpper.Contains("UNIQUE");
 
             // ✅ COLLATE Phase 2 + Phase 9: Parse COLLATE clause from column definition
@@ -1997,5 +2006,28 @@ public partial class SqlParser
         return [.. SplitSqlDefinitions(inner)
             .Select(c => c.Trim().Trim('"', '[', ']', '`'))
             .Where(c => !string.IsNullOrWhiteSpace(c))];
+    }
+
+    /// <summary>Maps PostgreSQL's SERIAL family to the integer column type with an implicit auto-increment.</summary>
+    private static bool TryMapPostgresSerial(string declaredType, out string mappedType)
+    {
+        switch (declaredType.Trim().ToUpperInvariant())
+        {
+            case "SERIAL":
+            case "SERIAL4":
+                mappedType = "INTEGER";
+                return true;
+            case "BIGSERIAL":
+            case "SERIAL8":
+                mappedType = "BIGINT";
+                return true;
+            case "SMALLSERIAL":
+            case "SERIAL2":
+                mappedType = "SMALLINT";
+                return true;
+            default:
+                mappedType = declaredType;
+                return false;
+        }
     }
 }
