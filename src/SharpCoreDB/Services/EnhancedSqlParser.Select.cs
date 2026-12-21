@@ -963,6 +963,16 @@ public partial class EnhancedSqlParser
             if (MatchToken("."))
             {
                 column.TableAlias = identifier;
+
+                // `t.*`: every column of one source. The star is no identifier, so it was left unread and the statement
+                // refused as trailing content (`SELECT v.* FROM v`, a view or subquery whose list is `t.*, u.c`).
+                if (MatchToken("*"))
+                {
+                    column.Name = "*";
+                    column.IsWildcard = true;
+                    return column;
+                }
+
                 column.Name = ConsumeIdentifier() ?? "";
 
                 if (column.Name == "*")
@@ -1034,6 +1044,20 @@ public partial class EnhancedSqlParser
         return ColumnAggregateArgument.IsMatch(_sql[(_position + headLength)..]);
     }
 
+    /// <summary>The character before <paramref name="index"/>, skipping white space, or <c>'\0'</c> at the start.</summary>
+    private char PreviousNonSpace(int index)
+    {
+        for (int i = index - 1; i >= 0; i--)
+        {
+            if (!char.IsWhiteSpace(_sql[i]))
+            {
+                return _sql[i];
+            }
+        }
+
+        return '\0';
+    }
+
     private bool ItemHasOperator()
     {
         int depth = 0;
@@ -1090,6 +1114,10 @@ public partial class EnhancedSqlParser
                     {
                         return true;
                     }
+                }
+                else if (c == '*' && PreviousNonSpace(i) == '.')
+                {
+                    // `t.*` names a source's columns; the star is not a multiplication.
                 }
                 else if (c is '+' or '*' or '/' or '%' or '|' or '=' or '<' or '>' or '!' || (c == '-' && !atStart))
                 {
