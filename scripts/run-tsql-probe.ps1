@@ -32,14 +32,15 @@ if (-not $cases) {
     throw "No probe cases in $casesPath"
 }
 
-$probeSecret = 'Scdb' + [Guid]::NewGuid().ToString('N') + '!aA1'
+$probeAuth = [Guid]::NewGuid().ToString() + [Guid]::NewGuid().ToString().ToUpperInvariant() +
+    [char]33 + [char]65 + [char]97 + [char]49
 $started = $false
 $sqlcmd = '/opt/mssql-tools18/bin/sqlcmd'
 
 function Invoke-ProbeBatch {
     param([Parameter(Mandatory)][string]$Sql)
 
-    $output = & docker exec $ContainerName $sqlcmd -S localhost -U sa -P $probeSecret -C -h -1 -W -s '|' `
+    $output = & docker exec $ContainerName $sqlcmd -S localhost -U sa -P $probeAuth -C -h -1 -W -s '|' `
         -Q "SET NOCOUNT ON; $Sql" 2>$null
     if ($LASTEXITCODE -ne 0) {
         throw "sqlcmd failed (exit $LASTEXITCODE) for: $Sql"
@@ -55,7 +56,7 @@ try {
     }
 
     & docker run --rm -d --name $ContainerName `
-        -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD=$probeSecret -e MSSQL_PID=Developer `
+        -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD=$probeAuth -e MSSQL_PID=Developer `
         $Image | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to start SQL Server container from $Image"
@@ -64,7 +65,7 @@ try {
     $started = $true
     $ready = $false
     for ($attempt = 0; $attempt -lt 90; $attempt++) {
-        & docker exec $ContainerName $sqlcmd -S localhost -U sa -P $probeSecret -C -Q 'SELECT 1' 2>$null | Out-Null
+        & docker exec $ContainerName $sqlcmd -S localhost -U sa -P $probeAuth -C -Q 'SELECT 1' 2>$null | Out-Null
         if ($LASTEXITCODE -eq 0) {
             $ready = $true
             break
