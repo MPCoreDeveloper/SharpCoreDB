@@ -43,14 +43,14 @@ public sealed class ServerDialectConfigurationTests : IAsyncDisposable
     {
         await using var registry = CreateRegistry(new DatabaseInstanceConfiguration
         {
-            Name = "pdb",
-            DatabasePath = Path.Combine(_tempRoot, "pdb"),
-            Dialect = SqlDialectKind.Postgres,
+            Name = "tdb",
+            DatabasePath = Path.Combine(_tempRoot, "tdb"),
+            Dialect = SqlDialectKind.TSql,
         });
 
         var error = await Assert.ThrowsAsync<NotSupportedException>(() => registry.InitializeAsync());
-        Assert.Contains("PostgreSQL", error.Message);
-        Assert.Contains("Phase 3", error.Message);
+        Assert.Contains("T-SQL", error.Message);
+        Assert.Contains("Phase 4", error.Message);
     }
 
     private DatabaseRegistry CreateRegistry(params DatabaseInstanceConfiguration[] databases)
