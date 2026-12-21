@@ -63,8 +63,7 @@ public sealed class DialectProfile
             isImplemented: true, notImplementedReason: null),
         SqlDialectKind.TSql => new DialectProfile(
             kind, "T-SQL", supportsSqliteRowIdNames: false, impliesSqliteIntegerAffinity: false,
-            isImplemented: false,
-            notImplementedReason: "The T-SQL dialect profile is planned for Phase 4 (specs/010-dialect-profiles-ulid-rowid/spec.md) and is not implemented yet."),
+            isImplemented: true, notImplementedReason: null),
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown SQL dialect kind."),
     };
 

@@ -522,7 +522,17 @@ public partial class SqlParser
         string sql, string[] parts, bool noEncrypt = false, Dictionary<string, object?>? parameters = null, IWAL? wal = null)
     {
         if (parts.Length == 0) return [];
+        if (IsTSqlProfile && TryExecuteTsqlDeclaration(sql, null))
+        {
+            return [];
+        }
+
         string pgSql = PreprocessPostgresSql(sql);
+        if (IsTSqlProfile)
+        {
+            pgSql = PreprocessTSqlSql(pgSql);
+        }
+
         var pgParameters = parameters;
         bool pgParametersChanged = TryNormalizePostgresParameters(ref pgSql, ref pgParameters);
         if (pgSql != sql || pgParametersChanged)

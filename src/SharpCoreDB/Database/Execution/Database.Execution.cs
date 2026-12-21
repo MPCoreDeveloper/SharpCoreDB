@@ -100,7 +100,9 @@ public partial class Database
         // layouts.
         return sql.Length == 0
             || SqlTransactionStatement.TryExecute(sql, this)
-            || SqlMergeStatement.TryExecute(sql, this);
+            || SqlMergeStatement.TryExecute(sql, this)
+            || (config?.SqlDialect == SqlDialectKind.TSql &&
+                GetSharedSqlParser().TryExecuteTsqlDeclaration(sql, wal: null));
     }
 
 
@@ -133,6 +135,16 @@ public partial class Database
     public void ExecuteSQL(string sql)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
+
+        if (config?.SqlDialect == SqlDialectKind.TSql && TsqlBatchSplitter.TrySplit(sql, out var batches))
+        {
+            foreach (var batch in batches)
+            {
+                ExecuteSQL(batch);
+            }
+
+            return;
+        }
 
         if (TryExecuteOutsideParser(ref sql, out var written))
         {
@@ -218,6 +230,16 @@ public partial class Database
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
         ArgumentNullException.ThrowIfNull(parameters);
+
+        if (config?.SqlDialect == SqlDialectKind.TSql && TsqlBatchSplitter.TrySplit(sql, out var batches))
+        {
+            foreach (var batch in batches)
+            {
+                ExecuteSQL(batch, parameters);
+            }
+
+            return;
+        }
 
         if (TryExecuteOutsideParser(ref sql, out var written))
         {
@@ -306,6 +328,16 @@ public partial class Database
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
 
+        if (config?.SqlDialect == SqlDialectKind.TSql && TsqlBatchSplitter.TrySplit(sql, out var batches))
+        {
+            foreach (var batch in batches)
+            {
+                await ExecuteSQLAsync(batch, cancellationToken).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
         if (TryExecuteOutsideParser(ref sql, out var written))
         {
             return;
@@ -379,6 +411,16 @@ public partial class Database
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
         ArgumentNullException.ThrowIfNull(parameters);
+
+        if (config?.SqlDialect == SqlDialectKind.TSql && TsqlBatchSplitter.TrySplit(sql, out var batches))
+        {
+            foreach (var batch in batches)
+            {
+                await ExecuteSQLAsync(batch, parameters, cancellationToken).ConfigureAwait(false);
+            }
+
+            return;
+        }
 
         if (TryExecuteOutsideParser(ref sql, out var written))
         {

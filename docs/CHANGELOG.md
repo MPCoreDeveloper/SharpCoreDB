@@ -41,6 +41,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     (`relation "x" does not exist`, `column "rowid" does not exist`). The checked-in differential probe cases in
     `tests/Probes/Postgres/probes.json` are asserted against SharpCoreDB (`PostgresDifferentialProbeTests`) and
     verified against a disposable real PostgreSQL container by `scripts/run-postgres-probe.ps1`.
+- **T-SQL dialect profile — Phase 4 (issue #848).**
+  - `SqlDialectKind.TSql` is now implemented and selectable via `DatabaseConfig.SqlDialect`, connection strings
+    (`Dialect=TSql` / `sqlserver` / `mssql`), provider/EF and `ServerConfiguration.Databases[].Dialect`.
+  - Grammar: `TOP`/`TOP (n)` (rewritten to `LIMIT`), `[ident]`, `DECLARE @var`/`SET @var`, `IDENTITY(seed, step)`
+    (auto-increment mapping), `OUTPUT INSERTED/DELETED` (insert/update/delete rewritten to `RETURNING`), existing
+    `MERGE`, `OFFSET … FETCH NEXT … ROWS ONLY`, `GO` batch splitting (sync/async, directory and single-file), and
+    `UPDATE/DELETE … FROM` join rewrites.
+  - Semantics: T-SQL `+` string concatenation, case-insensitive `LIKE`/identifiers, SQLite-compatible NULL ordering,
+    and SQL Server error wording (`Invalid object name 'x'.`, `Invalid column name 'rowid'.`).
+  - Functions/catalogs: `LEN`, `ISNULL`, `GETDATE`/`GETUTCDATE`/`SYSDATETIME`, `DATEADD`, `DATEDIFF`,
+    `CONVERT`, `SCOPE_IDENTITY()`, `@@IDENTITY`/`@@ROWCOUNT`, plus `sys.tables`, `sys.columns`, `sys.objects`,
+    `sys.schemas`, `sys.databases`, `sys.types` and the existing `INFORMATION_SCHEMA` views.
+  - Differential probes: `tests/Probes/Tsql/probes.json` asserted by `TsqlDifferentialProbeTests` and re-runnable
+    against a disposable SQL Server container with `scripts/run-tsql-probe.ps1`. Tests: `TsqlProfileTests`.
 - **Rowid follow-ups: cached virtual rowid max, `SELECT *` view projection, `pragma_table_info(...)` (issues #850–#852).**
   - `VirtualInteger` tables cache the highest virtual rowid (`_virtualRowIdMaxCache`) on both storage layouts so
     single-row INSERTs no longer scan the table; the cache advances on inserts (including explicit rowids), is

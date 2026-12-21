@@ -1,0 +1,79 @@
+[
+  {
+    "name": "top",
+    "setup": [
+      "CREATE TABLE [probe_top] ([id] INTEGER, [name] TEXT)",
+      "INSERT INTO [probe_top] ([id], [name]) VALUES (1, 'a'), (2, 'b'), (3, 'c')"
+    ],
+    "query": "SELECT TOP 2 [id], [name] FROM [probe_top] ORDER BY [id]",
+    "expected": ["1|a", "2|b"]
+  },
+  {
+    "name": "identity_output",
+    "setup": [
+      "CREATE TABLE [probe_ident] ([id] INTEGER IDENTITY(1,1) PRIMARY KEY, [name] TEXT)"
+    ],
+    "query": "INSERT INTO [probe_ident] ([name]) OUTPUT INSERTED.[id], INSERTED.[name] VALUES ('a')",
+    "expected": ["1|a"]
+  },
+  {
+    "name": "variables",
+    "setup": [
+      "DECLARE @x INT = 5"
+    ],
+    "query": "SELECT @x AS v",
+    "expected": ["5"]
+  },
+  {
+    "name": "string_plus",
+    "setup": [],
+    "query": "SELECT 'a' + 'b' AS v",
+    "expected": ["ab"]
+  },
+  {
+    "name": "functions",
+    "setup": [],
+    "query": "SELECT LEN('abc') AS l, ISNULL(NULL, 'x') AS i, CONVERT(INT, '42') AS c, DATEDIFF(day, '2026-01-01', DATEADD(day, 1, '2026-01-01')) AS d",
+    "expected": ["3|x|42|1"]
+  },
+  {
+    "name": "update_from",
+    "setup": [
+      "CREATE TABLE [probe_u] ([id] INTEGER, [name] TEXT)",
+      "CREATE TABLE [probe_src] ([id] INTEGER, [name] TEXT)",
+      "INSERT INTO [probe_u] ([id], [name]) VALUES (1, 'a'), (2, 'b')",
+      "INSERT INTO [probe_src] ([id], [name]) VALUES (1, 'x'), (2, 'y')",
+      "UPDATE [probe_u] SET [name] = [probe_src].[name] FROM [probe_u] JOIN [probe_src] ON [probe_u].[id] = [probe_src].[id] WHERE [probe_u].[id] = 1"
+    ],
+    "query": "SELECT [id], [name] FROM [probe_u] ORDER BY [id]",
+    "expected": ["1|x", "2|b"]
+  },
+  {
+    "name": "delete_from",
+    "setup": [
+      "CREATE TABLE [probe_d] ([id] INTEGER, [name] TEXT)",
+      "CREATE TABLE [probe_dsrc] ([id] INTEGER)",
+      "INSERT INTO [probe_d] ([id], [name]) VALUES (1, 'a'), (2, 'b')",
+      "INSERT INTO [probe_dsrc] ([id]) VALUES (2)",
+      "DELETE [probe_d] FROM [probe_d] JOIN [probe_dsrc] ON [probe_d].[id] = [probe_dsrc].[id]"
+    ],
+    "query": "SELECT [id], [name] FROM [probe_d] ORDER BY [id]",
+    "expected": ["1|a"]
+  },
+  {
+    "name": "sys_tables",
+    "setup": [
+      "CREATE TABLE [probe_sys] ([id] INTEGER)"
+    ],
+    "query": "SELECT name FROM sys.tables WHERE name = 'probe_sys'",
+    "expected": ["probe_sys"]
+  },
+  {
+    "name": "information_schema_tables",
+    "setup": [
+      "CREATE TABLE [probe_info] ([id] INTEGER)"
+    ],
+    "query": "SELECT table_name FROM INFORMATION_SCHEMA.TABLES WHERE table_name = 'probe_info'",
+    "expected": ["probe_info"]
+  }
+]

@@ -64,6 +64,7 @@ internal static class SqlScalarExpression
         "CHARACTER_LENGTH", "CHAR_LENGTH", "LEN", "OCTET_LENGTH", "BIT_LENGTH", "EXTRACT", "CONCAT_WS", "BITNOT",
         "ULID", "ULID_NEW", "NEWULID", "ULID_EPOCH", "ULID_TIMESTAMP",
         "NOW", "GEN_RANDOM_UUID", "LASTVAL", "TO_CHAR", "NEXTVAL", "CURRVAL", "SETVAL",
+        "ISNULL", "GETDATE", "GETUTCDATE", "SYSDATETIME", "SCOPE_IDENTITY", "DATEADD", "DATEDIFF",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -86,7 +87,7 @@ internal static class SqlScalarExpression
     /// <returns>The scope, which restores the enclosing statement's parser when disposed.</returns>
     internal static ConnectionScope UseConnection(SqlParser parser, string sql)
     {
-        if (!parser.IsPostgresProfile &&
+        if (!parser.IsPostgresProfile && !parser.IsTSqlProfile &&
             !sql.Contains("CHANGES", StringComparison.OrdinalIgnoreCase) &&
             !sql.Contains("LAST_INSERT_ROWID", StringComparison.OrdinalIgnoreCase) &&
             !sql.Contains("LASTVAL", StringComparison.OrdinalIgnoreCase) &&
@@ -105,6 +106,9 @@ internal static class SqlScalarExpression
 
     /// <summary>Whether the statement currently running uses the PostgreSQL dialect profile.</summary>
     internal static bool IsPostgresProfileActive => Connection.Value?.IsPostgresProfile == true;
+
+    /// <summary>Whether the statement currently running uses the T-SQL dialect profile.</summary>
+    internal static bool IsTSqlProfileActive => Connection.Value?.IsTSqlProfile == true;
 
     /// <summary>The parser of the statement currently running, when a connection scope is active.</summary>
     internal static SqlParser? CurrentConnection => Connection.Value;
@@ -2255,6 +2259,11 @@ internal static class SqlScalarExpression
             return PostgresSqlFunctions.Evaluate(name, a, Connection.Value);
         }
 
+        if (TsqlSqlFunctions.IsTsqlFunction(name))
+        {
+            return TsqlSqlFunctions.Evaluate(name, a, Connection.Value);
+        }
+
         if (SqlDateTimeFunctions.IsDateTimeFunction(name))
         {
             return SqlDateTimeFunctions.Evaluate(name, a);
@@ -2911,6 +2920,12 @@ internal static class SqlScalarExpression
         }
 
         if (op == "||")
+        {
+            return ToText(left) + ToText(right);
+        }
+
+        // T-SQL reuses + as string concatenation when either operand is character data.
+        if (op == "+" && IsTSqlProfileActive && (left is string || right is string))
         {
             return ToText(left) + ToText(right);
         }

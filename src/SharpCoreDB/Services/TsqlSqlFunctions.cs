@@ -1,0 +1,140 @@
+// <copyright file="TsqlSqlFunctions.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+// </copyright>
+
+namespace SharpCoreDB.Services;
+
+using System.Globalization;
+
+/// <summary>T-SQL profile scalar functions (spec 010 Phase 4): GETDATE, ISNULL, SCOPE_IDENTITY, DATEADD and DATEDIFF.</summary>
+internal static class TsqlSqlFunctions
+{
+    /// <summary>Whether <paramref name="upperName"/> is a T-SQL profile function.</summary>
+    internal static bool IsTsqlFunction(string upperName) => upperName is
+        "ISNULL" or "GETDATE" or "GETUTCDATE" or "SYSDATETIME" or "SCOPE_IDENTITY" or "DATEADD" or "DATEDIFF";
+
+    /// <summary>Evaluates a T-SQL profile scalar function.</summary>
+    internal static object? Evaluate(string upperName, IReadOnlyList<object?> arguments, SqlParser? connection)
+    {
+        switch (upperName)
+        {
+            case "ISNULL":
+                RequireCount(upperName, arguments, 2);
+                return IsNull(arguments[0]) ? arguments[1] : arguments[0];
+            case "GETDATE" or "GETUTCDATE" or "SYSDATETIME":
+                RequireCount(upperName, arguments, 0);
+                return DateTime.UtcNow;
+            case "SCOPE_IDENTITY":
+                RequireCount(upperName, arguments, 0);
+                return connection?.LastInsertRowId;
+            case "DATEADD":
+                RequireCount(upperName, arguments, 3);
+                return DateAdd(arguments[0], arguments[1], arguments[2]);
+            case "DATEDIFF":
+                RequireCount(upperName, arguments, 3);
+                return DateDiff(arguments[0], arguments[1], arguments[2]);
+            default:
+                throw new ArgumentOutOfRangeException(nameof(upperName), upperName, "not a T-SQL SQL function");
+        }
+    }
+
+    private static void RequireCount(string upperName, IReadOnlyList<object?> arguments, int expected)
+    {
+        if (arguments.Count != expected)
+        {
+            throw new InvalidOperationException(
+                $"wrong number of arguments to function {upperName.ToLowerInvariant()}()");
+        }
+    }
+
+    private static bool IsNull(object? value) => value is null or DBNull;
+
+    private static object? DateAdd(object? unitValue, object? amountValue, object? dateValue)
+    {
+        if (IsNull(unitValue) || IsNull(amountValue) || IsNull(dateValue) ||
+            !TryParseDateTime(dateValue, out var dateTime))
+        {
+            return null;
+        }
+
+        string unit = NormalizeUnit(unitValue);
+        long amount = Convert.ToInt64(amountValue, CultureInfo.InvariantCulture);
+        return unit switch
+        {
+            "day" => dateTime.AddDays(amount),
+            "week" => dateTime.AddDays(amount * 7),
+            "month" => dateTime.AddMonths(checked((int)amount)),
+            "year" => dateTime.AddYears(checked((int)amount)),
+            "quarter" => dateTime.AddMonths(checked((int)(amount * 3))),
+            "hour" => dateTime.AddHours(amount),
+            "minute" => dateTime.AddMinutes(amount),
+            "second" => dateTime.AddSeconds(amount),
+            "millisecond" => dateTime.AddMilliseconds(amount),
+            "microsecond" => dateTime.AddTicks(amount * 10),
+            _ => throw new InvalidOperationException($"Unknown T-SQL DATEADD unit: {unitValue}"),
+        };
+    }
+
+    private static long? DateDiff(object? unitValue, object? startValue, object? endValue)
+    {
+        if (IsNull(unitValue) || IsNull(startValue) || IsNull(endValue) ||
+            !TryParseDateTime(startValue, out var start) || !TryParseDateTime(endValue, out var end))
+        {
+            return null;
+        }
+
+        return NormalizeUnit(unitValue) switch
+        {
+            "year" => end.Year - start.Year,
+            "quarter" => (end.Year * 4 + (end.Month - 1) / 3) - (start.Year * 4 + (start.Month - 1) / 3),
+            "month" => (end.Year * 12 + end.Month) - (start.Year * 12 + start.Month),
+            "day" => (long)(end.Date - start.Date).TotalDays,
+            "week" => (long)((end.Date - start.Date).TotalDays / 7),
+            "hour" => (long)(end - start).TotalHours,
+            "minute" => (long)(end - start).TotalMinutes,
+            "second" => (long)(end - start).TotalSeconds,
+            "millisecond" => (long)(end - start).TotalMilliseconds,
+            _ => throw new InvalidOperationException($"Unknown T-SQL DATEDIFF unit: {unitValue}"),
+        };
+    }
+
+    private static string NormalizeUnit(object? value)
+    {
+        string unit = (value?.ToString() ?? string.Empty).Trim().ToLowerInvariant();
+        return unit switch
+        {
+            "yy" or "yyyy" or "year" or "years" => "year",
+            "qq" or "q" or "quarter" or "quarters" => "quarter",
+            "mm" or "m" or "month" or "months" => "month",
+            "dd" or "d" or "day" or "dayofyear" or "days" => "day",
+            "wk" or "ww" or "week" or "weeks" => "week",
+            "hh" or "hour" or "hours" => "hour",
+            "mi" or "n" or "minute" or "minutes" => "minute",
+            "ss" or "s" or "second" or "seconds" => "second",
+            "ms" or "millisecond" or "milliseconds" => "millisecond",
+            "mcs" or "microsecond" or "microseconds" => "microsecond",
+            _ => unit,
+        };
+    }
+
+    private static bool TryParseDateTime(object? value, out DateTime result)
+    {
+        switch (value)
+        {
+            case DateTime dateTime:
+                result = dateTime;
+                return true;
+            case DateTimeOffset offset:
+                result = offset.UtcDateTime;
+                return true;
+            case string text when DateTime.TryParse(text, CultureInfo.InvariantCulture,
+                DateTimeStyles.AllowWhiteSpaces, out var parsed):
+                result = parsed;
+                return true;
+            default:
+                result = default;
+                return false;
+        }
+    }
+}

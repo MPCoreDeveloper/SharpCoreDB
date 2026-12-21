@@ -170,7 +170,13 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     public void Execute(string sql, IWAL? wal = null)
     {
         sql = SqlComments.Strip(sql);   // a comment is whitespace
+        if (TryExecuteTsqlDeclaration(sql, wal))
+        {
+            return;
+        }
+
         sql = PreprocessPostgresSql(sql);
+        sql = PreprocessTSqlSql(sql);
         ParameterBinder.ThrowIfPositionalUnbound(sql, null);
         // Fast path for statements without parameters (the common ExecuteSQL call): tokenize through
         // the query cache and dispatch directly. The previous form allocated an empty
@@ -210,8 +216,14 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     public void Execute(string sql, Dictionary<string, object?> parameters, IWAL? wal = null)
     {
         sql = SqlComments.Strip(sql);   // a comment is whitespace
+        if (TryExecuteTsqlDeclaration(sql, wal))
+        {
+            return;
+        }
+
         sql = PreprocessPostgresSql(sql);
         TryNormalizePostgresParameters(ref sql, ref parameters);
+        sql = PreprocessTSqlSql(sql);
         ParameterBinder.ThrowIfPositionalUnbound(sql, parameters);
         string? originalSql = null;
         if (parameters != null && parameters.Count > 0)
