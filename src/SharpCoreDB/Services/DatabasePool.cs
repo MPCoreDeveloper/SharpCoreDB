@@ -45,27 +45,35 @@ public sealed class DatabasePool(IServiceProvider services, int maxPoolSize = 10
         ObjectDisposedException.ThrowIf(_disposed, this);  // ✅ C# 15: modern throw helper
         
         var builder = new ConnectionStringBuilder(connectionString);
-        return GetDatabase(builder.DataSource, builder.Password, builder.ReadOnly, builder.Dialect);
+        return GetDatabase(builder.DataSource, builder.Password, builder.ReadOnly, builder.Dialect, builder.SqliteRowIdMode);
     }
 
     /// <summary>
     /// Gets or creates a database instance from the pool.
     /// </summary>
     public IDatabase GetDatabase(string dbPath, string masterPassword, bool isReadOnly = false) =>
-        GetDatabase(dbPath, masterPassword, isReadOnly, SqlDialectKind.Native);
+        GetDatabase(dbPath, masterPassword, isReadOnly, SqlDialectKind.Native, SqliteRowIdMode.NativeUlid);
 
-    private IDatabase GetDatabase(string dbPath, string masterPassword, bool isReadOnly, SqlDialectKind dialect)
+    private IDatabase GetDatabase(
+        string dbPath,
+        string masterPassword,
+        bool isReadOnly,
+        SqlDialectKind dialect,
+        SqliteRowIdMode sqliteRowIdMode)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        var key = dialect == SqlDialectKind.Native
+        var isDefaultProfile = dialect == SqlDialectKind.Native && sqliteRowIdMode == SqliteRowIdMode.NativeUlid;
+        var key = isDefaultProfile
             ? $"{dbPath}|{isReadOnly}"
-            : $"{dbPath}|{isReadOnly}|{dialect}";
+            : $"{dbPath}|{isReadOnly}|{dialect}|{sqliteRowIdMode}";
 
         var pooled = _pool.GetOrAdd(key, _ =>
         {
             var factory = services.GetRequiredService<DatabaseFactory>();
-            var config = dialect == SqlDialectKind.Native ? null : new DatabaseConfig { SqlDialect = dialect };
+            var config = isDefaultProfile
+                ? null
+                : new DatabaseConfig { SqlDialect = dialect, SqliteRowIdMode = sqliteRowIdMode };
             var db = factory.Create(dbPath, masterPassword, isReadOnly, config);
             return new PooledDatabase(db, key);
         });

@@ -179,6 +179,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         _masterPassword = masterPassword;
         this.isReadOnly = isReadOnly;
         this.config = config ?? DatabaseConfig.Default;
+        SharpCoreDB.Services.DialectProfile.EnsureImplemented(this.config.SqlDialect);
         _storageProvider = storageProvider;  // ✅ SCDB Phase 1: Store storage provider
 
         // A read-only open must not touch the file system: it creates neither the directory nor the salt below. That is

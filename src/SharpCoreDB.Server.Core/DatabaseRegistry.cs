@@ -486,7 +486,12 @@ public sealed class DatabaseInstance(
         services.AddSharpCoreDB();
         var serviceProvider = services.BuildServiceProvider();
 
-        var config = new DatabaseConfig(); // Use default config
+        SharpCoreDB.Services.DialectProfile.EnsureImplemented(_config.Dialect);
+        var config = new DatabaseConfig
+        {
+            SqlDialect = _config.Dialect,
+            SqliteRowIdMode = _config.SqliteRowIdMode,
+        };
         var masterPassword = string.IsNullOrWhiteSpace(_config.EncryptionMasterPassword)
             ? "default-password"
             : _config.EncryptionMasterPassword;

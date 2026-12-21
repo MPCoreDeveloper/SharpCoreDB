@@ -38,6 +38,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `SELECT rowid, *`, `RETURNING *` and `SELECT *` over a GROUP BY or a subquery no longer show `_rowid` or
     `__scdb_vrowid`.
   - Tests: `SqliteRowIdTests` (168 SQLite 3.53 cases plus reopen and schema discovery, both storages).
+- **Dialect and SQLite rowid selection through ADO.NET, EF Core and server configuration (issue #839, spec 010 Phase 5 wiring).**
+  `ConnectionStringBuilder` and `DatabasePool` now parse/build `Dialect=` and `SqliteRowIdMode=`
+  (`NativeUlid`/`VirtualInteger`); the ADO.NET `SharpCoreDBConnectionStringBuilder` exposes typed
+  `Dialect`/`SqliteRowIdMode` properties, `SharpCoreDBConnection` passes the config into pooled and read-only
+  opens (the instance pool keys non-default profiles separately), and EF Core uses the same core builder /
+  config. `DatabaseInstanceConfiguration.Dialect` and `SqliteRowIdMode` configure each server-hosted
+  database; unimplemented `Postgres`/`TSql` profiles fail closed at startup (and provider open) with a clear
+  `NotSupportedException`. Tests: `ProviderDialectSelectionTests`, `ServerDialectConfigurationTests` and
+  extended `DialectProfileTests`.
 - **Virtual rowid columns resolve in JOIN queries (issue #839, spec 010 Phase 1 follow-up).**
   `rowid`/`oid`/`_rowid_` (and `_rowid`) selected or filtered on either side of an inner/outer/comma join now
   read the hidden storage column on both directory and single-file tables; previously the join path read rows

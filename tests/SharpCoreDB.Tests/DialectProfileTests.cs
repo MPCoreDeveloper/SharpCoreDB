@@ -149,6 +149,12 @@ public sealed class DialectProfileTests : IDisposable
         Assert.Equal(SqlDialectKind.TSql, new ConnectionStringBuilder("Sql Dialect=sqlserver").Dialect);
         Assert.Equal(SqlDialectKind.Native, new ConnectionStringBuilder("Data Source=test.scdb").Dialect);
         Assert.Throws<ArgumentException>(() => new ConnectionStringBuilder("Dialect=oracle"));
+
+        var rowIdBuilder = new ConnectionStringBuilder("Data Source=test.scdb;SqliteRowIdMode=virtual");
+        Assert.Equal(SqliteRowIdMode.VirtualInteger, rowIdBuilder.SqliteRowIdMode);
+        Assert.Contains("SqliteRowIdMode=VirtualInteger", rowIdBuilder.BuildConnectionString());
+        Assert.Equal(SqliteRowIdMode.NativeUlid, new ConnectionStringBuilder("Data Source=test.scdb").SqliteRowIdMode);
+        Assert.Throws<ArgumentException>(() => new ConnectionStringBuilder("SqliteRowIdMode=random"));
     }
 
     [Fact]
@@ -157,10 +163,11 @@ public sealed class DialectProfileTests : IDisposable
         var pool = new DatabasePool(_provider);
         using (pool)
         {
-            var db = pool.GetDatabase($"Data Source={PathFor(false)};Password=pw;Dialect=sqlite");
+            var db = pool.GetDatabase($"Data Source={PathFor(false)};Password=pw;Dialect=sqlite;SqliteRowIdMode=virtual");
             db.ExecuteSQL("CREATE TABLE t(id INTEGER)");
             Assert.True(db.TryGetTable("t", out var table));
             Assert.Equal(DataType.Long, table.ColumnTypes[table.Columns.IndexOf("id")]);
+            Assert.Contains("__scdb_vrowid", table.Columns);
 
             var error = Assert.Throws<NotSupportedException>(() =>
                 pool.GetDatabase($"Data Source={PathFor(true)};Password=pw;Dialect=tsql"));
