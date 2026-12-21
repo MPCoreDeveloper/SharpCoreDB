@@ -34,6 +34,16 @@ internal static class SqlPragma
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
 
+    /// <summary>
+    /// SQLite's table-valued <c>pragma_table_info(name)</c> form. The argument is a quoted name, a bare name or a
+    /// parameter; an optional alias is captured only when the next word is not a clause keyword.
+    /// </summary>
+    private static readonly Regex TableValuedInfoRegex = new(
+        @"\bFROM\s+(?:(?:main|temp)\.)?pragma_table_info\s*\(\s*(?<arg>[^)]*)\s*\)" +
+        @"(?:\s+(?:AS\s+)?(?<alias>(?!(?:WHERE|ORDER|GROUP|HAVING|LIMIT|OFFSET|JOIN|LEFT|RIGHT|INNER|CROSS|NATURAL|UNION|ON)\b)[A-Za-z_][A-Za-z0-9_]*))?",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromSeconds(1));
+
     /// <summary>Whether the statement is a PRAGMA at all, so a caller can name an unsupported one.</summary>
     /// <param name="sql">The statement text.</param>
     /// <returns><c>true</c> for a PRAGMA statement.</returns>
@@ -69,6 +79,124 @@ internal static class SqlPragma
 
         return true;
     }
+
+    /// <summary>
+    /// Rewrites <c>SELECT ... FROM pragma_table_info(name)</c> into a derived <c>VALUES</c> table carrying the same
+    /// columns as <c>PRAGMA table_info</c>, so the normal SELECT/WHERE/ORDER/GROUP paths answer the table-valued form
+    /// SQLite clients use.
+    /// </summary>
+    /// <param name="sql">The query text.</param>
+    /// <param name="tables">The engine's tables.</param>
+    /// <param name="parameters">The query parameters, when the argument is a placeholder.</param>
+    /// <param name="rewritten">The rewritten query, when the table-valued function was found.</param>
+    /// <returns><see langword="true"/> when the statement was rewritten.</returns>
+    internal static bool TryRewriteTableValued(
+        string sql,
+        IReadOnlyDictionary<string, ITable> tables,
+        IReadOnlyDictionary<string, object?>? parameters,
+        out string rewritten)
+    {
+        rewritten = sql;
+        var match = TableValuedInfoRegex.Match(sql);
+        if (!match.Success)
+        {
+            return false;
+        }
+
+        var tableName = ResolveArgument(match.Groups["arg"].Value, parameters);
+        List<Dictionary<string, object>> rows = [];
+        if (tableName.Length > 0 && TryResolveTable(tables, tableName, out var table))
+        {
+            rows = BuildTableInfo(table, tableName);
+        }
+
+        var alias = match.Groups["alias"].Success ? match.Groups["alias"].Value : "pragma_table_info";
+        var replacement = BuildTableValuedReplacement(rows, alias);
+        rewritten = sql[..match.Index] + replacement + sql[(match.Index + match.Length)..];
+        return true;
+    }
+
+    private static string BuildTableValuedReplacement(List<Dictionary<string, object>> rows, string alias)
+    {
+        if (rows.Count == 0)
+        {
+            return $"FROM (SELECT * FROM (VALUES (NULL, NULL, NULL, NULL, NULL, NULL)) AS _empty" +
+                $"(cid, name, type, notnull, dflt_value, pk) WHERE 1 = 0) AS {alias}";
+        }
+
+        var values = new System.Text.StringBuilder();
+        foreach (var row in rows)
+        {
+            if (values.Length > 0)
+            {
+                values.Append(", ");
+            }
+
+            values.Append('(');
+            string[] columns = ["cid", "name", "type", "notnull", "dflt_value", "pk"];
+            for (int i = 0; i < columns.Length; i++)
+            {
+                if (i > 0)
+                {
+                    values.Append(", ");
+                }
+
+                row.TryGetValue(columns[i], out var value);
+                values.Append(ToSqlLiteral(value));
+            }
+
+            values.Append(')');
+        }
+
+        return $"FROM (VALUES {values}) AS {alias}(cid, name, type, notnull, dflt_value, pk)";
+    }
+
+    private static string ResolveArgument(string argument, IReadOnlyDictionary<string, object?>? parameters)
+    {
+        var value = argument.Trim();
+        if (value.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        if (value is "?" or "$1" && parameters is not null)
+        {
+            if (parameters.Count == 1)
+            {
+                return parameters.Values.FirstOrDefault()?.ToString() ?? string.Empty;
+            }
+        }
+
+        if (value.StartsWith('$') && int.TryParse(value[1..], System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out int index) && parameters is not null)
+        {
+            return parameters.Values.Skip(Math.Max(0, index - 1)).FirstOrDefault()?.ToString() ?? string.Empty;
+        }
+
+        if ((value.StartsWith('@') || value.StartsWith(':')) && parameters is not null)
+        {
+            var key = value[1..];
+            foreach (var (name, parameterValue) in parameters)
+            {
+                if (name.TrimStart('@', ':').Equals(key, StringComparison.OrdinalIgnoreCase))
+                {
+                    return parameterValue?.ToString() ?? string.Empty;
+                }
+            }
+        }
+
+        return ReadName(value);
+    }
+
+    private static string ToSqlLiteral(object? value) => value switch
+    {
+        null or DBNull => "NULL",
+        bool b => b ? "1" : "0",
+        byte[] => "NULL",
+        string s => "'" + s.Replace("'", "''", StringComparison.Ordinal) + "'",
+        IFormattable formattable => formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture),
+        _ => "'" + value.ToString()!.Replace("'", "''", StringComparison.Ordinal) + "'",
+    };
 
     /// <summary>
     /// Builds SQLite's <c>table_info</c> rows for one table. Used by both storage layouts, so the two modes

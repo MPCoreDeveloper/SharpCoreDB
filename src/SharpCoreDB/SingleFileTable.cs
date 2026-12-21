@@ -62,6 +62,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     private readonly string _overflowBlockName = BlockNames.Table(tableName, "overflow");
     private List<Dictionary<string, object>> _rowCache = [];
     private bool _cacheLoaded;
+    private long _virtualRowIdMaxCache = -1;
 
     // Fixed-width record layout (out-of-line overflow): binary records in the data block with
     // variable-length values in the overflow block. The on-disk format is detected on load; the
@@ -342,6 +343,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             EnforceTupleUniqueness(row);
             EnforceUniqueKeySets(row);
             _rowCache.Add(row);
+            ObserveVirtualRowId(row);
             IndexRow(row);
             _isDirty = true;
         }
@@ -395,6 +397,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             {
                 var row = rows[i];
                 _rowCache.Add(row);
+                ObserveVirtualRowId(row);
                 IndexRow(row);
                 positions[i] = _rowCache.Count - 1;
             }
@@ -833,6 +836,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     {
         ArgumentNullException.ThrowIfNull(updates);
         EnsureCacheLoaded();
+        InvalidateVirtualRowIdCache();
 
         if (PrimaryKeyIndex < 0) return;
 
@@ -905,6 +909,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
         lock (_tableLock)
         {
+            InvalidateVirtualRowIdCache();
             if (string.IsNullOrWhiteSpace(condition))
             {
                 _rowCache.Clear();
@@ -967,6 +972,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
         lock (_tableLock)
         {
+            InvalidateVirtualRowIdCache();
+
             // Every match is found before the first row is removed, so a predicate that reads the table (a subquery)
             // sees it as it was before the statement.
             List<Dictionary<string, object>> toDelete = rowPredicate is null
@@ -1070,6 +1077,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     public bool DeleteByPrimaryKey(object key)
     {
         EnsureCacheLoaded();
+        InvalidateVirtualRowIdCache();
         if (PrimaryKeyIndex < 0)
         {
             return false;
@@ -1639,6 +1647,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 RebuildPkIndex();
             }
 
+            InvalidateVirtualRowIdCache();
+
             _transactionSnapshot = null;
             _isInTransaction = false;
             _isDirty = false; // Clear dirty flag since we discarded changes
@@ -1760,6 +1770,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         List<(Dictionary<string, object> Row, Dictionary<string, object> Values)> matched,
         bool updatesTouchKey)
     {
+        InvalidateVirtualRowIdCache();
         // A computed column is recomputed per matched row from the row the statement would leave: give each match its
         // own values dictionary, so a shared SET dictionary cannot carry one row's computed value into the next.
         if (GeneratedColumnEvaluator.AnyGenerated(GeneratedColumnExpressions))
@@ -2772,18 +2783,26 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     private long NextVirtualRowId()
     {
         EnsureCacheLoaded();
-        long max = 0;
-        foreach (var cached in _rowCache)
+        return NextVirtualRowIdLocked();
+    }
+
+    private void ObserveVirtualRowId(Dictionary<string, object> row)
+    {
+        if (_virtualRowIdMaxCache < 0)
         {
-            if (cached.TryGetValue(Constants.PersistenceConstants.VirtualRowIdColumnName, out var value) &&
-                value is not null and not DBNull)
-            {
-                max = Math.Max(max, Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture));
-            }
+            return;
         }
 
-        return max + 1;
+        string? column = Columns.Find(Constants.PersistenceConstants.IsVirtualRowIdColumnName);
+        if (column is not null && row.TryGetValue(column, out var value) && value is not null and not DBNull &&
+            long.TryParse(Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture),
+                System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out long id))
+        {
+            _virtualRowIdMaxCache = Math.Max(_virtualRowIdMaxCache, id);
+        }
     }
+
+    private void InvalidateVirtualRowIdCache() => _virtualRowIdMaxCache = -1;
 
     /// <inheritdoc />
     public void Flush() => FlushCache();
@@ -2987,6 +3006,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             if (schemaChanged || ulidBackfilled > 0 || virtualBackfilled > 0)
             {
                 _isDirty = true;
+                InvalidateVirtualRowIdCache();
             }
         }
 
@@ -3079,17 +3099,22 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
     private long NextVirtualRowIdLocked()
     {
-        long max = 0;
-        foreach (var row in _rowCache)
+        if (_virtualRowIdMaxCache < 0)
         {
-            if (row.TryGetValue(Constants.PersistenceConstants.VirtualRowIdColumnName, out var value) &&
-                value is not null and not DBNull)
+            long max = 0;
+            foreach (var row in _rowCache)
             {
-                max = Math.Max(max, Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture));
+                if (row.TryGetValue(Constants.PersistenceConstants.VirtualRowIdColumnName, out var value) &&
+                    value is not null and not DBNull)
+                {
+                    max = Math.Max(max, Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture));
+                }
             }
+
+            _virtualRowIdMaxCache = max;
         }
 
-        return max + 1;
+        return _virtualRowIdMaxCache + 1;
     }
 
     /// <inheritdoc />

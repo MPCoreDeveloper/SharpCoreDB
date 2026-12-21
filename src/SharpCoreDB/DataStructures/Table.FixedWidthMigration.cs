@@ -135,6 +135,7 @@ public partial class Table
     {
         ArgumentNullException.ThrowIfNull(rowsBeforeSchemaChange);
 
+        InvalidateVirtualRowIdCache();
         rwLock.EnterWriteLock();
         try
         {
