@@ -88,8 +88,9 @@ internal static class SqlPragma
         for (int i = 0; i < columns.Count; i++)
         {
             // The injected ULID key is a storage detail (SQLite does not list rowid either).
-            if (table.HasInternalRowId &&
-                string.Equals(columns[i], SharpCoreDB.Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.Ordinal))
+            if ((table.HasInternalRowId &&
+                    string.Equals(columns[i], SharpCoreDB.Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.Ordinal)) ||
+                SharpCoreDB.Constants.PersistenceConstants.IsVirtualRowIdColumnName(columns[i]))
             {
                 continue;
             }

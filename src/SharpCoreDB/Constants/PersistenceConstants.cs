@@ -64,4 +64,29 @@ public static class PersistenceConstants
     /// Hidden from SELECT * but queryable via explicit column reference.
     /// </summary>
     public const string InternalRowIdColumnName = "_rowid";
+
+    /// <summary>
+    /// Hidden per-row column of <c>DataType.Long</c> that materialises the persisted virtual SQLite
+    /// <c>rowid</c> when <see cref="SqliteRowIdMode.VirtualInteger"/> is enabled for a keyless table.
+    /// It is storage, not schema: hidden from <c>SELECT *</c>, metadata and <c>PRAGMA table_info</c>.
+    /// </summary>
+    public const string VirtualRowIdColumnName = "__scdb_vrowid";
+
+    /// <summary>Whether <paramref name="name"/> is the hidden virtual rowid column.</summary>
+    /// <param name="name">A column name.</param>
+    /// <returns><see langword="true"/> for the internal virtual rowid column.</returns>
+    public static bool IsVirtualRowIdColumnName(string? name) =>
+        string.Equals(name, VirtualRowIdColumnName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether <paramref name="name"/> is the hidden auto ULID row identity column.</summary>
+    /// <param name="name">A column name.</param>
+    /// <returns><see langword="true"/> for the internal ULID rowid column.</returns>
+    public static bool IsInternalRowIdColumnName(string? name) =>
+        string.Equals(name, InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether <paramref name="name"/> is one of the hidden internal storage columns.</summary>
+    /// <param name="name">A column name.</param>
+    /// <returns><see langword="true"/> for <c>_rowid</c> or <c>__scdb_vrowid</c>.</returns>
+    public static bool IsHiddenInternalColumnName(string? name) =>
+        IsInternalRowIdColumnName(name) || IsVirtualRowIdColumnName(name);
 }

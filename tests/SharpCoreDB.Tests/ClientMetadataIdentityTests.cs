@@ -116,10 +116,7 @@ public sealed class ClientMetadataIdentityTests : IDisposable
 
     [Theory]
     [InlineData("directory", "_rowid")]
-    // Single-file storage does not inject a row id for a table without a declared key: there is no stable locator,
-    // and saying so (null) is the contract a client can act on. Directory storage — the mode the reporter used —
-    // identifies such a row by its ULID `_rowid`, which SQLite would call rowid.
-    [InlineData("single-file", null)]
+    [InlineData("single-file", "_rowid")]
     public void GetTables_ReportsTheRowIdColumnForATableWithoutAPrimaryKey(string mode, string? expectedRowId)
     {
         var db = Open(mode);

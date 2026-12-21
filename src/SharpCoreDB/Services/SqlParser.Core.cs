@@ -477,6 +477,20 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
             IsRowIdName(rowIdName) && !table.Columns.Contains(rowIdName, StringComparer.OrdinalIgnoreCase))
             return false;
 
+        // The hidden storage columns (_rowid, __scdb_vrowid) are read through the general path so the
+        // SELECT list can request them; the simple path would return rows stripped of them.
+        if (simple.SelectColumn is { } hiddenSelectItem &&
+            IsHiddenStorageColumn(table, hiddenSelectItem[(hiddenSelectItem.LastIndexOf('.') + 1)..].Trim('"', '`', '[', ']')))
+        {
+            return false;
+        }
+
+        if (simple.WhereColumn is { } hiddenWhereColumn &&
+            IsHiddenStorageColumn(table, hiddenWhereColumn.Trim('"', '`', '[', ']')))
+        {
+            return false;
+        }
+
         if (simple.WhereColumn is not null)
         {
             // SQLite refuses a WHERE on a column the table does not have ("no such column: xs"); the fast path

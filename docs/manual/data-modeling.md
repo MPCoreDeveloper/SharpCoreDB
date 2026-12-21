@@ -101,6 +101,12 @@ CREATE TABLE t4 (id ULID PRIMARY KEY, name TEXT);
   time, collision-free across nodes, and index-friendly.
 - `id INTEGER PRIMARY KEY AUTO` gives the classic monotonic integer counter, persisted across
   restarts.
+- **SQLite rowid compatibility is opt-in:** set `DatabaseConfig.SqliteRowIdMode = SqliteRowIdMode.VirtualInteger`
+  when creating a database to give new keyless tables a hidden persisted integer mapping for SQLite's
+  `rowid`/`oid`/`_rowid_` names (`max + 1`, stable across UPDATE/reopen, hidden from `SELECT *`/metadata).
+  The native ULID stays in `_rowid`, and `ULID_EPOCH(_rowid)` / `ULID_TIMESTAMP(_rowid)` expose its embedded
+  timestamp in SQL; `ULID()`/`ULID_NEW()`/`NEWULID()` create new ULIDs. Default `NativeUlid` mode refuses
+  `rowid` on keyless tables with a clear error. Tables with `INTEGER PRIMARY KEY` alias `rowid` to that key in both modes.
 - Explicit `GUID`/`ULID` columns auto-generate their value when inserted with a null/missing key.
 
 See [`docs/features/AUTO_ROWID.md`](../features/AUTO_ROWID.md).

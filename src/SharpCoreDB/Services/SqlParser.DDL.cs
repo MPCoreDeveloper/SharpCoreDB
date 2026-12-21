@@ -287,6 +287,23 @@ public partial class SqlParser
 
             primaryKeyIndex = 0;           // _rowid is now the PK
             hasInternalRowId = true;
+
+            // SQLite rowid compatibility: a persisted virtual integer rowid mapping for keyless tables.
+            // It is appended last so every user column keeps its ordinal; hidden from SELECT *, metadata
+            // and PRAGMA table_info. The ULID _rowid stays the physical primary key.
+            if (this.config?.SqliteRowIdMode == SqliteRowIdMode.VirtualInteger)
+            {
+                columns.Add(PersistenceConstants.VirtualRowIdColumnName);
+                columnTypes.Add(DataType.Long);
+                isAuto.Add(true);
+                isNotNull.Add(true);
+                defaultValues.Add(null);
+                defaultExpressions.Add(null);
+                columnCheckExpressions.Add(null);
+                generatedExpressions.Add(null);
+                columnCollations.Add(CollationType.Binary);
+                columnLocaleNames.Add(null);
+            }
         }
 
         // ✅ NEW: Parse FOREIGN KEY constraints (Phase 1.2)

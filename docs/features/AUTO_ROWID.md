@@ -305,3 +305,25 @@ The `ValidateAndSerializeBatchOutsideLock()` method (used by all batch paths) ha
 3. **Key present with valid value**: Use as-is (e.g., explicit `_rowid` in INSERT)
 
 This defensive approach prevents "Column '_rowid' cannot be NULL" errors across all insert paths.
+
+---
+
+## Single-file parity and SQLite virtual rowid mode (2026-12-21)
+
+- **Single-file parity.** A keyless table created through the single-file DDL path now receives the same hidden
+  first-column ULID `_rowid` (`DataType.Ulid`, `AUTO`, `NOT NULL`, primary key) as directory storage. The ULID
+  is generated on insert, stored with the row, restored on reopen, hidden from `SELECT *`, metadata and
+  `PRAGMA table_info`, and available through `SELECT _rowid`, `WHERE _rowid = '…'`, UPDATE and DELETE.
+- **`DatabaseConfig.SqliteRowIdMode`:**
+  - `NativeUlid` (default): unchanged; `rowid`/`oid`/`_rowid_` resolve only on `INTEGER PRIMARY KEY` tables and
+    are refused with a clear error on keyless tables.
+  - `VirtualInteger`: new keyless tables also receive a hidden persisted `DataType.Long` column
+    `__scdb_vrowid`, sourced from the persisted per-row mapping (`max + 1`, never changed by UPDATE, restored on
+    reopen). `rowid`/`oid`/`_rowid_` resolve to it (`WHERE`, `ORDER BY`, aggregates, UPDATE, DELETE,
+    `last_insert_rowid()`); `_rowid` still returns the ULID. Hidden from `SELECT *`, metadata and `PRAGMA
+    table_info`; INSERT without a column list skips both hidden columns. Existing tables without the hidden
+    column keep refusing `rowid` with a clear error.
+- **ULID SQL functions:** `ULID()`/`ULID_NEW()`/`NEWULID()`, `ULID_EPOCH(ulid)` (millisecond Unix epoch) and
+  `ULID_TIMESTAMP(ulid)` (UTC `yyyy-MM-ddTHH:mm:ss.fffZ`), returning `NULL` for NULL/invalid input.
+- See `specs/010-dialect-profiles-ulid-rowid/spec.md` for the dialect-profile roadmap (Native/SQLite/PostgreSQL/
+  T-SQL per session, conflict matrix, migration phases) and issue #839 for the shared design discussion.

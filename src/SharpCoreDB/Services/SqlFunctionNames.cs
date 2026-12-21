@@ -40,8 +40,8 @@ internal static class SqlFunctionNames
         "STDDEV_SAMP", "VARIANCE", "VAR_POP", "VAR_SAMP", "ROW_NUMBER", "RANK", "DENSE_RANK", "NTILE", "LAG", "LEAD",
         "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE", "PERCENT_RANK", "CUME_DIST",
 
-        // generated keys
-        "ULID", "ULID_NEW", "NEWULID", "UUID", "NEWID", "NEWSEQUENTIALID",
+        // generated keys and ULID timestamp helpers
+        "ULID", "ULID_NEW", "NEWULID", "ULID_EPOCH", "ULID_TIMESTAMP", "UUID", "NEWID", "NEWSEQUENTIALID",
 
         // full-text and graph search
         "MATCH", "GRAPH_RAG", "GRAPH_TRAVERSE",

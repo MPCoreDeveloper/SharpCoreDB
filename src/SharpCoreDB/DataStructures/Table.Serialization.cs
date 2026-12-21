@@ -1763,6 +1763,12 @@ public partial class Table
 
     private object GenerateAutoValue(DataType type, int columnIndex)
     {
+        if (columnIndex >= 0 && columnIndex < Columns.Count &&
+            Constants.PersistenceConstants.IsVirtualRowIdColumnName(Columns[columnIndex]))
+        {
+            return NextVirtualRowId();
+        }
+
         return type switch
         {
             DataType.Ulid => Ulid.NewUlid(),

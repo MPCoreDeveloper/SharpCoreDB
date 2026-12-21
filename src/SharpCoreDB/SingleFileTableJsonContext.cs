@@ -74,6 +74,15 @@ internal sealed class PolymorphicObjectConverter : JsonConverter<object?>
             return;
         }
 
+        // ULID is written as its canonical 26-character string; FromSerializableRow restores the Ulid type from
+        // the column's declared DataType. This keeps the JSON row format readable and AOT-safe without adding
+        // Ulid metadata to the source-generated context.
+        if (value is Ulid ulid)
+        {
+            writer.WriteStringValue(ulid.Value);
+            return;
+        }
+
         // Resolve the runtime type's metadata from the caller's resolver rather than handing System.Text.Json a
         // Type, which is the reflection-only overload the AOT/trim analyzer flags (IL2026 / IL3050).
         JsonSerializer.Serialize(writer, value, options.GetTypeInfo(value.GetType()));

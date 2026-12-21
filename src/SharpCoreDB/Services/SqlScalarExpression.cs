@@ -62,6 +62,7 @@ internal static class SqlScalarExpression
         "CEIL", "CEILING", "FLOOR", "MOD", "POW", "POWER", "SQRT", "CHAR", "UNICODE", "UNHEX", "GLOB", "LIKE",
         "CHANGES", "TOTAL_CHANGES", "LAST_INSERT_ROWID", "HEX", "ZEROBLOB", "PRINTF", "FORMAT",
         "CHARACTER_LENGTH", "CHAR_LENGTH", "LEN", "OCTET_LENGTH", "BIT_LENGTH", "EXTRACT", "CONCAT_WS", "BITNOT",
+        "ULID", "ULID_NEW", "NEWULID", "ULID_EPOCH", "ULID_TIMESTAMP",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -2232,6 +2233,11 @@ internal static class SqlScalarExpression
 
     private static object? InvokeScalarFunction(string name, object?[] a)
     {
+        if (UlidSqlFunctions.IsUlidFunction(name))
+        {
+            return UlidSqlFunctions.Evaluate(name, a);
+        }
+
         if (SqlDateTimeFunctions.IsDateTimeFunction(name))
         {
             return SqlDateTimeFunctions.Evaluate(name, a);

@@ -73,7 +73,10 @@ public sealed class SingleFileJsonFlushAllocationTests : IDisposable
     [Trait("Category", "Allocation")]
     public void Insert_SingleRowAutocommit_JsonTable_AllocatesAtMostPerCall()
     {
-        const long CeilingBytesPerOp = 20_000;
+        // Single-file keyless tables now carry the hidden ULID `_rowid` column (AUTO-ROWID parity with directory
+        // storage, spec 010): every JSON flush serializes that extra 26-character value per row (~21 KB/op measured
+        // on Linux, still far below the ~2-3x row-clone path this canary guards against).
+        const long CeilingBytesPerOp = 25_000;
 
         for (int i = 0; i < WarmOps; i++)
         {
@@ -94,7 +97,7 @@ public sealed class SingleFileJsonFlushAllocationTests : IDisposable
         double perOp = allocated / (double)MeasuredOps;
         Assert.True(
             allocated <= MeasuredOps * CeilingBytesPerOp,
-            $"single-row JSON table Insert allocated {perOp:F1} B/op; at most {CeilingBytesPerOp:N0} B/op was expected (the row-clone path measured ~2-3x this).");
+            $"single-row JSON table Insert allocated {perOp:F1} B/op; at most {CeilingBytesPerOp:N0} B/op was expected (the row-clone path measured ~2-3x this; the hidden ULID _rowid adds one value per row).");
     }
 }
 #endif

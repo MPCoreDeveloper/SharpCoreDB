@@ -12,13 +12,7 @@
 - **SQL dialect**: SharpCoreDB implements a SQLite-compatible dialect — `INTEGER PRIMARY KEY` as the
   rowid alias, the hidden `_rowid` column, `COLLATE`, `PRAGMA table_info`, `information_schema` and the
   usual `SELECT`/`INSERT`/`UPDATE`/`DELETE` surface — so most DDL/DML ports with minimal changes.
-  **Not** supported (measured 2026-12-06 on both storage modes; see
-  [`../storage/SINGLE_FILE_SQL_LIMITATIONS.md`](../storage/SINGLE_FILE_SQL_LIMITATIONS.md)): the
-  `INSERT OR IGNORE` / `INSERT OR REPLACE` / `REPLACE INTO` spellings (`Unsupported SQL statement`)
-  and `NOT (…)` / `NOT IN` around a nullable column. `BEGIN` / `START TRANSACTION` / `COMMIT` /
-  `ROLLBACK` work as SQL text, wired to the same transaction engine as the API, and `SAVEPOINT`,
-  `RELEASE SAVEPOINT` and `ROLLBACK TO SAVEPOINT` work inside a transaction (snapshot-based on both layouts).
-  Port an `INSERT OR REPLACE` as a `SELECT` followed by an `UPDATE` or `INSERT`.
+  **Rowid on keyless tables:** SQLite's `rowid`/`oid`/`_rowid_` names are native only on `INTEGER PRIMARY KEY` tables by default. For SQLite ports that use `rowid` on a table without an integer primary key, create the database with `DatabaseConfig.SqliteRowIdMode = SqliteRowIdMode.VirtualInteger`: new keyless tables then carry a hidden persisted integer mapping (`max + 1`, stable across UPDATE/reopen) for those names, while `_rowid` remains the native ULID and `ULID_EPOCH(_rowid)`/`ULID_TIMESTAMP(_rowid)` expose its timestamp. Existing keyless tables without the hidden mapping refuse `rowid` with a clear error (never a silent NULL). See `specs/010-dialect-profiles-ulid-rowid/spec.md`.
 - **Data**: use the built-in migration tooling in `docs/migration/MIGRATION_GUIDE.md` to copy
   tables and rows programmatically.
 - **Vectors**: replace SQLite vector extensions with `SharpCoreDB.VectorSearch`

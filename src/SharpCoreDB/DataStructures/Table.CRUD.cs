@@ -535,9 +535,12 @@ public partial class Table
         }
 
         var normalizedRows = new object[rows.Length][];
+        int virtualRowIdIndex = this.Columns.FindIndex(Constants.PersistenceConstants.IsVirtualRowIdColumnName);
+        long nextVirtualRowId = virtualRowIdIndex >= 0 ? NextVirtualRowId() : 0;
         for (int rowIdx = 0; rowIdx < rows.Length; rowIdx++)
         {
-            normalizedRows[rowIdx] = NormalizeInsertRow(rows[rowIdx], columnIndexMap, presentColumns, rowIdx);
+            normalizedRows[rowIdx] = NormalizeInsertRow(
+                rows[rowIdx], columnIndexMap, presentColumns, rowIdx, virtualRowIdIndex, ref nextVirtualRowId);
         }
 
         Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.ValidateOnly, validateOnlyStart);
@@ -574,9 +577,17 @@ public partial class Table
         // splits it — validate-only here, encode below, and the arena stages inside the encoder.
         long validateOnlyStart = Diagnostics.WritePathProfiler.Stamp();
 
+        string? virtualRowIdColumn = this.Columns.Find(Constants.PersistenceConstants.IsVirtualRowIdColumnName);
+        long nextVirtualRowId = virtualRowIdColumn is not null ? NextVirtualRowId() : 0;
+
         for (int rowIdx = 0; rowIdx < rows.Count; rowIdx++)
         {
             var row = rows[rowIdx];
+            if (virtualRowIdColumn is not null &&
+                (!row.TryGetValue(virtualRowIdColumn, out var rowVirtual) || rowVirtual is null or DBNull))
+            {
+                row[virtualRowIdColumn] = nextVirtualRowId++;
+            }
 
             for (int i = 0; i < this.Columns.Count; i++)
             {
@@ -651,7 +662,13 @@ public partial class Table
     /// </summary>
     /// <summary>
     /// Column-ordered array variant of <see cref="InsertBatchCriticalSection"/>.
-    private object[] NormalizeInsertRow(object[] values, int[] columnIndexMap, bool[] presentColumns, int rowIdx)
+    private object[] NormalizeInsertRow(
+        object[] values,
+        int[] columnIndexMap,
+        bool[] presentColumns,
+        int rowIdx,
+        int virtualRowIdIndex,
+        ref long nextVirtualRowId)
     {
         var normalized = new object[this.Columns.Count];
 
@@ -661,6 +678,11 @@ public partial class Table
         for (int c = 0; c < columnIndexMap.Length; c++)
         {
             normalized[columnIndexMap[c]] = values[c];
+        }
+
+        if (virtualRowIdIndex >= 0 && (normalized[virtualRowIdIndex] is null or DBNull))
+        {
+            normalized[virtualRowIdIndex] = nextVirtualRowId++;
         }
 
         for (int i = 0; i < this.Columns.Count; i++)
@@ -6591,6 +6613,26 @@ public partial class Table
      return InsertBatch(rows);
  }
 
+    /// <summary>
+    /// The next SQLite-style virtual rowid for this table: <c>max(__scdb_vrowid) + 1</c>, or 1 when no row has
+    /// one yet. The hidden integer is persisted per row, so a reopen computes the same next value.
+    /// </summary>
+    internal long NextVirtualRowId()
+    {
+        long max = 0;
+        var rows = SelectIncludingRowId(where: null, orderBy: null, asc: true, noEncrypt: false);
+        for (int i = 0; i < rows.Count; i++)
+        {
+            if (rows[i].TryGetValue(Constants.PersistenceConstants.VirtualRowIdColumnName, out var value) &&
+                value is not null and not DBNull)
+            {
+                max = Math.Max(max, Convert.ToInt64(value, CultureInfo.InvariantCulture));
+            }
+        }
+
+        return max + 1;
+    }
+
     /// <summary>Whether a WHERE/ORDER fragment names the internal <c>_rowid</c> column.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool MentionsInternalRowId(string? text) =>
@@ -6610,6 +6652,7 @@ public partial class Table
         for (int i = 0; i < results.Count; i++)
         {
             results[i].Remove(Constants.PersistenceConstants.InternalRowIdColumnName);
+            results[i].Remove(Constants.PersistenceConstants.VirtualRowIdColumnName);
         }
     }
 }

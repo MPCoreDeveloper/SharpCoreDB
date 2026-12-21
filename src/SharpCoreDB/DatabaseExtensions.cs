@@ -1766,7 +1766,45 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             colIndex++;
         }
 
-        var table = new SingleFileTable(tableName, columns, columnTypes, primaryKeyIndex, isNotNull, isAuto, _storageProvider);
+        // AUTO-ROWID parity with directory storage: a keyless single-file table receives the same hidden
+        // ULID `_rowid` primary key at ordinal 0. It is generated on insert and hidden from SELECT *; the
+        // ULID value persists with the row and is restored on reopen.
+        bool hasInternalRowId = false;
+        if (primaryKeyIndex < 0)
+        {
+            columns.Insert(0, SharpCoreDB.Constants.PersistenceConstants.InternalRowIdColumnName);
+            columnTypes.Insert(0, DataType.Ulid);
+            isAuto.Insert(0, true);
+            isNotNull.Insert(0, true);
+            columnCollations.Insert(0, CollationType.Binary);
+            defaultValues.Insert(0, null);
+            defaultExpressions.Insert(0, null);
+            columnCheckExpressions.Insert(0, null);
+            generatedExpressions.Insert(0, null);
+            primaryKeyIndex = 0;
+            primaryKeyIndexes.Insert(0, 0);
+            hasInternalRowId = true;
+
+            // SQLite rowid compatibility: the persisted virtual integer rowid mapping, appended last so the
+            // user columns keep their ordinals. Hidden from SELECT *, metadata and PRAGMA table_info.
+            if (_options.DatabaseConfig?.SqliteRowIdMode == SqliteRowIdMode.VirtualInteger)
+            {
+                columns.Add(SharpCoreDB.Constants.PersistenceConstants.VirtualRowIdColumnName);
+                columnTypes.Add(DataType.Long);
+                isAuto.Add(true);
+                isNotNull.Add(true);
+                columnCollations.Add(CollationType.Binary);
+                defaultValues.Add(null);
+                defaultExpressions.Add(null);
+                columnCheckExpressions.Add(null);
+                generatedExpressions.Add(null);
+            }
+        }
+
+        var table = new SingleFileTable(tableName, columns, columnTypes, primaryKeyIndex, isNotNull, isAuto, _storageProvider)
+        {
+            HasInternalRowId = hasInternalRowId,
+        };
         // Plan 009 D1: record every key column and mark the file as key-modelled, so a reopen enforces the
         // same uniqueness it enforced on the session that created it. A file written before the marker keeps
         // zero there and stays unenforced — its key columns were never recorded.
