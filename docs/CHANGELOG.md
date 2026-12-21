@@ -23,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `SqlDialectFactory.Create(SqlDialectKind)` maps the profile kind to the dialect formatter.
   - Tests: `DialectProfileTests` (Native/Sqlite affinity on both storages, unsupported-profile rejection,
     SQLite profile + VirtualInteger rowid, connection-string/pool selection and factory mapping).
+- **Virtual rowid columns resolve in JOIN queries (issue #839, spec 010 Phase 1 follow-up).**
+  `rowid`/`oid`/`_rowid_` (and `_rowid`) selected or filtered on either side of an inner/outer/comma join now
+  read the hidden storage column on both directory and single-file tables; previously the join path read rows
+  without hidden columns and failed with `no such column: __scdb_vrowid`. Covered by
+  `VirtualRowIdTests.VirtualRowId_IsSelectableInAJoin` (both storages, SELECT list and WHERE).
 - **Native ULID row identity parity, persisted virtual SQLite rowid and ULID SQL functions (issue #839, spec 010).**
   - **Single-file AUTO-ROWID parity:** a keyless table created through the single-file DDL now receives the same
     hidden first-column ULID `_rowid` (`DataType.Ulid`, auto, primary key) as directory storage; inserts generate

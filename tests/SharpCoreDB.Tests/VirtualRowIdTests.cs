@@ -155,6 +155,35 @@ public sealed class VirtualRowIdTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void VirtualRowId_IsSelectableInAJoin(bool singleFile)
+    {
+        var db = Open(singleFile);
+        try
+        {
+            db.ExecuteSQL("CREATE TABLE t(a INTEGER, b TEXT)");
+            db.ExecuteSQL("CREATE TABLE u(a INTEGER, c TEXT)");
+            db.ExecuteSQL("INSERT INTO t (a, b) VALUES (10, 'p'), (20, 'q')");
+            db.ExecuteSQL("INSERT INTO u (a, c) VALUES (10, 'x'), (20, 'y')");
+
+            Assert.Equal(
+                ["1|p|1|x", "2|q|2|y"],
+                Rows(db, "SELECT t.rowid, t.b, u.rowid, u.c FROM t JOIN u ON t.a = u.a ORDER BY t.rowid"));
+            Assert.Equal(
+                ["1|p", "2|q"],
+                Rows(db, "SELECT t.rowid, t.b FROM t JOIN u ON t.a = u.a ORDER BY t.rowid"));
+            Assert.Equal(
+                ["20|y"],
+                Rows(db, "SELECT t.a, u.c FROM t JOIN u ON t.a = u.a WHERE u.rowid = 2"));
+        }
+        finally
+        {
+            (db as IDisposable)?.Dispose();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void IntegerPrimaryKeyTable_IsUnchanged(bool singleFile)
     {
         var db = Open(singleFile);
