@@ -187,7 +187,7 @@ public partial class SqlParser
 
         if (parsed is WithNode with)
         {
-            return new AstExecutor(this.tables, noEncrypt).ExecuteWith(with);
+            return new AstExecutor(this.tables, noEncrypt) { ReadsHiddenColumns = _readsHiddenColumns }.ExecuteWith(with);
         }
 
         if (parseError is null)
@@ -222,7 +222,7 @@ public partial class SqlParser
     private List<Dictionary<string, object>> ExecuteWithDml(
         string sql, WithNode with, string dmlSql, bool noEncrypt, IWAL? wal)
     {
-        var executor = new AstExecutor(this.tables, noEncrypt) { ReadOncePerStatement = true };
+        var executor = new AstExecutor(this.tables, noEncrypt) { ReadsHiddenColumns = _readsHiddenColumns, ReadOncePerStatement = true };
         executor.EvaluateCommonTableExpressions(with);
 
         var parts = SqlLiteralScanner.SplitStatement(dmlSql);
@@ -298,6 +298,7 @@ public partial class SqlParser
         RewriteInTable(ref sql, ref parts);
         RewritePostfixNullTests(ref sql, ref parts);
         ResolveRowIdNames(ref sql, ref parts);
+        _readsHiddenColumns = MentionsHiddenColumn(sql);
         ResolveWhereAliases(ref sql, ref parts);
         CanonicalizeColumnNames(ref sql, ref parts);
 
@@ -506,7 +507,7 @@ public partial class SqlParser
         var queryText = parameters is { Count: > 0 } ? SqlParser.BindParameters(sql, parameters) : sql;
         var queryParts = SqlLiteralScanner.SplitStatement(queryText);
         RewriteInTable(ref queryText, ref queryParts);
-        rows = ExecuteQueryNode(new AstExecutor(this.tables, noEncrypt), ParseStrictWithEnhancedParser(queryText));
+        rows = ExecuteQueryNode(new AstExecutor(this.tables, noEncrypt) { ReadsHiddenColumns = _readsHiddenColumns }, ParseStrictWithEnhancedParser(queryText));
         return true;
     }
 
@@ -536,6 +537,7 @@ public partial class SqlParser
         // (SqlParser.PostfixNull), as in SQLite.
         RewritePostfixNullTests(ref sql, ref parts);
         ResolveRowIdNames(ref sql, ref parts);
+        _readsHiddenColumns = MentionsHiddenColumn(sql);
         ResolveWhereAliases(ref sql, ref parts);
         CanonicalizeColumnNames(ref sql, ref parts);
 
@@ -762,6 +764,9 @@ public partial class SqlParser
             return;
         }
 
+        // A statement that sets the integer rowid itself has it checked for uniqueness, row by row, before the write.
+        var rowIdGuard = RowIdGuard.For(tableName, table, insertColumns);
+
         var sourceRows = ReadInsertSourceRows(restTrimmed, withExecutor);
         if (sourceRows is not null)
         {
@@ -789,6 +794,21 @@ public partial class SqlParser
                         newRow[destCol] = DBNull.Value;
                     }
                 }
+                if (rowIdGuard is not null &&
+                    ResolveRowIdConflict(rowIdGuard, tableName, table, newRow, conflictPolicy, onConflictClause, out var rowIdUpdated))
+                {
+                    if (rowIdUpdated is not null)
+                    {
+                        updatedFromSelectCount++;
+                        if (returningColumns is not null)
+                        {
+                            affectedFromSelect.Add(rowIdUpdated);
+                        }
+                    }
+
+                    continue; // OR IGNORE / DO NOTHING skipped the row, or DO UPDATE updated the row holding its rowid
+                }
+
                 FireTriggers(tableName, TriggerTiming.Before, TriggerEvent.Insert, newRow: newRow);
                 if (ApplyInsertConflictPolicies(
                         tableName, table, newRow, conflictPolicy, onConflictClause, out var updatedRow))
@@ -850,18 +870,7 @@ public partial class SqlParser
 
         // SQLite compatibility: last_insert_rowid reports the first INTEGER/Long column of the last
         // inserted row. In VirtualInteger mode the persisted virtual rowid wins over user columns.
-        int firstIntColIdx = table.Columns.FindIndex(Constants.PersistenceConstants.IsVirtualRowIdColumnName);
-        if (firstIntColIdx < 0)
-        {
-            for (int i = 0; i < table.ColumnTypes.Count; i++)
-            {
-                if (table.ColumnTypes[i] is DataType.Integer or DataType.Long)
-                {
-                    firstIntColIdx = i;
-                    break;
-                }
-            }
-        }
+        int firstIntColIdx = LastInsertRowIdColumn(table);
         // Column mapping resolved once per statement. The previous form ran table.Columns.IndexOf(col) for
         // every value of every row — a list scan per value — and the profiler measured this stage at
         // 536 B/row and 7.4% of the pass.
@@ -897,6 +906,7 @@ public partial class SqlParser
 
         // Build one row from one VALUES tuple. Shared by the per-row loop and the batched fast path below so
         // the two cannot drift apart on value parsing, column mapping or internal-_rowid skipping.
+        int rowIdColumnIndex = table.Columns.IndexOf(Constants.PersistenceConstants.VirtualRowIdColumnName);
         Dictionary<string, object> BuildRowFromValues(List<string> rowValues)
         {
             // §2 instrumentation (2026-09-15): the literal → typed-value conversion plus the dictionary
@@ -925,7 +935,10 @@ public partial class SqlParser
                 for (int i = 0; i < insertColumns.Count; i++)
                 {
                     var idx = insertColumnIndexes![i];
-                    row[insertColumns[i]] = SqlParser.ParseInsertValue(i < rowValues.Count ? rowValues[i] : "NULL", table.ColumnTypes[idx]) ?? DBNull.Value;
+                    var literal = i < rowValues.Count ? rowValues[i] : "NULL";
+                    row[insertColumns[i]] = (rowIdGuard is not null && idx == rowIdColumnIndex
+                        ? ParseRowIdLiteral(literal)
+                        : SqlParser.ParseInsertValue(literal, table.ColumnTypes[idx])) ?? DBNull.Value;
                 }
             }
 
@@ -990,6 +1003,20 @@ public partial class SqlParser
         foreach (var rowValues in allRowValues)
         {
             var row = BuildRowFromValues(rowValues);
+            if (rowIdGuard is not null &&
+                ResolveRowIdConflict(rowIdGuard, tableName, table, row, conflictPolicy, onConflictClause, out var rowIdUpdated))
+            {
+                if (rowIdUpdated is not null)
+                {
+                    updatedCount++;
+                    if (needsReturning)
+                    {
+                        returningRows!.Add(rowIdUpdated);
+                    }
+                }
+
+                continue; // OR IGNORE / DO NOTHING skipped the row, or DO UPDATE updated the row holding its rowid
+            }
 
             if (batchedRows is not null)
             {
@@ -1493,7 +1520,7 @@ public partial class SqlParser
             return false;
         }
 
-        var executor = new AstExecutor(this.tables, noEncrypt, parameters);
+        var executor = new AstExecutor(this.tables, noEncrypt, parameters) { ReadsHiddenColumns = _readsHiddenColumns };
         switch (ast)
         {
             case SelectNode selectNode:
@@ -1732,13 +1759,13 @@ public partial class SqlParser
             {
                 if (ast is SelectNode selectNode)
                 {
-                    var executor = new AstExecutor(this.tables, noEncrypt, typedByParameters ? typedParameters : null);
+                    var executor = new AstExecutor(this.tables, noEncrypt, typedByParameters ? typedParameters : null) { ReadsHiddenColumns = _readsHiddenColumns };
                     return executor.ExecuteSelect(selectNode);
                 }
 
                 if (ast is SetOperationNode setOperationNode)
                 {
-                    var executor = new AstExecutor(this.tables, noEncrypt, typedByParameters ? typedParameters : null);
+                    var executor = new AstExecutor(this.tables, noEncrypt, typedByParameters ? typedParameters : null) { ReadsHiddenColumns = _readsHiddenColumns };
                     return executor.ExecuteSetOperation(setOperationNode);
                 }
 
@@ -1759,7 +1786,7 @@ public partial class SqlParser
             var joinParser = new EnhancedSqlParser(SqlDialectFactory.Default);
             if (joinParser.Parse(sql) is SelectNode joinSelect && !joinParser.HasErrors)
             {
-                new AstExecutor(this.tables, noEncrypt).ThrowIfUnknownColumn(joinSelect);
+                new AstExecutor(this.tables, noEncrypt) { ReadsHiddenColumns = _readsHiddenColumns }.ThrowIfUnknownColumn(joinSelect);
             }
 
             return ExecuteJoinQueryDirect(sql);
@@ -1881,8 +1908,12 @@ public partial class SqlParser
             // SQLite's FROM (subquery) form, which this parser already executes — so SELECT … FROM <view> works.
             if (TryGetView(tableName) is { } viewDefinition)
             {
-                return HandleDerivedTable(
-                    RewriteViewFromAsDerived(sql, tableName, viewDefinition.SelectQuery, viewDefinition.Columns), noEncrypt);
+                // The view's own rowid names are resolved against its tables as the statement runs (a table it reads
+                // may be created after the view), so `CREATE VIEW v AS SELECT rowid AS r …` reads the rowid column.
+                var derived = RewriteViewFromAsDerived(
+                    sql, tableName, ResolveRowIdNames(viewDefinition.SelectQuery, this.tables), viewDefinition.Columns);
+                _readsHiddenColumns |= MentionsHiddenColumn(derived);
+                return HandleDerivedTable(derived, noEncrypt);
             }
 
             throw new InvalidOperationException(SqlErrors.NoSuchTable(tableName));
@@ -1913,10 +1944,9 @@ public partial class SqlParser
         // the filter had worked. Evaluating against an all-NULL probe row answers "supported" (any value) or raises.
         EnsureWhereClauseIsEvaluable(tableObj, whereStr);
 
-        bool requestsRowId = (HasInternalRowId(tableObj) &&
-                selectClause.Contains(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase)) ||
-            (HasVirtualRowIdColumn(tableObj) &&
-                selectClause.Contains(Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparison.OrdinalIgnoreCase));
+        // A hidden column named anywhere (the select list, WHERE, ORDER BY) is read; those the select list does not
+        // name are taken out again after the projection, so SELECT * stays without them.
+        bool requestsRowId = MentionsHiddenColumn(sql);
 
         var scanOrderBy = orderTerms is null ? orderBy : null;
         var results = requestsRowId
@@ -1959,6 +1989,10 @@ public partial class SqlParser
         // ordinal-based consumer read the wrong values — linq2db mapped a TEXT column as an INT and failed with
         // "The input string 'Test User' was not in a correct format", and `SELECT body` returned `id` as well.
         results = ApplySelectListToRows(results, selectClause);
+        if (requestsRowId)
+        {
+            RemoveUnnamedHiddenColumns(results, selectClause);
+        }
 
         if (distinct)
         {
@@ -2229,7 +2263,9 @@ public partial class SqlParser
     /// <param name="sampleRow">A scanned row: its keys are the table's columns.</param>
     private static List<string>? ExpandStar(List<string> items, Dictionary<string, object> sampleRow)
     {
-        var columns = sampleRow.Keys.Where(static key => !key.Contains('.', StringComparison.Ordinal)).ToList();
+        var columns = sampleRow.Keys
+            .Where(static key => !key.Contains('.', StringComparison.Ordinal) && !Constants.PersistenceConstants.IsHiddenInternalColumnName(key))
+            .ToList();
         if (columns.Count == 0 || !columns.TrueForAll(IsPlainIdentifier) ||
             items.Exists(static item => item.Trim().EndsWith(".*", StringComparison.Ordinal)))
         {
@@ -2980,13 +3016,13 @@ public partial class SqlParser
 
             if (ast is SelectNode selectNode)
             {
-                var executor = new AstExecutor(this.tables, noEncrypt, parameters);
+                var executor = new AstExecutor(this.tables, noEncrypt, parameters) { ReadsHiddenColumns = _readsHiddenColumns };
                 return executor.ExecuteSelect(selectNode);
             }
 
             if (ast is SetOperationNode setOpNode)
             {
-                var executor = new AstExecutor(this.tables, noEncrypt, parameters);
+                var executor = new AstExecutor(this.tables, noEncrypt, parameters) { ReadsHiddenColumns = _readsHiddenColumns };
                 return executor.ExecuteSetOperation(setOpNode);
             }
 
@@ -3203,6 +3239,11 @@ public partial class SqlParser
             if (distinct)
             {
                 selectClause = selectClause[8..].TrimStart();
+            }
+
+            if (includeHidden && selectClause == "*")
+            {
+                RemoveHiddenKeys(currentRows);
             }
 
             if (selectClause != "*")
@@ -4686,6 +4727,7 @@ public partial class SqlParser
 
         // A double-quoted name that is not a column is SQLite's string literal (SqlParser.DoubleQuotedNames).
         whereClause = QuoteWhereStringLiterals(whereClause, tableName, table);
+        ThrowIfRowIdUpdateConflicts(tableName, table, setList, whereClause);
 
         // Bracket-aware split: `SET embedding = [0.5, 0.25]` is one assignment, not two
         // (SqlInPredicate.SplitTopLevelComma honours quotes, parentheses and bracketed literals).
@@ -4771,7 +4813,9 @@ public partial class SqlParser
         // RETURNING: query updated rows after update
         if (returningColumns is not null)
         {
-            var updatedRows = table.Select(whereClause, orderBy: null, asc: true, noEncrypt: false);
+            var updatedRows = returningColumns.Exists(MentionsHiddenColumn)
+                ? SelectWithHiddenColumns(table, whereClause, orderBy: null, asc: true, noEncrypt: false)
+                : table.Select(whereClause, orderBy: null, asc: true, noEncrypt: false);
             _pendingQueryResults = ProjectReturningRows(updatedRows, returningColumns);
         }
 
@@ -4964,11 +5008,11 @@ public partial class SqlParser
         }
 
         var table = tables[tableName];
-        var allRows = SelectIncludingHiddenIfRequested(
-            table,
-            string.IsNullOrWhiteSpace(whereClause) ? null : whereClause,
-            selectClause,
-            noEncrypt: false);
+        var where = string.IsNullOrWhiteSpace(whereClause) ? null : whereClause;
+        // A hidden column the statement names outside this select list (`WHERE rowid = (SELECT max(rowid) …)`) is read too.
+        var allRows = _readsHiddenColumns
+            ? SelectWithHiddenColumns(table, where, orderBy: null, asc: true, noEncrypt: false)
+            : SelectIncludingHiddenIfRequested(table, where, selectClause, noEncrypt: false);
 
         // The select list, item by item. It used to be searched for one call of each of COUNT, SUM, AVG, MAX and MIN, each
         // written to a fixed key: SELECT MIN(aid), MAX(aid) answered (3, 1), a second SUM was dropped, an alias was ignored,
@@ -4983,7 +5027,7 @@ public partial class SqlParser
         // `*` is each of the table's columns, read from the group's first row: SELECT * … GROUP BY returned every row.
         var items = SqlInPredicate.SplitTopLevelComma(selectClause)
             .SelectMany(item => item.Trim() == "*"
-                ? table.Columns.Where(static c => !c.Equals(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase))
+                ? table.Columns.Where(static c => !Constants.PersistenceConstants.IsHiddenInternalColumnName(c))
                 : [item.Trim()])
             .Select(item => AggregateSelectItem.Parse(item, ColumnCollationReader(table)))
             .ToList();
@@ -5557,6 +5601,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// <summary>A table's rows: from storage, or under <see cref="ReadOncePerStatement"/> from the statement's first read.</summary>
     private List<Dictionary<string, object>> ReadTableRows(string name, ITable table, bool includeHidden = false)
     {
+        includeHidden |= ReadsHiddenColumns;
         List<Dictionary<string, object>> ReadRows()
         {
             if (includeHidden && table is Table tableWithRowId && tableWithRowId.HasInternalRowId)
@@ -6779,7 +6824,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         {
             foreach (var column in sourceColumns)
             {
-                if (column.Equals(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase))
+                if (Constants.PersistenceConstants.IsHiddenInternalColumnName(column))
                 {
                     continue;
                 }
@@ -6964,7 +7009,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
         // AUTO-ROWID: keep the hidden storage columns in the row when the statement asks for one, so the same
         // rows serve the SELECT list of a join as well as a single-table projection.
-        bool includeHidden = columns.Any(c =>
+        bool includeHidden = ReadsHiddenColumns || columns.Any(c =>
             c.Name.Contains(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase) ||
             c.Name.Contains(Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparison.OrdinalIgnoreCase));
 
@@ -7686,7 +7731,10 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                         // SELECT * … GROUP BY: one row per group, its values from one of the group's rows, as SQLite answers.
                         foreach (var (key, value) in referenceRow ?? [])
                         {
-                            ProjectionKeyNameNormalizer.AddColumn(output, key, value);
+                            if (!Constants.PersistenceConstants.IsHiddenInternalColumnName(key))
+                            {
+                                ProjectionKeyNameNormalizer.AddColumn(output, key, value);
+                            }
                         }
 
                         continue;
@@ -8261,7 +8309,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                     var bare = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
                     foreach (var (key, value) in row)
                     {
-                        if (!key.Contains('.', StringComparison.Ordinal))
+                        // A hidden column (read for a rowid the statement names) is not one of `*`'s columns.
+                        if (!key.Contains('.', StringComparison.Ordinal) && !Constants.PersistenceConstants.IsHiddenInternalColumnName(key))
                         {
                             bare[key] = value;
                         }
@@ -8271,7 +8320,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 })];
             }
 
-            return [.. rows.Select(static row => new Dictionary<string, object>(row, StringComparer.OrdinalIgnoreCase))];
+            return [.. rows.Select(static row => new Dictionary<string, object>(
+                row.Where(static pair => !Constants.PersistenceConstants.IsHiddenInternalColumnName(pair.Key)), StringComparer.OrdinalIgnoreCase))];
         }
 
         ProjectionKeyNameNormalizer.ThrowIfExplicitAliasCollisions(

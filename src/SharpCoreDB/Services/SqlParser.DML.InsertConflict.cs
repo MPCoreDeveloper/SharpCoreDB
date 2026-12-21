@@ -158,6 +158,30 @@ public partial class SqlParser
         if (existingRow is null)
             return null;
 
+        if (DoUpdateValues(tableName, table, existingRow, incomingRow, assignments, whereExpression) is not { } updates)
+        {
+            return null;
+        }
+
+        if (updates.Count > 0 && !table.UpdateByPrimaryKey(conflictingPrimaryKey, updates))
+            return null;
+
+        // ITable.FindByPrimaryKey returns the row as stored after the point update (directory and single-file).
+        return table.FindByPrimaryKey(conflictingPrimaryKey) ?? existingRow;
+    }
+
+    /// <summary>
+    /// The values a DO UPDATE SET writes to <paramref name="existingRow"/>, or <see langword="null"/> when its WHERE
+    /// leaves the row alone.
+    /// </summary>
+    private static Dictionary<string, object>? DoUpdateValues(
+        string tableName,
+        ITable table,
+        Dictionary<string, object> existingRow,
+        Dictionary<string, object> incomingRow,
+        Dictionary<string, string> assignments,
+        string? whereExpression)
+    {
         incomingRow = WithColumnDefaults(table, incomingRow);
 
         if (!string.IsNullOrWhiteSpace(whereExpression) &&
@@ -179,11 +203,7 @@ public partial class SqlParser
                 updates[colName] = value;
         }
 
-        if (updates.Count > 0 && !table.UpdateByPrimaryKey(conflictingPrimaryKey, updates))
-            return null;
-
-        // ITable.FindByPrimaryKey returns the row as stored after the point update (directory and single-file).
-        return table.FindByPrimaryKey(conflictingPrimaryKey) ?? existingRow;
+        return updates;
     }
 
     /// <summary>

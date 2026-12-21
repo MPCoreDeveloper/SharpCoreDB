@@ -23,11 +23,12 @@ using System.Text;
 /// </remarks>
 public partial class SqlParser
 {
-    /// <summary>Resolves rowid, oid and _rowid_ to the INTEGER PRIMARY KEY column, and splits the statement again.</summary>
+    /// <summary>Resolves rowid, oid and _rowid_ to the column that holds the rowid, and splits the statement again.</summary>
     private void ResolveRowIdNames(ref string sql, ref string[] parts)
     {
         if (parts.Length == 0 ||
             !(parts[0].Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase) ||
+              parts[0].Equals("WITH", StringComparison.OrdinalIgnoreCase) ||
               parts[0].Equals("INSERT", StringComparison.OrdinalIgnoreCase) ||
               parts[0].Equals("REPLACE", StringComparison.OrdinalIgnoreCase) ||
               parts[0].Equals("UPDATE", StringComparison.OrdinalIgnoreCase) ||
@@ -46,18 +47,21 @@ public partial class SqlParser
     }
 
     /// <summary>
-    /// Writes each rowid name in <paramref name="sql"/> as the INTEGER PRIMARY KEY column of the table it reads. The
-    /// result column takes the key column's name, as SQLite names it (<c>SELECT rowid FROM k</c> answers a column id).
+    /// Writes each rowid name in <paramref name="sql"/> as the column that holds the rowid of the table it reads: its
+    /// INTEGER PRIMARY KEY, or the hidden virtual rowid column of a keyless table in VirtualInteger mode. The result column
+    /// takes the key column's name, as SQLite names it (<c>SELECT rowid FROM k</c> answers a column id); a hidden
+    /// column keeps the name the statement used.
     /// </summary>
     /// <param name="sql">The statement.</param>
     /// <param name="tables">The database's tables.</param>
     /// <returns>The statement, rewritten, or <paramref name="sql"/> itself when it names no rowid.</returns>
     /// <exception cref="InvalidOperationException">
-    /// A rowid of a table without an INTEGER PRIMARY KEY, or an unqualified rowid with more than one table in scope.
+    /// A rowid of a table without an integer rowid, or an unqualified rowid with more than one table in scope.
     /// </exception>
     internal static string ResolveRowIdNames(string sql, Dictionary<string, ITable> tables)
     {
         List<(string Name, ITable Table)>? sources = null;
+        HashSet<string>? aliases = null;
         StringBuilder? rewritten = null;
         int copied = 0;
         foreach (var token in IdentifierTokens(sql))
@@ -94,6 +98,15 @@ public partial class SqlParser
 
             rewritten ??= new StringBuilder(sql.Length + 16);
             rewritten.Append(sql, copied, token.Start - copied).Append(Spell(keyColumn, '\0'));
+            if (Constants.PersistenceConstants.IsVirtualRowIdColumnName(keyColumn) && IsBareSelectItem(sql, token) &&
+                (aliases ??= new(StringComparer.OrdinalIgnoreCase)).Add(name))
+            {
+                // The result column is named as the statement wrote it (rowid, oid, _rowid_), never by the storage name.
+                // A second item of the same name (t.rowid, u.rowid) keeps the column's name: the engine refuses a
+                // repeated alias, where SQLite would answer two columns named rowid.
+                rewritten.Append(" AS ").Append(name);
+            }
+
             copied = token.End;
         }
 
@@ -314,6 +327,75 @@ public partial class SqlParser
     {
         return (HasInternalRowId(table) ? 1 : 0) + (HasVirtualRowIdColumn(table) ? 1 : 0);
     }
+
+    /// <summary>
+    /// Whether the rowid name at <paramref name="token"/> is a whole item of a select list with no alias of its own:
+    /// <c>SELECT rowid, a</c>, <c>SELECT t.rowid</c> or <c>RETURNING rowid</c>, not <c>SELECT rowid + 1</c> or
+    /// <c>SELECT rowid AS r</c>.
+    /// </summary>
+    private static bool IsBareSelectItem(string sql, IdentifierToken token)
+    {
+        int start = token.Start;
+        int before = PreviousSignificant(sql, start);
+        if (before >= 0 && sql[before] == '.')
+        {
+            // A qualified name: the item starts at its qualifier.
+            int qualifierEnd = PreviousSignificant(sql, before) + 1;
+            start = qualifierEnd;
+            while (start > 0 && IsWordChar(sql[start - 1]))
+            {
+                start--;
+            }
+
+            before = PreviousSignificant(sql, start);
+        }
+
+        bool startsItem = before >= 0 && (sql[before] == ',' ||
+            EndsWithWord(sql, before + 1, SqlConstants.SELECT) || EndsWithWord(sql, before + 1, "DISTINCT") ||
+            EndsWithWord(sql, before + 1, "ALL") || EndsWithWord(sql, before + 1, "RETURNING"));
+        int after = NextSignificant(sql, token.End);
+        bool endsItem = after >= sql.Length || sql[after] == ',' || StartsWithWord(sql, after, SqlConstants.FROM);
+        return startsItem && endsItem && InSelectList(sql, token);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="token"/> is in a select list: the nearest clause word before it, at its own parenthesis
+    /// depth, is SELECT. A comma also separates the items of a VALUES row, a GROUP BY or an ORDER BY, none of which
+    /// takes an alias.
+    /// </summary>
+    private static bool InSelectList(string sql, IdentifierToken token)
+    {
+        bool inSelect = false;
+        foreach (var word in IdentifierTokens(sql))
+        {
+            if (word.Start >= token.Start)
+            {
+                break;
+            }
+
+            if (word.Quote != '\0' || word.Depth != token.Depth)
+            {
+                continue;
+            }
+
+            var text = sql.AsSpan(word.Start, word.End - word.Start);
+            if (text.Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase) ||
+                text.Equals("RETURNING", StringComparison.OrdinalIgnoreCase))
+            {
+                inSelect = true;
+            }
+            else if (ClauseWords.Contains(text.ToString()))
+            {
+                inSelect = false;
+            }
+        }
+
+        return inSelect;
+    }
+
+    /// <summary>Words that start a clause other than the select list.</summary>
+    private static readonly FrozenSet<string> ClauseWords = FrozenSet.Create(
+        StringComparer.OrdinalIgnoreCase, "FROM", "WHERE", "GROUP", "HAVING", "ORDER", "VALUES", "SET", "LIMIT");
 
     /// <summary>The INTEGER PRIMARY KEY column of a table, which is its rowid, or <see langword="null"/> when it has none.</summary>
     private static string? IntegerPrimaryKey(ITable table)
