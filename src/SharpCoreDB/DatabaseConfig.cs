@@ -42,6 +42,28 @@ using SharpCoreDB.Interfaces;
 /// sets one of these expecting an effect, which is exactly how <c>EnableHashIndexes</c> cost a session.
 /// </para>
 /// </remarks>
+/// <summary>
+/// Selects how SQLite's <c>rowid</c>, <c>oid</c> and <c>_rowid_</c> names are answered for a table without an
+/// <c>INTEGER PRIMARY KEY</c>. SharpCoreDB's native identity is always the hidden ULID <c>_rowid</c>; this setting
+/// only adds an opt-in persisted virtual integer mapping for SQLite compatibility.
+/// </summary>
+public enum SqliteRowIdMode
+{
+    /// <summary>
+    /// Default. <c>rowid</c>/<c>oid</c>/<c>_rowid_</c> resolve only on an <c>INTEGER PRIMARY KEY</c>; a keyless
+    /// table refuses them with a clear error and exposes its ULID through <c>_rowid</c>.
+    /// </summary>
+    NativeUlid = 0,
+
+    /// <summary>
+    /// SQLite compatibility. Keyless tables also receive a hidden persisted <c>Long</c> column
+    /// (<see cref="Constants.PersistenceConstants.VirtualRowIdColumnName"/>) mapped to <c>rowid</c>,
+    /// <c>oid</c> and <c>_rowid_</c> with SQLite's <c>max + 1</c>, stable-rowid semantics. The ULID
+    /// <c>_rowid</c> remains the physical primary key and is still returned by <c>SELECT _rowid</c>.
+    /// </summary>
+    VirtualInteger = 1
+}
+
 public class DatabaseConfig
 {
     /// <summary>
@@ -82,6 +104,14 @@ public class DatabaseConfig
     /// existing columns are unaffected (their type is stored in table metadata).
     /// </summary>
     public bool UseSqliteIntegerAffinity { get; init; } = false;
+
+    /// <summary>
+    /// Gets the SQLite rowid compatibility mode for keyless tables. Default: <see cref="SqliteRowIdMode.NativeUlid"/>.
+    /// The setting is applied when a table is created; tables with an <c>INTEGER PRIMARY KEY</c> are unaffected.
+    /// Existing tables keep their recorded schema (a table only has the virtual rowid mapping if its schema holds
+    /// the hidden <see cref="Constants.PersistenceConstants.VirtualRowIdColumnName"/> column).
+    /// </summary>
+    public SqliteRowIdMode SqliteRowIdMode { get; init; } = SqliteRowIdMode.NativeUlid;
 
     /// <summary>
     /// Gets a value indicating whether table payload records are encrypted at rest with per-record

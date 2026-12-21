@@ -299,6 +299,7 @@ public static class SqlFunctions
             "QUOTE" => arguments.Count >= 1 ? Quote(arguments[0]) : "NULL",
             "CHAR" => Char([.. arguments.Select(ConvertToCharCodePoint)]),
             "UNICODE" => arguments.Count >= 1 ? Unicode(arguments[0]?.ToString()) : null,
+            _ when UlidSqlFunctions.IsUlidFunction(upperName) => UlidSqlFunctions.Evaluate(upperName, arguments),
             _ => EvaluateCustomFunction(upperName, arguments, customProviders),
         };
     }

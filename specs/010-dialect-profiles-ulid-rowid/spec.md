@@ -2,8 +2,8 @@
 
 **Feature Branch**: `[010-dialect-profiles-ulid-rowid]`
 **Created**: 2026-12-21
-**Status**: **IN PROGRESS — Phase 1 implemented in the first PR; Phases 2–5 planned.**
-**Related**: PR #827, PR #828, issue #788 (SQLite compatibility audit), issue #789 (ANSI audit)
+**Status**: **IN PROGRESS — Phase 1 implemented in the first PR (`feat/sqlite-rowid-ulid-functions`); Phases 2–5 planned.**
+**Related**: issue #839 (design discussion, `@CastleSoft` notified), PR #827, PR #828, issue #788 (SQLite compatibility audit), issue #789 (ANSI audit)
 
 ## 1. Problem statement
 
@@ -207,7 +207,8 @@ and is independent of future PostgreSQL/T-SQL profiles, where those names are in
 
 #### `VirtualInteger` (persisted mapping)
 
-For a keyless table (no explicit `INTEGER PRIMARY KEY`), the schema carries two hidden columns:
+For a keyless table (no explicit `PRIMARY KEY`; a table with an explicit non-integer key is out of Phase 1 scope),
+the schema carries two hidden columns:
 
 1. `_rowid` — the native ULID identity, exactly as above.
 2. `__scdb_vrowid` (`PersistenceConstants.VirtualRowIdColumnName`) — an internal hidden `DataType.Long`
@@ -228,8 +229,8 @@ Semantics:
 - On DELETE the row and its mapping disappear; other rows keep their integers.
 - `SELECT rowid FROM t` (and `oid`/`_rowid_`) returns the integer; arithmetic, comparisons, `ORDER BY`,
   aggregates, `WHERE rowid = N`, `UPDATE ... WHERE rowid = N`, `DELETE ... WHERE rowid = N`, joins, aliases
-  and subqueries behave like any `LONG` column. The result column is named like SQLite's request (`rowid` /
-  `oid` / `_rowid_`) or the user's alias, not the internal column name.
+  and subqueries behave like any `LONG` column. An explicit alias is preserved; an unaliased rowid name
+  projects as `rowid`, and the internal column name is never leaked to the result.
 - `_rowid` remains the ULID: `SELECT _rowid FROM t` returns the 26-character ULID even in `VirtualInteger`
   mode. `SELECT rowid, _rowid FROM t` therefore exposes both the virtual integer and the ULID.
 - `last_insert_rowid()` reports the assigned virtual integer when a keyless table in `VirtualInteger` mode
@@ -350,8 +351,8 @@ New tests (both directory and single-file unless stated):
    - tables with `INTEGER PRIMARY KEY` remain unchanged; `_rowid` still returns ULID; rowid names never
      leak the internal column name.
 4. ULID functions on both storages: `SELECT ULID()`/`ULID_NEW()`/`NEWULID()` (26 chars, parseable, epoch
-   near now), known ULID `01ARZ3NDEKTSV4RRFFQ69G5FAV` → `ULID_EPOCH` = `1469918176385` and
-   `ULID_TIMESTAMP` = `2016-07-30T23:56:16.385Z`, usage in WHERE/ORDER BY/UPDATE/INSERT, `NULL`/invalid
+   near now), known ULID `01ARZ3NDEKTSV4RRFFQ69G5FAV` → `ULID_EPOCH` = `1469922850259` and
+   `ULID_TIMESTAMP` = `2016-07-30T23:54:10.259Z`, usage in WHERE/ORDER BY/UPDATE/INSERT, `NULL`/invalid
    inputs return `NULL`, wrong arity raises the engine's arity error.
 5. Reopen/format canaries: directory and single-file reopen preserve hidden ULID, virtual integer values
    and ULID function results; existing databases without the new hidden columns remain readable.

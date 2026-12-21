@@ -122,10 +122,7 @@ public partial class SqlParser
         if (!this.tables.TryGetValue(node.TableName, out var table))
             return false;   // the bound path reports the missing table with its own message
 
-        var tableAsTable = table as Table;
-        bool skipInternalRowId = tableAsTable is { HasInternalRowId: true }
-            && (node.Columns.Count == 0
-                || !node.Columns.Contains(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparer.OrdinalIgnoreCase));
+        bool skipInternalRowId = node.Columns.Count == 0;
 
         List<string> columns;
         if (node.Columns.Count > 0)
@@ -136,7 +133,7 @@ public partial class SqlParser
         {
             columns = [.. table.Columns];
             if (skipInternalRowId)
-                columns.Remove(Constants.PersistenceConstants.InternalRowIdColumnName);
+                columns.RemoveAll(c => IsHiddenStorageColumn(table, c));
         }
 
         // A tuple that does not line up with the columns keeps the bound path, so the arity rule (and its message) stays

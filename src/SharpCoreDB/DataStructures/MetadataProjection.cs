@@ -78,8 +78,9 @@ internal static class MetadataProjection
         {
             // ✅ AUTO-ROWID: the internal ULID key is invisible in schema discovery by default, as SQLite's
             // rowid is in PRAGMA table_info. GetColumnsIncludingHidden() returns it.
-            bool isHidden = table.HasInternalRowId &&
-                string.Equals(columns[i], SharpCoreDB.Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.Ordinal);
+            bool isHidden = (table.HasInternalRowId &&
+                    string.Equals(columns[i], SharpCoreDB.Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.Ordinal)) ||
+                SharpCoreDB.Constants.PersistenceConstants.IsVirtualRowIdColumnName(columns[i]);
 
             if (isHidden && !includeHidden)
             {

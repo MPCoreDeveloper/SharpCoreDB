@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Native ULID row identity parity, persisted virtual SQLite rowid and ULID SQL functions (issue #839, spec 010).**
+  - **Single-file AUTO-ROWID parity:** a keyless table created through the single-file DDL now receives the same
+    hidden first-column ULID `_rowid` (`DataType.Ulid`, auto, primary key) as directory storage; inserts generate
+    `Ulid.NewUlid()`, `_rowid` persists with the row and is inferred on reopen, `SELECT *`/metadata/`PRAGMA
+    table_info` hide it, and `SELECT _rowid`, `WHERE _rowid = …`, UPDATE and DELETE by `_rowid` work. Metadata
+    `RowIdColumn` now reports `_rowid` for single-file keyless tables too.
+  - **`DatabaseConfig.SqliteRowIdMode`:** `NativeUlid` (default, unchanged) refuses `rowid`/`oid`/`_rowid_` on
+    keyless tables with a clear error; `VirtualInteger` adds the persisted hidden `DataType.Long` column
+    `__scdb_vrowid` to new keyless tables on both storages. It is assigned `max + 1` on INSERT (SQLite semantics
+    without AUTOINCREMENT), never changes on UPDATE, persists across reopen, is hidden from `SELECT *`, metadata,
+    `PRAGMA table_info`, `GetSchema` and INSERT arity, and drives `rowid`/`oid`/`_rowid_`, `WHERE`/`ORDER BY`/
+    aggregates/UPDATE/DELETE and `last_insert_rowid()`. `_rowid` remains the native ULID; tables with
+    `INTEGER PRIMARY KEY` are unchanged.
+  - **ULID SQL functions:** `ULID()`/`ULID_NEW()`/`NEWULID()` create a new 26-character ULID;
+    `ULID_EPOCH(ulid)` returns the embedded 48-bit Unix epoch in milliseconds; `ULID_TIMESTAMP(ulid)` returns
+    UTC ISO-8601 `yyyy-MM-ddTHH:mm:ss.fffZ`; `NULL`/invalid input returns `NULL`. Available in SELECT, WHERE,
+    ORDER BY, UPDATE and INSERT on both storages.
+  - **Dialect roadmap:** `specs/010-dialect-profiles-ulid-rowid/spec.md` records the conflict matrix and phased
+    plan for per-session Native/SQLite/PostgreSQL/T-SQL dialect profiles (no global mixed flags; no per-statement
+    auto-detection). Issue #839 shares the design with `@CastleSoft` for review.
+  - Tests: `SingleFileRowIdTests`, `VirtualRowIdTests`, `UlidSqlFunctionTests`; existing `RowIdTests`,
+    `AutoRowIdTests`, `ClientMetadataIdentityTests` and the SQLite sweep remain green.
 - **Cryptographic agility (issue #767) — phase P1: closed suite registry, policy and adapters (no wire change).**
   - New `SharpCoreDB.Services.Cryptography` namespace: closed numeric suite IDs (`AeadSuiteId`, `KdfSuiteId`,
     `KeyWrapSuiteId`, `SignatureSuiteId`, `HashSuiteId`), role contracts (`IAeadSuite`/`IAeadCipher`, `IKdfSuite`,

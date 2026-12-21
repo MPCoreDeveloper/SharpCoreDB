@@ -769,7 +769,7 @@ public partial class SqlParser
             // (the hidden _rowid aside). Without a column list they were matched by name, so `SELECT id + 10, name`
             // inserted no id.
             var destColumns = insertColumns ??
-                [.. table.Columns.Where(static c => !c.Equals(PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase))];
+                [.. table.Columns.Where(c => !IsHiddenStorageColumn(table, c))];
             var affectedFromSelect = new List<Dictionary<string, object>>();
             int insertedFromSelectCount = 0;
             int updatedFromSelectCount = 0;
@@ -838,8 +838,7 @@ public partial class SqlParser
         List<List<string>> allRowValues = ParseMultiRowInsertValues(valuesRest);
         Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.Parse, parseStart);
         var tableAsTable = table as Table;
-        bool skipInternalRowId = tableAsTable is { HasInternalRowId: true }
-            && (insertColumns is null || !insertColumns.Contains(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparer.OrdinalIgnoreCase));
+        bool skipInternalRowId = insertColumns is null;
         // A per-row dictionary snapshot is only needed for RETURNING; the common INSERT without that
         // clause used to copy every inserted row into a second dictionary (pure overhead — the row was
         // just built and handed to table.Insert).
@@ -850,14 +849,17 @@ public partial class SqlParser
         Dictionary<string, object>? lastInsertedRow = null;
 
         // SQLite compatibility: last_insert_rowid reports the first INTEGER/Long column of the last
-        // inserted row. Resolve that column once per statement instead of a LINQ projection per call.
-        int firstIntColIdx = -1;
-        for (int i = 0; i < table.ColumnTypes.Count; i++)
+        // inserted row. In VirtualInteger mode the persisted virtual rowid wins over user columns.
+        int firstIntColIdx = table.Columns.FindIndex(Constants.PersistenceConstants.IsVirtualRowIdColumnName);
+        if (firstIntColIdx < 0)
         {
-            if (table.ColumnTypes[i] is DataType.Integer or DataType.Long)
+            for (int i = 0; i < table.ColumnTypes.Count; i++)
             {
-                firstIntColIdx = i;
-                break;
+                if (table.ColumnTypes[i] is DataType.Integer or DataType.Long)
+                {
+                    firstIntColIdx = i;
+                    break;
+                }
             }
         }
         // Column mapping resolved once per statement. The previous form ran table.Columns.IndexOf(col) for
@@ -878,7 +880,7 @@ public partial class SqlParser
         // A tuple that produces more values than the statement can consume is malformed, so it is rejected here —
         // before any row is written — naming the table, the tuple and both counts. Fewer values stays legal:
         // that is the documented missing-value path, and the column falls to NULL.
-        int expectedValueCount = insertColumns?.Count ?? table.Columns.Count - (skipInternalRowId ? 1 : 0);
+        int expectedValueCount = insertColumns?.Count ?? table.Columns.Count - HiddenStorageColumnCount(table);
         for (int rowIndex = 0; rowIndex < allRowValues.Count; rowIndex++)
         {
             var rowValues = allRowValues[rowIndex];
@@ -912,7 +914,7 @@ public partial class SqlParser
                 for (int i = 0; i < table.Columns.Count; i++)
                 {
                     var col = table.Columns[i];
-                    if (skipInternalRowId && col == Constants.PersistenceConstants.InternalRowIdColumnName) continue;
+                    if (skipInternalRowId && IsHiddenStorageColumn(table, col)) continue;
                     var type = table.ColumnTypes[i];
                     row[col] = SqlParser.ParseInsertValue(valueIdx < rowValues.Count ? rowValues[valueIdx] : "NULL", type) ?? DBNull.Value;
                     valueIdx++;
@@ -1911,13 +1913,21 @@ public partial class SqlParser
         // the filter had worked. Evaluating against an all-NULL probe row answers "supported" (any value) or raises.
         EnsureWhereClauseIsEvaluable(tableObj, whereStr);
 
-        bool requestsRowId = selectClause.Contains(
-            Constants.PersistenceConstants.InternalRowIdColumnName,
-            StringComparison.OrdinalIgnoreCase);
+        bool requestsRowId = (tableObj.HasInternalRowId &&
+                selectClause.Contains(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase)) ||
+            (tableObj.Columns.Contains(Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparer.OrdinalIgnoreCase) &&
+                selectClause.Contains(Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparison.OrdinalIgnoreCase));
 
         var scanOrderBy = orderTerms is null ? orderBy : null;
-        var results = requestsRowId && tableObj is Table tableWithRowId && tableWithRowId.HasInternalRowId
-            ? tableWithRowId.SelectIncludingRowId(whereStr, scanOrderBy, asc, noEncrypt)
+        var results = requestsRowId
+            ? tableObj switch
+            {
+                Table tableWithRowId when tableWithRowId.HasInternalRowId =>
+                    tableWithRowId.SelectIncludingRowId(whereStr, scanOrderBy, asc, noEncrypt),
+                SingleFileTable singleFileTable =>
+                    singleFileTable.SelectIncludingRowId(whereStr, scanOrderBy, asc, noEncrypt),
+                _ => tableObj.Select(whereStr, scanOrderBy, asc, noEncrypt),
+            }
             : tableObj.Select(whereStr, scanOrderBy, asc, noEncrypt);
 
         // Sorted here, before OFFSET/LIMIT, with SQLite's comparison: NULLs first ascending, BINARY text unless a
@@ -4070,6 +4080,11 @@ public partial class SqlParser
                     qualifier,
                     explicitAlias,
                     outputNameCounts);
+                if (string.IsNullOrWhiteSpace(explicitAlias) &&
+                    Constants.PersistenceConstants.IsVirtualRowIdColumnName(bareName))
+                {
+                    outputName = "rowid";
+                }
 
                 // A literal project is a value, not a column (`SELECT 1`, `'x'`, `NULL`).
                 var literal = IsLiteralProjection(sourceExpr);
@@ -4925,7 +4940,11 @@ public partial class SqlParser
         }
 
         var table = tables[tableName];
-        var allRows = table.Select(string.IsNullOrWhiteSpace(whereClause) ? null : whereClause);
+        var allRows = SelectIncludingHiddenIfRequested(
+            table,
+            string.IsNullOrWhiteSpace(whereClause) ? null : whereClause,
+            selectClause,
+            noEncrypt: false);
 
         // The select list, item by item. It used to be searched for one call of each of COUNT, SUM, AVG, MAX and MIN, each
         // written to a fixed key: SELECT MIN(aid), MAX(aid) answered (3, 1), a second SUM was dropped, an alias was ignored,
@@ -6989,16 +7008,22 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 throw new InvalidOperationException(SqlErrors.NoSuchTable(from.TableName));
             }
 
-            // ✅ AUTO-ROWID: Use SelectIncludingRowId when _rowid is explicitly requested
+            // ✅ AUTO-ROWID: Use SelectIncludingRowId when a hidden storage column is explicitly requested
             bool requestsRowId = columns.Any(c =>
-                c.Name.Contains(
-                    Constants.PersistenceConstants.InternalRowIdColumnName,
-                    StringComparison.OrdinalIgnoreCase));
+                (table.HasInternalRowId &&
+                 c.Name.Contains(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase)) ||
+                (table.Columns.Contains(Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparer.OrdinalIgnoreCase) &&
+                 c.Name.Contains(Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparison.OrdinalIgnoreCase)));
 
             List<Dictionary<string, object>> tableRows;
             if (requestsRowId && table is Table tableWithRowId && tableWithRowId.HasInternalRowId)
             {
                 tableRows = tableWithRowId.SelectIncludingRowId(
+                    where: null, orderBy: null, asc: true, _noEncrypt);
+            }
+            else if (requestsRowId && table is SingleFileTable singleFileTable)
+            {
+                tableRows = singleFileTable.SelectIncludingRowId(
                     where: null, orderBy: null, asc: true, _noEncrypt);
             }
             else

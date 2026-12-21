@@ -31,14 +31,14 @@ internal static class JoinColumns
     /// <returns>The declared name, or <see langword="null"/> when no column has that name.</returns>
     internal static string? FindColumn(IReadOnlyList<string> columns, string name)
     {
-        if (string.Equals(name, PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase))
+        if (PersistenceConstants.IsHiddenInternalColumnName(name))
         {
             return null;
         }
 
         for (int i = 0; i < columns.Count; i++)
         {
-            if (!string.Equals(columns[i], PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase) &&
+            if (!PersistenceConstants.IsHiddenInternalColumnName(columns[i]) &&
                 string.Equals(columns[i], name, StringComparison.OrdinalIgnoreCase))
             {
                 return columns[i];

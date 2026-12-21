@@ -119,7 +119,9 @@ SharpCoreDB adds engine-specific keywords:
 | `CREATE TABLE … STORAGE = COLUMNAR` | per-table columnar storage |
 | `OPTIONALLY` | optional SQL option clauses (skips full parse on hot paths) |
 | `RETURNING`-style result helpers | post-write row access |
-| `_rowid`, `PRIMARY KEY AUTO` | hidden ULID row id + monotonic integer auto-increment |
+| `_rowid`, `PRIMARY KEY AUTO` | hidden ULID row id (both storages) + monotonic integer auto-increment |
+| `ULID()`, `ULID_NEW()`, `NEWULID()` | create a new 26-character ULID; `ULID_EPOCH(ulid)` returns its 48-bit Unix epoch in ms; `ULID_TIMESTAMP(ulid)` returns UTC ISO-8601 `yyyy-MM-ddTHH:mm:ss.fffZ` (`NULL` for NULL/invalid input) |
+| `DatabaseConfig.SqliteRowIdMode = VirtualInteger` | opt-in persisted integer mapping for `rowid`/`oid`/`_rowid_` on keyless tables (`max + 1`, stable; hidden from `SELECT *`/metadata); `_rowid` remains the ULID. Default `NativeUlid` refuses those names on keyless tables |
 | `COLLATE` everywhere | per-expression collation |
 
 **Upserts are supported.** `INSERT … ON CONFLICT [(columns)] DO NOTHING | DO UPDATE SET … [WHERE …] [RETURNING …]`

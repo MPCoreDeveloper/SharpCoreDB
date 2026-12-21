@@ -364,8 +364,16 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             HashSet<string>? batchKeys = KeysModelled && PrimaryKeyColumnIndexes.Count > 0
                 ? new HashSet<string>(StringComparer.Ordinal)
                 : null;
+            string? virtualRowIdColumn = Columns.Find(Constants.PersistenceConstants.IsVirtualRowIdColumnName);
+            long nextVirtualRowId = virtualRowIdColumn is not null ? NextVirtualRowId() : 0;
             for (int i = 0; i < rows.Count; i++)
             {
+                if (virtualRowIdColumn is not null &&
+                    (!rows[i].TryGetValue(virtualRowIdColumn, out var rowVirtual) || rowVirtual is null or DBNull))
+                {
+                    rows[i][virtualRowIdColumn] = nextVirtualRowId++;
+                }
+
                 ApplyDefaults(rows[i]);
                 ValidateNotNull(rows[i], rowIndex: i);
                 ValidateCheckConstraints(rows[i]);
@@ -422,6 +430,22 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
     /// <inheritdoc />
     public List<Dictionary<string, object>> Select(string? where, string? orderBy, bool asc, bool noEncrypt)
+        => SelectCore(where, orderBy, asc, noEncrypt, stripHidden: true);
+
+    /// <summary>
+    /// Selects rows including the hidden internal storage columns (<c>_rowid</c> and, in
+    /// <see cref="SqliteRowIdMode.VirtualInteger"/> mode, <c>__scdb_vrowid</c>). Used only when the SQL
+    /// statement explicitly names one of those columns.
+    /// </summary>
+    /// <param name="where">Optional WHERE clause.</param>
+    /// <param name="orderBy">Optional ORDER BY column.</param>
+    /// <param name="asc">Whether to order ascending.</param>
+    /// <param name="noEncrypt">If true, bypasses encryption for this query.</param>
+    /// <returns>The matching rows including hidden columns.</returns>
+    public List<Dictionary<string, object>> SelectIncludingRowId(string? where, string? orderBy, bool asc, bool noEncrypt)
+        => SelectCore(where, orderBy, asc, noEncrypt, stripHidden: false);
+
+    private List<Dictionary<string, object>> SelectCore(string? where, string? orderBy, bool asc, bool noEncrypt, bool stripHidden)
     {
         EnsureCacheLoaded();
 
@@ -432,6 +456,11 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             // the full predicate so semantics are identical to the scan path.
             if (TryGetPkLookupResults(where, orderBy, asc, out var pkResults))
             {
+                if (stripHidden)
+                {
+                    StripHiddenColumns(pkResults);
+                }
+
                 return pkResults;
             }
 
@@ -446,7 +475,27 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 source = ApplyOrderBy(source, orderBy, asc);
             }
 
-            return source.Select(row => new Dictionary<string, object>(row)).ToList();
+            var rows = source.Select(row => new Dictionary<string, object>(row)).ToList();
+            if (stripHidden)
+            {
+                StripHiddenColumns(rows);
+            }
+
+            return rows;
+        }
+    }
+
+    /// <summary>Removes the hidden storage columns from result rows for <c>SELECT *</c>.</summary>
+    private void StripHiddenColumns(List<Dictionary<string, object>> rows)
+    {
+        for (int i = 0; i < rows.Count; i++)
+        {
+            if (HasInternalRowId)
+            {
+                rows[i].Remove(Constants.PersistenceConstants.InternalRowIdColumnName);
+            }
+
+            rows[i].Remove(Constants.PersistenceConstants.VirtualRowIdColumnName);
         }
     }
 
@@ -1480,6 +1529,14 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         DefaultExpressions = defaultExpressions;
         ColumnCheckExpressions = checkExpressions;
         ColumnLocaleNames = localeNames;
+
+        // AUTO-ROWID: the hidden ULID key is persisted through the ordinary column flags; recognise the
+        // injected shape on reopen so SELECT * hides it and metadata reports RowIdColumn = "_rowid".
+        HasInternalRowId = columns.Count > 0 &&
+            Constants.PersistenceConstants.IsInternalRowIdColumnName(columns[0]) &&
+            types.Count > 0 && types[0] == DataType.Ulid &&
+            isAuto.Count > 0 && isAuto[0] &&
+            primaryKeyColumns.Contains(0);
     }
 
     private void InitializeColumnMetadata()
@@ -2586,6 +2643,16 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         for (int i = 0; i < Columns.Count; i++)
         {
             var col = Columns[i];
+            if (Constants.PersistenceConstants.IsVirtualRowIdColumnName(col))
+            {
+                if (!row.TryGetValue(col, out var existingVirtual) || existingVirtual is null or DBNull)
+                {
+                    row[col] = NextVirtualRowId();
+                }
+
+                continue;
+            }
+
             // Check IsAuto flag, with fallback to PrimaryKeyIndex for AUTO PK columns
             bool shouldAuto = (IsAuto.Count > i && IsAuto[i]) ||
                               (i == PrimaryKeyIndex && PrimaryKeyIndex >= 0);
@@ -2668,13 +2735,34 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
     private object GenerateAutoValue(DataType type)
     {
-        var nextValue = _nextId++;
         return type switch
         {
-            DataType.Integer => (int)nextValue,
-            DataType.Long => nextValue,
-            _ => nextValue
+            DataType.Ulid => Ulid.NewUlid(),
+            DataType.Guid => Guid.NewGuid(),
+            DataType.Integer => (int)_nextId++,
+            DataType.Long => _nextId++,
+            _ => _nextId++
         };
+    }
+
+    /// <summary>
+    /// The next SQLite-style virtual rowid for this table: <c>max(__scdb_vrowid) + 1</c>, or 1 when no row has
+    /// one yet. The mapping is persisted per row, so a reopen computes the same next value.
+    /// </summary>
+    private long NextVirtualRowId()
+    {
+        EnsureCacheLoaded();
+        long max = 0;
+        foreach (var cached in _rowCache)
+        {
+            if (cached.TryGetValue(Constants.PersistenceConstants.VirtualRowIdColumnName, out var value) &&
+                value is not null and not DBNull)
+            {
+                max = Math.Max(max, Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture));
+            }
+        }
+
+        return max + 1;
     }
 
     /// <inheritdoc />
@@ -3606,10 +3694,18 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 }
                 else
                 {
-                    // Convert JsonElement to the appropriate CLR type
+                    // Convert JsonElement to the appropriate CLR type. A ULID is stored as its 26-character
+                    // string and restored to Ulid using the column's declared type.
+                    var typeIndex = Columns.IndexOf(key);
+                    bool isUlidColumn = typeIndex >= 0 && typeIndex < ColumnTypes.Count &&
+                        ColumnTypes[typeIndex] == DataType.Ulid;
                     result[key] = element.ValueKind switch
                     {
                         JsonValueKind.Number => ConvertJsonNumber(element),
+                        JsonValueKind.String when isUlidColumn =>
+                            new Ulid(Ulid.TryParse(element.GetString() ?? string.Empty, out var parsed) && parsed is not null
+                                ? parsed.Value
+                                : element.GetString() ?? string.Empty),
                         JsonValueKind.String => element.GetString() ?? string.Empty,
                         JsonValueKind.True => true,
                         JsonValueKind.False => false,
