@@ -3018,6 +3018,30 @@ public partial class SqlParser
         // ([orders] [o] ... ON [p].[order_id] = [o].[id]), so FROM did not match and the join was refused.
         sql = UnquoteSimpleIdentifiers(sql);
 
+        // AUTO-ROWID: the legacy join path reads rows with Select(), which strips the hidden rowid storage columns.
+        // When the statement asks for one, read both sides with the hidden columns kept so the JOIN and SELECT list
+        // can resolve `t.rowid`/`u.rowid` exactly as a single-table query does.
+        bool includeHidden = sql.Contains(Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparison.OrdinalIgnoreCase) ||
+            sql.Contains(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase);
+
+        List<Dictionary<string, object>> ReadRows(ITable table)
+        {
+            if (includeHidden)
+            {
+                if (table is Table tableWithRowId && tableWithRowId.HasInternalRowId)
+                {
+                    return tableWithRowId.SelectIncludingRowId(where: null, orderBy: null, asc: true, false);
+                }
+
+                if (table is SingleFileTable singleFileTable)
+                {
+                    return singleFileTable.SelectIncludingRowId(where: null, orderBy: null, asc: true, false);
+                }
+            }
+
+            return table.Select(where: null, orderBy: null, asc: true, false);
+        }
+
         var fromPos = IndexOfTopLevelKeyword(sql, SqlConstants.FROM, 0);
         if (fromPos < 0)
             throw new InvalidOperationException("Cannot parse FROM clause in JOIN query");
@@ -3041,7 +3065,7 @@ public partial class SqlParser
         if (!this.tables.TryGetValue(firstSource.TableName, out var firstTable))
             throw new InvalidOperationException(SqlErrors.NoSuchTable(firstSource.TableName));
 
-        var currentRows = firstTable.Select(null, null, true, false);
+        var currentRows = ReadRows(firstTable);
         var currentAlias = firstSource.Alias;
 
         // The right side's copies of NATURAL/USING join columns: SQLite's `SELECT *` answers each shared column once.
@@ -3081,7 +3105,7 @@ public partial class SqlParser
                 throw new InvalidOperationException(SqlErrors.NoSuchTable(source.TableName));
 
             var joinAlias = source.Alias;
-            var rightRows = joinTable.Select(null, null, true, false);
+            var rightRows = ReadRows(joinTable);
 
             // Build the condition: an ON clause, a NATURAL/USING column equality (SQLite's rule), or none — a join
             // without a condition pairs every row of each side, as SQLite does.
@@ -5531,17 +5555,33 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     }
 
     /// <summary>A table's rows: from storage, or under <see cref="ReadOncePerStatement"/> from the statement's first read.</summary>
-    private List<Dictionary<string, object>> ReadTableRows(string name, ITable table)
+    private List<Dictionary<string, object>> ReadTableRows(string name, ITable table, bool includeHidden = false)
     {
-        if (!ReadOncePerStatement)
+        List<Dictionary<string, object>> ReadRows()
         {
+            if (includeHidden && table is Table tableWithRowId && tableWithRowId.HasInternalRowId)
+            {
+                return tableWithRowId.SelectIncludingRowId(where: null, orderBy: null, asc: true, _noEncrypt);
+            }
+
+            if (includeHidden && table is SingleFileTable singleFileTable)
+            {
+                return singleFileTable.SelectIncludingRowId(where: null, orderBy: null, asc: true, _noEncrypt);
+            }
+
             return table.Select(where: null, orderBy: null, asc: true, _noEncrypt);
         }
 
-        if (!_tableRows.TryGetValue(name, out var rows))
+        if (!ReadOncePerStatement)
         {
-            rows = table.Select(where: null, orderBy: null, asc: true, _noEncrypt);
-            _tableRows[name] = rows;
+            return ReadRows();
+        }
+
+        var key = includeHidden ? name + "\u0000hidden" : name;
+        if (!_tableRows.TryGetValue(key, out var rows))
+        {
+            rows = ReadRows();
+            _tableRows[key] = rows;
         }
 
         return rows;
@@ -6922,6 +6962,12 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 : new Dictionary<string, object>(outerRow, StringComparer.OrdinalIgnoreCase)];
         }
 
+        // AUTO-ROWID: keep the hidden storage columns in the row when the statement asks for one, so the same
+        // rows serve the SELECT list of a join as well as a single-table projection.
+        bool includeHidden = columns.Any(c =>
+            c.Name.Contains(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase) ||
+            c.Name.Contains(Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparison.OrdinalIgnoreCase));
+
         List<Dictionary<string, object>> result;
         string leftAliasForTemplate;
         string leftNameForTemplate;
@@ -7009,31 +7055,11 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             }
 
             // ✅ AUTO-ROWID: Use SelectIncludingRowId when a hidden storage column is explicitly requested
-            bool requestsRowId = columns.Any(c =>
-                (SqlParser.HasInternalRowId(table) &&
-                 c.Name.Contains(Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase)) ||
-                (SqlParser.HasVirtualRowIdColumn(table) &&
-                 c.Name.Contains(Constants.PersistenceConstants.VirtualRowIdColumnName, StringComparison.OrdinalIgnoreCase)));
-
-            List<Dictionary<string, object>> tableRows;
-            if (requestsRowId && table is Table tableWithRowId && tableWithRowId.HasInternalRowId)
-            {
-                tableRows = tableWithRowId.SelectIncludingRowId(
-                    where: null, orderBy: null, asc: true, _noEncrypt);
-            }
-            else if (requestsRowId && table is SingleFileTable singleFileTable)
-            {
-                tableRows = singleFileTable.SelectIncludingRowId(
-                    where: null, orderBy: null, asc: true, _noEncrypt);
-            }
-            else
-            {
-                tableRows = ReadTableRows(from.TableName, table);
-            }
+            var tableRows = ReadTableRows(from.TableName, table, includeHidden);
 
             var tableAlias = string.IsNullOrWhiteSpace(from.Alias) ? from.TableName : from.Alias;
 
-            result = QualifiedTableRows(tableRows, tableAlias, from.TableName, cacheable: !requestsRowId);
+            result = QualifiedTableRows(tableRows, tableAlias, from.TableName, cacheable: !includeHidden);
             leftAliasForTemplate = tableAlias;
             leftNameForTemplate = from.TableName;
             leftTable = table;
@@ -7082,7 +7108,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 continue;
             }
 
-            var rightSource = ResolveJoinRightSource(join.Table, outerRow, needsJoinColumns);
+            var rightSource = ResolveJoinRightSource(join.Table, outerRow, needsJoinColumns, includeHidden);
             var rightRows = rightSource.Rows;
             var rightAlias = rightSource.Alias;
             var rightNullTemplate = rightSource.NullTemplate;
@@ -7134,11 +7160,13 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// <param name="source">The right-hand table reference.</param>
     /// <param name="outerRow">The enclosing row, for a correlated subquery.</param>
     /// <param name="includeColumns">Whether the declared columns are needed for a NATURAL/USING join.</param>
+    /// <param name="includeHidden">Whether the hidden rowid storage columns must be present in the rows.</param>
     /// <returns>The resolved source.</returns>
     private JoinRightSource ResolveJoinRightSource(
         FromNode source,
         Dictionary<string, object>? outerRow,
-        bool includeColumns)
+        bool includeColumns,
+        bool includeHidden = false)
     {
         if (source.Subquery is not null)
         {
@@ -7181,7 +7209,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             throw new InvalidOperationException(SqlErrors.NoSuchTable(tableName));
 
         return new JoinRightSource(
-            QualifiedTableRows(ReadTableRows(tableName, table), alias, tableName, cacheable: true),
+            QualifiedTableRows(ReadTableRows(tableName, table, includeHidden), alias, tableName, cacheable: !includeHidden),
             BuildQualifiedNullTemplate(table, alias, tableName),
             includeColumns ? table.Columns : null,
             alias);
