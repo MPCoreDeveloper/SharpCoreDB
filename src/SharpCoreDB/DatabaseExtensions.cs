@@ -1638,7 +1638,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             }
 
             // Handle table-level UNIQUE (col1, col2, ...)
-            if (upper.StartsWith("UNIQUE"))
+            if (upper.StartsWith(UniqueKeyword))
             {
                 var uniqueMatch = Regex.Match(trimmed, @"UNIQUE\s*\(\s*([^)]+)\s*\)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
                 if (uniqueMatch.Success)
@@ -1681,7 +1681,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             var autoInc = upper.Contains("AUTOINCREMENT") || upper.Contains("AUTO_INCREMENT") || upper.Contains("AUTO ") ||
                           SqlIdentityClause.IsIdentity(trimmed);
             var notNull = upper.Contains("NOT NULL") || isPrimary; // PRIMARY KEY implies NOT NULL
-            var unique = upper.Contains("UNIQUE") || isPrimary; // PRIMARY KEY implies UNIQUE
+            var unique = upper.Contains(UniqueKeyword) || isPrimary; // PRIMARY KEY implies UNIQUE
 
             // Check for column-level FOREIGN KEY
             var fkIndex = upper.IndexOf("REFERENCES", StringComparison.OrdinalIgnoreCase);
@@ -2523,7 +2523,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             IsNotNull = upper.Contains("NOT NULL", StringComparison.Ordinal),
             IsPrimaryKey = upper.Contains("PRIMARY", StringComparison.Ordinal) &&
                            upper.Contains("KEY", StringComparison.Ordinal),
-            IsUnique = upper.Contains("UNIQUE", StringComparison.Ordinal),
+            IsUnique = upper.Contains(UniqueKeyword, StringComparison.Ordinal),
             DefaultValue = defaultValue,
             DefaultExpression = defaultExpression,
             Collation = ParseDeclaredCollation(upper),
