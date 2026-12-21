@@ -90,7 +90,7 @@ public partial class SqlParser
     /// </summary>
     private static List<(int Start, int End)>? SelectArms(string sql)
     {
-        List<(int Start, int End)>? arms = null;
+        var arms = new List<(int Start, int End)>();
         int armStart = -1;
         bool first = true;
         foreach (var token in IdentifierTokens(sql))
@@ -101,38 +101,36 @@ public partial class SqlParser
             }
 
             var word = sql.AsSpan(token.Start, token.End - token.Start);
-            if (first)
+            if (first && !OpensSelectArms(word))
             {
-                first = false;
-                if (word.Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
-                {
-                    armStart = token.Start;
-                    continue;
-                }
-
-                if (!word.Equals("INSERT", StringComparison.OrdinalIgnoreCase) && !word.Equals("REPLACE", StringComparison.OrdinalIgnoreCase))
-                {
-                    return null;
-                }
+                return null;
             }
-            else if (armStart < 0 && word.Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
+
+            first = false;
+            if (armStart < 0 && word.Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
             {
                 armStart = token.Start;
             }
             else if (armStart >= 0 && CompoundOperators.GetAlternateLookup<ReadOnlySpan<char>>().Contains(word))
             {
-                (arms ??= []).Add((armStart, token.Start));
+                arms.Add((armStart, token.Start));
                 armStart = -1;
             }
         }
 
         if (armStart >= 0)
         {
-            (arms ??= []).Add((armStart, sql.Length));
+            arms.Add((armStart, sql.Length));
         }
 
-        return arms;
+        return arms.Count == 0 ? null : arms;
     }
+
+    /// <summary>Whether a statement that starts with <paramref name="word"/> can have SELECT arms: SELECT, INSERT or REPLACE.</summary>
+    private static bool OpensSelectArms(ReadOnlySpan<char> word) =>
+        word.Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("INSERT", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("REPLACE", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Resolves the WHERE aliases of one SELECT (no compound operator at its top level).</summary>
     private static string ResolveArm(string sql, Dictionary<string, ITable> tables)
@@ -176,48 +174,50 @@ public partial class SqlParser
     /// </summary>
     private static SelectClauses? TopLevelClauses(string sql)
     {
-        int selectListStart = -1;
-        int from = -1;
-        int where = -1;
-        int whereEnd = sql.Length;
+        var words = TopLevelWords(sql);
+        if (words.Count == 0 || !IsWord(sql, words[0], SqlConstants.SELECT))
+        {
+            return null;
+        }
+
+        int selectListStart = words[0].End;
+        int next = 1;
+        if (next < words.Count && words[next].Start == NextSignificant(sql, selectListStart) &&
+            (IsWord(sql, words[next], "DISTINCT") || IsWord(sql, words[next], "ALL")))
+        {
+            selectListStart = words[next++].End;
+        }
+
+        int from = words.FindIndex(next, word => IsWord(sql, word, SqlConstants.FROM));
+        int where = from < 0 ? -1 : words.FindIndex(from + 1, word => IsWord(sql, word, SqlConstants.WHERE));
+        if (where < 0)
+        {
+            return null;
+        }
+
+        var ends = WhereClauseEnds.GetAlternateLookup<ReadOnlySpan<char>>();
+        int end = words.FindIndex(where + 1, word => ends.Contains(sql.AsSpan(word.Start, word.End - word.Start)));
+        return new SelectClauses(selectListStart, words[from].Start, words[where].End, end < 0 ? sql.Length : words[end].Start);
+    }
+
+    /// <summary>The unquoted words at the top level of a statement, outside every parenthesis.</summary>
+    private static List<IdentifierToken> TopLevelWords(string sql)
+    {
+        var words = new List<IdentifierToken>();
         foreach (var token in IdentifierTokens(sql))
         {
-            if (token.Quote != '\0' || token.Depth != 0)
+            if (token.Quote == '\0' && token.Depth == 0)
             {
-                continue;
-            }
-
-            var word = sql.AsSpan(token.Start, token.End - token.Start);
-            if (selectListStart < 0)
-            {
-                if (!word.Equals(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
-                {
-                    return null;
-                }
-
-                selectListStart = token.End;
-            }
-            else if (from < 0 && token.Start == NextSignificant(sql, selectListStart) &&
-                     (word.Equals("DISTINCT", StringComparison.OrdinalIgnoreCase) || word.Equals("ALL", StringComparison.OrdinalIgnoreCase)))
-            {
-                selectListStart = token.End;
-            }
-            else if (from < 0 && word.Equals(SqlConstants.FROM, StringComparison.OrdinalIgnoreCase))
-            {
-                from = token.Start;
-            }
-            else if (from >= 0 && where < 0 && word.Equals(SqlConstants.WHERE, StringComparison.OrdinalIgnoreCase))
-            {
-                where = token.End;
-            }
-            else if (where >= 0 && whereEnd == sql.Length && WhereClauseEnds.GetAlternateLookup<ReadOnlySpan<char>>().Contains(word))
-            {
-                whereEnd = token.Start;
+                words.Add(token);
             }
         }
 
-        return where < 0 ? null : new SelectClauses(selectListStart, from, where, whereEnd);
+        return words;
     }
+
+    /// <summary>Whether an unquoted token is the keyword <paramref name="keyword"/>.</summary>
+    private static bool IsWord(string sql, IdentifierToken token, string keyword) =>
+        sql.AsSpan(token.Start, token.End - token.Start).Equals(keyword, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// The aliases of the select list (<c>expression AS alias</c>), by name, each with its expression and kind; an
@@ -255,7 +255,16 @@ public partial class SqlParser
             }
 
             var (aggregate, window) = AggregateOrWindow(expression);
-            var kind = window ? AliasKind.Window : aggregate is null ? AliasKind.Expression : AliasKind.Aggregate;
+            var kind = AliasKind.Expression;
+            if (window)
+            {
+                kind = AliasKind.Window;
+            }
+            else if (aggregate is not null)
+            {
+                kind = AliasKind.Aggregate;
+            }
+
             aliases.TryAdd(
                 alias.Quote == '\0' ? sql[alias.Start..alias.End] : Unquote(sql, alias),
                 new SelectAlias(kind == AliasKind.Aggregate ? aggregate! : expression, kind));
@@ -362,8 +371,22 @@ public partial class SqlParser
     /// so the columns in scope are known. A derived table, a view or a CTE could have a column of an alias's name, which
     /// WHERE would then read instead.
     /// </summary>
-    private static bool SourcesAreTables(string sql, Dictionary<string, ITable> tables)
+    private static bool SourcesAreTables(string sql, Dictionary<string, ITable> tables) =>
+        FromSources(sql).TrueForAll(source =>
+            source.Name is { } name &&
+            tables.TryGetValue(name.Quote == '\0' ? sql[name.Start..name.End] : Unquote(sql, name), out var table) &&
+            table is DataStructures.Table or SingleFileTable);
+
+    /// <summary>A source a FROM or JOIN names: a table's (or CTE's, or view's) name, or a derived table's parenthesis.</summary>
+    private readonly record struct FromSource(IdentifierToken? Name, int Open);
+
+    /// <summary>
+    /// The sources every FROM and JOIN of the statement names, its subqueries' included, in order: each named source
+    /// (<c>FROM t</c>, <c>JOIN t</c>, <c>, t</c>) and each derived table (<c>FROM (SELECT …)</c>, <c>, (SELECT …)</c>).
+    /// </summary>
+    private static List<FromSource> FromSources(string sql)
     {
+        var sources = new List<FromSource>();
         var listEnds = FromListEnds.GetAlternateLookup<ReadOnlySpan<char>>();
         int listDepth = -1;
         bool expectSource = false;
@@ -373,12 +396,8 @@ public partial class SqlParser
             if (word.Equals(SqlConstants.FROM, StringComparison.OrdinalIgnoreCase) || word.Equals("JOIN", StringComparison.OrdinalIgnoreCase))
             {
                 int next = NextSignificant(sql, token.End);
-                if (next < sql.Length && sql[next] == '(')
-                {
-                    return false;
-                }
-
-                expectSource = true;
+                expectSource = next >= sql.Length || sql[next] != '(';
+                AddDerivedSource(sources, sql, next, expectSource);
                 listDepth = token.Depth;
                 continue;
             }
@@ -388,19 +407,51 @@ public partial class SqlParser
                 listDepth = -1;
             }
 
-            int before = PreviousSignificant(sql, token.Start);
-            bool afterComma = token.Depth == listDepth && before >= 0 && sql[before] == ',';
-            if ((expectSource || afterComma) &&
-                !(tables.TryGetValue(token.Quote == '\0' ? word.ToString() : Unquote(sql, token), out var table) &&
-                  table is DataStructures.Table or SingleFileTable))
+            if (expectSource || FollowsListComma(sql, token.Start, token.Depth == listDepth))
             {
-                return false;
+                sources.Add(new FromSource(token, -1));
+            }
+            else if (listDepth >= 0 && token.Depth == listDepth + 1 && OpensListedDerivedTable(sql, token.Start) is { } open)
+            {
+                sources.Add(new FromSource(null, open));
             }
 
             expectSource = false;
         }
 
-        return true;
+        return sources;
+    }
+
+    /// <summary>Adds the derived table that opens at <paramref name="open"/>, unless a name follows FROM or JOIN instead.</summary>
+    private static void AddDerivedSource(List<FromSource> sources, string sql, int open, bool named)
+    {
+        if (!named && open < sql.Length)
+        {
+            sources.Add(new FromSource(null, open));
+        }
+    }
+
+    /// <summary>Whether the token at <paramref name="start"/>, in the source list, follows a comma: the next source.</summary>
+    private static bool FollowsListComma(string sql, int start, bool inList)
+    {
+        int before = PreviousSignificant(sql, start);
+        return inList && before >= 0 && sql[before] == ',';
+    }
+
+    /// <summary>
+    /// The parenthesis of a derived table listed after a comma (<c>FROM t, (SELECT …)</c>) when the token at
+    /// <paramref name="start"/> is the first word inside it; otherwise <see langword="null"/>.
+    /// </summary>
+    private static int? OpensListedDerivedTable(string sql, int start)
+    {
+        int open = PreviousSignificant(sql, start);
+        if (open < 0 || sql[open] != '(')
+        {
+            return null;
+        }
+
+        int comma = PreviousSignificant(sql, open);
+        return comma >= 0 && sql[comma] == ',' ? open : null;
     }
 
     /// <summary>The ranges of the subqueries between <paramref name="start"/> and <paramref name="end"/>: a subquery has its own scope.</summary>

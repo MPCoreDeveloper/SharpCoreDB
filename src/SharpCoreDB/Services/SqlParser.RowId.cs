@@ -5,6 +5,7 @@
 namespace SharpCoreDB.Services;
 
 using SharpCoreDB.Interfaces;
+using System.Collections.Frozen;
 using System.Text;
 
 /// <summary>
@@ -136,59 +137,93 @@ public partial class SqlParser
     /// </summary>
     private static List<(string Name, ITable Table)> StatementSources(string sql, Dictionary<string, ITable> tables)
     {
-        var sources = new List<(string Name, ITable Table)>();
-        var listEnds = FromListEnds.GetAlternateLookup<ReadOnlySpan<char>>();
-        ITable? pending = null;
-        int pendingEnd = 0;
-        bool expectSource = false;
-        bool inSourceList = false;
+        var scanner = new SourceScanner(sql, tables);
         foreach (var token in IdentifierTokens(sql))
+        {
+            scanner.Read(token);
+        }
+
+        return scanner.Sources;
+    }
+
+    /// <summary>Words after which a statement names the table it reads or writes.</summary>
+    private static readonly FrozenSet<string> SourceKeywords = FrozenSet.Create(
+        StringComparer.OrdinalIgnoreCase, SqlConstants.FROM, "JOIN", "INTO", "UPDATE");
+
+    /// <summary>Reads, a token at a time, the tables a statement names and the aliases it gives them.</summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="tables">The database's tables.</param>
+    private sealed class SourceScanner(string sql, Dictionary<string, ITable> tables)
+    {
+        private ITable? pending;
+        private int pendingEnd;
+        private bool expectSource;
+        private bool inSourceList;
+
+        /// <summary>Gets the tables read so far, each under its own name and under its alias.</summary>
+        internal List<(string Name, ITable Table)> Sources { get; } = [];
+
+        /// <summary>Reads the next token of the statement.</summary>
+        internal void Read(IdentifierToken token)
         {
             var word = token.Quote == '\0' ? sql[token.Start..token.End] : Unquote(sql, token);
             bool keyword = token.Quote == '\0' && StructuralKeywords.Contains(word);
-
-            // An alias follows its table directly or after AS: `FROM t x`, `FROM t AS x`.
-            if (pending is not null && !keyword && IsAliasGap(sql.AsSpan(pendingEnd, token.Start - pendingEnd)))
+            if (pending is { } table && TakeAlias(token, word, keyword, table))
             {
-                sources.Add((word, pending));
-                pending = null;
-                continue;
-            }
-
-            if (pending is not null && keyword && word.Equals("AS", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
+                return;
             }
 
             pending = null;
-            if (keyword && (word.Equals(SqlConstants.FROM, StringComparison.OrdinalIgnoreCase) ||
-                            word.Equals("JOIN", StringComparison.OrdinalIgnoreCase) ||
-                            word.Equals("INTO", StringComparison.OrdinalIgnoreCase) ||
-                            word.Equals("UPDATE", StringComparison.OrdinalIgnoreCase)))
+            if (keyword && SourceKeywords.Contains(word))
             {
                 expectSource = true;
                 inSourceList = word.Equals(SqlConstants.FROM, StringComparison.OrdinalIgnoreCase);
-                continue;
+                return;
             }
 
-            if (keyword && listEnds.Contains(word))
+            if (keyword && FromListEnds.Contains(word))
             {
                 inSourceList = false;
             }
 
+            TakeSource(token, word);
+        }
+
+        /// <summary>
+        /// Whether the token is the alias of the table just read (<c>FROM t x</c>, <c>FROM t AS x</c>), which is then
+        /// added, or the AS before it.
+        /// </summary>
+        private bool TakeAlias(IdentifierToken token, string word, bool keyword, ITable table)
+        {
+            if (keyword)
+            {
+                return word.Equals("AS", StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (!IsAliasGap(sql.AsSpan(pendingEnd, token.Start - pendingEnd)))
+            {
+                return false;
+            }
+
+            Sources.Add((word, table));
+            pending = null;
+            return true;
+        }
+
+        /// <summary>Adds the token's table when the token is where a statement names one.</summary>
+        private void TakeSource(IdentifierToken token, string word)
+        {
             int before = PreviousSignificant(sql, token.Start);
             bool listed = inSourceList && before >= 0 && sql[before] == ',';
             if ((expectSource || listed) && tables.TryGetValue(word, out var table) && table is DataStructures.Table or SingleFileTable)
             {
-                sources.Add((word, table));
+                Sources.Add((word, table));
                 pending = table;
                 pendingEnd = token.End;
             }
 
             expectSource = false;
         }
-
-        return sources;
     }
 
     /// <summary>Whether the text between a table and the next name makes that name its alias: nothing, or AS.</summary>

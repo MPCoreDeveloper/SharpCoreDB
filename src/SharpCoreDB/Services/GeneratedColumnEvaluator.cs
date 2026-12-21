@@ -24,18 +24,8 @@ internal static class GeneratedColumnEvaluator
     /// </summary>
     /// <param name="expressions">The generated expressions, one per column (null = plain column).</param>
     /// <returns><see langword="true"/> when at least one column is computed.</returns>
-    internal static bool AnyGenerated(List<string?> expressions)
-    {
-        foreach (var expression in expressions)
-        {
-            if (!string.IsNullOrWhiteSpace(expression))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    internal static bool AnyGenerated(List<string?> expressions) =>
+        expressions.Exists(static expression => !string.IsNullOrWhiteSpace(expression));
 
     /// <summary>
     /// Computes every generated column of <paramref name="columns"/> into <paramref name="row"/>.
