@@ -1109,6 +1109,56 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         return _storageProvider is SingleFileStorageProvider provider && !provider.SupportsSpecUlids;
     }
 
+    /// <summary>
+    /// Migrates the keyless tables of the single-file database (spec 010 Phase 5): adds the hidden ULID
+    /// <c>_rowid</c> to legacy keyless tables that lack it and, when requested, appends/backfills
+    /// <c>__scdb_vrowid</c>, persisting the schema and rows.
+    /// </summary>
+    /// <param name="options">Migration options.</param>
+    /// <returns>The migration report.</returns>
+    /// <exception cref="InvalidOperationException">The database is read-only.</exception>
+    internal RowIdMigrationReport MigrateKeylessRowIds(RowIdMigrationOptions? options = null)
+    {
+        if (_options.IsReadOnly)
+        {
+            throw new InvalidOperationException("Cannot migrate rowid columns in a read-only database.");
+        }
+
+        options ??= new RowIdMigrationOptions();
+        int scanned = 0;
+        int migrated = 0;
+        int ulidBackfilled = 0;
+        int virtualBackfilled = 0;
+        var migratedTables = new List<string>();
+
+        foreach (var table in _tables.Values.OfType<SingleFileTable>())
+        {
+            scanned++;
+            var result = table.MigrateHiddenRowIdColumns(options.AddVirtualIntegerRowId);
+            if (result.SchemaChanged)
+            {
+                PersistSingleFileSchema(table);
+            }
+
+            ulidBackfilled += result.UlidRowIdsBackfilled;
+            virtualBackfilled += result.VirtualRowIdsBackfilled;
+            if (result.SchemaChanged || result.UlidRowIdsBackfilled > 0 || result.VirtualRowIdsBackfilled > 0)
+            {
+                migrated++;
+                migratedTables.Add(table.Name);
+            }
+        }
+
+        return new RowIdMigrationReport
+        {
+            TablesScanned = scanned,
+            TablesMigrated = migrated,
+            UlidRowIdsBackfilled = ulidBackfilled,
+            VirtualRowIdsBackfilled = virtualBackfilled,
+            MigratedTables = migratedTables,
+        };
+    }
+
     /// <inheritdoc />
     public int MigrateLegacyUlids()
     {
