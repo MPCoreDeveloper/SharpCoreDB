@@ -1,4 +1,5 @@
 using System.Data.Common;
+using SharpCoreDB;
 
 namespace SharpCoreDB.Data.Provider;
 
@@ -13,6 +14,8 @@ public sealed class SharpCoreDBConnectionStringBuilder : DbConnectionStringBuild
     private const string DataSourceKey = "Data Source";
     private const string ReadOnlyKey = "ReadOnly";
     private const string CacheKey = "Cache";
+    private const string DialectKey = "Dialect";
+    private const string SqliteRowIdModeKey = "SqliteRowIdMode";
 
     /// <summary>
     /// Gets or sets the database file path.
@@ -65,4 +68,76 @@ public sealed class SharpCoreDBConnectionStringBuilder : DbConnectionStringBuild
         get => ContainsKey(CacheKey) ? this[CacheKey]?.ToString() ?? "Private" : "Private";
         set => this[CacheKey] = value;
     }
+
+    /// <summary>
+    /// Gets or sets the SQL dialect profile (spec 010). Default: <see cref="SqlDialectKind.Native"/>.
+    /// Accepted values: Native, Sqlite, Postgres (aliases postgresql/pgsql), TSql (aliases sqlserver/mssql).
+    /// </summary>
+    public SqlDialectKind Dialect
+    {
+        get => ParseDialect(this.GetOption(DialectKey, "Sql Dialect", "SqlDialect"));
+        set => this[DialectKey] = value.ToString();
+    }
+
+    /// <summary>
+    /// Gets or sets the SQLite rowid compatibility mode for keyless tables (spec 010).
+    /// Default: <see cref="SqliteRowIdMode.NativeUlid"/>; accepted values: NativeUlid, VirtualInteger.
+    /// </summary>
+    public SqliteRowIdMode SqliteRowIdMode
+    {
+        get => ParseRowIdMode(this.GetOption(SqliteRowIdModeKey, "RowIdMode", "Sqlite RowId Mode"));
+        set => this[SqliteRowIdModeKey] = value.ToString();
+    }
+
+    private string? GetOption(params string[] keys)
+    {
+        foreach (var key in keys)
+        {
+            if (ContainsKey(key) && this[key] is { } value)
+            {
+                var text = value.ToString();
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    return text;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static SqlDialectKind ParseDialect(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return SqlDialectKind.Native;
+        }
+
+        return value.Trim().ToLowerInvariant() switch
+        {
+            "native" or "sharpcoredb" or "sharpcore" => SqlDialectKind.Native,
+            "sqlite" => SqlDialectKind.Sqlite,
+            "postgres" or "postgresql" or "pgsql" => SqlDialectKind.Postgres,
+            "tsql" or "sqlserver" or "sql server" or "mssql" => SqlDialectKind.TSql,
+            _ => throw new ArgumentException(
+                $"Unknown Dialect '{value}'. Supported values: Native, Sqlite, Postgres, TSql."),
+        };
+    }
+
+    private static SqliteRowIdMode ParseRowIdMode(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return SqliteRowIdMode.NativeUlid;
+        }
+
+        return value.Trim().ToLowerInvariant() switch
+        {
+            "nativeulid" or "native" or "ulid" => SqliteRowIdMode.NativeUlid,
+            "virtualinteger" or "virtual" or "integer" => SqliteRowIdMode.VirtualInteger,
+            _ => throw new ArgumentException(
+                $"Unknown SqliteRowIdMode '{value}'. Supported values: NativeUlid, VirtualInteger."),
+        };
+    }
+
 }

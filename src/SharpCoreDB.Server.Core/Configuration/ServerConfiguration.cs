@@ -126,6 +126,20 @@ public sealed class DatabaseInstanceConfiguration
 
     /// <summary>Marks database as read-only.</summary>
     public bool IsReadOnly { get; init; }
+
+    /// <summary>
+    /// SQL dialect profile for sessions on this database (spec 010). Default: <see cref="SqlDialectKind.Native"/>.
+    /// <see cref="SqlDialectKind.Sqlite"/> implies 64-bit INTEGER affinity; the declared
+    /// <see cref="SqlDialectKind.Postgres"/> and <see cref="SqlDialectKind.TSql"/> profiles fail closed until
+    /// their semantics are implemented.
+    /// </summary>
+    public SqlDialectKind Dialect { get; init; } = SqlDialectKind.Native;
+
+    /// <summary>
+    /// SQLite rowid compatibility mode for keyless tables created in this database (spec 010).
+    /// Default: <see cref="SqliteRowIdMode.NativeUlid"/>.
+    /// </summary>
+    public SqliteRowIdMode SqliteRowIdMode { get; init; } = SqliteRowIdMode.NativeUlid;
 }
 
 /// <summary>

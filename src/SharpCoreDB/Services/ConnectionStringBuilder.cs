@@ -36,6 +36,12 @@ public class ConnectionStringBuilder
     public SqlDialectKind Dialect { get; set; } = SqlDialectKind.Native;
 
     /// <summary>
+    /// Gets or sets the SQLite rowid compatibility mode (spec 010). Default: <see cref="SqliteRowIdMode.NativeUlid"/>.
+    /// Accepted values: NativeUlid, VirtualInteger (aliases native/ulid and virtual/integer).
+    /// </summary>
+    public SqliteRowIdMode SqliteRowIdMode { get; set; } = SqliteRowIdMode.NativeUlid;
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="ConnectionStringBuilder"/> class.
     /// </summary>
     public ConnectionStringBuilder()
@@ -96,6 +102,11 @@ public class ConnectionStringBuilder
                 case "sqldialect":
                     this.Dialect = ParseDialect(value);
                     break;
+                case "sqliterowidmode":
+                case "rowidmode":
+                case "sqlite rowid mode":
+                    this.SqliteRowIdMode = ParseSqliteRowIdMode(value);
+                    break;
             }
         }
     }
@@ -133,6 +144,11 @@ public class ConnectionStringBuilder
             parts.Add($"Dialect={this.Dialect}");
         }
 
+        if (this.SqliteRowIdMode != SqliteRowIdMode.NativeUlid)
+        {
+            parts.Add($"SqliteRowIdMode={this.SqliteRowIdMode}");
+        }
+
         return string.Join(";", parts);
     }
 
@@ -148,6 +164,18 @@ public class ConnectionStringBuilder
         "tsql" or "sqlserver" or "sql server" or "mssql" => SqlDialectKind.TSql,
         _ => throw new ArgumentException(
             $"Unknown Dialect '{value}'. Supported values: Native, Sqlite, Postgres, TSql."),
+    };
+
+    /// <summary>Parses a SQLite rowid compatibility mode name from a connection string.</summary>
+    /// <param name="value">The connection-string value.</param>
+    /// <returns>The rowid mode.</returns>
+    /// <exception cref="ArgumentException">The value names no known rowid mode.</exception>
+    private static SqliteRowIdMode ParseSqliteRowIdMode(string value) => value.Trim().ToLowerInvariant() switch
+    {
+        "nativeulid" or "native" or "ulid" => SqliteRowIdMode.NativeUlid,
+        "virtualinteger" or "virtual" or "integer" => SqliteRowIdMode.VirtualInteger,
+        _ => throw new ArgumentException(
+            $"Unknown SqliteRowIdMode '{value}'. Supported values: NativeUlid, VirtualInteger."),
     };
 
     /// <summary>

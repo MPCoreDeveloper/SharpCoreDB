@@ -123,6 +123,7 @@ SharpCoreDB adds engine-specific keywords:
 | `ULID()`, `ULID_NEW()`, `NEWULID()` | create a new 26-character ULID; `ULID_EPOCH(ulid)` returns its 48-bit Unix epoch in ms; `ULID_TIMESTAMP(ulid)` returns UTC ISO-8601 `yyyy-MM-ddTHH:mm:ss.fffZ` (`NULL` for NULL/invalid input) |
 | `DatabaseConfig.SqliteRowIdMode = VirtualInteger` | opt-in persisted integer mapping for `rowid`/`oid`/`_rowid_` on keyless tables (`max + 1`, stable; hidden from `SELECT *`/metadata); `_rowid` remains the ULID. Default `NativeUlid` refuses those names on keyless tables |
 | `DatabaseConfig.SqlDialect = Sqlite` / `Dialect=Sqlite` connection string | selects the SQLite profile (implies 64-bit `INTEGER` affinity; can combine with `SqliteRowIdMode`). Default `Native` keeps existing behaviour; `Postgres`/`TSql` profiles are reserved and rejected with a clear `NotSupportedException` until Phases 3–4 |
+| `SqliteRowIdMode=VirtualInteger` connection string / `DatabaseInstanceConfiguration.SqliteRowIdMode` | same persisted virtual integer rowid mapping as `DatabaseConfig.SqliteRowIdMode`, selectable from ADO.NET/EF connection strings and per server-hosted database configuration |
 | `COLLATE` everywhere | per-expression collation |
 
 **Upserts are supported.** `INSERT … ON CONFLICT [(columns)] DO NOTHING | DO UPDATE SET … [WHERE …] [RETURNING …]`

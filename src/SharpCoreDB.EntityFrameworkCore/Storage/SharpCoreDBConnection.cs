@@ -75,6 +75,12 @@ public class SharpCoreDBConnection : DbConnection
         _state = ConnectionState.Closed;
     }
 
+    private DatabaseConfig BuildDatabaseConfig() => new()
+    {
+        SqlDialect = _connectionStringBuilder.Dialect,
+        SqliteRowIdMode = _connectionStringBuilder.SqliteRowIdMode,
+    };
+
     /// <summary>
     /// Forces the connection to release its current Database instance.
     /// Used aggressively by the EF transaction to ensure the next operation
@@ -123,7 +129,8 @@ public class SharpCoreDBConnection : DbConnection
             _database = factory.Create(
                 _connectionStringBuilder.DataSource,
                 _connectionStringBuilder.Password ?? "default",
-                _connectionStringBuilder.ReadOnly);
+                _connectionStringBuilder.ReadOnly,
+                config: BuildDatabaseConfig());
         }
 
         _state = ConnectionState.Open;
@@ -160,7 +167,8 @@ public class SharpCoreDBConnection : DbConnection
             _database = await Task.Run(() => factory.Create(
                 _connectionStringBuilder.DataSource,
                 _connectionStringBuilder.Password ?? "default",
-                _connectionStringBuilder.ReadOnly), cancellationToken).ConfigureAwait(false);
+                _connectionStringBuilder.ReadOnly,
+                config: BuildDatabaseConfig()), cancellationToken).ConfigureAwait(false);
         }
 
         _state = ConnectionState.Open;
