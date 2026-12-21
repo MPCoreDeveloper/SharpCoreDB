@@ -368,6 +368,20 @@ public static class SqlDialectFactory
     }
 
     /// <summary>
+    /// Creates a dialect for a configured <see cref="SqlDialectKind"/> profile.
+    /// </summary>
+    /// <param name="kind">The dialect kind.</param>
+    /// <returns>The dialect instance.</returns>
+    public static ISqlDialect Create(SqlDialectKind kind) => kind switch
+    {
+        SqlDialectKind.Native => new SharpCoreDbDialect(),
+        SqlDialectKind.Sqlite => new SqliteDialect(),
+        SqlDialectKind.Postgres => new PostgreSqlDialect(),
+        SqlDialectKind.TSql => new SqlServerDialect(),
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown SQL dialect kind."),
+    };
+
+    /// <summary>
     /// Gets the default dialect for SharpCoreDB.
     /// </summary>
     public static ISqlDialect Default => new SharpCoreDbDialect();

@@ -43,6 +43,25 @@ using SharpCoreDB.Interfaces;
 /// </para>
 /// </remarks>
 /// <summary>
+/// The active SQL dialect profile for a database/session (spec 010). Native and Sqlite are implemented; the
+/// PostgreSQL and T-SQL profiles are reserved for Phases 3–4 and are rejected with a clear error until then.
+/// </summary>
+public enum SqlDialectKind
+{
+    /// <summary>Default: SQLite semantics plus SharpCoreDB extensions (current behaviour).</summary>
+    Native = 0,
+
+    /// <summary>Strict SQLite compatibility profile; implies SQLite INTEGER affinity (64-bit).</summary>
+    Sqlite = 1,
+
+    /// <summary>PostgreSQL semantics profile (planned Phase 3; not implemented yet).</summary>
+    Postgres = 2,
+
+    /// <summary>T-SQL / SQL Server semantics profile (planned Phase 4; not implemented yet).</summary>
+    TSql = 3
+}
+
+/// <summary>
 /// Selects how SQLite's <c>rowid</c>, <c>oid</c> and <c>_rowid_</c> names are answered for a table without an
 /// <c>INTEGER PRIMARY KEY</c>. SharpCoreDB's native identity is always the hidden ULID <c>_rowid</c>; this setting
 /// only adds an opt-in persisted virtual integer mapping for SQLite compatibility.
@@ -103,7 +122,21 @@ public class DatabaseConfig
     /// ⚠️ OPT-IN BREAKING: enabling changes the persisted type for newly created/added INTEGER columns;
     /// existing columns are unaffected (their type is stored in table metadata).
     /// </summary>
-    public bool UseSqliteIntegerAffinity { get; init; } = false;
+    public bool UseSqliteIntegerAffinity
+    {
+        get => _useSqliteIntegerAffinity || SqlDialect == SqlDialectKind.Sqlite;
+        init => _useSqliteIntegerAffinity = value;
+    }
+
+    private readonly bool _useSqliteIntegerAffinity;
+
+    /// <summary>
+    /// Gets the active SQL dialect profile (spec 010). Default: <see cref="SqlDialectKind.Native"/>, which keeps
+    /// every existing behaviour. <see cref="SqlDialectKind.Sqlite"/> implies 64-bit <c>INTEGER</c> affinity and
+    /// leaves the SQLite rowid compatibility mode to <see cref="SqliteRowIdMode"/>. PostgreSQL and T-SQL profiles
+    /// are planned Phases 3–4 and are rejected at database creation until implemented.
+    /// </summary>
+    public SqlDialectKind SqlDialect { get; init; } = SqlDialectKind.Native;
 
     /// <summary>
     /// Gets the SQLite rowid compatibility mode for keyless tables. Default: <see cref="SqliteRowIdMode.NativeUlid"/>.
