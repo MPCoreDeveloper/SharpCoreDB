@@ -71,6 +71,12 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         "pg_roles",
         "pg_user",
         "pg_database",
+        "pg_am",
+        "pg_views",
+        "pg_sequences",
+        "pg_enum",
+        "pg_settings",
+        "pg_tablespace",
     };
 
     // Scalar function / expression patterns
@@ -126,10 +132,25 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         string userName,
         out List<Dictionary<string, object?>> rows,
         out List<string> columns)
+        => TryHandleCatalogQuery(sql, database, databaseName, userName, null, out rows, out columns);
+
+    /// <summary>
+    /// Handles a catalog query, binding <paramref name="parameters"/> when the extended protocol supplied them.
+    /// PostgreSQL catalog sources (pg_class, pg_attribute, pg_constraint, ...) are answered by running the
+    /// client's own query over <see cref="PgCatalogModel"/> rows through the engine, so projections, joins,
+    /// WHERE, ORDER BY, subqueries and aggregates behave like ordinary SQL (issue #868).
+    /// </summary>
+    public bool TryHandleCatalogQuery(
+        string sql,
+        IDatabase database,
+        string databaseName,
+        string userName,
+        IReadOnlyDictionary<string, object?>? parameters,
+        out List<Dictionary<string, object?>> rows,
+        out List<string> columns)
     {
         var normalized = NormalizeSql(sql);
 
-        // Scalar-only queries (no FROM clause)
         if (TryHandleScalarQuery(normalized, databaseName, userName, out rows, out columns))
         {
             logger.LogDebug("Catalog: handled scalar query for '{Sql}'", TruncateSql(sql));
@@ -142,7 +163,6 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
             return true;
         }
 
-        // Detect catalog source in FROM clause
         var source = DetectCatalogSource(normalized);
         if (source is null)
         {
@@ -151,91 +171,53 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
             return false;
         }
 
-        logger.LogDebug("Catalog: intercepting query on '{Source}'", source);
-
-        var tables = database.GetTables();
-        var handled = source switch
+        if (source.StartsWith("information_schema.", StringComparison.OrdinalIgnoreCase))
         {
-            var s when s.EndsWith("information_schema.tables", StringComparison.OrdinalIgnoreCase)
-                => HandleInformationSchemaTables(normalized, tables, databaseName, out rows, out columns),
+            var tables = database.GetTables();
+            var handled = source switch
+            {
+                var s when s.EndsWith("information_schema.tables", StringComparison.OrdinalIgnoreCase)
+                    => HandleInformationSchemaTables(normalized, tables, databaseName, out rows, out columns),
+                var s when s.EndsWith("information_schema.columns", StringComparison.OrdinalIgnoreCase)
+                    => HandleInformationSchemaColumns(normalized, tables, database, databaseName, out rows, out columns),
+                var s when s.EndsWith("information_schema.schemata", StringComparison.OrdinalIgnoreCase)
+                    => HandleInformationSchemaSchemata(databaseName, out rows, out columns),
+                var s when s.EndsWith("information_schema.table_constraints", StringComparison.OrdinalIgnoreCase)
+                    => HandleInformationSchemaConstraintView("table_constraints", normalized, database, out rows, out columns),
+                var s when s.EndsWith("information_schema.key_column_usage", StringComparison.OrdinalIgnoreCase)
+                    => HandleInformationSchemaConstraintView("key_column_usage", normalized, database, out rows, out columns),
+                var s when s.EndsWith("information_schema.referential_constraints", StringComparison.OrdinalIgnoreCase)
+                    => HandleInformationSchemaConstraintView("referential_constraints", normalized, database, out rows, out columns),
+                _ => HandleInformationSchemaConstraintView("constraint_column_usage", normalized, database, out rows, out columns),
+            };
+            return handled;
+        }
 
-            var s when s.EndsWith("information_schema.columns", StringComparison.OrdinalIgnoreCase)
-                => HandleInformationSchemaColumns(normalized, tables, database, databaseName, out rows, out columns),
+        var model = PgCatalogModel.Build(database, databaseName, userName);
+        if (!PgCatalogQuery.TryRewrite(sql, model, out var rewritten))
+        {
+            rows = [];
+            columns = [];
+            return false;
+        }
 
-            var s when s.EndsWith("information_schema.schemata", StringComparison.OrdinalIgnoreCase)
-                => HandleInformationSchemaSchemata(databaseName, out rows, out columns),
-
-            var s when s.EndsWith("information_schema.table_constraints", StringComparison.OrdinalIgnoreCase)
-                => HandleInformationSchemaConstraintView("table_constraints", normalized, database, out rows, out columns),
-
-            var s when s.EndsWith("information_schema.key_column_usage", StringComparison.OrdinalIgnoreCase)
-                => HandleInformationSchemaConstraintView("key_column_usage", normalized, database, out rows, out columns),
-
-            var s when s.EndsWith("information_schema.referential_constraints", StringComparison.OrdinalIgnoreCase)
-                => HandleInformationSchemaConstraintView("referential_constraints", normalized, database, out rows, out columns),
-
-            var s when s.EndsWith("information_schema.constraint_column_usage", StringComparison.OrdinalIgnoreCase)
-                => HandleInformationSchemaConstraintView("constraint_column_usage", normalized, database, out rows, out columns),
-
-            var s when s.EndsWith("pg_tables", StringComparison.OrdinalIgnoreCase)
-                => HandlePgTables(normalized, tables, out rows, out columns),
-
-            var s when s.EndsWith("pg_class", StringComparison.OrdinalIgnoreCase)
-                => HandlePgClass(tables, out rows, out columns),
-
-            var s when s.EndsWith("pg_attribute", StringComparison.OrdinalIgnoreCase)
-                => HandlePgAttribute(tables, database, out rows, out columns),
-
-            var s when s.EndsWith("pg_namespace", StringComparison.OrdinalIgnoreCase)
-                => HandlePgNamespace(out rows, out columns),
-
-            var s when s.EndsWith("pg_type", StringComparison.OrdinalIgnoreCase)
-                => HandlePgType(out rows, out columns),
-
-            var s when s.EndsWith("pg_roles", StringComparison.OrdinalIgnoreCase)
-                    || s.EndsWith("pg_user", StringComparison.OrdinalIgnoreCase)
-                => HandlePgRoles(userName, out rows, out columns),
-
-            var s when s.EndsWith("pg_database", StringComparison.OrdinalIgnoreCase)
-                => HandlePgDatabase(normalized, databaseName, out rows, out columns),
-
-            var s when s.EndsWith("pg_am", StringComparison.OrdinalIgnoreCase)
-                => HandlePgAm(out rows, out columns),
-
-            var s when s.EndsWith("pg_indexes", StringComparison.OrdinalIgnoreCase)
-                => HandleEmptyCatalog(PgIndexesColumns, out rows, out columns),
-
-            var s when s.EndsWith("pg_index", StringComparison.OrdinalIgnoreCase)
-                => HandleEmptyCatalog(PgIndexColumns, out rows, out columns),
-
-            var s when s.EndsWith("pg_constraint", StringComparison.OrdinalIgnoreCase)
-                => HandleEmptyCatalog(PgConstraintColumns, out rows, out columns),
-
-            var s when s.EndsWith("pg_proc", StringComparison.OrdinalIgnoreCase)
-                => HandleEmptyCatalog(PgProcColumns, out rows, out columns),
-
-            var s when s.EndsWith("pg_trigger", StringComparison.OrdinalIgnoreCase)
-                => HandleEmptyCatalog(PgTriggerColumns, out rows, out columns),
-
-            var s when s.EndsWith("pg_description", StringComparison.OrdinalIgnoreCase)
-                => HandleEmptyCatalog(PgDescriptionColumns, out rows, out columns),
-
-            var s when s.EndsWith("pg_stat_user_tables", StringComparison.OrdinalIgnoreCase)
-                => HandleEmptyCatalog(PgStatUserTablesColumns, out rows, out columns),
-
-            var s when s.EndsWith("pg_sequence", StringComparison.OrdinalIgnoreCase)
-                => HandleEmptyCatalog(PgSequenceColumns, out rows, out columns),
-
-            var s when s.EndsWith("pg_attrdef", StringComparison.OrdinalIgnoreCase)
-                => HandleEmptyCatalog(PgAttrDefColumns, out rows, out columns),
-
-            var s when s.EndsWith("pg_depend", StringComparison.OrdinalIgnoreCase)
-                => HandleEmptyCatalog(PgDependColumns, out rows, out columns),
-
-            _ => HandleEmptyCatalog(GenericCatalogColumns, out rows, out columns),
-        };
-
-        return handled;
+        try
+        {
+            var result = parameters is { Count: > 0 }
+                ? database.ExecuteQuery(rewritten, new Dictionary<string, object?>(parameters))
+                : database.ExecuteQuery(rewritten);
+            columns = result.Count > 0 ? [.. result[0].Keys] : PgCatalogQuery.DeriveColumns(sql, model);
+            rows = result.Select(static r => new Dictionary<string, object?>(r, StringComparer.OrdinalIgnoreCase)).ToList();
+            logger.LogDebug("Catalog: executed rewritten query for '{Sql}'", TruncateSql(sql));
+            return true;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Catalog query rewrite failed for '{Sql}'", TruncateSql(sql));
+            rows = [];
+            columns = [];
+            return false;
+        }
     }
 
     // --------------- scalar query handlers ---------------
@@ -800,7 +782,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
     /// The base types the catalog reports: every type a RowDescription names (int4, int8, float8, text, bytea, bool,
     /// timestamp, uuid) and the other common ones. Each is a base type, <c>typtype = 'b'</c>.
     /// </summary>
-    private static readonly (string Oid, string Name, string Category)[] BaseTypes =
+    internal static readonly (string Oid, string Name, string Category)[] BaseTypes =
     [
         ("25",   "text",        "S"),
         ("23",   "int4",        "N"),
@@ -823,7 +805,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
     /// <c>unknown</c> to send a parameter whose type the server is to infer (<c>NpgsqlDbType.Unknown</c>), as DB Deck
     /// sends every value it saves; without it the parameter was refused before it reached the server.
     /// </summary>
-    private static string TypType(string name) => name == "unknown" ? "p" : "b";
+    internal static string TypType(string name) => name == "unknown" ? "p" : "b";
 
     // Npgsql's type loading on open (PostgresDatabaseInfo): three statements recognised by what they select. Each joins
     // several catalogs, so the catalog it names longest would otherwise answer it, in columns Npgsql does not read.
@@ -1054,7 +1036,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         _ => false,
     };
 
-    private static Dictionary<string, object?> PgTypeRow(string oid, string name, string typtype, string typcat)
+    internal static Dictionary<string, object?> PgTypeRow(string oid, string name, string typtype, string typcat)
         => new()
         {
             ["oid"] = oid,
@@ -1091,6 +1073,14 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
             ["typacl"] = null,
         };
 
+    internal static readonly string[] PgClassColumns = ["oid", "relname", "relnamespace", "reltype", "reloftype", "relowner", "relam", "relfilenode", "reltablespace", "relpages", "reltuples", "relallvisible", "reltoastrelid", "relhasindex", "relisshared", "relpersistence", "relkind", "relnatts", "relchecks", "relhasrules", "relhastriggers", "relhassubclass", "relrowsecurity", "relforcerowsecurity", "relispopulated", "relreplident", "relispartition", "relrewrite", "relfrozenxid", "relminmxid", "relacl", "reloptions", "relpartbound"];
+    internal static readonly string[] PgAttributeColumns = ["attrelid", "attname", "atttypid", "attstattarget", "attlen", "attnum", "attndims", "attcacheoff", "atttypmod", "attbyval", "attalign", "attstorage", "attcompression", "attnotnull", "atthasdef", "atthasmissing", "attidentity", "attgenerated", "attisdropped", "attislocal", "attinhcount", "attcollation", "attacl", "attoptions", "attfdwoptions"];
+    internal static readonly string[] PgDatabaseColumns = ["oid", "datname", "datdba", "encoding", "datlocprovider", "datistemplate", "datallowconn", "datconnlimit", "datfrozenxid", "datminmxid", "dattablespace", "datcollate", "datctype", "daticulocale", "daticurules", "datcollversion", "datacl"];
+    internal static readonly string[] PgTypeColumns = ["oid", "typname", "typnamespace", "typowner", "typlen", "typbyval", "typtype", "typcategory", "typispreferred", "typisdefined", "typdelim", "typrelid", "typsubscript", "typelem", "typarray", "typinput", "typoutput", "typreceive", "typsend", "typmodin", "typmodout", "typanalyze", "typalign", "typstorage", "typnotnull", "typbasetype", "typtypmod", "typndims", "typcollation", "typdefaultbin", "typdefault", "typacl"];
+    internal static readonly string[] PgRolesColumns = ["oid", "rolname", "rolsuper", "rolinherit", "rolcreaterole", "rolcreatedb", "rolcanlogin", "rolreplication", "rolconnlimit", "rolpassword", "rolvaliduntil", "rolbypassrls", "rolconfig"];
+    internal static readonly string[] PgUserColumns = ["usename", "usesysid", "usecreatedb", "usesuper", "userepl", "usebypassrls", "passwd", "valuntil", "useconfig"];
+    internal static readonly string[] PgAmColumns = ["oid", "amname", "amhandler", "amtype"];
+
     // Column list for empty catalog result sets
     private static readonly string[] ConstraintColumns =
     [
@@ -1119,12 +1109,12 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         "constraint_catalog", "constraint_schema", "constraint_name"
     ];
 
-    private static readonly string[] PgIndexesColumns =
+    internal static readonly string[] PgIndexesColumns =
     [
         "schemaname", "tablename", "indexname", "tablespace", "indexdef"
     ];
 
-    private static readonly string[] PgIndexColumns =
+    internal static readonly string[] PgIndexColumns =
     [
         "indexrelid", "indrelid", "indnatts", "indnkeyatts", "indisunique", "indnullsnotdistinct",
         "indisprimary", "indisexclusion", "indimmediate", "indisclustered", "indisvalid", "indcheckxmin",
@@ -1132,7 +1122,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         "indexprs", "indpred"
     ];
 
-    private static readonly string[] PgConstraintColumns =
+    internal static readonly string[] PgConstraintColumns =
     [
         "oid", "conname", "connamespace", "contype", "condeferrable", "condeferred", "convalidated",
         "conrelid", "contypid", "conindid", "conparentid", "confrelid", "confupdtype", "confdeltype",
@@ -1140,7 +1130,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         "conppeqop", "conffeqop", "confdelsetcols", "conexclop", "conbin"
     ];
 
-    private static readonly string[] PgProcColumns =
+    internal static readonly string[] PgProcColumns =
     [
         "oid", "proname", "pronamespace", "proowner", "prolang", "procost", "prorows", "provariadic",
         "prosupport", "prokind", "prosecdef", "proleakproof", "proisstrict", "proretset", "provolatile",
@@ -1149,19 +1139,19 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         "proconfig", "proacl"
     ];
 
-    private static readonly string[] PgTriggerColumns =
+    internal static readonly string[] PgTriggerColumns =
     [
         "oid", "tgrelid", "tgparentid", "tgname", "tgfoid", "tgtype", "tgenabled", "tgisinternal",
         "tgconstrrelid", "tgconstrindid", "tgconstraint", "tgdeferrable", "tginitdeferred", "tgnargs",
         "tgattr", "tgargs", "tgqual", "tgoldtable", "tgnewtable"
     ];
 
-    private static readonly string[] PgDescriptionColumns =
+    internal static readonly string[] PgDescriptionColumns =
     [
         "objoid", "classoid", "objsubid", "description"
     ];
 
-    private static readonly string[] PgStatUserTablesColumns =
+    internal static readonly string[] PgStatUserTablesColumns =
     [
         "relid", "schemaname", "relname", "seq_scan", "seq_tup_read", "idx_scan", "idx_tup_fetch",
         "n_tup_ins", "n_tup_upd", "n_tup_del", "n_tup_hot_upd", "n_live_tup", "n_dead_tup", "n_mod_since_analyze",
@@ -1169,17 +1159,17 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         "vacuum_count", "autovacuum_count", "analyze_count", "autoanalyze_count"
     ];
 
-    private static readonly string[] PgSequenceColumns =
+    internal static readonly string[] PgSequenceColumns =
     [
         "seqrelid", "seqtypid", "seqstart", "seqincrement", "seqmax", "seqmin", "seqcache", "seqcycle"
     ];
 
-    private static readonly string[] PgAttrDefColumns =
+    internal static readonly string[] PgAttrDefColumns =
     [
         "oid", "adrelid", "adnum", "adbin"
     ];
 
-    private static readonly string[] PgDependColumns =
+    internal static readonly string[] PgDependColumns =
     [
         "classid", "objid", "objsubid", "refclassid", "refobjid", "refobjsubid", "deptype"
     ];
