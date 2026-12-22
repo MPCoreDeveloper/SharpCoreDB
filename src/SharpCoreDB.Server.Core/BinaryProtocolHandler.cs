@@ -673,7 +673,8 @@ public sealed class BinaryProtocolHandler(
                 transaction.BeginImplicit();
             }
 
-            var outcome = await ExecuteSimpleStatementAsync(statement, session, transaction, writer, cancellationToken);
+            // value::type is CAST(value AS type) before anything reads the statement: the catalog, the session and the engine.
+            var outcome = await ExecuteSimpleStatementAsync(PgWireCasts.Rewrite(statement), session, transaction, writer, cancellationToken);
             if (outcome == StatementOutcome.Disconnected)
             {
                 return;
@@ -857,7 +858,7 @@ public sealed class BinaryProtocolHandler(
 
         var processId = session.SessionId.GetHashCode();
         var statements = _preparedStatements.GetOrAdd(processId, _ => new Dictionary<string, PreparedPortal>());
-        statements[statementName] = new PreparedPortal(TranslateDollarParameters(queryText, out var parameterCount))
+        statements[statementName] = new PreparedPortal(TranslateDollarParameters(PgWireCasts.Rewrite(queryText), out var parameterCount))
         {
             ParameterTypeOids = parameterTypes,
             ParameterCount = Math.Max(parameterCount, parameterTypes.Length),

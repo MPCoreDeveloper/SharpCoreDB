@@ -263,6 +263,16 @@ internal sealed class PgCatalogModel
         return m;
     }
 
+    /// <summary>
+    /// Adds an <c>information_schema</c> view as a source, under <c>information_schema.&lt;view&gt;</c>, so a query
+    /// over it, or one joining it to the pg_catalog tables, runs over its rows like any catalog query.
+    /// </summary>
+    public void AddInformationSchemaView(string view, IReadOnlyList<string> columns, List<Dictionary<string, object?>> rows) =>
+        _tables[InformationSchemaPrefix + view] = new PgCatalogTable { Columns = [.. columns], Rows = rows };
+
+    /// <summary>The qualifier of the information_schema views' keys in <see cref="Tables"/>.</summary>
+    public const string InformationSchemaPrefix = "information_schema.";
+
     private void Add(string name, string[] columns, List<Dictionary<string, object?>> rows) =>
         _tables[name] = new PgCatalogTable { Columns = [.. columns], Rows = rows };
 

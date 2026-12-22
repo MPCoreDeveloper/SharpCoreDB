@@ -122,13 +122,13 @@ public sealed class PgCatalogServiceTests : IAsyncLifetime
 
         // Act
         var handled = service.TryHandleCatalogQuery(
-            "SELECT table_name FROM information_schema.tables ORDER BY table_name",
+            "SELECT table_name, table_type, table_schema FROM information_schema.tables ORDER BY table_name",
             db, "testdb", "admin",
             out var rows, out var columns);
 
-        // Assert
+        // Assert: the columns the query selects (every column of the view was sent whatever the select list said).
         Assert.True(handled);
-        Assert.Contains("table_name", columns);
+        Assert.Equal(["table_name", "table_type", "table_schema"], columns);
         Assert.Contains(rows, r => r["table_name"]?.ToString() == "catalog_test_orders");
         Assert.Contains(rows, r => r["table_name"]?.ToString() == "catalog_test_products");
         Assert.All(rows, r => Assert.Equal("BASE TABLE", r["table_type"]?.ToString()));

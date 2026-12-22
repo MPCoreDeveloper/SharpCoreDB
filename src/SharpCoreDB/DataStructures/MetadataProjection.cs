@@ -115,6 +115,31 @@ internal static class MetadataProjection
     /// </summary>
     /// <param name="definitions">The engine's procedure definitions.</param>
     /// <returns>One record per procedure, ordered by name (case-insensitive).</returns>
+    /// <summary>
+    /// A table's indexes as <see cref="IndexDescriptor"/> records, one per indexed column: the key, reported with
+    /// <see cref="IndexDescriptor.IsPrimaryKey"/> set (IndexCatalog puts it first under its column's name, and a tool
+    /// needs to tell it apart from a UNIQUE index on the same column), then every declared index.
+    /// </summary>
+    internal static List<IndexDescriptor> DescribeIndexes(string tableName, ITable table)
+    {
+        var primaryKeyColumn = table.PrimaryKeyIndex >= 0 && table.PrimaryKeyIndex < table.Columns.Count
+            ? table.Columns[table.PrimaryKeyIndex]
+            : null;
+
+        return IndexCatalog.Describe(table)
+            .Select(index => new IndexDescriptor
+            {
+                Table = tableName,
+                Name = index.IndexName,
+                Column = index.ColumnName,
+                Kind = index.IndexType,
+                IsUnique = index.IsUnique,
+                IsPrimaryKey = string.Equals(index.IndexName, primaryKeyColumn, StringComparison.Ordinal) &&
+                               string.Equals(index.ColumnName, primaryKeyColumn, StringComparison.Ordinal),
+            })
+            .ToList();
+    }
+
     internal static List<ProcedureInfo> DescribeProcedures(
         IEnumerable<SharpCoreDB.Services.StoredProcedureDefinition> definitions)
     {

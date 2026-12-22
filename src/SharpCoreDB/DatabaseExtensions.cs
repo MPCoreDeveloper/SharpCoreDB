@@ -547,6 +547,18 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The same records as directory storage (<see cref="MetadataProjection.DescribeIndexes"/>). This layout had no
+    /// override, so the interface's default answered no index at all, and the PostgreSQL catalog (<c>pg_index</c>,
+    /// <c>pg_indexes</c>) listed none of a single-file database's indexes.
+    /// </remarks>
+    public IReadOnlyList<IndexDescriptor> GetIndexes(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+        return _tables.TryGetValue(tableName, out var table) ? MetadataProjection.DescribeIndexes(tableName, table) : [];
+    }
+
+    /// <inheritdoc />
     public IReadOnlyList<ViewInfo> GetViews()
     {
         List<ViewInfo> views = [];

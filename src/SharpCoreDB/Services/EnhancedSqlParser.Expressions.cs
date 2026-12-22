@@ -940,6 +940,12 @@ public partial class EnhancedSqlParser
                 return node;
             }
 
+            if (upperName == "CAST")
+            {
+                ParseCastArguments(node);
+                return node;
+            }
+
             if (MatchKeyword("DISTINCT"))
                 node.IsDistinct = true;
 
@@ -969,6 +975,46 @@ public partial class EnhancedSqlParser
         }
 
         return node;
+    }
+
+    /// <summary>
+    /// Reads <c>CAST(value AS type)</c>: the value, then the type's text up to the closing parenthesis
+    /// (<c>text</c>, <c>varchar(20)</c>, <c>double precision</c>). The node's arguments are the value and the type
+    /// name as a literal. This parser had no CAST, so a cast over a derived table or a join was refused.
+    /// </summary>
+    private void ParseCastArguments(FunctionCallNode node)
+    {
+        var operand = ParseExpression();
+        if (!MatchKeyword("AS"))
+        {
+            RecordError("Expected AS in CAST");
+            return;
+        }
+
+        int start = _position;
+        int depth = 0;
+        int i = start;
+        while (i < _sql.Length && (_sql[i] != ')' || depth > 0))
+        {
+            depth += _sql[i] switch
+            {
+                '(' => 1,
+                ')' => -1,
+                _ => 0,
+            };
+            i++;
+        }
+
+        var typeName = _sql[start..i].Trim();
+        if (typeName.Length == 0 || i >= _sql.Length)
+        {
+            RecordError("Expected type name and ) in CAST");
+            return;
+        }
+
+        _position = i + 1;
+        node.Arguments.Add(operand);
+        node.Arguments.Add(new LiteralNode { Position = start, Value = typeName });
     }
 
     /// <summary>

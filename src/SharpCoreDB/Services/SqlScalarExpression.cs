@@ -2718,6 +2718,9 @@ internal static class SqlScalarExpression
         return negative ? -value : value;
     }
 
+    /// <summary>Casts <paramref name="value"/> to <paramref name="typeName"/> as <c>CAST(value AS type)</c> does.</summary>
+    internal static object? CastTo(object? value, string typeName) => CastValue(value, typeName);
+
     private static object? CastValue(object? value, string typeName)
     {
         if (value is null)
