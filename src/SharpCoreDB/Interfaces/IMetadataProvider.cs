@@ -75,4 +75,18 @@ public interface IMetadataProvider
     /// </summary>
     /// <returns>One record per procedure, ordered by name.</returns>
     IReadOnlyList<ProcedureInfo> GetProcedures() => [];
+
+    /// <summary>
+    /// Gets the schemas of the database (issue #874): the built-in <c>public</c>, <c>information_schema</c> and
+    /// <c>pg_catalog</c> first, then every schema created with <c>CREATE SCHEMA</c> or named by a table or view
+    /// (<c>CREATE TABLE sales.orders</c> without <c>CREATE SCHEMA sales</c>), ordered by name — the list
+    /// <c>information_schema.schemata</c> answers. <see cref="TableInfo.Schema"/> names the schema of each table.
+    /// <para>
+    /// A schema is the prefix of the name a table is registered under, so <see cref="TableInfo.Name"/> stays the
+    /// canonical identifier (<c>sales.orders</c>) that <see cref="GetColumns"/> and SQL accept.
+    /// </para>
+    /// Default interface implementation returns an empty list.
+    /// </summary>
+    /// <returns>The schema names.</returns>
+    IReadOnlyList<string> GetSchemas() => [];
 }

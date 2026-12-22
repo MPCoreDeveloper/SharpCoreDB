@@ -547,6 +547,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     }
 
     /// <inheritdoc />
+    public IReadOnlyList<string> GetSchemas() => GetSqlParser().GetSchemaNames();
+
+    /// <inheritdoc />
     public IReadOnlyList<ViewInfo> GetViews()
     {
         List<ViewInfo> views = [];
@@ -2265,12 +2268,15 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // DROP SCHEMA … CASCADE drops the schema's tables first: the parser's DROP TABLE deletes a directory-mode
         // data file, while a single-file table lives inside the database file — it must go through this layout's
         // own drop path, or the cascade would try to delete the .scdb file itself.
-        if (isSchema && trimmedSql.StartsWith("DROP SCHEMA", StringComparison.OrdinalIgnoreCase))
-        {
-            DropSingleFileSchemaTables(sql);
-        }
+        // A schema only its tables implied (CREATE TABLE s.x without CREATE SCHEMA s, issue #874) is gone with them:
+        // the parser has nothing left to drop and would report it missing.
+        bool droppedImpliedSchema = isSchema && trimmedSql.StartsWith("DROP SCHEMA", StringComparison.OrdinalIgnoreCase)
+            && DropSingleFileSchemaTables(sql);
 
-        ExecuteDMLInternal(sql, null);
+        if (!droppedImpliedSchema)
+        {
+            ExecuteDMLInternal(sql, null);
+        }
 
         if (isVectorIndex)
         {
@@ -2289,7 +2295,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// parser removes the schema itself (see <see cref="ExecuteCatalogDdl"/>).
     /// </summary>
     /// <param name="sql">The DROP SCHEMA statement as written.</param>
-    private void DropSingleFileSchemaTables(string sql)
+    /// <returns>
+    /// <see langword="true"/> when the schema existed only through the tables just dropped (it was never created with
+    /// <c>CREATE SCHEMA</c>), so nothing is left for the parser to drop.
+    /// </returns>
+    private bool DropSingleFileSchemaTables(string sql)
     {
         var tokens = Services.SqlStatementTokenizer.Tokenize(sql);
         int index = 2;
@@ -2302,16 +2312,19 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         if (index >= tokens.Count ||
             !tokens.Exists(static token => token.Equals("CASCADE", StringComparison.OrdinalIgnoreCase)))
         {
-            return;
+            return false;
         }
 
         var schema = tokens[index].Trim('"', '`', '[', ']');
         List<string> tableNames = [.. _tables.Keys.Where(key =>
             key.StartsWith(schema + ".", StringComparison.OrdinalIgnoreCase))];
+        bool created = GetSqlParser().GetRegisteredSchemas().Contains(schema, StringComparer.OrdinalIgnoreCase);
         foreach (var tableName in tableNames)
         {
             ExecuteDropTableInternal($"DROP TABLE {tableName}");
         }
+
+        return tableNames.Count > 0 && !created;
     }
 
     /// <summary>

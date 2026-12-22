@@ -76,11 +76,13 @@ row locator before it stages an edit. The REST endpoint `/api/v1/schema` is buil
 |---|---|
 | `TableSchema.name` | table name |
 | `TableSchema.type` | `TABLE`, or `VIEW` for a view (issue #570) |
+| `TableSchema.schema_name` | the table's schema: the prefix of `name` (`sales` for `sales.orders`), or `public` for an unqualified name (issue #874) |
 | `TableSchema.row_id_column` | the documented stable row locator (`_rowid`) for a table without a declared key, else empty |
 | `TableSchema.columns[]` | `name`, `type`, `nullable`, and `ordinal` — the zero-based column position (also its position in the list) |
 | `TableSchema.constraints[]` | `PRIMARY_KEY`, `UNIQUE`, `FOREIGN_KEY`, `CHECK`, `NOT_NULL` with `columns`, `expression` (check or foreign key), and — for a foreign key — `referenced_table`, `referenced_columns`, `referenced_constraint`, `on_update` and `on_delete` |
 | `TableSchema.create_table_script` | a `CREATE TABLE` that recreates the table from metadata; empty unless `include_create_table_script` is set |
 | `SchemaResponse.indexes[]` | `name`, `table_name`, `columns`, `is_unique`, `type` (`BTREE`, `HASH`, `VECTOR_HNSW`, `FLAT`, `DISKANN`, `FULLTEXT`) |
+| `SchemaResponse.schemas[]` | every schema: `public`, `information_schema`, `pg_catalog`, then the created ones and those a table name implies, by name; always filled (issue #874) |
 | `SchemaResponse.procedures[]` | `name`, `body` and `parameters[]` (`name` with its `@`, `type_name`, `mode` = `IN`/`OUT`/`INOUT`); filled only when `include_procedures` is set (issue #658) |
 
 ### Views (issue #570)

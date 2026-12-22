@@ -501,12 +501,8 @@ public partial class SqlParser
         string[] columns, string catalog, string objectName, string objectType)
     {
         var row = NewInformationSchemaRow(columns);
-        // A schema-qualified catalog name (s1.x) reports its schema part and bare name, as SQL splits them.
-        int dot = objectName.IndexOf('.');
-        bool qualified = dot > 0 && dot < objectName.Length - 1;
         row["table_catalog"] = catalog;
-        row["table_schema"] = qualified ? objectName[..dot] : InformationSchemaDefaultSchema;
-        row["table_name"] = qualified ? objectName[(dot + 1)..] : objectName;
+        SetInformationSchemaObjectName(row, objectName);
         row["table_type"] = objectType;
 
         // Base tables are writable through the normal write path; a view is read-only.
@@ -515,6 +511,29 @@ public partial class SqlParser
         row["is_typed"] = "NO";
         return row;
     }
+
+    /// <summary>
+    /// Writes an object's schema and bare name into a row. A schema-qualified catalog name (<c>sales.orders</c>)
+    /// reports its schema part and bare name, as SQL splits them; an unqualified one reports <c>public</c>. Every view
+    /// that names a table uses this, so <c>WHERE table_schema = 'sales' AND table_name = 'orders'</c> finds the same
+    /// object in each of them (issue #874: only <c>tables</c> split the name).
+    /// </summary>
+    /// <param name="row">The row.</param>
+    /// <param name="objectName">The name the object is registered under.</param>
+    /// <param name="schemaColumn">The schema column.</param>
+    /// <param name="nameColumn">The name column.</param>
+    private static void SetInformationSchemaObjectName(
+        Dictionary<string, object> row, string objectName, string schemaColumn = "table_schema", string nameColumn = "table_name")
+    {
+        var (schema, localName) = QualifiedName.Split(objectName);
+        row[schemaColumn] = schema;
+        row[nameColumn] = localName;
+    }
+
+    /// <summary>The schema part of a registered name, <c>public</c> when it is unqualified.</summary>
+    /// <param name="objectName">The name the object is registered under.</param>
+    /// <returns>The schema.</returns>
+    private static string InformationSchemaSchemaOf(string objectName) => QualifiedName.Split(objectName).Schema;
 
     /// <summary>Registered views with their SELECT definition.</summary>
     private List<Dictionary<string, object>> BuildInformationSchemaViewsRows(string catalog)
@@ -525,8 +544,7 @@ public partial class SqlParser
             var definition = TryGetView(viewName);
             var row = NewInformationSchemaRow(InformationSchemaViewsColumns);
             row["table_catalog"] = catalog;
-            row["table_schema"] = InformationSchemaDefaultSchema;
-            row["table_name"] = viewName;
+            SetInformationSchemaObjectName(row, viewName);
             row["view_definition"] = definition?.SelectQuery ?? null!;
             row["check_option"] = "NONE";
             row["is_updatable"] = "NO";
@@ -629,15 +647,7 @@ public partial class SqlParser
     /// </summary>
     private List<Dictionary<string, object>> BuildInformationSchemaSchemataRows(string catalog)
     {
-        List<string> schemaNames = [InformationSchemaDefaultSchema, InformationSchemaSchemaName, "pg_catalog"];
-        foreach (var created in GetRegisteredSchemas())
-        {
-            if (!schemaNames.Exists(existing => existing.Equals(created, StringComparison.OrdinalIgnoreCase)))
-            {
-                schemaNames.Add(created);
-            }
-        }
-
+        var schemaNames = GetSchemaNames();
         var rows = new List<Dictionary<string, object>>(schemaNames.Count);
         foreach (var schemaName in schemaNames)
         {
@@ -665,8 +675,7 @@ public partial class SqlParser
                 var dataType = index < table.ColumnTypes.Count ? table.ColumnTypes[index] : DataType.String;
                 var row = NewInformationSchemaRow(InformationSchemaColumnsColumns);
                 row["table_catalog"] = catalog;
-                row["table_schema"] = InformationSchemaDefaultSchema;
-                row["table_name"] = tableName;
+                SetInformationSchemaObjectName(row, tableName);
                 row["column_name"] = table.Columns[index];
                 row["ordinal_position"] = index + 1;
                 row["column_default"] = concrete is not null && index < concrete.DefaultValues.Count
@@ -708,8 +717,7 @@ public partial class SqlParser
                 var dataType = Enum.TryParse<DataType>(column.DataType, ignoreCase: true, out var parsed) ? parsed : DataType.String;
                 var row = NewInformationSchemaRow(InformationSchemaColumnsColumns);
                 row["table_catalog"] = catalog;
-                row["table_schema"] = InformationSchemaDefaultSchema;
-                row["table_name"] = viewName;
+                SetInformationSchemaObjectName(row, viewName);
                 row["column_name"] = column.Name;
                 row["ordinal_position"] = index + 1;
                 row["column_default"] = null!;
@@ -763,8 +771,7 @@ public partial class SqlParser
     {
         var row = NewInformationSchemaRow(InformationSchemaIndexesColumns);
         row["table_catalog"] = catalog;
-        row["table_schema"] = InformationSchemaDefaultSchema;
-        row["table_name"] = tableName;
+        SetInformationSchemaObjectName(row, tableName);
         row["index_name"] = indexName;
         row["column_name"] = columnName;
         row["index_type"] = indexType;
@@ -783,12 +790,11 @@ public partial class SqlParser
             {
                 var row = NewInformationSchemaRow(InformationSchemaTriggersColumns);
                 row["trigger_catalog"] = catalog;
-                row["trigger_schema"] = InformationSchemaDefaultSchema;
+                row["trigger_schema"] = InformationSchemaSchemaOf(trigger.TableName);
                 row["trigger_name"] = trigger.Name;
                 row["event_manipulation"] = trigger.Event.ToString().ToUpperInvariant();
                 row["event_object_catalog"] = catalog;
-                row["event_object_schema"] = InformationSchemaDefaultSchema;
-                row["event_object_table"] = trigger.TableName;
+                SetInformationSchemaObjectName(row, trigger.TableName, "event_object_schema", "event_object_table");
                 row["action_order"] = 1;
                 row["action_statement"] = trigger.Body;
                 row["action_orientation"] = "ROW";

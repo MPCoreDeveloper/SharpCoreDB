@@ -97,6 +97,9 @@ public partial class Database : IMetadataProvider
     }
 
     /// <inheritdoc />
+    public IReadOnlyList<string> GetSchemas() => GetSharedSqlParser().GetSchemaNames();
+
+    /// <inheritdoc />
     public IReadOnlyList<ViewInfo> GetViews()
     {
         List<ViewInfo> views = [];

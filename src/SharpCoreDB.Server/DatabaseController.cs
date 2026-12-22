@@ -350,6 +350,7 @@ public sealed class DatabaseController(
                 .Select(table => new RestTableInfo
                 {
                     Name = table.Name,
+                    Schema = SchemaCatalog.SchemaOf(table.Name),
                     Type = table.Type,
                     RowIdColumn = table.RowIdColumn,
                     Columns = [.. table.Columns.Select((column, ordinal) => new ColumnInfo
@@ -375,6 +376,7 @@ public sealed class DatabaseController(
             {
                 Database = databaseName,
                 Tables = tableInfos,
+                Schemas = [.. SchemaCatalog.ReadSchemas(connection.Database)],
                 // Issue #658: procedures are a catalog object like a view, so the REST payload can carry them too —
                 // opt-in, because the bodies are of no interest to a client that only wants tables.
                 Procedures = includeProcedures
@@ -1158,6 +1160,12 @@ public sealed record SchemaResponse
     public required RestTableInfo[] Tables { get; init; }
 
     /// <summary>
+    /// Every schema of the database: <c>public</c>, <c>information_schema</c>, <c>pg_catalog</c>, then the created
+    /// ones and those a table name implies, by name (issue #874).
+    /// </summary>
+    public string[] Schemas { get; init; } = [];
+
+    /// <summary>
     /// Stored procedures of the database, filled only when the request asked for them
     /// (<c>?includeProcedures=true</c>); otherwise an empty array (issue #658).
     /// </summary>
@@ -1172,6 +1180,12 @@ public sealed record RestTableInfo
 {
     /// <summary>Table name.</summary>
     public required string Name { get; init; }
+
+    /// <summary>
+    /// The table's schema: the prefix of <see cref="Name"/> (<c>sales</c> for <c>sales.orders</c>), or <c>public</c>
+    /// for an unqualified name (issue #874).
+    /// </summary>
+    public string Schema { get; init; } = "public";
 
     /// <summary>Table columns.</summary>
     public required ColumnInfo[] Columns { get; init; }

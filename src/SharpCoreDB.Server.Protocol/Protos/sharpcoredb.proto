@@ -396,6 +396,10 @@ message SchemaResponse {
   repeated IndexSchema indexes = 2;
   // Stored procedures, filled only when SchemaRequest.include_procedures is set (issue #658).
   repeated ProcedureSchema procedures = 3;
+  // Field 4 is reserved for sequences (issue #874).
+  // Every schema of the database: public, information_schema, pg_catalog, then the created and implied ones, by name
+  // (issue #874). Always filled; it is the list information_schema.schemata answers.
+  repeated string schemas = 5;
 }
 
 // A stored procedure as the engine catalogs it (issue #658). Both storage layouts persist the same definition, so a
@@ -422,6 +426,9 @@ message TableSchema {
   string row_id_column = 4;  // Documented stable row locator for a keyless table (issue #546)
   string create_table_script = 5;  // Round-trip DDL, when SchemaRequest.include_create_table_script is set (issue #574)
   string type = 6;  // TABLE or VIEW (issue #570)
+  // The schema the table lives in: the prefix of name (sales for sales.orders), or public when name is unqualified
+  // (issue #874). name stays the canonical identifier SQL and the other RPCs accept.
+  string schema_name = 7;
 }
 
 message ConstraintSchema {

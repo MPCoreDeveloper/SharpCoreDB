@@ -114,9 +114,11 @@ public partial class SqlParser
             throw new InvalidOperationException($"Schema '{name}' is built in and cannot be dropped.");
         }
 
+        // A schema only a table name implies (CREATE TABLE s.x without CREATE SCHEMA s) exists too (issue #874).
+        bool implied = GetImpliedSchemas().Contains(name, StringComparer.OrdinalIgnoreCase);
         lock (_schemaLock)
         {
-            if (!_schemas.Contains(name))
+            if (!_schemas.Contains(name) && !implied)
             {
                 if (ifExists)
                 {
@@ -160,6 +162,39 @@ public partial class SqlParser
         }
     }
 
+    /// <summary>
+    /// Gets every schema the database exposes (issue #874): the built-in ones first, then the created ones and the
+    /// ones only a table or view name implies (<c>CREATE TABLE newschema.t2</c> without <c>CREATE SCHEMA</c>), ordered
+    /// by name. <c>information_schema.schemata</c> and <c>IMetadataProvider.GetSchemas</c> both answer this list.
+    /// </summary>
+    /// <returns>The schema names.</returns>
+    internal IReadOnlyList<string> GetSchemaNames()
+    {
+        List<string> names = [.. BuiltInSchemas];
+        foreach (var name in GetRegisteredSchemas().Concat(GetImpliedSchemas())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(static name => name, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!names.Contains(name, StringComparer.OrdinalIgnoreCase))
+            {
+                names.Add(name);
+            }
+        }
+
+        return names;
+    }
+
+    /// <summary>
+    /// The schemas named by the prefix of a table or view name. A schema-qualified table can be created without
+    /// <c>CREATE SCHEMA</c>; its schema exists for as long as one of its objects does, so it is listed, can be
+    /// dropped with <c>CASCADE</c>, and is reported the same way after a reopen without a catalog change.
+    /// </summary>
+    private List<string> GetImpliedSchemas() =>
+        [.. tables.Keys.Concat(GetViewNames())
+            .Select(DataStructures.QualifiedName.ExplicitSchema)
+            .OfType<string>()
+            .Distinct(StringComparer.OrdinalIgnoreCase)];
+
     /// <summary>Re-registers a schema from persisted catalog metadata (restore, not DDL).</summary>
     /// <param name="name">Schema name.</param>
     internal void RegisterPersistedSchema(string name)
@@ -178,7 +213,12 @@ public partial class SqlParser
     {
         lock (_schemaLock)
         {
-            return BuiltInSchemas.Contains(name, StringComparer.OrdinalIgnoreCase) || _schemas.Contains(name);
+            if (BuiltInSchemas.Contains(name, StringComparer.OrdinalIgnoreCase) || _schemas.Contains(name))
+            {
+                return true;
+            }
         }
+
+        return GetImpliedSchemas().Contains(name, StringComparer.OrdinalIgnoreCase);
     }
 }

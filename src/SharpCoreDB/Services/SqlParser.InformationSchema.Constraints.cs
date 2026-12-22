@@ -89,11 +89,10 @@ public partial class SqlParser
 
                 var row = NewInformationSchemaRow(InformationSchemaTableConstraintsColumns);
                 row["constraint_catalog"] = catalog;
-                row["constraint_schema"] = InformationSchemaDefaultSchema;
+                row["constraint_schema"] = InformationSchemaSchemaOf(table.Info.Name);
                 row["constraint_name"] = constraint.Name;
                 row["table_catalog"] = catalog;
-                row["table_schema"] = InformationSchemaDefaultSchema;
-                row["table_name"] = table.Info.Name;
+                SetInformationSchemaObjectName(row, table.Info.Name);
                 row["constraint_type"] = constraint.SqlName;
                 row["is_deferrable"] = "NO";
                 row["initially_deferred"] = "NO";
@@ -128,11 +127,10 @@ public partial class SqlParser
                 {
                     var row = NewInformationSchemaRow(InformationSchemaKeyColumnUsageColumns);
                     row["constraint_catalog"] = catalog;
-                    row["constraint_schema"] = InformationSchemaDefaultSchema;
+                    row["constraint_schema"] = InformationSchemaSchemaOf(table.Info.Name);
                     row["constraint_name"] = constraint.Name;
                     row["table_catalog"] = catalog;
-                    row["table_schema"] = InformationSchemaDefaultSchema;
-                    row["table_name"] = table.Info.Name;
+                    SetInformationSchemaObjectName(row, table.Info.Name);
                     row["column_name"] = constraint.Columns[i];
                     row["ordinal_position"] = i + 1;
                     row["position_in_unique_constraint"] = constraint.Kind == ConstraintKind.ForeignKey
@@ -164,10 +162,12 @@ public partial class SqlParser
 
                 var row = NewInformationSchemaRow(InformationSchemaReferentialConstraintsColumns);
                 row["constraint_catalog"] = catalog;
-                row["constraint_schema"] = InformationSchemaDefaultSchema;
+                row["constraint_schema"] = InformationSchemaSchemaOf(table.Info.Name);
                 row["constraint_name"] = constraint.Name;
                 row["unique_constraint_catalog"] = constraint.ReferencedConstraint is null ? null! : catalog;
-                row["unique_constraint_schema"] = constraint.ReferencedConstraint is null ? null! : InformationSchemaDefaultSchema;
+                row["unique_constraint_schema"] = constraint.ReferencedConstraint is null || constraint.ReferencedTable is null
+                    ? null!
+                    : InformationSchemaSchemaOf(constraint.ReferencedTable);
                 row["unique_constraint_name"] = constraint.ReferencedConstraint ?? null!;
                 row["match_option"] = "NONE";
                 row["update_rule"] = constraint.OnUpdate;
@@ -194,11 +194,10 @@ public partial class SqlParser
                 {
                     var row = NewInformationSchemaRow(InformationSchemaConstraintColumnUsageColumns);
                     row["table_catalog"] = catalog;
-                    row["table_schema"] = InformationSchemaDefaultSchema;
-                    row["table_name"] = table.Info.Name;
+                    SetInformationSchemaObjectName(row, table.Info.Name);
                     row["column_name"] = column;
                     row["constraint_catalog"] = catalog;
-                    row["constraint_schema"] = InformationSchemaDefaultSchema;
+                    row["constraint_schema"] = InformationSchemaSchemaOf(table.Info.Name);
                     row["constraint_name"] = constraint.Name;
                     rows.Add(row);
                 }
@@ -226,7 +225,7 @@ public partial class SqlParser
 
                 var row = NewInformationSchemaRow(InformationSchemaCheckConstraintsColumns);
                 row["constraint_catalog"] = catalog;
-                row["constraint_schema"] = InformationSchemaDefaultSchema;
+                row["constraint_schema"] = InformationSchemaSchemaOf(table.Info.Name);
                 row["constraint_name"] = constraint.Name;
                 row["check_clause"] = constraint.Expression;
                 rows.Add(row);

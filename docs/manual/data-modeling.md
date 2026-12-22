@@ -183,6 +183,19 @@ DROP SCHEMA sales CASCADE;
 `CREATE SCHEMA [IF NOT EXISTS] name [AUTHORIZATION owner]` registers a schema; `DROP SCHEMA [IF EXISTS] name
 [CASCADE|RESTRICT]` removes it — `RESTRICT` (and the default) refuses while the schema has tables, `CASCADE` drops
 them first. A schema is the namespace prefix of the table name: `s1.t` is a table in schema `s1` and works in
-`CREATE TABLE`, `INSERT`, `SELECT`, `UPDATE`, `DELETE`, `DROP TABLE`, `information_schema.tables` (which reports
-`table_schema` and bare `table_name`) and `information_schema.schemata` (which lists the created schemas beside
-`public`, `information_schema` and `pg_catalog`). The registry persists with the catalog on both storage layouts.
+`CREATE TABLE`, `INSERT`, `SELECT`, `UPDATE`, `DELETE` and `DROP TABLE`. The registry persists with the catalog on
+both storage layouts.
+
+Every metadata surface splits the name the same way: `sales.orders` is schema `sales`, table `orders`, and an
+unqualified name is in schema `public`. That holds for `information_schema.tables`, `columns`, `views`, `indexes`,
+`triggers` and the constraint views (`table_schema`/`table_name`, `constraint_schema`, `event_object_schema`), for
+`TableInfo.Schema`/`TableInfo.LocalName`, and for gRPC `TableSchema.schema_name`. `TableInfo.Name` stays the
+canonical identifier (`sales.orders`) that `GetColumns`, `GetConstraints` and SQL accept.
+
+A table can be created in a schema without `CREATE SCHEMA` (`CREATE TABLE newschema.t2 (…)`). That schema exists
+for as long as one of its tables or views does: `information_schema.schemata`, `IMetadataProvider.GetSchemas()` and
+gRPC `SchemaResponse.schemas` list it after `public`, `information_schema` and `pg_catalog`, and
+`DROP SCHEMA newschema CASCADE` drops it with its tables.
+
+Write a schema-qualified name as `sales.orders` or quote it whole (`"sales.orders"`); `"sales"."orders"` is not
+read as a schema and a table today.

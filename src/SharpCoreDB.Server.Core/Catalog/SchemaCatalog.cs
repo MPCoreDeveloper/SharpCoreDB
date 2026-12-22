@@ -125,6 +125,7 @@ public static class SchemaCatalog
                 Name = table.Name,
                 RowIdColumn = table.RowIdColumn ?? string.Empty,
                 Type = table.Type,
+                SchemaName = SchemaOf(table.Name),
             };
 
             if (metadata?.GetCreateTableScript(table.Name) is { } script)
@@ -208,6 +209,8 @@ public static class SchemaCatalog
             }
         }
 
+        response.Schemas.AddRange(ReadSchemas(database));
+
         if (includeProcedures)
         {
             foreach (var procedure in ReadProcedures(database))
@@ -259,6 +262,26 @@ public static class SchemaCatalog
 
         return descriptors;
     }
+
+    /// <summary>
+    /// Reads the schemas of a database (issue #874) — built-in, created and implied by a table name — so gRPC and REST
+    /// list the same ones. A database that is not an <see cref="IMetadataProvider"/> reports none.
+    /// </summary>
+    /// <param name="database">The live database.</param>
+    /// <returns>The schema names, built-in first.</returns>
+    public static IReadOnlyList<string> ReadSchemas(IDatabase database)
+    {
+        ArgumentNullException.ThrowIfNull(database);
+        return database is IMetadataProvider metadata ? metadata.GetSchemas() : [];
+    }
+
+    /// <summary>
+    /// The schema a table lives in (issue #874): the prefix of its registered name, or <c>public</c> when it is
+    /// unqualified — the split <c>information_schema</c> and <see cref="TableInfo.Schema"/> report.
+    /// </summary>
+    /// <param name="tableName">The name the table is registered under.</param>
+    /// <returns>The schema.</returns>
+    public static string SchemaOf(string tableName) => QualifiedName.Split(tableName).Schema;
 
     /// <summary>Maps a parameter direction to the wire spelling (<c>IN</c>, <c>OUT</c>, <c>INOUT</c>).</summary>
     /// <param name="mode">The parameter direction.</param>

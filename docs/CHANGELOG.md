@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Schemas in the metadata contract (issue #874).** `TableInfo.Schema` and `TableInfo.LocalName` split a
+  schema-qualified name (`sales.orders` → `sales` + `orders`; an unqualified name is in `public`), while
+  `TableInfo.Name` stays the canonical identifier. `IMetadataProvider.GetSchemas()` lists every schema. gRPC gains
+  `TableSchema.schema_name` (7) and `SchemaResponse.schemas` (5), and REST `/schema` gains `tables[].schema` and
+  `schemas` (`SchemaMetadataTests`, `SchemaCatalogTests`).
+
+### Fixed
+
+- **information_schema reported `public` + `sales.orders` for a schema-qualified table everywhere but `tables`
+  (issue #874).** `columns`, `views`, `indexes`, `triggers`, `table_constraints`, `key_column_usage`,
+  `referential_constraints`, `constraint_column_usage` and `check_constraints` now report `table_schema = 'sales'`,
+  `table_name = 'orders'` (and the matching `constraint_schema` / `event_object_schema`), so
+  `WHERE table_name = 'orders'` finds the table's columns.
+- **A schema only a table name implied was invisible (issue #874).** `CREATE TABLE newschema.t2` without
+  `CREATE SCHEMA newschema` left `newschema` out of `information_schema.schemata`, and `DROP SCHEMA newschema
+  CASCADE` said it did not exist. It is now listed and dropped like a created schema on both layouts, with no
+  catalog change, so existing databases report it too.
+
 ## [2.3.16] - 2026-12-22
 
 ### Added

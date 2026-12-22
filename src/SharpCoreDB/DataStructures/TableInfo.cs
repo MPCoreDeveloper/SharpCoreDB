@@ -6,9 +6,23 @@ namespace SharpCoreDB.DataStructures;
 public sealed record TableInfo
 {
     /// <summary>
-    /// Table name.
+    /// Table name: the canonical name the object is registered under, schema prefix included (<c>sales.orders</c>),
+    /// and the name <c>GetColumns</c>, <c>GetConstraints</c> and SQL accept.
     /// </summary>
     public required string Name { get; init; }
+
+    /// <summary>
+    /// The schema the object lives in (issue #874): the prefix of <see cref="Name"/> (<c>sales</c> for
+    /// <c>sales.orders</c>), or <c>public</c> for an unqualified name — the same split
+    /// <c>information_schema.tables</c> reports.
+    /// </summary>
+    public string Schema => QualifiedName.Split(Name).Schema;
+
+    /// <summary>
+    /// The name within <see cref="Schema"/> (issue #874): <c>orders</c> for <c>sales.orders</c>, or <see cref="Name"/>
+    /// itself when it is unqualified.
+    /// </summary>
+    public string LocalName => QualifiedName.Split(Name).LocalName;
 
     /// <summary>
     /// Table type (e.g., TABLE, VIEW). Default TABLE.
