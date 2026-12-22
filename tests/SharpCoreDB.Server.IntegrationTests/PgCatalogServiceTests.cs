@@ -373,7 +373,7 @@ public sealed class PgCatalogServiceTests : IAsyncLifetime
         // Assert
         Assert.True(handled);
         Assert.Empty(rows);
-        Assert.Equal(new[] { "schemaname", "tablename", "indexname", "tablespace", "indexdef" }, columns);
+        Assert.Equal(new[] { "schemaname", "tablename", "indexname", "indexdef" }, columns);
     }
 
     [Fact]
@@ -392,9 +392,7 @@ public sealed class PgCatalogServiceTests : IAsyncLifetime
         // Assert
         Assert.True(handled);
         Assert.Empty(rows);
-        Assert.Contains("conname", columns);
-        Assert.Contains("contype", columns);
-        Assert.Contains("convalidated", columns);
+        Assert.Equal(new[] { "conname", "contype" }, columns);
     }
 
     [Fact]
@@ -413,8 +411,6 @@ public sealed class PgCatalogServiceTests : IAsyncLifetime
         // Assert
         Assert.True(handled);
         Assert.Empty(rows);
-        Assert.Contains("proname", columns);
-        Assert.Contains("proargtypes", columns);
-        Assert.Contains("prorettype", columns);
+        Assert.Equal(new[] { "proname", "proargtypes" }, columns);
     }
 }

@@ -1051,6 +1051,7 @@ public sealed class BinaryProtocolHandler(
                 session.DatabaseInstance.Database,
                 session.DatabaseInstance.Configuration.Name,
                 session.UserName ?? "anonymous",
+                portal.Parameters,
                 out var catalogRows,
                 out var catalogColumns))
         {
@@ -1198,6 +1199,7 @@ public sealed class BinaryProtocolHandler(
                 session.DatabaseInstance.Database,
                 session.DatabaseInstance.Configuration.Name,
                 session.UserName ?? "anonymous",
+                portal.Parameters,
                 out _,
                 out var catalogColumns))
         {

@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **PostgreSQL wire: catalog queries run over catalog rows (issue #868).** `PgCatalogModel` builds `pg_class`,
+  `pg_namespace`, `pg_attribute`, `pg_type`, `pg_constraint`, `pg_index`/`pg_indexes`, `pg_attrdef`, `pg_views`,
+  `pg_tables`, `pg_trigger`, `pg_proc`, `pg_depend`, `pg_database`, `pg_roles` and the remaining catalog shapes
+  from the engine metadata with stable name-derived OIDs. `PgCatalogQuery` rewrites the client's own query over
+  these rows as derived tables, executes catalog functions (`format_type`, `pg_get_expr`, `pg_get_indexdef`,
+  `pg_get_constraintdef`, `pg_get_viewdef`, `pg_get_triggerdef`, `pg_get_functiondef`,
+  `pg_get_function_identity_arguments`, privilege/visibility helpers) as expressions over that metadata, and
+  answers array shapes (`array_to_string(ARRAY(...))`, `unnest(...) WITH ORDINALITY`) for the query forms tools
+  send. Catalog queries now honour projections, joins, WHERE, ORDER BY and subqueries instead of returning a
+  guessed whole catalog table. Tests: `PgCatalogQueryTests` plus the existing `PgCatalogServiceTests` (24 pass).
+
 - **PostgreSQL wire: what a database tool sends before and around its queries.** Found running DB Deck
   (Passenger's database tool), which opens the server as PostgreSQL, against it; pgAdmin and DBeaver send the same.
   - `SET`, `SHOW`, `RESET` and `DISCARD` are answered by the endpoint (`PgWireSessionSettings`). A setting the
