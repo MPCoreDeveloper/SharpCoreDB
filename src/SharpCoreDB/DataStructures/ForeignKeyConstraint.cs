@@ -71,6 +71,53 @@ public class ForeignKeyConstraint
         this.ReferencedColumnNames = columns.Count > 1 ? [.. referencedColumns] : null;
     }
 
+    /// <summary>
+    /// Gets whether the key names no referenced column (<c>REFERENCES p</c>), so it references the parent's primary
+    /// key, resolved when the key is checked.
+    /// </summary>
+    [JsonIgnore]
+    public bool ReferencesPrimaryKey => string.IsNullOrEmpty(this.ReferencedColumn) && this.ReferencedColumnNames is null;
+
+    /// <summary>Sets the key's columns for a clause that names no referenced column: it references the parent's primary key.</summary>
+    /// <param name="columns">The key's columns in this table.</param>
+    public void SetColumnsReferencingPrimaryKey(IReadOnlyList<string> columns)
+    {
+        ArgumentNullException.ThrowIfNull(columns);
+        if (columns.Count == 0)
+        {
+            throw new ArgumentException("A foreign key needs at least one column.", nameof(columns));
+        }
+
+        this.ColumnName = columns[0];
+        this.ReferencedColumn = string.Empty;
+        this.ColumnNames = columns.Count > 1 ? [.. columns] : null;
+        this.ReferencedColumnNames = null;
+    }
+
+    /// <summary>Renames a referenced column, in every place the key holds it (the parent's column was renamed).</summary>
+    /// <param name="oldName">The current column name.</param>
+    /// <param name="newName">The new column name.</param>
+    public void RenameReferencedColumn(string oldName, string newName)
+    {
+        if (this.ReferencedColumn.Equals(oldName, StringComparison.OrdinalIgnoreCase))
+        {
+            this.ReferencedColumn = newName;
+        }
+
+        if (this.ReferencedColumnNames is null)
+        {
+            return;
+        }
+
+        for (int i = 0; i < this.ReferencedColumnNames.Count; i++)
+        {
+            if (this.ReferencedColumnNames[i].Equals(oldName, StringComparison.OrdinalIgnoreCase))
+            {
+                this.ReferencedColumnNames[i] = newName;
+            }
+        }
+    }
+
     /// <summary>Renames a key column, in every place the key holds it.</summary>
     /// <param name="oldName">The current column name.</param>
     /// <param name="newName">The new column name.</param>

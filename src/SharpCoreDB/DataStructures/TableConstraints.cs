@@ -193,15 +193,17 @@ public static class TableConstraints
                 $"FOREIGN_KEY:{info.Name}:{foreignKey.ColumnName}:{foreignKey.ReferencedTable}",
                 ConstraintKind.ForeignKey,
                 [.. foreignKey.KeyColumns],
-                $"REFERENCES \"{foreignKey.ReferencedTable}\"(" +
-                    string.Join(", ", foreignKey.ReferencedKeyColumns.Select(column => $"\"{column}\"")) + ")",
+                foreignKey.ReferencesPrimaryKey
+                    ? $"REFERENCES \"{foreignKey.ReferencedTable}\""
+                    : $"REFERENCES \"{foreignKey.ReferencedTable}\"(" +
+                        string.Join(", ", foreignKey.ReferencedKeyColumns.Select(column => $"\"{column}\"")) + ")",
                 foreignKey.ReferencedTable,
                 foreignKey.ReferencedColumn,
                 ResolvePrimaryKeyConstraintName(catalog, foreignKey.ReferencedTable),
                 foreignKey.OnUpdate.ToString().ToUpperInvariant(),
                 foreignKey.OnDelete.ToString().ToUpperInvariant())
             {
-                ReferencedColumns = [.. foreignKey.ReferencedKeyColumns],
+                ReferencedColumns = foreignKey.ReferencesPrimaryKey ? [] : [.. foreignKey.ReferencedKeyColumns],
             });
         }
 

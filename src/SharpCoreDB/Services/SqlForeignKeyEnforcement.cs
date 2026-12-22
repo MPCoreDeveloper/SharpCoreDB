@@ -47,9 +47,10 @@ internal static class SqlForeignKeyEnforcement
                 continue; // the referenced table is not in this database
             }
 
-            if (parent.Select(KeyWhere(foreignKey.ReferencedKeyColumns, values)).Count == 0)
+            var referenced = ReferencedColumns(table, parent, foreignKey);
+            if (parent.Select(KeyWhere(referenced, values)).Count == 0)
             {
-                throw Violation(table, foreignKey, values);
+                throw Violation(table, foreignKey, referenced, values);
             }
         }
     }
@@ -134,9 +135,10 @@ internal static class SqlForeignKeyEnforcement
                     continue;
                 }
 
+                var referenced = ReferencedColumns(child, table, foreignKey);
                 foreach (var parentRow in parentRows)
                 {
-                    if (!TryGetKey(parentRow, foreignKey.ReferencedKeyColumns, out var values))
+                    if (!TryGetKey(parentRow, referenced, out var values))
                     {
                         continue;
                     }
@@ -157,7 +159,7 @@ internal static class SqlForeignKeyEnforcement
                         default:
                             if (child.Select(childWhere).Count > 0)
                             {
-                                throw Violation(child, foreignKey, values);
+                                throw Violation(child, foreignKey, referenced, values);
                             }
 
                             break;
@@ -207,7 +209,7 @@ internal static class SqlForeignKeyEnforcement
             foreach (var foreignKey in child.ForeignKeys)
             {
                 if (foreignKey.ReferencedTable.Equals(tableName, StringComparison.OrdinalIgnoreCase) &&
-                    AssignsAny(assignments, foreignKey.ReferencedKeyColumns))
+                    AssignsAny(assignments, ReferencedColumns(child, table, foreignKey)))
                 {
                     CollectReferencedKeyUpdates(table, whereClause, assignments, child, foreignKey, pending);
                 }
@@ -238,7 +240,7 @@ internal static class SqlForeignKeyEnforcement
         ForeignKeyConstraint foreignKey,
         List<(ITable Child, IReadOnlyList<string> Columns, string Where, object?[] NewValues)> pending)
     {
-        var referenced = foreignKey.ReferencedKeyColumns;
+        var referenced = ReferencedColumns(child, table, foreignKey);
         foreach (var parentRow in SelectRows(table, whereClause))
         {
             if (!TryGetKey(parentRow, referenced, out var oldValues))
@@ -267,7 +269,7 @@ internal static class SqlForeignKeyEnforcement
                     pending.Add((child, foreignKey.KeyColumns, childWhere, new object?[referenced.Count]));
                     break;
                 default:
-                    throw Violation(child, foreignKey, oldValues);
+                    throw Violation(child, foreignKey, referenced, oldValues);
             }
         }
     }
@@ -340,9 +342,10 @@ internal static class SqlForeignKeyEnforcement
                     continue;
                 }
 
-                if (parent.Select(KeyWhere(foreignKey.ReferencedKeyColumns, values)).Count == 0)
+                var referenced = ReferencedColumns(table, parent, foreignKey);
+                if (parent.Select(KeyWhere(referenced, values)).Count == 0)
                 {
-                    throw Violation(table, foreignKey, values);
+                    throw Violation(table, foreignKey, referenced, values);
                 }
             }
         }
@@ -447,14 +450,43 @@ internal static class SqlForeignKeyEnforcement
         _ => "'" + value.ToString()!.Replace("'", "''", StringComparison.Ordinal) + "'",
     };
 
-    private static InvalidOperationException Violation(ITable table, ForeignKeyConstraint foreignKey, object?[] values)
+    /// <summary>
+    /// The parent columns a foreign key references: the columns it names, or — for <c>REFERENCES p</c> with no column
+    /// list — the parent's primary key, as SQLite resolves it when the statement runs (so a renamed key column is
+    /// followed). A parent without a declared primary key of as many columns is SQLite's "foreign key mismatch".
+    /// </summary>
+    private static IReadOnlyList<string> ReferencedColumns(ITable child, ITable parent, ForeignKeyConstraint foreignKey)
+    {
+        if (!foreignKey.ReferencesPrimaryKey)
+        {
+            return foreignKey.ReferencedKeyColumns;
+        }
+
+        IReadOnlyList<int> ordinals = parent.HasInternalRowId ? [] : parent.PrimaryKeyOrdinals;
+        if (ordinals.Count != foreignKey.KeyColumns.Count)
+        {
+            throw new InvalidOperationException(
+                $"foreign key mismatch - \"{child.Name}\" referencing \"{parent.Name}\"");
+        }
+
+        var columns = new string[ordinals.Count];
+        for (int i = 0; i < ordinals.Count; i++)
+        {
+            columns[i] = parent.Columns[ordinals[i]];
+        }
+
+        return columns;
+    }
+
+    private static InvalidOperationException Violation(
+        ITable table, ForeignKeyConstraint foreignKey, IReadOnlyList<string> referenced, object?[] values)
     {
         // A single-column key keeps the message it always had; a composite one lists its columns and values.
         var value = values.Length == 1
             ? Literal(values[0]!)
             : "(" + string.Join(", ", Array.ConvertAll(values, item => Literal(item!))) + ")";
         return new($"FOREIGN KEY constraint failed: '{table.Name}'.'{string.Join(", ", foreignKey.KeyColumns)}' references " +
-            $"'{foreignKey.ReferencedTable}'.'{string.Join(", ", foreignKey.ReferencedKeyColumns)}' value {value}, which does not exist.");
+            $"'{foreignKey.ReferencedTable}'.'{string.Join(", ", referenced)}' value {value}, which does not exist.");
     }
 
     /// <summary>Reads a key's values from a row; <c>false</c> when a column is missing or any value is NULL.</summary>
