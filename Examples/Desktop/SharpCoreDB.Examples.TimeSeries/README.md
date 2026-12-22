@@ -13,11 +13,11 @@ Every 5 seconds, it collects these metrics, batches them together, and persists 
 
 ### Real-World Use Cases
 
-✅ **System Monitoring** — Track resource usage over time  
-✅ **Performance Analytics** — Detect CPU spikes and memory leaks  
-✅ **Historical Analysis** — Query metrics from hours/days ago  
-✅ **Anomaly Detection** — Alert when metrics exceed thresholds  
-✅ **Audit Logging** — Immutable encrypted time-series records  
+✅ **System Monitoring** — Track resource usage over time
+✅ **Performance Analytics** — Detect CPU spikes and memory leaks
+✅ **Historical Analysis** — Query metrics from hours/days ago
+✅ **Anomaly Detection** — Alert when metrics exceed thresholds
+✅ **Audit Logging** — Immutable encrypted time-series records
 
 ## 🏗️ How It Works
 
@@ -162,7 +162,7 @@ SharpCoreDB.Examples.TimeSeries/
 **Key features:**
 ```csharp
 public sealed class MetricsCollector(
-    IDatabase database, 
+    IDatabase database,
     CancellationToken cancellationToken)
 ```
 
@@ -282,7 +282,7 @@ After running for 1 hour, you'd have ~720 metrics:
 
 ```csharp
 // This index is created automatically
-CREATE INDEX idx_metrics_type_timestamp 
+CREATE INDEX idx_metrics_type_timestamp
     ON Metrics (MetricType, Timestamp)
 ```
 
@@ -306,7 +306,7 @@ cd Examples/Desktop/SharpCoreDB.Examples.TimeSeries
 dotnet run
 ```
 
-⚠️ **IMPORTANT:** This is a **long-running monitoring service** that runs **indefinitely**. 
+⚠️ **IMPORTANT:** This is a **long-running monitoring service** that runs **indefinitely**.
 **You MUST press `Ctrl+C` to stop it.** There is no automatic exit.
 
 ### Expected Output
@@ -347,7 +347,7 @@ Metrics saved to metrics.scdb
    - The collection loop detects the cancellation request
    - The monitoring loop exits its while condition
    - Both tasks complete
-   
+
 2. **Cleanup happens automatically:**
    ```csharp
    database.Flush();       // Write any pending data
@@ -419,7 +419,7 @@ Open `metrics.scdb` in the **SCDMS** management UI — see
 ### 1. Primary Constructors
 ```csharp
 public sealed class MetricsCollector(
-    IDatabase database, 
+    IDatabase database,
     CancellationToken cancellationToken)
 {
     private readonly IDatabase _database = database;
@@ -475,10 +475,10 @@ metrics.scdb (encrypted)
 
 ### Best Practices
 
-✅ Use strong passwords in production  
-✅ Rotate database files regularly  
-✅ Backup encrypted `.scdb` files  
-✅ Restrict file system access  
+✅ Use strong passwords in production
+✅ Rotate database files regularly
+✅ Backup encrypted `.scdb` files
+✅ Restrict file system access
 
 ## 🔧 Extending the Example
 
@@ -534,14 +534,14 @@ if (cpuAverage > 80)
 
 After studying this example, you'll understand:
 
-✅ **Batch Writing** — How to write 1000s of records efficiently  
-✅ **Time-Series Databases** — How to structure time-series data  
-✅ **Indexing** — Why composite indexes speed up queries  
-✅ **Async/Await** — End-to-end async patterns  
-✅ **C# 15** — Modern language features  
-✅ **Performance** — Achieving 10,000+ ops/second  
-✅ **Security** — Encryption at rest  
-✅ **Resource Management** — Proper cleanup with IAsyncDisposable  
+✅ **Batch Writing** — How to write 1000s of records efficiently
+✅ **Time-Series Databases** — How to structure time-series data
+✅ **Indexing** — Why composite indexes speed up queries
+✅ **Async/Await** — End-to-end async patterns
+✅ **C# 15** — Modern language features
+✅ **Performance** — Achieving 10,000+ ops/second
+✅ **Security** — Encryption at rest
+✅ **Resource Management** — Proper cleanup with IAsyncDisposable
 
 ## 🐛 Troubleshooting
 

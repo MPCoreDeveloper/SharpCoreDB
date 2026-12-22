@@ -1,0 +1,38 @@
+# SharpCoreDB.Graph.Advanced 2.3.16
+
+> Current package version **2.3.16**; the release notes below describe the version they name.
+Advanced graph analytics and GraphRAG package for `SharpCoreDB`.
+
+## Patch updates in v2.3.16
+
+-  **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
+-  **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
+-  **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
+-  **NuGet dependencies updated** to their latest stable versions.
+-  Aligned package metadata and version references to the synchronized 2.3.16 release line.
+-  Release automation now publishes all packable SharpCoreDB packages in CI/CD.
+
+## Features
+
+- Community detection (Louvain, Label Propagation, Connected Components)
+- Centrality metrics (degree, betweenness, closeness, eigenvector, clustering)
+- Subgraph analysis (K-core, clique, triangle)
+- Graph-aware semantic ranking and profiling helpers
+- SQL integration for graph analytics workflows
+
+## Changes in v2.3.16
+
+- Advanced package delivered as part of the synchronized `v2.3.16` release
+- Documentation aligned for GraphRAG + analytics usage patterns
+
+## Installation
+
+```bash
+dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.16
+```
+
+## Documentation
+
+- `docs/INDEX.md`
+- `docs/graphrag/00_START_HERE.md`
+

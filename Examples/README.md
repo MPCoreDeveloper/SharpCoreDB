@@ -28,8 +28,8 @@ examples/
 ## 🎯 CQRS Examples
 
 ### Order Management - Explicit CQRS Demo
-**Location:** `CQRS/OrderManagement.CqrsDemo/`  
-**Status:** ✅ Complete  
+**Location:** `CQRS/OrderManagement.CqrsDemo/`
+**Status:** ✅ Complete
 **Level:** Intermediate
 
 **Demonstrates:**
@@ -59,8 +59,8 @@ dotnet run
 ## 🎯 Event Sourcing Examples
 
 ### Order Management System
-**Location:** `EventSourcing/OrderManagement/`  
-**Status:** ✅ Complete  
+**Location:** `EventSourcing/OrderManagement/`
+**Status:** ✅ Complete
 **Level:** Intermediate
 
 **Demonstrates:**

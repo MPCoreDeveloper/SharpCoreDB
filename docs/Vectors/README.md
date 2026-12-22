@@ -1,10 +1,10 @@
 # 🔍 SharpCoreDB Vector Search & Storage
 
-> **Status:** ✅ **PRODUCTION READY** — v2.1.0 (`master`, net11.0 / C# 15)  
-> **Module:** `SharpCoreDB.VectorSearch` (optional, separate NuGet)  
-> **Features:** HNSW + DiskANN indexes, quantization, distance metrics, hybrid fusion, content-verified artifacts, GraphRAG integration paths  
-> **Performance:** 50-100x faster than SQLite vector search  
-> **Requirements:** .NET 11 (RC), C# 15  
+> **Status:** ✅ **PRODUCTION READY** — v2.1.0 (`master`, net11.0 / C# 15)
+> **Module:** `SharpCoreDB.VectorSearch` (optional, separate NuGet)
+> **Features:** HNSW + DiskANN indexes, quantization, distance metrics, hybrid fusion, content-verified artifacts, GraphRAG integration paths
+> **Performance:** 50-100x faster than SQLite vector search
+> **Requirements:** .NET 11 (RC), C# 15
 > **Breaking Changes:** None — all v2.1 features are opt-in; net11.0-only line (the net10.0 / C# 14 line is parked on `release/v2.0`)
 
 ## 2.1.0 changes (munarium-inspired)
@@ -51,7 +51,7 @@ Vector search allows you to store **embeddings** (high-dimensional float arrays)
 
 This is the foundation for:
 - **AI/RAG applications** — Find relevant context for LLM prompts
-- **Semantic search** — Search by meaning, not just keywords  
+- **Semantic search** — Search by meaning, not just keywords
 - **Recommendation engines** — Find similar products, articles, or users
 - **Anomaly detection** — Find items that don't match the pattern
 - **Image/audio similarity** — Compare media by their embeddings
@@ -132,7 +132,7 @@ await db.ExecuteSQLAsync(@"
 // Single insert
 var embedding = new float[] { 0.1f, 0.2f, 0.3f, /* ... 1536 values ... */ };
 await db.ExecuteSQLAsync(
-    @"INSERT INTO documents (id, content, embedding) 
+    @"INSERT INTO documents (id, content, embedding)
       VALUES (@id, @content, @embedding)",
     new[] {
         ("@id", (object)1),
@@ -161,8 +161,8 @@ await db.InsertBatchAsync("documents", batch);
 // Search for similar documents
 var queryEmbedding = new float[] { 0.12f, 0.22f, 0.32f, /* ... */ };
 var results = await db.ExecuteQueryAsync(@"
-    SELECT 
-        id, 
+    SELECT
+        id,
         content,
         vec_distance('cosine', embedding, @query) AS similarity
     FROM documents
@@ -281,11 +281,11 @@ var options = new VectorSearchOptions
     EfConstruction = 200,      // Higher = better quality, slower build
     EfSearch = 50,             // Higher = better recall, slower search
     MaxConnections = 16,       // Connections per node (5-64)
-    
+
     // Quantization
     QuantizationType = QuantizationType.None,  // None, Scalar, Binary
     ScalarQuantBits = 8,       // 4-8 bits for scalar quantization
-    
+
     // Memory
     MaxMemoryMb = 1024,        // Limit memory usage
     BatchSize = 1000           // Batch insert size
@@ -359,12 +359,12 @@ await db.InsertBatchAsync("documents", batch);  // 1000+ rows at once
 public class VectorRAG
 {
     private readonly IDatabase _db;
-    
+
     public async Task<List<string>> FindRelevantContext(string query, int topK = 5)
     {
         // Get embedding for query from your LLM API
         var queryEmbedding = await GetEmbeddingAsync(query);
-        
+
         // Search vector database
         var results = await _db.ExecuteQueryAsync(@"
             SELECT content FROM documents
@@ -376,7 +376,7 @@ public class VectorRAG
             ("@query", (object)queryEmbedding),
             ("@k", (object)topK)
         });
-        
+
         return results.Select(r => r["content"].ToString()).ToList();
     }
 }
@@ -388,7 +388,7 @@ public class VectorRAG
 public class VectorRecommender
 {
     private readonly IDatabase _db;
-    
+
     public async Task<List<int>> GetSimilarItems(int itemId, int topK = 10)
     {
         // Get embedding for the item
@@ -396,11 +396,11 @@ public class VectorRecommender
             "SELECT embedding FROM items WHERE id = @id",
             new[] { ("@id", (object)itemId) }
         );
-        
+
         if (item.Count == 0) return new();
-        
+
         var itemEmbedding = (float[])item[0]["embedding"];
-        
+
         // Find similar items
         var similar = await _db.ExecuteQueryAsync(@"
             SELECT id FROM items
@@ -413,7 +413,7 @@ public class VectorRecommender
             ("@embedding", (object)itemEmbedding),
             ("@k", (object)topK)
         });
-        
+
         return similar.Select(r => Convert.ToInt32(r["id"])).ToList();
     }
 }
@@ -446,10 +446,10 @@ public class VectorRecommender
 
 ### Performance Issues
 
-**Q: Vector search is slow**  
+**Q: Vector search is slow**
 A: Check `ef_search` parameter. Increase from 50 to 100+ for better accuracy. Also verify HNSW index was created (check INFORMATION_SCHEMA).
 
-**Q: Memory usage is high**  
+**Q: Memory usage is high**
 A: Use quantization:
 ```csharp
 options.QuantizationType = QuantizationType.Scalar;  // 8x less memory
@@ -457,10 +457,10 @@ options.QuantizationType = QuantizationType.Scalar;  // 8x less memory
 
 ### Data Issues
 
-**Q: Embedding dimensions don't match**  
+**Q: Embedding dimensions don't match**
 A: Table schema `VECTOR(1536)` must match actual embedding size (OpenAI=1536, local models vary).
 
-**Q: NULL embeddings in results**  
+**Q: NULL embeddings in results**
 A: Check your insert statements. NULLs are not indexed and won't appear in distance calculations.
 
 ---

@@ -190,8 +190,8 @@ public class AccountController(SharpCoreDbIdentityService identityService) : Con
     public async Task<IActionResult> Login(LoginViewModel model)
     {
         var result = await identityService.PasswordSignInAsync(
-            model.UserName, 
-            model.Password, 
+            model.UserName,
+            model.Password,
             lockoutOnFailure: true);
 
         if (result.Succeeded)
@@ -229,7 +229,7 @@ MIT License - See root LICENSE file for details.
 
 ---
 
-**Last Updated:** 2026-03-09  
-**Test Framework:** xUnit v3.2.2  
-**Target Framework:** .NET 11.0  
+**Last Updated:** 2026-03-09
+**Test Framework:** xUnit v3.2.2
+**Target Framework:** .NET 11.0
 **Language:** C# 15

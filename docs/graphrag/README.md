@@ -1,7 +1,7 @@
 # GraphRAG — Advanced Graph Analytics for SharpCoreDB
 
-**Status:** ✅ Production Ready — v2.1.0 (`master`, net11.0 / C# 15)  
-**Primary package:** `SharpCoreDB.Graph.Advanced`  
+**Status:** ✅ Production Ready — v2.1.0 (`master`, net11.0 / C# 15)
+**Primary package:** `SharpCoreDB.Graph.Advanced`
 **Companion packages:** `SharpCoreDB.Graph`, `SharpCoreDB.VectorSearch`
 
 ---
