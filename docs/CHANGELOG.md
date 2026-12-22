@@ -29,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     SQLite's `table t has no column named c` instead of an `IndexOutOfRangeException`.
   - A correlated subquery's select list can read the enclosing row (`UPDATE t SET v = (SELECT v + u.w ...)`), and a
     quoted qualified wildcard (`SELECT "my table".* ...`) expands to the source's columns instead of one `*` column.
+  - Single-file storage keeps a REAL column's storage class across reopen: a whole-number double (`150.0`) was read
+    back as Int32 through the JSON row path, so `typeof(r)` answered `integer` while directory storage answered
+    `real` (the storage bug CastleSoft reported alongside PR #867).
 - **PostgreSQL wire: what a database tool sends before and around its queries.** Found running DB Deck
   (Passenger's database tool), which opens the server as PostgreSQL, against it; pgAdmin and DBeaver send the same.
   - `SET`, `SHOW`, `RESET` and `DISCARD` are answered by the endpoint (`PgWireSessionSettings`). A setting the

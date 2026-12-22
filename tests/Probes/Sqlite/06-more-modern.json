@@ -96,6 +96,15 @@
     "query": "SELECT \"my table\".*, u.x FROM \"my table\" JOIN u ON u.a = \"my table\".\"a b\""
   },
   {
+    "name": "real_whole_number_after_reopen",
+    "reopen": true,
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, r REAL)",
+      "INSERT INTO t VALUES (1, 150.0), (2, 0.0), (3, 1.5)"
+    ],
+    "query": "SELECT id, r, typeof(r) FROM t ORDER BY id"
+  },
+  {
     "name": "pragma_foreign_key_list_direct",
     "setup": [
       "CREATE TABLE p(id INTEGER PRIMARY KEY)",
