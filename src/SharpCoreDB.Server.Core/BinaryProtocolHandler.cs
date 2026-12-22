@@ -93,6 +93,17 @@ public sealed class BinaryProtocolHandler(
 
             transaction = new PgWireTransaction(session);
 
+            // The settings the startup packet gives (options='-c default_transaction_read_only=on' …), as PostgreSQL
+            // applies them before the connection is ready; one the server cannot honour ends the connection, as there.
+            if (transaction.Settings.ApplyStartup(startupMessage.Parameters, session.UserName ?? startupMessage.User) is { } refused)
+            {
+                await writer.WriteFatalErrorResponseAsync(refused.ErrorCode!, refused.ErrorMessage!, cancellationToken);
+                return;
+            }
+
+            await writer.WriteParameterStatusAsync(
+                "default_transaction_read_only", transaction.Settings.ReadOnly ? "on" : "off", cancellationToken);
+
             // Send ready for query
             await writer.WriteReadyForQueryAsync('I', cancellationToken); // 'I' = idle
 
@@ -568,7 +579,7 @@ public sealed class BinaryProtocolHandler(
     /// </summary>
     /// <returns><c>true</c> when the statement completed.</returns>
     private static async Task<bool> RunTransactionCommandAsync(
-        PgTransactionCommand command, PgWireTransaction transaction, BinaryProtocolWriter writer, CancellationToken cancellationToken)
+        PgTransactionCommand command, string sql, PgWireTransaction transaction, BinaryProtocolWriter writer, CancellationToken cancellationToken)
     {
         switch (command)
         {
@@ -578,6 +589,7 @@ public sealed class BinaryProtocolHandler(
 
             case PgTransactionCommand.Begin:
                 transaction.BeginExplicit();
+                transaction.Settings.BeginTransaction(sql);
                 await writer.WriteCommandCompleteAsync("BEGIN", cancellationToken);
                 return true;
 
@@ -701,7 +713,7 @@ public sealed class BinaryProtocolHandler(
         var command = PgWireTransaction.Classify(statement);
         if (command != PgTransactionCommand.None)
         {
-            return await RunTransactionCommandAsync(command, transaction, writer, cancellationToken)
+            return await RunTransactionCommandAsync(command, statement, transaction, writer, cancellationToken)
                 ? StatementOutcome.Completed
                 : StatementOutcome.Failed;
         }
@@ -710,6 +722,12 @@ public sealed class BinaryProtocolHandler(
         {
             await writer.WriteErrorResponseAsync("25P02", AbortedTransactionMessage, cancellationToken);
             return StatementOutcome.Failed;
+        }
+
+        // SET, SHOW, RESET, DISCARD and EXPLAIN are answered here, and a write is refused in a read-only transaction.
+        if (await TryRunSessionStatementAsync(statement, session, transaction, writer, [], withDescription: true, cancellationToken) is { } ran)
+        {
+            return ran ? StatementOutcome.Completed : StatementOutcome.Failed;
         }
 
         // Intercept pg_catalog / information_schema queries before reaching the engine
@@ -727,12 +745,23 @@ public sealed class BinaryProtocolHandler(
 
         await using var connection = await session.DatabaseInstance.GetConnectionAsync(cancellationToken);
 
+        // The engine's names for what a PostgreSQL client writes: "public"."t" is t, and a locking clause is dropped,
+        // the statement then run as a write in a transaction, which locks the database for it.
+        statement = PgWireSql.Rewrite(statement, out var locksRows);
+
         try
         {
-            if (IsRowReturningStatement(statement))
+            var returning = PgWireSql.ReturnsRows(statement);
+            if (IsRowReturningStatement(statement) || returning)
             {
-                // Execute query, under the database's transaction gate
-                var result = await transaction.RunAsync(connection, write: false, () => connection.Database.ExecuteQuery(statement, []), cancellationToken);
+                if (returning && !await AllowWriteAsync(session, statement, writer, cancellationToken))
+                {
+                    return StatementOutcome.Failed;
+                }
+
+                // Execute query, under the database's transaction gate; a write that returns rows is still a write.
+                var write = returning || (locksRows && session.HasActiveTransaction);
+                var result = await transaction.RunAsync(connection, write, () => connection.Database.ExecuteQuery(statement, []), cancellationToken);
 
                 // Row-level policy: filter results by tenant discriminator
                 if (_rowLevelPolicyEngine is not null && result.Count > 0)
@@ -975,7 +1004,7 @@ public sealed class BinaryProtocolHandler(
         var command = PgWireTransaction.Classify(portal.Sql);
         if (command != PgTransactionCommand.None)
         {
-            _ = await RunTransactionCommandAsync(command, transaction, writer, cancellationToken);
+            _ = await RunTransactionCommandAsync(command, portal.Sql, transaction, writer, cancellationToken);
             return;
         }
 
@@ -1011,6 +1040,11 @@ public sealed class BinaryProtocolHandler(
             }
         }
 
+        if (await TryRunSessionStatementAsync(portal.Sql, session, transaction, writer, portal.ResultFormats, withDescription: false, cancellationToken) is not null)
+        {
+            return;
+        }
+
         // Intercept pg_catalog / information_schema queries via extended query protocol
         if (_pgCatalogService.TryHandleCatalogQuery(
                 portal.Sql,
@@ -1029,13 +1063,20 @@ public sealed class BinaryProtocolHandler(
 
         try
         {
-            var sql = portal.Sql.Trim();
+            var sql = PgWireSql.Rewrite(portal.Sql.Trim(), out var locksRows);
             var parameters = portal.Parameters ?? new Dictionary<string, object?>();
-            if (IsRowReturningStatement(sql))
+            var returning = PgWireSql.ReturnsRows(sql);
+            if (IsRowReturningStatement(sql) || returning)
             {
-                // A SELECT Describe already ran is not run again.
+                if (returning && !await AllowWriteAsync(session, sql, writer, cancellationToken))
+                {
+                    return;
+                }
+
+                // A SELECT Describe already ran is not run again; a write that returns rows is still a write.
+                var write = returning || (locksRows && session.HasActiveTransaction);
                 var result = describedRows
-                    ?? await transaction.RunAsync(connection, write: false, () => QueryPortal(session, connection.Database, sql, parameters), cancellationToken);
+                    ?? await transaction.RunAsync(connection, write, () => QueryPortal(session, connection.Database, sql, parameters), cancellationToken);
 
                 if (result.Count > 0)
                 {
@@ -1172,7 +1213,48 @@ public sealed class BinaryProtocolHandler(
             return;
         }
 
-        if (portal is not null && portal.Sql.Trim().StartsWith("SELECT", StringComparison.OrdinalIgnoreCase))
+        // SET, RESET and DISCARD answer no rows; SHOW and EXPLAIN one text column. Execute runs them.
+        if (portal is not null && (transaction.Settings.Describe(portal.Sql) ?? (PgExplain.IsExplain(portal.Sql) ? [PgExplain.Column] : null)) is { } sessionColumns)
+        {
+            if (sessionColumns.Count > 0)
+            {
+                await writer.WriteRowDescriptionAsync(CatalogFields([.. sessionColumns], formats), cancellationToken);
+            }
+            else
+            {
+                await writer.WriteNoDataAsync(cancellationToken);
+            }
+
+            return;
+        }
+
+        var describedLocks = false;
+        var describedSql = portal is null ? string.Empty : PgWireSql.Rewrite(portal.Sql.Trim(), out describedLocks);
+
+        // A write's RETURNING columns are described from its table, not by running it: Execute runs it, in its transaction.
+        if (portal is not null && PgWireSql.ReturnsRows(describedSql))
+        {
+            try
+            {
+                await using var connection = await session.DatabaseInstance.GetConnectionAsync(cancellationToken);
+                var fields = ReturningFields(describedSql, connection.Database, formats);
+                portal.StatementTypeOids = [.. fields.Select(static f => f.DataTypeId)];
+                if (fields.Length > 0)
+                {
+                    await writer.WriteRowDescriptionAsync(fields, cancellationToken);
+                    return;
+                }
+            }
+            catch (Exception ex) when (!IsClientDisconnect(ex))
+            {
+                _logger.LogDebug(ex, "Describing the RETURNING columns failed: {Sql}", describedSql);
+            }
+
+            await writer.WriteNoDataAsync(cancellationToken);
+            return;
+        }
+
+        if (portal is not null && IsDescribedByRunning(describedSql))
         {
             // A portal's columns come from running its SELECT, and it keeps the rows for its Execute, so it runs once. A
             // statement is not bound yet: run, it read every $n as NULL (a LIMIT $1 failed and answered NoData), so its
@@ -1190,14 +1272,14 @@ public sealed class BinaryProtocolHandler(
                         ? []
                         : await transaction.RunAsync(
                             connection,
-                            write: false,
-                            () => QueryPortal(session, connection.Database, portal.Sql.Trim(), portal.Parameters ?? new Dictionary<string, object?>()),
+                            write: describedLocks && session.HasActiveTransaction, // a locking SELECT locks here, where it runs
+                            () => QueryPortal(session, connection.Database, describedSql, portal.Parameters ?? new Dictionary<string, object?>()),
                             cancellationToken);
                     portal.DescribedRows = result;
                 }
 
                 // A SELECT matching no rows is still a result with columns, not NoData.
-                var fields = WithStatementTypes(ResultFields(portal.Sql.Trim(), connection.Database, result, formats), portal);
+                var fields = WithStatementTypes(ResultFields(describedSql, connection.Database, result, formats), portal);
                 if (kind == 'S')
                 {
                     portal.StatementTypeOids = [.. fields.Select(static f => f.DataTypeId)];
@@ -1403,6 +1485,163 @@ public sealed class BinaryProtocolHandler(
             row.TryGetValue(f.Name, out var value) ? value : null,
             f.DataTypeId,
             (short)f.FormatCode))];
+
+    /// <summary>
+    /// Runs the statements the endpoint answers itself, before the catalog and the engine: SET, SHOW, RESET and DISCARD
+    /// (<see cref="PgWireSessionSettings"/>) and EXPLAIN (<see cref="PgExplain"/>); and refuses, in a read-only
+    /// transaction, a statement that writes, with PostgreSQL's SQLSTATE 25006.
+    /// </summary>
+    /// <returns><see langword="null"/> when the engine is to run the statement; otherwise whether it completed, its
+    /// result or error already written.</returns>
+    private async Task<bool?> TryRunSessionStatementAsync(
+        string sql,
+        ClientSession session,
+        PgWireTransaction transaction,
+        BinaryProtocolWriter writer,
+        IReadOnlyList<short> formats,
+        bool withDescription,
+        CancellationToken cancellationToken)
+    {
+        var settings = transaction.Settings;
+        if (settings.TryRun(sql, transaction.InTransaction, transaction.InTransaction && !transaction.Implicit, out var outcome))
+        {
+            if (outcome.ErrorCode is not null)
+            {
+                await writer.WriteErrorResponseAsync(outcome.ErrorCode, outcome.ErrorMessage!, cancellationToken);
+                return false;
+            }
+
+            if (outcome.DiscardsAll && _preparedStatements.TryGetValue(session.SessionId.GetHashCode(), out var prepared))
+            {
+                prepared.Clear();
+            }
+
+            if (outcome.ColumnNames.Count > 0)
+            {
+                await WriteTextRowsAsync(writer, outcome.ColumnNames, outcome.Rows, formats, withDescription, cancellationToken);
+            }
+
+            await writer.WriteCommandCompleteAsync(outcome.Tag, cancellationToken);
+            foreach (var (name, value) in outcome.Reported)
+            {
+                await writer.WriteParameterStatusAsync(name, value, cancellationToken);
+            }
+
+            return true;
+        }
+
+        if (settings.ReadOnly && PgWireSql.WriteCommand(sql) is { } command)
+        {
+            await writer.WriteErrorResponseAsync("25006", $"cannot execute {command} in a read-only transaction", cancellationToken);
+            return false;
+        }
+
+        if (!PgExplain.IsExplain(sql))
+        {
+            return null;
+        }
+
+        try
+        {
+            await using var connection = await session.DatabaseInstance.GetConnectionAsync(cancellationToken);
+            var lines = await transaction.RunAsync(
+                connection,
+                write: false,
+                () => PgExplain.Explain(sql, explained => connection.Database.ExecuteQuery("EXPLAIN " + explained, [])),
+                cancellationToken);
+            await WriteTextRowsAsync(writer, [PgExplain.Column], [.. lines.Select(static l => new string?[] { l })], formats, withDescription, cancellationToken);
+            await writer.WriteCommandCompleteAsync("EXPLAIN", cancellationToken);
+            return true;
+        }
+        catch (NotSupportedException ex)
+        {
+            await writer.WriteErrorResponseAsync("0A000", ex.Message, cancellationToken);
+            return false;
+        }
+        catch (Exception ex) when (!IsClientDisconnect(ex))
+        {
+            await writer.WriteErrorResponseAsync(ErrorCode(ex), ex.Message, cancellationToken);
+            return false;
+        }
+    }
+
+    /// <summary>Writes rows of text columns, with their RowDescription when <paramref name="withDescription"/> (a simple query's).</summary>
+    private static async Task WriteTextRowsAsync(
+        BinaryProtocolWriter writer,
+        IReadOnlyList<string> columns,
+        IReadOnlyList<string?[]> rows,
+        IReadOnlyList<short> formats,
+        bool withDescription,
+        CancellationToken cancellationToken)
+    {
+        var fields = CatalogFields([.. columns], formats);
+        if (withDescription)
+        {
+            await writer.WriteRowDescriptionAsync(fields, cancellationToken);
+        }
+
+        foreach (var row in rows)
+        {
+            var values = new Dictionary<string, string?>(StringComparer.Ordinal);
+            for (var i = 0; i < columns.Count; i++)
+            {
+                values[columns[i]] = i < row.Length ? row[i] : null;
+            }
+
+            await writer.WriteDataRowAsync(RowCells(values, fields), cancellationToken);
+        }
+    }
+
+    /// <summary>Applies the row-level write policy to a write that returns rows, writing its denial; <c>true</c> when allowed.</summary>
+    private async Task<bool> AllowWriteAsync(ClientSession session, string sql, BinaryProtocolWriter writer, CancellationToken cancellationToken)
+    {
+        if (_rowLevelPolicyEngine is null)
+        {
+            return true;
+        }
+
+        var decision = _rowLevelPolicyEngine.ValidateWriteStatement(session.DatabaseInstance.Configuration.Name, sql, session.TenantId);
+        if (decision.IsAllowed)
+        {
+            return true;
+        }
+
+        await writer.WriteErrorResponseAsync("42501", decision.DenialReason ?? "Row-level policy denied the write.", cancellationToken);
+        return false;
+    }
+
+    /// <summary>
+    /// The fields of a write's RETURNING list, resolved from its table's schema as the same list selected from the
+    /// table would be: Describe reports them without running the write.
+    /// </summary>
+    private static FieldDescription[] ReturningFields(string sql, SharpCoreDB.Interfaces.IDatabase database, IReadOnlyList<short> formats)
+    {
+        var tokens = PgWireSql.Significant(sql);
+        var nameAt = tokens[0].Is(sql, "UPDATE") ? 1 : 2;
+        if (nameAt < tokens.Count && tokens[nameAt].Is(sql, "ONLY"))
+        {
+            nameAt++;
+        }
+
+        var returning = tokens.FindLastIndex(t => t.Is(sql, "RETURNING"));
+        if (nameAt >= tokens.Count || returning < 0 || returning + 1 >= tokens.Count)
+        {
+            return [];
+        }
+
+        var list = sql[tokens[returning + 1].Start..].Trim().TrimEnd(';');
+        var select = $"SELECT {list} FROM {tokens[nameAt].Text(sql)}";
+        return [.. QueryResultColumns.Resolve(select, database, []).Select((column, idx) =>
+            Field(column.Name, idx, GetPostgreSqlTypeId(Type.GetType("System." + column.ClrType) ?? typeof(string)), formats))];
+    }
+
+    /// <summary>
+    /// Whether Describe learns a statement's columns by running it: a SELECT, or a WITH that only reads. Execute sends a
+    /// WITH's rows, so a Describe that answered NoData for it left the client reading rows it was not told of.
+    /// </summary>
+    private static bool IsDescribedByRunning(string sql) =>
+        sql.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase)
+        || (sql.StartsWith("WITH", StringComparison.OrdinalIgnoreCase) && PgWireSql.WriteCommand(sql) is null);
 
     private static bool IsRowReturningStatement(string sql)
     {

@@ -35,7 +35,9 @@ public sealed class NpgsqlTypeLoadingTests : IAsyncLifetime
         Assert.Equal("b", int4["typtype"]);
         Assert.Equal("f", int4["typnotnull"]);
         Assert.Null(int4["elemtypoid"]);
-        Assert.All(rows, static r => Assert.Equal("b", r["typtype"]));
+        // Every type is a base type but unknown, the pseudo-type Npgsql sends a parameter in for the server to type.
+        Assert.All(rows, static r => Assert.Equal(Equals(r["typname"], "unknown") ? "p" : "b", r["typtype"]));
+        Assert.Equal("705", Assert.Single(rows, static r => Equals(r["typname"], "unknown"))["oid"]);
     }
 
     [Theory]

@@ -54,6 +54,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         "pg_catalog.pg_am",
         "pg_catalog.pg_roles",
         "pg_catalog.pg_user",
+        "pg_catalog.pg_database",
         "pg_tables",
         "pg_class",
         "pg_attribute",
@@ -69,6 +70,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         "pg_sequence",
         "pg_roles",
         "pg_user",
+        "pg_database",
     };
 
     // Scalar function / expression patterns
@@ -96,6 +98,12 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
 
     private static readonly Regex TableSchemaWherePattern =
         new(@"table_schema\s*=\s*'([^']+)'", RegexOptions.IgnoreCase | RegexOptions.Compiled, System.TimeSpan.FromSeconds(1));
+
+    private static readonly Regex DatabaseNameWherePattern =
+        new(@"datname\s*=\s*'([^']+)'", RegexOptions.IgnoreCase | RegexOptions.Compiled, System.TimeSpan.FromSeconds(1));
+
+    private static readonly Regex SelectListPattern =
+        new(@"^\s*select\s+(?!distinct\b)(.+?)\s+from\s", RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.Singleline, System.TimeSpan.FromSeconds(1));
 
     private static readonly Regex SchemaNameWherePattern =
         new(@"schemaname\s*=\s*'([^']+)'", RegexOptions.IgnoreCase | RegexOptions.Compiled, System.TimeSpan.FromSeconds(1));
@@ -187,6 +195,9 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
             var s when s.EndsWith("pg_roles", StringComparison.OrdinalIgnoreCase)
                     || s.EndsWith("pg_user", StringComparison.OrdinalIgnoreCase)
                 => HandlePgRoles(userName, out rows, out columns),
+
+            var s when s.EndsWith("pg_database", StringComparison.OrdinalIgnoreCase)
+                => HandlePgDatabase(normalized, databaseName, out rows, out columns),
 
             var s when s.EndsWith("pg_am", StringComparison.OrdinalIgnoreCase)
                 => HandlePgAm(out rows, out columns),
@@ -675,6 +686,82 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         return true;
     }
 
+    /// <summary>
+    /// <c>pg_database</c>: the session's own database, the only one a connection reaches (a tenant sees no other), in
+    /// the columns the query selects when it selects plain columns, as DB Deck's and pgAdmin's database lists do
+    /// (<c>SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn</c>). The query was refused as a
+    /// missing table, so DB Deck could not open the connection at all.
+    /// </summary>
+    private static bool HandlePgDatabase(
+        string normalized,
+        string databaseName,
+        out List<Dictionary<string, object?>> rows,
+        out List<string> columns)
+    {
+        columns = ["oid", "datname", "datdba", "encoding", "datlocprovider", "datistemplate", "datallowconn",
+                   "datconnlimit", "datfrozenxid", "datminmxid", "dattablespace", "datcollate", "datctype",
+                   "daticulocale", "daticurules", "datcollversion", "datacl"];
+        var row = new Dictionary<string, object?>
+        {
+            ["oid"] = "16384",
+            ["datname"] = databaseName,
+            ["datdba"] = "10",
+            ["encoding"] = "6",
+            ["datlocprovider"] = "c",
+            ["datistemplate"] = "f",
+            ["datallowconn"] = "t",
+            ["datconnlimit"] = "-1",
+            ["datfrozenxid"] = "0",
+            ["datminmxid"] = "1",
+            ["dattablespace"] = "1663",
+            ["datcollate"] = "C",
+            ["datctype"] = "C",
+            ["daticulocale"] = null,
+            ["daticurules"] = null,
+            ["datcollversion"] = null,
+            ["datacl"] = null,
+        };
+
+        var named = DatabaseNameWherePattern.Match(normalized);
+        rows = named.Success && !string.Equals(named.Groups[1].Value, databaseName, StringComparison.OrdinalIgnoreCase) ? [] : [row];
+        if (SelectedColumns(normalized, columns) is { } selected)
+        {
+            columns = selected;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// The plain columns a single-catalog SELECT names (<c>SELECT datname, oid FROM …</c>), each one of
+    /// <paramref name="available"/>, optionally qualified; <see langword="null"/> for <c>*</c> or any expression.
+    /// </summary>
+    private static List<string>? SelectedColumns(string normalized, List<string> available)
+    {
+        var match = SelectListPattern.Match(normalized);
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        var selected = new List<string>();
+        foreach (var item in match.Groups[1].Value.Split(','))
+        {
+            var name = item.Trim();
+            var dot = name.LastIndexOf('.');
+            name = (dot >= 0 ? name[(dot + 1)..] : name).Trim('"');
+            var column = available.FirstOrDefault(c => c.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (column is null)
+            {
+                return null;
+            }
+
+            selected.Add(column);
+        }
+
+        return selected;
+    }
+
     private static bool HandlePgNamespace(
         out List<Dictionary<string, object?>> rows,
         out List<string> columns)
@@ -704,7 +791,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
                    "typdefaultbin", "typdefault", "typacl"];
 
         // Return the most common base types
-        rows = [.. BaseTypes.Select(static t => PgTypeRow(t.Oid, t.Name, "b", t.Category))];
+        rows = [.. BaseTypes.Select(static t => PgTypeRow(t.Oid, t.Name, TypType(t.Name), t.Category))];
 
         return true;
     }
@@ -728,7 +815,15 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         ("1700", "numeric",     "N"),
         ("114",  "json",        "U"),
         ("3802", "jsonb",       "U"),
+        ("705",  "unknown",     "X"),
     ];
+
+    /// <summary>
+    /// A type's <c>typtype</c>: <c>unknown</c> is a pseudo-type (<c>'p'</c>), every other a base type. Npgsql loads
+    /// <c>unknown</c> to send a parameter whose type the server is to infer (<c>NpgsqlDbType.Unknown</c>), as DB Deck
+    /// sends every value it saves; without it the parameter was refused before it reached the server.
+    /// </summary>
+    private static string TypType(string name) => name == "unknown" ? "p" : "b";
 
     // Npgsql's type loading on open (PostgresDatabaseInfo): three statements recognised by what they select. Each joins
     // several catalogs, so the catalog it names longest would otherwise answer it, in columns Npgsql does not read.
@@ -762,7 +857,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
                 ["nspname"] = "pg_catalog",
                 ["oid"] = t.Oid,
                 ["typname"] = t.Name,
-                ["typtype"] = "b",
+                ["typtype"] = TypType(t.Name),
                 ["typnotnull"] = "f",
                 ["elemtypoid"] = null,
             })];
