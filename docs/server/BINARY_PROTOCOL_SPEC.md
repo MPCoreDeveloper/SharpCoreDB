@@ -311,6 +311,47 @@ Query: 'Q'
 SQL: "SAVEPOINT name" / "RELEASE SAVEPOINT name" / "ROLLBACK TO SAVEPOINT name"
 ```
 
+Savepoints are refused (SQLSTATE 0A000).
+
+### 5. Read-only transactions
+
+`BEGIN READ ONLY`, `START TRANSACTION READ ONLY` and `SET TRANSACTION READ ONLY` hold the open transaction
+read-only; `default_transaction_read_only = on` (by `SET`, `SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY` or
+at connect with `options='-c default_transaction_read_only=on'`) holds every transaction that declares no mode. A
+statement that writes, `SELECT … FOR UPDATE` included, is then refused with SQLSTATE 25006
+(`cannot execute INSERT in a read-only transaction`).
+
+---
+
+## Session settings
+
+`SET`, `SHOW`, `RESET` and `DISCARD` are answered by the endpoint, per connection:
+
+- `SHOW name` answers one row in a column of that name; `SHOW ALL` lists every setting.
+- A setting the server keeps but does not act on (`search_path`, `statement_timeout`, `application_name`,
+  `extra_float_digits`, the planner's `enable_*` …) is stored and shown back. A name with a dot is a custom
+  setting, as in PostgreSQL.
+- A value the server cannot honour is refused with SQLSTATE 0A000: `standard_conforming_strings = off`, a
+  `client_encoding` other than UTF8, a `TimeZone` other than UTC, a `DateStyle` that is not ISO. The server's own
+  settings (`server_version`, `server_encoding`, `integer_datetimes` …) cannot be changed (55P02). An unknown name is
+  42704.
+- `SET LOCAL` lasts until the transaction ends; `DISCARD ALL` resets every setting and closes the connection's
+  prepared statements, and is refused inside a transaction block (25001).
+- A change to a reported setting (`application_name`, `client_encoding`, `DateStyle`, `TimeZone`,
+  `default_transaction_read_only`, `standard_conforming_strings` …) is sent as ParameterStatus.
+
+## Statements the endpoint reads before the engine
+
+- `public` names the schema every table is in: `"public"."t"` and `public.t` are `t`.
+- A row-locking clause (`FOR UPDATE`, `FOR NO KEY UPDATE`, `FOR SHARE`, `FOR KEY SHARE`, with `OF`, `NOWAIT` or
+  `SKIP LOCKED`) is removed; in a transaction the statement runs as a write, which takes the database's single
+  transaction gate — a stronger lock than a row lock.
+- `INSERT`, `UPDATE` and `DELETE` with `RETURNING` send their rows; Describe reads the columns from the table and
+  does not run the write.
+- `EXPLAIN [ ( FORMAT { TEXT | JSON } ) ] SELECT …` answers one `QUERY PLAN` column: a line per plan node, or one
+  JSON document in PostgreSQL's plan shape (`Node Type`, `Relation Name`, `Filter`, `Sort Key`, `Plans`).
+  `ANALYZE` and the YAML and XML formats are refused (0A000).
+
 ---
 
 ## SharpCoreDB Extensions

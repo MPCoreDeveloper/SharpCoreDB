@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **PostgreSQL wire: what a database tool sends before and around its queries.** Found running DB Deck
+  (Passenger's database tool), which opens the server as PostgreSQL, against it; pgAdmin and DBeaver send the same.
+  - `SET`, `SHOW`, `RESET` and `DISCARD` are answered by the endpoint (`PgWireSessionSettings`). A setting the
+    server has no use for (`search_path`, `statement_timeout`, `application_name`, the planner's) is kept and shown
+    back. A value it cannot honour (`standard_conforming_strings = off`, a client encoding other than UTF8, a time
+    zone other than UTC) is refused with SQLSTATE 0A000 rather than accepted and ignored; an unknown setting is
+    42704. Settings given at connect (`options='-c name=value'`) are applied as PostgreSQL applies them, and the
+    reported ones are sent as ParameterStatus when they change. All of these were "Unsupported SQL statement".
+  - Read-only connections and transactions: `default_transaction_read_only` (also at connect),
+    `SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY`, `SET TRANSACTION READ ONLY` and `BEGIN READ ONLY` make
+    the connection refuse writes with PostgreSQL's 25006 ("cannot execute INSERT in a read-only transaction").
+    They were accepted and ignored, so a read-only connection could write. DB Deck holds its read-only
+    connections, including the one it gives AI agents, by exactly these.
+  - `EXPLAIN` answers in PostgreSQL's `QUERY PLAN` column, as text or (`FORMAT JSON`) as PostgreSQL's JSON plan,
+    built from the engine's own plan. `ANALYZE` and the YAML and XML formats are refused (0A000).
+  - `pg_database` lists the session's database, in the columns the query selects.
+- **Server: `BindAddress` now binds gRPC and the HTTPS API too.** They listened on every interface whatever it said,
+  so a server bound to `127.0.0.1` was still reachable from the network; only the PostgreSQL-wire listener honoured
+  it.
+
+||||||| 936dad03
 - **SQLite's schema tables: `sqlite_master` as a real table, CREATE TABLE text, and the schema pragmas.**
   - `sqlite_master` / `sqlite_schema` is a table of `type, name, tbl_name, rootpage, sql` rows that any SELECT reads:
     a projection, WHERE, GROUP BY, `count(*)`, a subquery or a join. Both storages answered with a handler that read
@@ -645,6 +666,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **PostgreSQL wire: names, locks, parameters and results a client tool relies on.**
+  - `"public"."orders"` and `public.orders` name the table, as the catalog reports every table in `public`. They
+    were "no such table: public", so DB Deck could neither show a table's rows nor save an edit.
+  - `SELECT … FOR UPDATE` (and `FOR SHARE`, `NOWAIT`, `SKIP LOCKED`, `OF t`) returns its rows. The clause was read
+    into the WHERE clause and matched nothing, so an edit that locks its row first found it gone. In a transaction
+    the statement now runs as a write, which takes the database's transaction gate.
+  - `pg_type` carries `unknown` (OID 705). Without it Npgsql refused a parameter of `NpgsqlDbType.Unknown` before
+    it reached the server; DB Deck gives every value it saves that type, for the server to read as its column's.
+  - `INSERT`/`UPDATE`/`DELETE … RETURNING` returns its rows over the wire; it returned none. Its columns are
+    described from the table without running the write, which runs once, at Execute, in its transaction.
+  - A `WITH` query and `EXPLAIN` are described before their rows are sent. Describe answered NoData and Execute
+    then sent DataRows, so Npgsql dropped the connection.
+- **Opening a database in a folder that does not exist said another process held it.** The lock file could not be
+  created, which was reported as "already open by another process"; it is now a `DirectoryNotFoundException` that
+  names the folder.
+||||||| 936dad03
 - **A quoted name holding its own quote character was not read by the row paths.** CREATE TABLE stored `"a""b"` as
   `a"b`, but SELECT answered NULL, WHERE matched nothing, INSERT with a column list failed with an index error and
   UPDATE refused the column, on both storages: those paths trim a name's quotes and kept the doubled one. A name that

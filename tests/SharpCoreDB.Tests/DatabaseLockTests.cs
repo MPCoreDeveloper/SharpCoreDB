@@ -47,6 +47,17 @@ public sealed class DatabaseLockTests : IDisposable
     }
 
     [Fact]
+    public void SingleFile_InAFolderThatDoesNotExist_SaysSoRatherThanThatAnotherProcessHoldsIt()
+    {
+        var path = Path.Combine(_root, "no-such-folder", "app.scdb");
+
+        var error = Assert.Throws<DirectoryNotFoundException>(() => _factory.Create(path, "lock-password"));
+
+        Assert.Contains("does not exist", error.Message, StringComparison.Ordinal);
+        Assert.Contains(Path.Combine(_root, "no-such-folder"), error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void SingleFile_HeldByAnotherProcess_IsRefusedWithTheRemedyInTheMessage()
     {
         var path = Path.Combine(_root, "held.scdb");
