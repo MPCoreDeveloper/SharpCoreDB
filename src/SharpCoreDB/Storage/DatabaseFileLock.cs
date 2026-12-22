@@ -115,7 +115,14 @@ internal sealed class DatabaseFileLock : IDisposable
                     stream = new FileStream(lockPath, FileMode.Open, FileAccess.Read, FileShare.None, 1); // NOSONAR:S2083 - lock file beside the caller's own database, name sanitised by ForFile/ForDirectory
                 }
             }
-            catch (IOException ex)
+            catch (DirectoryNotFoundException ex)
+            {
+                // A missing folder is not a lock held elsewhere: it was reported as "already open by another process".
+                throw new DirectoryNotFoundException(
+                    $"The folder of the database '{databaseLabel}' does not exist: {Path.GetDirectoryName(lockPath)}. " +
+                    "Create it, or give a path in a folder that exists.", ex);
+            }
+            catch (IOException ex) when (ex is not FileNotFoundException)
             {
                 throw new DatabaseInUseException(
                     $"The database '{databaseLabel}' is already open by another process. SharpCoreDB gives one process " +

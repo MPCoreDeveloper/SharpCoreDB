@@ -53,6 +53,12 @@ internal sealed class PgWireTransaction(ClientSession session)
 
     private static readonly char[] Whitespace = [' ', '\t', '\r', '\n'];
 
+    /// <summary>Gets the connection's run-time settings and read-only state, which a transaction's end resets in part.</summary>
+    public PgWireSessionSettings Settings { get; } = new();
+
+    /// <summary>Gets a value indicating whether a transaction block is open, explicit or implicit.</summary>
+    public bool InTransaction => session.HasActiveTransaction;
+
     /// <summary>Gets a value indicating whether a statement failed in the open transaction.</summary>
     public bool Failed { get; private set; }
 
@@ -189,6 +195,7 @@ internal sealed class PgWireTransaction(ClientSession session)
             session.ActiveTransactionId = null;
             Failed = false;
             Implicit = false;
+            Settings.EndTransaction();
         }
 
         return committed;

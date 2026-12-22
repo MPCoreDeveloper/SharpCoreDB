@@ -106,7 +106,7 @@ builder.WebHost.ConfigureKestrel((context, options) =>
     // gRPC endpoint
     if (config.EnableGrpc)
     {
-        options.ListenAnyIP(config.GrpcPort, listenOptions =>
+        ListenOn(options, config.BindAddress, config.GrpcPort, listenOptions =>
         {
             listenOptions.Protocols = config.EnableGrpcHttp3
                 ? HttpProtocols.Http2 | HttpProtocols.Http3
@@ -118,7 +118,7 @@ builder.WebHost.ConfigureKestrel((context, options) =>
     // HTTPS API endpoint
     if (config.EnableHttpsApi)
     {
-        options.ListenAnyIP(config.HttpsApiPort, listenOptions =>
+        ListenOn(options, config.BindAddress, config.HttpsApiPort, listenOptions =>
         {
             listenOptions.Protocols = HttpProtocols.Http1AndHttp2;
             ConfigureHttpsEndpoint(listenOptions, config.Security);
@@ -716,6 +716,25 @@ static void InvokeProjectionExtension(Type extensionType, string methodName, par
     }
 
     _ = method.Invoke(null, args);
+}
+
+// Listens on the configured bind address, as the PostgreSQL-wire listener does: gRPC and the HTTPS API listened on
+// every interface whatever BindAddress said, so a server bound to 127.0.0.1 was still reachable from the network.
+static void ListenOn(KestrelServerOptions options, string bindAddress, int port, Action<ListenOptions> configure)
+{
+    var address = bindAddress?.Trim() ?? string.Empty;
+    if (address is "" or "*" or "0.0.0.0" or "+")
+    {
+        options.ListenAnyIP(port, configure);
+    }
+    else if (address.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+    {
+        options.ListenLocalhost(port, configure);
+    }
+    else
+    {
+        options.Listen(System.Net.IPAddress.Parse(address), port, configure);
+    }
 }
 
 static void ConfigureHttpsEndpoint(ListenOptions listenOptions, SecurityConfiguration security)
