@@ -6,6 +6,8 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using SharpCoreDB.Server.Core;
+using SharpCoreDB.Server.Core.Observability;
+using SharpCoreDB.Server.Core.Tenancy;
 
 namespace SharpCoreDB.Server.IntegrationTests;
 
@@ -53,30 +55,143 @@ public sealed class ServerDialectConfigurationTests : IAsyncDisposable
         var db = registry.GetDatabase("tdb")!.Database;
         db.ExecuteSQL("CREATE TABLE [t] ([id] INTEGER)");
         Assert.True(db.TryGetTable("t", out _));
+
+        var instance = registry.GetDatabase("tdb")!;
+        var defaultSession = new ClientSession(
+            "sess-default", instance, "tester", "local", DateTimeOffset.UtcNow, DatabaseRole.Reader, "default");
+        Assert.Equal(SqlDialectKind.TSql, defaultSession.Dialect);
+    }
+
+    [Theory]
+    [InlineData("native", SqlDialectKind.Native)]
+    [InlineData("SharpCoreDB", SqlDialectKind.Native)]
+    [InlineData("sharpcore", SqlDialectKind.Native)]
+    [InlineData("sqlite", SqlDialectKind.Sqlite)]
+    [InlineData("SQLITE3", SqlDialectKind.Sqlite)]
+    [InlineData("postgres", SqlDialectKind.Postgres)]
+    [InlineData("postgresql", SqlDialectKind.Postgres)]
+    [InlineData("pgsql", SqlDialectKind.Postgres)]
+    [InlineData("tsql", SqlDialectKind.TSql)]
+    [InlineData("sqlserver", SqlDialectKind.TSql)]
+    [InlineData("SQL Server", SqlDialectKind.TSql)]
+    [InlineData("mssql", SqlDialectKind.TSql)]
+    [InlineData("  TsQl  ", SqlDialectKind.TSql)]
+    public void SessionDialectSelection_Parse_AcceptsEveryAlias(string input, SqlDialectKind expected) =>
+        Assert.Equal(expected, SessionDialectSelection.Parse(input));
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("oracle")]
+    [InlineData("not-a-dialect")]
+    public void SessionDialectSelection_Parse_RejectsUnknownValues(string input)
+    {
+        var exception = Assert.ThrowsAny<ArgumentException>(() => SessionDialectSelection.Parse(input));
+        if (!string.IsNullOrWhiteSpace(input))
+        {
+            Assert.Contains(input, exception.Message);
+            Assert.Contains("Native", exception.Message);
+            Assert.Contains("TSql", exception.Message);
+        }
     }
 
     [Fact]
-    public void SessionDialectSelection_ParsesPropertiesAndStartupOptions()
+    public void SessionDialectSelection_Parse_RejectsNull()
     {
-        Assert.Equal(SqlDialectKind.TSql, SessionDialectSelection.Parse("sqlserver"));
-        Assert.Equal(SqlDialectKind.Postgres, SessionDialectSelection.Parse("postgresql"));
+        Assert.ThrowsAny<ArgumentException>(() => SessionDialectSelection.Parse(null!));
+    }
+
+    [Fact]
+    public void SessionDialectSelection_TryParse_HandlesValidInvalidAndMissingValues()
+    {
+        Assert.True(SessionDialectSelection.TryParse("tsql", out var parsed));
+        Assert.Equal(SqlDialectKind.TSql, parsed);
+        Assert.False(SessionDialectSelection.TryParse(null, out _));
+        Assert.False(SessionDialectSelection.TryParse("", out _));
+        Assert.False(SessionDialectSelection.TryParse("   ", out _));
+        Assert.False(SessionDialectSelection.TryParse("not-a-dialect", out _));
+    }
+
+    [Fact]
+    public void SessionDialectSelection_FromProperties_ReadsAllKeySpellings()
+    {
         Assert.Null(SessionDialectSelection.FromProperties(null));
-        var properties = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        Assert.Null(SessionDialectSelection.FromProperties([]));
+        Assert.Null(SessionDialectSelection.FromProperties(new Dictionary<string, string> { ["application_name"] = "tool" }));
+        Assert.Equal(SqlDialectKind.TSql, SessionDialectSelection.FromProperties(new Dictionary<string, string>
         {
             ["SQL_Dialect"] = "TSql",
-        };
-        Assert.Equal(SqlDialectKind.TSql, SessionDialectSelection.FromProperties(properties));
-        Assert.Equal(
-            SqlDialectKind.TSql,
-            SessionDialectSelection.FromStartupParameters(new Dictionary<string, string>
-            {
-                ["options"] = "-c dialect=TSql application_name=tool",
-            }));
+        }));
+        Assert.Equal(SqlDialectKind.Postgres, SessionDialectSelection.FromProperties(new Dictionary<string, string>
+        {
+            ["application_name"] = "tool",
+            ["dialect"] = "postgresql",
+        }));
+        Assert.Equal(SqlDialectKind.Sqlite, SessionDialectSelection.FromProperties(new Dictionary<string, string>
+        {
+            ["sqldialect"] = "sqlite3",
+        }));
+        Assert.ThrowsAny<ArgumentException>(() => SessionDialectSelection.FromProperties(new Dictionary<string, string>
+        {
+            ["dialect"] = "oracle",
+        }));
+    }
+
+    [Fact]
+    public void SessionDialectSelection_FromStartupParameters_ReadsDirectKeysAndOptions()
+    {
+        Assert.Null(SessionDialectSelection.FromStartupParameters(null));
+        Assert.Null(SessionDialectSelection.FromStartupParameters(new Dictionary<string, string>()));
         Assert.Null(SessionDialectSelection.FromStartupParameters(new Dictionary<string, string>
         {
             ["application_name"] = "tool",
         }));
-        Assert.False(SessionDialectSelection.TryParse("not-a-dialect", out _));
+        Assert.Equal(SqlDialectKind.TSql, SessionDialectSelection.FromStartupParameters(new Dictionary<string, string>
+        {
+            ["dialect"] = "TSql",
+        }));
+        Assert.Equal(SqlDialectKind.Postgres, SessionDialectSelection.FromStartupParameters(new Dictionary<string, string>
+        {
+            ["sql_dialect"] = "postgresql",
+        }));
+        Assert.Equal(SqlDialectKind.Sqlite, SessionDialectSelection.FromStartupParameters(new Dictionary<string, string>
+        {
+            ["sqldialect"] = "sqlite",
+        }));
+
+        Assert.Null(SessionDialectSelection.FromStartupParameters(new Dictionary<string, string> { ["options"] = "" }));
+        Assert.Null(SessionDialectSelection.FromStartupParameters(new Dictionary<string, string> { ["options"] = "   " }));
+        Assert.Null(SessionDialectSelection.FromStartupParameters(new Dictionary<string, string> { ["options"] = "application_name=tool" }));
+        Assert.Null(SessionDialectSelection.FromStartupParameters(new Dictionary<string, string> { ["options"] = "-c" }));
+        Assert.Null(SessionDialectSelection.FromStartupParameters(new Dictionary<string, string> { ["options"] = "-c only" }));
+        Assert.Equal(SqlDialectKind.TSql, SessionDialectSelection.FromStartupParameters(new Dictionary<string, string>
+        {
+            ["options"] = "-c dialect=TSql application_name=tool",
+        }));
+        Assert.Equal(SqlDialectKind.Postgres, SessionDialectSelection.FromStartupParameters(new Dictionary<string, string>
+        {
+            ["options"] = "--command dialect=postgresql",
+        }));
+        Assert.Equal(SqlDialectKind.Sqlite, SessionDialectSelection.FromStartupParameters(new Dictionary<string, string>
+        {
+            ["options"] = "--DIALECT=sqlite3",
+        }));
+        Assert.Equal(SqlDialectKind.Native, SessionDialectSelection.FromStartupParameters(new Dictionary<string, string>
+        {
+            ["options"] = "dialect=native",
+        }));
+        Assert.Equal(SqlDialectKind.TSql, SessionDialectSelection.FromStartupParameters(new Dictionary<string, string>
+        {
+            ["options"] = "-c application_name=tool dialect=tsql",
+        }));
+        Assert.ThrowsAny<ArgumentException>(() => SessionDialectSelection.FromStartupParameters(new Dictionary<string, string>
+        {
+            ["options"] = "-c dialect=oracle",
+        }));
+        Assert.ThrowsAny<ArgumentException>(() => SessionDialectSelection.FromStartupParameters(new Dictionary<string, string>
+        {
+            ["options"] = "--dialect=",
+        }));
     }
 
     [Fact]
@@ -105,26 +220,49 @@ public sealed class ServerDialectConfigurationTests : IAsyncDisposable
         Assert.ThrowsAny<Exception>(() => db.ExecuteQuery("SELECT GETDATE() AS g"));
     }
 
-    private DatabaseRegistry CreateRegistry(params DatabaseInstanceConfiguration[] databases)
+    [Fact]
+    public async Task SessionManager_CreateSession_UsesDatabaseDialectAndSessionOverride()
     {
-        var config = new ServerConfiguration
+        var config = CreateConfiguration(new DatabaseInstanceConfiguration
         {
-            ServerName = "DialectConfigTests",
-            BindAddress = "127.0.0.1",
-            GrpcPort = 0,
-            DefaultDatabase = databases.Length > 0 ? databases[0].Name : "master",
-            Databases = [.. databases],
-            SystemDatabases = new SystemDatabasesConfiguration { Enabled = false },
-            Security = new SecurityConfiguration
-            {
-                TlsCertificatePath = "dummy.pem",
-                TlsPrivateKeyPath = "dummy.key",
-                JwtSecretKey = "integration-test-secret-key-32chars!!",
-            },
-        };
+            Name = "smdb",
+            DatabasePath = Path.Combine(_tempRoot, "smdb"),
+            Dialect = SqlDialectKind.Native,
+        });
+        await using var registry = new DatabaseRegistry(Options.Create(config), NullLogger<DatabaseRegistry>.Instance);
+        await registry.InitializeAsync();
+        using var metrics = new MetricsCollector("dialect-config-tests");
+        var quota = new TenantQuotaEnforcementService(
+            Options.Create(config), metrics, NullLogger<TenantQuotaEnforcementService>.Instance);
+        var manager = new SessionManager(registry, quota, NullLogger<SessionManager>.Instance);
 
-        return new DatabaseRegistry(Options.Create(config), NullLogger<DatabaseRegistry>.Instance);
+        var overridden = await manager.CreateSessionAsync(
+            "smdb", "tester", "local", DatabaseRole.Admin, "default", dialect: SqlDialectKind.TSql);
+        Assert.Equal(SqlDialectKind.TSql, overridden.Dialect);
+
+        var defaulted = await manager.CreateSessionAsync(
+            "smdb", "tester", "local", DatabaseRole.Admin, "default");
+        Assert.Equal(SqlDialectKind.Native, defaulted.Dialect);
     }
+
+    private DatabaseRegistry CreateRegistry(params DatabaseInstanceConfiguration[] databases) =>
+        new(Options.Create(CreateConfiguration(databases)), NullLogger<DatabaseRegistry>.Instance);
+
+    private static ServerConfiguration CreateConfiguration(params DatabaseInstanceConfiguration[] databases) => new()
+    {
+        ServerName = "DialectConfigTests",
+        BindAddress = "127.0.0.1",
+        GrpcPort = 0,
+        DefaultDatabase = databases.Length > 0 ? databases[0].Name : "master",
+        Databases = [.. databases],
+        SystemDatabases = new SystemDatabasesConfiguration { Enabled = false },
+        Security = new SecurityConfiguration
+        {
+            TlsCertificatePath = "dummy.pem",
+            TlsPrivateKeyPath = "dummy.key",
+            JwtSecretKey = "integration-test-secret-key-32chars!!",
+        },
+    };
 
     public ValueTask DisposeAsync()
     {

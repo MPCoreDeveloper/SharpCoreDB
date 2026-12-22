@@ -204,6 +204,16 @@
       "timeout-minutes": 30
     },
     {
+      "name": "server-dialect-selection",
+      "tier": "pr",
+      "project": "SharpCoreDB.Server.Core.csproj",
+      "run-from": "tests/SharpCoreDB.Server.IntegrationTests",
+      "test-projects": ["SharpCoreDB.Server.IntegrationTests.csproj"],
+      "test-case-filter": "FullyQualifiedName~ServerDialectConfigurationTests",
+      "mutate": ["**/src/SharpCoreDB.Server.Core/SessionDialectSelection.cs"],
+      "timeout-minutes": 20
+    },
+    {
       "name": "server-transactions",
       "tier": "pr",
       "project": "SharpCoreDB.Server.Core.csproj",
@@ -267,6 +277,27 @@
         "**/src/SharpCoreDB/Planning/**/*.cs"
       ],
       "timeout-minutes": 60
+    },
+    {
+      "name": "engine-dialects",
+      "tier": "nightly",
+      "project": "SharpCoreDB.csproj",
+      "run-from": "tests/SharpCoreDB.Tests",
+      "test-projects": ["SharpCoreDB.Tests.csproj"],
+      "test-case-filter": "FullyQualifiedName~TsqlProfileTests|FullyQualifiedName~TsqlPhase4CompletionTests|FullyQualifiedName~PostgresProfileTests|FullyQualifiedName~PostgresPhase3Tests|FullyQualifiedName~DialectProfileTests|FullyQualifiedName~ProviderDialectSelectionTests|FullyQualifiedName~AnsiExpressionCompatTests",
+      "mutate": [
+        "**/src/SharpCoreDB/Services/DialectContext.cs",
+        "**/src/SharpCoreDB/Services/DialectProfile.cs",
+        "**/src/SharpCoreDB/Services/SqlIdentityClause.cs",
+        "**/src/SharpCoreDB/Services/SqlParser.TSql*.cs",
+        "**/src/SharpCoreDB/Services/TsqlBatchSplitter.cs",
+        "**/src/SharpCoreDB/Services/TsqlSqlFunctions.cs",
+        "**/src/SharpCoreDB/Services/SqlParser.Postgres*.cs",
+        "**/src/SharpCoreDB/Services/PostgresSqlFunctions.cs"
+      ],
+      "additional-timeout": 60000,
+      "concurrency": 4,
+      "timeout-minutes": 90
     },
     {
       "name": "engine-services",

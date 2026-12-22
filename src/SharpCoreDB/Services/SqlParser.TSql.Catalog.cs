@@ -181,6 +181,14 @@ public partial class SqlParser
                     "1 AS schema_id, 'dbo' AS schema_name, 'V' AS type, 'VIEW' AS type_desc, 0 AS is_ms_shipped");
                 objectId++;
             }
+
+            foreach (var procedure in GetRegisteredProcedures())
+            {
+                rows.Add(
+                    $"SELECT {ParameterBinder.FormatParameter(procedure.Name)} AS name, {objectId} AS object_id, " +
+                    "1 AS schema_id, 'dbo' AS schema_name, 'P' AS type, 'SQL_STORED_PROCEDURE' AS type_desc, 0 AS is_ms_shipped");
+                objectId++;
+            }
         }
 
         return rows.Count == 0

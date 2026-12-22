@@ -1971,9 +1971,16 @@ Suites on the build that carries these six (Windows, Release, `net11.0`): core *
     `ConnectRequest.ConnectionProperties["dialect"]`, binary startup parameter `dialect` or
     `options=-c dialect=TSql`, WebSocket auth `dialect`, or REST header `X-SharpCoreDB-Dialect` / `?dialect=`; T-SQL
     `@variables` are isolated per session id.
-  - Differential probes: `tests/Probes/Tsql/probes.json` (including `IDENTITY(10,5)` and `sys.views`) asserted by
-    `TsqlDifferentialProbeTests` and re-runnable against a disposable SQL Server container with
-    `scripts/run-tsql-probe.ps1`. Tests: `TsqlProfileTests` and `TsqlPhase4CompletionTests`.
+  - Differential probes: `tests/Probes/Tsql/probes.json` (11 cases, including `IDENTITY(10,5)` and `sys.views`)
+    asserted by `TsqlDifferentialProbeTests` and re-runnable against a disposable SQL Server container with
+    `scripts/run-tsql-probe.ps1`; the runner batches `CREATE VIEW/PROCEDURE/FUNCTION/TRIGGER` separately so SQL
+    Server accepts them. Tests: `TsqlProfileTests` and `TsqlPhase4CompletionTests`.
+  - Coverage/mutation hardening: new `engine-dialects` (nightly) and `server-dialect-selection` (pr) Stryker slices
+    cover the T-SQL/PostgreSQL services and the session dialect parser; tests now cover zero/descending identity
+    seeds and steps, `GO` repeat counts/comments/quotes, every `DATEADD`/`DATEDIFF` unit alias,
+    `CONVERT`/`@@ROWCOUNT`/variable errors, quoted catalog objects/procedures, comma `UPDATE/DELETE ... FROM`,
+    and all session-dialect aliases/startup options (including malformed input). `sys.objects` now also lists
+    procedures.
 - **Rowid follow-ups: cached virtual rowid max, `SELECT *` view projection, `pragma_table_info(...)` (issues #850–#852).**
   - `VirtualInteger` tables cache the highest virtual rowid (`_virtualRowIdMaxCache`) on both storage layouts so
     single-row INSERTs no longer scan the table; the cache advances on inserts (including explicit rowids), is

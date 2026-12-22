@@ -2559,7 +2559,14 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// <param name="lastUsed">The last value the sequence has used.</param>
     internal void ApplyAutoIncrementLastUsed(long lastUsed)
     {
-        if (lastUsed + _identityStep >= _nextId)
+        if (_identityStep >= 0)
+        {
+            if (lastUsed + _identityStep >= _nextId)
+            {
+                _nextId = lastUsed + _identityStep;
+            }
+        }
+        else if (lastUsed + _identityStep <= _nextId)
         {
             _nextId = lastUsed + _identityStep;
         }
@@ -2586,9 +2593,13 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 _ => (long?)null,
             };
 
-            if (numeric is { } lastUsed && lastUsed + _identityStep > _nextId)
+            if (numeric is { } lastUsed)
             {
-                _nextId = lastUsed + _identityStep;
+                long next = lastUsed + _identityStep;
+                if (_identityStep >= 0 ? next > _nextId : next < _nextId)
+                {
+                    _nextId = next;
+                }
             }
         }
     }

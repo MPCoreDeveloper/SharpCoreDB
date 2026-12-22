@@ -1787,8 +1787,11 @@ public partial class Table
                 if (AutoIncrementCounters.ContainsKey(i))
                     continue;
 
-                // Find max value in existing data; with no rows the counter starts one step before the seed.
-                long maxValue = long.MinValue;
+                // Find the furthest value in existing data in the sequence's direction; with no rows the counter
+                // starts one step before the seed.
+                bool descending = GetAutoIncrementStep(i) < 0;
+                long extreme = descending ? long.MaxValue : long.MinValue;
+                bool found = false;
                 try
                 {
                     var allRows = Select();  // Read all rows
@@ -1796,26 +1799,29 @@ public partial class Table
                     {
                         if (row.TryGetValue(Columns[i], out var val) && val != DBNull.Value && val is not null)
                         {
-                            long currentValue = val switch
+                            long? currentValue = val switch
                             {
                                 int intVal => intVal,
                                 long longVal => longVal,
-                                _ => long.MinValue
+                                _ => null
                             };
 
-                            if (currentValue > maxValue)
-                                maxValue = currentValue;
+                            if (currentValue is { } candidate && (descending ? candidate < extreme : candidate > extreme))
+                            {
+                                extreme = candidate;
+                                found = true;
+                            }
                         }
                     }
                 }
                 catch
                 {
-                    maxValue = long.MinValue;
+                    found = false;
                 }
 
-                long initialCounter = maxValue == long.MinValue
-                    ? GetAutoIncrementSeed(i) - GetAutoIncrementStep(i)
-                    : maxValue;
+                long initialCounter = found
+                    ? extreme
+                    : GetAutoIncrementSeed(i) - GetAutoIncrementStep(i);
                 AutoIncrementCounters[i] = initialCounter;
                 _autoIncrementCounters.TryAdd(i, initialCounter);
             }
@@ -1835,8 +1841,10 @@ public partial class Table
             return;
         }
 
-        long lastUsed = GetAutoIncrementLastUsed(columnIndex) ?? 0;
-        if (value <= lastUsed)
+        long step = GetAutoIncrementStep(columnIndex);
+        long lastUsed = GetAutoIncrementLastUsed(columnIndex) ?? (GetAutoIncrementSeed(columnIndex) - step);
+        bool beyond = step >= 0 ? value > lastUsed : value < lastUsed;
+        if (!beyond)
         {
             return;
         }
@@ -1891,13 +1899,18 @@ public partial class Table
     /// <param name="lastUsed">The last value the sequence has used.</param>
     internal void ApplyAutoIncrementLastUsed(int columnIndex, long lastUsed)
     {
-        if (AutoIncrementCounters.TryGetValue(columnIndex, out var persisted) && persisted > lastUsed)
+        long step = GetAutoIncrementStep(columnIndex);
+        if (AutoIncrementCounters.TryGetValue(columnIndex, out var persisted) &&
+            (step >= 0 ? persisted > lastUsed : persisted < lastUsed))
         {
             return;
         }
 
         this.AutoIncrementCounters[columnIndex] = lastUsed;
-        this._autoIncrementCounters.AddOrUpdate(columnIndex, lastUsed, (_, current) => Math.Max(current, lastUsed));
+        this._autoIncrementCounters.AddOrUpdate(
+            columnIndex,
+            lastUsed,
+            (_, current) => step >= 0 ? Math.Max(current, lastUsed) : Math.Min(current, lastUsed));
     }
 
     private static bool IsValidType(object value, DataType type)
