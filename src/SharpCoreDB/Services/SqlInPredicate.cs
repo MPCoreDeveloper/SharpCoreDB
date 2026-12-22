@@ -656,8 +656,9 @@ internal static class SqlInPredicate
             // A quoted literal is skipped as a whole. SqlLiteralScanner is the single quote definition: a
             // doubled quote is one quote and does not end the literal, and a backslash is data. The previous
             // form exited at the first quote it met (`inString = c != quote`), so 'it''s, ok' split mid-value
-            // — the SET-list half of known issue 7.
-            if (c is '\'' or '"')
+            // — the SET-list half of known issue 7. Inside brackets a quote is a character of the bracketed name
+            // ([a"b] is the column a"b), not the start of a literal.
+            if (c is '\'' or '"' && bracketDepth == 0)
             {
                 int closing = SqlLiteralScanner.FindClosingQuote(text, i, out _);
                 if (closing < 0)

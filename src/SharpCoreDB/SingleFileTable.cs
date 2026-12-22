@@ -3391,6 +3391,10 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             renamed._nextId = _nextId;
             renamed._isDirty = true;
 
+            // The key index is per instance: without a rebuild the renamed table answered every primary-key lookup
+            // (WHERE id = 1, FindByPrimaryKey, a foreign key check) with no row, while a scan still found them all.
+            renamed.RebuildPkIndex();
+
             foreach (var pair in _metadata)
             {
                 renamed._metadata[pair.Key] = pair.Value;

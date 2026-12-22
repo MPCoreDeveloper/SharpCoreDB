@@ -1699,8 +1699,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 // The shared reader takes every column of a composite key (FOREIGN KEY (x, y) REFERENCES p (a, b)); the
                 // regex this replaces matched one bare name per list, so a composite key was dropped without an error.
                 if (SqlForeignKeyClause.TryReadTableConstraint(
-                        trimmed, out var keyColumns, out var referencedTable, out var referencedColumns, out _) &&
-                    referencedColumns.Count > 0)
+                        trimmed, out var keyColumns, out var referencedTable, out var referencedColumns, out _))
                 {
                     foreach (var keyColumn in keyColumns)
                     {
@@ -1711,7 +1710,15 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                     }
 
                     var tableForeignKey = new ForeignKeyConstraint { ReferencedTable = referencedTable };
-                    tableForeignKey.SetColumns(keyColumns, referencedColumns);
+                    if (referencedColumns.Count == 0)
+                    {
+                        tableForeignKey.SetColumnsReferencingPrimaryKey(keyColumns); // `REFERENCES p`: the parent's key
+                    }
+                    else
+                    {
+                        tableForeignKey.SetColumns(keyColumns, referencedColumns);
+                    }
+
                     ApplyReferentialActions(trimmed, tableForeignKey);
                     foreignKeys.Add(tableForeignKey);
                 }
@@ -1807,12 +1814,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             if (fkIndex >= 0)
             {
                 var fkPart = definition.Substring(fkIndex);
-                if (SqlForeignKeyClause.TryReadReferences(fkPart, 0, out var referencedTable, out var referencedColumns, out _) &&
-                    referencedColumns.Count > 0)
+                if (SqlForeignKeyClause.TryReadReferences(fkPart, 0, out var referencedTable, out var referencedColumns, out _))
                 {
                     // A column-level key is one column, so it references one column (SQLite: "foreign key on x should
-                    // reference only one column of table p").
-                    if (referencedColumns.Count != 1)
+                    // reference only one column of table p"), or none — `REFERENCES p` references p's primary key.
+                    if (referencedColumns.Count > 1)
                     {
                         throw new InvalidOperationException(
                             $"foreign key on {colName} should reference only one column of table {referencedTable}");
@@ -1822,7 +1828,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                     {
                         ColumnName = colName,
                         ReferencedTable = referencedTable,
-                        ReferencedColumn = referencedColumns[0]
+                        ReferencedColumn = referencedColumns.Count == 1 ? referencedColumns[0] : string.Empty
                     };
 
                     ApplyReferentialActions(trimmed, columnForeignKey);
@@ -2568,6 +2574,12 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                     tblToRename.Name = newName;
                     _tables[newName] = tblToRename;
                 }
+
+                // The children's foreign keys follow the parent to its new name, and are saved with their tables.
+                foreach (var child in ForeignKeyRenames.TableRenamed(_tables.Values, oldName, newName))
+                {
+                    PersistTableCatalog(child.Name, child);
+                }
             }
             return;
         }
@@ -2587,6 +2599,12 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 if (tbl is SingleFileTable singleFile)
                 {
                     PersistSingleFileSchema(singleFile);
+                }
+
+                // The table's own foreign keys and the keys that reference the column follow it, saved with their tables.
+                foreach (var changed in ForeignKeyRenames.ColumnRenamed(_tables.Values, tbl, tableName, oldCol, newCol))
+                {
+                    PersistTableCatalog(changed.Name, changed);
                 }
             }
             return;

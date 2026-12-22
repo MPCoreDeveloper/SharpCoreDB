@@ -624,6 +624,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A quoted name holding its own quote character was not read by the row paths.** CREATE TABLE stored `"a""b"` as
+  `a"b`, but SELECT answered NULL, WHERE matched nothing, INSERT with a column list failed with an index error and
+  UPDATE refused the column, on both storages: those paths trim a name's quotes and kept the doubled one. A name that
+  holds a doubled quote and names a table or column is now rewritten once to its bracketed form (`[a"b]`) before the
+  statement runs, the scalar-expression reader collapses a doubled quote, and the select-list splitter reads a quote
+  inside brackets as part of the name.
+- **`REFERENCES p` with no column list** was refused by directory storage ("Invalid REFERENCES format") and dropped by
+  single-file storage. It now references the parent's primary key, resolved when the key is checked, as SQLite does;
+  a parent without one is SQLite's "foreign key mismatch".
+- **Foreign keys did not follow `ALTER TABLE … RENAME`.** Renaming a parent table or column left the children's keys
+  naming the old one, so the key stopped being checked (or refused every row) and CASCADE no longer reached the
+  children; renaming a child's key column on directory storage left the key on the old name. RENAME TO and RENAME
+  COLUMN now update every key that points at the table or column, on both storages, and the change is saved.
+- **A single-file table answered no primary-key lookup after RENAME TO.** `SELECT … WHERE id = 1` (and every foreign
+  key check against it) found no row while a scan found them all: the renamed table did not rebuild its key index.
 - **Single-file CREATE TABLE cut a quoted column name at its first space.** `"a b" INT` made a column called `a`
   (the rest read as its type), so every statement naming `"a b"` missed it or failed. The name is now read as one
   identifier token, as directory storage reads it.

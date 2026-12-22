@@ -1603,13 +1603,34 @@ internal static class SqlScalarExpression
             char close = open switch { '[' => ']', '"' => '"', '`' => '`', _ => '\0' };
             if (close != '\0')
             {
-                int end = text.IndexOf(close, _pos + 1);
-                if (end < 0)
+                // A doubled closing quote inside a quoted name is one quote of the name ("a""b" is a"b, `a``b` is a`b);
+                // brackets have no escape. Ending at the first closer read "a""b" as a and then failed on the rest.
+                int end = _pos + 1;
+                bool doubled = false;
+                while (true)
                 {
-                    throw new ParseFailure();
+                    end = text.IndexOf(close, end);
+                    if (end < 0)
+                    {
+                        throw new ParseFailure();
+                    }
+
+                    if (close != ']' && end + 1 < text.Length && text[end + 1] == close)
+                    {
+                        doubled = true;
+                        end += 2;
+                        continue;
+                    }
+
+                    break;
                 }
 
                 var name = text[(_pos + 1)..end];
+                if (doubled)
+                {
+                    name = name.Replace(new string(close, 2), close.ToString(), StringComparison.Ordinal);
+                }
+
                 _pos = end + 1;
                 return (name, open == '"');
             }

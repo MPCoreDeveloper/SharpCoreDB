@@ -1319,7 +1319,10 @@ public partial class SqlParser
                 throw new InvalidOperationException(
                     $"File rename appeared to succeed but target file '{newFile}' does not exist");
             }
-            
+
+            // The children's foreign keys follow the parent to its new name, as SQLite rewrites them.
+            ForeignKeyRenames.TableRenamed(this.tables.Values, tableName, newName);
+
             wal?.Log(sql);
         }
         else if (TryReadAddColumn(alterText, alterCursor, out int afterAddColumn))
@@ -1371,6 +1374,9 @@ public partial class SqlParser
         {
             // ALTER TABLE t RENAME COLUMN old TO new
             table.RenameColumn(oldCol, newCol);
+
+            // The table's own foreign keys and the keys that reference the column follow it to its new name.
+            ForeignKeyRenames.ColumnRenamed(this.tables.Values, table, tableName, oldCol, newCol);
 
             wal?.Log(sql);
         }
@@ -1753,11 +1759,6 @@ public partial class SqlParser
             throw new InvalidOperationException($"Invalid FOREIGN KEY definition: {fkDef}");
         }
 
-        if (referencedColumns.Count == 0)
-        {
-            throw new InvalidOperationException($"Invalid REFERENCES format: {fkDef}");
-        }
-
         // Parse ON DELETE and ON UPDATE actions
         var onDelete = FkAction.Restrict; // Default
         var onUpdate = FkAction.Restrict; // Default
@@ -1795,7 +1796,16 @@ public partial class SqlParser
             OnDelete = onDelete,
             OnUpdate = onUpdate
         };
-        foreignKey.SetColumns(columns, referencedColumns);
+        // `REFERENCES p` with no column list references the parent's primary key, resolved when the key is checked.
+        if (referencedColumns.Count == 0)
+        {
+            foreignKey.SetColumnsReferencingPrimaryKey(columns);
+        }
+        else
+        {
+            foreignKey.SetColumns(columns, referencedColumns);
+        }
+
         return foreignKey;
     }
 

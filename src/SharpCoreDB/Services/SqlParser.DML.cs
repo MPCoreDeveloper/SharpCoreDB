@@ -297,6 +297,7 @@ public partial class SqlParser
 
         RewriteInTable(ref sql, ref parts);
         RewritePostfixNullTests(ref sql, ref parts);
+        RewriteDoubledQuoteNames(ref sql, ref parts);
         RewriteSchemaSources(ref sql, ref parts, null);
         ResolveRowIdNames(ref sql, ref parts);
         _readsHiddenColumns = MentionsHiddenColumn(sql);
@@ -564,6 +565,7 @@ public partial class SqlParser
         // than the table declares is that column (SqlParser.ColumnNameCase), and x ISNULL is x IS NULL
         // (SqlParser.PostfixNull), as in SQLite.
         RewritePostfixNullTests(ref sql, ref parts);
+        RewriteDoubledQuoteNames(ref sql, ref parts);
         ResolveRowIdNames(ref sql, ref parts);
         _readsHiddenColumns = MentionsHiddenColumn(sql);
         ResolveWhereAliases(ref sql, ref parts);
