@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Composite foreign keys, and SQLite's `ALTER TABLE … ADD` forms.** `FOREIGN KEY (x, y) REFERENCES p (a, b)` is
+  read on both storages — directory storage refused it ("Invalid FOREIGN KEY column reference: (x,") and single-file
+  storage dropped it without an error — and enforced over all its columns: INSERT and UPDATE of the child check the
+  whole key, and DELETE and UPDATE of the parent apply CASCADE, SET NULL or refusal to every key column. A NULL in any
+  key column references nothing, as in SQLite. `ForeignKeyConstraint` gains `ColumnNames` / `ReferencedColumnNames`
+  (written only for a composite key, so single-column metadata is unchanged), `KeyColumns`, `ReferencedKeyColumns`
+  and `SetColumns`; `ConstraintDescriptor` gains `ReferencedColumns`, and information_schema, the DDL generator and the
+  server's schema report every referenced column. A key column that is not a column of the table is refused, as
+  SQLite refuses it. `ALTER TABLE t ADD c INTEGER` (no COLUMN keyword) and `ADD c` (no type) work on both storages.
+  Pinned by `SqliteDdlCompatibilityTests`: 62 SQLite 3.53 scripts on both storages plus reopen checks; 58 of its 128
+  cases fail before.
+
 - **Dialect-profile foundation (issue #839, spec 010 Phase 2).**
   - `SqlDialectKind` (`Native`, `Sqlite`, `Postgres`, `TSql`) and `Services.DialectProfile` (`For`,
     `EnsureImplemented`, `SupportsSqliteRowIdNames`, `ImpliesSqliteIntegerAffinity`, `IsImplemented`).
@@ -589,6 +601,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both storages (NULL cases included) and proves the index engages (`AutoIndexLookups`, the inner table read once).
 
 ### Fixed
+
+- **Single-file CREATE TABLE cut a quoted column name at its first space.** `"a b" INT` made a column called `a`
+  (the rest read as its type), so every statement naming `"a b"` missed it or failed. The name is now read as one
+  identifier token, as directory storage reads it.
+- **An UPDATE that set a column to NULL wrote over the next column** on a directory table without a primary key:
+  `UPDATE t SET x = NULL, y = 6` read `y` back as 16777216, and a following read could fail with "Buffer too small".
+  The in-place patch took a fixed-size column to be its full width even when it held NULL, which is one byte; it now
+  reads every offset from the row and patches in place only when the field keeps its size.
+- **Single-file storage lost every foreign key on reopen.** They are now kept in the catalog block beside the table's
+  UNIQUE lists and CHECK expressions.
+- **Single-file storage dropped a table that another table's foreign key references**; it is refused now, as directory
+  storage refuses it.
+- **`ALTER TABLE … ADD COLUMN` accepted a column name already in use**: always on single-file storage, and on
+  directory storage when only the case differed. It is refused now, as SQLite answers "duplicate column name".
 
 - **Whole-file batch snapshot no longer relies on `ArrayPool.Shared` retention across a Gen2 GC.**
   `ArrayPool<byte>.Shared` trims its buckets on a Gen2 collection, so the warm-up snapshot buffer was dropped by the

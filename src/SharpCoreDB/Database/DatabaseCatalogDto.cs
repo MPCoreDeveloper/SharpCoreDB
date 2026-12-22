@@ -100,6 +100,16 @@ public sealed class DatabaseCatalogDto
 
     /// <summary>Gets or sets the identity/auto-increment steps per table, keyed by table name.</summary>
     public Dictionary<string, List<long>>? TableIdentitySteps { get; set; }
+
+    /// <summary>
+    /// Gets or sets the declared foreign keys per table, keyed by table name.
+    /// <para>
+    /// The single-file table directory has no slot for a foreign key, so a reopened table lost every one: the key was
+    /// enforced for the session that created it and for no other, and a child row could then reference a parent that
+    /// does not exist. Directory storage keeps them in its table metadata; this is the single-file twin.
+    /// </para>
+    /// </summary>
+    public Dictionary<string, List<SharpCoreDB.DataStructures.ForeignKeyConstraint>>? TableForeignKeys { get; set; }
 }
 
 /// <summary>

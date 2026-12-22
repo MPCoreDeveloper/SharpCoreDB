@@ -136,7 +136,7 @@ public partial class SqlParser
                     row["column_name"] = constraint.Columns[i];
                     row["ordinal_position"] = i + 1;
                     row["position_in_unique_constraint"] = constraint.Kind == ConstraintKind.ForeignKey
-                        ? ReferencedKeyPosition(constraints, constraint) ?? null!
+                        ? ReferencedKeyPosition(constraints, constraint, i) ?? null!
                         : null!;
                     rows.Add(row);
                 }
@@ -237,9 +237,13 @@ public partial class SqlParser
     }
 
     /// <summary>The column's 1-based position in the referenced table's declared key, or null when unknown.</summary>
-    private static int? ReferencedKeyPosition(ConstraintCatalog catalog, ConstraintDescriptor constraint)
+    private static int? ReferencedKeyPosition(ConstraintCatalog catalog, ConstraintDescriptor constraint, int keyIndex)
     {
-        if (constraint.ReferencedTable is null || constraint.ReferencedColumn is null)
+        // A composite key pairs its columns by position: the column at keyIndex references ReferencedColumns[keyIndex].
+        var referencedColumn = keyIndex < constraint.ReferencedColumns.Count
+            ? constraint.ReferencedColumns[keyIndex]
+            : constraint.ReferencedColumn;
+        if (constraint.ReferencedTable is null || referencedColumn is null)
         {
             return null;
         }
@@ -251,7 +255,7 @@ public partial class SqlParser
 
         for (int i = 0; i < referenced.PrimaryKeyColumns.Count; i++)
         {
-            if (referenced.PrimaryKeyColumns[i].Equals(constraint.ReferencedColumn, StringComparison.OrdinalIgnoreCase))
+            if (referenced.PrimaryKeyColumns[i].Equals(referencedColumn, StringComparison.OrdinalIgnoreCase))
             {
                 return i + 1;
             }
