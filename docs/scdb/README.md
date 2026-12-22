@@ -106,7 +106,7 @@ public readonly struct ScdbFileHeader
     public readonly ushort PageSize;
     public readonly unsafe fixed byte Nonce[12];
     public readonly unsafe fixed byte Reserved[240];
-    
+
     // Zero-allocation parsing
     public static ScdbFileHeader Parse(ReadOnlySpan<byte> data)
     {

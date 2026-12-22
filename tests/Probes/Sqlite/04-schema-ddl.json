@@ -1,0 +1,137 @@
+[
+  {
+    "name": "sqlite_master_tables_and_views",
+    "setup": [
+      "CREATE TABLE t(a INTEGER)",
+      "CREATE TABLE u(b TEXT)",
+      "CREATE VIEW v AS SELECT a FROM t"
+    ],
+    "query": "SELECT type, name, tbl_name FROM sqlite_master WHERE type IN ('table', 'view') ORDER BY name"
+  },
+  {
+    "name": "sqlite_master_sql_after_alter_add",
+    "setup": [
+      "CREATE TABLE t(a INTEGER)",
+      "ALTER TABLE t ADD COLUMN c TEXT DEFAULT 'x'"
+    ],
+    "query": "SELECT sql FROM sqlite_master WHERE name = 't'"
+  },
+  {
+    "name": "sqlite_schema_indexes_and_autoindexes",
+    "setup": [
+      "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT, c TEXT, UNIQUE (b, c))",
+      "CREATE INDEX idx_c ON t(c)",
+      "CREATE TABLE u(id INTEGER PRIMARY KEY)"
+    ],
+    "query": "SELECT type, tbl_name, sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = 't' ORDER BY sql"
+  },
+  {
+    "name": "pragma_table_info_quoted_and_altered",
+    "setup": [
+      "CREATE TABLE \"my table\" (\"a b\" INTEGER PRIMARY KEY, \"c\"\"d\" TEXT NOT NULL DEFAULT 'q')",
+      "ALTER TABLE \"my table\" ADD COLUMN [e f] TEXT DEFAULT 'z'"
+    ],
+    "query": "PRAGMA table_info(\"my table\")"
+  },
+  {
+    "name": "pragma_table_info_view",
+    "setup": [
+      "CREATE TABLE t(a INTEGER, b TEXT)",
+      "CREATE VIEW v AS SELECT a, b FROM t"
+    ],
+    "query": "PRAGMA table_info(v)"
+  },
+  {
+    "name": "pragma_table_valued_indexes_and_foreign_keys",
+    "setup": [
+      "CREATE TABLE p(id INTEGER PRIMARY KEY)",
+      "CREATE TABLE c(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id) ON DELETE CASCADE, x TEXT, UNIQUE (pid, x))",
+      "CREATE INDEX idx_c_x ON c(x)"
+    ],
+    "query": "SELECT name, \"unique\", origin FROM pragma_index_list('c') WHERE name NOT LIKE 'sqlite_autoindex%' ORDER BY name"
+  },
+  {
+    "name": "pragma_index_info_columns",
+    "setup": [
+      "CREATE TABLE t(a INTEGER, b TEXT, c TEXT)",
+      "CREATE INDEX idx_bc ON t(b, c)"
+    ],
+    "query": "SELECT name, seqno FROM pragma_index_info('idx_bc') ORDER BY seqno"
+  },
+  {
+    "name": "foreign_key_composite_cascade",
+    "foreignKeys": true,
+    "setup": [
+      "CREATE TABLE p(a INTEGER, b INTEGER, v TEXT, PRIMARY KEY (a, b))",
+      "CREATE TABLE c(id INTEGER PRIMARY KEY, pa INTEGER, pb INTEGER, FOREIGN KEY (pa, pb) REFERENCES p(a, b) ON DELETE CASCADE ON UPDATE CASCADE)",
+      "INSERT INTO p VALUES (1, 2, 'p1'), (3, 4, 'p2')",
+      "INSERT INTO c VALUES (10, 1, 2), (11, 3, 4)",
+      "UPDATE p SET b = 20 WHERE a = 1 AND b = 2",
+      "DELETE FROM p WHERE a = 3 AND b = 4"
+    ],
+    "query": "SELECT id, pa, pb FROM c ORDER BY id"
+  },
+  {
+    "name": "foreign_key_set_null_and_references_without_columns",
+    "foreignKeys": true,
+    "setup": [
+      "CREATE TABLE p(id INTEGER PRIMARY KEY)",
+      "CREATE TABLE c(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p ON DELETE SET NULL)",
+      "INSERT INTO p VALUES (1), (2)",
+      "INSERT INTO c VALUES (10, 1), (11, 2)",
+      "DELETE FROM p WHERE id = 1"
+    ],
+    "query": "SELECT id, pid FROM c ORDER BY id"
+  },
+  {
+    "name": "foreign_key_rename_column_and_table_reopen",
+    "foreignKeys": true,
+    "reopen": true,
+    "setup": [
+      "CREATE TABLE p(id INTEGER PRIMARY KEY, v TEXT)",
+      "CREATE TABLE c(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id) ON DELETE CASCADE)",
+      "INSERT INTO p VALUES (1, 'one'), (2, 'two')",
+      "INSERT INTO c VALUES (10, 1), (11, 2)",
+      "ALTER TABLE p RENAME COLUMN id TO pid",
+      "ALTER TABLE c RENAME TO child",
+      "DELETE FROM p WHERE pid = 1"
+    ],
+    "query": "SELECT id, pid FROM child ORDER BY id"
+  },
+  {
+    "name": "quoted_identifiers_all_styles",
+    "setup": [
+      "CREATE TABLE \"my table\" (\"a b\" INTEGER, \"c\"\"d\" TEXT, [e f] TEXT, `g h` TEXT)",
+      "INSERT INTO \"my table\" (\"a b\", \"c\"\"d\", [e f], `g h`) VALUES (1, 'q', 'bracket', 'backtick')"
+    ],
+    "query": "SELECT \"a b\", \"c\"\"d\", [e f], `g h` FROM \"my table\""
+  },
+  {
+    "name": "alter_drop_column_then_reopen",
+    "reopen": true,
+    "setup": [
+      "CREATE TABLE t(a INTEGER, b TEXT, c INTEGER)",
+      "INSERT INTO t VALUES (1, 'x', 30)",
+      "ALTER TABLE t DROP COLUMN b"
+    ],
+    "query": "SELECT a, c FROM t"
+  },
+  {
+    "name": "generated_columns_virtual_and_stored",
+    "setup": [
+      "CREATE TABLE t(a INTEGER, b INTEGER GENERATED ALWAYS AS (a * 2) STORED, c INTEGER AS (a + 1) VIRTUAL)",
+      "INSERT INTO t (a) VALUES (3), (5)"
+    ],
+    "query": "SELECT a, b, c FROM t ORDER BY a"
+  },
+  {
+    "name": "update_multiple_columns_reopen",
+    "reopen": true,
+    "setup": [
+      "CREATE TABLE t(a INTEGER, b TEXT, c INTEGER)",
+      "INSERT INTO t VALUES (1, 'x', 10), (2, 'y', 20)",
+      "UPDATE t SET a = 7, b = 'z', c = 30 WHERE a = 1"
+    ],
+    "query": "SELECT a, b, c FROM t ORDER BY a"
+  }
+]

@@ -2,11 +2,10 @@
 
 This directory contains examples demonstrating how to use @sharpcoredb/client to connect to and interact with SharpCoreDB Server.
 
-
 ## Patch updates in v1.9.1
 
-- ✅ Aligned package metadata and version references to the synchronized 1.9.1 release line.
-- ✅ Release automation now publishes all packable SharpCoreDB packages in CI/CD.
+-  Aligned package metadata and version references to the synchronized 1.9.1 release line.
+-  Release automation now publishes all packable SharpCoreDB packages in CI/CD.
 
 ## Features demonstrated
 
@@ -15,9 +14,9 @@ This directory contains examples demonstrating how to use @sharpcoredb/client to
 - Connection pooling patterns
 - Error handling and latency checks
 
-## Changes in v1.9.5
+## Changes in v2.3.16
 
-- Example docs aligned to the current `v1.9.5` server/client release line
+- Example docs aligned to the current `v2.3.16` server/client release line
 - References updated for gRPC-first server usage
 
 ## Prerequisites
@@ -77,54 +76,54 @@ node examples/pooling-example.js
 
 ### Basic Example
 ```
-🚀 @sharpcoredb/client Basic Example
+ @sharpcoredb/client Basic Example
 =====================================
-📡 Connecting to database...
-✅ Connected successfully
-📝 Creating test table...
-✅ Table created
-📥 Inserting test data...
-✅ Inserted 1 row(s)
-📤 Querying data...
-✅ Found 1 user(s) aged 25+:
+ Connecting to database...
+ Connected successfully
+ Creating test table...
+ Table created
+ Inserting test data...
+ Inserted 1 row(s)
+ Querying data...
+ Found 1 user(s) aged 25+:
   1. Alice (30 years old)
-🏓 Pinging server...
-✅ Server latency: 1.23ms
-🔌 Closing connection...
-✅ Connection closed
+ Pinging server...
+ Server latency: 1.23ms
+ Closing connection...
+ Connection closed
 
-🎉 Example completed successfully!
+ Example completed successfully!
 ```
 
 ### Pooling Example
 ```
-🏊 @sharpcoredb/client Pooling Example
+ @sharpcoredb/client Pooling Example
 ======================================
-🏗️  Creating connection pool...
-✅ Pool created
+  Creating connection pool...
+ Pool created
    Max connections: 10
    Min connections: 2
    Initial stats: {"available":0,"inUse":0,"totalCreated":0,"totalDestroyed":0,"maxConnections":10}
 
-🚀 Starting 5 workers with 10 tasks each...
-👷 Worker 0: Completed 10 tasks
-👷 Worker 1: Completed 10 tasks
-👷 Worker 2: Completed 10 tasks
-👷 Worker 3: Completed 10 tasks
-👷 Worker 4: Completed 10 tasks
+ Starting 5 workers with 10 tasks each...
+ Worker 0: Completed 10 tasks
+ Worker 1: Completed 10 tasks
+ Worker 2: Completed 10 tasks
+ Worker 3: Completed 10 tasks
+ Worker 4: Completed 10 tasks
 
-📊 Final pool stats: {"available":5,"inUse":0,"totalCreated":5,"totalDestroyed":0,"maxConnections":10}
+ Final pool stats: {"available":5,"inUse":0,"totalCreated":5,"totalDestroyed":0,"maxConnections":10}
 
-🎯 Performance Results:
+ Performance Results:
    Total tasks completed: 50
    Total time: 0.75s
    Tasks/second: 66.7
    Avg latency: ~25ms per task
 
-🔌 Closing pool...
-✅ Pool closed
+ Closing pool...
+ Pool closed
 
-🎉 Pooling example completed successfully!
+ Pooling example completed successfully!
 ```
 
 ## Configuration
@@ -168,6 +167,4 @@ const pool = await createPool('your-server', 5001, {
 - Read the main [README.md](../README.md) for API reference
 - Check [test files](../tests/) for more usage examples
 - Visit [SharpCoreDB documentation](https://sharpcoredb.com/docs) for advanced topics
-
-
 

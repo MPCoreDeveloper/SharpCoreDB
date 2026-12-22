@@ -5,8 +5,8 @@
 
   **ADO.NET Data Provider for SharpCoreDB**
 
-  **Version:** 1.9.5  
-  **Status:** Production Ready ✅
+  **Version:** 2.3.16
+  **Status:** Production Ready
 
   [![NuGet Version](https://img.shields.io/nuget/v/SharpCoreDB.Data.Provider)](https://www.nuget.org/packages/SharpCoreDB.Data.Provider)
   [![NuGet Downloads](https://img.shields.io/nuget/dt/SharpCoreDB.Data.Provider)](https://www.nuget.org/packages/SharpCoreDB.Data.Provider)
@@ -18,32 +18,31 @@
 
 ---
 
+## Patch updates in v2.3.16
 
-## Patch updates in v1.9.5
+-  **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
+-  **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
+-  **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
+-  **NuGet dependencies updated** to their latest stable versions.
+-  Aligned package metadata and version references to the synchronized 2.3.16 release line.
+-  Release automation now publishes all packable SharpCoreDB packages in CI/CD.
 
-- ✅ **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
-- ✅ **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
-- ✅ **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
-- ✅ **NuGet dependencies updated** to their latest stable versions.
-- ✅ Aligned package metadata and version references to the synchronized 1.9.5 release line.
-- ✅ Release automation now publishes all packable SharpCoreDB packages in CI/CD.
-
-- ✅ **Full ADO.NET Compliance** - Standard interfaces
-- ✅ **Connection Pooling** - Efficient resource management
-- ✅ **Async Support** - Non-blocking operations
-- ✅ **Parameterized Queries** - Safe from SQL injection
-- ✅ **Transactions** - ACID compliance
-- ✅ **Schema Discovery** - GetSchema() support
-- ✅ **AES-256-GCM Encryption** - At rest
-- ✅ **SIMD Acceleration** - Analytics queries
-- ✅ **SQL aggregates** - COUNT, SUM, AVG, MIN, MAX, GROUP_CONCAT / STRING_AGG (`STDDEV`, `PERCENTILE` and window functions are the `SharpCoreDB.Analytics` C# API, not SQL — see `docs/manual/query.md` §6.3)
-- ✅ **Cross-Platform** - Windows, Linux, macOS
+-  **Full ADO.NET Compliance** - Standard interfaces
+-  **Connection Pooling** - Efficient resource management
+-  **Async Support** - Non-blocking operations
+-  **Parameterized Queries** - Safe from SQL injection
+-  **Transactions** - ACID compliance
+-  **Schema Discovery** - GetSchema() support
+-  **AES-256-GCM Encryption** - At rest
+-  **SIMD Acceleration** - Analytics queries
+-  **SQL aggregates** - COUNT, SUM, AVG, MIN, MAX, GROUP_CONCAT / STRING_AGG (`STDDEV`, `PERCENTILE` and window functions are the `SharpCoreDB.Analytics` C# API, not SQL — see `docs/manual/query.md` §6.3)
+-  **Cross-Platform** - Windows, Linux, macOS
 
 ---
 
-## Changes in v1.9.5
+## Changes in v2.3.16
 
-- Package version standardized to `v1.9.5`
+- Package version standardized to `v2.3.16`
 - Documentation refreshed to align with current provider behavior
 - Inherits core metadata durability and parser reliability fixes
 
@@ -52,7 +51,7 @@
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Data.Provider --version 2.0.0.0
+dotnet add package SharpCoreDB.Data.Provider --version 2.3.16
 ```
 
 **Requirements:** .NET 11.0+
@@ -246,7 +245,5 @@ MIT License - See [LICENSE](../../LICENSE)
 
 ---
 
-**Last Updated:** April 26, 2026 | Version 1.9.5
-
-
+**Last Updated:** April 26, 2026 | Version 2.3.16
 

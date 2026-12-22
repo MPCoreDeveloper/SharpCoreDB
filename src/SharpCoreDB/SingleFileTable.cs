@@ -3955,10 +3955,12 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// <summary>Converts a non-vector JSON element back to its CLR value, restoring ULID columns to <see cref="Ulid"/>.</summary>
     private object ConvertJsonElement(JsonElement element, string key, object fallback)
     {
-        bool isUlidColumn = IsUlidColumn(key);
+        int typeIndex = Columns.IndexOf(key);
+        DataType? columnType = typeIndex >= 0 && typeIndex < ColumnTypes.Count ? ColumnTypes[typeIndex] : null;
+        bool isUlidColumn = columnType == DataType.Ulid;
         return element.ValueKind switch
         {
-            JsonValueKind.Number => ConvertJsonNumber(element),
+            JsonValueKind.Number => ConvertJsonNumber(element, columnType),
             JsonValueKind.String when isUlidColumn => ToUlid(element.GetString()),
             JsonValueKind.String => element.GetString() ?? string.Empty,
             JsonValueKind.True => true,
@@ -3979,8 +3981,15 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             ? parsed
             : new Ulid(text ?? string.Empty);
 
-    private static object ConvertJsonNumber(JsonElement element)
+    private static object ConvertJsonNumber(JsonElement element, DataType? columnType)
     {
+        // A REAL column keeps its double storage class even when the text is a whole number: JSON has no
+        // int/double distinction, so 150.0 was read back as Int32 and typeof(r) answered integer after reopen.
+        if (columnType == DataType.Real)
+        {
+            return element.GetDouble();
+        }
+
         if (element.TryGetInt32(out var intValue))
         {
             return intValue;

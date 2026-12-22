@@ -2,11 +2,10 @@
 
 Examples for the Python SharpCoreDB client.
 
-
 ## Patch updates in v1.9.1
 
-- ✅ Aligned package metadata and version references to the synchronized 1.9.1 release line.
-- ✅ Release automation now publishes all packable SharpCoreDB packages in CI/CD.
+-  Aligned package metadata and version references to the synchronized 1.9.1 release line.
+-  Release automation now publishes all packable SharpCoreDB packages in CI/CD.
 
 ## Features demonstrated
 
@@ -15,9 +14,9 @@ Examples for the Python SharpCoreDB client.
 - Connection pooling usage
 - Latency and error handling checks
 
-## Changes in v1.9.5
+## Changes in v2.3.16
 
-- Example docs aligned with the `v1.9.5` release line
+- Example docs aligned with the `v2.3.16` release line
 - Notes updated for the current in-progress Python transport parity status
 
 ## Run examples
@@ -26,6 +25,4 @@ Examples for the Python SharpCoreDB client.
 pip install -e .
 python examples/basic_example.py
 python examples/pooling_example.py
-
-
 

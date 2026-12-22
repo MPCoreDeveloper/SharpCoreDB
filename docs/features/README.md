@@ -9,7 +9,7 @@ Welcome to SharpCoreDB documentation! Here you'll find comprehensive guides for 
 ### Database Features
 
 #### JOIN Operations with Collation Support
-**Status:** ✅ **Production Ready**  
+**Status:** ✅ **Production Ready**
 **Highlights:**
 - ✅ INNER, LEFT, RIGHT, FULL, CROSS JOINs
 - ✅ Collation-aware string comparisons
@@ -45,7 +45,7 @@ See [Collation Guide](../collation/COLLATION_GUIDE.md) for complete documentatio
 ## 🔍 Vector Search & Embeddings
 
 ### [Vector Search Documentation](../Vectors/README.md)
-**Status:** ✅ **Production Ready (v1.1.2+)**  
+**Status:** ✅ **Production Ready (v1.1.2+)**
 **Performance:** 50-100x faster than SQLite
 
 **Highlights:**
@@ -65,7 +65,7 @@ See [Collation Guide](../collation/COLLATION_GUIDE.md) for complete documentatio
 - [Vector Search Technical Spec](../Vectors/TECHNICAL_SPEC.md)
 
 ### [Migration Guide: SQLite Vectors → SharpCoreDB](../migration/SQLITE_VECTORS_TO_SHARPCORE.md)
-**Status:** ✅ **Production Ready**  
+**Status:** ✅ **Production Ready**
 **Benefits:** 50-100x faster search, 5-10x less memory, 12-30x faster index builds
 
 **Highlights:**
@@ -201,6 +201,6 @@ See [Collation Guide](../collation/COLLATION_GUIDE.md) for complete documentatio
 
 ---
 
-**Last Updated:** January 28, 2025  
-**All Features:** Production Ready  
+**Last Updated:** January 28, 2025
+**All Features:** Production Ready
 **Build Status:** ✅ Passing

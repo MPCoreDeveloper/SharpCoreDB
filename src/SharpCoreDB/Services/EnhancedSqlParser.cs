@@ -165,6 +165,91 @@ public partial class EnhancedSqlParser(ISqlDialect? dialect = null)
         return null;
     }
 
+    /// <summary>
+    /// Parses a SQLite LIMIT/OFFSET integer expression (<c>LIMIT 1 + 1</c>, <c>LIMIT -1 OFFSET 2</c>) and leaves
+    /// the position on the next delimiter (comma, OFFSET keyword, closing parenthesis, semicolon or end).
+    /// </summary>
+    private bool TryParsePagingExpression(out long value)
+    {
+        value = 0;
+        int start = _position;
+        int depth = 0;
+        char quote = '\0';
+        int i = start;
+        for (; i < _sql.Length; i++)
+        {
+            char c = _sql[i];
+            if (quote != '\0')
+            {
+                if (c == quote)
+                {
+                    if (quote is '\'' or '"' && i + 1 < _sql.Length && _sql[i + 1] == quote)
+                    {
+                        i++;
+                        continue;
+                    }
+
+                    quote = '\0';
+                }
+
+                continue;
+            }
+
+            if (c is '\'' or '"' or '`')
+            {
+                quote = c;
+                continue;
+            }
+
+            if (c == '[')
+            {
+                quote = ']';
+                continue;
+            }
+
+            if (c == '(')
+            {
+                depth++;
+                continue;
+            }
+
+            if (c == ')')
+            {
+                if (depth == 0)
+                {
+                    break;
+                }
+
+                depth--;
+                continue;
+            }
+
+            if (depth == 0 && c is ',' or ';')
+            {
+                break;
+            }
+
+            if (depth == 0 && c is 'O' or 'o' &&
+                string.Compare(_sql, i, "OFFSET", 0, 6, StringComparison.OrdinalIgnoreCase) == 0 &&
+                (i == 0 || !(char.IsLetterOrDigit(_sql[i - 1]) || _sql[i - 1] == '_')) &&
+                (i + 6 >= _sql.Length || !(char.IsLetterOrDigit(_sql[i + 6]) || _sql[i + 6] == '_')))
+            {
+                break;
+            }
+        }
+
+        string text = _sql[start..i].Trim();
+        if (text.Length > 0 && SqlParser.TryEvaluatePagingExpression(text, out value))
+        {
+            _position = i;
+            return true;
+        }
+
+        // A parameterised LIMIT (@p) is not a constant here: leave the position untouched so the strict parse
+        // fails and the typed-parameter path binds the value before the legacy pager reads it.
+        return false;
+    }
+
     private static bool IsReservedKeyword(string keyword)
     {
         string[] reserved =

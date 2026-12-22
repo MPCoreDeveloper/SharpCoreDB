@@ -1,6 +1,6 @@
 # SharpCoreDB Analytics Engine
 
-**Version:** 1.9.6  
+**Version:** 1.9.6
 **Status:** Production Ready ✅
 
 > **Read this first — what is API and what is SQL (measured 2026-12-15).** Every aggregate and window function in this
@@ -56,7 +56,7 @@ var database = provider.GetRequiredService<IDatabase>();
 
 // Simple aggregates
 var stats = await database.QueryAsync(
-    @"SELECT 
+    @"SELECT
         COUNT(*) AS total,
         AVG(salary) AS avg_salary,
         MIN(salary) AS min_salary,
@@ -101,8 +101,8 @@ var revenue = await database.QueryAsync(
 
 // Grouped sum
 var byRegion = await database.QueryAsync(
-    @"SELECT region, SUM(sales) AS region_revenue 
-      FROM sales 
+    @"SELECT region, SUM(sales) AS region_revenue
+      FROM sales
       GROUP BY region"
 );
 ```
@@ -118,8 +118,8 @@ var avgAge = await database.QueryAsync(
 
 // Average with GROUP BY
 var byDept = await database.QueryAsync(
-    @"SELECT department, AVG(salary) AS avg_salary 
-      FROM employees 
+    @"SELECT department, AVG(salary) AS avg_salary
+      FROM employees
       GROUP BY department"
 );
 ```
@@ -129,7 +129,7 @@ Finds minimum and maximum values.
 
 ```csharp
 var range = await database.QueryAsync(
-    @"SELECT 
+    @"SELECT
         MIN(price) AS lowest_price,
         MAX(price) AS highest_price,
         MAX(price) - MIN(price) AS price_range
@@ -150,9 +150,9 @@ var stddev = await database.QueryAsync(
 
 // Identify outliers (>2 standard deviations from mean)
 var outliers = await database.QueryAsync(
-    @"SELECT name, salary 
-      FROM employees 
-      WHERE ABS(salary - (SELECT AVG(salary) FROM employees)) > 
+    @"SELECT name, salary
+      FROM employees
+      WHERE ABS(salary - (SELECT AVG(salary) FROM employees)) >
             2 * (SELECT STDDEV(salary) FROM employees)"
 );
 ```
@@ -163,9 +163,9 @@ Population variance - squared standard deviation.
 ```csharp
 // Compare variance across departments
 var variances = await database.QueryAsync(
-    @"SELECT department, VARIANCE(salary) AS salary_variance 
-      FROM employees 
-      GROUP BY department 
+    @"SELECT department, VARIANCE(salary) AS salary_variance
+      FROM employees
+      GROUP BY department
       ORDER BY salary_variance DESC"
 );
 ```
@@ -176,7 +176,7 @@ Find value at given percentile.
 ```csharp
 // Find 25th, 50th, 75th percentiles (quartiles)
 var quartiles = await database.QueryAsync(
-    @"SELECT 
+    @"SELECT
         PERCENTILE(salary, 0.25) AS q1,
         PERCENTILE(salary, 0.50) AS median,
         PERCENTILE(salary, 0.75) AS q3
@@ -185,7 +185,7 @@ var quartiles = await database.QueryAsync(
 
 // Identify high earners (top 10%)
 var highEarners = await database.QueryAsync(
-    @"SELECT * FROM employees 
+    @"SELECT * FROM employees
       WHERE salary >= (SELECT PERCENTILE(salary, 0.90) FROM employees)"
 );
 ```
@@ -196,7 +196,7 @@ Measures relationship between two numeric columns.
 ```csharp
 // Correlation between hours worked and sales
 var correlation = await database.QueryAsync(
-    @"SELECT CORRELATION(hours_worked, sales_amount) AS work_sales_correlation 
+    @"SELECT CORRELATION(hours_worked, sales_amount) AS work_sales_correlation
       FROM employee_performance"
 );
 
@@ -212,7 +212,7 @@ Distributes values into buckets.
 ```csharp
 // Age distribution in 10-year buckets
 var ageHistogram = await database.QueryAsync(
-    @"SELECT 
+    @"SELECT
         HISTOGRAM(age, 10) AS age_bucket,
         COUNT(*) AS count
       FROM users
@@ -233,9 +233,9 @@ Sequential numbering without gaps.
 ```csharp
 // Rank employees by salary within each department
 var ranked = await database.QueryAsync(
-    @"SELECT 
-        name, 
-        department, 
+    @"SELECT
+        name,
+        department,
         salary,
         ROW_NUMBER() OVER (PARTITION BY department ORDER BY salary DESC) AS rank
       FROM employees"
@@ -254,7 +254,7 @@ Numbering with gaps for ties.
 ```csharp
 // Rank products by sales (ties get same rank)
 var productRanks = await database.QueryAsync(
-    @"SELECT 
+    @"SELECT
         product_name,
         sales,
         RANK() OVER (ORDER BY sales DESC) AS sales_rank
@@ -268,7 +268,7 @@ Numbering without gaps, even with ties.
 ```csharp
 // Dense rank ensures consecutive numbers
 var denseRanks = await database.QueryAsync(
-    @"SELECT 
+    @"SELECT
         name,
         score,
         DENSE_RANK() OVER (ORDER BY score DESC) AS rank
@@ -282,7 +282,7 @@ Divides result set into groups for separate window calculations.
 ```csharp
 // Calculate average salary per department as window
 var withAvg = await database.QueryAsync(
-    @"SELECT 
+    @"SELECT
         name,
         department,
         salary,
@@ -298,7 +298,7 @@ Determines ordering within each partition.
 ```csharp
 // Running total of sales by date
 var running = await database.QueryAsync(
-    @"SELECT 
+    @"SELECT
         sale_date,
         amount,
         SUM(amount) OVER (ORDER BY sale_date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running_total
@@ -338,7 +338,7 @@ Aggregates rows with same column values.
 ```csharp
 // Sales by region
 var byRegion = await database.QueryAsync(
-    @"SELECT 
+    @"SELECT
         region,
         COUNT(*) AS transactions,
         SUM(amount) AS total_sales,
@@ -377,7 +377,7 @@ Filters grouped results (WHERE applies before GROUP BY, HAVING after).
 ```csharp
 // Find categories with total revenue > 100
 var highRevenue = await database.QueryAsync(
-    @"SELECT 
+    @"SELECT
         category,
         SUM(amount) AS total
       FROM orders
@@ -425,7 +425,7 @@ var payroll = await database.QueryAsync(
 ```csharp
 // Sales by region and product
 var detailed = await database.QueryAsync(
-    @"SELECT 
+    @"SELECT
         region,
         product,
         COUNT(*) AS transactions,
@@ -445,7 +445,7 @@ var detailed = await database.QueryAsync(
 ```csharp
 // Compare each employee to department average and overall average
 var analysis = await database.QueryAsync(
-    @"SELECT 
+    @"SELECT
         name,
         department,
         salary,
@@ -463,13 +463,13 @@ var analysis = await database.QueryAsync(
 ```csharp
 // Identify performance outliers using STDDEV
 var outliers = await database.QueryAsync(
-    @"SELECT 
+    @"SELECT
         name,
         performance_score,
         AVG(performance_score) OVER () AS avg_score,
         STDDEV(performance_score) OVER () AS stddev,
-        CASE 
-          WHEN ABS(performance_score - AVG(performance_score) OVER ()) > 2 * STDDEV(performance_score) OVER () 
+        CASE
+          WHEN ABS(performance_score - AVG(performance_score) OVER ()) > 2 * STDDEV(performance_score) OVER ()
           THEN 'Outlier'
           ELSE 'Normal'
         END AS classification
@@ -483,7 +483,7 @@ var outliers = await database.QueryAsync(
 // Find employees in top 25% earners within their department
 var topEarners = await database.QueryAsync(
     @"WITH dept_stats AS (
-        SELECT 
+        SELECT
           department,
           PERCENTILE(salary, 0.75) AS salary_75th
         FROM employees
@@ -501,7 +501,7 @@ var topEarners = await database.QueryAsync(
 ```csharp
 // Daily sales with 7-day moving average
 var timeSeries = await database.QueryAsync(
-    @"SELECT 
+    @"SELECT
         sale_date,
         sales,
         AVG(sales) OVER (ORDER BY sale_date ROWS BETWEEN 6 PRECEDING AND CURRENT ROW) AS moving_avg_7day,
@@ -519,7 +519,7 @@ var timeSeries = await database.QueryAsync(
 ```csharp
 // ✅ GOOD: Aggregate first, then calculate
 var grouped = await database.QueryAsync(
-    @"SELECT 
+    @"SELECT
         department,
         COUNT(*) AS count,
         AVG(salary) AS avg_salary
@@ -535,7 +535,7 @@ var grouped = await database.QueryAsync(
 ```csharp
 // ✅ GOOD: Partition for smaller working sets
 var partitioned = await database.QueryAsync(
-    @"SELECT 
+    @"SELECT
         name,
         RANK() OVER (PARTITION BY department ORDER BY salary DESC) AS rank
       FROM employees"
@@ -561,7 +561,7 @@ var grouped = await database.QueryAsync(
 ```csharp
 // ✅ GOOD: Filter first
 var filtered = await database.QueryAsync(
-    @"SELECT 
+    @"SELECT
         department,
         AVG(salary) AS avg_salary
       FROM employees
@@ -570,7 +570,7 @@ var filtered = await database.QueryAsync(
 );
 
 // ❌ SLOW: Aggregate everything then filter
-// SELECT * FROM (SELECT department, hire_date, salary FROM employees) 
+// SELECT * FROM (SELECT department, hire_date, salary FROM employees)
 // WHERE hire_date >= '2023-01-01'
 ```
 
@@ -617,7 +617,7 @@ var filtered = await database.QueryAsync(
 ### Before and After Comparison
 ```csharp
 var comparison = await database.QueryAsync(
-    @"SELECT 
+    @"SELECT
         department,
         COUNT(*) AS total_employees,
         SUM(CASE WHEN hire_date >= '2025-01-01' THEN 1 ELSE 0 END) AS new_employees,
@@ -631,7 +631,7 @@ var comparison = await database.QueryAsync(
 ```csharp
 var topSales = await database.QueryAsync(
     @"SELECT * FROM (
-        SELECT 
+        SELECT
           name,
           department,
           sales,
@@ -645,7 +645,7 @@ var topSales = await database.QueryAsync(
 ### Gap Analysis
 ```csharp
 var gaps = await database.QueryAsync(
-    @"SELECT 
+    @"SELECT
         DATE,
         sales,
         AVG(sales) OVER (ORDER BY DATE ROWS BETWEEN 29 PRECEDING AND CURRENT ROW) AS moving_avg_30,

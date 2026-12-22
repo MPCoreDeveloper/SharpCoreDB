@@ -1,6 +1,6 @@
 # SharpCoreDB Documentation
 
-This folder contains the maintained documentation set for SharpCoreDB (`v2.3.15`).
+This folder contains the maintained documentation set for SharpCoreDB (`v2.3.16`).
 
 ## Start Here
 
@@ -12,7 +12,6 @@ This folder contains the maintained documentation set for SharpCoreDB (`v2.3.15`
 - `PROJECT_STATUS.md` - Current project status and upcoming roadmap TODOs.
 - `CHANGELOG.md` - Release notes and notable behavior changes.
 - `../README.md` - Product overview and quick start.
-
 
 ## Maintained documentation areas
 
@@ -50,8 +49,4 @@ This folder contains the maintained documentation set for SharpCoreDB (`v2.3.15`
 ## Cleanup policy
 
 Obsolete phase-status, kickoff, duplicate, and superseded planning docs are removed during maintenance. Historical snapshots are not canonical product docs unless they are explicitly linked from `INDEX.md`.
-
-
-
-
 

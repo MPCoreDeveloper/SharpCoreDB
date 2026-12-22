@@ -1,352 +1,121 @@
-# SharpCoreDB.Graph.Advanced
+# SharpCoreDB
 
-**Advanced Graph Analytics for SharpCoreDB** — Community detection, centrality metrics, and GraphRAG enhancement with vector search integration.
+**Encrypted, single-file SQL database for .NET — AES-256-GCM at rest, without native SQLCipher binaries.**
 
-[![NuGet](https://img.shields.io/nuget/v/SharpCoreDB.Graph.Advanced.svg)](https://www.nuget.org/packages/SharpCoreDB.Graph.Advanced/)
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/LICENSE)
-[![.NET](https://img.shields.io/badge/.NET-11.0-purple.svg)](https://dotnet.microsoft.com/download)
-[![C#](https://img.shields.io/badge/C%23-15.0-blue.svg)](https://docs.microsoft.com/en-us/dotnet/csharp/)
+SharpCoreDB is an embedded SQL database for .NET 11 / C# 15. It keeps an SQLite-like single-file workflow, protects data with page-level AES-256-GCM encryption in managed code, and also ships the providers and server components needed when an application grows beyond one process.
 
----
+[![NuGet](https://img.shields.io/nuget/v/SharpCoreDB)](https://www.nuget.org/packages/SharpCoreDB)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://opensource.org/licenses/MIT)
+[![.NET 11](https://img.shields.io/badge/.NET-11-blue)](https://dotnet.microsoft.com/download)
+[![SonarCloud Quality Gate](https://img.shields.io/sonar/quality_gate/MPCoreDeveloper_SharpCoreDB?server=https%3A%2F%2Fsonarcloud.io)](https://sonarcloud.io/dashboard?id=MPCoreDeveloper_SharpCoreDB)
 
-## 🚀 Overview
+## Why SharpCoreDB
 
-**SharpCoreDB.Graph.Advanced** (v2.1.1) extends SharpCoreDB with advanced graph analytics capabilities:
+SQLite is an excellent default until you need encryption without shipping platform-specific SQLCipher binaries, or until one file has to serve both embedded and networked workloads. SharpCoreDB focuses on that gap:
 
-- ✅ **Community Detection**: Louvain, Label Propagation, Connected Components
-- ✅ **Centrality Metrics**: Degree, Betweenness, Closeness, Eigenvector
-- ✅ **GraphRAG Enhancement**: Vector search integration with semantic similarity
-- ✅ **Subgraph Queries**: K-core decomposition, triangle detection, clique finding
-- ✅ **Performance Optimized**: SIMD acceleration, caching, batch processing
-- ✅ **Production Ready**: Comprehensive testing, monitoring, and scaling
+- **One encrypted database file** (`.scdb`) with AES-256-GCM and ACID transactions.
+- **No native SQLCipher dependency** — the encryption and storage layers are managed .NET code.
+- **SQLite-compatible SQL surface** with parameterized queries, joins, views, CTEs, `RETURNING`, `ON CONFLICT`, and schema introspection.
+- **Both embedded and server modes** on the same engine, with optional ADO.NET, EF Core, linq2db, Dapper, gRPC, and PostgreSQL-wire endpoints.
+- **Deterministic durability tests** covering reopen round-trips, encryption modes, WAL, single-file storage, and crash/restart paths.
 
-### Performance Highlights
+If you mainly need unencrypted SQLite on a single process, SQLite remains the smaller choice. SharpCoreDB is for teams that want encryption and a clear path to a networked/server deployment without changing the data model.
 
-| Feature | Performance | Notes |
-|---------|-------------|-------|
-| **Community Detection** | O(n log n) | Louvain algorithm |
-| **Vector Search** | 50-100x faster | HNSW indexing |
-| **GraphRAG Search** | < 50ms end-to-end | Combined ranking |
-| **Memory Usage** | < 10MB (10K nodes) | Efficient caching |
-
----
-
-## 📦 Installation
+## Quick start
 
 ```bash
-# Install SharpCoreDB core
-dotnet add package SharpCoreDB --version 2.1.1
-
-# Install graph extensions
-dotnet add package SharpCoreDB.Graph --version 2.1.1
-
-# Install advanced analytics (includes GraphRAG)
-dotnet add package SharpCoreDB.Graph.Advanced --version 2.1.1
-
-# Optional: Vector search for GraphRAG
-dotnet add package SharpCoreDB.VectorSearch --version 2.1.1
+dotnet add package SharpCoreDB --version 2.3.16
 ```
-
-**Requirements:**
-- .NET 11.0+
-- SharpCoreDB 2.1.1+
-
----
-
-## 🎯 Quick Start
-
-### 1. Setup Database
 
 ```csharp
 using Microsoft.Extensions.DependencyInjection;
 using SharpCoreDB;
-using SharpCoreDB.Graph.Advanced;
+using SharpCoreDB.Interfaces;
 
 var services = new ServiceCollection();
-services.AddSharpCoreDB()
-    .AddVectorSupport(); // For GraphRAG features
+services.AddSharpCoreDB();
+var factory = services.BuildServiceProvider().GetRequiredService<DatabaseFactory>();
 
-var provider = services.BuildServiceProvider();
-var database = provider.GetRequiredService<IDatabase>();
+using var db = factory.Create("app.scdb", "change-me");
+
+db.ExecuteSQL("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)");
+db.ExecuteSQL("INSERT INTO notes VALUES (1, 'encrypted at rest')");
+
+var rows = db.ExecuteQuery("SELECT id, body FROM notes WHERE id = 1");
 ```
 
-### 2. Community Detection
+The same API works with the directory storage layout when you pass a directory path instead of a `.scdb` file.
 
-```csharp
-// Load graph data
-var graphData = await GraphLoader.LoadFromTableAsync(database, "social_network");
+## 45-second demo
 
-// Detect communities
-var louvain = new CommunityDetection.LouvainAlgorithm();
-var result = await louvain.ExecuteAsync(graphData);
+A visual walkthrough of the single-file encryption story:
 
-Console.WriteLine($"Found {result.Communities.Count} communities");
-```
+1. Start the SharpCoreDB viewer from [SCDMS](https://github.com/MPCoreDeveloper/SCDMS) (`docs/SCDMS.md` in this repository).
+2. Open an encrypted `.scdb` file, run `SELECT * FROM notes`, and show the rows.
+3. Close the database, then open the raw `.scdb` file in a text/hex editor. The header and pages are ciphertext, not readable table rows.
 
-### 3. GraphRAG Search
+That sequence is intentionally short and reproducible: queryable through SharpCoreDB, unreadable as a raw file on disk.
 
-```csharp
-// Setup GraphRAG engine
-var engine = new GraphRagEngine(database, "knowledge_graph", "embeddings", 1536);
-await engine.InitializeAsync();
+## Reproducible benchmarks
 
-// Index embeddings
-var embeddings = await GenerateEmbeddingsFromYourData();
-await engine.IndexEmbeddingsAsync(embeddings);
+Benchmarks are only useful when another person can rerun them. The comparative harness, dataset generation, hardware capture, and methodology live in the repository:
 
-// Search with semantic + graph context
-var queryEmbedding = await GenerateEmbeddingForQuery("machine learning");
-var results = await engine.SearchAsync(queryEmbedding, topK: 5);
+- [`tests/benchmarks/README.md`](tests/benchmarks/README.md) — run harness, configuration, and result layout.
+- [`docs/performance/`](docs/performance/) — benchmark reports and methodology.
+- [`docs/benchmarks/`](docs/benchmarks/) — methodology and interpretation notes.
 
-foreach (var result in results)
-{
-    Console.WriteLine($"{result.NodeId}: {result.Context}");
-}
-```
+For a fair comparison, record:
 
----
+- CPU, RAM, OS, .NET runtime, and storage type;
+- dataset size and key distribution;
+- durability/fsync settings and transaction mode;
+- encryption parity (SharpCoreDB encrypted vs SQLCipher encrypted, not encrypted vs plain SQLite).
 
-## 🏗️ Architecture
+Published numbers in `docs/performance` describe the exact hardware and configuration used there. Re-run the harness on your own hardware before making a deployment decision.
 
-### Core Components
+## Core capabilities
 
-```csharp
-// Graph Algorithms
-IGraphAlgorithm<TResult> // Base interface for all algorithms
-GraphData // Immutable graph representation
-ExecutionMetrics // Performance tracking
+- Single-file (`.scdb`) and directory storage layouts
+- AES-256-GCM encryption, key management, and read-only/open modes
+- ACID transactions, WAL, savepoints, and reopen persistence checks
+- SQL: joins, subqueries, CTEs, window functions, set operations, views, triggers, generated columns, `RETURNING`, `ON CONFLICT`
+- Indexes: B-tree, hash, unique, vector
+- Schema metadata: `sqlite_master`, `sqlite_schema`, `PRAGMA table_info`/`index_list`/`foreign_key_list`, `information_schema`
+- Adjustable SQL dialect profiles: Native, SQLite strict, PostgreSQL, T-SQL
+- Parameterized queries and prepared/batched execution
 
-// Community Detection
-LouvainAlgorithm // Modularity optimization
-LabelPropagationAlgorithm // Fast approximation
-ConnectedComponentsAlgorithm // Weakly connected components
+## Optional extensions
 
-// Graph Metrics
-DegreeCentrality // Node connectivity
-BetweennessCentrality // Bridge detection
-ClosenessCentrality // Distance-based importance
-EigenvectorCentrality // Influence measurement
+The core package stays focused on storage and SQL. Everything else is opt-in:
 
-// GraphRAG Enhancement
-GraphRagEngine // Main orchestration
-VectorSearchIntegration // Semantic similarity
-EnhancedRanking // Multi-factor ranking
-ResultCache // Intelligent caching
-```
+| Area | Packages |
+|---|---|
+| Data access | `SharpCoreDB.Data.Provider`, `SharpCoreDB.EntityFrameworkCore`, `SharpCoreDB.Extensions`, Functional adapters |
+| Server and clients | `SharpCoreDB.Server`, `SharpCoreDB.Server.Core`, `SharpCoreDB.Server.Protocol`, `SharpCoreDB.Client` |
+| Analytics and search | `SharpCoreDB.Analytics`, `SharpCoreDB.Search`, `SharpCoreDB.VectorSearch`, `SharpCoreDB.HybridSearch` |
+| Graph and GraphRAG | `SharpCoreDB.Graph`, `SharpCoreDB.Graph.Advanced` |
+| Architecture modules | `SharpCoreDB.CQRS`, `SharpCoreDB.EventSourcing`, `SharpCoreDB.Projections`, `SharpCoreDB.Distributed` |
+| Integrations | `SharpCoreDB.Identity`, `SharpCoreDB.Provider.Sync`, `SharpCoreDB.Provider.YesSql`, `SharpCoreDB.Serilog.Sinks`, `SharpCoreDB.Aspire.Hosting` |
 
-### Data Flow
+Each package has its own `README.md` and `NuGet.README.md` under `src/`.
 
-```
-Database Tables → GraphLoader → GraphData → Algorithm → Results → Cache
-                                      ↓
-                           Vector Search → GraphRAG → Enhanced Results
-```
+## Current release
 
----
+**v2.3.16 (2026-12-22)** — the .NET 11 / C# 15 line on `master`.
 
-## 📊 Features
+Recent work includes the live SQLite 3.55 syntax oracle, SQLite parity fixes, PostgreSQL-wire catalog queries and client-tool compatibility, DB Deck read-only/settings fixes, and single-file `REAL` reopen preservation. See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) for the full record and [`ROADMAP.md`](ROADMAP.md) for direction.
 
-### Community Detection
+The v2.0 line remains parked on the `release/v2.0` branch for net10.0 consumers.
 
-| Algorithm | Complexity | Use Case | Accuracy |
-|-----------|------------|----------|----------|
-| **Louvain** | O(n log n) | High accuracy | Excellent |
-| **Label Propagation** | O(m) | Large graphs | Good |
-| **Connected Components** | O(n + m) | Simple grouping | Perfect |
+## Documentation
 
-### Centrality Measures
+- [`docs/README.md`](docs/README.md) — documentation map
+- [`docs/INDEX.md`](docs/INDEX.md) — canonical index
+- [`docs/manual/README.md`](docs/manual/README.md) — SQL and feature manual
+- [`docs/manual/query.md`](docs/manual/query.md) — query language reference
+- [`CONFORMANCE.md`](CONFORMANCE.md) — declared ANSI SQL conformance profile
+- [`docs/SCDMS.md`](docs/SCDMS.md) — viewer/studio relationship
 
-| Metric | Complexity | Measures | Use Case |
-|--------|------------|----------|----------|
-| **Degree** | O(n) | Direct connections | Popularity |
-| **Betweenness** | O(n × m) | Bridge importance | Information flow |
-| **Closeness** | O(n²) | Distance efficiency | Accessibility |
-| **Eigenvector** | O(k × m) | Influence | Prestige |
+## License
 
-### GraphRAG Enhancement
-
-- **Vector Search Integration**: HNSW indexing with SIMD acceleration
-- **Multi-Factor Ranking**: Semantic + topological + community factors
-- **Intelligent Caching**: TTL-based result caching with memory monitoring
-- **Performance Profiling**: Comprehensive benchmarking and optimization
-
----
-
-## 🔧 Usage Examples
-
-### Basic Graph Analytics
-
-```csharp
-// Load social network
-var graphData = await GraphLoader.LoadFromTableAsync(database, "friendships");
-
-// Find communities
-var algorithm = new LouvainAlgorithm();
-var communities = await algorithm.ExecuteAsync(graphData);
-
-// Calculate influence
-var centrality = new BetweennessCentrality();
-var influence = await centrality.ExecuteAsync(graphData);
-
-// Find important people
-var topInfluencers = influence
-    .OrderByDescending(m => m.Value)
-    .Take(10);
-```
-
-### GraphRAG with OpenAI
-
-```csharp
-// Setup with OpenAI embeddings
-var embeddingProvider = new OpenAiEmbeddingProvider(apiKey);
-var engine = new GraphRagEngine(database, "articles", "embeddings", 1536);
-
-// Index knowledge base
-var articles = await LoadArticlesFromDatabase();
-var embeddings = await embeddingProvider.GenerateEmbeddingsBatchAsync(
-    articles.ToDictionary(a => a.Id, a => $"{a.Title}: {a.Content}"));
-
-await engine.IndexEmbeddingsAsync(embeddings
-    .Select(kvp => new NodeEmbedding(kvp.Key, kvp.Value))
-    .ToList());
-
-// Semantic search with graph context
-var query = "renewable energy technologies";
-var queryEmbedding = await embeddingProvider.GenerateEmbeddingAsync(query);
-var results = await engine.SearchAsync(queryEmbedding, topK: 5);
-```
-
-### Advanced Subgraph Queries
-
-```csharp
-// Find triangles (mutual friendships)
-var triangles = await TriangleDetector.DetectTrianglesAsync(graphData);
-
-// K-core decomposition (dense subgraphs)
-var (kCore, cores) = await KCoreDecomposition.DecomposeAsync(graphData, k: 3);
-
-// Find maximal cliques
-var cliques = await CliqueDetector.FindMaximalCliquesAsync(graphData, minSize: 4);
-```
-
----
-
-## 📈 Performance
-
-### Benchmark Results
-
-```
-GraphRAG Search (k=10):     45ms  (222 ops/sec)
-Vector Search (k=10):       12ms  (833 ops/sec)
-Community Detection:        28ms  (178 ops/sec)
-Enhanced Ranking:            5ms (2000 ops/sec)
-```
-
-### Scaling Characteristics
-
-- **Linear scaling** with graph size for most operations
-- **Sub-millisecond vector search** with HNSW indexing
-- **Memory efficient** (< 10MB for 10K node graphs)
-- **Batch processing** for large datasets
-
-### Optimization Features
-
-- **SIMD acceleration** for vector operations
-- **Intelligent caching** with configurable TTL
-- **Memory pooling** for large datasets
-- **Parallel processing** where applicable
-
----
-
-## 🔗 Integration
-
-### With OpenAI Embeddings
-
-```csharp
-var embeddingProvider = new OpenAiEmbeddingProvider("your-api-key");
-var embeddings = await embeddingProvider.GenerateEmbeddingsBatchAsync(content);
-```
-
-### With Cohere Embeddings
-
-```csharp
-var embeddingProvider = new CohereEmbeddingProvider("your-api-key");
-var embeddings = await embeddingProvider.GenerateEmbeddingsBatchAsync(content);
-```
-
-### With Local Models
-
-```csharp
-var embeddingProvider = new LocalEmbeddingProvider("path/to/model");
-var embeddings = await embeddingProvider.GenerateEmbeddingsBatchAsync(content);
-```
-
----
-
-## 🧪 Testing
-
-Comprehensive test suite included:
-
-```bash
-# dotnet test is not supported in this repo (xUnit v3 runs on Microsoft.Testing.Platform)
-dotnet build tests/SharpCoreDB.Graph.Advanced.Tests/SharpCoreDB.Graph.Advanced.Tests.csproj -c Release -f net11.0
-tests/SharpCoreDB.Graph.Advanced.Tests/bin/Release/net11.0/SharpCoreDB.Graph.Advanced.Tests.exe -filterVSTest "Category!=Debug&Category!=Manual&Category!=Performance"
-```
-
-Test categories:
-- **Unit Tests**: Individual algorithm correctness
-- **Integration Tests**: End-to-end workflows
-- **Performance Tests**: Benchmarking and profiling
-- **GraphRAG Tests**: Semantic search validation
-
----
-
-## 📚 Documentation
-
-- **API Reference**: Complete XML-documented API
-- **Basic Tutorial**: 15-minute getting started guide
-- **Advanced Patterns**: Multi-hop reasoning, custom ranking
-- **Performance Tuning**: Optimization and scaling guide
-- **Integration Guides**: OpenAI, Cohere, local models
-
----
-
-## 🤝 Contributing
-
-We welcome contributions! Please see our [Contributing Guide](docs/CONTRIBUTING.md) for details.
-
-### Development Setup
-
-```bash
-git clone https://github.com/MPCoreDeveloper/SharpCoreDB.git
-cd SharpCoreDB
-dotnet build
-# dotnet test is not supported in this repo (xUnit v3 runs on Microsoft.Testing.Platform):
-dotnet build tests/SharpCoreDB.Tests/SharpCoreDB.Tests.csproj -c Release -f net11.0
-tests/SharpCoreDB.Tests/bin/Release/net11.0/SharpCoreDB.Tests.exe -filterVSTest "Category!=Debug&Category!=Manual&Category!=Performance"
-```
-
----
-
-## 📄 License
-
-MIT License - see [LICENSE](LICENSE) file for details.
-
----
-
-## 🙏 Acknowledgments
-
-- **SharpCoreDB** core team for the excellent database foundation
-- **OpenAI** for embedding model inspiration
-- **NetworkX** community for graph algorithm references
-- **.NET Community** for performance optimization guidance
-
----
-
-**Ready to explore the power of graph analytics?** 🚀
-
-**Documentation**: [docs/](docs/)  
-**Examples**: [docs/examples/](docs/examples/)  
-**API Reference**: [docs/api/](docs/api/)
-
-
+MIT. See [LICENSE](LICENSE).

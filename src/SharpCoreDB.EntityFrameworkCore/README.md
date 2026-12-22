@@ -2,21 +2,20 @@
 
 Entity Framework Core 10 provider for `SharpCoreDB`.
 
-**Version:** `v1.9.5`
-**Target framework:** `.NET 11`  
+**Version:** `v2.3.16`
+**Target framework:** `.NET 11`
 **Status:** Production-ready provider package
 
+## Patch updates in v2.3.16
 
-## Patch updates in v1.9.5
-
-- ✅ Fixed EF Core materialization for aliased and quoted SELECT columns by normalizing DataReader column names and fallback value resolution.
-- ✅ Added targeted regression tests for aliased and qualified column lookup behavior.
-- ✅ **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
-- ✅ **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
-- ✅ **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
-- ✅ **NuGet dependencies updated** to their latest stable versions.
-- ✅ Aligned package metadata and version references to the synchronized 1.9.5 release line.
-- ✅ Release automation now publishes all packable SharpCoreDB packages in CI/CD.
+-  Fixed EF Core materialization for aliased and quoted SELECT columns by normalizing DataReader column names and fallback value resolution.
+-  Added targeted regression tests for aliased and qualified column lookup behavior.
+-  **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
+-  **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
+-  **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
+-  **NuGet dependencies updated** to their latest stable versions.
+-  Aligned package metadata and version references to the synchronized 2.3.16 release line.
+-  Release automation now publishes all packable SharpCoreDB packages in CI/CD.
 - Root cause: Raw `Guid` objects were not normalized to strings before being sent to the engine during INSERT (only `DateTime` had this protection).
 - Fix: Added `Guid` → canonical string normalization (`ToString("D")`) in `BuildParameterDictionary()` (both EF and raw ADO.NET command layers).
 - The recommended pattern now works reliably with `Guid` primary keys and foreign keys:
@@ -41,7 +40,7 @@ Entity Framework Core 10 provider for `SharpCoreDB`.
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.0.0.0
+dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.16
 ```
 
 ## DateTime Handling (Reliable Pattern)
@@ -68,7 +67,7 @@ This pattern is stable and matches real-world usage with SQLite and LiteDB when 
 
 ## Relationship Queries – Avoid Client-Side Filtering
 
-**❌ Anti-pattern (common mistake):**
+** Anti-pattern (common mistake):**
 
 ```csharp
 var companies = await dbContext.Companies
@@ -82,7 +81,7 @@ return companies
     .ToList();
 ```
 
-**✅ Correct (server-side – EF Core emits EXISTS):**
+** Correct (server-side – EF Core emits EXISTS):**
 
 ```csharp
 return await dbContext.Companies
@@ -228,7 +227,7 @@ public static class SharpCoreDbDiagnostics
         foreach (var child in children)
         {
             var companyId = child.GetType().GetProperty("CompanyId")?.GetValue(child);
-            var title = child.GetType().GetProperty("Title")?.GetValue(child) 
+            var title = child.GetType().GetProperty("Title")?.GetValue(child)
                      ?? child.GetType().GetProperty("Name")?.GetValue(child);
 
             Console.WriteLine($"  Title: \"{title}\", CompanyId: {companyId}");
@@ -242,6 +241,4 @@ public static class SharpCoreDbDiagnostics
 ```
 
 This pattern helped identify that Guid foreign keys were not being correctly established during insert in certain navigation scenarios.
-
-
 

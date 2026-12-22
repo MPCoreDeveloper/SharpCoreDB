@@ -2,16 +2,15 @@
 
 **Distributed Database Extension for SharpCoreDB**
 
-[![NuGet](https://img.shields.io/badge/NuGet-1.9.5-blue.svg)](https://www.nuget.org/packages/SharpCoreDB.Distributed)
+[![NuGet](https://img.shields.io/badge/NuGet-2.3.16-blue.svg)](https://www.nuget.org/packages/SharpCoreDB.Distributed)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
+## Patch updates in v2.3.16
 
-## Patch updates in v1.9.5 (archived; current release 2.1.0)
-
-- ✅ **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
-- ✅ **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
-- ✅ **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
-- ✅ **NuGet dependencies updated** to their latest stable versions.
+-  **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
+-  **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
+-  **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
+-  **NuGet dependencies updated** to their latest stable versions.
 
 SharpCoreDB.Distributed extends SharpCoreDB with enterprise-scale distributed capabilities:
 
@@ -120,20 +119,20 @@ await distributedDb.ExecuteAsync(
 
 MIT License - see [LICENSE](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/LICENSE) for details.
 
-# SharpCoreDB.Distributed 2.1.0
+# SharpCoreDB.Distributed 2.3.16
 **Enterprise Distributed Database Features**
 
 Multi-master replication, distributed transactions, and automatic sharding - Phase 10 complete with sub-100ms replication latency.
 
-## ✨ What's New in v1.9.5 (archived; current release 2.1.0)
+##  What's New in v2.3.16
 
-- ✅ Phase 10.2: Multi-master replication with vector clocks
-- ✅ Phase 10.3: Distributed transactions with 2PC protocol
-- ✅ Automatic conflict resolution (Last-Write-Wins, Merge, Custom)
-- ✅ Horizontal sharding with automatic data distribution
-- ✅ <100ms replication latency, 50K writes/sec throughput
+-  Phase 10.2: Multi-master replication with vector clocks
+-  Phase 10.3: Distributed transactions with 2PC protocol
+-  Automatic conflict resolution (Last-Write-Wins, Merge, Custom)
+-  Horizontal sharding with automatic data distribution
+-  <100ms replication latency, 50K writes/sec throughput
 
-## 🚀 Key Features
+##  Key Features
 
 - **Multi-Master Replication**: Concurrent writes across nodes with vector clocks
 - **Distributed Transactions**: 2PC protocol for ACID across shards
@@ -142,36 +141,35 @@ Multi-master replication, distributed transactions, and automatic sharding - Pha
 - **Failover**: <5 second automatic failover
 - **Monitoring**: Real-time replication health metrics
 
-## 📊 Performance
+##  Performance
 
 - **Replication Latency**: <100ms across nodes
 - **Throughput**: 50K writes/sec across 3 nodes
 - **Conflict Resolution**: <100μs per conflict
 - **Failover Time**: <5 seconds
 
-## 🎯 Use Cases
+##  Use Cases
 
 - **Distributed Applications**: Multiple data centers, low-latency access
 - **High Availability**: Survive node failures transparently
 - **Geo-Distribution**: Serve users from closest region
 - **Multi-Tenant**: Shard data by tenant for isolation
 
-## 📚 Documentation
+##  Documentation
 
 - [Distributed Overview](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/distributed/README.md)
   (replication and transactions are covered there)
 - [Full Documentation](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/INDEX.md)
 
-## 📦 Installation
+##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.Distributed --version 2.2.0
+dotnet add package SharpCoreDB.Distributed --version 2.3.16
 ```
 
-**Requires:** SharpCoreDB v1.9.5+
+**Requires:** SharpCoreDB v2.3.16+
 
 ---
 
-**Version:** 1.9.5 | **Status:** ✅ Production Ready | **Phase:** 10 Complete
-
+**Version:** 2.3.16 | **Status:**  Production Ready | **Phase:** 10 Complete
 

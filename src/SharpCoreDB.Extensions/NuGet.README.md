@@ -1,12 +1,11 @@
 # SharpCoreDB NuGet Package
 
-This package is part of SharpCoreDB, a high-performance embedded database for .NET 11 (`net11.0`, the 2.1.0 line).
+This package is part of SharpCoreDB, a high-performance embedded database for .NET 11 (`net11.0`, the 2.3.16 line).
 
-
-## What's New in v1.9.5 (archived; current release 2.1.0)
+## What's New in v2.3.16
 
 - **FluentMigrator alignment**: `AddSharpCoreDBFluentMigrator()` now defaults both generator and processor to SQLite-compatible mode.
-- Inherits all v1.9.5 engine improvements (Auto-ROWID, GRAPH_RAG, SIMD optimization, Logging.Abstractions 10.0.7).
+- Inherits all v2.3.16 engine improvements (Auto-ROWID, GRAPH_RAG, SIMD optimization, Logging.Abstractions 10.0.7).
 - Zero breaking changes.
 
 ## Documentation
@@ -17,19 +16,19 @@ For full documentation, see: https://github.com/MPCoreDeveloper/SharpCoreDB/blob
 
 See the main repository for usage examples.
 
-# SharpCoreDB.Extensions 2.1.0
+# SharpCoreDB.Extensions 2.3.16
 **Dapper Integration and ASP.NET Core Extensions**
 
 Dapper ORM integration and ASP.NET Core health check extensions for SharpCoreDB.
 
-## ✨ What's New in v1.9.5 (archived; current release 2.1.0)
+##  What's New in v2.3.16
 
-- ✅ **FluentMigrator alignment**: `AddSharpCoreDBFluentMigrator()` defaults generator and processor to SQLite-compatible mode
-- ✅ Inherits v1.9.5 engine improvements (Auto-ROWID, GRAPH_RAG SQL, SIMD optimization)
-- ✅ `Microsoft.Extensions.Logging.Abstractions` updated to 10.0.7
-- ✅ Zero breaking changes
+-  **FluentMigrator alignment**: `AddSharpCoreDBFluentMigrator()` defaults generator and processor to SQLite-compatible mode
+-  Inherits v2.3.16 engine improvements (Auto-ROWID, GRAPH_RAG SQL, SIMD optimization)
+-  `Microsoft.Extensions.Logging.Abstractions` updated to 10.0.7
+-  Zero breaking changes
 
-## 🚀 Key Features
+##  Key Features
 
 - **Dapper Integration**: Lightweight ORM for SharpCoreDB
 - **Health Checks**: ASP.NET Core health check extensions
@@ -55,7 +54,7 @@ This ensures SQLite-incompatible migration operations fail fast with clear error
 
 To opt into a different syntax mode, configure `ProcessorOptions.ProviderSwitches` explicitly after registration.
 
-## 💻 Quick Example
+##  Quick Example
 
 ```csharp
 using Dapper;
@@ -74,22 +73,19 @@ var userId = connection.QuerySingle<int>(
 );
 ```
 
-## 📚 Documentation
+##  Documentation
 
 - [Full Documentation](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/INDEX.md)
 
-## 📦 Installation
+##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.Extensions --version 2.2.0
+dotnet add package SharpCoreDB.Extensions --version 2.3.16
 ```
 
-**Requires:** SharpCoreDB v1.9.5+
+**Requires:** SharpCoreDB v2.3.16+
 
 ---
 
-**Version:** 1.9.5 | **Status:** ✅ Production Ready
-
-
-
+**Version:** 2.3.16 | **Status:**  Production Ready
 

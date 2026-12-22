@@ -1,0 +1,124 @@
+[
+  {
+    "name": "update_from_alias_and_where",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER)",
+      "CREATE TABLE u(id INTEGER PRIMARY KEY, w INTEGER)",
+      "INSERT INTO t VALUES (1, 10), (2, 20), (3, 30)",
+      "INSERT INTO u VALUES (1, 5), (3, 7)"
+    ],
+    "query": "UPDATE t AS x SET v = v + y.w FROM u AS y WHERE y.id = x.id RETURNING id, v"
+  },
+  {
+    "name": "update_from_no_match",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER)",
+      "CREATE TABLE u(id INTEGER PRIMARY KEY, w INTEGER)",
+      "INSERT INTO t VALUES (1, 10)",
+      "INSERT INTO u VALUES (1, 5)"
+    ],
+    "query": "UPDATE t SET v = 99 FROM u WHERE 1 = 0 RETURNING id, v"
+  },
+  {
+    "name": "limit_offset_comma_expression",
+    "setup": [
+      "CREATE TABLE t(a INTEGER)",
+      "INSERT INTO t VALUES (1), (2), (3), (4)"
+    ],
+    "query": "SELECT a FROM t ORDER BY a LIMIT 1, 1 + 1"
+  },
+  {
+    "name": "limit_expression_in_cte",
+    "setup": [
+      "CREATE TABLE t(a INTEGER)",
+      "INSERT INTO t VALUES (1), (2), (3), (4)"
+    ],
+    "query": "WITH w AS (SELECT a FROM t ORDER BY a LIMIT 1 + 1 OFFSET 1) SELECT a FROM w ORDER BY a"
+  },
+  {
+    "name": "limit_negative_expression",
+    "setup": [
+      "CREATE TABLE t(a INTEGER)",
+      "INSERT INTO t VALUES (1), (2), (3)"
+    ],
+    "query": "SELECT a FROM t ORDER BY a LIMIT -1 OFFSET 1 + 1"
+  },
+  {
+    "name": "with_update_and_delete_returning",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER)",
+      "INSERT INTO t VALUES (1, 10), (2, 20), (3, 30)"
+    ],
+    "query": "WITH src(newv) AS (SELECT 99) UPDATE t SET v = (SELECT newv FROM src) WHERE id = 1 RETURNING id, v"
+  },
+  {
+    "name": "with_delete_returning",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER)",
+      "INSERT INTO t VALUES (1, 10), (2, 20), (3, 30)"
+    ],
+    "query": "WITH doomed AS (SELECT id FROM t WHERE id >= 2) DELETE FROM t WHERE id IN (SELECT id FROM doomed) RETURNING id, v"
+  },
+  {
+    "name": "sqlite_profile_insert_select_wildcard_arity",
+    "profiles": ["Sqlite"],
+    "setup": [
+      "CREATE TABLE t(a INTEGER, b INTEGER)",
+      "CREATE TABLE u(a INTEGER)"
+    ],
+    "query": "INSERT INTO t SELECT * FROM u"
+  },
+  {
+    "name": "sqlite_profile_insert_select_arity_with_column_list",
+    "profiles": ["Sqlite"],
+    "setup": [
+      "CREATE TABLE t(a INTEGER, b INTEGER)",
+      "CREATE TABLE u(a INTEGER, b INTEGER)"
+    ],
+    "query": "INSERT INTO t (a) SELECT a, b FROM u"
+  },
+  {
+    "name": "sqlite_profile_insert_unknown_column_list",
+    "profiles": ["Sqlite"],
+    "setup": [
+      "CREATE TABLE t(a INTEGER, b INTEGER)"
+    ],
+    "query": "INSERT INTO t (nosuch) VALUES (1)"
+  },
+  {
+    "name": "quoted_star_and_alias_star",
+    "setup": [
+      "CREATE TABLE \"my table\" (\"a b\" INTEGER, \"c\"\"d\" TEXT)",
+      "CREATE TABLE u(a INTEGER, x TEXT)",
+      "INSERT INTO \"my table\" VALUES (1, 'q')",
+      "INSERT INTO u VALUES (1, 'u')"
+    ],
+    "query": "SELECT \"my table\".*, u.x FROM \"my table\" JOIN u ON u.a = \"my table\".\"a b\""
+  },
+  {
+    "name": "real_whole_number_after_reopen",
+    "reopen": true,
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, r REAL)",
+      "INSERT INTO t VALUES (1, 150.0), (2, 0.0), (3, 1.5)"
+    ],
+    "query": "SELECT id, r, typeof(r) FROM t ORDER BY id"
+  },
+  {
+    "name": "pragma_foreign_key_list_direct",
+    "setup": [
+      "CREATE TABLE p(id INTEGER PRIMARY KEY)",
+      "CREATE TABLE c(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id) ON DELETE CASCADE ON UPDATE RESTRICT)"
+    ],
+    "query": "PRAGMA foreign_key_list(c)"
+  },
+  {
+    "name": "sqlite_master_trigger_and_index",
+    "setup": [
+      "CREATE TABLE t(a INTEGER PRIMARY KEY, b INTEGER)",
+      "CREATE INDEX idx_t_b ON t(b)",
+      "CREATE TRIGGER trg_t AFTER INSERT ON t BEGIN UPDATE t SET b = b + 1 WHERE a = NEW.a; END"
+    ],
+    "query": "SELECT type, name, tbl_name FROM sqlite_master WHERE tbl_name = 't' ORDER BY type, name"
+  }
+]

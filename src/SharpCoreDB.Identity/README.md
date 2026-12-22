@@ -4,12 +4,12 @@ Lightweight identity services for SharpCoreDB encrypted single-file databases.
 
 ## Patch updates in v1.9.8
 
-- ✅ **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
-- ✅ **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
-- ✅ **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
-- ✅ **NuGet dependencies updated** to their latest stable versions.
-- ✅ Version bump and documentation alignment to the synchronized 1.9.5 release line.
-- ✅ Current test count and backwards compatibility status published in release documentation.
+-  **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
+-  **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
+-  **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
+-  **NuGet dependencies updated** to their latest stable versions.
+-  Version bump and documentation alignment to the synchronized 2.3.16 release line.
+-  Current test count and backwards compatibility status published in release documentation.
 
 ## Backwards Compatibility (Identity package)
 
@@ -26,9 +26,6 @@ See `tests/SharpCoreDB.Identity.Tests/STABILITY_REPORT.md` and the service imple
 
 ## Patch updates in v1.9.1 (historical)
 
-- ✅ Aligned package metadata and version references to the synchronized 1.9.1 release line.
-- ✅ Release automation now publishes all packable SharpCoreDB packages in CI/CD.
-
-
-
+-  Aligned package metadata and version references to the synchronized 1.9.1 release line.
+-  Release automation now publishes all packable SharpCoreDB packages in CI/CD.
 

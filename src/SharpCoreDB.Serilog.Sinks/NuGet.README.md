@@ -1,29 +1,27 @@
-# SharpCoreDB.Serilog.Sinks 2.3.15
+# SharpCoreDB.Serilog.Sinks 2.3.16
 
-> Current package version **2.3.15**; the release notes below describe the version they name.
+> Current package version **2.3.16**; the release notes below describe the version they name.
 **Serilog Sink for SharpCoreDB**
 
 Efficient batch logging to SharpCoreDB with AES-256-GCM encryption and AppendOnly storage for maximum write speed.
 
+## Patch updates in v2.3.16
 
-## Patch updates in v1.9.5 (archived; current release 2.1.0)
-
-- ✅ **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
-- ✅ **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
-- ✅ **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
-- ✅ **NuGet dependencies updated** to their latest stable versions.
-- ✅ Aligned package metadata and version references to the synchronized 1.9.5 release line.
-- ✅ Release automation now publishes all packable SharpCoreDB packages in CI/CD.
+-  **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
+-  **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
+-  **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
+-  **NuGet dependencies updated** to their latest stable versions.
+-  Aligned package metadata and version references to the synchronized 2.3.16 release line.
+-  Release automation now publishes all packable SharpCoreDB packages in CI/CD.
 
 ## Features
 
+-  Inherits metadata improvements from SharpCoreDB v2.3.16
+-  Efficient batch logging
+-  Enterprise encryption
+-  Production ready
 
-- ✅ Inherits metadata improvements from SharpCoreDB v1.9.5
-- ✅ Efficient batch logging
-- ✅ Enterprise encryption
-- ✅ Production ready
-
-## 🚀 Key Features
+##  Key Features
 
 - **Batch Logging**: Write-optimized for high-throughput logging
 - **Encryption**: AES-256-GCM transparent encryption
@@ -31,7 +29,7 @@ Efficient batch logging to SharpCoreDB with AES-256-GCM encryption and AppendOnl
 - **Async Support**: Full async/await support
 - **Structured Logging**: Rich context preservation
 
-## 💻 Quick Example
+##  Quick Example
 
 ```csharp
 using Serilog;
@@ -48,21 +46,19 @@ Log.Information("Application started");
 Log.Error(ex, "An error occurred");
 ```
 
-## 📚 Documentation
+##  Documentation
 
 - [Full Documentation](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/INDEX.md)
 
-## 📦 Installation
+##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.Serilog.Sinks --version 2.2.0
+dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.16
 ```
 
-**Requires:** SharpCoreDB v1.9.5+, Serilog v2.13+
+**Requires:** SharpCoreDB v2.3.16+, Serilog v2.13+
 
 ---
 
-**Version:** 1.9.5 | **Status:** ✅ Production Ready
-
-
+**Version:** 2.3.16 | **Status:**  Production Ready
 

@@ -91,8 +91,8 @@ Explicitly configured provider switches are preserved.
 ### **[SQLite Vectors → SharpCoreDB](./SQLITE_VECTORS_TO_SHARPCORE.md)** ✅ PRODUCTION READY
 **Complete 9-step guide for migrating vector search from SQLite to SharpCoreDB**
 
-**Status:** ✅ Production Ready (v1.1.2+)  
-**Performance:** **50-100x faster**, 5-10x less memory  
+**Status:** ✅ Production Ready (v1.1.2+)
+**Performance:** **50-100x faster**, 5-10x less memory
 **Implementation:** HNSW indexes + quantization
 
 **Contents:**
@@ -122,17 +122,17 @@ Explicitly configured provider switches are preserved.
 ## 🚀 Quick Start by Scenario
 
 ### Scenario 1: FluentMigrator in Embedded Mode
-**Goal:** Run schema migrations locally in app/service process  
+**Goal:** Run schema migrations locally in app/service process
 **Benefit:** Minimal operational complexity, direct engine execution
 
 ### Scenario 2: FluentMigrator in Server Mode
-**Goal:** Run schema migrations for server deployments (hosted or remote over gRPC)  
+**Goal:** Run schema migrations for server deployments (hosted or remote over gRPC)
 **Benefit:** Deployment-pipeline friendly and secure remote orchestration
 
 ### Scenario 3: Migrate Vector Search from SQLite
-**Goal:** Move embedding search to SharpCoreDB  
-**Steps:** 5-9 (see SQLITE_VECTORS_TO_SHARPCORE.md)  
-**Time:** 1-2 hours setup, 1-7 days migration (depends on dataset size)  
+**Goal:** Move embedding search to SharpCoreDB
+**Steps:** 5-9 (see SQLITE_VECTORS_TO_SHARPCORE.md)
+**Time:** 1-2 hours setup, 1-7 days migration (depends on dataset size)
 **Benefit:** 50-100x faster search
 
 **Quick Links:**
@@ -143,16 +143,16 @@ Explicitly configured provider switches are preserved.
 - [Complete Guide](./SQLITE_VECTORS_TO_SHARPCORE.md)
 
 ### Scenario 4: Change SharpCoreDB Storage Format
-**Goal:** Switch from directory to single-file (or vice versa)  
-**Steps:** API call + migration  
-**Time:** Minutes  
+**Goal:** Switch from directory to single-file (or vice versa)
+**Steps:** API call + migration
+**Time:** Minutes
 **Benefit:** Simplified deployment
 
 **Quick Link:** [MIGRATION_GUIDE.md](./MIGRATION_GUIDE.md)
 
 ### Scenario 5: Migrate Regular RDBMS Data
-**Goal:** Move relational data from SQLite/LiteDB  
-**Approach:** Custom SQL script using INSERT/SELECT  
+**Goal:** Move relational data from SQLite/LiteDB
+**Approach:** Custom SQL script using INSERT/SELECT
 **Resources:** [Manual](../manual/README.md)
 
 ---
@@ -270,17 +270,17 @@ Integration and regression tests for these behaviors are maintained in `tests/Sh
 ## 🆘 Troubleshooting
 
 ### Vector Migration Issues
-**Q: Vector dimensions don't match**  
+**Q: Vector dimensions don't match**
 A: Check source embedding size. OpenAI=1536, local models vary. Update `VECTOR(N)` accordingly.
 
-**Q: Migration is slow**  
+**Q: Migration is slow**
 A: Increase batch size to 5000-10000. Use parallel jobs (up to 4).
 
-**Q: Out of memory**  
+**Q: Out of memory**
 A: Reduce batch size, enable quantization, or add more RAM.
 
 ### Storage Format Migration Issues
-**Q: Checksum mismatch**  
+**Q: Checksum mismatch**
 A: Verify source data is not being modified. Retry migration.
 
 ---
@@ -302,6 +302,6 @@ A: Verify source data is not being modified. Retry migration.
 
 ---
 
-**Last Updated:** January 28, 2025  
+**Last Updated:** January 28, 2025
 **All Guides:** Production Ready
 

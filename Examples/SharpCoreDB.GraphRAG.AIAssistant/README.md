@@ -229,7 +229,7 @@ Final context (8 documents):
 To implement JWT authentication in your application:
 
 1. **Prerequisites** (from context):
-   First, ensure you have a User model and database configured [4]. 
+   First, ensure you have a User model and database configured [4].
    You'll need to understand HTTP headers and cookie handling [5].
 
 2. **Core Implementation** [1]:
@@ -248,8 +248,8 @@ To implement JWT authentication in your application:
    - Role-Based Access Control for fine-grained permissions [6]
    - OAuth 2.0 for third-party integration [2]
 
-Sources: [1] JWT Authentication Guide, [2] Token Refresh Strategies, 
-         [3] API Security, [4] User Models, [5] HTTP Headers, 
+Sources: [1] JWT Authentication Guide, [2] Token Refresh Strategies,
+         [3] API Security, [4] User Models, [5] HTTP Headers,
          [6] RBAC
 
 ├─ PERFORMANCE METRICS ───────────────────────────────────────┤

@@ -77,7 +77,7 @@ The demo runs 5 scenarios demonstrating different event sourcing patterns:
 Instead of storing current state:
 ```csharp
 // Traditional CRUD (stores current state)
-var order = new Order { 
+var order = new Order {
     Status = OrderStatus.Delivered,
     Items = [...],
     Total = 1109.97
@@ -133,14 +133,14 @@ The `OrderAggregate` rebuilds its state by replaying events:
 public static OrderAggregate FromEventStream(IReadOnlyList<EventEnvelope> events)
 {
     var aggregate = new OrderAggregate();
-    
+
     foreach (var envelope in events)
     {
         var orderEvent = DeserializeEvent(envelope);
         aggregate.Apply(orderEvent); // Updates internal state
         aggregate.Version = envelope.Sequence;
     }
-    
+
     return aggregate;
 }
 ```
@@ -259,17 +259,17 @@ Aggregate handles commands and applies events:
 public class OrderAggregate
 {
     public OrderStatus Status { get; private set; }
-    
+
     public void ConfirmOrder()
     {
         if (Status != OrderStatus.Draft)
             throw new InvalidOperationException("Cannot confirm");
-        
+
         var orderConfirmed = new OrderConfirmedEvent { ... };
         Apply(orderConfirmed);
         PendingEvents.Add(orderConfirmed);
     }
-    
+
     private void Apply(OrderConfirmedEvent evt)
     {
         Status = OrderStatus.Confirmed;
@@ -290,7 +290,7 @@ foreach (var orderEvent in order.PendingEvents)
         Metadata: Array.Empty<byte>(),
         TimestampUtc: orderEvent.Timestamp
     );
-    
+
     await eventStore.AppendEventAsync(streamId, entry);
 }
 ```

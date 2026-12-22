@@ -8,15 +8,15 @@ linq2db adapter for `SharpCoreDB.Functional`.
 
 ## Overview
 
-**SharpCoreDB.Functional.Linq2DB** is the linq2db adapter for SharpCoreDB's functional stack. It delivers compile-time type safety, expressive LINQ, zero change-tracking overhead, and railway-oriented return types (`Option<T>`, `Fin<T>`, `Seq<T>`). 
+**SharpCoreDB.Functional.Linq2DB** is the linq2db adapter for SharpCoreDB's functional stack. It delivers compile-time type safety, expressive LINQ, zero change-tracking overhead, and railway-oriented return types (`Option<T>`, `Fin<T>`, `Seq<T>`).
 
 **Perfect for:**
-- ✅ High-throughput AI/agentic workflows and GraphRAG
-- ✅ Compile-time safe queries with full IntelliSense
-- ✅ Low memory/CPU overhead (no EF-style tracking)
-- ✅ Bulk operations via `BulkCopyAsync`
-- ✅ .NET 11 / C# 15
-- ✅ Railway-oriented error handling (`Fin<T>`)
+-  High-throughput AI/agentic workflows and GraphRAG
+-  Compile-time safe queries with full IntelliSense
+-  Low memory/CPU overhead (no EF-style tracking)
+-  Bulk operations via `BulkCopyAsync`
+-  .NET 11 / C# 15
+-  Railway-oriented error handling (`Fin<T>`)
 
 ---
 
@@ -161,7 +161,7 @@ wrapped number.
 
 - Full API in `FunctionalLinq2DbContext.cs` and `Extensions.cs`
 - Test coverage: `tests/SharpCoreDB.Functional.Linq2DB.Tests/`
-- 🔗 [SharpCoreDB GitHub](https://github.com/MPCoreDeveloper/SharpCoreDB)
+-  [SharpCoreDB GitHub](https://github.com/MPCoreDeveloper/SharpCoreDB)
 
 ---
 

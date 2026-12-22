@@ -295,6 +295,7 @@ public partial class SqlParser
             return;
         }
 
+        RewriteSqliteUpdateFrom(ref sql, ref parts);
         RewriteInTable(ref sql, ref parts);
         RewritePostfixNullTests(ref sql, ref parts);
         RewriteDoubledQuoteNames(ref sql, ref parts);
@@ -745,6 +746,18 @@ public partial class SqlParser
             var colEnd = rest.IndexOf(')', colStart);
             insertColumns = [.. rest[colStart..colEnd].Split(',').Select(c => c.Trim().Trim('"', '[', ']', '`'))];
             rest = rest[(colEnd + 1)..];
+            for (int columnIndex = 0; columnIndex < insertColumns.Count; columnIndex++)
+            {
+                int knownIndex = table.Columns.FindIndex(column =>
+                    string.Equals(column, insertColumns[columnIndex], StringComparison.OrdinalIgnoreCase));
+                if (knownIndex < 0)
+                {
+                    throw new InvalidOperationException(
+                        $"table {tableName} has no column named {insertColumns[columnIndex]}");
+                }
+
+                insertColumns[columnIndex] = table.Columns[knownIndex];
+            }
         }
 
         // ─── INSERT INTO … SELECT / WITH (no VALUES keyword) ──────────────
@@ -818,6 +831,18 @@ public partial class SqlParser
             if (sourceRows.Count > 0)
             {
                 ThrowIfValueCountDiffers(tableName, sourceRows[0].Count, destColumns.Count, insertColumns is not null);
+            }
+            else if (RefusesWhatSqliteRefuses &&
+                     restTrimmed.StartsWith(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
+            {
+                // SQLite checks an INSERT ... SELECT's arity when the statement is prepared, even when the query
+                // returns no rows. Derive the output count from the select list, expanding a simple SELECT * from a
+                // known table to that table's visible columns.
+                int derivedColumns = DeriveSelectOutputCount(restTrimmed);
+                if (derivedColumns > 0)
+                {
+                    ThrowIfValueCountDiffers(tableName, derivedColumns, destColumns.Count, insertColumns is not null);
+                }
             }
 
             var affectedFromSelect = new List<Dictionary<string, object>>();
@@ -1582,6 +1607,13 @@ public partial class SqlParser
         }
     }
 
+    /// <summary>A quoted or bracketed qualified wildcard (<c>"my table".*</c>, <c>[t].*</c>), which the legacy join
+    /// projection did not expand: it answered one column named <c>*</c> instead of the source's columns.</summary>
+    private static readonly Regex QuotedQualifiedWildcardPattern = new(
+        @"(?:""(?:[^""]|"""")+""|\[[^\]]+\]|`[^`]+`)\s*\.\s*\*",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromSeconds(1));
+
     /// <summary>
     /// ANSI SQL syntax the legacy token paths cannot split: a typed literal (<c>DATE '…'</c>, <c>TIME '…'</c>,
     /// <c>TIMESTAMP '…'</c>, <c>N'…'</c>, <c>X'…'</c>) or a function whose arguments are separated by keywords
@@ -1722,6 +1754,7 @@ public partial class SqlParser
         // POSITION … IN, EXTRACT … FROM): the AST parser and evaluator read them, while the legacy path read the
         // keyword FROM inside the call as the table clause.
         hasAstOnlySelectItem |= hasFrom && AnsiKeywordSyntaxPattern.IsMatch(sql);
+        hasAstOnlySelectItem |= hasFrom && QuotedQualifiedWildcardPattern.IsMatch(sql);
         hasAstOnlySelectItem |= AnsiExpressionRoutePattern.IsMatch(sql);
         hasAstOnlySelectItem |= AnsiPagingRoutePattern.IsMatch(sql);
         hasAstOnlySelectItem |= AnsiAggregateExtensionPattern.IsMatch(sql);
@@ -2935,31 +2968,95 @@ public partial class SqlParser
     /// <summary>
     /// ✅ NEW: Parses LIMIT and OFFSET clauses, returning tuple for modern pattern matching.
     /// </summary>
+    /// <summary>
+    /// Evaluates a SQLite LIMIT/OFFSET expression. SQLite accepts any scalar integer expression there
+    /// (<c>LIMIT 1 + 1 OFFSET 1</c>, <c>LIMIT -1 OFFSET 2</c>), not just a bare integer literal.
+    /// </summary>
+    internal static bool TryEvaluatePagingExpression(string text, out long value)
+    {
+        value = 0;
+        string trimmed = text.Trim();
+        if (trimmed.Length == 0)
+        {
+            return false;
+        }
+
+        if (long.TryParse(trimmed, System.Globalization.NumberStyles.AllowLeadingSign,
+                System.Globalization.CultureInfo.InvariantCulture, out value))
+        {
+            return true;
+        }
+
+        if (!SqlScalarExpression.TryParse(trimmed, out var node))
+        {
+            return false;
+        }
+
+        try
+        {
+            object? evaluated = SqlScalarExpression.Evaluate(node, new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase));
+            switch (evaluated)
+            {
+                case null or DBNull:
+                    return false;
+                case sbyte or byte or short or ushort or int or uint or long or ulong:
+                    value = Convert.ToInt64(evaluated, System.Globalization.CultureInfo.InvariantCulture);
+                    return true;
+                case float or double or decimal:
+                    double real = Convert.ToDouble(evaluated, System.Globalization.CultureInfo.InvariantCulture);
+                    if (double.IsNaN(real) || double.IsInfinity(real))
+                    {
+                        return false;
+                    }
+
+                    value = (long)Math.Truncate(real);
+                    return true;
+                default:
+                    return false;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static (int? limit, int? offset) ParseLimitClause(string[] parts, int limitIdx)
     {
         if (limitIdx <= 0)
             return (null, null);
 
-        // SQLite's forms: LIMIT n, LIMIT n OFFSET m and LIMIT m, n; a negative count means no limit (linq2db writes
-        // LIMIT -1 OFFSET m for Skip without Take). Up to 2.1.4 the two OFFSET-bearing forms threw "Invalid LIMIT
-        // clause" — so every linq2db Skip()/Take() failed on this path.
+        // SQLite's forms: LIMIT n, LIMIT n OFFSET m and LIMIT m, n, where n and m are integer expressions; a negative
+        // count means no limit (linq2db writes LIMIT -1 OFFSET m for Skip without Take). Up to 2.1.4 the two
+        // OFFSET-bearing forms threw "Invalid LIMIT clause" — so every linq2db Skip()/Take() failed on this path.
         var limitText = string.Join(" ", parts.Skip(limitIdx + 1)).Trim().TrimEnd(';').Trim();
-        var limitMatch = System.Text.RegularExpressions.Regex.Match(
-            limitText,
-            @"^(?:(?<count>[+-]?\d+)(?:\s+OFFSET\s+(?<offset>[+-]?\d+))?|(?<offset>\d+)\s*,\s*(?<count>[+-]?\d+))$",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase,
-            TimeSpan.FromSeconds(1));
-        if (limitMatch.Success &&
-            long.TryParse(limitMatch.Groups["count"].Value, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out var count))
+        int offsetKeyword = FirstTopLevelKeyword(limitText, 0, "OFFSET");
+        if (offsetKeyword >= 0)
         {
-            int? offsetValue = null;
-            if (limitMatch.Groups["offset"].Success &&
-                long.TryParse(limitMatch.Groups["offset"].Value, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out var offsetNumber))
+            string countText = limitText[..offsetKeyword].Trim();
+            string offsetText = limitText[(offsetKeyword + "OFFSET".Length)..].Trim();
+            if (TryEvaluatePagingExpression(countText, out var count) &&
+                TryEvaluatePagingExpression(offsetText, out var offsetNumber))
             {
-                offsetValue = (int)Math.Clamp(offsetNumber, 0, int.MaxValue);
+                int offsetValue = (int)Math.Clamp(offsetNumber, 0, int.MaxValue);
+                return (count < 0 ? null : (int)Math.Min(count, int.MaxValue), offsetValue);
+            }
+        }
+        else
+        {
+            List<string> commaParts = SqlInPredicate.SplitTopLevelComma(limitText);
+            if (commaParts.Count == 2 &&
+                TryEvaluatePagingExpression(commaParts[0], out var commaOffset) &&
+                TryEvaluatePagingExpression(commaParts[1], out var commaCount))
+            {
+                int offsetValue = (int)Math.Clamp(commaOffset, 0, int.MaxValue);
+                return (commaCount < 0 ? null : (int)Math.Min(commaCount, int.MaxValue), offsetValue);
             }
 
-            return (count < 0 ? null : (int)Math.Min(count, int.MaxValue), offsetValue);
+            if (TryEvaluatePagingExpression(limitText, out var singleCount))
+            {
+                return (singleCount < 0 ? null : (int)Math.Min(singleCount, int.MaxValue), null);
+            }
         }
 
         var limitParts = parts.Skip(limitIdx + 1).ToArray();
@@ -4634,12 +4731,7 @@ public partial class SqlParser
         // A subquery in the WHERE or a SET value is answered by the AST evaluator (SqlParser.DML.Subqueries).
         if (ContainsSubquery(setList) || ContainsSubquery(whereClause))
         {
-            if (returningColumns is not null)
-            {
-                throw new NotSupportedException($"RETURNING is not supported on an UPDATE that holds a subquery: {sql}");
-            }
-
-            ExecuteUpdateThroughAst(sqlWithoutReturning, tableName, table, wal, withExecutor);
+            ExecuteUpdateThroughAst(sqlWithoutReturning, tableName, table, wal, withExecutor, returningColumns);
             return;
         }
 
@@ -6268,13 +6360,13 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         // the ORDER BY's order, and LIMIT and OFFSET count the rows that remain.
         if (selectNode.IsDistinct)
         {
-            var projected = SqlParser.RemoveDuplicateRows(ApplyProjection(sourceRows, selectNode.Columns, selectNode.From));
+            var projected = SqlParser.RemoveDuplicateRows(ApplyProjection(sourceRows, selectNode.Columns, selectNode.From, outerRow));
             return ApplySelectWindowing(projected, selectNode, rowsAreProjected: true);
         }
 
         sourceRows = ApplySelectWindowing(sourceRows, selectNode, rowsAreProjected: false);
 
-        return ApplyProjection(sourceRows, selectNode.Columns, selectNode.From);
+        return ApplyProjection(sourceRows, selectNode.Columns, selectNode.From, outerRow);
     }
 
     /// <summary>Applies a SELECT's OFFSET/LIMIT/FETCH paging, with WITH TIES keys over the requested row shape.</summary>
@@ -8241,7 +8333,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     private List<Dictionary<string, object>> ApplyProjection(
         List<Dictionary<string, object>> rows,
         List<ColumnNode> columns,
-        FromNode? from)
+        FromNode? from,
+        Dictionary<string, object>? outerRow = null)
     {
         if (from is not null && columns.Exists(static c => c.IsWildcard && !string.IsNullOrEmpty(c.TableAlias)))
         {
@@ -8342,13 +8435,16 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         var projected = new List<Dictionary<string, object>>(rows.Count);
         foreach (var row in rows)
         {
+            // In a correlated subquery the select list can read the enclosing row (SELECT outer_col + inner_col).
+            // Inner columns win on a name collision; wildcard paths above deliberately stay on the inner row.
+            var valueRow = outerRow is null ? row : MergeRows(row, outerRow);
             var output = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
             foreach (var column in columns)
             {
                 object? value;
                 if (column.Expression is not null)
                 {
-                    value = EvaluateExpression(column.Expression, row);
+                    value = EvaluateExpression(column.Expression, valueRow);
                 }
                 else
                 {
@@ -8359,7 +8455,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                     // Qualified references are judged too — a derived table re-qualifies its output with its own alias and a
                     // join emits NULL placeholders for a side that has no rows, so a row is authoritative for both forms. The
                     // shared predicate is RowHasKey, the same one the simple-select path uses.
-                    if (string.IsNullOrWhiteSpace(column.TableAlias) && !SqlParser.RowHasKey(row, column.Name) &&
+                    if (string.IsNullOrWhiteSpace(column.TableAlias) && !SqlParser.RowHasKey(valueRow, column.Name) &&
                         SqlParser.TryEvaluateCurrentTimeKeyword(column.Name, out var keywordValue))
                     {
                         // CURRENT_TIMESTAMP, CURRENT_DATE and CURRENT_TIME are read by the parser as columns.
@@ -8370,7 +8466,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                         continue;
                     }
 
-                    if (column.IsDoubleQuoted && !SqlParser.RowHasKey(row, column.Name))
+                    if (column.IsDoubleQuoted && !SqlParser.RowHasKey(valueRow, column.Name))
                     {
                         // SQLite reads a double-quoted name that no source has as a string literal.
                         ProjectionKeyNameNormalizer.AddColumn(
@@ -8380,7 +8476,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                         continue;
                     }
 
-                    if (SqlParser.IsPlainColumnReference(column.Name) && !SqlParser.RowHasKey(row, column.Name))
+                    if (SqlParser.IsPlainColumnReference(column.Name) && !SqlParser.RowHasKey(valueRow, column.Name))
                     {
                         var requested = string.IsNullOrWhiteSpace(column.TableAlias)
                             ? column.Name
@@ -8389,12 +8485,12 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                     }
 
                     value = !string.IsNullOrWhiteSpace(column.TableAlias)
-                        ? GetValue(row, new ColumnReferenceNode
+                        ? GetValue(valueRow, new ColumnReferenceNode
                         {
                             TableAlias = column.TableAlias,
                             ColumnName = column.Name
                         })
-                        : GetValue(row, column.Name);
+                        : GetValue(valueRow, column.Name);
                 }
 
                 var outputName = ProjectionKeyNameNormalizer.ResolveOutputName(
@@ -8556,7 +8652,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             "IFNULL" => args.Length == 2 ? (args[0] is null or DBNull ? args[1] : args[0]) : null,
             "NULLIF" => args.Length == 2 ? EvalNullIf(args) : null,
             "MIN" or "MAX" when args.Length >= 2 => EvalScalarMinMax(name, args),
-            "IIF" => args.Length == 3 ? (IsTruthy(args[0]) ? args[1] : args[2]) : null,
+            "IIF" or "IF" => args.Length == 3 ? (IsTruthy(args[0]) ? args[1] : args[2]) : null,
             "TYPEOF" => args.Length == 1 ? (object?)(args[0] switch
             {
                 null or DBNull => "null",

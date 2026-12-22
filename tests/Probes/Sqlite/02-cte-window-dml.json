@@ -1,0 +1,86 @@
+[
+  {
+    "name": "returning_update_multi",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER)",
+      "INSERT INTO t VALUES (1, 10), (2, 20)"
+    ],
+    "query": "UPDATE t SET v = v + 1 RETURNING id, v, v * 2 AS doubled"
+  },
+  {
+    "name": "returning_delete_expression",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER)",
+      "INSERT INTO t VALUES (1, 10), (2, 20), (3, 30)"
+    ],
+    "query": "DELETE FROM t WHERE id > 1 RETURNING id, v * 2 AS doubled"
+  },
+  {
+    "name": "update_from_returning",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER)",
+      "CREATE TABLE u(id INTEGER PRIMARY KEY, w INTEGER)",
+      "INSERT INTO t VALUES (1, 10), (2, 20)",
+      "INSERT INTO u VALUES (1, 5), (2, 7)"
+    ],
+    "query": "UPDATE t SET v = v + u.w FROM u WHERE u.id = t.id RETURNING t.id, t.v"
+  },
+  {
+    "name": "cte_materialized_hints",
+    "setup": [
+      "CREATE TABLE t(a INTEGER)",
+      "INSERT INTO t VALUES (1), (2), (3)"
+    ],
+    "query": "WITH m AS MATERIALIZED (SELECT a FROM t WHERE a > 1), n AS NOT MATERIALIZED (SELECT a FROM m) SELECT a FROM n ORDER BY a"
+  },
+  {
+    "name": "recursive_cte_sequence",
+    "setup": [],
+    "query": "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 4) SELECT n, n * n AS sq FROM r ORDER BY n"
+  },
+  {
+    "name": "values_table_constructor",
+    "setup": [],
+    "query": "SELECT column1 AS a, column2 AS b FROM (VALUES (1, 'x'), (2, 'y')) ORDER BY a"
+  },
+  {
+    "name": "limit_offset_expressions",
+    "setup": [
+      "CREATE TABLE t(a INTEGER)",
+      "INSERT INTO t VALUES (1), (2), (3), (4)"
+    ],
+    "query": "SELECT a FROM t ORDER BY a LIMIT 1 + 1 OFFSET 1"
+  },
+  {
+    "name": "with_before_insert_returning",
+    "setup": [
+      "CREATE TABLE t(a INTEGER)",
+      "INSERT INTO t VALUES (1)"
+    ],
+    "query": "WITH src(a) AS (SELECT a + 1 FROM t) INSERT INTO t SELECT a FROM src RETURNING a"
+  },
+  {
+    "name": "multi_row_insert_returning_star",
+    "setup": [
+      "CREATE TABLE t(a INTEGER, b TEXT, c INTEGER DEFAULT 9)"
+    ],
+    "query": "INSERT INTO t (a, b) VALUES (1, 'x'), (2, 'y') RETURNING *"
+  },
+  {
+    "name": "upsert_where_false_returns_no_row",
+    "setup": [
+      "CREATE TABLE u(id INTEGER PRIMARY KEY, qty INTEGER)",
+      "INSERT INTO u VALUES (1, 5)"
+    ],
+    "query": "INSERT INTO u VALUES (1, 9) ON CONFLICT (id) DO UPDATE SET qty = excluded.qty WHERE excluded.qty > 20 RETURNING id, qty"
+  },
+  {
+    "name": "upsert_pk_change_after_reopen",
+    "setup": [
+      "CREATE TABLE u(a INTEGER PRIMARY KEY, b TEXT UNIQUE, qty INTEGER DEFAULT 0)",
+      "INSERT INTO u VALUES (1, 'x', 5)"
+    ],
+    "reopen": true,
+    "query": "INSERT INTO u VALUES (3, 'x', 9) ON CONFLICT (b) DO UPDATE SET a = 9, qty = excluded.qty RETURNING a, b, qty"
+  }
+]

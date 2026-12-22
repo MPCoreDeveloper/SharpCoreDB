@@ -1,6 +1,6 @@
-# SharpCoreDB.Data.Provider 2.3.15
+# SharpCoreDB.Data.Provider 2.3.16
 
-> Current package version **2.3.15**; the release notes below describe the version they name.
+> Current package version **2.3.16**; the release notes below describe the version they name.
 **ADO.NET Data Provider for SharpCoreDB**
 
 Complete ADO.NET provider enabling standard database connectivity patterns with SharpCoreDB's encryption and performance.
@@ -26,7 +26,7 @@ Complete ADO.NET provider enabling standard database connectivity patterns with 
 - **Encryption**: AES-256-GCM transparent encryption
 - **Production Ready**: tested against the studio that consumes it (SCDMS), see `docs/SCDMS.md`
 
-## 💻 Quick Example
+##  Quick Example
 
 ```csharp
 using System.Data;
@@ -46,22 +46,20 @@ while (reader.Read())
 }
 ```
 
-## 📚 Documentation
+##  Documentation
 
 - [Full Documentation](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/INDEX.md)
 - [Changelog](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/CHANGELOG.md)
 
-## 📦 Installation
+##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.Data.Provider --version 2.2.0
+dotnet add package SharpCoreDB.Data.Provider --version 2.3.16
 ```
 
-**Requires:** SharpCoreDB v1.9.5+
+**Requires:** SharpCoreDB v2.3.16+
 
 ---
 
-**Version:** 1.9.5 | **Status:** ✅ Production Ready
-
-
+**Version:** 2.3.16 | **Status:**  Production Ready
 

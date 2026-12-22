@@ -7,8 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.16] - 2026-12-22
+
 ### Added
 
+- **Live SQLite syntax oracle: every corpus case is checked against real SQLite on both storage layouts.**
+  - `SqliteSyntaxOracleTests` loads `tests/Probes/Sqlite/*.json` and runs each script against live SQLite
+    (`Microsoft.Data.Sqlite` with the centrally pinned `SQLite` 3.55.0 native library, newer than the SQLite 3.53
+    scripts CastleSoft uses) and against SharpCoreDB on directory and single-file storage, comparing rows, errors and
+    reopen behaviour. The corpus covers views, qualified stars, `ON CONFLICT`/`RETURNING`, `UPDATE ... FROM`,
+    `LIMIT`/`OFFSET` expressions, CTEs (materialized/recursive/with DML), window frames and `FILTER`, RIGHT/FULL
+    joins, generated columns, `sqlite_master`/schema pragmas, composite FK actions, quoted identifiers and strict
+    `Sqlite`-profile insert errors; the first run immediately found and drove fixes for the gaps below.
+  - `ON CONFLICT ... DO UPDATE SET pk = ... RETURNING` returned the pre-update row: the updated row lookup used the
+    old key, which no longer exists after a primary-key move.
+  - SQLite `UPDATE target SET ... FROM source [alias] [WHERE ...] [RETURNING ...]` is rewritten into a correlated
+    update and `RETURNING` now works on an UPDATE holding a subquery (the matched rows are returned after update).
+  - `LIMIT`/`OFFSET` accept integer expressions (`LIMIT 1 + 1 OFFSET 1`, `LIMIT 1, 1 + 1`) on both the token and
+    AST parser paths; the SQLite 3.49 `if(cond, true, false)` alias of `iif` is supported; SQLite's shorthand
+    generated column `c INTEGER AS (expr) VIRTUAL` is recognized alongside `GENERATED ALWAYS AS`.
+  - Under the `Sqlite` profile, `INSERT ... SELECT` is checked for arity even when the SELECT returns no rows
+    (including `SELECT *` against a known table); an unknown column in an `INSERT` column list is refused with
+    SQLite's `table t has no column named c` instead of an `IndexOutOfRangeException`.
+  - A correlated subquery's select list can read the enclosing row (`UPDATE t SET v = (SELECT v + u.w ...)`), and a
+    quoted qualified wildcard (`SELECT "my table".* ...`) expands to the source's columns instead of one `*` column.
+  - Single-file storage keeps a REAL column's storage class across reopen: a whole-number double (`150.0`) was read
+    back as Int32 through the JSON row path, so `typeof(r)` answered `integer` while directory storage answered
+    `real` (the storage bug CastleSoft reported alongside PR #867).
 - **PostgreSQL wire: catalog queries run over catalog rows (issue #868).** `PgCatalogModel` builds `pg_class`,
   `pg_namespace`, `pg_attribute`, `pg_type`, `pg_constraint`, `pg_index`/`pg_indexes`, `pg_attrdef`, `pg_views`,
   `pg_tables`, `pg_trigger`, `pg_proc`, `pg_depend`, `pg_database`, `pg_roles` and the remaining catalog shapes
@@ -40,7 +65,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so a server bound to `127.0.0.1` was still reachable from the network; only the PostgreSQL-wire listener honoured
   it.
 
-||||||| 936dad03
 - **SQLite's schema tables: `sqlite_master` as a real table, CREATE TABLE text, and the schema pragmas.**
   - `sqlite_master` / `sqlite_schema` is a table of `type, name, tbl_name, rootpage, sql` rows that any SELECT reads:
     a projection, WHERE, GROUP BY, `count(*)`, a subquery or a join. Both storages answered with a handler that read
@@ -692,7 +716,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Opening a database in a folder that does not exist said another process held it.** The lock file could not be
   created, which was reported as "already open by another process"; it is now a `DirectoryNotFoundException` that
   names the folder.
-||||||| 936dad03
 - **A quoted name holding its own quote character was not read by the row paths.** CREATE TABLE stored `"a""b"` as
   `a"b`, but SELECT answered NULL, WHERE matched nothing, INSERT with a column list failed with an index error and
   UPDATE refused the column, on both storages: those paths trim a name's quotes and kept the doubled one. A name that

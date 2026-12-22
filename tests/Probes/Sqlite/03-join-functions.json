@@ -1,0 +1,81 @@
+[
+  {
+    "name": "right_join_with_nulls",
+    "setup": [
+      "CREATE TABLE t(a INTEGER)",
+      "CREATE TABLE u(a INTEGER)",
+      "INSERT INTO t VALUES (1), (2)",
+      "INSERT INTO u VALUES (2), (3)"
+    ],
+    "query": "SELECT t.a AS ta, u.a AS ua FROM t RIGHT JOIN u ON u.a = t.a ORDER BY ua"
+  },
+  {
+    "name": "full_join_with_nulls",
+    "setup": [
+      "CREATE TABLE t(a INTEGER)",
+      "CREATE TABLE u(a INTEGER)",
+      "INSERT INTO t VALUES (1), (2)",
+      "INSERT INTO u VALUES (2), (3)"
+    ],
+    "query": "SELECT t.a AS ta, u.a AS ua FROM t FULL JOIN u ON u.a = t.a ORDER BY COALESCE(t.a, u.a)"
+  },
+  {
+    "name": "compound_set_operations",
+    "setup": [
+      "CREATE TABLE t(a INTEGER)",
+      "INSERT INTO t VALUES (1), (2), (3)"
+    ],
+    "query": "SELECT a FROM t WHERE a < 3 UNION SELECT a FROM t WHERE a > 2 INTERSECT SELECT a FROM t WHERE a IN (2, 3) ORDER BY a"
+  },
+  {
+    "name": "group_having_alias",
+    "setup": [
+      "CREATE TABLE t(g TEXT, v INTEGER)",
+      "INSERT INTO t VALUES ('a', 1), ('a', 2), ('b', 5), ('b', 6), ('c', 9)"
+    ],
+    "query": "SELECT g, sum(v) AS total FROM t GROUP BY g HAVING total > 3 ORDER BY total DESC"
+  },
+  {
+    "name": "insert_or_replace_and_ignore",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT UNIQUE)",
+      "INSERT INTO t VALUES (1, 'a'), (2, 'b')",
+      "INSERT OR REPLACE INTO t VALUES (1, 'z')",
+      "INSERT OR IGNORE INTO t VALUES (3, 'b')",
+      "INSERT OR IGNORE INTO t VALUES (3, 'c')"
+    ],
+    "query": "SELECT id, v FROM t ORDER BY id"
+  },
+  {
+    "name": "insert_default_values",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT DEFAULT 'd', n INTEGER DEFAULT 4)",
+      "INSERT INTO t DEFAULT VALUES",
+      "INSERT INTO t (v) VALUES ('x')"
+    ],
+    "query": "SELECT id, v, n FROM t ORDER BY id"
+  },
+  {
+    "name": "like_escape_glob_collate",
+    "setup": [
+      "CREATE TABLE t(a TEXT)",
+      "INSERT INTO t VALUES ('a_b'), ('axb'), ('A_B'), ('zzz')"
+    ],
+    "query": "SELECT a FROM t WHERE a LIKE 'a\\_b' ESCAPE '\\' OR a GLOB 'A*' ORDER BY a COLLATE NOCASE"
+  },
+  {
+    "name": "scalar_concat_and_iif",
+    "setup": [],
+    "query": "SELECT concat(NULL, 'a', 1) AS c, concat_ws('-', 'a', NULL, 'b') AS cw, iif(1 < 2, 'y', 'n') AS i, if(NULL, 1, 2) AS f"
+  },
+  {
+    "name": "scalar_octet_and_hex",
+    "setup": [],
+    "query": "SELECT octet_length('hé') AS l, hex('ab') AS h, unhex('6162') AS u"
+  },
+  {
+    "name": "scalar_timediff",
+    "setup": [],
+    "query": "SELECT timediff('2024-03-01', '2024-01-01') AS d"
+  }
+]
