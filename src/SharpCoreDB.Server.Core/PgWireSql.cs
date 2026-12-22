@@ -58,6 +58,21 @@ internal readonly record struct PgToken(PgTokenKind Kind, int Start, int Length)
 /// </summary>
 internal static class PgWireSql
 {
+    private const string UpdateWord = "UPDATE";
+
+    /// <summary>The statements a WITH can carry that write.</summary>
+    private static readonly string[] DataModifyingWords = ["INSERT", UpdateWord, "DELETE", "MERGE"];
+
+    /// <summary>The writes that can return rows.</summary>
+    private static readonly string[] RowWriteWords = ["INSERT", UpdateWord, "DELETE"];
+
+    /// <summary>Commands a read-only transaction allows: settings, transaction control and cursors.</summary>
+    private static readonly HashSet<string> ReadOnlyCommands = new(StringComparer.Ordinal)
+    {
+        "SHOW", "SET", "RESET", "DISCARD", "BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE",
+        "FETCH", "MOVE", "CLOSE", "DECLARE", "LISTEN", "UNLISTEN",
+    };
+
     /// <summary>The statement's tokens, blanks and comments included.</summary>
     /// <param name="sql">The statement.</param>
     /// <returns>Its tokens in order.</returns>
@@ -67,80 +82,9 @@ internal static class PgWireSql
         var i = 0;
         while (i < sql.Length)
         {
-            var start = i;
-            var c = sql[i];
-            if (char.IsWhiteSpace(c))
-            {
-                while (i < sql.Length && char.IsWhiteSpace(sql[i]))
-                {
-                    i++;
-                }
-
-                tokens.Add(new PgToken(PgTokenKind.Blank, start, i - start));
-                continue;
-            }
-
-            if (c == '-' && Next(sql, i) == '-')
-            {
-                i = sql.IndexOf('\n', i) is var end and >= 0 ? end : sql.Length;
-                tokens.Add(new PgToken(PgTokenKind.Blank, start, i - start));
-                continue;
-            }
-
-            if (c == '/' && Next(sql, i) == '*')
-            {
-                i = SkipBlockComment(sql, i);
-                tokens.Add(new PgToken(PgTokenKind.Blank, start, i - start));
-                continue;
-            }
-
-            if (c == '\'' || ((c is 'E' or 'e') && Next(sql, i) == '\'' && !EndsName(tokens)))
-            {
-                var escapes = c != '\'';
-                i = SkipText(sql, escapes ? i + 1 : i, escapes);
-                tokens.Add(new PgToken(PgTokenKind.Text, start, i - start));
-                continue;
-            }
-
-            if (c == '"')
-            {
-                i = SkipQuotedName(sql, i);
-                tokens.Add(new PgToken(PgTokenKind.QuotedName, start, i - start));
-                continue;
-            }
-
-            if (c == '$' && DollarTag(sql, i) is { } tag)
-            {
-                var close = sql.IndexOf(tag, i + tag.Length, StringComparison.Ordinal);
-                i = close < 0 ? sql.Length : close + tag.Length;
-                tokens.Add(new PgToken(PgTokenKind.Text, start, i - start));
-                continue;
-            }
-
-            if (char.IsLetter(c) || c == '_')
-            {
-                while (i < sql.Length && (char.IsLetterOrDigit(sql[i]) || sql[i] is '_' or '$'))
-                {
-                    i++;
-                }
-
-                tokens.Add(new PgToken(PgTokenKind.Word, start, i - start));
-                continue;
-            }
-
-            if (char.IsAsciiDigit(c))
-            {
-                while (i < sql.Length && (char.IsAsciiDigit(sql[i]) || sql[i] == '.'))
-                {
-                    i++;
-                }
-
-                tokens.Add(new PgToken(PgTokenKind.Number, start, i - start));
-                continue;
-            }
-
-            tokens.Add(new PgToken(PgTokenKind.Symbol, start, 1));
-            i++;
+            var (kind, end) = ScanBlank(sql, i) ?? ScanQuoted(sql, i, tokens) ?? ScanPlain(sql, i);
+            tokens.Add(new PgToken(kind, i, end - i));
+            i = end;
         }
 
         return tokens;
@@ -169,21 +113,16 @@ internal static class PgWireSql
         var tokens = Tokenize(sql);
         var drop = new List<(int Start, int End)>();
         var meaning = tokens.Select((t, i) => (Token: t, Index: i)).Where(static t => t.Token.Kind != PgTokenKind.Blank).ToList();
-        for (var m = 0; m < meaning.Count; m++)
+        var m = 0;
+        while (m < meaning.Count)
         {
             var token = meaning[m].Token;
-
-            // public.<name>: not when a name comes before it (db.public.t names a database the server does not have).
-            if (IsPublic(sql, token) && m + 2 < meaning.Count && IsDot(sql, meaning[m + 1].Token) && IsName(meaning[m + 2].Token)
-                && Adjacent(token, meaning[m + 1].Token) && Adjacent(meaning[m + 1].Token, meaning[m + 2].Token)
-                && (m == 0 || !IsDot(sql, meaning[m - 1].Token)))
+            if (IsPublicQualifier(sql, meaning, m))
             {
                 drop.Add((token.Start, meaning[m + 1].Token.Start + 1));
-                m++;
-                continue;
+                m += 2;
             }
-
-            if (token.Is(sql, "FOR") && LockingClauseEnd(sql, meaning, m) is { } end)
+            else if (token.Is(sql, "FOR") && LockingClauseEnd(sql, meaning, m) is { } end)
             {
                 // The clause and the blank before it.
                 var from = meaning[m].Index > 0 && tokens[meaning[m].Index - 1].Kind == PgTokenKind.Blank
@@ -192,7 +131,11 @@ internal static class PgWireSql
                 var last = meaning[end].Token;
                 drop.Add((from, last.Start + last.Length));
                 locksRows = true;
-                m = end;
+                m = end + 1;
+            }
+            else
+            {
+                m++;
             }
         }
 
@@ -227,62 +170,26 @@ internal static class PgWireSql
         }
 
         var first = tokens[0].Kind == PgTokenKind.Word ? tokens[0].Text(sql).ToUpperInvariant() : string.Empty;
-        switch (first)
+        if (first is "SELECT" or "WITH" or "VALUES" or "TABLE")
         {
-            case "SELECT":
-            case "WITH":
-            case "VALUES":
-            case "TABLE":
-                if (first == "WITH" && TopLevelWord(sql, tokens, "INSERT", "UPDATE", "DELETE", "MERGE") is { } modifying)
-                {
-                    return modifying;
-                }
-
-                if (first == "SELECT" && TopLevelWord(sql, tokens, "INTO") is not null)
-                {
-                    return "SELECT INTO";
-                }
-
-                _ = Rewrite(sql, out var locks);
-                return locks ? $"{first} FOR UPDATE" : null;
-
-            case "EXPLAIN":
-                // EXPLAIN ANALYZE runs its statement; plain EXPLAIN reads nothing.
-                return tokens.Skip(1).Take(2).Any(t => t.Is(sql, "ANALYZE") || t.Is(sql, "ANALYSE"))
-                    ? WriteCommand(sql[ExplainedStart(sql, tokens)..])
-                    : null;
-
-            case "SHOW":
-            case "SET":
-            case "RESET":
-            case "DISCARD":
-            case "BEGIN":
-            case "START":
-            case "COMMIT":
-            case "END":
-            case "ROLLBACK":
-            case "ABORT":
-            case "SAVEPOINT":
-            case "RELEASE":
-            case "FETCH":
-            case "MOVE":
-            case "CLOSE":
-            case "DECLARE":
-            case "LISTEN":
-            case "UNLISTEN":
-                return null;
-
-            case "PRAGMA":
-                // A pragma that sets something (`PRAGMA foreign_keys = OFF`) changes the database; one that reads does not.
-                return tokens.Any(t => t.Kind == PgTokenKind.Symbol && sql[t.Start] == '=') ? "PRAGMA" : null;
-
-            default:
-                return first.Length == 0
-                    ? "statement"
-                    : tokens.Count > 1 && tokens[1].Kind == PgTokenKind.Word && first is "CREATE" or "DROP" or "ALTER" or "TRUNCATE"
-                        ? $"{first} {tokens[1].Text(sql).ToUpperInvariant()}"
-                        : first;
+            return QueryWriteCommand(sql, tokens, first);
         }
+
+        if (first == "EXPLAIN")
+        {
+            // EXPLAIN ANALYZE runs its statement; plain EXPLAIN reads nothing.
+            return tokens.Skip(1).Take(2).Any(t => t.Is(sql, "ANALYZE") || t.Is(sql, "ANALYSE"))
+                ? WriteCommand(sql[ExplainedStart(sql, tokens)..])
+                : null;
+        }
+
+        if (first == "PRAGMA")
+        {
+            // A pragma that sets something (`PRAGMA foreign_keys = OFF`) changes the database; one that reads does not.
+            return tokens.Exists(t => IsSymbol(sql, t, '=')) ? "PRAGMA" : null;
+        }
+
+        return ReadOnlyCommands.Contains(first) ? null : NamedCommand(sql, tokens, first);
     }
 
     /// <summary>Whether an INSERT, UPDATE or DELETE returns rows (<c>RETURNING</c>).</summary>
@@ -297,7 +204,7 @@ internal static class PgWireSql
 
         var tokens = Significant(sql);
         return tokens.Count > 0
-            && (tokens[0].Is(sql, "INSERT") || tokens[0].Is(sql, "UPDATE") || tokens[0].Is(sql, "DELETE"))
+            && Array.Exists(RowWriteWords, word => tokens[0].Is(sql, word))
             && TopLevelWord(sql, tokens, "RETURNING") is not null;
     }
 
@@ -307,34 +214,62 @@ internal static class PgWireSql
     /// <returns>The index of the explained statement's first character.</returns>
     public static int ExplainedStart(string sql, List<PgToken> tokens)
     {
-        var i = 1;
-        if (i < tokens.Count && tokens[i].Kind == PgTokenKind.Symbol && sql[tokens[i].Start] == '(')
-        {
-            var depth = 0;
-            for (; i < tokens.Count; i++)
-            {
-                if (tokens[i].Kind != PgTokenKind.Symbol)
-                {
-                    continue;
-                }
-
-                depth += sql[tokens[i].Start] switch { '(' => 1, ')' => -1, _ => 0 };
-                if (depth == 0)
-                {
-                    i++;
-                    break;
-                }
-            }
-        }
-        else
-        {
-            while (i < tokens.Count && (tokens[i].Is(sql, "ANALYZE") || tokens[i].Is(sql, "ANALYSE") || tokens[i].Is(sql, "VERBOSE")))
-            {
-                i++;
-            }
-        }
-
+        var i = tokens.Count > 1 && IsSymbol(sql, tokens[1], '(') ? AfterParentheses(sql, tokens, 1) : AfterExplainWords(sql, tokens, 1);
         return i < tokens.Count ? tokens[i].Start : sql.Length;
+    }
+
+    private static string? QueryWriteCommand(string sql, List<PgToken> tokens, string first)
+    {
+        if (first == "WITH" && TopLevelWord(sql, tokens, DataModifyingWords) is { } modifying)
+        {
+            return modifying;
+        }
+
+        if (first == "SELECT" && TopLevelWord(sql, tokens, "INTO") is not null)
+        {
+            return "SELECT INTO";
+        }
+
+        _ = Rewrite(sql, out var locks);
+        return locks ? $"{first} FOR UPDATE" : null;
+    }
+
+    /// <summary>A write command as PostgreSQL names it: <c>CREATE TABLE</c>, <c>DROP INDEX</c>, <c>INSERT</c> ….</summary>
+    private static string NamedCommand(string sql, List<PgToken> tokens, string first)
+    {
+        if (first.Length == 0)
+        {
+            return "statement";
+        }
+
+        var namesItsObject = first is "CREATE" or "DROP" or "ALTER" or "TRUNCATE" && tokens.Count > 1 && tokens[1].Kind == PgTokenKind.Word;
+        return namesItsObject ? $"{first} {tokens[1].Text(sql).ToUpperInvariant()}" : first;
+    }
+
+    /// <summary>The token after the parenthesis opened at <paramref name="open"/> closes.</summary>
+    private static int AfterParentheses(string sql, List<PgToken> tokens, int open)
+    {
+        var depth = 0;
+        for (var i = open; i < tokens.Count; i++)
+        {
+            depth += Depth(sql, tokens[i]);
+            if (depth == 0)
+            {
+                return i + 1;
+            }
+        }
+
+        return tokens.Count;
+    }
+
+    private static int AfterExplainWords(string sql, List<PgToken> tokens, int i)
+    {
+        while (i < tokens.Count && (tokens[i].Is(sql, "ANALYZE") || tokens[i].Is(sql, "ANALYSE") || tokens[i].Is(sql, "VERBOSE")))
+        {
+            i++;
+        }
+
+        return i;
     }
 
     /// <summary>The first of <paramref name="words"/> found outside parentheses, upper-cased; <see langword="null"/> when none is.</summary>
@@ -345,12 +280,12 @@ internal static class PgWireSql
         {
             if (token.Kind == PgTokenKind.Symbol)
             {
-                depth += sql[token.Start] switch { '(' => 1, ')' => -1, _ => 0 };
+                depth += Depth(sql, token);
                 continue;
             }
 
             // WITH's data-modifying statements sit inside the CTE's parentheses, one level down.
-            if (depth <= 1 && words.FirstOrDefault(w => token.Is(sql, w)) is { } word && (depth == 0 || word is "INSERT" or "UPDATE" or "DELETE" or "MERGE"))
+            if (depth <= 1 && Array.Find(words, w => token.Is(sql, w)) is { } word && (depth == 0 || DataModifyingWords.Contains(word)))
             {
                 return word;
             }
@@ -367,73 +302,164 @@ internal static class PgWireSql
     {
         int? end = null;
         var i = m;
-        while (i < meaning.Count && meaning[i].Token.Is(sql, "FOR"))
+        while (i < meaning.Count && meaning[i].Token.Is(sql, "FOR") && LockStrengthEnd(sql, meaning, i + 1) is { } strengthEnd)
         {
-            var j = i + 1;
-            if (Word(j, "UPDATE") || Word(j, "SHARE"))
-            {
-                j += 1;
-            }
-            else if (Word(j, "NO") && Word(j + 1, "KEY") && Word(j + 2, "UPDATE"))
-            {
-                j += 3;
-            }
-            else if (Word(j, "KEY") && Word(j + 1, "SHARE"))
+            var clauseEnd = WaitPolicyEnd(sql, meaning, OfListEnd(sql, meaning, strengthEnd));
+            end = clauseEnd - 1;
+            i = clauseEnd;
+        }
+
+        // Only at the statement's end, a semicolon aside, or before a closing parenthesis (a subquery's).
+        return end is { } last && !EndsStatementAt(sql, meaning, last + 1) ? null : end;
+    }
+
+    /// <summary>After <c>UPDATE</c>, <c>NO KEY UPDATE</c>, <c>SHARE</c> or <c>KEY SHARE</c>; <see langword="null"/> when none starts at <paramref name="j"/>.</summary>
+    private static int? LockStrengthEnd(string sql, List<(PgToken Token, int Index)> meaning, int j)
+    {
+        if (WordAt(sql, meaning, j, UpdateWord) || WordAt(sql, meaning, j, "SHARE"))
+        {
+            return j + 1;
+        }
+
+        if (WordAt(sql, meaning, j, "NO") && WordAt(sql, meaning, j + 1, "KEY") && WordAt(sql, meaning, j + 2, UpdateWord))
+        {
+            return j + 3;
+        }
+
+        return WordAt(sql, meaning, j, "KEY") && WordAt(sql, meaning, j + 1, "SHARE") ? j + 2 : null;
+    }
+
+    /// <summary>After <c>OF name [, …]</c>, or <paramref name="j"/> itself when there is none.</summary>
+    private static int OfListEnd(string sql, List<(PgToken Token, int Index)> meaning, int j)
+    {
+        if (!WordAt(sql, meaning, j, "OF"))
+        {
+            return j;
+        }
+
+        j++;
+        while (j < meaning.Count && IsName(meaning[j].Token))
+        {
+            j++;
+            if (j + 1 < meaning.Count && IsDot(sql, meaning[j].Token) && IsName(meaning[j + 1].Token))
             {
                 j += 2;
             }
-            else
+
+            if (j >= meaning.Count || !IsSymbol(sql, meaning[j].Token, ','))
             {
                 break;
             }
 
-            if (Word(j, "OF"))
-            {
-                j++;
-                while (j < meaning.Count && IsName(meaning[j].Token))
-                {
-                    j++;
-                    if (j < meaning.Count && IsDot(sql, meaning[j].Token) && j + 1 < meaning.Count && IsName(meaning[j + 1].Token))
-                    {
-                        j += 2;
-                    }
-
-                    if (j < meaning.Count && meaning[j].Token.Kind == PgTokenKind.Symbol && sql[meaning[j].Token.Start] == ',')
-                    {
-                        j++;
-                        continue;
-                    }
-
-                    break;
-                }
-            }
-
-            if (Word(j, "NOWAIT"))
-            {
-                j++;
-            }
-            else if (Word(j, "SKIP") && Word(j + 1, "LOCKED"))
-            {
-                j += 2;
-            }
-
-            end = j - 1;
-            i = j;
+            j++;
         }
 
-        // Only at the statement's end, a semicolon aside, or before a closing parenthesis (a subquery's).
-        if (end is { } last && last + 1 < meaning.Count)
+        return j;
+    }
+
+    /// <summary>After <c>NOWAIT</c> or <c>SKIP LOCKED</c>, or <paramref name="j"/> itself when there is neither.</summary>
+    private static int WaitPolicyEnd(string sql, List<(PgToken Token, int Index)> meaning, int j)
+    {
+        if (WordAt(sql, meaning, j, "NOWAIT"))
         {
-            var after = meaning[last + 1].Token;
-            if (!(after.Kind == PgTokenKind.Symbol && sql[after.Start] is ';' or ')'))
-            {
-                return null;
-            }
+            return j + 1;
         }
 
-        return end;
+        return WordAt(sql, meaning, j, "SKIP") && WordAt(sql, meaning, j + 1, "LOCKED") ? j + 2 : j;
+    }
 
-        bool Word(int at, string word) => at < meaning.Count && meaning[at].Token.Is(sql, word);
+    private static bool EndsStatementAt(string sql, List<(PgToken Token, int Index)> meaning, int at) =>
+        at >= meaning.Count || (meaning[at].Token.Kind == PgTokenKind.Symbol && sql[meaning[at].Token.Start] is ';' or ')');
+
+    private static bool WordAt(string sql, List<(PgToken Token, int Index)> meaning, int at, string word) =>
+        at < meaning.Count && meaning[at].Token.Is(sql, word);
+
+    /// <summary>
+    /// Whether <c>public.</c> qualifies the name after it at <paramref name="m"/>: not when a name comes before it
+    /// (<c>db.public.t</c> names a database the server does not have).
+    /// </summary>
+    private static bool IsPublicQualifier(string sql, List<(PgToken Token, int Index)> meaning, int m) =>
+        IsPublic(sql, meaning[m].Token)
+        && m + 2 < meaning.Count
+        && IsDot(sql, meaning[m + 1].Token)
+        && IsName(meaning[m + 2].Token)
+        && Adjacent(meaning[m].Token, meaning[m + 1].Token)
+        && Adjacent(meaning[m + 1].Token, meaning[m + 2].Token)
+        && (m == 0 || !IsDot(sql, meaning[m - 1].Token));
+
+    private static bool IsSymbol(string sql, PgToken token, char symbol) => token.Kind == PgTokenKind.Symbol && sql[token.Start] == symbol;
+
+    private static int Depth(string sql, PgToken token) => token.Kind != PgTokenKind.Symbol
+        ? 0
+        : sql[token.Start] switch { '(' => 1, ')' => -1, _ => 0 };
+
+    /// <summary>Whitespace or a comment starting at <paramref name="i"/>, and where it ends.</summary>
+    private static (PgTokenKind Kind, int End)? ScanBlank(string sql, int i)
+    {
+        var c = sql[i];
+        if (char.IsWhiteSpace(c))
+        {
+            return (PgTokenKind.Blank, SkipWhile(sql, i, char.IsWhiteSpace));
+        }
+
+        if (c == '-' && Next(sql, i) == '-')
+        {
+            return (PgTokenKind.Blank, sql.IndexOf('\n', i) is var end and >= 0 ? end : sql.Length);
+        }
+
+        return c == '/' && Next(sql, i) == '*' ? (PgTokenKind.Blank, SkipBlockComment(sql, i)) : null;
+    }
+
+    /// <summary>A string literal or quoted name starting at <paramref name="i"/>, and where it ends.</summary>
+    private static (PgTokenKind Kind, int End)? ScanQuoted(string sql, int i, List<PgToken> tokens)
+    {
+        var c = sql[i];
+        if (c == '\'')
+        {
+            return (PgTokenKind.Text, SkipText(sql, i, escapes: false));
+        }
+
+        if (c is 'E' or 'e' && Next(sql, i) == '\'' && !EndsName(tokens))
+        {
+            return (PgTokenKind.Text, SkipText(sql, i + 1, escapes: true));
+        }
+
+        if (c == '"')
+        {
+            return (PgTokenKind.QuotedName, SkipQuotedName(sql, i));
+        }
+
+        if (c != '$' || DollarTag(sql, i) is not { } tag)
+        {
+            return null;
+        }
+
+        var close = sql.IndexOf(tag, i + tag.Length, StringComparison.Ordinal);
+        return (PgTokenKind.Text, close < 0 ? sql.Length : close + tag.Length);
+    }
+
+    /// <summary>A word, number or symbol starting at <paramref name="i"/>, and where it ends.</summary>
+    private static (PgTokenKind Kind, int End) ScanPlain(string sql, int i)
+    {
+        var c = sql[i];
+        if (char.IsLetter(c) || c == '_')
+        {
+            return (PgTokenKind.Word, SkipWhile(sql, i, static ch => char.IsLetterOrDigit(ch) || ch is '_' or '$'));
+        }
+
+        return char.IsAsciiDigit(c)
+            ? (PgTokenKind.Number, SkipWhile(sql, i, static ch => char.IsAsciiDigit(ch) || ch == '.'))
+            : (PgTokenKind.Symbol, i + 1);
+    }
+
+    private static int SkipWhile(string sql, int i, Func<char, bool> keep)
+    {
+        while (i < sql.Length && keep(sql[i]))
+        {
+            i++;
+        }
+
+        return i;
     }
 
     private static bool IsPublic(string sql, PgToken token) =>

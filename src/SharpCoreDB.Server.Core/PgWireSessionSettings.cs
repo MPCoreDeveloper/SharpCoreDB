@@ -58,6 +58,14 @@ internal sealed class PgWireSessionSettings
 {
     private const string ReadOnlySetting = "default_transaction_read_only";
     private const string IsolationSetting = "default_transaction_isolation";
+    private const string ClientEncodingSetting = "client_encoding";
+    private const string StringsSetting = "standard_conforming_strings";
+    private const string TimeZoneSetting = "TimeZone";
+    private const string SetTag = "SET";
+    private const string ResetTag = "RESET";
+    private const string SessionWord = "SESSION";
+    private const string SyntaxError = "42601";
+    private const string EndOfInput = "syntax error at end of input";
 
     /// <summary>The settings and their values at connect, by name, case ignored.</summary>
     private static readonly Dictionary<string, string> Defaults = new(StringComparer.OrdinalIgnoreCase)
@@ -65,11 +73,11 @@ internal sealed class PgWireSessionSettings
         ["server_version"] = "16.0",
         ["server_version_num"] = "160000",
         ["server_encoding"] = "UTF8",
-        ["client_encoding"] = "UTF8",
-        ["standard_conforming_strings"] = "on",
+        [ClientEncodingSetting] = "UTF8",
+        [StringsSetting] = "on",
         ["DateStyle"] = "ISO, MDY",
         ["IntervalStyle"] = "postgres",
-        ["TimeZone"] = "UTC",
+        [TimeZoneSetting] = "UTC",
         ["integer_datetimes"] = "on",
         ["is_superuser"] = "on",
         ["in_hot_standby"] = "off",
@@ -108,9 +116,9 @@ internal sealed class PgWireSessionSettings
     /// <summary>The settings ParameterStatus reports when they change, as PostgreSQL 16 marks them (GUC_REPORT).</summary>
     private static readonly HashSet<string> Reportable = new(StringComparer.OrdinalIgnoreCase)
     {
-        "application_name", "client_encoding", "DateStyle", ReadOnlySetting, "in_hot_standby", "integer_datetimes",
+        "application_name", ClientEncodingSetting, "DateStyle", ReadOnlySetting, "in_hot_standby", "integer_datetimes",
         "IntervalStyle", "is_superuser", "server_encoding", "server_version", "session_authorization",
-        "standard_conforming_strings", "TimeZone",
+        StringsSetting, TimeZoneSetting,
     };
 
     /// <summary>The settings that are the server's own and cannot be changed by a session.</summary>
@@ -144,54 +152,13 @@ internal sealed class PgWireSessionSettings
     public PgSettingsOutcome? ApplyStartup(IReadOnlyDictionary<string, string> parameters, string userName)
     {
         _values["session_authorization"] = userName;
-        foreach (var (name, value) in parameters)
+        var given = parameters
+            .Where(static p => p.Key is not ("user" or "database" or "options" or "replication") && Defaults.ContainsKey(p.Key) && !Fixed.Contains(p.Key))
+            .Select(static p => (Name: p.Key, p.Value));
+        var options = parameters.TryGetValue("options", out var text) ? OptionSettings(text) : [];
+        foreach (var (name, value) in given.Concat(options))
         {
-            if (name is "user" or "database" or "options" or "replication" || !Defaults.ContainsKey(name) || Fixed.Contains(name))
-            {
-                continue;
-            }
-
-            if (Assign(name, value, "SET") is { ErrorCode: not null } refused)
-            {
-                return refused;
-            }
-        }
-
-        if (!parameters.TryGetValue("options", out var options))
-        {
-            return null;
-        }
-
-        var tokens = options.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
-        for (var i = 0; i < tokens.Length; i++)
-        {
-            var token = tokens[i];
-            if (token is "-c" or "--command" && i + 1 < tokens.Length)
-            {
-                token = tokens[++i];
-            }
-            else if (token.StartsWith("-c", StringComparison.Ordinal))
-            {
-                token = token[2..];
-            }
-            else if (token.StartsWith("--", StringComparison.Ordinal))
-            {
-                token = token[2..];
-            }
-
-            var equals = token.IndexOf('=', StringComparison.Ordinal);
-            if (equals <= 0)
-            {
-                continue;
-            }
-
-            var name = token[..equals].Replace('-', '_');
-            if (name.Equals("dialect", StringComparison.OrdinalIgnoreCase) || name.Equals("sql_dialect", StringComparison.OrdinalIgnoreCase))
-            {
-                continue; // read by SessionDialectSelection
-            }
-
-            if (Assign(name, token[(equals + 1)..], "SET") is { ErrorCode: not null } refused)
+            if (Assign(name, value, SetTag) is { ErrorCode: not null } refused)
             {
                 return refused;
             }
@@ -221,7 +188,7 @@ internal sealed class PgWireSessionSettings
         var words = tokens.Where(t => !(t.Kind == PgTokenKind.Symbol && sql[t.Start] == ';')).Select(t => t.Text(sql)).ToList();
         switch (words[0].ToUpperInvariant())
         {
-            case "SET":
+            case SetTag:
                 outcome = Set(words, inTransaction);
                 return true;
 
@@ -229,7 +196,7 @@ internal sealed class PgWireSessionSettings
                 outcome = Show(words);
                 return true;
 
-            case "RESET":
+            case ResetTag:
                 outcome = Reset(words);
                 return true;
 
@@ -263,7 +230,7 @@ internal sealed class PgWireSessionSettings
             return shown.ErrorCode is null ? shown.ColumnNames : [];
         }
 
-        return tokens[0].Is(sql, "SET") || tokens[0].Is(sql, "RESET") || tokens[0].Is(sql, "DISCARD") ? [] : null;
+        return tokens[0].Is(sql, SetTag) || tokens[0].Is(sql, ResetTag) || tokens[0].Is(sql, "DISCARD") ? [] : null;
     }
 
     /// <summary>
@@ -292,7 +259,7 @@ internal sealed class PgWireSessionSettings
     {
         var i = 1;
         var local = false;
-        if (Is(words, i, "SESSION") && !Is(words, i + 1, "CHARACTERISTICS") && !Is(words, i + 1, "AUTHORIZATION"))
+        if (Is(words, i, SessionWord) && !Is(words, i + 1, "CHARACTERISTICS") && !Is(words, i + 1, "AUTHORIZATION"))
         {
             i++;
         }
@@ -304,71 +271,97 @@ internal sealed class PgWireSessionSettings
 
         if (Is(words, i, "TRANSACTION") && !Is(words, i + 1, "SNAPSHOT"))
         {
-            // Outside a transaction block PostgreSQL warns and changes nothing.
-            if (inTransaction && ReadOnlyMode(words, i + 1) is { } transactionMode)
-            {
-                if (TransactionReadOnly == true && !transactionMode)
-                {
-                    return PgSettingsOutcome.Error("SET", "25006", "transaction read-write mode must be set before any query");
-                }
-
-                TransactionReadOnly = transactionMode;
-            }
-
-            return new PgSettingsOutcome { Tag = "SET" };
+            return SetTransaction(words, i + 1, inTransaction);
         }
 
-        if (Is(words, i, "SESSION") && Is(words, i + 1, "CHARACTERISTICS") && Is(words, i + 2, "AS") && Is(words, i + 3, "TRANSACTION"))
+        if (Is(words, i, SessionWord) && Is(words, i + 1, "CHARACTERISTICS") && Is(words, i + 2, "AS") && Is(words, i + 3, "TRANSACTION"))
         {
             return ReadOnlyMode(words, i + 4) is { } sessionMode
-                ? Assign(ReadOnlySetting, sessionMode ? "on" : "off", "SET")
-                : new PgSettingsOutcome { Tag = "SET" };
+                ? Assign(ReadOnlySetting, OnOff(sessionMode), SetTag)
+                : new PgSettingsOutcome { Tag = SetTag };
         }
 
-        if (Is(words, i, "SESSION") && Is(words, i + 1, "AUTHORIZATION") || Is(words, i, "ROLE"))
+        if ((Is(words, i, SessionWord) && Is(words, i + 1, "AUTHORIZATION")) || Is(words, i, "ROLE"))
         {
-            return PgSettingsOutcome.Error("SET", "0A000", "SET ROLE and SET SESSION AUTHORIZATION are not supported");
+            return PgSettingsOutcome.Error(SetTag, "0A000", "SET ROLE and SET SESSION AUTHORIZATION are not supported");
         }
 
-        string name;
-        if (Is(words, i, "TIME") && Is(words, i + 1, "ZONE"))
+        return SetValue(words, i, local, inTransaction);
+    }
+
+    /// <summary><c>SET TRANSACTION</c>'s modes, of which the read-only mode is kept for the open transaction.</summary>
+    private PgSettingsOutcome SetTransaction(List<string> words, int start, bool inTransaction)
+    {
+        // Outside a transaction block PostgreSQL warns and changes nothing.
+        if (!inTransaction || ReadOnlyMode(words, start) is not { } mode)
         {
-            name = "TimeZone";
-            i += 2;
-        }
-        else if (i < words.Count)
-        {
-            name = Unquote(words[i]);
-            i++;
-            if (i < words.Count && (words[i] == "=" || words[i].Equals("TO", StringComparison.OrdinalIgnoreCase)))
-            {
-                i++;
-            }
-        }
-        else
-        {
-            return PgSettingsOutcome.Error("SET", "42601", "syntax error at end of input");
+            return new PgSettingsOutcome { Tag = SetTag };
         }
 
-        var value = JoinValue(words, i);
+        if (TransactionReadOnly == true && !mode)
+        {
+            return PgSettingsOutcome.Error(SetTag, "25006", "transaction read-write mode must be set before any query");
+        }
+
+        TransactionReadOnly = mode;
+        return new PgSettingsOutcome { Tag = SetTag };
+    }
+
+    /// <summary><c>SET [LOCAL] name {TO | =} value</c> from the name at <paramref name="i"/>.</summary>
+    private PgSettingsOutcome SetValue(List<string> words, int i, bool local, bool inTransaction)
+    {
+        var (name, valueStart) = SetName(words, i);
+        if (name is null)
+        {
+            return PgSettingsOutcome.Error(SetTag, SyntaxError, EndOfInput);
+        }
+
+        var value = JoinValue(words, valueStart);
         if (value.Length == 0)
         {
-            return PgSettingsOutcome.Error("SET", "42601", $"SET {name} needs a value");
+            return PgSettingsOutcome.Error(SetTag, SyntaxError, $"SET {name} needs a value");
         }
 
         if (local && !inTransaction)
         {
-            return new PgSettingsOutcome { Tag = "SET" }; // a warning in PostgreSQL, and no change
+            return new PgSettingsOutcome { Tag = SetTag }; // a warning in PostgreSQL, and no change
         }
 
-        if (local && !_local.ContainsKey(CanonicalName(name)) && _values.TryGetValue(name, out var was))
+        if (local)
         {
-            _local[CanonicalName(name)] = was;
+            KeepUntilTransactionEnds(name);
         }
 
-        return value.Equals("DEFAULT", StringComparison.OrdinalIgnoreCase) || value.Equals("LOCAL", StringComparison.OrdinalIgnoreCase) && name == "TimeZone"
-            ? ResetOne(name, "SET")
-            : Assign(name, value, "SET");
+        var resets = value.Equals("DEFAULT", StringComparison.OrdinalIgnoreCase)
+            || (value.Equals("LOCAL", StringComparison.OrdinalIgnoreCase) && name == TimeZoneSetting);
+        return resets ? ResetOne(name, SetTag) : Assign(name, value, SetTag);
+    }
+
+    /// <summary>The setting a SET names at <paramref name="i"/>, and where its value starts.</summary>
+    private static (string? Name, int ValueStart) SetName(List<string> words, int i)
+    {
+        if (Is(words, i, "TIME") && Is(words, i + 1, "ZONE"))
+        {
+            return (TimeZoneSetting, i + 2);
+        }
+
+        if (i >= words.Count)
+        {
+            return (null, i);
+        }
+
+        var to = i + 1 < words.Count && (words[i + 1] == "=" || words[i + 1].Equals("TO", StringComparison.OrdinalIgnoreCase));
+        return (Unquote(words[i]), to ? i + 2 : i + 1);
+    }
+
+    /// <summary>Keeps a setting's value from before the transaction's first <c>SET LOCAL</c> of it, to restore at its end.</summary>
+    private void KeepUntilTransactionEnds(string name)
+    {
+        var canonical = CanonicalName(name);
+        if (!_local.ContainsKey(canonical) && _values.TryGetValue(name, out var was))
+        {
+            _local[canonical] = was;
+        }
     }
 
     private PgSettingsOutcome Show(List<string> words)
@@ -383,18 +376,17 @@ internal sealed class PgWireSessionSettings
             };
         }
 
-        string name = Is(words, 1, "TIME") && Is(words, 2, "ZONE") ? "TimeZone"
-            : Is(words, 1, "TRANSACTION") && Is(words, 2, "ISOLATION") && Is(words, 3, "LEVEL") ? "transaction_isolation"
-            : words.Count > 1 ? Unquote(words[1])
-            : string.Empty;
+        var name = Is(words, 1, "TRANSACTION") && Is(words, 2, "ISOLATION") && Is(words, 3, "LEVEL")
+            ? "transaction_isolation"
+            : NamedSetting(words);
         if (name.Length == 0)
         {
-            return PgSettingsOutcome.Error("SHOW", "42601", "syntax error at end of input");
+            return PgSettingsOutcome.Error("SHOW", SyntaxError, EndOfInput);
         }
 
         string? value = name.ToLowerInvariant() switch
         {
-            "transaction_read_only" => ReadOnly ? "on" : "off",
+            "transaction_read_only" => OnOff(ReadOnly),
             "transaction_isolation" => _values[IsolationSetting],
             "transaction_deferrable" => _values["default_transaction_deferrable"],
             _ => _values.TryGetValue(name, out var known) ? known : null,
@@ -409,29 +401,45 @@ internal sealed class PgWireSessionSettings
     {
         if (Is(words, 1, "ALL"))
         {
-            var reported = new List<(string, string)>();
-            foreach (var name in _values.Keys.ToList())
+            return ResetAll();
+        }
+
+        if (Is(words, 1, "ROLE") || (Is(words, 1, SessionWord) && Is(words, 2, "AUTHORIZATION")))
+        {
+            return new PgSettingsOutcome { Tag = ResetTag };
+        }
+
+        var setting = NamedSetting(words);
+        return setting.Length == 0 ? PgSettingsOutcome.Error(ResetTag, SyntaxError, EndOfInput) : ResetOne(setting, ResetTag);
+    }
+
+    private PgSettingsOutcome ResetAll()
+    {
+        var reported = new List<(string, string)>();
+        foreach (var name in _values.Keys.ToList())
+        {
+            if (!Fixed.Contains(name) && Defaults.TryGetValue(name, out var initial) && _values[name] != initial)
             {
-                if (!Fixed.Contains(name) && Defaults.TryGetValue(name, out var initial) && _values[name] != initial)
+                _values[name] = initial;
+                if (Reportable.Contains(name))
                 {
-                    _values[name] = initial;
-                    if (Reportable.Contains(name))
-                    {
-                        reported.Add((name, initial));
-                    }
+                    reported.Add((name, initial));
                 }
             }
-
-            return new PgSettingsOutcome { Tag = "RESET", Reported = reported };
         }
 
-        if (Is(words, 1, "ROLE") || Is(words, 1, "SESSION") && Is(words, 2, "AUTHORIZATION"))
+        return new PgSettingsOutcome { Tag = ResetTag, Reported = reported };
+    }
+
+    /// <summary>The setting a SHOW or RESET names: <c>TIME ZONE</c> is <c>TimeZone</c>; empty when it names none.</summary>
+    private static string NamedSetting(List<string> words)
+    {
+        if (Is(words, 1, "TIME") && Is(words, 2, "ZONE"))
         {
-            return new PgSettingsOutcome { Tag = "RESET" };
+            return TimeZoneSetting;
         }
 
-        var setting = Is(words, 1, "TIME") && Is(words, 2, "ZONE") ? "TimeZone" : words.Count > 1 ? Unquote(words[1]) : string.Empty;
-        return setting.Length == 0 ? PgSettingsOutcome.Error("RESET", "42601", "syntax error at end of input") : ResetOne(setting, "RESET");
+        return words.Count > 1 ? Unquote(words[1]) : string.Empty;
     }
 
     private PgSettingsOutcome Discard(List<string> words, bool inBlock)
@@ -447,7 +455,7 @@ internal sealed class PgWireSessionSettings
             return PgSettingsOutcome.Error("DISCARD ALL", "25001", "DISCARD ALL cannot run inside a transaction block");
         }
 
-        var reset = Reset(["RESET", "ALL"]);
+        var reset = ResetAll();
         return new PgSettingsOutcome { Tag = "DISCARD ALL", Reported = reset.Reported, DiscardsAll = true };
     }
 
@@ -484,8 +492,8 @@ internal sealed class PgWireSessionSettings
 
         var refused = canonical.ToLowerInvariant() switch
         {
-            "standard_conforming_strings" when !IsOn(value) => "standard_conforming_strings = off is not supported: the server reads backslashes in strings as data",
-            "client_encoding" when !IsUtf8(value) => $"client encoding \"{value}\" is not supported: the server speaks UTF8 only",
+            StringsSetting when !IsOn(value) => "standard_conforming_strings = off is not supported: the server reads backslashes in strings as data",
+            ClientEncodingSetting when !IsUtf8(value) => $"client encoding \"{value}\" is not supported: the server speaks UTF8 only",
             "timezone" when !UtcZones.Contains(value.Trim(), StringComparer.OrdinalIgnoreCase) => $"time zone \"{value}\" is not supported: the server reports times in UTC",
             "datestyle" when !value.Contains("ISO", StringComparison.OrdinalIgnoreCase) => $"DateStyle \"{value}\" is not supported: the server writes dates in ISO format",
             "bytea_output" when !value.Equals("hex", StringComparison.OrdinalIgnoreCase) => $"bytea_output \"{value}\" is not supported: the server writes bytea in hex",
@@ -500,17 +508,17 @@ internal sealed class PgWireSessionSettings
             return PgSettingsOutcome.Error(tag, refused.StartsWith("parameter", StringComparison.Ordinal) ? "22023" : "0A000", refused);
         }
 
-        if (canonical.Equals("client_encoding", StringComparison.OrdinalIgnoreCase))
+        if (canonical.Equals(ClientEncodingSetting, StringComparison.OrdinalIgnoreCase))
         {
             value = "UTF8";
         }
-        else if (canonical.Equals("TimeZone", StringComparison.OrdinalIgnoreCase))
+        else if (canonical.Equals(TimeZoneSetting, StringComparison.OrdinalIgnoreCase))
         {
             value = "UTC";
         }
-        else if (canonical.Equals(ReadOnlySetting, StringComparison.OrdinalIgnoreCase) || canonical.Equals("standard_conforming_strings", StringComparison.OrdinalIgnoreCase))
+        else if (canonical.Equals(ReadOnlySetting, StringComparison.OrdinalIgnoreCase) || canonical.Equals(StringsSetting, StringComparison.OrdinalIgnoreCase))
         {
-            value = IsOn(value) ? "on" : "off";
+            value = OnOff(IsOn(value));
         }
 
         _values[canonical] = value;
@@ -583,10 +591,48 @@ internal sealed class PgWireSessionSettings
 
     private static bool Is(List<string> words, int i, string word) => i < words.Count && words[i].Equals(word, StringComparison.OrdinalIgnoreCase);
 
-    private static string Unquote(string word) =>
-        word.Length >= 2 && (word[0] == '\'' && word[^1] == '\'' || word[0] == '"' && word[^1] == '"')
-            ? word[1..^1].Replace(word[0].ToString() + word[0], word[0].ToString(), StringComparison.Ordinal)
-            : word.Length >= 3 && word[0] is 'E' or 'e' && word[1] == '\'' && word[^1] == '\'' ? word[2..^1] : word;
+    private static string Unquote(string word)
+    {
+        if (word.Length >= 2 && ((word[0] == '\'' && word[^1] == '\'') || (word[0] == '"' && word[^1] == '"')))
+        {
+            return word[1..^1].Replace(word[0].ToString() + word[0], word[0].ToString(), StringComparison.Ordinal);
+        }
+
+        return word.Length >= 3 && word[0] is 'E' or 'e' && word[1] == '\'' && word[^1] == '\'' ? word[2..^1] : word;
+    }
+
+    private static string OnOff(bool on) => on ? "on" : "off";
+
+    /// <summary>
+    /// The <c>-c name=value</c> (or <c>--name=value</c>) settings an <c>options</c> startup parameter carries; the
+    /// dialect, which <c>SessionDialectSelection</c> reads, left out.
+    /// </summary>
+    private static IEnumerable<(string Name, string Value)> OptionSettings(string options)
+    {
+        var tokens = options.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        var i = 0;
+        while (i < tokens.Length)
+        {
+            var token = tokens[i];
+            if (token is "-c" or "--command" && i + 1 < tokens.Length)
+            {
+                i++;
+                token = tokens[i];
+            }
+            else if (token.StartsWith("-c", StringComparison.Ordinal) || token.StartsWith("--", StringComparison.Ordinal))
+            {
+                token = token[2..];
+            }
+
+            i++;
+            var equals = token.IndexOf('=', StringComparison.Ordinal);
+            var name = equals > 0 ? token[..equals].Replace('-', '_') : null;
+            if (name is not null && !name.Equals("dialect", StringComparison.OrdinalIgnoreCase) && !name.Equals("sql_dialect", StringComparison.OrdinalIgnoreCase))
+            {
+                yield return (name, token[(equals + 1)..]);
+            }
+        }
+    }
 
     private static bool IsOn(string value) => value.Trim().ToLowerInvariant() is "on" or "true" or "yes" or "1" or "t" or "y";
 
