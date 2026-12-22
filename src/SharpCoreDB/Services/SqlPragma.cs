@@ -8,6 +8,8 @@ namespace SharpCoreDB.Services;
 using System;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
+using System.Linq;
+using SharpCoreDB.DataStructures;
 using SharpCoreDB.Interfaces;
 
 /// <summary>
@@ -25,133 +27,7 @@ using SharpCoreDB.Interfaces;
 /// </summary>
 internal static class SqlPragma
 {
-    /// <summary>
-    /// Matches <c>PRAGMA table_info(name)</c>, <c>PRAGMA table_info = name</c> and the schema-qualified forms,
-    /// with or without quotes around the name.
-    /// </summary>
-    private static readonly Regex TableInfoRegex = new(
-        @"^PRAGMA\s+table_info\s*(?:\(\s*(?<paren>[^)]*)\s*\)|=\s*(?<equals>[^\s;]+))\s*;?\s*$",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
-        TimeSpan.FromSeconds(1));
-
-    /// <summary>
-    /// SQLite's table-valued <c>pragma_table_info(name)</c> form. The argument is a quoted name, a bare name or a
-    /// parameter; an optional alias is captured only when the next word is not a clause keyword.
-    /// </summary>
-    private static readonly Regex TableValuedInfoRegex = new(
-        @"\bFROM\s+(?:(?:main|temp)\.)?pragma_table_info\s*\(\s*(?<arg>[^)]*)\s*\)" +
-        @"(?:\s+(?:AS\s+)?(?<alias>(?!(?:WHERE|ORDER|GROUP|HAVING|LIMIT|OFFSET|JOIN|LEFT|RIGHT|INNER|CROSS|NATURAL|UNION|ON)\b)[A-Za-z_][A-Za-z0-9_]*))?",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
-        TimeSpan.FromSeconds(1));
-
-    /// <summary>Whether the statement is a PRAGMA at all, so a caller can name an unsupported one.</summary>
-    /// <param name="sql">The statement text.</param>
-    /// <returns><c>true</c> for a PRAGMA statement.</returns>
-    internal static bool IsPragma(string sql) =>
-        sql.AsSpan().TrimStart().StartsWith("PRAGMA", StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>
-    /// Answers <c>PRAGMA table_info(name)</c>. A statement that is not that pragma returns <c>false</c>; a
-    /// pragma naming a table that does not exist returns <c>true</c> with no rows, which is what SQLite does.
-    /// </summary>
-    /// <param name="sql">The statement text.</param>
-    /// <param name="tables">The engine's tables.</param>
-    /// <param name="rows">The rows, when this is a <c>table_info</c> pragma.</param>
-    /// <returns><c>true</c> when the statement was answered here.</returns>
-    internal static bool TryExecuteTableInfo(
-        string sql,
-        IReadOnlyDictionary<string, ITable> tables,
-        out List<Dictionary<string, object>> rows)
-    {
-        rows = [];
-        var match = TableInfoRegex.Match(sql.Trim());
-        if (!match.Success)
-        {
-            return false;
-        }
-
-        var nameGroup = match.Groups["paren"].Success ? match.Groups["paren"] : match.Groups["equals"];
-        var tableName = ReadName(nameGroup.Value);
-        if (tableName.Length > 0 && TryResolveTable(tables, tableName, out var table))
-        {
-            rows = BuildTableInfo(table, tableName);
-        }
-
-        return true;
-    }
-
-    /// <summary>
-    /// Rewrites <c>SELECT ... FROM pragma_table_info(name)</c> into a derived <c>VALUES</c> table carrying the same
-    /// columns as <c>PRAGMA table_info</c>, so the normal SELECT/WHERE/ORDER/GROUP paths answer the table-valued form
-    /// SQLite clients use.
-    /// </summary>
-    /// <param name="sql">The query text.</param>
-    /// <param name="tables">The engine's tables.</param>
-    /// <param name="parameters">The query parameters, when the argument is a placeholder.</param>
-    /// <param name="rewritten">The rewritten query, when the table-valued function was found.</param>
-    /// <returns><see langword="true"/> when the statement was rewritten.</returns>
-    internal static bool TryRewriteTableValued(
-        string sql,
-        IReadOnlyDictionary<string, ITable> tables,
-        IReadOnlyDictionary<string, object?>? parameters,
-        out string rewritten)
-    {
-        rewritten = sql;
-        var match = TableValuedInfoRegex.Match(sql);
-        if (!match.Success)
-        {
-            return false;
-        }
-
-        var tableName = ResolveArgument(match.Groups["arg"].Value, parameters);
-        List<Dictionary<string, object>> rows = [];
-        if (tableName.Length > 0 && TryResolveTable(tables, tableName, out var table))
-        {
-            rows = BuildTableInfo(table, tableName);
-        }
-
-        var alias = match.Groups["alias"].Success ? match.Groups["alias"].Value : "pragma_table_info";
-        var replacement = BuildTableValuedReplacement(rows, alias);
-        rewritten = sql[..match.Index] + replacement + sql[(match.Index + match.Length)..];
-        return true;
-    }
-
-    private static string BuildTableValuedReplacement(List<Dictionary<string, object>> rows, string alias)
-    {
-        if (rows.Count == 0)
-        {
-            return $"FROM (SELECT * FROM (VALUES (NULL, NULL, NULL, NULL, NULL, NULL)) AS _empty" +
-                $"(cid, name, type, notnull, dflt_value, pk) WHERE 1 = 0) AS {alias}";
-        }
-
-        var values = new System.Text.StringBuilder();
-        foreach (var row in rows)
-        {
-            if (values.Length > 0)
-            {
-                values.Append(", ");
-            }
-
-            values.Append('(');
-            string[] columns = ["cid", "name", "type", "notnull", "dflt_value", "pk"];
-            for (int i = 0; i < columns.Length; i++)
-            {
-                if (i > 0)
-                {
-                    values.Append(", ");
-                }
-
-                row.TryGetValue(columns[i], out var value);
-                values.Append(ToSqlLiteral(value));
-            }
-
-            values.Append(')');
-        }
-
-        return $"FROM (VALUES {values}) AS {alias}(cid, name, type, notnull, dflt_value, pk)";
-    }
-
-    private static string ResolveArgument(string argument, IReadOnlyDictionary<string, object?>? parameters)
+    internal static string ResolveArgument(string argument, IReadOnlyDictionary<string, object?>? parameters)
     {
         var value = argument.Trim();
         if (value.Length == 0)
@@ -188,7 +64,7 @@ internal static class SqlPragma
         return ReadName(value);
     }
 
-    private static string ToSqlLiteral(object? value) => value switch
+    internal static string ToSqlLiteral(object? value) => value switch
     {
         null or DBNull => "NULL",
         bool b => b ? "1" : "0",
@@ -201,6 +77,14 @@ internal static class SqlPragma
     /// <summary>
     /// Builds SQLite's <c>table_info</c> rows for one table. Used by both storage layouts, so the two modes
     /// cannot report a different schema for the same DDL.
+    /// <para>
+    /// A table that keeps its CREATE TABLE text (<see cref="ITable.CreateSql"/>) reports what that text declares, as
+    /// SQLite does: the declared type as written (<c>INT</c>, <c>VARCHAR(20)</c>, empty when none), <c>notnull</c> only
+    /// for a declared NOT NULL (a primary key is not NOT NULL unless it says so), the DEFAULT as written
+    /// (<c>'x'</c>, <c>1 + 2</c>, <c>CURRENT_TIMESTAMP</c>) and each column's position in the primary key, a composite
+    /// key's included. A table without the text reports what its columns describe. <c>cid</c> counts the visible
+    /// columns from 0.
+    /// </para>
     /// </summary>
     /// <param name="table">The table.</param>
     /// <param name="tableName">The name to report (the resolved name, not the caller's text).</param>
@@ -209,47 +93,261 @@ internal static class SqlPragma
     {
         ArgumentNullException.ThrowIfNull(table);
 
+        var declared = SqliteSchemaText.ParseTable(table.CreateSql);
         var columns = table.Columns;
         var primaryKeyOrdinals = table.PrimaryKeyOrdinals;
         var rows = new List<Dictionary<string, object>>(columns.Count);
-
+        int cid = 0;
         for (int i = 0; i < columns.Count; i++)
         {
             // The injected ULID key is a storage detail (SQLite does not list rowid either).
-            if ((table.HasInternalRowId &&
-                    string.Equals(columns[i], SharpCoreDB.Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.Ordinal)) ||
-                SharpCoreDB.Constants.PersistenceConstants.IsVirtualRowIdColumnName(columns[i]))
+            if (IsHiddenColumn(table, columns[i]))
             {
                 continue;
             }
 
-            int pkPosition = 0;
-            for (int k = 0; k < primaryKeyOrdinals.Count; k++)
+            var column = declared?.Columns.Find(c => c.Name.Equals(columns[i], StringComparison.OrdinalIgnoreCase));
+            object type;
+            object notNull;
+            object defaultValue;
+            object pk;
+            if (column is not null)
             {
-                if (primaryKeyOrdinals[k] == i)
-                {
-                    pkPosition = k + 1;
-                    break;
-                }
+                type = column.Type;
+                notNull = column.NotNull ? 1 : 0;
+                defaultValue = (object?)column.DefaultText ?? DBNull.Value;
+                pk = declared!.PrimaryKey.FindIndex(k => k.Equals(column.Name, StringComparison.OrdinalIgnoreCase)) + 1;
             }
-
-            var type = i < table.ColumnTypes.Count ? table.ColumnTypes[i] : DataType.String;
-            bool notNull = i < table.IsNotNull.Count && table.IsNotNull[i];
-            object? defaultValue = i < table.DefaultValues.Count ? table.DefaultValues[i] : null;
+            else
+            {
+                type = SqlTypeName(i < table.ColumnTypes.Count ? table.ColumnTypes[i] : DataType.String);
+                notNull = i < table.IsNotNull.Count && table.IsNotNull[i] ? 1 : 0;
+                defaultValue = DefaultText(table, i) ?? (object)DBNull.Value;
+                pk = primaryKeyOrdinals.ToList().IndexOf(i) + 1;
+            }
 
             rows.Add(new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
             {
-                ["cid"] = i,
+                ["cid"] = cid++,
                 ["name"] = columns[i],
-                ["type"] = SqlTypeName(type),
-                ["notnull"] = notNull ? 1 : 0,
-                ["dflt_value"] = defaultValue ?? DBNull.Value,
-                ["pk"] = pkPosition,
+                ["type"] = type,
+                ["notnull"] = notNull,
+                ["dflt_value"] = defaultValue,
+                ["pk"] = pk,
             });
         }
 
         return rows;
     }
+
+    /// <summary>
+    /// SQLite's <c>index_list</c> rows for a table: <c>seq, name, unique, origin, partial</c>, newest index first. The
+    /// automatic indexes of its PRIMARY KEY (<c>origin = 'pk'</c>, not for an INTEGER PRIMARY KEY, which is the rowid)
+    /// and UNIQUE constraints (<c>'u'</c>) are named <c>sqlite_autoindex_&lt;table&gt;_&lt;n&gt;</c> as SQLite names them;
+    /// a CREATE INDEX is <c>'c'</c>, and one with a WHERE clause is partial.
+    /// </summary>
+    /// <param name="table">The table.</param>
+    /// <param name="tableName">The table's name.</param>
+    /// <returns>The rows.</returns>
+    internal static List<Dictionary<string, object>> BuildIndexList(ITable table, string tableName)
+    {
+        var indexes = Indexes(table, tableName);
+        var rows = new List<Dictionary<string, object>>(indexes.Count);
+        for (int i = indexes.Count - 1; i >= 0; i--)
+        {
+            var index = indexes[i];
+            rows.Add(new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["seq"] = rows.Count,
+                ["name"] = index.Name,
+                ["unique"] = index.Unique ? 1 : 0,
+                ["origin"] = index.Origin,
+                ["partial"] = index.Partial ? 1 : 0,
+            });
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// SQLite's <c>index_info</c> rows for an index: <c>seqno, cid, name</c>, one per indexed column in index order.
+    /// Empty when no table has an index of that name.
+    /// </summary>
+    /// <param name="tables">The engine's tables.</param>
+    /// <param name="indexName">The index name.</param>
+    /// <returns>The rows.</returns>
+    internal static List<Dictionary<string, object>> BuildIndexInfo(IReadOnlyDictionary<string, ITable> tables, string indexName)
+    {
+        foreach (var (tableName, table) in tables)
+        {
+            var index = Indexes(table, tableName).Find(i => i.Name.Equals(indexName, StringComparison.OrdinalIgnoreCase));
+            if (index is null)
+            {
+                continue;
+            }
+
+            var visible = VisibleColumns(table);
+            var rows = new List<Dictionary<string, object>>(index.Columns.Count);
+            foreach (var column in index.Columns)
+            {
+                rows.Add(new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["seqno"] = rows.Count,
+                    ["cid"] = visible.FindIndex(c => c.Equals(column, StringComparison.OrdinalIgnoreCase)),
+                    ["name"] = column,
+                });
+            }
+
+            return rows;
+        }
+
+        return [];
+    }
+
+    /// <summary>
+    /// SQLite's <c>foreign_key_list</c> rows for a table: <c>id, seq, table, from, to, on_update, on_delete, match</c>, the
+    /// last declared key first (id 0), one row per column of a composite key. <c>to</c> is NULL when the reference names
+    /// no column (it is the parent's primary key).
+    /// </summary>
+    /// <param name="table">The table.</param>
+    /// <returns>The rows.</returns>
+    internal static List<Dictionary<string, object>> BuildForeignKeyList(ITable table)
+    {
+        var keys = SqliteSchemaText.ParseTable(table.CreateSql)?.ForeignKeys
+            ?? [.. table.ForeignKeys.Select(static k => new DeclaredForeignKey(
+                k.ReferencedTable,
+                [k.ColumnName],
+                string.IsNullOrEmpty(k.ReferencedColumn) ? [] : [k.ReferencedColumn],
+                ActionText(k.OnUpdate),
+                ActionText(k.OnDelete)))];
+        var rows = new List<Dictionary<string, object>>();
+        for (int id = 0; id < keys.Count; id++)
+        {
+            var key = keys[keys.Count - 1 - id];
+            for (int seq = 0; seq < key.From.Count; seq++)
+            {
+                rows.Add(new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["id"] = id,
+                    ["seq"] = seq,
+                    ["table"] = key.Parent,
+                    ["from"] = key.From[seq],
+                    ["to"] = seq < key.To.Count ? key.To[seq] : DBNull.Value,
+                    ["on_update"] = key.OnUpdate,
+                    ["on_delete"] = key.OnDelete,
+                    ["match"] = "NONE",
+                });
+            }
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// A table's indexes in creation order, as SQLite numbers and lists them: the automatic indexes of its PRIMARY KEY
+    /// and UNIQUE constraints first, then each CREATE INDEX.
+    /// </summary>
+    /// <param name="table">The table.</param>
+    /// <param name="tableName">The table's name, which the automatic index names carry.</param>
+    /// <returns>The indexes.</returns>
+    internal static List<SchemaIndex> Indexes(ITable table, string tableName)
+    {
+        var indexes = new List<SchemaIndex>();
+        foreach (var (origin, columns) in AutoIndexKeys(table))
+        {
+            indexes.Add(new SchemaIndex(
+                $"sqlite_autoindex_{tableName}_{indexes.Count + 1}", columns, true,
+                origin == AutoIndexOrigin.PrimaryKey ? "pk" : "u", false, null));
+        }
+
+        foreach (var definition in table.RegisteredIndexDefinitions)
+        {
+            if (definition is not { Name: { Length: > 0 } name, Columns.Count: > 0 } ||
+                string.Equals(definition.Kind, PersistedIndexDto.VectorKind, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var sql = SqliteSchemaText.Normalize(definition.Sql) ?? definition.Sql;
+            bool partial = sql is not null && sql.Contains(" WHERE ", StringComparison.OrdinalIgnoreCase);
+            indexes.Add(new SchemaIndex(name, definition.Columns!, definition.IsUnique, "c", partial, sql));
+        }
+
+        return indexes;
+    }
+
+    /// <summary>The visible columns of a table, in order: the hidden storage columns left out.</summary>
+    /// <param name="table">The table.</param>
+    /// <returns>The column names.</returns>
+    internal static List<string> VisibleColumns(ITable table) =>
+        [.. table.Columns.Where(c => !IsHiddenColumn(table, c))];
+
+    /// <summary>The column's declared type as table_info reports it.</summary>
+    /// <param name="table">The table.</param>
+    /// <param name="columnName">The column name.</param>
+    /// <returns>The declared type, or the engine's type name when the table keeps no CREATE text.</returns>
+    internal static string DeclaredType(ITable table, string columnName)
+    {
+        if (SqliteSchemaText.ParseTable(table.CreateSql)?.Columns
+                .Find(c => c.Name.Equals(columnName, StringComparison.OrdinalIgnoreCase)) is { } column)
+        {
+            return column.Type;
+        }
+
+        int ordinal = table.Columns.FindIndex(c => c.Equals(columnName, StringComparison.OrdinalIgnoreCase));
+        return ordinal >= 0 && ordinal < table.ColumnTypes.Count ? SqlTypeName(table.ColumnTypes[ordinal]) : string.Empty;
+    }
+
+    private static IEnumerable<(AutoIndexOrigin Origin, List<string> Columns)> AutoIndexKeys(ITable table)
+    {
+        if (SqliteSchemaText.ParseTable(table.CreateSql) is { } declared)
+        {
+            foreach (var (origin, columns) in declared.AutoIndexes)
+            {
+                // An INTEGER PRIMARY KEY is the rowid: SQLite gives it no index.
+                bool rowIdKey = origin == AutoIndexOrigin.PrimaryKey && columns.Count == 1 &&
+                    SqliteSchemaText.IsRowIdType(declared.Columns.Find(
+                        c => c.Name.Equals(columns[0], StringComparison.OrdinalIgnoreCase))?.Type);
+                if (!rowIdKey)
+                {
+                    yield return (origin, columns);
+                }
+            }
+
+            yield break;
+        }
+
+        foreach (var unique in table.UniqueConstraints)
+        {
+            yield return (AutoIndexOrigin.Unique, unique);
+        }
+    }
+
+    private static string ActionText(FkAction action) => action switch
+    {
+        FkAction.Cascade => "CASCADE",
+        FkAction.SetNull => "SET NULL",
+        FkAction.Restrict => "RESTRICT",
+        _ => "NO ACTION",
+    };
+
+    /// <summary>A column's default as SQL text, for a table without CREATE text: its expression, or its value as a literal.</summary>
+    private static string? DefaultText(ITable table, int ordinal)
+    {
+        if (ordinal < table.DefaultExpressions.Count && table.DefaultExpressions[ordinal] is { } expression)
+        {
+            return expression;
+        }
+
+        return ordinal < table.DefaultValues.Count && table.DefaultValues[ordinal] is { } value and not DBNull
+            ? ToSqlLiteral(value)
+            : null;
+    }
+
+    private static bool IsHiddenColumn(ITable table, string column) =>
+        (table.HasInternalRowId &&
+            string.Equals(column, SharpCoreDB.Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.Ordinal)) ||
+        SharpCoreDB.Constants.PersistenceConstants.IsVirtualRowIdColumnName(column);
 
     /// <summary>The SQLite type name reported for a column type, as <c>table_info</c> spells it.</summary>
     /// <param name="type">The column type.</param>
@@ -294,7 +392,7 @@ internal static class SqlPragma
         return value.Trim();
     }
 
-    private static bool TryResolveTable(IReadOnlyDictionary<string, ITable> tables, string name, out ITable table)
+    internal static bool TryResolveTable(IReadOnlyDictionary<string, ITable> tables, string name, out ITable table)
     {
         if (tables.TryGetValue(name, out table!))
         {
@@ -314,3 +412,12 @@ internal static class SqlPragma
         return false;
     }
 }
+
+/// <summary>An index as SQLite's schema reports it.</summary>
+/// <param name="Name">The index name.</param>
+/// <param name="Columns">The indexed columns, in index order.</param>
+/// <param name="Unique">Whether the index is unique.</param>
+/// <param name="Origin"><c>pk</c>, <c>u</c> or <c>c</c>: a PRIMARY KEY, a UNIQUE constraint or a CREATE INDEX.</param>
+/// <param name="Partial">Whether the index has a WHERE clause.</param>
+/// <param name="Sql">The stored CREATE INDEX text; null for an automatic index.</param>
+internal sealed record SchemaIndex(string Name, List<string> Columns, bool Unique, string Origin, bool Partial, string? Sql);

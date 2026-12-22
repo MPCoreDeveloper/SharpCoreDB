@@ -86,6 +86,13 @@ public sealed class DatabaseCatalogDto
     public Dictionary<string, List<List<string>>>? TableUniques { get; set; }
 
     /// <summary>
+    /// Gets or sets each table's <c>CREATE TABLE</c> text as SQLite stores it (<see cref="Interfaces.ITable.CreateSql"/>),
+    /// keyed by table name. The single-file table directory has no slot for it; a file written before it was recorded
+    /// has none.
+    /// </summary>
+    public Dictionary<string, string>? TableSql { get; set; }
+
+    /// <summary>
     /// Gets or sets the key-sequence high-water mark per table (its last generated value, keyed by table name).
     /// <para>
     /// Single-file storage keeps a table's generator in memory — the table directory has no slot for it — so without this the
@@ -100,6 +107,16 @@ public sealed class DatabaseCatalogDto
 
     /// <summary>Gets or sets the identity/auto-increment steps per table, keyed by table name.</summary>
     public Dictionary<string, List<long>>? TableIdentitySteps { get; set; }
+
+    /// <summary>
+    /// Gets or sets the declared foreign keys per table, keyed by table name.
+    /// <para>
+    /// The single-file table directory has no slot for a foreign key, so a reopened table lost every one: the key was
+    /// enforced for the session that created it and for no other, and a child row could then reference a parent that
+    /// does not exist. Directory storage keeps them in its table metadata; this is the single-file twin.
+    /// </para>
+    /// </summary>
+    public Dictionary<string, List<SharpCoreDB.DataStructures.ForeignKeyConstraint>>? TableForeignKeys { get; set; }
 }
 
 /// <summary>

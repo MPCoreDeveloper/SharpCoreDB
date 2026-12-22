@@ -58,6 +58,13 @@ public sealed record ConstraintDescriptor(
     string OnUpdate = "NO ACTION",
     string OnDelete = "NO ACTION")
 {
+    /// <summary>
+    /// Foreign key: every referenced column, paired by position with <see cref="Columns"/>. For a key of one column it
+    /// holds <see cref="ReferencedColumn"/> alone; it is empty for the other constraint kinds.
+    /// </summary>
+    public IReadOnlyList<string> ReferencedColumns { get; init; } =
+        ReferencedColumn is null ? [] : [ReferencedColumn];
+
     /// <summary>The SQL spelling of <see cref="Kind"/> (<c>PRIMARY KEY</c>, <c>NOT NULL</c>, …).</summary>
     public string SqlName => Kind switch
     {
@@ -185,13 +192,19 @@ public static class TableConstraints
             constraints.Add(new ConstraintDescriptor(
                 $"FOREIGN_KEY:{info.Name}:{foreignKey.ColumnName}:{foreignKey.ReferencedTable}",
                 ConstraintKind.ForeignKey,
-                [foreignKey.ColumnName],
-                $"REFERENCES \"{foreignKey.ReferencedTable}\"(\"{foreignKey.ReferencedColumn}\")",
+                [.. foreignKey.KeyColumns],
+                foreignKey.ReferencesPrimaryKey
+                    ? $"REFERENCES \"{foreignKey.ReferencedTable}\""
+                    : $"REFERENCES \"{foreignKey.ReferencedTable}\"(" +
+                        string.Join(", ", foreignKey.ReferencedKeyColumns.Select(column => $"\"{column}\"")) + ")",
                 foreignKey.ReferencedTable,
                 foreignKey.ReferencedColumn,
                 ResolvePrimaryKeyConstraintName(catalog, foreignKey.ReferencedTable),
                 foreignKey.OnUpdate.ToString().ToUpperInvariant(),
-                foreignKey.OnDelete.ToString().ToUpperInvariant()));
+                foreignKey.OnDelete.ToString().ToUpperInvariant())
+            {
+                ReferencedColumns = foreignKey.ReferencesPrimaryKey ? [] : [.. foreignKey.ReferencedKeyColumns],
+            });
         }
 
         return constraints;

@@ -35,9 +35,10 @@ internal static class SqlForeignKeyEnforcement
 
         foreach (var foreignKey in table.ForeignKeys)
         {
-            if (!TryGetValue(row, foreignKey.ColumnName, out var value) || value is null or DBNull)
+            // A key with a NULL in any of its columns references nothing (SQLite's MATCH SIMPLE).
+            if (!TryGetKey(row, foreignKey.KeyColumns, out var values))
             {
-                continue; // a NULL foreign key references nothing
+                continue;
             }
 
             var parent = FindTable(tables, foreignKey.ReferencedTable);
@@ -46,9 +47,10 @@ internal static class SqlForeignKeyEnforcement
                 continue; // the referenced table is not in this database
             }
 
-            if (parent.Select($"{foreignKey.ReferencedColumn} = {Literal(value)}").Count == 0)
+            var referenced = ReferencedColumns(table, parent, foreignKey);
+            if (parent.Select(KeyWhere(referenced, values)).Count == 0)
             {
-                throw Violation(table, foreignKey, value);
+                throw Violation(table, foreignKey, referenced, values);
             }
         }
     }
@@ -133,15 +135,15 @@ internal static class SqlForeignKeyEnforcement
                     continue;
                 }
 
+                var referenced = ReferencedColumns(child, table, foreignKey);
                 foreach (var parentRow in parentRows)
                 {
-                    if (!TryGetValue(parentRow, foreignKey.ReferencedColumn, out var value) ||
-                        value is null or DBNull)
+                    if (!TryGetKey(parentRow, referenced, out var values))
                     {
                         continue;
                     }
 
-                    var childWhere = $"{foreignKey.ColumnName} = {Literal(value)}";
+                    var childWhere = KeyWhere(foreignKey.KeyColumns, values);
                     switch (foreignKey.OnDelete)
                     {
                         case FkAction.Cascade:
@@ -152,12 +154,12 @@ internal static class SqlForeignKeyEnforcement
 
                             break;
                         case FkAction.SetNull:
-                            child.Update(childWhere, new Dictionary<string, object> { [foreignKey.ColumnName] = null! });
+                            child.Update(childWhere, NullKey(foreignKey.KeyColumns));
                             break;
                         default:
                             if (child.Select(childWhere).Count > 0)
                             {
-                                throw Violation(child, foreignKey, value);
+                                throw Violation(child, foreignKey, referenced, values);
                             }
 
                             break;
@@ -201,67 +203,74 @@ internal static class SqlForeignKeyEnforcement
 
         ValidateOwnForeignKeys(tables, table, whereClause, assignments);
 
-        List<(ITable Child, string Column, string Where, object? NewValue)> pending = [];
+        List<(ITable Child, IReadOnlyList<string> Columns, string Where, object?[] NewValues)> pending = [];
         foreach (var (_, child) in tables)
         {
-            if (child.ForeignKeys.Count == 0)
-            {
-                continue;
-            }
-
             foreach (var foreignKey in child.ForeignKeys)
             {
-                if (!foreignKey.ReferencedTable.Equals(tableName, StringComparison.OrdinalIgnoreCase))
+                if (foreignKey.ReferencedTable.Equals(tableName, StringComparison.OrdinalIgnoreCase) &&
+                    AssignsAny(assignments, ReferencedColumns(child, table, foreignKey)))
                 {
-                    continue;
-                }
-
-                var expression = FindAssignment(assignments, foreignKey.ReferencedColumn);
-                if (expression is null)
-                {
-                    continue;
-                }
-
-                foreach (var parentRow in SelectRows(table, whereClause))
-                {
-                    if (!TryGetValue(parentRow, foreignKey.ReferencedColumn, out var oldValue) ||
-                        oldValue is null or DBNull)
-                    {
-                        continue;
-                    }
-
-                    var newValue = Evaluate(expression, parentRow);
-                    if (newValue is not null and not DBNull && ValuesEqual(oldValue, newValue))
-                    {
-                        continue;
-                    }
-
-                    var childWhere = $"{foreignKey.ColumnName} = {Literal(oldValue)}";
-                    if (child.Select(childWhere).Count == 0)
-                    {
-                        continue;
-                    }
-
-                    switch (foreignKey.OnUpdate)
-                    {
-                        case FkAction.Cascade:
-                            pending.Add((child, foreignKey.ColumnName, childWhere, newValue));
-                            break;
-                        case FkAction.SetNull:
-                            pending.Add((child, foreignKey.ColumnName, childWhere, null));
-                            break;
-                        default:
-                            throw Violation(child, foreignKey, oldValue);
-                    }
+                    CollectReferencedKeyUpdates(table, whereClause, assignments, child, foreignKey, pending);
                 }
             }
         }
 
-        foreach (var (child, column, columnWhere, newValue) in pending)
+        foreach (var (child, columns, columnWhere, newValues) in pending)
         {
-            child.Update(
-                columnWhere,
-                new Dictionary<string, object> { [column] = CoerceForColumn(child, column, newValue)! });
+            var values = new Dictionary<string, object>(columns.Count, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < columns.Count; i++)
+            {
+                values[columns[i]] = CoerceForColumn(child, columns[i], newValues[i])!;
+            }
+
+            child.Update(columnWhere, values);
+        }
+    }
+
+    /// <summary>
+    /// Collects the child-row changes an update of a referenced key makes: CASCADE writes the new key, SET NULL clears
+    /// it, and RESTRICT / NO ACTION refuse the update while a child row references the old key.
+    /// </summary>
+    private static void CollectReferencedKeyUpdates(
+        ITable table,
+        string? whereClause,
+        List<(string Column, string Expression)> assignments,
+        ITable child,
+        ForeignKeyConstraint foreignKey,
+        List<(ITable Child, IReadOnlyList<string> Columns, string Where, object?[] NewValues)> pending)
+    {
+        var referenced = ReferencedColumns(child, table, foreignKey);
+        foreach (var parentRow in SelectRows(table, whereClause))
+        {
+            if (!TryGetKey(parentRow, referenced, out var oldValues))
+            {
+                continue;
+            }
+
+            var newValues = NewKey(referenced, assignments, parentRow);
+            if (KeyUnchanged(oldValues, newValues))
+            {
+                continue;
+            }
+
+            var childWhere = KeyWhere(foreignKey.KeyColumns, oldValues);
+            if (child.Select(childWhere).Count == 0)
+            {
+                continue;
+            }
+
+            switch (foreignKey.OnUpdate)
+            {
+                case FkAction.Cascade:
+                    pending.Add((child, foreignKey.KeyColumns, childWhere, newValues));
+                    break;
+                case FkAction.SetNull:
+                    pending.Add((child, foreignKey.KeyColumns, childWhere, new object?[referenced.Count]));
+                    break;
+                default:
+                    throw Violation(child, foreignKey, referenced, oldValues);
+            }
         }
     }
 
@@ -313,8 +322,7 @@ internal static class SqlForeignKeyEnforcement
 
         foreach (var foreignKey in table.ForeignKeys)
         {
-            var expression = FindAssignment(assignments, foreignKey.ColumnName);
-            if (expression is null)
+            if (!AssignsAny(assignments, foreignKey.KeyColumns))
             {
                 continue;
             }
@@ -327,15 +335,17 @@ internal static class SqlForeignKeyEnforcement
 
             foreach (var row in SelectRows(table, whereClause))
             {
-                var newValue = Evaluate(expression, row);
-                if (newValue is null or DBNull)
+                // The row's key after the update: the assigned columns' new values and the others' current ones.
+                var values = NewKey(foreignKey.KeyColumns, assignments, row);
+                if (Array.Exists(values, value => value is null or DBNull))
                 {
                     continue;
                 }
 
-                if (parent.Select($"{foreignKey.ReferencedColumn} = {Literal(newValue)}").Count == 0)
+                var referenced = ReferencedColumns(table, parent, foreignKey);
+                if (parent.Select(KeyWhere(referenced, values)).Count == 0)
                 {
-                    throw Violation(table, foreignKey, newValue);
+                    throw Violation(table, foreignKey, referenced, values);
                 }
             }
         }
@@ -440,9 +450,139 @@ internal static class SqlForeignKeyEnforcement
         _ => "'" + value.ToString()!.Replace("'", "''", StringComparison.Ordinal) + "'",
     };
 
-    private static InvalidOperationException Violation(ITable table, ForeignKeyConstraint foreignKey, object value) =>
-        new($"FOREIGN KEY constraint failed: '{table.Name}'.'{foreignKey.ColumnName}' references " +
-            $"'{foreignKey.ReferencedTable}'.'{foreignKey.ReferencedColumn}' value {Literal(value)}, which does not exist.");
+    /// <summary>
+    /// The parent columns a foreign key references: the columns it names, or — for <c>REFERENCES p</c> with no column
+    /// list — the parent's primary key, as SQLite resolves it when the statement runs (so a renamed key column is
+    /// followed). A parent without a declared primary key of as many columns is SQLite's "foreign key mismatch".
+    /// </summary>
+    private static IReadOnlyList<string> ReferencedColumns(ITable child, ITable parent, ForeignKeyConstraint foreignKey)
+    {
+        if (!foreignKey.ReferencesPrimaryKey)
+        {
+            return foreignKey.ReferencedKeyColumns;
+        }
+
+        IReadOnlyList<int> ordinals = parent.HasInternalRowId ? [] : parent.PrimaryKeyOrdinals;
+        if (ordinals.Count != foreignKey.KeyColumns.Count)
+        {
+            throw new InvalidOperationException(
+                $"foreign key mismatch - \"{child.Name}\" referencing \"{parent.Name}\"");
+        }
+
+        var columns = new string[ordinals.Count];
+        for (int i = 0; i < ordinals.Count; i++)
+        {
+            columns[i] = parent.Columns[ordinals[i]];
+        }
+
+        return columns;
+    }
+
+    private static InvalidOperationException Violation(
+        ITable table, ForeignKeyConstraint foreignKey, IReadOnlyList<string> referenced, object?[] values)
+    {
+        // A single-column key keeps the message it always had; a composite one lists its columns and values.
+        var value = values.Length == 1
+            ? Literal(values[0]!)
+            : "(" + string.Join(", ", Array.ConvertAll(values, item => Literal(item!))) + ")";
+        return new($"FOREIGN KEY constraint failed: '{table.Name}'.'{string.Join(", ", foreignKey.KeyColumns)}' references " +
+            $"'{foreignKey.ReferencedTable}'.'{string.Join(", ", referenced)}' value {value}, which does not exist.");
+    }
+
+    /// <summary>Reads a key's values from a row; <c>false</c> when a column is missing or any value is NULL.</summary>
+    private static bool TryGetKey(Dictionary<string, object> row, IReadOnlyList<string> columns, out object?[] values)
+    {
+        values = new object?[columns.Count];
+        for (int i = 0; i < columns.Count; i++)
+        {
+            if (!TryGetValue(row, columns[i], out var value) || value is null or DBNull)
+            {
+                return false;
+            }
+
+            values[i] = value;
+        }
+
+        return true;
+    }
+
+    /// <summary>The WHERE clause that matches a key: <c>a = 1 AND b = 2</c>.</summary>
+    private static string KeyWhere(IReadOnlyList<string> columns, object?[] values)
+    {
+        if (columns.Count == 1)
+        {
+            return $"{columns[0]} = {Literal(values[0]!)}";
+        }
+
+        var builder = new StringBuilder();
+        for (int i = 0; i < columns.Count; i++)
+        {
+            if (i > 0)
+            {
+                builder.Append(" AND ");
+            }
+
+            builder.Append(columns[i]).Append(" = ").Append(Literal(values[i]!));
+        }
+
+        return builder.ToString();
+    }
+
+    /// <summary>The update that clears every column of a key.</summary>
+    private static Dictionary<string, object> NullKey(IReadOnlyList<string> columns)
+    {
+        var values = new Dictionary<string, object>(columns.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var column in columns)
+        {
+            values[column] = null!;
+        }
+
+        return values;
+    }
+
+    /// <summary>Whether the SET list assigns any of <paramref name="columns"/>.</summary>
+    private static bool AssignsAny(List<(string Column, string Expression)> assignments, IReadOnlyList<string> columns)
+    {
+        foreach (var column in columns)
+        {
+            if (FindAssignment(assignments, column) is not null)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>A key's values after an update: each assigned column evaluated on the row, the others as they are.</summary>
+    private static object?[] NewKey(
+        IReadOnlyList<string> columns, List<(string Column, string Expression)> assignments, Dictionary<string, object> row)
+    {
+        var values = new object?[columns.Count];
+        for (int i = 0; i < columns.Count; i++)
+        {
+            var expression = FindAssignment(assignments, columns[i]);
+            values[i] = expression is not null
+                ? Evaluate(expression, row)
+                : TryGetValue(row, columns[i], out var current) ? current : null;
+        }
+
+        return values;
+    }
+
+    /// <summary>Whether an update leaves a key as it was: every new value present and equal to the old one.</summary>
+    private static bool KeyUnchanged(object?[] oldValues, object?[] newValues)
+    {
+        for (int i = 0; i < oldValues.Length; i++)
+        {
+            if (newValues[i] is null or DBNull || !ValuesEqual(oldValues[i]!, newValues[i]!))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     private static List<(string Column, string Expression)> ParseAssignments(string setList)
     {

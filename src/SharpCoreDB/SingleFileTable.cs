@@ -286,6 +286,9 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     public List<string?> DefaultExpressions { get; set; } = [];
 
     /// <inheritdoc />
+    public string? CreateSql { get; set; }
+
+    /// <inheritdoc />
     public List<string?> ColumnCheckExpressions { get; set; } = [];
 
     /// <summary>
@@ -2283,20 +2286,9 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             return true;
         }
 
-        if (columnNames.Count != targets.Count)
-        {
-            return false;
-        }
-
-        for (int i = 0; i < columnNames.Count; i++)
-        {
-            if (!columnNames[i].Equals(targets[i], StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-        }
-
-        return true;
+        // The same columns in any order, as SQLite matches a target: ON CONFLICT (b, a) names PRIMARY KEY (a, b).
+        return columnNames.Count == targets.Count &&
+            columnNames.All(column => targets.Contains(column, StringComparer.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -3166,6 +3158,13 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     {
         ArgumentNullException.ThrowIfNull(columnDef);
 
+        // A column name is used once per table, case ignored, as SQLite answers "duplicate column name". Without this
+        // check the table took a second column of the same name, and every statement naming it read the first.
+        if (Columns.Contains(columnDef.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException($"Column '{columnDef.Name}' already exists in table '{Name}'");
+        }
+
         EnsureCacheLoaded();
 
         // SQLite refuses a NOT NULL column without a default on a table that already holds rows, because the
@@ -3275,7 +3274,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             this.InvalidateUniqueKeySets();
 
             // Remove from foreign keys
-            ForeignKeys.RemoveAll(fk => fk.ColumnName.Equals(columnName, StringComparison.OrdinalIgnoreCase));
+            ForeignKeys.RemoveAll(fk => fk.HasKeyColumn(columnName));
 
             // The fixed-width layout is positional: removing a column changes every record's shape.
             _fixedWidthLayout = null;
@@ -3326,8 +3325,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             }
 
             // Update foreign keys
-            foreach (var fk in ForeignKeys.Where(fk => fk.ColumnName.Equals(oldName, StringComparison.OrdinalIgnoreCase)))
-                fk.ColumnName = newName;
+            foreach (var fk in ForeignKeys)
+                fk.RenameKeyColumn(oldName, newName);
 
             // A renamed column keeps its ordinal, but the layout caches per-column metadata by name.
             _fixedWidthLayout = null;
@@ -3380,6 +3379,10 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             renamed._overflowArena = _overflowArena;
             renamed._nextId = _nextId;
             renamed._isDirty = true;
+
+            // The key index is per instance: without a rebuild the renamed table answered every primary-key lookup
+            // (WHERE id = 1, FindByPrimaryKey, a foreign key check) with no row, while a scan still found them all.
+            renamed.RebuildPkIndex();
 
             foreach (var pair in _metadata)
             {

@@ -297,6 +297,9 @@ public partial class SqlParser
 
         RewriteInTable(ref sql, ref parts);
         RewritePostfixNullTests(ref sql, ref parts);
+        RewriteDoubledQuoteNames(ref sql, ref parts);
+        ExpandViewReferences(ref sql, ref parts);
+        RewriteSchemaSources(ref sql, ref parts, null);
         ResolveRowIdNames(ref sql, ref parts);
         _readsHiddenColumns = MentionsHiddenColumn(sql);
         ResolveWhereAliases(ref sql, ref parts);
@@ -563,6 +566,8 @@ public partial class SqlParser
         // than the table declares is that column (SqlParser.ColumnNameCase), and x ISNULL is x IS NULL
         // (SqlParser.PostfixNull), as in SQLite.
         RewritePostfixNullTests(ref sql, ref parts);
+        RewriteDoubledQuoteNames(ref sql, ref parts);
+        ExpandViewReferences(ref sql, ref parts);
         ResolveRowIdNames(ref sql, ref parts);
         _readsHiddenColumns = MentionsHiddenColumn(sql);
         ResolveWhereAliases(ref sql, ref parts);
@@ -596,18 +601,15 @@ public partial class SqlParser
         // SQLite's schema probe (and FluentMigrator's ColumnExists / DefaultValueExists). Issue #546: directory
         // storage threw "Unsupported SQL statement: PRAGMA TABLE_INFO('PEOPLE')" while single-file storage
         // answered it; both now answer through SqlPragma, the single implementation.
-        if (SqlPragma.TryExecuteTableInfo(sql, this.tables, out var pragmaRows))
+        // index_list, index_info and foreign_key_list are answered the same way (SqlParser.SchemaTables).
+        if (TryExecuteSchemaPragma(sql, out var pragmaRows))
         {
             return pragmaRows;
         }
 
-        // SQLite's table-valued pragma_table_info(name) form: rewrite it into a derived VALUES table so the normal
-        // SELECT/WHERE/ORDER/GROUP paths answer it exactly like PRAGMA table_info (issue #852).
-        if (SqlPragma.TryRewriteTableValued(sql, this.tables, parameters, out var pragmaTableValuedSql))
-        {
-            sql = pragmaTableValuedSql;
-            parts = SqlLiteralScanner.SplitStatement(sql);
-        }
+        // sqlite_master / sqlite_schema and the table-valued pragmas (pragma_table_info(name), issue #852, and its
+        // siblings) become derived tables of their rows, so the normal SELECT/WHERE/ORDER/GROUP/JOIN paths answer them.
+        RewriteSchemaSources(ref sql, ref parts, parameters);
 
         // ─── WITH [RECURSIVE] CTE ─────────────────────────────────────────
         // Parsed in full and run by the AST executor: any number of CTEs, each a SELECT or a set operation, recursive
@@ -728,7 +730,7 @@ public partial class SqlParser
 
         var tableName = SqlIdentifierScanner.IdentifierText(insertSql[tableStart..tableEnd]);
         if (!this.tables.TryGetValue(tableName, out var table))
-            throw new InvalidOperationException(SqlErrors.NoSuchTable(tableName));
+            throw new InvalidOperationException(NoSuchWritableTable(tableName));
 
         if (returningColumns is not null)
         {
@@ -799,6 +801,9 @@ public partial class SqlParser
             return;
         }
 
+        // Under the Sqlite profile an ON CONFLICT target that is no key of the table is refused before anything runs.
+        ThrowIfConflictTargetMatchesNoKey(table, onConflictClause);
+
         // A statement that sets the integer rowid itself has it checked for uniqueness, row by row, before the write.
         var rowIdGuard = RowIdGuard.For(tableName, table, insertColumns);
 
@@ -810,6 +815,11 @@ public partial class SqlParser
             // inserted no id.
             var destColumns = insertColumns ??
                 [.. table.Columns.Where(c => !IsHiddenStorageColumn(table, c))];
+            if (sourceRows.Count > 0)
+            {
+                ThrowIfValueCountDiffers(tableName, sourceRows[0].Count, destColumns.Count, insertColumns is not null);
+            }
+
             var affectedFromSelect = new List<Dictionary<string, object>>();
             int insertedFromSelectCount = 0;
             int updatedFromSelectCount = 0;
@@ -922,9 +932,11 @@ public partial class SqlParser
         // Known issue 7, safety net: a value that splits its literal at a comma used to land in the NEXT column
         // (SharpAgent saw an embedding column receive "… iterations)") or fail later as an unrelated parse error.
         // A tuple that produces more values than the statement can consume is malformed, so it is rejected here —
-        // before any row is written — naming the table, the tuple and both counts. Fewer values stays legal:
-        // that is the documented missing-value path, and the column falls to NULL.
+        // before any row is written — naming the table, the tuple and both counts. Fewer values stays legal under
+        // the Native profile: that is the documented missing-value path, and the column falls to NULL. The Sqlite
+        // profile refuses any count but the column count, as SQLite does (ThrowIfValuesShapeIsRefused).
         int expectedValueCount = insertColumns?.Count ?? table.Columns.Count - HiddenStorageColumnCount(table);
+        ThrowIfValuesShapeIsRefused(tableName, allRowValues, expectedValueCount, insertColumns is not null);
         for (int rowIndex = 0; rowIndex < allRowValues.Count; rowIndex++)
         {
             var rowValues = allRowValues[rowIndex];
@@ -1432,7 +1444,7 @@ public partial class SqlParser
     /// <param name="sql">The statement text.</param>
     private void ExecutePragma(string sql)
     {
-        if (SqlPragma.TryExecuteTableInfo(sql, this.tables, out var rows))
+        if (TryExecuteSchemaPragma(sql, out var rows))
         {
             _pendingQueryResults = rows;
             return;
@@ -1448,7 +1460,8 @@ public partial class SqlParser
 
         var name = end > 0 ? remainder[..end] : remainder;
         throw new NotSupportedException(
-            $"PRAGMA {name.ToUpperInvariant()} is not supported. Supported: PRAGMA table_info(name). " +
+            $"PRAGMA {name.ToUpperInvariant()} is not supported. Supported: PRAGMA table_info(name), index_list(table), " +
+            "index_info(index) and foreign_key_list(table). " +
             "For schema discovery, IMetadataProvider.GetColumns() reports primary-key, unique, default, " +
             "auto-increment and row-id information.");
     }
@@ -1636,12 +1649,6 @@ public partial class SqlParser
                 "Use 'LIMIT -1 OFFSET n' to skip rows without a row count.");
         }
 
-        // Check for sqlite_master / sqlite_schema (the alias SQLite accepts) query first
-        if (sql.Contains("sqlite_master", StringComparison.OrdinalIgnoreCase)
-            || sql.Contains("sqlite_schema", StringComparison.OrdinalIgnoreCase))
-        {
-            return ExecuteSqliteMasterQuery(sql);
-        }
 
         // information_schema metadata views — engine-level, so the embedded API, REST, WebSocket and
         // binary protocols all receive the same rows. The ordinal pre-check keeps the SELECT fast
@@ -4565,126 +4572,6 @@ public partial class SqlParser
     }
 
     /// <summary>
-    /// ✅ NEW: Executes queries against the sqlite_master virtual table.
-    /// Returns metadata about tables, indexes, triggers, and views.
-    /// </summary>
-    private List<Dictionary<string, object>> ExecuteSqliteMasterQuery(string sql)
-    {
-        var results = new List<Dictionary<string, object>>();
-
-        // Parse WHERE clause to filter results
-        var whereIdx = sql.IndexOf("WHERE", StringComparison.OrdinalIgnoreCase);
-        string? typeFilter = null;
-        string? nameFilter = null;
-
-        if (whereIdx >= 0)
-        {
-            var whereCl = sql[whereIdx..];
-
-            // Extract type filter (e.g., type='table')
-            var typeMatch = System.Text.RegularExpressions.Regex.Match(whereCl, @"type\s*=\s*'(\w+)'", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            if (typeMatch.Success)
-                typeFilter = typeMatch.Groups[1].Value.ToLowerInvariant();
-
-            // Extract name filter (e.g., name='users')
-            var nameMatch = System.Text.RegularExpressions.Regex.Match(whereCl, @"name\s*=\s*'([^']+)'", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            if (nameMatch.Success)
-                nameFilter = nameMatch.Groups[1].Value;
-
-            // Extract LIKE filter (e.g., name LIKE 'trg_%')
-            var likeMatch = System.Text.RegularExpressions.Regex.Match(whereCl, @"name\s+LIKE\s+'([^']+)'", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            if (likeMatch.Success)
-            {
-                var pattern = likeMatch.Groups[1].Value;
-                nameFilter = pattern.Replace("%", ".*").Replace("_", ".");
-            }
-        }
-
-        // Add table entries
-        if (typeFilter is null or "table")
-        {
-            foreach (var tableName in this.tables.Keys)
-            {
-                if (nameFilter != null)
-                {
-                    var isMatch = nameFilter.Contains(".*")
-                        ? System.Text.RegularExpressions.Regex.IsMatch(tableName, nameFilter, System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1))
-                        : tableName.Equals(nameFilter, StringComparison.OrdinalIgnoreCase);
-
-                    if (!isMatch)
-                        continue;
-                }
-
-                results.Add(new Dictionary<string, object>
-                {
-                    ["type"] = "table",
-                    ["name"] = tableName,
-                    ["tbl_name"] = tableName,
-                    ["rootpage"] = 0,
-                    ["sql"] = $"CREATE TABLE {tableName} (...)"
-                });
-            }
-        }
-
-        // Add view entries (issue #570 made views catalog objects; #580 gap 4 lists them like SQLite)
-        if (typeFilter is null or "view")
-        {
-            foreach (var view in this.GetRegisteredViews())
-            {
-                if (nameFilter != null)
-                {
-                    var isMatch = nameFilter.Contains(".*")
-                        ? System.Text.RegularExpressions.Regex.IsMatch(view.Name, nameFilter, System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1))
-                        : view.Name.Equals(nameFilter, StringComparison.OrdinalIgnoreCase);
-
-                    if (!isMatch)
-                        continue;
-                }
-
-                results.Add(new Dictionary<string, object>
-                {
-                    ["type"] = "view",
-                    ["name"] = view.Name,
-                    ["tbl_name"] = view.Name,
-                    ["rootpage"] = 0,
-                    ["sql"] = view.SelectQuery
-                });
-            }
-        }
-
-        // Add trigger entries
-        if (typeFilter is null or "trigger")
-        {
-            lock (_triggerLock)
-            {
-                foreach (var trigger in _triggers.Values)
-                {
-                    if (nameFilter != null)
-                    {
-                        var isMatch = nameFilter.Contains(".*")
-                            ? System.Text.RegularExpressions.Regex.IsMatch(trigger.Name, nameFilter, System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1))
-                            : trigger.Name.Equals(nameFilter, StringComparison.OrdinalIgnoreCase);
-
-                        if (!isMatch)
-                            continue;
-                    }
-
-                    results.Add(new Dictionary<string, object>
-                    {
-                        ["type"] = "trigger",
-                        ["name"] = trigger.Name,
-                        ["tbl_name"] = trigger.TableName,
-                        ["rootpage"] = 0,
-                        ["sql"] = $"CREATE TRIGGER {trigger.Name} ..."
-                    });
-                }
-            }
-        }
-
-        return results;
-    }
-
-    /// <summary>
     /// Executes <c>VACUUM</c> or <c>VACUUM &lt;table&gt;</c>.
     /// </summary>
     /// <param name="parts">Statement tokens.</param>
@@ -4731,7 +4618,7 @@ public partial class SqlParser
 
         var tableName = SqlIdentifierScanner.IdentifierText(updateMatch.Groups[1].Value.AsSpan()).Trim('\'');
         if (!tables.TryGetValue(tableName, out var table))
-            throw new InvalidOperationException(SqlErrors.NoSuchTable(tableName));
+            throw new InvalidOperationException(NoSuchWritableTable(tableName));
 
         if (returningColumns is not null)
         {
@@ -4927,7 +4814,7 @@ public partial class SqlParser
 
         var tableName = SqlIdentifierScanner.IdentifierText(deleteMatch.Groups[1].Value.AsSpan()).Trim('\'');
         if (!tables.TryGetValue(tableName, out var table))
-            throw new InvalidOperationException(SqlErrors.NoSuchTable(tableName));
+            throw new InvalidOperationException(NoSuchWritableTable(tableName));
 
         if (returningColumns is not null)
         {
@@ -6837,9 +6724,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
         if (source.Subquery is { } subquery)
         {
-            return subquery.Columns.Exists(static c => c.IsWildcard)
-                ? null
-                : subquery.Columns.ConvertAll(static c => c.Alias ?? c.Name);
+            return DerivedTableColumns(subquery);
         }
 
         if (_commonTables.TryGetValue(source.TableName, out var cte))
@@ -6848,6 +6733,67 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         }
 
         return _tables.TryGetValue(source.TableName, out var table) ? table.Columns : null;
+    }
+
+    /// <summary>
+    /// A derived table's columns: its select list's names, or, when the list is a single unqualified <c>*</c> (a view
+    /// defined as <c>SELECT * FROM t</c>), its own sources' columns. Null when another star leaves them unknown.
+    /// </summary>
+    private IReadOnlyList<string>? DerivedTableColumns(SelectNode subquery)
+    {
+        if (subquery.Columns is [{ IsWildcard: true, TableAlias: null or "" }] && subquery.From is { } inner)
+        {
+            return StarSources(inner) is { } innerSources
+                ? [.. innerSources.SelectMany(static s => s.Columns)
+                    .Where(static c => !Constants.PersistenceConstants.IsHiddenInternalColumnName(c))]
+                : null;
+        }
+
+        return subquery.Columns.Exists(static c => c.IsWildcard)
+            ? null
+            : subquery.Columns.ConvertAll(static c => c.Alias ?? c.Name);
+    }
+
+    /// <summary>
+    /// Writes each <c>t.*</c> item as the columns of source <c>t</c>, in order: a table's, a CTE's or a derived table's
+    /// own list, or, for a derived table that selects <c>*</c> itself, the <c>t.</c> keys its rows carry. The hidden
+    /// storage columns are not among them, as they are not among <c>*</c>'s.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">No source of the FROM clause is called <c>t</c>.</exception>
+    private List<ColumnNode> ExpandQualifiedWildcards(
+        List<ColumnNode> columns, FromNode from, List<Dictionary<string, object>> rows)
+    {
+        var expanded = new List<ColumnNode>(columns.Count + 4);
+        foreach (var column in columns)
+        {
+            if (!column.IsWildcard || string.IsNullOrEmpty(column.TableAlias))
+            {
+                expanded.Add(column);
+                continue;
+            }
+
+            var alias = column.TableAlias;
+            var source = from.Joins.Select(static j => j.Table).Prepend(from)
+                .FirstOrDefault(candidate => StarSourceAlias(candidate).Equals(alias, StringComparison.OrdinalIgnoreCase))
+                ?? throw new InvalidOperationException(SqlErrors.NoSuchTable(alias));
+
+            expanded.AddRange((StarSourceColumns(source) ?? QualifiedKeys(rows, alias))
+                .Where(static name => !Constants.PersistenceConstants.IsHiddenInternalColumnName(name))
+                .Select(name => new ColumnNode { TableAlias = alias, Name = name, Position = column.Position }));
+        }
+
+        return expanded;
+
+        static List<string> QualifiedKeys(List<Dictionary<string, object>> rows, string alias)
+        {
+            var prefix = alias + ".";
+            return rows.Count == 0
+                ? []
+                : [.. rows[0].Keys
+                    .Where(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                        key.IndexOf('.', prefix.Length) < 0)
+                    .Select(key => key[prefix.Length..])];
+        }
     }
 
     /// <summary>A joined row's columns for <c>SELECT *</c>: each source's columns, keyed alias.column, the row id left out.</summary>
@@ -8297,6 +8243,11 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         List<ColumnNode> columns,
         FromNode? from)
     {
+        if (from is not null && columns.Exists(static c => c.IsWildcard && !string.IsNullOrEmpty(c.TableAlias)))
+        {
+            columns = ExpandQualifiedWildcards(columns, from, rows);
+        }
+
         if (columns.Count == 0 || columns.Any(static c => c.IsWildcard))
         {
             // `SELECT *` over a join: every source's columns once, in FROM and JOIN order, keyed alias.column as the legacy

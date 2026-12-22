@@ -106,7 +106,9 @@ public partial class SqlParser
             selectQuery = selectQuery[..checkOption.Index].TrimEnd();
         }
 
-        if (!selectQuery.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase))
+        // A view's query may start with a WITH clause, as in SQLite (CREATE VIEW v AS WITH c AS (…) SELECT … FROM c).
+        if (!selectQuery.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase) &&
+            !Regex.IsMatch(selectQuery, @"^WITH\b", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1)))
             throw new ArgumentException("View definition must be a SELECT statement");
 
         // `MATERIALIZED` is a declared hint, not a performed optimization: the engine stores the definition and re-runs

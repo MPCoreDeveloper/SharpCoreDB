@@ -783,15 +783,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // PRAGMA table_info(tableName) — SQLite's schema probe, used by FluentMigrator ColumnExists /
         // DefaultValueExists. Answered by SqlPragma, the same implementation directory storage uses, so both
         // layouts report the same rows for the same DDL (issue #546).
-        if (SqlPragma.TryExecuteTableInfo(sql, _tables, out var pragmaRows))
+        // index_list, index_info and foreign_key_list too. sqlite_master / sqlite_schema queries (FluentMigrator's
+        // IndexExists among them) are SELECTs: the parser answers them below, as in directory storage.
+        if (GetSqlParser().TryExecuteSchemaPragma(sql, out var pragmaRows))
         {
             return pragmaRows;
-        }
-
-        // sqlite_master index queries — used by FluentMigrator IndexExists
-        if (sqlSpan.Contains("SQLITE_MASTER", StringComparison.OrdinalIgnoreCase) || sqlSpan.Contains("SQLITE_SCHEMA", StringComparison.OrdinalIgnoreCase))
-        {
-            return ExecuteSqliteMasterQuery(sql);
         }
 
         // A SELECT, or a DML statement whose rows come back through RETURNING (INSERT/UPDATE/DELETE … RETURNING): the
@@ -1355,11 +1351,19 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 table.RestoreIndexDefinitions(_catalog.GetTableIndexes(tableName));
                 // And the declared UNIQUE column lists: without them a reopened single-file table enforced the key of its
                 // CREATE TABLE session only, because the table directory has no slot for a UNIQUE constraint.
+                table.CreateSql = _catalog.GetTableSql(tableName);
                 var uniqueConstraints = _catalog.GetTableUniques(tableName);
                 if (uniqueConstraints.Count > 0)
                 {
                     table.UniqueConstraints = [.. uniqueConstraints];
                     table.InvalidateUniqueKeySets();
+                }
+
+                // And the foreign keys, which the table directory has no slot for either: a reopened table enforced none.
+                var foreignKeys = _catalog.GetTableForeignKeys(tableName);
+                if (foreignKeys.Count > 0)
+                {
+                    table.ForeignKeys = [.. foreignKeys];
                 }
 
                 table.ApplyIdentityOptions(
@@ -1692,15 +1696,28 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             // Handle table-level FOREIGN KEY
             if (upper.StartsWith("FOREIGN KEY"))
             {
-                var fkMatch = Regex.Match(trimmed, @"FOREIGN\s+KEY\s*\(\s*[""'`\[]?(\w+)[""'`\]]?\s*\)\s+REFERENCES\s+[""'`\[]?(\w+)[""'`\]]?\s*\(\s*[""'`\[]?(\w+)[""'`\]]?\s*\)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-                if (fkMatch.Success)
+                // The shared reader takes every column of a composite key (FOREIGN KEY (x, y) REFERENCES p (a, b)); the
+                // regex this replaces matched one bare name per list, so a composite key was dropped without an error.
+                if (SqlForeignKeyClause.TryReadTableConstraint(
+                        trimmed, out var keyColumns, out var referencedTable, out var referencedColumns, out _))
                 {
-                    var tableForeignKey = new ForeignKeyConstraint
+                    foreach (var keyColumn in keyColumns)
                     {
-                        ColumnName = fkMatch.Groups[1].Value,
-                        ReferencedTable = fkMatch.Groups[2].Value,
-                        ReferencedColumn = fkMatch.Groups[3].Value
-                    };
+                        if (!columns.Contains(keyColumn, StringComparer.OrdinalIgnoreCase))
+                        {
+                            throw new InvalidOperationException($"unknown column \"{keyColumn}\" in foreign key definition");
+                        }
+                    }
+
+                    var tableForeignKey = new ForeignKeyConstraint { ReferencedTable = referencedTable };
+                    if (referencedColumns.Count == 0)
+                    {
+                        tableForeignKey.SetColumnsReferencingPrimaryKey(keyColumns); // `REFERENCES p`: the parent's key
+                    }
+                    else
+                    {
+                        tableForeignKey.SetColumns(keyColumns, referencedColumns);
+                    }
 
                     ApplyReferentialActions(trimmed, tableForeignKey);
                     foreignKeys.Add(tableForeignKey);
@@ -1747,17 +1764,24 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 continue;
             }
 
-            var parts = trimmed.Split([' ', '\n', '\r', '\t'], StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length == 0)
+            // The column name is one identifier token, read as directory storage reads it: a quoted name may hold a
+            // space or a doubled quote ("a b", "a""b", [a b], `a b`). The whitespace split this replaces cut "a b" at
+            // its space, so the table got a column called `"a` and every statement that named the column missed it.
+            if (!SqlIdentifierScanner.TryReadIdentifier(trimmed, 0, out int nameStart, out int nameEnd))
                 continue;
 
-            // ✅ Strip surrounding quotes from column names (e.g. "Version" → Version)
-            var colName = parts[0].Trim('"', '`', '[', ']', '\'');
+            var colName = SqlIdentifierScanner.IdentifierText(trimmed.AsSpan(nameStart, nameEnd - nameStart)).Trim('\'');
+            var definition = trimmed[nameEnd..];
+            var parts = definition.Split([' ', '\n', '\r', '\t'], StringSplitOptions.RemoveEmptyEntries);
+
+            // The constraint words are read from the definition after the name, so a column called `unique_id` or
+            // "not null" is not taken for a UNIQUE or NOT NULL column.
+            upper = definition.ToUpperInvariant();
 
             // A column may have no type (`CREATE TABLE t(x)`, `x PRIMARY KEY`, `x DEFAULT 5`): SQLite gives it BLOB
             // affinity, as the directory storage does. A definition of one word used to be skipped, so the table was
             // created without the column, and a constraint word was read as the type.
-            var typeStr = parts.Length >= 2 && !IsColumnConstraintWord(parts[1]) ? parts[1].ToUpperInvariant() : string.Empty;
+            var typeStr = parts.Length >= 1 && !IsColumnConstraintWord(parts[0]) ? parts[0].ToUpperInvariant() : string.Empty;
 
             columns.Add(colName);
 
@@ -1789,15 +1813,22 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             var fkIndex = upper.IndexOf("REFERENCES", StringComparison.OrdinalIgnoreCase);
             if (fkIndex >= 0)
             {
-                var fkPart = trimmed.Substring(fkIndex);
-                var fkMatch = Regex.Match(fkPart, @"REFERENCES\s+[""'`\[]?(\w+)[""'`\]]?\s*\(\s*[""'`\[]?(\w+)[""'`\]]?\s*\)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-                if (fkMatch.Success)
+                var fkPart = definition.Substring(fkIndex);
+                if (SqlForeignKeyClause.TryReadReferences(fkPart, 0, out var referencedTable, out var referencedColumns, out _))
                 {
+                    // A column-level key is one column, so it references one column (SQLite: "foreign key on x should
+                    // reference only one column of table p"), or none — `REFERENCES p` references p's primary key.
+                    if (referencedColumns.Count > 1)
+                    {
+                        throw new InvalidOperationException(
+                            $"foreign key on {colName} should reference only one column of table {referencedTable}");
+                    }
+
                     var columnForeignKey = new ForeignKeyConstraint
                     {
                         ColumnName = colName,
-                        ReferencedTable = fkMatch.Groups[1].Value,
-                        ReferencedColumn = fkMatch.Groups[2].Value
+                        ReferencedTable = referencedTable,
+                        ReferencedColumn = referencedColumns.Count == 1 ? referencedColumns[0] : string.Empty
                     };
 
                     ApplyReferentialActions(trimmed, columnForeignKey);
@@ -1908,6 +1939,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // layout, and therefore never the 20–33 % INSERT win it buys, no matter what the caller configured. The
         // multi-file path has taken the capacity from the config all along, so this also makes the two modes agree.
         table.SetFixedWidthInlineValueBytes(_options.DatabaseConfig?.FixedWidthInlineValueBytes ?? 0);
+        table.CreateSql = SqliteSchemaText.Normalize(sql);
         _tables[tableName] = table;
 
         // Register table schema with the directory manager so it persists on disk
@@ -1944,6 +1976,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         {
             throw new InvalidOperationException($"Table {tableName} was not created.");
         }
+
+        // The generated statement is not the caller's: a CTAS table keeps no CREATE text, as in directory storage.
+        table.CreateSql = null;
+        _catalog.SetTableSql(tableName, null);
+        _catalog.Save();
 
         foreach (var row in rows)
         {
@@ -2357,6 +2394,25 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         if (_tables.TryGetValue(tableName, out var table))
         {
+            // A table another table's foreign key references is not dropped, as directory storage answers; without this
+            // check single-file storage dropped it and left the child's key pointing at a table that no longer exists.
+            foreach (var (otherName, other) in _tables)
+            {
+                if (otherName.Equals(tableName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var reference = other.ForeignKeys.FirstOrDefault(
+                    fk => fk.ReferencedTable.Equals(tableName, StringComparison.OrdinalIgnoreCase));
+                if (reference is not null)
+                {
+                    throw new InvalidOperationException(
+                        $"Cannot drop table '{tableName}' because it is referenced by foreign key in table '{otherName}' " +
+                        $"(column '{string.Join(", ", reference.KeyColumns)}')");
+                }
+            }
+
             if (table is SingleFileTable sft)
             {
                 sft.FlushCache(); // Ensure pending data is flushed before removal
@@ -2467,6 +2523,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         _catalog.SetTableGeneratedColumns(tableName, GetGeneratedColumnExpressions(table));
         _catalog.SetTableIndexes(tableName, table.RegisteredIndexDefinitions);
         _catalog.SetTableUniques(tableName, table.UniqueConstraints);
+        _catalog.SetTableSql(tableName, table.CreateSql);
+        _catalog.SetTableForeignKeys(tableName, table.ForeignKeys);
         if (table is SingleFileTable singleFileTable)
         {
             _catalog.SetTableIdentity(tableName, singleFileTable.AutoIncrementSeeds, singleFileTable.AutoIncrementSteps);
@@ -2476,6 +2534,23 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     }
 
     private void ExecuteAlterTableInternal(string sql)
+    {
+        // The table's stored CREATE TABLE text follows the statement, as SQLite's sqlite_schema.sql does. It is read
+        // before the statement runs: RENAME TO registers the table under its new name as another object.
+        var names = SqliteSchemaText.AlteredTableNames(sql);
+        var createSql = names is { } before && _tables.TryGetValue(before.Before, out var original) ? original.CreateSql : null;
+
+        ExecuteAlterTableStatement(sql);
+
+        if (names is { } after && _tables.TryGetValue(after.After, out var altered))
+        {
+            altered.CreateSql = SqliteSchemaText.ApplyAlter(createSql, sql);
+            _catalog.SetTableSql(after.After, altered.CreateSql);
+            _catalog.Save();
+        }
+    }
+
+    private void ExecuteAlterTableStatement(string sql)
     {
         // ALTER TABLE tableName RENAME TO newName — table and column names are identifiers, quoted or bare.
         var renameTo = Regex.Match(sql,
@@ -2499,6 +2574,12 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                     tblToRename.Name = newName;
                     _tables[newName] = tblToRename;
                 }
+
+                // The children's foreign keys follow the parent to its new name, and are saved with their tables.
+                foreach (var child in ForeignKeyRenames.TableRenamed(_tables.Values, oldName, newName))
+                {
+                    PersistTableCatalog(child.Name, child);
+                }
             }
             return;
         }
@@ -2518,6 +2599,12 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 if (tbl is SingleFileTable singleFile)
                 {
                     PersistSingleFileSchema(singleFile);
+                }
+
+                // The table's own foreign keys and the keys that reference the column follow it, saved with their tables.
+                foreach (var changed in ForeignKeyRenames.ColumnRenamed(_tables.Values, tbl, tableName, oldCol, newCol))
+                {
+                    PersistTableCatalog(changed.Name, changed);
                 }
             }
             return;
@@ -2657,12 +2744,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         }
 
         var name = UnquoteSingleFileIdentifier(trimmed[nameStart..nameEnd]);
+        // The type is optional, as in CREATE TABLE: `ADD c` gives a column with no declared type (BLOB affinity).
         var tokens = trimmed[nameEnd..].Trim().Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-        if (tokens.Length < 1)
-        {
-            throw new InvalidOperationException(
-                $"ALTER TABLE … ADD COLUMN needs a name and a type: {definition}");
-        }
+        var declaredType = tokens.Length > 0 && !IsColumnConstraintWord(tokens[0]) ? tokens[0] : string.Empty;
 
         var upper = trimmed.ToUpperInvariant();
         SqlDefaultClause.TryRead(trimmed, out var defaultValue, out var defaultExpression);
@@ -2670,7 +2754,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         return new ColumnDefinition
         {
             Name = name,
-            DataType = SqlTypeAffinity.Resolve(tokens[0], useSqliteIntegerAffinity: false).ToString(),
+            DataType = SqlTypeAffinity.Resolve(declaredType, useSqliteIntegerAffinity: false).ToString(),
             IsAutoIncrement = upper.Contains("AUTO", StringComparison.Ordinal) || SqlIdentityClause.IsIdentity(
                 trimmed,
                 allowTsqlIdentity: Services.DialectContext.Effective(_options.DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql),
@@ -2764,140 +2848,6 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var bytes = _storageProvider.ReadBlockAsync(oldBlock).GetAwaiter().GetResult() ?? [];
         _storageProvider.WriteBlockAsync(BlockNames.Table(newTableName, suffix), bytes).GetAwaiter().GetResult();
     }
-
-    private List<Dictionary<string, object>> ExecuteSqliteMasterQuery(string sql)
-    {
-        // Mirrors SqlParser.ExecuteSqliteMasterQuery so both storage layouts answer sqlite_master / sqlite_schema
-        // with the same rows (issue #580 gap 4). Previously this single-file handler understood only
-        // "type = 'index' AND name = '…'", so any table/type-less query came back as zero rows while the directory
-        // mode listed its tables.
-        var whereIndex = sql.IndexOf("WHERE", StringComparison.OrdinalIgnoreCase);
-        string? typeFilter = null;
-        string? nameFilter = null;
-        bool nameLike = false;
-
-        if (whereIndex >= 0)
-        {
-            var whereClause = sql[whereIndex..];
-
-            var typeMatch = Regex.Match(whereClause, @"type\s*=\s*'(\w+)'", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            if (typeMatch.Success)
-            {
-                typeFilter = typeMatch.Groups[1].Value.ToLowerInvariant();
-            }
-
-            var nameMatch = Regex.Match(whereClause, @"name\s*=\s*'([^']+)'", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            if (nameMatch.Success)
-            {
-                nameFilter = nameMatch.Groups[1].Value;
-            }
-
-            var likeMatch = Regex.Match(whereClause, @"name\s+LIKE\s+'([^']+)'", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            if (likeMatch.Success)
-            {
-                nameFilter = likeMatch.Groups[1].Value.Replace("%", ".*").Replace("_", ".");
-                nameLike = true;
-            }
-        }
-
-        var results = new List<Dictionary<string, object>>();
-
-        if (typeFilter is null or "table")
-        {
-            foreach (var tableName in _tables.Keys)
-            {
-                if (!SqliteMasterNameMatches(tableName, nameFilter, nameLike))
-                {
-                    continue;
-                }
-
-                results.Add(new Dictionary<string, object>
-                {
-                    ["type"] = "table",
-                    ["name"] = tableName,
-                    ["tbl_name"] = tableName,
-                    ["rootpage"] = 0,
-                    ["sql"] = $"CREATE TABLE {tableName} (...)"
-                });
-            }
-        }
-
-        if (typeFilter is null or "view")
-        {
-            foreach (var view in GetSqlParser().GetRegisteredViews())
-            {
-                if (!SqliteMasterNameMatches(view.Name, nameFilter, nameLike))
-                {
-                    continue;
-                }
-
-                results.Add(new Dictionary<string, object>
-                {
-                    ["type"] = "view",
-                    ["name"] = view.Name,
-                    ["tbl_name"] = view.Name,
-                    ["rootpage"] = 0,
-                    ["sql"] = view.SelectQuery
-                });
-            }
-        }
-
-        // Trigger entries: this file's triggers only, as the parser's own sqlite_master answers (issue #785).
-        if (typeFilter is null or "trigger")
-        {
-            foreach (var trigger in GetSqlParser().GetRegisteredTriggers())
-            {
-                if (!SqliteMasterNameMatches(trigger.Name, nameFilter, nameLike))
-                {
-                    continue;
-                }
-
-                results.Add(new Dictionary<string, object>
-                {
-                    ["type"] = "trigger",
-                    ["name"] = trigger.Name,
-                    ["tbl_name"] = trigger.TableName,
-                    ["rootpage"] = 0,
-                    ["sql"] = $"CREATE TRIGGER {trigger.Name} ..."
-                });
-            }
-        }
-
-        if (typeFilter is "index" && nameFilter is not null && !nameLike)
-        {
-            foreach (var (tableName, table) in _tables)
-            {
-                var definition = table.RegisteredIndexDefinitions.FirstOrDefault(candidate =>
-                    candidate.Name is { } declared && declared.Equals(nameFilter, StringComparison.OrdinalIgnoreCase));
-
-                if (definition is null)
-                {
-                    continue;
-                }
-
-                results.Add(new Dictionary<string, object>
-                {
-                    ["name"] = definition.Name!,
-                    ["tbl_name"] = tableName,
-                    ["type"] = "index"
-                });
-
-                break;
-            }
-        }
-
-        return results;
-    }
-
-    /// <summary>
-    /// Matches a sqlite_master name against the parsed <c>name = '…'</c> / <c>name LIKE '…'</c> filter, where a
-    /// LIKE pattern was already translated to a regex (<c>%</c> → <c>.*</c>, <c>_</c> → <c>.</c>).
-    /// </summary>
-    private static bool SqliteMasterNameMatches(string candidate, string? filter, bool like) =>
-        filter is null
-        || (like
-            ? Regex.IsMatch(candidate, filter, RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1))
-            : candidate.Equals(filter, StringComparison.OrdinalIgnoreCase));
 
     private void ExecuteDeleteInternal(string sql)
     {

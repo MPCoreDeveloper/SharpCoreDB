@@ -71,6 +71,12 @@ public sealed class TableMetadataDto
     public List<string?>? DefaultExpressions { get; set; }
 
     /// <summary>
+    /// Gets or sets the table's <c>CREATE TABLE</c> text as SQLite stores it (<see cref="Interfaces.ITable.CreateSql"/>).
+    /// Metadata written before it was recorded has none, and the table then reports the schema its columns describe.
+    /// </summary>
+    public string? CreateSql { get; set; }
+
+    /// <summary>
     /// Gets or sets the table-level CHECK constraint expressions, as the text between the parentheses. Persisted
     /// with the column checks so a reopened table keeps every constraint it declared and still enforces it.
     /// </summary>

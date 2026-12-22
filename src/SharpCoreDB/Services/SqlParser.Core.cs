@@ -479,6 +479,11 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
         if (simple.WhereColumn is not null && !table.Columns.Contains(simple.WhereColumn))
             return false;
 
+        // A quoted name holding a doubled quote ("a""b") is read by the general path, which rewrites it to the bracketed
+        // form (SqlParser.DoubledQuoteNames); this path trims the quotes and kept the doubled one, so it projected NULL.
+        if (HasDoubledQuote(simple.SelectColumn) || HasDoubledQuote(simple.WhereColumn))
+            return false;
+
         // A double-quoted select item that is not a column is SQLite's string literal, which the general path reads
         // (SqlParser.DoubleQuotedNames); this path projected NULL for it.
         if (simple.SelectColumn is { } selected && selected.StartsWith('"') &&

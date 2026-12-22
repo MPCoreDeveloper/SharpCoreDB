@@ -29,6 +29,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so a server bound to `127.0.0.1` was still reachable from the network; only the PostgreSQL-wire listener honoured
   it.
 
+||||||| 936dad03
+- **SQLite's schema tables: `sqlite_master` as a real table, CREATE TABLE text, and the schema pragmas.**
+  - `sqlite_master` / `sqlite_schema` is a table of `type, name, tbl_name, rootpage, sql` rows that any SELECT reads:
+    a projection, WHERE, GROUP BY, `count(*)`, a subquery or a join. Both storages answered with a handler that read
+    only `type = '…'` and `name = '…'`, returned every column whatever the select list named, and gave
+    `CREATE TABLE t (...)` as the text; the ADO.NET provider answered every such query with `name` and `type`
+    (`'TABLE'`) alone. Indexes (the automatic `sqlite_autoindex_<table>_<n>` ones included) are listed, and
+    `count(*)` no longer answers no row.
+  - Each table keeps its CREATE TABLE text as SQLite stores it (`ITable.CreateSql`, persisted in both layouts' schema
+    metadata; additive, older databases have none and report what their columns describe). ALTER TABLE edits it as
+    SQLite does: ADD COLUMN, DROP COLUMN, RENAME COLUMN (constraints included) and RENAME TO.
+  - `PRAGMA table_info` reports what the CREATE text declares: the declared type as written (`INT`, `VARCHAR(20)`,
+    empty when none), `notnull` only for a declared NOT NULL (an `INTEGER PRIMARY KEY` reported 1), the DEFAULT as
+    written (`'x'` was `x`; `1 + 2` was `3`; `CURRENT_TIMESTAMP` was NULL), each column of a composite primary key's
+    position (directory storage reported 0), and `cid` from 0 on a table without a primary key (it started at 1).
+    A view answers with its columns and their declared types.
+  - `PRAGMA index_list`, `index_info` and `foreign_key_list` are answered with SQLite's rows and order (they were
+    refused on both storages), and so are the table-valued forms `pragma_index_list(…)`, `pragma_index_info(…)` and
+    `pragma_foreign_key_list(…)`. A table-valued pragma may take a column of another source as its argument:
+    `FROM sqlite_master m JOIN pragma_table_info(m.name) p` reads every table's columns.
+  - A select-list item with a word operator after its first operand (`name LIKE 't%'`, `a IS NULL`, `a BETWEEN 1 AND
+    2`, `a IN (…)`) is read as an expression by the AST parser; it was refused as trailing content.
+  - Tests: `SqliteSchemaIntrospectionTests` (102 SQLite 3.53 scripts on both storages, reopen after ALTER and RENAME
+    TO, ADO.NET); 179 of its 210 cases fail before this change.
+- **Composite foreign keys, and SQLite's `ALTER TABLE … ADD` forms.** `FOREIGN KEY (x, y) REFERENCES p (a, b)` is
+  read on both storages — directory storage refused it ("Invalid FOREIGN KEY column reference: (x,") and single-file
+  storage dropped it without an error — and enforced over all its columns: INSERT and UPDATE of the child check the
+  whole key, and DELETE and UPDATE of the parent apply CASCADE, SET NULL or refusal to every key column. A NULL in any
+  key column references nothing, as in SQLite. `ForeignKeyConstraint` gains `ColumnNames` / `ReferencedColumnNames`
+  (written only for a composite key, so single-column metadata is unchanged), `KeyColumns`, `ReferencedKeyColumns`
+  and `SetColumns`; `ConstraintDescriptor` gains `ReferencedColumns`, and information_schema, the DDL generator and the
+  server's schema report every referenced column. A key column that is not a column of the table is refused, as
+  SQLite refuses it. `ALTER TABLE t ADD c INTEGER` (no COLUMN keyword) and `ADD c` (no type) work on both storages.
+  Pinned by `SqliteDdlCompatibilityTests`: 62 SQLite 3.53 scripts on both storages plus reopen checks; 58 of its 128
+  cases fail before.
+- **Views read anywhere a table is read; `t.*`; ON CONFLICT targets; and SQLite's INSERT refusals under the `Sqlite` profile.**
+  - A view is expanded wherever a statement reads it, before the statement runs: in an aggregate (`count(*)`,
+    `max(a)`, `GROUP BY` over a view answered no row), a join, a subquery, a CTE, a UNION arm and another view's
+    body (each was `no such table: v`). An alias (`FROM v AS w`), a declared column list and a view body that starts
+    with `WITH` are honoured. A table or CTE of the same name still wins, and a write to a view is refused with
+    SQLite's `cannot modify v because it is a view` (it was `no such table: v`).
+  - `t.*` in a select list reads every column of source `t` (a table, CTE, derived table or view); the newer parser
+    left the star unread, so `SELECT v.* FROM v`, and a view or subquery whose list is `t.*, u.c`, were refused.
+    `SELECT *` over a join with a view that selects `*` no longer repeats the view's columns.
+  - `ON CONFLICT … DO UPDATE` that changes the conflicting row's primary key kept the row in directory storage: the
+    row was filed under its old key and read as deleted (`ON CONFLICT (b) DO UPDATE SET a = 9` left the table empty).
+  - An ON CONFLICT target matches a key whatever its column order, as in SQLite: `ON CONFLICT (b, a)` names
+    `PRIMARY KEY (a, b)` or `UNIQUE (a, b)` (it was refused as a duplicate key).
+  - Under `SqlDialect = Sqlite` only (spec 010: Native is SQLite plus extensions, Sqlite is strict), SQLite's
+    refusals with SQLite's messages: a VALUES tuple or SELECT row whose length is not the column count
+    (`table t has 3 columns but 2 values were supplied`, `1 values for 2 columns`), tuples of different lengths
+    (`all VALUES must have the same number of terms`), an empty tuple, and an ON CONFLICT target that is no
+    PRIMARY KEY, UNIQUE constraint or unique index (`ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE
+    constraint`, or `no such column: zz`). Native keeps filling missing values with NULL and finding no conflict
+    on such a target.
+  - Tests: `SqliteViewAndInsertShapeTests` (113 SQLite 3.53 scripts, both storages; 152 of 230 cases fail before).
 - **Dialect-profile foundation (issue #839, spec 010 Phase 2).**
   - `SqlDialectKind` (`Native`, `Sqlite`, `Postgres`, `TSql`) and `Services.DialectProfile` (`For`,
     `EnsureImplemented`, `SupportsSqliteRowIdNames`, `ImpliesSqliteIntegerAffinity`, `IsImplemented`).
@@ -625,6 +681,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Opening a database in a folder that does not exist said another process held it.** The lock file could not be
   created, which was reported as "already open by another process"; it is now a `DirectoryNotFoundException` that
   names the folder.
+||||||| 936dad03
+- **A quoted name holding its own quote character was not read by the row paths.** CREATE TABLE stored `"a""b"` as
+  `a"b`, but SELECT answered NULL, WHERE matched nothing, INSERT with a column list failed with an index error and
+  UPDATE refused the column, on both storages: those paths trim a name's quotes and kept the doubled one. A name that
+  holds a doubled quote and names a table or column is now rewritten once to its bracketed form (`[a"b]`) before the
+  statement runs, the scalar-expression reader collapses a doubled quote, and the select-list splitter reads a quote
+  inside brackets as part of the name.
+- **`REFERENCES p` with no column list** was refused by directory storage ("Invalid REFERENCES format") and dropped by
+  single-file storage. It now references the parent's primary key, resolved when the key is checked, as SQLite does;
+  a parent without one is SQLite's "foreign key mismatch".
+- **Foreign keys did not follow `ALTER TABLE … RENAME`.** Renaming a parent table or column left the children's keys
+  naming the old one, so the key stopped being checked (or refused every row) and CASCADE no longer reached the
+  children; renaming a child's key column on directory storage left the key on the old name. RENAME TO and RENAME
+  COLUMN now update every key that points at the table or column, on both storages, and the change is saved.
+- **A single-file table answered no primary-key lookup after RENAME TO.** `SELECT … WHERE id = 1` (and every foreign
+  key check against it) found no row while a scan found them all: the renamed table did not rebuild its key index.
+- **Single-file CREATE TABLE cut a quoted column name at its first space.** `"a b" INT` made a column called `a`
+  (the rest read as its type), so every statement naming `"a b"` missed it or failed. The name is now read as one
+  identifier token, as directory storage reads it.
+- **An UPDATE that set a column to NULL wrote over the next column** on a directory table without a primary key:
+  `UPDATE t SET x = NULL, y = 6` read `y` back as 16777216, and a following read could fail with "Buffer too small".
+  The in-place patch took a fixed-size column to be its full width even when it held NULL, which is one byte; it now
+  reads every offset from the row and patches in place only when the field keeps its size.
+- **Single-file storage lost every foreign key on reopen.** They are now kept in the catalog block beside the table's
+  UNIQUE lists and CHECK expressions.
+- **Single-file storage dropped a table that another table's foreign key references**; it is refused now, as directory
+  storage refuses it.
+- **`ALTER TABLE … ADD COLUMN` accepted a column name already in use**: always on single-file storage, and on
+  directory storage when only the case differed. It is refused now, as SQLite answers "duplicate column name".
+
 - **Whole-file batch snapshot no longer relies on `ArrayPool.Shared` retention across a Gen2 GC.**
   `ArrayPool<byte>.Shared` trims its buckets on a Gen2 collection, so the warm-up snapshot buffer was dropped by the
   `GC.Collect()` between warm-up and measurement and the next batch UPDATE/DELETE re-allocated the whole file

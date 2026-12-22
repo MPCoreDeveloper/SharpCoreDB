@@ -175,9 +175,12 @@ public static class SchemaCatalog
                     entry.Columns.Add(column);
                 }
 
-                if (!string.IsNullOrWhiteSpace(constraint.ReferencedColumn))
+                foreach (var referencedColumn in constraint.ReferencedColumns)
                 {
-                    entry.ReferencedColumns.Add(constraint.ReferencedColumn);
+                    if (!string.IsNullOrWhiteSpace(referencedColumn))
+                    {
+                        entry.ReferencedColumns.Add(referencedColumn);
+                    }
                 }
 
                 if (constraint.Expression is not null)
