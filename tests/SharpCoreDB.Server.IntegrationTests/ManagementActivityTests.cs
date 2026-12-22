@@ -12,7 +12,12 @@ namespace SharpCoreDB.Server.IntegrationTests;
 /// Issue #573: the server exposed health and Prometheus counters only, so Operate could not show what is executing,
 /// which session is blocked, or what holds the transaction. <see cref="ManagementActivityRegistry"/> is the record the
 /// REST endpoint <c>GET /api/v1/management/activity</c> renders; these cases pin what it may and may not say.
+/// <para>
+/// The registry is static and every gRPC and REST query records itself in it, so these cases run alone: run beside
+/// the other classes, a query of theirs appeared in a snapshot asserted to hold one query, or none.
+/// </para>
 /// </summary>
+[Collection(nameof(ManagementActivityTests))]
 public sealed class ManagementActivityTests
 {
     public ManagementActivityTests() => ManagementActivityRegistry.Reset();
@@ -99,3 +104,7 @@ public sealed class ManagementActivityTests
         Assert.NotEqual(default, activity.Timestamp);
     }
 }
+
+/// <summary>Runs <see cref="ManagementActivityTests"/> alone, after the tests that run in parallel.</summary>
+[CollectionDefinition(nameof(ManagementActivityTests), DisableParallelization = true)]
+public sealed class ManagementActivityCollection;

@@ -1,0 +1,385 @@
+// <copyright file="PgCatalogModel.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+// </copyright>
+
+namespace SharpCoreDB.Server.Core.Catalog;
+
+using System.Globalization;
+using SharpCoreDB.DataStructures;
+using SharpCoreDB.Interfaces;
+
+internal sealed class PgCatalogTable
+{
+    public required List<string> Columns { get; init; }
+    public required List<Dictionary<string, object?>> Rows { get; init; }
+}
+
+/// <summary>Builds PostgreSQL catalog tables as rows from the engine metadata; clients' queries run over them.</summary>
+internal sealed class PgCatalogModel
+{
+    public const string PublicNamespace = "2200";
+    public const string OwnerOid = "10";
+
+    private readonly Dictionary<string, PgCatalogTable> _tables = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _defs = new(StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, PgCatalogTable> Tables => _tables;
+    public string? Def(string kind, string oid) => _defs.GetValueOrDefault(kind + ":" + oid);
+
+    public static PgCatalogModel Build(IDatabase database, string databaseName, string userName)
+    {
+        var m = new PgCatalogModel();
+        var meta = database as IMetadataProvider;
+        var infos = database.GetTables();
+        var views = meta?.GetViews() ?? [];
+        var procs = meta?.GetProcedures() ?? [];
+        var tableOids = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var columns = new Dictionary<string, IReadOnlyList<ColumnInfo>>(StringComparer.OrdinalIgnoreCase);
+        var viewOids = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var indexes = new List<Idx>();
+        var tables = infos.Where(static t => !t.Type.Equals("VIEW", StringComparison.OrdinalIgnoreCase)).ToList();
+        foreach (var t in tables)
+        {
+            tableOids[t.Name] = Oid("rel", t.Name);
+            columns[t.Name] = database.GetColumns(t.Name);
+            if (meta is not null)
+            {
+                foreach (var g in meta.GetIndexes(t.Name)
+                    .Where(static i => !i.Name.Equals("_rowid", StringComparison.OrdinalIgnoreCase))
+                    .GroupBy(static i => i.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    var f = g.First();
+                    indexes.Add(new Idx(t.Name, f.Name, f.IsUnique, f.IsPrimaryKey, [.. g.Select(static i => i.Column)]));
+                }
+            }
+        }
+
+        foreach (var v in views)
+        {
+            viewOids[v.Name] = Oid("rel", v.Name);
+            columns[v.Name] = v.Columns.Count > 0 ? v.Columns : database.GetColumns(v.Name);
+        }
+
+        var indexOids = indexes.ToDictionary(static i => i.Table + "." + i.Name, static i => Oid("index", i.Table + "." + i.Name), StringComparer.OrdinalIgnoreCase);
+        var triggers = ReadTriggers(database, tableOids);
+        var hasIndex = indexes.Select(static i => i.Table).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var hasTrigger = triggers.Select(static r => r["table"]?.ToString() ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        m.Add("pg_namespace", ["oid", "nspname", "nspowner", "nspacl"],
+        [
+            R(("oid", PublicNamespace), ("nspname", "public"), ("nspowner", OwnerOid), ("nspacl", null)),
+            R(("oid", "11"), ("nspname", "pg_catalog"), ("nspowner", OwnerOid), ("nspacl", null)),
+            R(("oid", "12387"), ("nspname", "information_schema"), ("nspowner", OwnerOid), ("nspacl", null)),
+        ]);
+        m.Add("pg_roles", PgCatalogService.PgRolesColumns,
+        [
+            R(("oid", OwnerOid), ("rolname", userName), ("rolsuper", true), ("rolinherit", true), ("rolcreaterole", true),
+                ("rolcreatedb", true), ("rolcanlogin", true), ("rolreplication", false), ("rolconnlimit", -1),
+                ("rolpassword", "********"), ("rolvaliduntil", null), ("rolbypassrls", false), ("rolconfig", null)),
+        ]);
+        m.Add("pg_user", PgCatalogService.PgUserColumns,
+        [
+            R(("usename", userName), ("usesysid", OwnerOid), ("usecreatedb", true), ("usesuper", true), ("userepl", false),
+                ("usebypassrls", false), ("passwd", "********"), ("valuntil", null), ("useconfig", null)),
+        ]);
+        m.Add("pg_am", PgCatalogService.PgAmColumns,
+        [
+            R(("oid", "403"), ("amname", "btree"), ("amhandler", "bthandler"), ("amtype", "i")),
+            R(("oid", "405"), ("amname", "hash"), ("amhandler", "hashhandler"), ("amtype", "i")),
+        ]);
+        m.Add("pg_tablespace", ["oid", "spcname", "spcowner", "spcacl", "spcoptions"],
+        [
+            R(("oid", "1663"), ("spcname", "pg_default"), ("spcowner", OwnerOid), ("spcacl", null), ("spcoptions", null)),
+            R(("oid", "1664"), ("spcname", "pg_global"), ("spcowner", OwnerOid), ("spcacl", null), ("spcoptions", null)),
+        ]);
+        m.Add("pg_database", PgCatalogService.PgDatabaseColumns,
+        [
+            R(("oid", "16384"), ("datname", databaseName), ("datdba", OwnerOid), ("encoding", "6"),
+                ("datlocprovider", "c"), ("datistemplate", false), ("datallowconn", true), ("datconnlimit", -1),
+                ("datfrozenxid", "0"), ("datminmxid", "1"), ("dattablespace", "1663"), ("datcollate", "C"),
+                ("datctype", "C"), ("daticulocale", null), ("daticurules", null), ("datcollversion", null), ("datacl", null)),
+        ]);
+        m.Add("pg_type", PgCatalogService.PgTypeColumns, [.. PgCatalogService.BaseTypes.Select(static t => PgCatalogService.PgTypeRow(t.Oid, t.Name, PgCatalogService.TypType(t.Name), t.Category))]);
+
+        var classRows = new List<Dictionary<string, object?>>();
+        foreach (var t in tables)
+        {
+            classRows.Add(ClassRow(tableOids[t.Name], t.Name, "r", columns[t.Name].Count, hasIndex.Contains(t.Name), hasTrigger.Contains(t.Name), true));
+        }
+
+        foreach (var v in views)
+        {
+            classRows.Add(ClassRow(viewOids[v.Name], v.Name, v.IsMaterialized ? "m" : "v", columns[v.Name].Count, false, hasTrigger.Contains(v.Name), false));
+        }
+
+        foreach (var idx in indexes)
+        {
+            classRows.Add(ClassRow(indexOids[idx.Table + "." + idx.Name], idx.Name, "i", idx.Columns.Count, false, false, false));
+        }
+
+        m.Add("pg_class", PgCatalogService.PgClassColumns, classRows);
+        var attrs = new List<Dictionary<string, object?>>();
+        var attrDefs = new List<Dictionary<string, object?>>();
+        foreach (var (name, oid) in tableOids.Concat(viewOids))
+        {
+            foreach (var c in columns[name])
+            {
+                bool hasDef = c.DefaultExpression is not null || c.DefaultValue is not null;
+                attrs.Add(R(("attrelid", oid), ("attname", c.Name), ("atttypid", TypeOid(c.DataType)), ("attstattarget", -1),
+                    ("attlen", -1), ("attnum", c.Ordinal + 1), ("attndims", 0), ("attcacheoff", -1), ("atttypmod", -1),
+                    ("attbyval", false), ("attalign", "i"), ("attstorage", "x"), ("attcompression", ""),
+                    ("attnotnull", !c.IsNullable || c.IsPrimaryKey), ("atthasdef", hasDef), ("atthasmissing", false),
+                    ("attidentity", ""), ("attgenerated", ""), ("attisdropped", false), ("attislocal", true),
+                    ("attinhcount", 0), ("attcollation", "0"), ("attacl", null), ("attoptions", null), ("attfdwoptions", null)));
+                if (hasDef)
+                {
+                    attrDefs.Add(R(("oid", Oid("attrdef", name + "." + c.Name)), ("adrelid", oid), ("adnum", c.Ordinal + 1), ("adbin", DefaultText(c))));
+                }
+            }
+        }
+
+        m.Add("pg_attribute", PgCatalogService.PgAttributeColumns, attrs);
+        m.Add("pg_attrdef", PgCatalogService.PgAttrDefColumns, attrDefs);
+        var constraints = new List<Dictionary<string, object?>>();
+        if (meta is not null)
+        {
+            foreach (var t in tables)
+            {
+                string tableOid = tableOids[t.Name];
+                var cols = columns[t.Name];
+                foreach (var con in meta.GetConstraints(t.Name).Where(static c => c.Kind != ConstraintKind.NotNull))
+                {
+                    string oid = Oid("constraint", t.Name + ":" + con.Name);
+                    string type = con.Kind switch { ConstraintKind.PrimaryKey => "p", ConstraintKind.Unique => "u", ConstraintKind.ForeignKey => "f", _ => "c" };
+                    string? refOid = con.ReferencedTable is not null && tableOids.TryGetValue(con.ReferencedTable, out var ro) ? ro : null;
+                    IReadOnlyList<ColumnInfo> refCols = con.ReferencedTable is not null && columns.TryGetValue(con.ReferencedTable, out var rc) ? rc : [];
+                    string? idxOid = type is "p" or "u" ? FindIndex(indexes, indexOids, t.Name, con.Columns) : null;
+                    constraints.Add(R(("oid", oid), ("conname", con.Name), ("connamespace", PublicNamespace), ("contype", type),
+                        ("condeferrable", false), ("condeferred", false), ("convalidated", true), ("conrelid", tableOid),
+                        ("contypid", "0"), ("conindid", idxOid ?? "0"), ("conparentid", "0"), ("confrelid", refOid ?? "0"),
+                        ("confupdtype", Action(con.OnUpdate)), ("confdeltype", Action(con.OnDelete)), ("confmatchtype", "s"),
+                        ("conislocal", true), ("coninhcount", 0), ("connoinherit", false),
+                        ("conkey", " " + string.Join(" ", Key(cols, con.Columns)) + " "), ("confkey", " " + string.Join(" ", Key(refCols, con.ReferencedColumns)) + " "),
+                        ("conpfeqop", null), ("conppeqop", null), ("conffeqop", null), ("confdelsetcols", null),
+                        ("conexclop", null), ("conbin", con.Expression)));
+                    m._defs["con:" + oid] = ConstraintDef(con, type);
+                }
+            }
+        }
+
+        m.Add("pg_constraint", PgCatalogService.PgConstraintColumns, constraints);
+
+        var indexRows = new List<Dictionary<string, object?>>();
+        var indexViewRows = new List<Dictionary<string, object?>>();
+        foreach (var idx in indexes)
+        {
+            string oid = indexOids[idx.Table + "." + idx.Name];
+            string def = $"CREATE {(idx.Unique ? "UNIQUE " : "")}INDEX {Q(idx.Name)} ON {Q(idx.Table)} ({string.Join(", ", idx.Columns.Select(Q))})";
+            m._defs["idx:" + oid] = def;
+            indexRows.Add(R(("indexrelid", oid), ("indrelid", tableOids[idx.Table]), ("indnatts", idx.Columns.Count),
+                ("indnkeyatts", idx.Columns.Count), ("indisunique", idx.Unique), ("indnullsnotdistinct", false),
+                ("indisprimary", idx.Primary), ("indisexclusion", false), ("indimmediate", true), ("indisclustered", false),
+                ("indisvalid", true), ("indcheckxmin", false), ("indisready", true), ("indislive", true),
+                ("indisreplident", false), ("indkey", " " + string.Join(" ", Key(columns[idx.Table], idx.Columns)) + " "),
+                ("indcollation", "0"), ("indclass", "0"), ("indoption", "0"), ("indexprs", null), ("indpred", null)));
+            indexViewRows.Add(R(("schemaname", "public"), ("tablename", idx.Table), ("indexname", idx.Name), ("tablespace", null), ("indexdef", def)));
+        }
+
+        m.Add("pg_index", PgCatalogService.PgIndexColumns, indexRows);
+        m.Add("pg_indexes", PgCatalogService.PgIndexesColumns, indexViewRows);
+
+        var viewRows = new List<Dictionary<string, object?>>();
+        foreach (var v in views)
+        {
+            string oid = viewOids[v.Name];
+            m._defs["view:" + oid] = v.Definition;
+            viewRows.Add(R(("schemaname", "public"), ("viewname", v.Name), ("viewowner", "admin"), ("definition", v.Definition)));
+        }
+
+        m.Add("pg_views", ["schemaname", "viewname", "viewowner", "definition"], viewRows);
+        m.Add("pg_tables", ["schemaname", "tablename", "tableowner", "tablespace", "hasindexes", "hasrules", "hastriggers", "rowsecurity"],
+            [.. tables.Select(t => R(("schemaname", "public"), ("tablename", t.Name), ("tableowner", "admin"), ("tablespace", null),
+                ("hasindexes", hasIndex.Contains(t.Name)), ("hasrules", false), ("hastriggers", hasTrigger.Contains(t.Name)), ("rowsecurity", false)))]);
+
+        var triggerRows = new List<Dictionary<string, object?>>();
+        foreach (var tr in triggers)
+        {
+            string name = tr["name"]?.ToString() ?? "";
+            string table = tr["table"]?.ToString() ?? "";
+            if (!tableOids.TryGetValue(table, out var tableOid)) continue;
+            string oid = Oid("trigger", table + ":" + name);
+            m._defs["trg:" + oid] = tr["sql"]?.ToString() ?? $"CREATE TRIGGER {Q(name)} ON {Q(table)}";
+            triggerRows.Add(R(("oid", oid), ("tgrelid", tableOid), ("tgparentid", "0"), ("tgname", name), ("tgfoid", "0"),
+                ("tgtype", 0), ("tgenabled", "O"), ("tgisinternal", false), ("tgconstrrelid", "0"), ("tgconstrindid", "0"),
+                ("tgconstraint", "0"), ("tgdeferrable", false), ("tginitdeferred", false), ("tgnargs", 0),
+                ("tgattr", ""), ("tgargs", ""), ("tgqual", null), ("tgoldtable", null), ("tgnewtable", null)));
+        }
+
+        m.Add("pg_trigger", PgCatalogService.PgTriggerColumns, triggerRows);
+        var procRows = new List<Dictionary<string, object?>>();
+        foreach (var p in procs)
+        {
+            string oid = Oid("proc", p.Name);
+            string args = string.Join(", ", p.Parameters.Select(static x => $"{x.Name} {x.TypeName}"));
+            string types = string.Join(" ", p.Parameters.Select(static x => TypeOid(x.TypeName).ToString(CultureInfo.InvariantCulture)));
+            m._defs["proc:" + oid] = $"CREATE PROCEDURE {Q(p.Name)}({args}) AS BEGIN {p.Body} END";
+            m._defs["procargs:" + oid] = args;
+            procRows.Add(R(("oid", oid), ("proname", p.Name), ("pronamespace", PublicNamespace), ("proowner", OwnerOid),
+                ("prolang", "12"), ("procost", 1), ("prorows", 0), ("provariadic", "0"), ("prosupport", "0"),
+                ("prokind", "p"), ("prosecdef", false), ("proleakproof", false), ("proisstrict", false), ("proretset", false),
+                ("provolatile", "v"), ("proparallel", "u"), ("pronargs", p.Parameters.Count), ("pronargdefaults", 0),
+                ("prorettype", "2278"), ("proargtypes", types), ("proallargtypes", null), ("proargmodes", null),
+                ("proargnames", args), ("proargdefaults", null), ("protrftypes", null), ("prosrc", p.Body),
+                ("probin", null), ("prosqlbody", null), ("proconfig", null), ("proacl", null)));
+        }
+
+        m.Add("pg_proc", PgCatalogService.PgProcColumns, procRows);
+        var deps = new List<Dictionary<string, object?>>();
+        foreach (var idx in indexes)
+        {
+            deps.Add(R(("classid", "1259"), ("objid", indexOids[idx.Table + "." + idx.Name]), ("objsubid", 0),
+                ("refclassid", "1259"), ("refobjid", tableOids[idx.Table]), ("refobjsubid", 0), ("deptype", "a")));
+        }
+
+        foreach (var con in constraints)
+        {
+            deps.Add(R(("classid", "2606"), ("objid", con["oid"]), ("objsubid", 0),
+                ("refclassid", "1259"), ("refobjid", con["conrelid"]), ("refobjsubid", 0), ("deptype", "a")));
+        }
+
+        foreach (var tr in triggerRows)
+        {
+            deps.Add(R(("classid", "2620"), ("objid", tr["oid"]), ("objsubid", 0),
+                ("refclassid", "1259"), ("refobjid", tr["tgrelid"]), ("refobjsubid", 0), ("deptype", "a")));
+        }
+
+        m.Add("pg_depend", PgCatalogService.PgDependColumns, deps);
+        m.Add("pg_description", PgCatalogService.PgDescriptionColumns, []);
+        m.Add("pg_stat_user_tables", PgCatalogService.PgStatUserTablesColumns, []);
+        m.Add("pg_sequence", PgCatalogService.PgSequenceColumns, []);
+        m.Add("pg_sequences", ["schemaname", "sequencename", "sequenceowner", "data_type", "start_value", "min_value", "max_value", "increment_by", "cycle", "cache_size", "last_value"], []);
+        m.Add("pg_enum", ["oid", "enumtypid", "enumsortorder", "enumlabel"], []);
+        m.Add("pg_settings", ["name", "setting", "unit", "category", "short_desc", "context", "vartype", "source", "boot_val", "reset_val"], []);
+        return m;
+    }
+
+    private void Add(string name, string[] columns, List<Dictionary<string, object?>> rows) =>
+        _tables[name] = new PgCatalogTable { Columns = [.. columns], Rows = rows };
+
+    private static Dictionary<string, object?> R(params (string Key, object? Value)[] values)
+    {
+        var row = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in values) row[key] = value;
+        return row;
+    }
+
+    private static Dictionary<string, object?> ClassRow(string oid, string name, string kind, int natts, bool hasIndex, bool hasTrig, bool populated) =>
+        R(("oid", oid), ("relname", name), ("relnamespace", PublicNamespace), ("reltype", "0"), ("reloftype", "0"),
+            ("relowner", OwnerOid), ("relam", "0"), ("relfilenode", oid), ("reltablespace", "0"), ("relpages", 1),
+            ("reltuples", -1), ("relallvisible", 0), ("reltoastrelid", "0"), ("relhasindex", hasIndex), ("relisshared", false),
+            ("relpersistence", "p"), ("relkind", kind), ("relnatts", natts), ("relchecks", 0), ("relhasrules", false),
+            ("relhastriggers", hasTrig), ("relhassubclass", false), ("relrowsecurity", false), ("relforcerowsecurity", false),
+            ("relispopulated", populated), ("relreplident", "d"), ("relispartition", false), ("relrewrite", "0"),
+            ("relfrozenxid", "0"), ("relminmxid", "1"), ("relacl", null), ("reloptions", null), ("relpartbound", null));
+
+    private static string DefaultText(ColumnInfo c)
+    {
+        if (c.DefaultExpression is { Length: > 0 } e) return e;
+        return c.DefaultValue switch
+        {
+            null or DBNull => "NULL",
+            string s => "'" + s.Replace("'", "''", StringComparison.Ordinal) + "'",
+            bool b => b ? "true" : "false",
+            IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
+            var v => v.ToString() ?? "NULL",
+        };
+    }
+
+    private static string[] Key(IReadOnlyList<ColumnInfo> cols, IReadOnlyList<string> names)
+    {
+        var key = new string[names.Count];
+        for (int i = 0; i < names.Count; i++)
+        {
+            int at = -1;
+            for (int j = 0; j < cols.Count; j++) if (cols[j].Name.Equals(names[i], StringComparison.OrdinalIgnoreCase)) { at = j; break; }
+            key[i] = at >= 0 ? (at + 1).ToString(CultureInfo.InvariantCulture) : "0";
+        }
+
+        return key;
+    }
+
+    private static string? FindIndex(List<Idx> indexes, Dictionary<string, string> oids, string table, IReadOnlyList<string> cols) =>
+        indexes.FirstOrDefault(i => i.Table.Equals(table, StringComparison.OrdinalIgnoreCase) && i.Columns.Count == cols.Count &&
+            i.Columns.Zip(cols).All(static p => p.First.Equals(p.Second, StringComparison.OrdinalIgnoreCase))) is { } hit
+            ? oids[hit.Table + "." + hit.Name] : null;
+
+    private static string Action(string action) => action.ToUpperInvariant() switch
+    {
+        "CASCADE" => "c", "RESTRICT" => "r", "SET NULL" => "n", "SET DEFAULT" => "d", _ => "a",
+    };
+
+    private static string ConstraintDef(ConstraintDescriptor c, string type)
+    {
+        string cols = string.Join(", ", c.Columns.Select(Q));
+        return type switch
+        {
+            "p" => $"PRIMARY KEY ({cols})",
+            "u" => $"UNIQUE ({cols})",
+            "f" => $"FOREIGN KEY ({cols}) REFERENCES {Q(c.ReferencedTable ?? "")}" +
+                   (c.ReferencedColumns.Count > 0 ? $" ({string.Join(", ", c.ReferencedColumns.Select(Q))})" : "") +
+                   (c.OnUpdate == "NO ACTION" ? "" : $" ON UPDATE {c.OnUpdate}") +
+                   (c.OnDelete == "NO ACTION" ? "" : $" ON DELETE {c.OnDelete}"),
+            _ => $"CHECK ({c.Expression})",
+        };
+    }
+
+    private static List<Dictionary<string, object?>> ReadTriggers(IDatabase db, Dictionary<string, string> tableOids)
+    {
+        var list = new List<Dictionary<string, object?>>();
+        try
+        {
+            foreach (var row in db.ExecuteQuery("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger'"))
+            {
+                string table = row.GetValueOrDefault("tbl_name")?.ToString() ?? "";
+                if (tableOids.ContainsKey(table))
+                    list.Add(R(("name", row.GetValueOrDefault("name")), ("table", table), ("sql", row.GetValueOrDefault("sql"))));
+            }
+        }
+        catch (Exception)
+        {
+            // No sqlite_master on this provider: no triggers to report.
+        }
+
+        return list;
+    }
+
+    private static int TypeOid(string? type) => (type?.ToUpperInvariant()) switch
+    {
+        "INTEGER" or "INT" or "INT4" or "INT32" => 23, "BIGINT" or "INT8" or "INT64" => 20,
+        "SMALLINT" or "INT2" or "INT16" => 21, "FLOAT" or "REAL" or "FLOAT4" => 700,
+        "DOUBLE" or "FLOAT8" or "DOUBLE PRECISION" => 701, "DECIMAL" or "NUMERIC" => 1700,
+        "BOOLEAN" or "BOOL" => 16, "BLOB" or "BYTEA" or "BINARY" => 17, "TIMESTAMP" or "DATETIME" => 1114,
+        "TIMESTAMPTZ" => 1184, "DATE" => 1082, "TIME" => 1083, "UUID" or "GUID" => 2950,
+        "JSON" => 114, "JSONB" => 3802, _ => 25,
+    };
+
+    private static string Q(string name) => "\"" + name.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+
+    internal static string Oid(string kind, string name)
+    {
+        uint hash = 2166136261;
+        foreach (char c in kind + ":" + name)
+        {
+            hash ^= char.ToLowerInvariant(c);
+            hash *= 16777619;
+        }
+
+        return (16384u + (hash % 900000000u)).ToString(CultureInfo.InvariantCulture);
+    }
+
+    private sealed record Idx(string Table, string Name, bool Unique, bool Primary, List<string> Columns);
+}
+
+
+
+
