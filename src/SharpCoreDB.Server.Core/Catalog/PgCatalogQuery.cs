@@ -339,7 +339,7 @@ internal static class PgCatalogQuery
                 at = SkipSpace(sql, at + 2);
             int aliasEnd = ReadWord(sql, at);
             string alias = aliasEnd > at ? sql[at..aliasEnd] : "unnest";
-            at = ordinality ? SkipSpace(sql, aliasEnd) : SkipSpace(sql, aliasEnd);
+            at = SkipSpace(sql, aliasEnd);
             string col1 = "unnest";
             string col2 = "ordinality";
             if (at < sql.Length && sql[at] == '(')
@@ -518,6 +518,8 @@ internal static class PgCatalogQuery
     }
 
 
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(1);
+
     internal static List<string> DeriveColumns(string sql, PgCatalogModel model)
     {
         string trimmed = sql.Trim();
@@ -531,7 +533,7 @@ internal static class PgCatalogQuery
             string item = raw.Trim();
             if (item == "*")
             {
-                var match = System.Text.RegularExpressions.Regex.Match(sql, @"\bFROM\s+(?:pg_catalog\.)?(\w+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                var match = System.Text.RegularExpressions.Regex.Match(sql, @"\bFROM\s+(?:pg_catalog\.)?(\w+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, RegexTimeout);
                 if (match.Success && model.Tables.TryGetValue(match.Groups[1].Value, out var table))
                     result.AddRange(table.Columns);
                 continue;
@@ -540,8 +542,7 @@ internal static class PgCatalogQuery
             if (item.EndsWith(".*", StringComparison.Ordinal))
             {
                 string alias = item[..^2].Trim('"');
-                var match = System.Text.RegularExpressions.Regex.Match(sql, @"\b(?:FROM|JOIN)\s+(?:pg_catalog\.)?(\w+)(?:\s+(?:AS\s+)?(\w+))?", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(sql, @"\b(?:FROM|JOIN)\s+(?:pg_catalog\.)?(\w+)(?:\s+(?:AS\s+)?(\w+))?", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(sql, @"\b(?:FROM|JOIN)\s+(?:pg_catalog\.)?(\w+)(?:\s+(?:AS\s+)?(\w+))?", System.Text.RegularExpressions.RegexOptions.IgnoreCase, RegexTimeout))
                 {
                     if ((m.Groups[2].Success && m.Groups[2].Value.Equals(alias, StringComparison.OrdinalIgnoreCase)) ||
                         m.Groups[1].Value.Equals(alias, StringComparison.OrdinalIgnoreCase))
@@ -582,7 +583,7 @@ internal static class PgCatalogQuery
 
     private static int LastTopLevelAs(string item)
     {
-        var match = System.Text.RegularExpressions.Regex.Match(item, @"\s+AS\s+(""[^""]+""|\w+)\s*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        var match = System.Text.RegularExpressions.Regex.Match(item, @"\s+AS\s+(""[^""]+""|\w+)\s*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase, RegexTimeout);
         return match.Success ? match.Index : -1;
     }
 
