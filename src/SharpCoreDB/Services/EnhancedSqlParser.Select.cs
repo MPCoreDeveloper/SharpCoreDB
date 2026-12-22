@@ -117,10 +117,23 @@ public partial class EnhancedSqlParser
 
         if (MatchKeyword("LIMIT"))
         {
-            limit = ParseInteger();
-            if (MatchKeyword("OFFSET"))
+            if (TryParsePagingExpression(out long rawLimit))
             {
-                offset = ParseInteger();
+                limit = rawLimit < 0 ? null : (int)Math.Min(rawLimit, int.MaxValue);
+                if (MatchToken(","))
+                {
+                    // SQLite's LIMIT offset, count form.
+                    offset = (int)Math.Clamp(rawLimit, 0, int.MaxValue);
+                    limit = TryParsePagingExpression(out long rawCount)
+                        ? (rawCount < 0 ? null : (int)Math.Min(rawCount, int.MaxValue))
+                        : null;
+                }
+                else if (MatchKeyword("OFFSET"))
+                {
+                    offset = TryParsePagingExpression(out long rawOffset)
+                        ? (int)Math.Clamp(rawOffset, 0, int.MaxValue)
+                        : null;
+                }
             }
         }
 

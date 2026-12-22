@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Live SQLite syntax oracle: every corpus case is checked against real SQLite on both storage layouts.**
+  - `SqliteSyntaxOracleTests` loads `tests/Probes/Sqlite/*.json` and runs each script against live SQLite
+    (`Microsoft.Data.Sqlite` with the centrally pinned `SQLite` 3.55.0 native library, newer than the SQLite 3.53
+    scripts CastleSoft uses) and against SharpCoreDB on directory and single-file storage, comparing rows, errors and
+    reopen behaviour. The corpus covers views, qualified stars, `ON CONFLICT`/`RETURNING`, `UPDATE ... FROM`,
+    `LIMIT`/`OFFSET` expressions, CTEs (materialized/recursive/with DML), window frames and `FILTER`, RIGHT/FULL
+    joins, generated columns, `sqlite_master`/schema pragmas, composite FK actions, quoted identifiers and strict
+    `Sqlite`-profile insert errors; the first run immediately found and drove fixes for the gaps below.
+  - `ON CONFLICT ... DO UPDATE SET pk = ... RETURNING` returned the pre-update row: the updated row lookup used the
+    old key, which no longer exists after a primary-key move.
+  - SQLite `UPDATE target SET ... FROM source [alias] [WHERE ...] [RETURNING ...]` is rewritten into a correlated
+    update and `RETURNING` now works on an UPDATE holding a subquery (the matched rows are returned after update).
+  - `LIMIT`/`OFFSET` accept integer expressions (`LIMIT 1 + 1 OFFSET 1`, `LIMIT 1, 1 + 1`) on both the token and
+    AST parser paths; the SQLite 3.49 `if(cond, true, false)` alias of `iif` is supported; SQLite's shorthand
+    generated column `c INTEGER AS (expr) VIRTUAL` is recognized alongside `GENERATED ALWAYS AS`.
+  - Under the `Sqlite` profile, `INSERT ... SELECT` is checked for arity even when the SELECT returns no rows
+    (including `SELECT *` against a known table); an unknown column in an `INSERT` column list is refused with
+    SQLite's `table t has no column named c` instead of an `IndexOutOfRangeException`.
+  - A correlated subquery's select list can read the enclosing row (`UPDATE t SET v = (SELECT v + u.w ...)`), and a
+    quoted qualified wildcard (`SELECT "my table".* ...`) expands to the source's columns instead of one `*` column.
 - **SQLite's schema tables: `sqlite_master` as a real table, CREATE TABLE text, and the schema pragmas.**
   - `sqlite_master` / `sqlite_schema` is a table of `type, name, tbl_name, rootpage, sql` rows that any SELECT reads:
     a projection, WHERE, GROUP BY, `count(*)`, a subquery or a join. Both storages answered with a handler that read

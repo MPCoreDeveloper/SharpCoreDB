@@ -90,7 +90,22 @@ internal static class SqlCheckClause
         var generatedIndex = FindKeyword(definition, "GENERATED");
         if (generatedIndex < 0)
         {
-            return null;
+            // SQLite also accepts the shorthand `c INTEGER AS (expr)` without GENERATED ALWAYS.
+            var shorthandAs = FindTopLevelAs(definition);
+            if (shorthandAs < 0)
+            {
+                return null;
+            }
+
+            int shorthandOpen = shorthandAs + "AS".Length;
+            while (shorthandOpen < definition.Length && char.IsWhiteSpace(definition[shorthandOpen]))
+            {
+                shorthandOpen++;
+            }
+
+            return shorthandOpen < definition.Length && definition[shorthandOpen] == '('
+                ? ReadBalanced(definition, shorthandOpen)
+                : null;
         }
 
         var asIndex = definition.IndexOf("AS", generatedIndex + "GENERATED".Length, StringComparison.OrdinalIgnoreCase);
@@ -118,6 +133,66 @@ internal static class SqlCheckClause
         }
 
         return ReadBalanced(definition, open);
+    }
+
+    /// <summary>Finds a top-level <c>AS</c> keyword, skipping quoted text and parenthesized type arguments.</summary>
+    private static int FindTopLevelAs(string definition)
+    {
+        int depth = 0;
+        char quote = '\0';
+        for (int i = 0; i < definition.Length; i++)
+        {
+            char current = definition[i];
+            if (quote != '\0')
+            {
+                if (current == quote)
+                {
+                    if (quote is '\'' or '"' && i + 1 < definition.Length && definition[i + 1] == quote)
+                    {
+                        i++;
+                        continue;
+                    }
+
+                    quote = '\0';
+                }
+
+                continue;
+            }
+
+            if (current is '\'' or '"' or '`')
+            {
+                quote = current;
+                continue;
+            }
+
+            if (current == '[')
+            {
+                quote = ']';
+                continue;
+            }
+
+            if (current == '(')
+            {
+                depth++;
+                continue;
+            }
+
+            if (current == ')')
+            {
+                depth = Math.Max(0, depth - 1);
+                continue;
+            }
+
+            if (depth == 0 && current is 'A' or 'a' &&
+                i + 1 < definition.Length && definition[i + 1] is 'S' or 's' &&
+                (i == 0 || !(char.IsLetterOrDigit(definition[i - 1]) || definition[i - 1] == '_')) &&
+                (i + 2 >= definition.Length || !(char.IsLetterOrDigit(definition[i + 2]) || definition[i + 2] == '_')))
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     private static string? ReadBalanced(string definition, int open)

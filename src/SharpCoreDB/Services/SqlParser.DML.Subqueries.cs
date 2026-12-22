@@ -7,6 +7,7 @@ namespace SharpCoreDB.Services;
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using SharpCoreDB.Interfaces;
 
 /// <summary>
@@ -68,7 +69,13 @@ public partial class SqlParser
     /// The executor of a WITH clause that precedes the UPDATE, when there is one (its CTEs are in scope for the WHERE and
     /// SET subqueries); otherwise a new one is made.
     /// </param>
-    private void ExecuteUpdateThroughAst(string sql, string tableName, ITable table, IWAL? wal, AstExecutor? executor = null)
+    private void ExecuteUpdateThroughAst(
+        string sql,
+        string tableName,
+        ITable table,
+        IWAL? wal,
+        AstExecutor? executor = null,
+        List<string>? returningColumns = null)
     {
         if (ParseStrictWithEnhancedParser(sql) is not UpdateNode node)
         {
@@ -100,13 +107,97 @@ public partial class SqlParser
         }
 
         var where = node.Where;
+        List<Dictionary<string, object>>? matchedRows = null;
+        string? keyColumn = null;
+        List<string>? newKeys = null;
+        if (returningColumns is not null)
+        {
+            matchedRows = table.Select(null, null, true, false)
+                .Where(row => executor.MatchesWhere(where, row, tableName))
+                .ToList();
+            if (table.PrimaryKeyIndex >= 0 && table.PrimaryKeyIndex < table.Columns.Count)
+            {
+                keyColumn = table.Columns[table.PrimaryKeyIndex];
+                newKeys = new List<string>(matchedRows.Count);
+                foreach (var row in matchedRows)
+                {
+                    object? key = row.TryGetValue(keyColumn, out var oldKey) ? oldKey : null;
+                    if (updates.TryGetValue(keyColumn, out var constantKey))
+                    {
+                        key = constantKey;
+                    }
+                    else
+                    {
+                        foreach (var (column, compute) in computed)
+                        {
+                            if (column.Equals(keyColumn, StringComparison.OrdinalIgnoreCase))
+                            {
+                                key = compute(row);
+                                break;
+                            }
+                        }
+                    }
+
+                    newKeys.Add(KeyText(key));
+                }
+            }
+        }
+
         var affected = table.UpdateAffectedCount(
             row => executor.MatchesWhere(where, row, tableName), updates, computed);
 
         _lastChanges = affected;
         _totalChanges += affected;
+
+        if (returningColumns is not null && matchedRows is not null)
+        {
+            var rowsByKey = new Dictionary<string, Dictionary<string, object>>(StringComparer.Ordinal);
+            if (keyColumn is not null)
+            {
+                foreach (var row in table.Select(null, null, true, false))
+                {
+                    if (row.TryGetValue(keyColumn, out var key))
+                    {
+                        rowsByKey[KeyText(key)] = row;
+                    }
+                }
+            }
+
+            var updatedRows = new List<Dictionary<string, object>>(matchedRows.Count);
+            for (int i = 0; i < matchedRows.Count; i++)
+            {
+                if (keyColumn is not null && newKeys is not null &&
+                    rowsByKey.TryGetValue(newKeys[i], out var stored))
+                {
+                    updatedRows.Add(stored);
+                    continue;
+                }
+
+                // A table without a primary key has no key to re-read the row by; project the update directly from
+                // the matched pre-update row (the values were already computed for the table write).
+                var row = matchedRows[i];
+                var updated = new Dictionary<string, object>(row, StringComparer.OrdinalIgnoreCase);
+                foreach (var (column, value) in updates)
+                {
+                    updated[column] = value;
+                }
+
+                foreach (var (column, compute) in computed)
+                {
+                    updated[column] = compute(row)!;
+                }
+
+                updatedRows.Add(updated);
+            }
+
+            _pendingQueryResults = ProjectReturningRows(updatedRows, returningColumns);
+        }
+
         wal?.Log(sql);
     }
+
+    private static string KeyText(object? key) =>
+        key is null or DBNull ? "NULL" : Convert.ToString(key, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
 
     /// <summary>
     /// Executes a DELETE whose WHERE holds a subquery: the WHERE is the AST evaluator's row predicate, and every match is

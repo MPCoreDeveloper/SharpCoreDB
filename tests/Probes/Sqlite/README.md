@@ -1,0 +1,62 @@
+# SQLite syntax oracle corpus
+
+`SqliteSyntaxOracleTests` runs every JSON case in this folder against **live SQLite** and against SharpCoreDB on
+both storage layouts (directory and single-file), then compares the rows and errors. The expected result is never
+hand-written: the SQLite library itself produces it, so a case only has to describe a script.
+
+The test project references `Microsoft.Data.Sqlite` plus the centrally pinned `SQLite` package (3.55.0 at the time
+of writing, newer than the SQLite 3.53 scripts CastleSoft uses). `Oracle_UsesModernSqlite` fails if the native
+library is older than 3.53.
+
+## Adding a case
+
+Append an object to any `*.json` file here (or add a new file):
+
+```json
+{
+  "name": "unique_case_name",
+  "setup": ["CREATE TABLE t(a INTEGER, b TEXT)", "INSERT INTO t VALUES (1, 'x')"],
+  "query": "SELECT a, b FROM t",
+  "foreignKeys": false,
+  "profiles": ["Native"],
+  "reopen": false,
+  "compareError": true
+}
+```
+
+- `setup`: statements executed before `query` on both engines.
+- `query`: the statement under test. A `SELECT`, `WITH`, `VALUES` or `RETURNING` statement returns rows; other DDL/DML
+  statements are executed through `ExecuteSQL`/`ExecuteNonQuery` and compared on success or error.
+- `foreignKeys`: runs `PRAGMA foreign_keys = ON` in SQLite (SharpCoreDB enforces declared keys).
+- `profiles`: SharpCoreDB dialect profiles to run (`Native` by default; `Sqlite` for strict SQLite refusals). The
+  SQLite oracle always runs once per case.
+- `reopen`: closes and reopens the SharpCoreDB database between setup and query (persistence and rename checks).
+- `compareError`: `false` keeps SQLite's richer diagnostic wording on SharpCoreDB's side (for example NOT NULL/FK
+  detail), while still requiring both engines to fail; `true` (default) compares the messages too.
+
+Run just one case while iterating:
+
+```powershell
+$env:SQLITE_ORACLE_FILTER = 'quoted_star'
+.\tests\SharpCoreDB.Tests\bin\Release\net11.0\SharpCoreDB.Tests.exe -class SharpCoreDB.Tests.SqliteSyntaxOracleTests
+```
+
+Remove the variable to run the whole corpus. Keep the corpus growing when a new SQLite syntax feature or a
+CastleSoft-style regression is found; if SQLite returns a different row than SharpCoreDB on either storage layout,
+the test fails with the case name, profile, storage and both values.
+
+## Current coverage
+
+Views in aggregates/joins/subqueries/CTEs/UNION/nested views and declared column lists; qualified stars over
+tables, views, CTEs, derived tables and quoted names; `ON CONFLICT` PK moves, target order, `DO NOTHING`, `DO UPDATE
+WHERE` and defaults; `RETURNING` (insert/update/delete, multi-row, expressions, aliases); `UPDATE ... FROM`;
+`LIMIT`/`OFFSET` expressions and comma form; CTE materialization hints, recursive CTEs and `WITH` before DML;
+window frames and aggregate `FILTER`; RIGHT/FULL JOIN; `IS [NOT] DISTINCT FROM`; `NULLS FIRST/LAST`; `VALUES`
+table constructors; compound set operations; `concat`/`concat_ws`/`iif`/`if`/`octet_length`/`hex`/`unhex`/`timediff`;
+`INSERT OR REPLACE|IGNORE` and `DEFAULT VALUES`; generated VIRTUAL/STORED columns (including SQLite's shorthand);
+`sqlite_master`/`sqlite_schema`, `PRAGMA table_info`/`index_list`/`index_info`/`foreign_key_list` and their
+table-valued forms; composite FK actions, `REFERENCES` without a column list, column/table renames and reopen;
+quoted identifiers in all quoting styles; strict `Sqlite`-profile INSERT shape and arity errors.
+
+SQL/JSON functions and operators, `STRICT` tables and `WITHOUT ROWID` are outside SharpCoreDB's declared profile
+(see `CONFORMANCE.md`) and are intentionally not part of the gating corpus.

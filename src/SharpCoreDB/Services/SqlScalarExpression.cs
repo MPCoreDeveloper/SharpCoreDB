@@ -57,7 +57,7 @@ internal static class SqlScalarExpression
     private static readonly FrozenSet<string> ScalarFunctions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "UPPER", "LOWER", "LENGTH", "SUBSTR", "SUBSTRING", "TRIM", "LTRIM", "RTRIM", "REPLACE", "INSTR",
-        "COALESCE", "IFNULL", "NULLIF", "IIF", "TYPEOF", "ABS", "ROUND", "SIGN", "MIN", "MAX", "QUOTE", "CONCAT",
+        "COALESCE", "IFNULL", "NULLIF", "IIF", "IF", "TYPEOF", "ABS", "ROUND", "SIGN", "MIN", "MAX", "QUOTE", "CONCAT",
         "DATE", "TIME", "DATETIME", "JULIANDAY", "UNIXEPOCH", "STRFTIME", "TIMEDIFF",
         "CEIL", "CEILING", "FLOOR", "MOD", "POW", "POWER", "SQRT", "CHAR", "UNICODE", "UNHEX", "GLOB", "LIKE",
         "CHANGES", "TOTAL_CHANGES", "LAST_INSERT_ROWID", "HEX", "ZEROBLOB", "PRINTF", "FORMAT",
@@ -2453,6 +2453,7 @@ internal static class SqlScalarExpression
             case "NULLIF":
                 return a.Length == 2 && TryCompare(Arg(0), Arg(1), out var cmp) && cmp == 0 ? null : Arg(0);
             case "IIF":
+            case "IF":
                 if (a.Length != 3)
                 {
                     return null;

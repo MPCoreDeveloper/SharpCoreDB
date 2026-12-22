@@ -1,0 +1,135 @@
+[
+  {
+    "name": "view_aggregate",
+    "setup": [
+      "CREATE TABLE t(a INTEGER, b INTEGER)",
+      "INSERT INTO t VALUES (1, 10), (2, 20), (3, 20)",
+      "CREATE VIEW v AS SELECT a, b FROM t"
+    ],
+    "query": "SELECT count(*) AS n, max(a) AS mx, sum(b) AS total FROM v"
+  },
+  {
+    "name": "view_join",
+    "setup": [
+      "CREATE TABLE t(a INTEGER, b TEXT)",
+      "CREATE TABLE u(a INTEGER, c TEXT)",
+      "INSERT INTO t VALUES (1, 'x'), (2, 'y')",
+      "INSERT INTO u VALUES (1, 'p'), (2, 'q')",
+      "CREATE VIEW v AS SELECT a, b FROM t"
+    ],
+    "query": "SELECT v.a, v.b, u.c FROM v JOIN u ON u.a = v.a ORDER BY v.a"
+  },
+  {
+    "name": "view_subquery_in_exists",
+    "setup": [
+      "CREATE TABLE t(a INTEGER)",
+      "INSERT INTO t VALUES (1), (2), (3)",
+      "CREATE VIEW v AS SELECT a FROM t WHERE a > 1"
+    ],
+    "query": "SELECT a FROM t WHERE a IN (SELECT a FROM v) ORDER BY a"
+  },
+  {
+    "name": "view_cte_union",
+    "setup": [
+      "CREATE TABLE t(a INTEGER)",
+      "INSERT INTO t VALUES (1), (2)",
+      "CREATE VIEW v AS SELECT a FROM t"
+    ],
+    "query": "WITH w AS (SELECT a FROM v) SELECT a FROM w UNION ALL SELECT a + 10 FROM v ORDER BY a"
+  },
+  {
+    "name": "view_nested_and_alias",
+    "setup": [
+      "CREATE TABLE t(a INTEGER, b TEXT)",
+      "INSERT INTO t VALUES (1, 'x'), (2, 'y')",
+      "CREATE VIEW v1 AS SELECT a, b FROM t",
+      "CREATE VIEW v2 AS SELECT a * 2 AS d, b FROM v1"
+    ],
+    "query": "SELECT w.d, w.b FROM v2 AS w WHERE w.d > 2"
+  },
+  {
+    "name": "view_declared_columns_and_with_body",
+    "setup": [
+      "CREATE TABLE t(a INTEGER, b TEXT)",
+      "INSERT INTO t VALUES (1, 'x'), (2, 'y')",
+      "CREATE VIEW v(p, q) AS WITH c AS (SELECT a, b FROM t) SELECT a, b FROM c"
+    ],
+    "query": "SELECT p, q FROM v ORDER BY p"
+  },
+  {
+    "name": "view_dml_refusal",
+    "setup": [
+      "CREATE TABLE t(a INTEGER)",
+      "INSERT INTO t VALUES (1)",
+      "CREATE VIEW v AS SELECT a FROM t"
+    ],
+    "query": "INSERT INTO v VALUES (2)"
+  },
+  {
+    "name": "qualified_star_table",
+    "setup": [
+      "CREATE TABLE t(a INTEGER, b TEXT)",
+      "INSERT INTO t VALUES (1, 'x'), (2, 'y')"
+    ],
+    "query": "SELECT t.* FROM t ORDER BY t.a"
+  },
+  {
+    "name": "qualified_star_join",
+    "setup": [
+      "CREATE TABLE t(a INTEGER, b TEXT)",
+      "CREATE TABLE u(a INTEGER, c TEXT)",
+      "INSERT INTO t VALUES (1, 'x'), (2, 'y')",
+      "INSERT INTO u VALUES (1, 'p'), (2, 'q')"
+    ],
+    "query": "SELECT x.*, y.c FROM t AS x JOIN u AS y ON y.a = x.a ORDER BY x.a"
+  },
+  {
+    "name": "qualified_star_cte_and_derived",
+    "setup": [
+      "CREATE TABLE t(a INTEGER, b TEXT)",
+      "INSERT INTO t VALUES (1, 'x'), (2, 'y')"
+    ],
+    "query": "WITH w AS (SELECT a, b FROM t) SELECT w.*, d.b AS db FROM w JOIN (SELECT a, b FROM t) AS d ON d.a = w.a ORDER BY w.a"
+  },
+  {
+    "name": "on_conflict_pk_update",
+    "setup": [
+      "CREATE TABLE u(a INTEGER PRIMARY KEY, b TEXT UNIQUE, qty INTEGER DEFAULT 0)",
+      "INSERT INTO u VALUES (1, 'x', 5)",
+      "INSERT INTO u VALUES (2, 'y', 7)"
+    ],
+    "query": "INSERT INTO u (a, b, qty) VALUES (3, 'x', 9) ON CONFLICT (b) DO UPDATE SET a = 9, qty = excluded.qty RETURNING a, b, qty"
+  },
+  {
+    "name": "on_conflict_column_order",
+    "setup": [
+      "CREATE TABLE t(a INTEGER, b INTEGER, v TEXT, PRIMARY KEY (a, b))",
+      "INSERT INTO t VALUES (1, 2, 'old')"
+    ],
+    "query": "INSERT INTO t VALUES (1, 2, 'new') ON CONFLICT (b, a) DO UPDATE SET v = excluded.v RETURNING a, b, v"
+  },
+  {
+    "name": "on_conflict_do_nothing_and_where",
+    "setup": [
+      "CREATE TABLE u(id INTEGER PRIMARY KEY, qty INTEGER)",
+      "INSERT INTO u VALUES (1, 5), (2, 7)"
+    ],
+    "query": "INSERT INTO u VALUES (1, 6), (3, 8) ON CONFLICT (id) DO UPDATE SET qty = excluded.qty WHERE excluded.qty > 6 RETURNING id, qty"
+  },
+  {
+    "name": "window_frame_and_filter",
+    "setup": [
+      "CREATE TABLE t(g TEXT, v INTEGER)",
+      "INSERT INTO t VALUES ('a', 1), ('a', 2), ('b', 3)"
+    ],
+    "query": "SELECT g, sum(v) FILTER (WHERE v > 1) OVER (PARTITION BY g ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS s FROM t ORDER BY g, v"
+  },
+  {
+    "name": "is_distinct_from_and_nulls_order",
+    "setup": [
+      "CREATE TABLE t(a INTEGER)",
+      "INSERT INTO t VALUES (1), (NULL), (2)"
+    ],
+    "query": "SELECT a, a IS DISTINCT FROM 1 AS d FROM t ORDER BY a NULLS LAST, d"
+  }
+]

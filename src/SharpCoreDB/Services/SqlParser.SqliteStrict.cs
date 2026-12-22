@@ -103,6 +103,49 @@ public partial class SqlParser
     }
 
     /// <summary>
+    /// Derives the number of output columns of a SELECT that returns no rows, for SQLite's INSERT ... SELECT arity
+    /// check. A wildcard over a single known table expands to its visible columns; anything more complex returns 0
+    /// (the caller then leaves the check to the rows path).
+    /// </summary>
+    private int DeriveSelectOutputCount(string selectSql)
+    {
+        if (ParseStrictWithEnhancedParser(selectSql) is not SelectNode select)
+        {
+            return 0;
+        }
+
+        int count = 0;
+        foreach (var column in select.Columns)
+        {
+            if (!column.IsWildcard)
+            {
+                count++;
+                continue;
+            }
+
+            if (select.From is null || select.From.Joins.Count > 0 ||
+                select.From.Subquery is not null || select.From.CompoundSubquery is not null ||
+                select.From.WithSubquery is not null ||
+                !tables.TryGetValue(select.From.TableName, out var wildcardTable))
+            {
+                return 0;
+            }
+
+            for (int i = 0; i < wildcardTable.Columns.Count; i++)
+            {
+                string tableColumn = wildcardTable.Columns[i];
+                if (i < wildcardTable.ColumnTypes.Count && tableColumn is not null &&
+                    !Constants.PersistenceConstants.IsHiddenInternalColumnName(tableColumn))
+                {
+                    count++;
+                }
+            }
+        }
+
+        return count;
+    }
+
+    /// <summary>
     /// The column sets a table keeps unique: its declared primary key (not the hidden ULID key of a table without one),
     /// its UNIQUE constraints, and its unique indexes.
     /// </summary>

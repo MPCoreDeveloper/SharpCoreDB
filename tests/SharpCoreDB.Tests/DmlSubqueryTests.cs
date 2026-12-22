@@ -196,16 +196,18 @@ public sealed class DmlSubqueryTests : IDisposable
         }
     }
 
-    [Fact]
-    public void ExecuteSql_UpdateWithSubqueryReturning_IsRefusedAndChangesNothing()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExecuteQuery_UpdateWithSubqueryReturning_ReturnsUpdatedRows(bool singleFile)
     {
-        var db = Open(singleFile: false);
+        var db = Open(singleFile);
         try
         {
-            Assert.ThrowsAny<NotSupportedException>(() =>
-                db.ExecuteQuery("UPDATE a SET name = (SELECT MAX(v) FROM b) RETURNING id"));
+            var returned = db.ExecuteQuery("UPDATE a SET name = (SELECT MAX(v) FROM b) RETURNING id");
 
-            Assert.Equal(["1|x", "2|y", "3|z"], Rows(db, "SELECT id, name FROM a ORDER BY id"));
+            Assert.Equal(["1", "2", "3"], returned.Select(static row => Text(row["id"])));
+            Assert.Equal(["1|q", "2|q", "3|q"], Rows(db, "SELECT id, name FROM a ORDER BY id"));
         }
         finally
         {

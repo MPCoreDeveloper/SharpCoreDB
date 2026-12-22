@@ -166,8 +166,25 @@ public partial class SqlParser
         if (updates.Count > 0 && !table.UpdateByPrimaryKey(conflictingPrimaryKey, updates))
             return null;
 
+        // A DO UPDATE may move the row to another primary key (ON CONFLICT ... DO UPDATE SET id = ...).
+        // Look it up under the key it was written to, not the key it used to have; the old key now returns null
+        // and the previous fallback handed RETURNING the pre-update row.
+        object lookupKey = conflictingPrimaryKey;
+        if (table.PrimaryKeyIndex >= 0 && table.PrimaryKeyIndex < table.Columns.Count)
+        {
+            string primaryKeyColumn = table.Columns[table.PrimaryKeyIndex];
+            foreach (var (column, value) in updates)
+            {
+                if (column.Equals(primaryKeyColumn, StringComparison.OrdinalIgnoreCase))
+                {
+                    lookupKey = value ?? DBNull.Value;
+                    break;
+                }
+            }
+        }
+
         // ITable.FindByPrimaryKey returns the row as stored after the point update (directory and single-file).
-        return table.FindByPrimaryKey(conflictingPrimaryKey) ?? existingRow;
+        return table.FindByPrimaryKey(lookupKey) ?? existingRow;
     }
 
     /// <summary>
