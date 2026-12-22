@@ -239,8 +239,15 @@ public partial class EnhancedSqlParser(ISqlDialect? dialect = null)
         }
 
         string text = _sql[start..i].Trim();
-        _position = i;
-        return text.Length > 0 && SqlParser.TryEvaluatePagingExpression(text, out value);
+        if (text.Length > 0 && SqlParser.TryEvaluatePagingExpression(text, out value))
+        {
+            _position = i;
+            return true;
+        }
+
+        // A parameterised LIMIT (@p) is not a constant here: leave the position untouched so the strict parse
+        // fails and the typed-parameter path binds the value before the legacy pager reads it.
+        return false;
     }
 
     private static bool IsReservedKeyword(string keyword)
