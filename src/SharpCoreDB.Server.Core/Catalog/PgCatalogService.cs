@@ -227,7 +227,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
                     InformationSchemaColumnsRows(database.GetTables(), database, databaseName, out rows, out columns);
                     break;
                 case "schemata":
-                    HandleInformationSchemaSchemata(databaseName, out rows, out columns);
+                    InformationSchemaSchemataRows(databaseName, out rows, out columns);
                     break;
                 default:
                     if (SharpCoreDB.Services.SqlParser.InformationSchemaViewColumns(view) is not { } declared)
@@ -353,61 +353,60 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         rows = [];
         foreach (var tableInfo in tables)
         {
-            var cols = database.GetColumns(tableInfo.Name);
-            foreach (var col in cols)
-            {
-                rows.Add(new Dictionary<string, object?>
-                {
-                    ["table_catalog"] = databaseName,
-                    ["table_schema"] = "public",
-                    ["table_name"] = tableInfo.Name,
-                    ["column_name"] = col.Name,
-                    ["ordinal_position"] = col.Ordinal + 1,
-                    ["column_default"] = null,
-                    ["is_nullable"] = col.IsNullable ? "YES" : "NO",
-                    ["data_type"] = MapToSqlType(col.DataType),
-                    ["character_maximum_length"] = IsStringType(col.DataType) ? (object?)null : null,
-                    ["character_octet_length"] = null,
-                    ["numeric_precision"] = IsNumericType(col.DataType) ? (object?)null : null,
-                    ["numeric_precision_radix"] = null,
-                    ["numeric_scale"] = null,
-                    ["datetime_precision"] = null,
-                    ["interval_type"] = null,
-                    ["interval_precision"] = null,
-                    ["character_set_catalog"] = null,
-                    ["character_set_schema"] = null,
-                    ["character_set_name"] = null,
-                    ["collation_catalog"] = col.Collation is not null ? databaseName : null,
-                    ["collation_schema"] = col.Collation is not null ? "pg_catalog" : null,
-                    ["collation_name"] = col.Collation,
-                    ["domain_catalog"] = null,
-                    ["domain_schema"] = null,
-                    ["domain_name"] = null,
-                    ["udt_catalog"] = databaseName,
-                    ["udt_schema"] = "pg_catalog",
-                    ["udt_name"] = MapToUdtName(col.DataType),
-                    ["scope_catalog"] = null,
-                    ["scope_schema"] = null,
-                    ["scope_name"] = null,
-                    ["maximum_cardinality"] = null,
-                    ["dtd_identifier"] = (col.Ordinal + 1).ToString(),
-                    ["is_self_referencing"] = "NO",
-                    ["is_identity"] = "NO",
-                    ["identity_generation"] = null,
-                    ["identity_start"] = null,
-                    ["identity_increment"] = null,
-                    ["identity_maximum"] = null,
-                    ["identity_minimum"] = null,
-                    ["identity_cycle"] = "NO",
-                    ["is_generated"] = "NEVER",
-                    ["generation_expression"] = null,
-                    ["is_updatable"] = "YES",
-                });
-            }
+            rows.AddRange(database.GetColumns(tableInfo.Name).Select(col => ColumnRow(tableInfo.Name, col, databaseName)));
         }
     }
 
-    private static bool HandleInformationSchemaSchemata(
+    /// <summary>One <c>information_schema.columns</c> row.</summary>
+    private static Dictionary<string, object?> ColumnRow(string tableName, ColumnInfo col, string databaseName) => new()
+    {
+        ["table_catalog"] = databaseName,
+        ["table_schema"] = "public",
+        ["table_name"] = tableName,
+        ["column_name"] = col.Name,
+        ["ordinal_position"] = col.Ordinal + 1,
+        ["column_default"] = null,
+        ["is_nullable"] = col.IsNullable ? "YES" : "NO",
+        ["data_type"] = MapToSqlType(col.DataType),
+        ["character_maximum_length"] = null,
+        ["character_octet_length"] = null,
+        ["numeric_precision"] = null,
+        ["numeric_precision_radix"] = null,
+        ["numeric_scale"] = null,
+        ["datetime_precision"] = null,
+        ["interval_type"] = null,
+        ["interval_precision"] = null,
+        ["character_set_catalog"] = null,
+        ["character_set_schema"] = null,
+        ["character_set_name"] = null,
+        ["collation_catalog"] = col.Collation is not null ? databaseName : null,
+        ["collation_schema"] = col.Collation is not null ? "pg_catalog" : null,
+        ["collation_name"] = col.Collation,
+        ["domain_catalog"] = null,
+        ["domain_schema"] = null,
+        ["domain_name"] = null,
+        ["udt_catalog"] = databaseName,
+        ["udt_schema"] = "pg_catalog",
+        ["udt_name"] = MapToUdtName(col.DataType),
+        ["scope_catalog"] = null,
+        ["scope_schema"] = null,
+        ["scope_name"] = null,
+        ["maximum_cardinality"] = null,
+        ["dtd_identifier"] = (col.Ordinal + 1).ToString(System.Globalization.CultureInfo.InvariantCulture),
+        ["is_self_referencing"] = "NO",
+        ["is_identity"] = "NO",
+        ["identity_generation"] = null,
+        ["identity_start"] = null,
+        ["identity_increment"] = null,
+        ["identity_maximum"] = null,
+        ["identity_minimum"] = null,
+        ["identity_cycle"] = "NO",
+        ["is_generated"] = "NEVER",
+        ["generation_expression"] = null,
+        ["is_updatable"] = "YES",
+    };
+
+    private static void InformationSchemaSchemataRows(
         string databaseName,
         out List<Dictionary<string, object?>> rows,
         out List<string> columns)
@@ -448,8 +447,6 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
                 ["sql_path"] = null,
             },
         ];
-
-        return true;
     }
 
     // --------------- pg_catalog handlers ---------------
@@ -932,23 +929,6 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         "JSON" => 114,
         "JSONB" => 3802,
         _ => 25, // text
-    };
-
-    private static bool IsStringType(string? dataType) => (dataType?.ToUpperInvariant()) switch
-    {
-        "TEXT" or "STRING" or "VARCHAR" or "NVARCHAR" or "CHAR" => true,
-        _ => false,
-    };
-
-    private static bool IsNumericType(string? dataType) => (dataType?.ToUpperInvariant()) switch
-    {
-        "INTEGER" or "INT" or "INT4" or "INT32"
-            or "BIGINT" or "INT8" or "INT64"
-            or "SMALLINT" or "INT2" or "INT16"
-            or "FLOAT" or "REAL" or "FLOAT4"
-            or "DOUBLE" or "FLOAT8"
-            or "DECIMAL" or "NUMERIC" => true,
-        _ => false,
     };
 
     internal static Dictionary<string, object?> PgTypeRow(string oid, string name, string typtype, string typcat)
