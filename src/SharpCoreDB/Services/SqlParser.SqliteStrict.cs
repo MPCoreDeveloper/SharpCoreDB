@@ -122,12 +122,9 @@ public partial class SqlParser
             yield return unique;
         }
 
-        foreach (var index in table.RegisteredIndexDefinitions)
+        foreach (var index in table.RegisteredIndexDefinitions.Where(static i => i is { IsUnique: true, Columns.Count: > 0 }))
         {
-            if (index is { IsUnique: true, Columns.Count: > 0 })
-            {
-                yield return index.Columns;
-            }
+            yield return index.Columns!;
         }
     }
 }

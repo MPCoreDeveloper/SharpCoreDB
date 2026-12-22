@@ -87,10 +87,9 @@ public partial class SqlParser
         foreach (var token in IdentifierTokens(sql))
         {
             var name = token.Quote == '\0' ? sql[token.Start..token.End] : Unquote(sql, token);
-            bool isView = IsViewReference(sql, token, previous, clauseByDepth) &&
-                !this.tables.ContainsKey(name) &&
-                TryGetView(name) is not null &&
-                !(commonTables ??= CommonTableNames(sql)).Contains(name);
+            var view = IsViewReference(sql, token, previous, clauseByDepth)
+                ? ReadableView(name, ref commonTables, sql)
+                : null;
 
             if (token.Quote == '\0' && ViewClauseWords.Contains(name))
             {
@@ -98,7 +97,7 @@ public partial class SqlParser
             }
 
             previous = token;
-            if (!isView)
+            if (view is null)
             {
                 continue;
             }
@@ -109,7 +108,7 @@ public partial class SqlParser
             }
 
             rewritten ??= new StringBuilder(sql.Length + 64);
-            rewritten.Append(sql, copied, token.Start - copied).Append('(').Append(ViewSelect(TryGetView(name)!, depth)).Append(')');
+            rewritten.Append(sql, copied, token.Start - copied).Append('(').Append(ViewSelect(view, depth)).Append(')');
             if (!HasFromItemAlias(sql, token.End))
             {
                 rewritten.Append(" AS ").Append(Spell(name, token.Quote == '\0' ? '\0' : '"'));
@@ -119,6 +118,20 @@ public partial class SqlParser
         }
 
         return rewritten is null ? sql : rewritten.Append(sql, copied, sql.Length - copied).ToString();
+    }
+
+    /// <summary>
+    /// The view a FROM item names, unless a table or a CTE of the statement has that name (either wins, as in SQLite).
+    /// The CTE names are read once per statement, on the first FROM item that names a view.
+    /// </summary>
+    private ViewDefinition? ReadableView(string name, ref HashSet<string>? commonTables, string sql)
+    {
+        if (this.tables.ContainsKey(name) || TryGetView(name) is not { } view)
+        {
+            return null;
+        }
+
+        return (commonTables ??= CommonTableNames(sql)).Contains(name) ? null : view;
     }
 
     /// <summary>

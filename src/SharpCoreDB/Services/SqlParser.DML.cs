@@ -6849,18 +6849,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
         if (source.Subquery is { } subquery)
         {
-            // A derived table that selects `*` (a view defined as `SELECT * FROM t`) has its own sources' columns.
-            if (subquery.Columns is [{ IsWildcard: true, TableAlias: null or "" }] && subquery.From is { } inner)
-            {
-                return StarSources(inner) is { } innerSources
-                    ? [.. innerSources.SelectMany(static s => s.Columns)
-                        .Where(static c => !Constants.PersistenceConstants.IsHiddenInternalColumnName(c))]
-                    : null;
-            }
-
-            return subquery.Columns.Exists(static c => c.IsWildcard)
-                ? null
-                : subquery.Columns.ConvertAll(static c => c.Alias ?? c.Name);
+            return DerivedTableColumns(subquery);
         }
 
         if (_commonTables.TryGetValue(source.TableName, out var cte))
@@ -6869,6 +6858,25 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         }
 
         return _tables.TryGetValue(source.TableName, out var table) ? table.Columns : null;
+    }
+
+    /// <summary>
+    /// A derived table's columns: its select list's names, or, when the list is a single unqualified <c>*</c> (a view
+    /// defined as <c>SELECT * FROM t</c>), its own sources' columns. Null when another star leaves them unknown.
+    /// </summary>
+    private IReadOnlyList<string>? DerivedTableColumns(SelectNode subquery)
+    {
+        if (subquery.Columns is [{ IsWildcard: true, TableAlias: null or "" }] && subquery.From is { } inner)
+        {
+            return StarSources(inner) is { } innerSources
+                ? [.. innerSources.SelectMany(static s => s.Columns)
+                    .Where(static c => !Constants.PersistenceConstants.IsHiddenInternalColumnName(c))]
+                : null;
+        }
+
+        return subquery.Columns.Exists(static c => c.IsWildcard)
+            ? null
+            : subquery.Columns.ConvertAll(static c => c.Alias ?? c.Name);
     }
 
     /// <summary>
@@ -6890,28 +6898,13 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             }
 
             var alias = column.TableAlias;
-            var source = (FromNode?)null;
-            foreach (var candidate in from.Joins.Select(static j => j.Table).Prepend(from))
-            {
-                if (StarSourceAlias(candidate).Equals(alias, StringComparison.OrdinalIgnoreCase))
-                {
-                    source = candidate;
-                    break;
-                }
-            }
+            var source = from.Joins.Select(static j => j.Table).Prepend(from)
+                .FirstOrDefault(candidate => StarSourceAlias(candidate).Equals(alias, StringComparison.OrdinalIgnoreCase))
+                ?? throw new InvalidOperationException(SqlErrors.NoSuchTable(alias));
 
-            if (source is null)
-            {
-                throw new InvalidOperationException(SqlErrors.NoSuchTable(alias));
-            }
-
-            foreach (var name in StarSourceColumns(source) ?? QualifiedKeys(rows, alias))
-            {
-                if (!Constants.PersistenceConstants.IsHiddenInternalColumnName(name))
-                {
-                    expanded.Add(new ColumnNode { TableAlias = alias, Name = name, Position = column.Position });
-                }
-            }
+            expanded.AddRange((StarSourceColumns(source) ?? QualifiedKeys(rows, alias))
+                .Where(static name => !Constants.PersistenceConstants.IsHiddenInternalColumnName(name))
+                .Select(name => new ColumnNode { TableAlias = alias, Name = name, Position = column.Position }));
         }
 
         return expanded;
