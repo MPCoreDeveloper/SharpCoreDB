@@ -476,6 +476,7 @@ public partial class SqlParser
         }
 
         table.Name = tableName;
+        table.CreateSql = SqliteSchemaText.Normalize(sql);
 
         // B7+: new columnar tables with an explicitly declared PRIMARY KEY default to the fixed-width
         // record layout (DatabaseConfig.AutoFixedWidthRecords, default true) so keyed UPDATE/DELETE
@@ -1184,6 +1185,21 @@ public partial class SqlParser
     /// Executes ALTER TABLE statement.
     /// </summary>
     private void ExecuteAlterTable(string[] parts, string sql, IWAL? wal)
+    {
+        // The table's stored CREATE TABLE text follows the statement, as SQLite's sqlite_schema.sql does. It is read
+        // before the statement runs: RENAME TO may register the table under its new name as another object.
+        var names = SqliteSchemaText.AlteredTableNames(sql);
+        var createSql = names is { } before && this.tables.TryGetValue(before.Before, out var original) ? original.CreateSql : null;
+
+        ExecuteAlterTableStatement(parts, sql, wal);
+
+        if (names is { } after && this.tables.TryGetValue(after.After, out var altered))
+        {
+            altered.CreateSql = SqliteSchemaText.ApplyAlter(createSql, sql);
+        }
+    }
+
+    private void ExecuteAlterTableStatement(string[] parts, string sql, IWAL? wal)
     {
         var alterText = sql.AsSpan();
         if (!SqlIdentifierScanner.TrySkipKeyword(alterText, 0, "ALTER", out int alterCursor)

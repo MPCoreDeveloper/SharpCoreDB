@@ -144,7 +144,8 @@ public sealed class ClientMetadataIdentityTests : IDisposable
         Assert.Equal("id", rows[0]["name"]);
         Assert.Equal("INTEGER", rows[0]["type"]);
         Assert.Equal(1, Convert.ToInt32(rows[0]["pk"], CultureInfo.InvariantCulture));
-        Assert.Equal(1, Convert.ToInt32(rows[0]["notnull"], CultureInfo.InvariantCulture));
+        // As SQLite reports it: a primary key is NOT NULL in table_info only when it declares NOT NULL.
+        Assert.Equal(0, Convert.ToInt32(rows[0]["notnull"], CultureInfo.InvariantCulture));
         Assert.Equal("name", rows[1]["name"]);
         Assert.Equal(1, Convert.ToInt32(rows[1]["notnull"], CultureInfo.InvariantCulture));
         Assert.Equal(DBNull.Value, rows[1]["dflt_value"]);

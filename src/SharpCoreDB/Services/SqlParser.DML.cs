@@ -297,6 +297,7 @@ public partial class SqlParser
 
         RewriteInTable(ref sql, ref parts);
         RewritePostfixNullTests(ref sql, ref parts);
+        RewriteSchemaSources(ref sql, ref parts, null);
         ResolveRowIdNames(ref sql, ref parts);
         _readsHiddenColumns = MentionsHiddenColumn(sql);
         ResolveWhereAliases(ref sql, ref parts);
@@ -596,18 +597,15 @@ public partial class SqlParser
         // SQLite's schema probe (and FluentMigrator's ColumnExists / DefaultValueExists). Issue #546: directory
         // storage threw "Unsupported SQL statement: PRAGMA TABLE_INFO('PEOPLE')" while single-file storage
         // answered it; both now answer through SqlPragma, the single implementation.
-        if (SqlPragma.TryExecuteTableInfo(sql, this.tables, out var pragmaRows))
+        // index_list, index_info and foreign_key_list are answered the same way (SqlParser.SchemaTables).
+        if (TryExecuteSchemaPragma(sql, out var pragmaRows))
         {
             return pragmaRows;
         }
 
-        // SQLite's table-valued pragma_table_info(name) form: rewrite it into a derived VALUES table so the normal
-        // SELECT/WHERE/ORDER/GROUP paths answer it exactly like PRAGMA table_info (issue #852).
-        if (SqlPragma.TryRewriteTableValued(sql, this.tables, parameters, out var pragmaTableValuedSql))
-        {
-            sql = pragmaTableValuedSql;
-            parts = SqlLiteralScanner.SplitStatement(sql);
-        }
+        // sqlite_master / sqlite_schema and the table-valued pragmas (pragma_table_info(name), issue #852, and its
+        // siblings) become derived tables of their rows, so the normal SELECT/WHERE/ORDER/GROUP/JOIN paths answer them.
+        RewriteSchemaSources(ref sql, ref parts, parameters);
 
         // ─── WITH [RECURSIVE] CTE ─────────────────────────────────────────
         // Parsed in full and run by the AST executor: any number of CTEs, each a SELECT or a set operation, recursive
@@ -1432,7 +1430,7 @@ public partial class SqlParser
     /// <param name="sql">The statement text.</param>
     private void ExecutePragma(string sql)
     {
-        if (SqlPragma.TryExecuteTableInfo(sql, this.tables, out var rows))
+        if (TryExecuteSchemaPragma(sql, out var rows))
         {
             _pendingQueryResults = rows;
             return;
@@ -1448,7 +1446,8 @@ public partial class SqlParser
 
         var name = end > 0 ? remainder[..end] : remainder;
         throw new NotSupportedException(
-            $"PRAGMA {name.ToUpperInvariant()} is not supported. Supported: PRAGMA table_info(name). " +
+            $"PRAGMA {name.ToUpperInvariant()} is not supported. Supported: PRAGMA table_info(name), index_list(table), " +
+            "index_info(index) and foreign_key_list(table). " +
             "For schema discovery, IMetadataProvider.GetColumns() reports primary-key, unique, default, " +
             "auto-increment and row-id information.");
     }
@@ -1636,12 +1635,6 @@ public partial class SqlParser
                 "Use 'LIMIT -1 OFFSET n' to skip rows without a row count.");
         }
 
-        // Check for sqlite_master / sqlite_schema (the alias SQLite accepts) query first
-        if (sql.Contains("sqlite_master", StringComparison.OrdinalIgnoreCase)
-            || sql.Contains("sqlite_schema", StringComparison.OrdinalIgnoreCase))
-        {
-            return ExecuteSqliteMasterQuery(sql);
-        }
 
         // information_schema metadata views — engine-level, so the embedded API, REST, WebSocket and
         // binary protocols all receive the same rows. The ordinal pre-check keeps the SELECT fast
@@ -4562,126 +4555,6 @@ public partial class SqlParser
             if (x is IComparable cx) return cx.CompareTo(y);
             return string.Compare(x.ToString(), y.ToString(), StringComparison.Ordinal);
         }
-    }
-
-    /// <summary>
-    /// ✅ NEW: Executes queries against the sqlite_master virtual table.
-    /// Returns metadata about tables, indexes, triggers, and views.
-    /// </summary>
-    private List<Dictionary<string, object>> ExecuteSqliteMasterQuery(string sql)
-    {
-        var results = new List<Dictionary<string, object>>();
-
-        // Parse WHERE clause to filter results
-        var whereIdx = sql.IndexOf("WHERE", StringComparison.OrdinalIgnoreCase);
-        string? typeFilter = null;
-        string? nameFilter = null;
-
-        if (whereIdx >= 0)
-        {
-            var whereCl = sql[whereIdx..];
-
-            // Extract type filter (e.g., type='table')
-            var typeMatch = System.Text.RegularExpressions.Regex.Match(whereCl, @"type\s*=\s*'(\w+)'", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            if (typeMatch.Success)
-                typeFilter = typeMatch.Groups[1].Value.ToLowerInvariant();
-
-            // Extract name filter (e.g., name='users')
-            var nameMatch = System.Text.RegularExpressions.Regex.Match(whereCl, @"name\s*=\s*'([^']+)'", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            if (nameMatch.Success)
-                nameFilter = nameMatch.Groups[1].Value;
-
-            // Extract LIKE filter (e.g., name LIKE 'trg_%')
-            var likeMatch = System.Text.RegularExpressions.Regex.Match(whereCl, @"name\s+LIKE\s+'([^']+)'", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            if (likeMatch.Success)
-            {
-                var pattern = likeMatch.Groups[1].Value;
-                nameFilter = pattern.Replace("%", ".*").Replace("_", ".");
-            }
-        }
-
-        // Add table entries
-        if (typeFilter is null or "table")
-        {
-            foreach (var tableName in this.tables.Keys)
-            {
-                if (nameFilter != null)
-                {
-                    var isMatch = nameFilter.Contains(".*")
-                        ? System.Text.RegularExpressions.Regex.IsMatch(tableName, nameFilter, System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1))
-                        : tableName.Equals(nameFilter, StringComparison.OrdinalIgnoreCase);
-
-                    if (!isMatch)
-                        continue;
-                }
-
-                results.Add(new Dictionary<string, object>
-                {
-                    ["type"] = "table",
-                    ["name"] = tableName,
-                    ["tbl_name"] = tableName,
-                    ["rootpage"] = 0,
-                    ["sql"] = $"CREATE TABLE {tableName} (...)"
-                });
-            }
-        }
-
-        // Add view entries (issue #570 made views catalog objects; #580 gap 4 lists them like SQLite)
-        if (typeFilter is null or "view")
-        {
-            foreach (var view in this.GetRegisteredViews())
-            {
-                if (nameFilter != null)
-                {
-                    var isMatch = nameFilter.Contains(".*")
-                        ? System.Text.RegularExpressions.Regex.IsMatch(view.Name, nameFilter, System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1))
-                        : view.Name.Equals(nameFilter, StringComparison.OrdinalIgnoreCase);
-
-                    if (!isMatch)
-                        continue;
-                }
-
-                results.Add(new Dictionary<string, object>
-                {
-                    ["type"] = "view",
-                    ["name"] = view.Name,
-                    ["tbl_name"] = view.Name,
-                    ["rootpage"] = 0,
-                    ["sql"] = view.SelectQuery
-                });
-            }
-        }
-
-        // Add trigger entries
-        if (typeFilter is null or "trigger")
-        {
-            lock (_triggerLock)
-            {
-                foreach (var trigger in _triggers.Values)
-                {
-                    if (nameFilter != null)
-                    {
-                        var isMatch = nameFilter.Contains(".*")
-                            ? System.Text.RegularExpressions.Regex.IsMatch(trigger.Name, nameFilter, System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1))
-                            : trigger.Name.Equals(nameFilter, StringComparison.OrdinalIgnoreCase);
-
-                        if (!isMatch)
-                            continue;
-                    }
-
-                    results.Add(new Dictionary<string, object>
-                    {
-                        ["type"] = "trigger",
-                        ["name"] = trigger.Name,
-                        ["tbl_name"] = trigger.TableName,
-                        ["rootpage"] = 0,
-                        ["sql"] = $"CREATE TRIGGER {trigger.Name} ..."
-                    });
-                }
-            }
-        }
-
-        return results;
     }
 
     /// <summary>

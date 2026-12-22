@@ -120,6 +120,37 @@ internal sealed class SingleFileCatalog
         this._document.TableUniques[tableName] = list;
     }
 
+    /// <summary>Gets a table's stored <c>CREATE TABLE</c> text, or null when none was recorded.</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <returns>The stored text, or <see langword="null"/>.</returns>
+    internal string? GetTableSql(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        return this._document.TableSql is { } texts && texts.TryGetValue(tableName, out var text) ? text : null;
+    }
+
+    /// <summary>Replaces a table's stored <c>CREATE TABLE</c> text; null removes the table's entry.</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="createSql">The stored text.</param>
+    internal void SetTableSql(string tableName, string? createSql)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        if (createSql is null)
+        {
+            if (this._document.TableSql is { } existing && existing.Remove(tableName) && existing.Count == 0)
+            {
+                this._document.TableSql = null;
+            }
+
+            return;
+        }
+
+        this._document.TableSql ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        this._document.TableSql[tableName] = createSql;
+    }
+
     /// <summary>Gets the last generated key value persisted for a table, if any.</summary>
     /// <param name="tableName">The table name.</param>
     internal long? GetTableAutoIncrement(string tableName)
@@ -290,6 +321,11 @@ internal sealed class SingleFileCatalog
             this._document.TableUniques = null;
         }
 
+        if (this._document.TableSql is { } texts && texts.Remove(tableName) && texts.Count == 0)
+        {
+            this._document.TableSql = null;
+        }
+
         if (this._document.TableAutoIncrement is { } counters && counters.Remove(tableName) && counters.Count == 0)
         {
             this._document.TableAutoIncrement = null;
@@ -342,6 +378,12 @@ internal sealed class SingleFileCatalog
         {
             uniques.Remove(oldName);
             uniques[newName] = constraints;
+        }
+
+        if (this._document.TableSql is { } texts && texts.TryGetValue(oldName, out var text))
+        {
+            texts.Remove(oldName);
+            texts[newName] = text;
         }
 
         if (this._document.TableAutoIncrement is { } counters && counters.TryGetValue(oldName, out var lastUsed))
@@ -504,6 +546,7 @@ internal sealed class SingleFileCatalog
             (this._document.TableGeneratedColumns?.Count ?? 0) > 0 ||
             (this._document.TableIndexes?.Count ?? 0) > 0 ||
             (this._document.TableUniques?.Count ?? 0) > 0 ||
+            (this._document.TableSql?.Count ?? 0) > 0 ||
             (this._document.TableAutoIncrement?.Count ?? 0) > 0 ||
             (this._document.TableIdentitySeeds?.Count ?? 0) > 0 ||
             (this._document.TableIdentitySteps?.Count ?? 0) > 0;

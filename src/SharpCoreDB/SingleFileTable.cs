@@ -286,6 +286,9 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     public List<string?> DefaultExpressions { get; set; } = [];
 
     /// <inheritdoc />
+    public string? CreateSql { get; set; }
+
+    /// <inheritdoc />
     public List<string?> ColumnCheckExpressions { get; set; } = [];
 
     /// <summary>

@@ -783,15 +783,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // PRAGMA table_info(tableName) — SQLite's schema probe, used by FluentMigrator ColumnExists /
         // DefaultValueExists. Answered by SqlPragma, the same implementation directory storage uses, so both
         // layouts report the same rows for the same DDL (issue #546).
-        if (SqlPragma.TryExecuteTableInfo(sql, _tables, out var pragmaRows))
+        // index_list, index_info and foreign_key_list too. sqlite_master / sqlite_schema queries (FluentMigrator's
+        // IndexExists among them) are SELECTs: the parser answers them below, as in directory storage.
+        if (GetSqlParser().TryExecuteSchemaPragma(sql, out var pragmaRows))
         {
             return pragmaRows;
-        }
-
-        // sqlite_master index queries — used by FluentMigrator IndexExists
-        if (sqlSpan.Contains("SQLITE_MASTER", StringComparison.OrdinalIgnoreCase) || sqlSpan.Contains("SQLITE_SCHEMA", StringComparison.OrdinalIgnoreCase))
-        {
-            return ExecuteSqliteMasterQuery(sql);
         }
 
         // A SELECT, or a DML statement whose rows come back through RETURNING (INSERT/UPDATE/DELETE … RETURNING): the
@@ -1355,6 +1351,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 table.RestoreIndexDefinitions(_catalog.GetTableIndexes(tableName));
                 // And the declared UNIQUE column lists: without them a reopened single-file table enforced the key of its
                 // CREATE TABLE session only, because the table directory has no slot for a UNIQUE constraint.
+                table.CreateSql = _catalog.GetTableSql(tableName);
                 var uniqueConstraints = _catalog.GetTableUniques(tableName);
                 if (uniqueConstraints.Count > 0)
                 {
@@ -1908,6 +1905,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // layout, and therefore never the 20–33 % INSERT win it buys, no matter what the caller configured. The
         // multi-file path has taken the capacity from the config all along, so this also makes the two modes agree.
         table.SetFixedWidthInlineValueBytes(_options.DatabaseConfig?.FixedWidthInlineValueBytes ?? 0);
+        table.CreateSql = SqliteSchemaText.Normalize(sql);
         _tables[tableName] = table;
 
         // Register table schema with the directory manager so it persists on disk
@@ -1944,6 +1942,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         {
             throw new InvalidOperationException($"Table {tableName} was not created.");
         }
+
+        // The generated statement is not the caller's: a CTAS table keeps no CREATE text, as in directory storage.
+        table.CreateSql = null;
+        _catalog.SetTableSql(tableName, null);
+        _catalog.Save();
 
         foreach (var row in rows)
         {
@@ -2467,6 +2470,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         _catalog.SetTableGeneratedColumns(tableName, GetGeneratedColumnExpressions(table));
         _catalog.SetTableIndexes(tableName, table.RegisteredIndexDefinitions);
         _catalog.SetTableUniques(tableName, table.UniqueConstraints);
+        _catalog.SetTableSql(tableName, table.CreateSql);
         if (table is SingleFileTable singleFileTable)
         {
             _catalog.SetTableIdentity(tableName, singleFileTable.AutoIncrementSeeds, singleFileTable.AutoIncrementSteps);
@@ -2476,6 +2480,23 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     }
 
     private void ExecuteAlterTableInternal(string sql)
+    {
+        // The table's stored CREATE TABLE text follows the statement, as SQLite's sqlite_schema.sql does. It is read
+        // before the statement runs: RENAME TO registers the table under its new name as another object.
+        var names = SqliteSchemaText.AlteredTableNames(sql);
+        var createSql = names is { } before && _tables.TryGetValue(before.Before, out var original) ? original.CreateSql : null;
+
+        ExecuteAlterTableStatement(sql);
+
+        if (names is { } after && _tables.TryGetValue(after.After, out var altered))
+        {
+            altered.CreateSql = SqliteSchemaText.ApplyAlter(createSql, sql);
+            _catalog.SetTableSql(after.After, altered.CreateSql);
+            _catalog.Save();
+        }
+    }
+
+    private void ExecuteAlterTableStatement(string sql)
     {
         // ALTER TABLE tableName RENAME TO newName — table and column names are identifiers, quoted or bare.
         var renameTo = Regex.Match(sql,
@@ -2764,140 +2785,6 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var bytes = _storageProvider.ReadBlockAsync(oldBlock).GetAwaiter().GetResult() ?? [];
         _storageProvider.WriteBlockAsync(BlockNames.Table(newTableName, suffix), bytes).GetAwaiter().GetResult();
     }
-
-    private List<Dictionary<string, object>> ExecuteSqliteMasterQuery(string sql)
-    {
-        // Mirrors SqlParser.ExecuteSqliteMasterQuery so both storage layouts answer sqlite_master / sqlite_schema
-        // with the same rows (issue #580 gap 4). Previously this single-file handler understood only
-        // "type = 'index' AND name = '…'", so any table/type-less query came back as zero rows while the directory
-        // mode listed its tables.
-        var whereIndex = sql.IndexOf("WHERE", StringComparison.OrdinalIgnoreCase);
-        string? typeFilter = null;
-        string? nameFilter = null;
-        bool nameLike = false;
-
-        if (whereIndex >= 0)
-        {
-            var whereClause = sql[whereIndex..];
-
-            var typeMatch = Regex.Match(whereClause, @"type\s*=\s*'(\w+)'", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            if (typeMatch.Success)
-            {
-                typeFilter = typeMatch.Groups[1].Value.ToLowerInvariant();
-            }
-
-            var nameMatch = Regex.Match(whereClause, @"name\s*=\s*'([^']+)'", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            if (nameMatch.Success)
-            {
-                nameFilter = nameMatch.Groups[1].Value;
-            }
-
-            var likeMatch = Regex.Match(whereClause, @"name\s+LIKE\s+'([^']+)'", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            if (likeMatch.Success)
-            {
-                nameFilter = likeMatch.Groups[1].Value.Replace("%", ".*").Replace("_", ".");
-                nameLike = true;
-            }
-        }
-
-        var results = new List<Dictionary<string, object>>();
-
-        if (typeFilter is null or "table")
-        {
-            foreach (var tableName in _tables.Keys)
-            {
-                if (!SqliteMasterNameMatches(tableName, nameFilter, nameLike))
-                {
-                    continue;
-                }
-
-                results.Add(new Dictionary<string, object>
-                {
-                    ["type"] = "table",
-                    ["name"] = tableName,
-                    ["tbl_name"] = tableName,
-                    ["rootpage"] = 0,
-                    ["sql"] = $"CREATE TABLE {tableName} (...)"
-                });
-            }
-        }
-
-        if (typeFilter is null or "view")
-        {
-            foreach (var view in GetSqlParser().GetRegisteredViews())
-            {
-                if (!SqliteMasterNameMatches(view.Name, nameFilter, nameLike))
-                {
-                    continue;
-                }
-
-                results.Add(new Dictionary<string, object>
-                {
-                    ["type"] = "view",
-                    ["name"] = view.Name,
-                    ["tbl_name"] = view.Name,
-                    ["rootpage"] = 0,
-                    ["sql"] = view.SelectQuery
-                });
-            }
-        }
-
-        // Trigger entries: this file's triggers only, as the parser's own sqlite_master answers (issue #785).
-        if (typeFilter is null or "trigger")
-        {
-            foreach (var trigger in GetSqlParser().GetRegisteredTriggers())
-            {
-                if (!SqliteMasterNameMatches(trigger.Name, nameFilter, nameLike))
-                {
-                    continue;
-                }
-
-                results.Add(new Dictionary<string, object>
-                {
-                    ["type"] = "trigger",
-                    ["name"] = trigger.Name,
-                    ["tbl_name"] = trigger.TableName,
-                    ["rootpage"] = 0,
-                    ["sql"] = $"CREATE TRIGGER {trigger.Name} ..."
-                });
-            }
-        }
-
-        if (typeFilter is "index" && nameFilter is not null && !nameLike)
-        {
-            foreach (var (tableName, table) in _tables)
-            {
-                var definition = table.RegisteredIndexDefinitions.FirstOrDefault(candidate =>
-                    candidate.Name is { } declared && declared.Equals(nameFilter, StringComparison.OrdinalIgnoreCase));
-
-                if (definition is null)
-                {
-                    continue;
-                }
-
-                results.Add(new Dictionary<string, object>
-                {
-                    ["name"] = definition.Name!,
-                    ["tbl_name"] = tableName,
-                    ["type"] = "index"
-                });
-
-                break;
-            }
-        }
-
-        return results;
-    }
-
-    /// <summary>
-    /// Matches a sqlite_master name against the parsed <c>name = '…'</c> / <c>name LIKE '…'</c> filter, where a
-    /// LIKE pattern was already translated to a regex (<c>%</c> → <c>.*</c>, <c>_</c> → <c>.</c>).
-    /// </summary>
-    private static bool SqliteMasterNameMatches(string candidate, string? filter, bool like) =>
-        filter is null
-        || (like
-            ? Regex.IsMatch(candidate, filter, RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1))
-            : candidate.Equals(filter, StringComparison.OrdinalIgnoreCase));
 
     private void ExecuteDeleteInternal(string sql)
     {
