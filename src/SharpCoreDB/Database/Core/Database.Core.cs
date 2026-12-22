@@ -670,6 +670,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
             IsNotNull = t.IsNotNull,
             DefaultValues = t.DefaultValues,
             DefaultExpressions = t.DefaultExpressions,
+            CreateSql = t.CreateSql,
             ColumnCheckExpressions = t.ColumnCheckExpressions,  // CHECK constraints: enforced after a reopen too
             GeneratedColumnExpressions = t.GeneratedColumnExpressions,
             TableCheckConstraints = t.TableCheckConstraints,

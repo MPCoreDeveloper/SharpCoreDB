@@ -1090,6 +1090,13 @@ public partial class EnhancedSqlParser
                     {
                         return true;
                     }
+
+                    // A word operator after the first operand: `name LIKE 't%'`, `a IS NULL`, `a BETWEEN 1 AND 2`. The item
+                    // was read as the bare column and the rest refused as trailing content.
+                    if (!atStart && IsWordOperator(rest))
+                    {
+                        return true;
+                    }
                 }
                 else if (c is '+' or '*' or '/' or '%' or '|' or '=' or '<' or '>' or '!' || (c == '-' && !atStart))
                 {
@@ -1109,6 +1116,10 @@ public partial class EnhancedSqlParser
         static bool IsWord(ReadOnlySpan<char> text, string word)
             => text.StartsWith(word, StringComparison.OrdinalIgnoreCase) &&
                (text.Length == word.Length || !(char.IsLetterOrDigit(text[word.Length]) || text[word.Length] == '_'));
+
+        static bool IsWordOperator(ReadOnlySpan<char> text)
+            => IsWord(text, "LIKE") || IsWord(text, "GLOB") || IsWord(text, "REGEXP") || IsWord(text, "BETWEEN") ||
+               IsWord(text, "IN") || IsWord(text, "IS") || IsWord(text, "AND") || IsWord(text, "OR") || IsWord(text, "NOT");
     }
 
     /// <summary>

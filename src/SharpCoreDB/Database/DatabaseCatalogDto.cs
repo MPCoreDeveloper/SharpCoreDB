@@ -86,6 +86,13 @@ public sealed class DatabaseCatalogDto
     public Dictionary<string, List<List<string>>>? TableUniques { get; set; }
 
     /// <summary>
+    /// Gets or sets each table's <c>CREATE TABLE</c> text as SQLite stores it (<see cref="Interfaces.ITable.CreateSql"/>),
+    /// keyed by table name. The single-file table directory has no slot for it; a file written before it was recorded
+    /// has none.
+    /// </summary>
+    public Dictionary<string, string>? TableSql { get; set; }
+
+    /// <summary>
     /// Gets or sets the key-sequence high-water mark per table (its last generated value, keyed by table name).
     /// <para>
     /// Single-file storage keeps a table's generator in memory — the table directory has no slot for it — so without this the

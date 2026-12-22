@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **SQLite's schema tables: `sqlite_master` as a real table, CREATE TABLE text, and the schema pragmas.**
+  - `sqlite_master` / `sqlite_schema` is a table of `type, name, tbl_name, rootpage, sql` rows that any SELECT reads:
+    a projection, WHERE, GROUP BY, `count(*)`, a subquery or a join. Both storages answered with a handler that read
+    only `type = '…'` and `name = '…'`, returned every column whatever the select list named, and gave
+    `CREATE TABLE t (...)` as the text; the ADO.NET provider answered every such query with `name` and `type`
+    (`'TABLE'`) alone. Indexes (the automatic `sqlite_autoindex_<table>_<n>` ones included) are listed, and
+    `count(*)` no longer answers no row.
+  - Each table keeps its CREATE TABLE text as SQLite stores it (`ITable.CreateSql`, persisted in both layouts' schema
+    metadata; additive, older databases have none and report what their columns describe). ALTER TABLE edits it as
+    SQLite does: ADD COLUMN, DROP COLUMN, RENAME COLUMN (constraints included) and RENAME TO.
+  - `PRAGMA table_info` reports what the CREATE text declares: the declared type as written (`INT`, `VARCHAR(20)`,
+    empty when none), `notnull` only for a declared NOT NULL (an `INTEGER PRIMARY KEY` reported 1), the DEFAULT as
+    written (`'x'` was `x`; `1 + 2` was `3`; `CURRENT_TIMESTAMP` was NULL), each column of a composite primary key's
+    position (directory storage reported 0), and `cid` from 0 on a table without a primary key (it started at 1).
+    A view answers with its columns and their declared types.
+  - `PRAGMA index_list`, `index_info` and `foreign_key_list` are answered with SQLite's rows and order (they were
+    refused on both storages), and so are the table-valued forms `pragma_index_list(…)`, `pragma_index_info(…)` and
+    `pragma_foreign_key_list(…)`. A table-valued pragma may take a column of another source as its argument:
+    `FROM sqlite_master m JOIN pragma_table_info(m.name) p` reads every table's columns.
+  - A select-list item with a word operator after its first operand (`name LIKE 't%'`, `a IS NULL`, `a BETWEEN 1 AND
+    2`, `a IN (…)`) is read as an expression by the AST parser; it was refused as trailing content.
+  - Tests: `SqliteSchemaIntrospectionTests` (102 SQLite 3.53 scripts on both storages, reopen after ALTER and RENAME
+    TO, ADO.NET); 179 of its 210 cases fail before this change.
 - **Dialect-profile foundation (issue #839, spec 010 Phase 2).**
   - `SqlDialectKind` (`Native`, `Sqlite`, `Postgres`, `TSql`) and `Services.DialectProfile` (`For`,
     `EnsureImplemented`, `SupportsSqliteRowIdNames`, `ImpliesSqliteIntegerAffinity`, `IsImplemented`).

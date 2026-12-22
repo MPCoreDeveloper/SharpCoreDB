@@ -155,6 +155,14 @@ public interface ITable
     List<string?> DefaultExpressions { get => []; set { /* Intentionally ignored in this implementation. */ } }
 
     /// <summary>
+    /// Gets or sets the table's <c>CREATE TABLE</c> text as SQLite stores it in <c>sqlite_schema.sql</c> (see
+    /// <see cref="Services.SqliteSchemaText.Normalize"/>), kept up to date by <c>ALTER TABLE</c>. <c>sqlite_master</c>
+    /// reports it, and <c>PRAGMA table_info</c> reads each column's declared type, NOT NULL, default text and key position
+    /// from it. Null for a table created before it was recorded, or by <c>CREATE TABLE … AS SELECT</c>.
+    /// </summary>
+    string? CreateSql { get => null; set { /* Intentionally ignored in this implementation. */ } }
+
+    /// <summary>
     /// Gets or sets per-column CHECK constraint expressions.
     /// </summary>
     List<string?> ColumnCheckExpressions { get => []; set { /* Intentionally ignored in this implementation. */ } }

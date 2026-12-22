@@ -130,6 +130,9 @@ public partial class Table : ITable, IDisposable
     /// </summary>
     public List<string?> DefaultExpressions { get; set; } = [];
 
+    /// <inheritdoc />
+    public string? CreateSql { get; set; }
+
     /// <summary>
     /// Gets or sets the CHECK constraint expressions for columns.
     /// </summary>

@@ -179,16 +179,6 @@ public sealed class SharpCoreDBCommand : DbCommand
             var db = Connection.DbInstance;
             var parameters = BuildParameterDictionary();
 
-            // 🔧 FIX: Intercept SQLite system table queries and redirect to IMetadataProvider
-            // v2: span-based check avoids a per-call ToUpperInvariant() allocation; the
-            // uppercase string is only materialized for the rare sqlite_master path.
-            var commandSpan = CommandText.AsSpan();
-            if (commandSpan.Contains("SQLITE_MASTER", StringComparison.OrdinalIgnoreCase) ||
-                commandSpan.Contains("SQLITE_SCHEMA", StringComparison.OrdinalIgnoreCase))
-            {
-                return ExecuteSystemTableQuery(CommandText.ToUpperInvariant().Trim(), behavior);
-            }
-
             List<Dictionary<string, object>> results;
             if (parameters.Count > 0)
                 results = db.ExecuteQuery(CommandText, parameters);
@@ -235,134 +225,6 @@ public sealed class SharpCoreDBCommand : DbCommand
         return span.StartsWith("INSERT", StringComparison.OrdinalIgnoreCase) ||
                span.StartsWith("UPDATE", StringComparison.OrdinalIgnoreCase) ||
                span.StartsWith("DELETE", StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>
-    /// Executes queries against SQLite system tables (sqlite_master) by redirecting to IMetadataProvider.
-    /// </summary>
-    private DbDataReader ExecuteSystemTableQuery(string commandTextUpper, CommandBehavior behavior)
-    {
-#if DEBUG
-        System.Diagnostics.Debug.WriteLine($"[ExecuteSystemTableQuery] Query: {CommandText}");
-        System.Diagnostics.Debug.WriteLine($"[ExecuteSystemTableQuery] Command (upper): {commandTextUpper}");
-#endif
-        
-        try
-        {
-            var db = Connection.DbInstance;
-            
-            // Check if this is a table list query
-            if (commandTextUpper.Contains("SELECT") && commandTextUpper.Contains("NAME"))
-            {
-#if DEBUG
-                System.Diagnostics.Debug.WriteLine($"[ExecuteSystemTableQuery] Detected table list query");
-                System.Diagnostics.Debug.WriteLine($"[ExecuteSystemTableQuery] Database type: {db.GetType().Name}");
-#endif
-
-                var tables = db.GetTables();
-
-#if DEBUG
-                System.Diagnostics.Debug.WriteLine($"[ExecuteSystemTableQuery] GetTables() returned {tables?.Count ?? 0} tables");
-#endif
-
-                var results = new List<Dictionary<string, object>>();
-
-                if (tables != null && tables.Count > 0)
-                {
-                    foreach (var table in tables)
-                    {
-#if DEBUG
-                        System.Diagnostics.Debug.WriteLine($"[ExecuteSystemTableQuery] Table: {table.Name}, Type: {table.Type}");
-#endif
-                        results.Add(new Dictionary<string, object>
-                        {
-                            ["name"] = table.Name ?? string.Empty,
-                            ["type"] = table.Type ?? "TABLE"
-                        });
-                    }
-                }
-
-#if DEBUG
-                System.Diagnostics.Debug.WriteLine($"[ExecuteSystemTableQuery] Returning {results.Count} rows");
-#endif
-
-                return new SharpCoreDBDataReader(results, behavior);
-            }
-
-            // Check if this is a column list query (pragma_table_info or similar)
-            if (commandTextUpper.Contains("PRAGMA") || commandTextUpper.Contains("TABLE_INFO"))
-            {
-                var tableName = ExtractTableNameFromPragma(CommandText);
-
-                if (!string.IsNullOrEmpty(tableName))
-                {
-                    var columns = db.GetColumns(tableName);
-
-                    var results = new List<Dictionary<string, object>>();
-                    foreach (var column in columns)
-                    {
-                        results.Add(new Dictionary<string, object>
-                        {
-                            ["cid"] = column.Ordinal,
-                            ["name"] = column.Name,
-                            ["type"] = column.DataType,
-                            ["notnull"] = !column.IsNullable ? 1 : 0,
-                            ["dflt_value"] = DBNull.Value,
-                            ["pk"] = 0
-                        });
-                    }
-
-                    return new SharpCoreDBDataReader(results, behavior);
-                }
-            }
-            
-            // Fallback: Return empty result set for unsupported system queries
-            // This is valid - don't throw an exception
-            return new SharpCoreDBDataReader([], behavior);
-        }
-        catch (Exception ex)
-        {
-            // Log the error but return empty result set instead of crashing
-            System.Diagnostics.Debug.WriteLine($"[SharpCoreDB] System table query failed: {ex.Message}");
-            return new SharpCoreDBDataReader([], behavior);
-        }
-    }
-
-    /// <summary>
-    /// Extracts table name from PRAGMA table_info() or similar queries.
-    /// </summary>
-    private static string? ExtractTableNameFromPragma(string sql)
-    {
-        try
-        {
-            // Simple regex to extract table name from PRAGMA table_info('tablename')
-            var match = System.Text.RegularExpressions.Regex.Match(
-                sql, 
-                @"table_info\s*\(\s*['""]?(\w+)['""]?\s*\)", 
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            
-            if (match.Success && match.Groups.Count > 1)
-            {
-                return match.Groups[1].Value;
-            }
-            
-            // Try to extract from SELECT * FROM pragma_table_info('tablename')
-            match = System.Text.RegularExpressions.Regex.Match(
-                sql,
-                @"pragma_table_info\s*\(\s*['""]?(\w+)['""]?\s*\)",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-            
-            if (match.Success && match.Groups.Count > 1)
-            {
-                return match.Groups[1].Value;
-            }
-        }
-        catch
-        {
-            // Ignore parsing errors
-        }
-        
-        return null;
     }
 
     /// <summary>
@@ -479,15 +341,6 @@ public sealed class SharpCoreDBCommand : DbCommand
         {
             var db = Connection.DbInstance;
             var parameters = BuildParameterDictionary();
-
-            // ? FIX: Intercept SQLite system table queries and redirect to IMetadataProvider
-            // v2: span-based check avoids a per-call ToUpperInvariant() allocation.
-            var commandSpan = CommandText.AsSpan();
-            if (commandSpan.Contains("SQLITE_MASTER", StringComparison.OrdinalIgnoreCase) ||
-                commandSpan.Contains("SQLITE_SCHEMA", StringComparison.OrdinalIgnoreCase))
-            {
-                return ExecuteSystemTableQuery(CommandText.ToUpperInvariant().Trim(), behavior);
-            }
 
             // ExecuteQuery doesn't have async version, so use Task.Run
             var results = await Task.Run(() =>
