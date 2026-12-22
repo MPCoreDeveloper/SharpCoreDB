@@ -3169,6 +3169,13 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     {
         ArgumentNullException.ThrowIfNull(columnDef);
 
+        // A column name is used once per table, case ignored, as SQLite answers "duplicate column name". Without this
+        // check the table took a second column of the same name, and every statement naming it read the first.
+        if (Columns.Contains(columnDef.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException($"Column '{columnDef.Name}' already exists in table '{Name}'");
+        }
+
         EnsureCacheLoaded();
 
         // SQLite refuses a NOT NULL column without a default on a table that already holds rows, because the
@@ -3278,7 +3285,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             this.InvalidateUniqueKeySets();
 
             // Remove from foreign keys
-            ForeignKeys.RemoveAll(fk => fk.ColumnName.Equals(columnName, StringComparison.OrdinalIgnoreCase));
+            ForeignKeys.RemoveAll(fk => fk.HasKeyColumn(columnName));
 
             // The fixed-width layout is positional: removing a column changes every record's shape.
             _fixedWidthLayout = null;
@@ -3329,8 +3336,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             }
 
             // Update foreign keys
-            foreach (var fk in ForeignKeys.Where(fk => fk.ColumnName.Equals(oldName, StringComparison.OrdinalIgnoreCase)))
-                fk.ColumnName = newName;
+            foreach (var fk in ForeignKeys)
+                fk.RenameKeyColumn(oldName, newName);
 
             // A renamed column keeps its ordinal, but the layout caches per-column metadata by name.
             _fixedWidthLayout = null;

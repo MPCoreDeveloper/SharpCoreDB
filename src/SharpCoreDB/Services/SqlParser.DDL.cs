@@ -274,7 +274,8 @@ public partial class SqlParser
                 token => token.Equals("REFERENCES", StringComparison.OrdinalIgnoreCase));
             if (referencesIndex >= 0)
             {
-                var synthetic = $"FOREIGN KEY ({colName}) " + string.Join(' ', definitionTokens[referencesIndex..]);
+                var synthetic = $"FOREIGN KEY (\"{colName.Replace("\"", "\"\"", StringComparison.Ordinal)}\") " +
+                    string.Join(' ', definitionTokens[referencesIndex..]);
                 var inlineForeignKey = ParseForeignKeyFromString(synthetic);
                 if (inlineForeignKey is not null)
                 {
@@ -336,6 +337,15 @@ public partial class SqlParser
             .Where(def => def.Trim().ToUpper().StartsWith("FOREIGN KEY"))
             .Select(def => ParseForeignKeyFromString(def.Trim()))
             .Where(fk => fk is not null));
+
+        // A key column must be a column of the table, as SQLite answers "unknown column … in foreign key definition".
+        foreach (var keyColumn in foreignKeys.SelectMany(fk => fk.KeyColumns))
+        {
+            if (!columns.Contains(keyColumn, StringComparer.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException($"unknown column \"{keyColumn}\" in foreign key definition");
+            }
+        }
 
         var rowRefColumns = columns
             .Where((_, index) => columnTypes[index] == DataType.RowRef)
@@ -1312,8 +1322,7 @@ public partial class SqlParser
             
             wal?.Log(sql);
         }
-        else if (SqlIdentifierScanner.TrySkipKeyword(alterText, alterCursor, "ADD", out int afterAdd)
-            && SqlIdentifierScanner.TrySkipKeyword(alterText, afterAdd, "COLUMN", out int afterAddColumn))
+        else if (TryReadAddColumn(alterText, alterCursor, out int afterAddColumn))
         {
             // Parse the column definition from SQL — the raw rest of the statement, so a quoted column name keeps its
             // spaces and its quoting for ParseColumnDefinitionFromSql to read as one token.
@@ -1541,16 +1550,15 @@ public partial class SqlParser
             throw new InvalidOperationException("Invalid column definition");
         }
 
+        // The type is optional, as in CREATE TABLE: `ADD c` or `ADD c DEFAULT 0` gives a column with no declared type
+        // (BLOB affinity). The constraints start after the type, or at the first word when there is none.
         var parts = definition[afterName..].Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length < 1)
-        {
-            throw new InvalidOperationException("Invalid column definition");
-        }
+        bool hasType = parts.Length > 0 && !AddedColumnConstraintWords.Contains(parts[0]);
 
         var column = new ColumnDefinition
         {
             Name = columnName,
-            DataType = parts[0]
+            DataType = hasType ? parts[0] : string.Empty
         };
 
         // `ALTER TABLE … ADD COLUMN id INTEGER GENERATED ALWAYS AS IDENTITY` — the added column is a generated key.
@@ -1562,7 +1570,7 @@ public partial class SqlParser
         }
 
         // Parse constraints
-        int i = 1;
+        int i = hasType ? 1 : 0;
         while (i < parts.Length)
         {
             var constraint = parts[i].ToUpperInvariant();
@@ -1680,50 +1688,82 @@ public partial class SqlParser
         return valueStr;
     }
 
+    /// <summary>The words that start a column constraint, so a definition that starts with one declares no type.</summary>
+    private static readonly System.Collections.Frozen.FrozenSet<string> AddedColumnConstraintWords =
+        System.Collections.Frozen.FrozenSet.Create(
+            StringComparer.OrdinalIgnoreCase,
+            "PRIMARY", "NOT", "NULL", "DEFAULT", "UNIQUE", "CHECK", "REFERENCES", "COLLATE", "CONSTRAINT", "GENERATED", "AS");
+
+    /// <summary>The words that open a table constraint after <c>ALTER TABLE t ADD</c>.</summary>
+    private static readonly string[] AddedConstraintKeywords = ["CONSTRAINT", "CHECK", "PRIMARY", "UNIQUE", "FOREIGN"];
+
+    /// <summary>
+    /// Reads <c>ADD [COLUMN]</c> of an <c>ALTER TABLE</c> and reports where the column definition starts. COLUMN is
+    /// optional, as SQLite and PostgreSQL have it (<c>ALTER TABLE t ADD c INTEGER</c>); an ADD followed by a table
+    /// constraint keyword is left for the constraint branch.
+    /// </summary>
+    /// <param name="text">The ALTER statement text.</param>
+    /// <param name="index">The index just past the table name.</param>
+    /// <param name="definitionStart">The index the column definition starts at.</param>
+    /// <returns><c>true</c> when the statement adds a column.</returns>
+    private static bool TryReadAddColumn(ReadOnlySpan<char> text, int index, out int definitionStart)
+    {
+        definitionStart = 0;
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, index, "ADD", out int afterAdd))
+        {
+            return false;
+        }
+
+        if (SqlIdentifierScanner.TrySkipKeyword(text, afterAdd, "COLUMN", out definitionStart))
+        {
+            return true;
+        }
+
+        if (!SqlIdentifierScanner.TryReadIdentifier(text, afterAdd, out int nameStart, out int nameEnd))
+        {
+            return false;
+        }
+
+        // The token is compared whole, so `ADD CHECK(a > 0)` with no space before the parenthesis is still a constraint.
+        var token = text[nameStart..nameEnd];
+        foreach (var keyword in AddedConstraintKeywords)
+        {
+            if (token.Equals(keyword, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        definitionStart = afterAdd;
+        return true;
+    }
+
     /// <summary>
     /// Parses a foreign key constraint from a string definition.
     /// Used for CREATE TABLE parsing.
     /// </summary>
     private static ForeignKeyConstraint ParseForeignKeyFromString(string fkDef)
     {
-        // Expected format: FOREIGN KEY (column_name) REFERENCES table_name(column_name) [ON DELETE action] [ON UPDATE action]
-        // The minimum is five tokens — FOREIGN KEY (col) REFERENCES table(col) — so the previous `< 6` guard rejected
-        // every foreign key written without trailing ON clauses.
-        var parts = fkDef.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length < 5 || !parts[0].ToUpper().Equals("FOREIGN") || !parts[1].ToUpper().Equals("KEY"))
+        // Expected format: FOREIGN KEY (col [, col…]) REFERENCES table(col [, col…]) [ON DELETE action] [ON UPDATE action]
+        // The column lists are read token by token (SqlForeignKeyClause), so a composite key — FOREIGN KEY (x, y)
+        // REFERENCES p(a, b) — is read; the whitespace split this replaces took `(x,` for the column list and refused it.
+        if (!SqlForeignKeyClause.TryReadTableConstraint(
+                fkDef, out var columns, out var referencedTable, out var referencedColumns, out int clauseEnd))
         {
             throw new InvalidOperationException($"Invalid FOREIGN KEY definition: {fkDef}");
         }
 
-        // Extract column name from (column_name)
-        var columnPart = parts[2];
-        if (!columnPart.StartsWith('(') || !columnPart.EndsWith(')'))
+        if (referencedColumns.Count == 0)
         {
-            throw new InvalidOperationException($"Invalid FOREIGN KEY column reference: {columnPart}");
+            throw new InvalidOperationException($"Invalid REFERENCES format: {fkDef}");
         }
-        var columnName = UnquoteIdentifier(columnPart.Trim('(', ')'));
-
-        // Extract referenced table and column
-        var referencesIdx = Array.FindIndex(parts, p => p.ToUpper().Equals("REFERENCES"));
-        if (referencesIdx < 0 || referencesIdx + 1 >= parts.Length)
-        {
-            throw new InvalidOperationException($"Missing REFERENCES clause in FOREIGN KEY: {fkDef}");
-        }
-
-        var refTableAndCol = parts[referencesIdx + 1];
-        var parenIdx = refTableAndCol.IndexOf('(');
-        if (parenIdx < 0 || !refTableAndCol.EndsWith(')'))
-        {
-            throw new InvalidOperationException($"Invalid REFERENCES format: {refTableAndCol}");
-        }
-        var referencedTable = UnquoteIdentifier(refTableAndCol.Substring(0, parenIdx));
-        var referencedColumn = UnquoteIdentifier(refTableAndCol.Substring(parenIdx + 1, refTableAndCol.Length - parenIdx - 2));
 
         // Parse ON DELETE and ON UPDATE actions
         var onDelete = FkAction.Restrict; // Default
         var onUpdate = FkAction.Restrict; // Default
 
-        for (int i = referencesIdx + 2; i < parts.Length; i++)
+        var parts = fkDef[clauseEnd..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < parts.Length; i++)
         {
             if (parts[i].ToUpper().Equals("ON") && i + 2 < parts.Length)
             {
@@ -1749,14 +1789,14 @@ public partial class SqlParser
             }
         }
 
-        return new ForeignKeyConstraint
+        var foreignKey = new ForeignKeyConstraint
         {
-            ColumnName = columnName,
             ReferencedTable = referencedTable,
-            ReferencedColumn = referencedColumn,
             OnDelete = onDelete,
             OnUpdate = onUpdate
         };
+        foreignKey.SetColumns(columns, referencedColumns);
+        return foreignKey;
     }
 
     /// <summary>

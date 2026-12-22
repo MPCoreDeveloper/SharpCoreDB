@@ -518,8 +518,9 @@ public partial class Table : ITable, IDisposable
     {
         ArgumentNullException.ThrowIfNull(columnDef);
 
-        // Validate column name doesn't exist
-        if (Columns.Contains(columnDef.Name))
+        // Validate column name doesn't exist. Column names are case-insensitive, as in SQLite: `ADD COLUMN B` on a
+        // table with `b` is a duplicate.
+        if (Columns.Contains(columnDef.Name, StringComparer.OrdinalIgnoreCase))
         {
             throw new ArgumentException($"Column '{columnDef.Name}' already exists in table '{Name}'");
         }
@@ -603,7 +604,7 @@ public partial class Table : ITable, IDisposable
         _columnIndexCache = null;
 
         UniqueConstraints.RemoveAll(uc => uc.Any(c => c.Equals(columnName, StringComparison.OrdinalIgnoreCase)));
-        ForeignKeys.RemoveAll(fk => fk.ColumnName.Equals(columnName, StringComparison.OrdinalIgnoreCase));
+        ForeignKeys.RemoveAll(fk => fk.HasKeyColumn(columnName));
     }
 
     /// <summary>

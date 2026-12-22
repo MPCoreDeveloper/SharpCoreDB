@@ -414,7 +414,7 @@ public sealed class DatabaseController(
         Columns = [.. constraint.Columns],
         Expression = constraint.Expression,
         ReferencedTable = constraint.ReferencedTable,
-        ReferencedColumns = string.IsNullOrWhiteSpace(constraint.ReferencedColumn) ? [] : [constraint.ReferencedColumn],
+        ReferencedColumns = [.. constraint.ReferencedColumns.Where(column => !string.IsNullOrWhiteSpace(column))],
         ReferencedConstraint = constraint.ReferencedConstraint,
         OnUpdate = constraint.OnUpdate,
         OnDelete = constraint.OnDelete,

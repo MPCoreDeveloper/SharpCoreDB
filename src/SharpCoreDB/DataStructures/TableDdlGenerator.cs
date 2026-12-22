@@ -251,9 +251,9 @@ public static class TableDdlGenerator
             builder.Append("    FOREIGN KEY (").Append(JoinIdentifiers(foreignKey.Columns)).Append(") REFERENCES ")
                 .Append(QuoteIdentifier(foreignKey.ReferencedTable!));
 
-            if (!string.IsNullOrWhiteSpace(foreignKey.ReferencedColumn))
+            if (foreignKey.ReferencedColumns.Count > 0 && !string.IsNullOrWhiteSpace(foreignKey.ReferencedColumns[0]))
             {
-                builder.Append('(').Append(QuoteIdentifier(foreignKey.ReferencedColumn)).Append(')');
+                builder.Append('(').Append(JoinIdentifiers(foreignKey.ReferencedColumns)).Append(')');
             }
 
             if (ToSqlAction(foreignKey.OnDelete) is { } onDelete)

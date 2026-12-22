@@ -31,11 +31,6 @@ public partial class Table
     /// </summary>
     private bool? _isBenchmarkSchema;
 
-    /// <summary>Cache of per-column byte offsets in a serialized row (schema-keyed, WP11).</summary>
-    private int[]? _cachedColumnOffsets;
-
-    /// <summary>Schema signature the <see cref="_cachedColumnOffsets"/> cache was built for.</summary>
-    private string? _cachedColumnOffsetsSig;
     
     /// <summary>
     /// ✅ PHASE 4: Detects if the table uses a common benchmark schema.
@@ -103,46 +98,7 @@ public partial class Table
     
     #endregion
 
-    #region WP11: In-place field overwrite with cached fixed column offsets
-
-    /// <summary>
-    /// Gets the cached per-column byte offsets of a serialized row. An offset is -1 when the
-    /// column (or any preceding column) has a variable encoded size (string/blob), because its
-    /// position then depends on runtime data and cannot be resolved from the schema alone.
-    /// </summary>
-    private int[] GetColumnOffsetsCached()
-    {
-        var sig = GetSchemaSignature();
-        if (_cachedColumnOffsets != null && _cachedColumnOffsetsSig == sig)
-            return _cachedColumnOffsets;
-
-        var offsets = new int[Columns.Count];
-        int offset = 0;
-        bool unstable = false;
-        for (int i = 0; i < Columns.Count; i++)
-        {
-            if (unstable)
-            {
-                offsets[i] = -1;
-                continue;
-            }
-
-            offsets[i] = offset;
-            int size = GetFixedEncodedSize(ColumnTypes[i]);
-            if (size < 0)
-            {
-                unstable = true; // variable-length column: following offsets are runtime-only
-            }
-            else
-            {
-                offset += size;
-            }
-        }
-
-        _cachedColumnOffsets = offsets;
-        _cachedColumnOffsetsSig = sig;
-        return offsets;
-    }
+    #region WP11: In-place field overwrite
 
     /// <summary>
     /// Fixed encoded size of a column (1 null flag + payload), or -1 for variable-length types.
@@ -223,14 +179,13 @@ public partial class Table
         if (existingRow == null || existingRow.Length == 0 || updates.Count == 0)
             return null;
 
-        var offsets = GetColumnOffsetsCached();
         var columnIndexCache = GetColumnIndexCache();
 
-        // When an updated column's static offset is -1 (a variable-length column precedes it),
-        // resolve the runtime offsets by walking the encoded fields of the existing row. This
-        // makes in-place patching work for schemas with leading variable-length columns (e.g.
-        // updating a fixed-size column in a row whose first column is TEXT).
-        offsets = TryResolveRuntimeOffsets(existingRow, updates, offsets, columnIndexCache);
+        // The offsets are read from the row itself, never from the schema: a NULL is one byte (its flag) whatever
+        // the column's type, so a NULL in any earlier column — fixed-size ones included — moves every later field.
+        // Offsets computed from the schema put a field after a NULL INTEGER four bytes too far, and the patch wrote
+        // over the next column (UPDATE t SET x = NULL, y = 6 read y back as 16777216).
+        var offsets = ComputeActualColumnOffsets(existingRow);
         if (offsets is null)
         {
             return null;
@@ -260,41 +215,6 @@ public partial class Table
         return result;
     }
 
-    private int[]? TryResolveRuntimeOffsets(
-        byte[] existingRow, UpdateSet updates, int[] offsets, Dictionary<string, int> columnIndexCache)
-    {
-        bool needsRuntimeOffsets = false;
-        foreach (var (column, _) in updates)
-        {
-            if (columnIndexCache.TryGetValue(column, out int ci) && ci >= 0 && ci < offsets.Length && offsets[ci] < 0)
-            {
-                needsRuntimeOffsets = true;
-                break;
-            }
-        }
-
-        if (!needsRuntimeOffsets)
-        {
-            return offsets;
-        }
-
-        var runtime = new int[Columns.Count];
-        int off = 0;
-        for (int i = 0; i < Columns.Count && off < existingRow.Length; i++)
-        {
-            runtime[i] = off;
-            int size = ReadColumnEncodedSize(existingRow.AsSpan(), off, ColumnTypes[i]);
-            if (size <= 0)
-            {
-                return null;
-            }
-
-            off += size;
-        }
-
-        return off == existingRow.Length ? runtime : null;
-    }
-
     private bool AllUpdatedColumnsFit(
         UpdateSet updates, Dictionary<string, int> columnIndexCache, int[] offsets, byte[] existingRow)
     {
@@ -312,11 +232,11 @@ public partial class Table
             if (newSize > oldSize)
                 return false; // would overflow the field
 
-            // A variable-length field before the last column changes the byte position of
-            // every following column; overwriting it in place is only safe when its encoding
-            // keeps the exact same size. Fixed-size fields never change size, and the last
-            // column has no followers to shift.
-            if (GetFixedEncodedSize(ColumnTypes[colIdx]) < 0 && colIdx < Columns.Count - 1 && newSize != oldSize)
+            // A field before the last column that changes its encoded size moves every following
+            // column, so it is only overwritten in place when its size stays the same. That holds for
+            // fixed-size columns too: a NULL is one byte, so setting an INTEGER to NULL (5 bytes to 1)
+            // or a NULL to a value changes the size. The last column has no followers to shift.
+            if (colIdx < Columns.Count - 1 && newSize != oldSize)
                 return false;
         }
 
@@ -352,11 +272,11 @@ public partial class Table
 
     /// <summary>
     /// Fixed-width layout step 1: computes the actual per-column byte offsets in an existing
-    /// serialized row by walking the length-prefixed record (fixed-size columns contribute their
-    /// fixed encoded size; variable-length columns contribute 1 null flag + 4-byte length +
-    /// payload). Unlike <see cref="GetColumnOffsetsCached"/>, this resolves offsets AFTER a
-    /// variable-length column, so e.g. <c>score</c> in <c>(name TEXT, email TEXT, age INT, score REAL)</c>
-    /// can be patched in place even though its schema-level offset is "unstable". Returns null
+    /// serialized row by walking the length-prefixed record (a NULL contributes its 1-byte flag
+    /// whatever the type; fixed-size columns contribute their fixed encoded size; variable-length
+    /// columns contribute 1 null flag + 4-byte length + payload). Offsets read from the row stay
+    /// right after a variable-length column or a NULL, so e.g. <c>score</c> in
+    /// <c>(name TEXT, email TEXT, age INT, score REAL)</c> can be patched in place. Returns null
     /// when the record is corrupt / out of bounds — callers must fall back to full serialization.
     /// The returned array is the thread's scratch buffer: valid until the next call on this thread.
     /// </summary>
@@ -375,6 +295,13 @@ public partial class Table
 
             offsets[i] = offset;
 
+            // A NULL is its flag byte alone, for every type: a NULL INTEGER takes 1 byte, not 5.
+            if (row[offset] == 0)
+            {
+                offset += 1;
+                continue;
+            }
+
             int fixedSize = GetFixedEncodedSize(ColumnTypes[i]);
             if (fixedSize >= 0)
             {
@@ -382,12 +309,7 @@ public partial class Table
                 continue;
             }
 
-            // Variable-length: 1 null flag (+ 4-byte length + payload when not null).
-            if (row[offset] == 0)
-            {
-                offset += 1;
-                continue;
-            }
+            // Variable-length: 1 null flag + 4-byte length + payload.
 
             if (offset + 5 > row.Length)
                 return null;
@@ -450,11 +372,9 @@ public partial class Table
             if (newSize > oldSize)
                 return null;
 
-            // A variable-length field before the last column changes the byte position of every
-            // following column; overwriting it in place is only safe when its encoding keeps the
-            // exact same size. Fixed-size fields never change size, and the last column has no
-            // followers to shift.
-            if (GetFixedEncodedSize(ColumnTypes[colIdx]) < 0 && colIdx < Columns.Count - 1 && newSize != oldSize)
+            // A field before the last column that changes its encoded size moves every following
+            // column (a NULL is one byte whatever the type, so this includes fixed-size columns).
+            if (colIdx < Columns.Count - 1 && newSize != oldSize)
                 return null;
         }
 

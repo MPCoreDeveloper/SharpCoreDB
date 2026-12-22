@@ -1359,6 +1359,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                     table.InvalidateUniqueKeySets();
                 }
 
+                // And the foreign keys, which the table directory has no slot for either: a reopened table enforced none.
+                var foreignKeys = _catalog.GetTableForeignKeys(tableName);
+                if (foreignKeys.Count > 0)
+                {
+                    table.ForeignKeys = [.. foreignKeys];
+                }
+
                 table.ApplyIdentityOptions(
                     _catalog.GetTableIdentitySeeds(tableName),
                     _catalog.GetTableIdentitySteps(tableName));
@@ -1689,16 +1696,22 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             // Handle table-level FOREIGN KEY
             if (upper.StartsWith("FOREIGN KEY"))
             {
-                var fkMatch = Regex.Match(trimmed, @"FOREIGN\s+KEY\s*\(\s*[""'`\[]?(\w+)[""'`\]]?\s*\)\s+REFERENCES\s+[""'`\[]?(\w+)[""'`\]]?\s*\(\s*[""'`\[]?(\w+)[""'`\]]?\s*\)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-                if (fkMatch.Success)
+                // The shared reader takes every column of a composite key (FOREIGN KEY (x, y) REFERENCES p (a, b)); the
+                // regex this replaces matched one bare name per list, so a composite key was dropped without an error.
+                if (SqlForeignKeyClause.TryReadTableConstraint(
+                        trimmed, out var keyColumns, out var referencedTable, out var referencedColumns, out _) &&
+                    referencedColumns.Count > 0)
                 {
-                    var tableForeignKey = new ForeignKeyConstraint
+                    foreach (var keyColumn in keyColumns)
                     {
-                        ColumnName = fkMatch.Groups[1].Value,
-                        ReferencedTable = fkMatch.Groups[2].Value,
-                        ReferencedColumn = fkMatch.Groups[3].Value
-                    };
+                        if (!columns.Contains(keyColumn, StringComparer.OrdinalIgnoreCase))
+                        {
+                            throw new InvalidOperationException($"unknown column \"{keyColumn}\" in foreign key definition");
+                        }
+                    }
 
+                    var tableForeignKey = new ForeignKeyConstraint { ReferencedTable = referencedTable };
+                    tableForeignKey.SetColumns(keyColumns, referencedColumns);
                     ApplyReferentialActions(trimmed, tableForeignKey);
                     foreignKeys.Add(tableForeignKey);
                 }
@@ -1744,17 +1757,24 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 continue;
             }
 
-            var parts = trimmed.Split([' ', '\n', '\r', '\t'], StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length == 0)
+            // The column name is one identifier token, read as directory storage reads it: a quoted name may hold a
+            // space or a doubled quote ("a b", "a""b", [a b], `a b`). The whitespace split this replaces cut "a b" at
+            // its space, so the table got a column called `"a` and every statement that named the column missed it.
+            if (!SqlIdentifierScanner.TryReadIdentifier(trimmed, 0, out int nameStart, out int nameEnd))
                 continue;
 
-            // ✅ Strip surrounding quotes from column names (e.g. "Version" → Version)
-            var colName = parts[0].Trim('"', '`', '[', ']', '\'');
+            var colName = SqlIdentifierScanner.IdentifierText(trimmed.AsSpan(nameStart, nameEnd - nameStart)).Trim('\'');
+            var definition = trimmed[nameEnd..];
+            var parts = definition.Split([' ', '\n', '\r', '\t'], StringSplitOptions.RemoveEmptyEntries);
+
+            // The constraint words are read from the definition after the name, so a column called `unique_id` or
+            // "not null" is not taken for a UNIQUE or NOT NULL column.
+            upper = definition.ToUpperInvariant();
 
             // A column may have no type (`CREATE TABLE t(x)`, `x PRIMARY KEY`, `x DEFAULT 5`): SQLite gives it BLOB
             // affinity, as the directory storage does. A definition of one word used to be skipped, so the table was
             // created without the column, and a constraint word was read as the type.
-            var typeStr = parts.Length >= 2 && !IsColumnConstraintWord(parts[1]) ? parts[1].ToUpperInvariant() : string.Empty;
+            var typeStr = parts.Length >= 1 && !IsColumnConstraintWord(parts[0]) ? parts[0].ToUpperInvariant() : string.Empty;
 
             columns.Add(colName);
 
@@ -1786,15 +1806,23 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             var fkIndex = upper.IndexOf("REFERENCES", StringComparison.OrdinalIgnoreCase);
             if (fkIndex >= 0)
             {
-                var fkPart = trimmed.Substring(fkIndex);
-                var fkMatch = Regex.Match(fkPart, @"REFERENCES\s+[""'`\[]?(\w+)[""'`\]]?\s*\(\s*[""'`\[]?(\w+)[""'`\]]?\s*\)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-                if (fkMatch.Success)
+                var fkPart = definition.Substring(fkIndex);
+                if (SqlForeignKeyClause.TryReadReferences(fkPart, 0, out var referencedTable, out var referencedColumns, out _) &&
+                    referencedColumns.Count > 0)
                 {
+                    // A column-level key is one column, so it references one column (SQLite: "foreign key on x should
+                    // reference only one column of table p").
+                    if (referencedColumns.Count != 1)
+                    {
+                        throw new InvalidOperationException(
+                            $"foreign key on {colName} should reference only one column of table {referencedTable}");
+                    }
+
                     var columnForeignKey = new ForeignKeyConstraint
                     {
                         ColumnName = colName,
-                        ReferencedTable = fkMatch.Groups[1].Value,
-                        ReferencedColumn = fkMatch.Groups[2].Value
+                        ReferencedTable = referencedTable,
+                        ReferencedColumn = referencedColumns[0]
                     };
 
                     ApplyReferentialActions(trimmed, columnForeignKey);
@@ -2360,6 +2388,25 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         if (_tables.TryGetValue(tableName, out var table))
         {
+            // A table another table's foreign key references is not dropped, as directory storage answers; without this
+            // check single-file storage dropped it and left the child's key pointing at a table that no longer exists.
+            foreach (var (otherName, other) in _tables)
+            {
+                if (otherName.Equals(tableName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var reference = other.ForeignKeys.FirstOrDefault(
+                    fk => fk.ReferencedTable.Equals(tableName, StringComparison.OrdinalIgnoreCase));
+                if (reference is not null)
+                {
+                    throw new InvalidOperationException(
+                        $"Cannot drop table '{tableName}' because it is referenced by foreign key in table '{otherName}' " +
+                        $"(column '{string.Join(", ", reference.KeyColumns)}')");
+                }
+            }
+
             if (table is SingleFileTable sft)
             {
                 sft.FlushCache(); // Ensure pending data is flushed before removal
@@ -2471,6 +2518,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         _catalog.SetTableIndexes(tableName, table.RegisteredIndexDefinitions);
         _catalog.SetTableUniques(tableName, table.UniqueConstraints);
         _catalog.SetTableSql(tableName, table.CreateSql);
+        _catalog.SetTableForeignKeys(tableName, table.ForeignKeys);
         if (table is SingleFileTable singleFileTable)
         {
             _catalog.SetTableIdentity(tableName, singleFileTable.AutoIncrementSeeds, singleFileTable.AutoIncrementSteps);
@@ -2678,12 +2726,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         }
 
         var name = UnquoteSingleFileIdentifier(trimmed[nameStart..nameEnd]);
+        // The type is optional, as in CREATE TABLE: `ADD c` gives a column with no declared type (BLOB affinity).
         var tokens = trimmed[nameEnd..].Trim().Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-        if (tokens.Length < 1)
-        {
-            throw new InvalidOperationException(
-                $"ALTER TABLE … ADD COLUMN needs a name and a type: {definition}");
-        }
+        var declaredType = tokens.Length > 0 && !IsColumnConstraintWord(tokens[0]) ? tokens[0] : string.Empty;
 
         var upper = trimmed.ToUpperInvariant();
         SqlDefaultClause.TryRead(trimmed, out var defaultValue, out var defaultExpression);
@@ -2691,7 +2736,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         return new ColumnDefinition
         {
             Name = name,
-            DataType = SqlTypeAffinity.Resolve(tokens[0], useSqliteIntegerAffinity: false).ToString(),
+            DataType = SqlTypeAffinity.Resolve(declaredType, useSqliteIntegerAffinity: false).ToString(),
             IsAutoIncrement = upper.Contains("AUTO", StringComparison.Ordinal) || SqlIdentityClause.IsIdentity(
                 trimmed,
                 allowTsqlIdentity: Services.DialectContext.Effective(_options.DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql),

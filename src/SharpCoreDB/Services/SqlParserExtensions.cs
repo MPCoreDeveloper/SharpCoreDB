@@ -265,7 +265,7 @@ public static class SqlParserExtensions
         {
             var fk = table.ForeignKeys[i];
 
-            Console.WriteLine($"  {i}: {fk.ColumnName} -> {fk.ReferencedTable}({fk.ReferencedColumn})");
+            Console.WriteLine($"  {i}: {string.Join(", ", fk.KeyColumns)} -> {fk.ReferencedTable}({string.Join(", ", fk.ReferencedKeyColumns)})");
             Console.WriteLine($"     ON UPDATE {fk.OnUpdate}, ON DELETE {fk.OnDelete}");
         }
     }

@@ -151,6 +151,46 @@ internal sealed class SingleFileCatalog
         this._document.TableSql[tableName] = createSql;
     }
 
+    /// <summary>Gets a table's declared foreign keys.</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <returns>The foreign keys, in declaration order; empty when the table declares none.</returns>
+    internal IReadOnlyList<SharpCoreDB.DataStructures.ForeignKeyConstraint> GetTableForeignKeys(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        return this._document.TableForeignKeys is { } foreignKeys && foreignKeys.TryGetValue(tableName, out var declared)
+            ? declared
+            : [];
+    }
+
+    /// <summary>Replaces a table's declared foreign keys.</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="foreignKeys">The foreign keys; empty removes the table's entry.</param>
+    internal void SetTableForeignKeys(
+        string tableName, IEnumerable<SharpCoreDB.DataStructures.ForeignKeyConstraint> foreignKeys)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+        ArgumentNullException.ThrowIfNull(foreignKeys);
+
+        List<SharpCoreDB.DataStructures.ForeignKeyConstraint> list = [.. foreignKeys];
+
+        if (list.Count == 0)
+        {
+            if (this._document.TableForeignKeys is { } existing &&
+                existing.Remove(tableName) &&
+                existing.Count == 0)
+            {
+                this._document.TableForeignKeys = null;
+            }
+
+            return;
+        }
+
+        this._document.TableForeignKeys ??= new Dictionary<string, List<SharpCoreDB.DataStructures.ForeignKeyConstraint>>(
+            StringComparer.OrdinalIgnoreCase);
+        this._document.TableForeignKeys[tableName] = list;
+    }
+
     /// <summary>Gets the last generated key value persisted for a table, if any.</summary>
     /// <param name="tableName">The table name.</param>
     internal long? GetTableAutoIncrement(string tableName)
@@ -340,6 +380,11 @@ internal sealed class SingleFileCatalog
         {
             this._document.TableIdentitySteps = null;
         }
+
+        if (this._document.TableForeignKeys is { } foreignKeys && foreignKeys.Remove(tableName) && foreignKeys.Count == 0)
+        {
+            this._document.TableForeignKeys = null;
+        }
     }
 
     /// <summary>Re-keys a table's entry, as <c>ALTER TABLE … RENAME TO</c> does.</summary>
@@ -402,6 +447,12 @@ internal sealed class SingleFileCatalog
         {
             steps.Remove(oldName);
             steps[newName] = stepValues;
+        }
+
+        if (this._document.TableForeignKeys is { } foreignKeys && foreignKeys.TryGetValue(oldName, out var declared))
+        {
+            foreignKeys.Remove(oldName);
+            foreignKeys[newName] = declared;
         }
     }
 
@@ -549,7 +600,8 @@ internal sealed class SingleFileCatalog
             (this._document.TableSql?.Count ?? 0) > 0 ||
             (this._document.TableAutoIncrement?.Count ?? 0) > 0 ||
             (this._document.TableIdentitySeeds?.Count ?? 0) > 0 ||
-            (this._document.TableIdentitySteps?.Count ?? 0) > 0;
+            (this._document.TableIdentitySteps?.Count ?? 0) > 0 ||
+            (this._document.TableForeignKeys?.Count ?? 0) > 0;
 
         if (!hasContent)
         {
