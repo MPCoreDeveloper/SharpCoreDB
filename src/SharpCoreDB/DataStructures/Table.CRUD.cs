@@ -6319,7 +6319,10 @@ public partial class Table
             if (uniqueConstraint.Count <= 1)
                 continue;
 
-            if (restrictToTarget && !uniqueConstraint.SequenceEqual(targetedColumns, StringComparer.OrdinalIgnoreCase))
+            // The same columns in any order, as SQLite matches a target: ON CONFLICT (b, a) names UNIQUE (a, b).
+            if (restrictToTarget &&
+                (uniqueConstraint.Count != targetedColumns.Count ||
+                 !uniqueConstraint.TrueForAll(column => targetedColumns.Contains(column, StringComparer.OrdinalIgnoreCase))))
                 continue;
 
             if (!TryFindCompositeUniqueConflict(row, uniqueConstraint, primaryKeyColumn, currentPrimaryKeyValue, out conflictingPrimaryKey))
@@ -6485,10 +6488,20 @@ public partial class Table
             // Serialize updated row (WP13: exact-size allocation, no pool + copy)
             var rowData = SerializeRowExact(row);
 
+            // An update may change the key itself (ON CONFLICT … DO UPDATE SET id = …): the row is then filed under its
+            // new key. It was filed under the old one, so the row could no longer be found and read as deleted.
+            var newPkStr = row[this.Columns[this.PrimaryKeyIndex]]?.ToString() ?? string.Empty;
+            bool keyChanged = !string.Equals(newPkStr, pkStr, StringComparison.Ordinal);
+
             if (StorageMode == StorageMode.Columnar)
             {
                 long newPosition = engine.Insert(Name, rowData);
-                this.Index.Insert(pkStr, newPosition);
+                if (keyChanged)
+                {
+                    this.Index.Delete(pkStr);
+                }
+
+                this.Index.Insert(newPkStr, newPosition);
 
                 foreach (var kvp in this.hashIndexes)
                 {
@@ -6507,11 +6520,16 @@ public partial class Table
                 {
                     // Record was relocated to another page: re-point the PK index and
                     // rebuild hash indexes lazily.
-                    var newPkVal = row[this.Columns[this.PrimaryKeyIndex]]?.ToString() ?? string.Empty;
-                    RepointIndexesAfterRelocation(storagePosition, newPosition, pkStr, newPkVal);
+                    RepointIndexesAfterRelocation(storagePosition, newPosition, pkStr, newPkStr);
                 }
                 else
                 {
+                    if (keyChanged)
+                    {
+                        this.Index.Delete(pkStr);
+                        this.Index.Insert(newPkStr, storagePosition);
+                    }
+
                     foreach (var kvp in this.hashIndexes)
                     {
                         if (oldHashKeys != null && oldHashKeys.TryGetValue(kvp.Key, out var oldKey))

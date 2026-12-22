@@ -2286,20 +2286,9 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             return true;
         }
 
-        if (columnNames.Count != targets.Count)
-        {
-            return false;
-        }
-
-        for (int i = 0; i < columnNames.Count; i++)
-        {
-            if (!columnNames[i].Equals(targets[i], StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-        }
-
-        return true;
+        // The same columns in any order, as SQLite matches a target: ON CONFLICT (b, a) names PRIMARY KEY (a, b).
+        return columnNames.Count == targets.Count &&
+            columnNames.All(column => targets.Contains(column, StringComparer.OrdinalIgnoreCase));
     }
 
     /// <summary>

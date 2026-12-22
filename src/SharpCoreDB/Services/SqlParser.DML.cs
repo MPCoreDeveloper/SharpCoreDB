@@ -298,6 +298,7 @@ public partial class SqlParser
         RewriteInTable(ref sql, ref parts);
         RewritePostfixNullTests(ref sql, ref parts);
         RewriteDoubledQuoteNames(ref sql, ref parts);
+        ExpandViewReferences(ref sql, ref parts);
         RewriteSchemaSources(ref sql, ref parts, null);
         ResolveRowIdNames(ref sql, ref parts);
         _readsHiddenColumns = MentionsHiddenColumn(sql);
@@ -566,6 +567,7 @@ public partial class SqlParser
         // (SqlParser.PostfixNull), as in SQLite.
         RewritePostfixNullTests(ref sql, ref parts);
         RewriteDoubledQuoteNames(ref sql, ref parts);
+        ExpandViewReferences(ref sql, ref parts);
         ResolveRowIdNames(ref sql, ref parts);
         _readsHiddenColumns = MentionsHiddenColumn(sql);
         ResolveWhereAliases(ref sql, ref parts);
@@ -728,7 +730,7 @@ public partial class SqlParser
 
         var tableName = SqlIdentifierScanner.IdentifierText(insertSql[tableStart..tableEnd]);
         if (!this.tables.TryGetValue(tableName, out var table))
-            throw new InvalidOperationException(SqlErrors.NoSuchTable(tableName));
+            throw new InvalidOperationException(NoSuchWritableTable(tableName));
 
         if (returningColumns is not null)
         {
@@ -799,6 +801,9 @@ public partial class SqlParser
             return;
         }
 
+        // Under the Sqlite profile an ON CONFLICT target that is no key of the table is refused before anything runs.
+        ThrowIfConflictTargetMatchesNoKey(table, onConflictClause);
+
         // A statement that sets the integer rowid itself has it checked for uniqueness, row by row, before the write.
         var rowIdGuard = RowIdGuard.For(tableName, table, insertColumns);
 
@@ -810,6 +815,11 @@ public partial class SqlParser
             // inserted no id.
             var destColumns = insertColumns ??
                 [.. table.Columns.Where(c => !IsHiddenStorageColumn(table, c))];
+            if (sourceRows.Count > 0)
+            {
+                ThrowIfValueCountDiffers(tableName, sourceRows[0].Count, destColumns.Count, insertColumns is not null);
+            }
+
             var affectedFromSelect = new List<Dictionary<string, object>>();
             int insertedFromSelectCount = 0;
             int updatedFromSelectCount = 0;
@@ -922,9 +932,11 @@ public partial class SqlParser
         // Known issue 7, safety net: a value that splits its literal at a comma used to land in the NEXT column
         // (SharpAgent saw an embedding column receive "… iterations)") or fail later as an unrelated parse error.
         // A tuple that produces more values than the statement can consume is malformed, so it is rejected here —
-        // before any row is written — naming the table, the tuple and both counts. Fewer values stays legal:
-        // that is the documented missing-value path, and the column falls to NULL.
+        // before any row is written — naming the table, the tuple and both counts. Fewer values stays legal under
+        // the Native profile: that is the documented missing-value path, and the column falls to NULL. The Sqlite
+        // profile refuses any count but the column count, as SQLite does (ThrowIfValuesShapeIsRefused).
         int expectedValueCount = insertColumns?.Count ?? table.Columns.Count - HiddenStorageColumnCount(table);
+        ThrowIfValuesShapeIsRefused(tableName, allRowValues, expectedValueCount, insertColumns is not null);
         for (int rowIndex = 0; rowIndex < allRowValues.Count; rowIndex++)
         {
             var rowValues = allRowValues[rowIndex];
@@ -4606,7 +4618,7 @@ public partial class SqlParser
 
         var tableName = SqlIdentifierScanner.IdentifierText(updateMatch.Groups[1].Value.AsSpan()).Trim('\'');
         if (!tables.TryGetValue(tableName, out var table))
-            throw new InvalidOperationException(SqlErrors.NoSuchTable(tableName));
+            throw new InvalidOperationException(NoSuchWritableTable(tableName));
 
         if (returningColumns is not null)
         {
@@ -4802,7 +4814,7 @@ public partial class SqlParser
 
         var tableName = SqlIdentifierScanner.IdentifierText(deleteMatch.Groups[1].Value.AsSpan()).Trim('\'');
         if (!tables.TryGetValue(tableName, out var table))
-            throw new InvalidOperationException(SqlErrors.NoSuchTable(tableName));
+            throw new InvalidOperationException(NoSuchWritableTable(tableName));
 
         if (returningColumns is not null)
         {
@@ -6712,9 +6724,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
         if (source.Subquery is { } subquery)
         {
-            return subquery.Columns.Exists(static c => c.IsWildcard)
-                ? null
-                : subquery.Columns.ConvertAll(static c => c.Alias ?? c.Name);
+            return DerivedTableColumns(subquery);
         }
 
         if (_commonTables.TryGetValue(source.TableName, out var cte))
@@ -6723,6 +6733,67 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         }
 
         return _tables.TryGetValue(source.TableName, out var table) ? table.Columns : null;
+    }
+
+    /// <summary>
+    /// A derived table's columns: its select list's names, or, when the list is a single unqualified <c>*</c> (a view
+    /// defined as <c>SELECT * FROM t</c>), its own sources' columns. Null when another star leaves them unknown.
+    /// </summary>
+    private IReadOnlyList<string>? DerivedTableColumns(SelectNode subquery)
+    {
+        if (subquery.Columns is [{ IsWildcard: true, TableAlias: null or "" }] && subquery.From is { } inner)
+        {
+            return StarSources(inner) is { } innerSources
+                ? [.. innerSources.SelectMany(static s => s.Columns)
+                    .Where(static c => !Constants.PersistenceConstants.IsHiddenInternalColumnName(c))]
+                : null;
+        }
+
+        return subquery.Columns.Exists(static c => c.IsWildcard)
+            ? null
+            : subquery.Columns.ConvertAll(static c => c.Alias ?? c.Name);
+    }
+
+    /// <summary>
+    /// Writes each <c>t.*</c> item as the columns of source <c>t</c>, in order: a table's, a CTE's or a derived table's
+    /// own list, or, for a derived table that selects <c>*</c> itself, the <c>t.</c> keys its rows carry. The hidden
+    /// storage columns are not among them, as they are not among <c>*</c>'s.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">No source of the FROM clause is called <c>t</c>.</exception>
+    private List<ColumnNode> ExpandQualifiedWildcards(
+        List<ColumnNode> columns, FromNode from, List<Dictionary<string, object>> rows)
+    {
+        var expanded = new List<ColumnNode>(columns.Count + 4);
+        foreach (var column in columns)
+        {
+            if (!column.IsWildcard || string.IsNullOrEmpty(column.TableAlias))
+            {
+                expanded.Add(column);
+                continue;
+            }
+
+            var alias = column.TableAlias;
+            var source = from.Joins.Select(static j => j.Table).Prepend(from)
+                .FirstOrDefault(candidate => StarSourceAlias(candidate).Equals(alias, StringComparison.OrdinalIgnoreCase))
+                ?? throw new InvalidOperationException(SqlErrors.NoSuchTable(alias));
+
+            expanded.AddRange((StarSourceColumns(source) ?? QualifiedKeys(rows, alias))
+                .Where(static name => !Constants.PersistenceConstants.IsHiddenInternalColumnName(name))
+                .Select(name => new ColumnNode { TableAlias = alias, Name = name, Position = column.Position }));
+        }
+
+        return expanded;
+
+        static List<string> QualifiedKeys(List<Dictionary<string, object>> rows, string alias)
+        {
+            var prefix = alias + ".";
+            return rows.Count == 0
+                ? []
+                : [.. rows[0].Keys
+                    .Where(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                        key.IndexOf('.', prefix.Length) < 0)
+                    .Select(key => key[prefix.Length..])];
+        }
     }
 
     /// <summary>A joined row's columns for <c>SELECT *</c>: each source's columns, keyed alias.column, the row id left out.</summary>
@@ -8172,6 +8243,11 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         List<ColumnNode> columns,
         FromNode? from)
     {
+        if (from is not null && columns.Exists(static c => c.IsWildcard && !string.IsNullOrEmpty(c.TableAlias)))
+        {
+            columns = ExpandQualifiedWildcards(columns, from, rows);
+        }
+
         if (columns.Count == 0 || columns.Any(static c => c.IsWildcard))
         {
             // `SELECT *` over a join: every source's columns once, in FROM and JOIN order, keyed alias.column as the legacy

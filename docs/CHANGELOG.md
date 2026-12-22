@@ -43,6 +43,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SQLite refuses it. `ALTER TABLE t ADD c INTEGER` (no COLUMN keyword) and `ADD c` (no type) work on both storages.
   Pinned by `SqliteDdlCompatibilityTests`: 62 SQLite 3.53 scripts on both storages plus reopen checks; 58 of its 128
   cases fail before.
+- **Views read anywhere a table is read; `t.*`; ON CONFLICT targets; and SQLite's INSERT refusals under the `Sqlite` profile.**
+  - A view is expanded wherever a statement reads it, before the statement runs: in an aggregate (`count(*)`,
+    `max(a)`, `GROUP BY` over a view answered no row), a join, a subquery, a CTE, a UNION arm and another view's
+    body (each was `no such table: v`). An alias (`FROM v AS w`), a declared column list and a view body that starts
+    with `WITH` are honoured. A table or CTE of the same name still wins, and a write to a view is refused with
+    SQLite's `cannot modify v because it is a view` (it was `no such table: v`).
+  - `t.*` in a select list reads every column of source `t` (a table, CTE, derived table or view); the newer parser
+    left the star unread, so `SELECT v.* FROM v`, and a view or subquery whose list is `t.*, u.c`, were refused.
+    `SELECT *` over a join with a view that selects `*` no longer repeats the view's columns.
+  - `ON CONFLICT … DO UPDATE` that changes the conflicting row's primary key kept the row in directory storage: the
+    row was filed under its old key and read as deleted (`ON CONFLICT (b) DO UPDATE SET a = 9` left the table empty).
+  - An ON CONFLICT target matches a key whatever its column order, as in SQLite: `ON CONFLICT (b, a)` names
+    `PRIMARY KEY (a, b)` or `UNIQUE (a, b)` (it was refused as a duplicate key).
+  - Under `SqlDialect = Sqlite` only (spec 010: Native is SQLite plus extensions, Sqlite is strict), SQLite's
+    refusals with SQLite's messages: a VALUES tuple or SELECT row whose length is not the column count
+    (`table t has 3 columns but 2 values were supplied`, `1 values for 2 columns`), tuples of different lengths
+    (`all VALUES must have the same number of terms`), an empty tuple, and an ON CONFLICT target that is no
+    PRIMARY KEY, UNIQUE constraint or unique index (`ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE
+    constraint`, or `no such column: zz`). Native keeps filling missing values with NULL and finding no conflict
+    on such a target.
+  - Tests: `SqliteViewAndInsertShapeTests` (113 SQLite 3.53 scripts, both storages; 152 of 230 cases fail before).
 - **Dialect-profile foundation (issue #839, spec 010 Phase 2).**
   - `SqlDialectKind` (`Native`, `Sqlite`, `Postgres`, `TSql`) and `Services.DialectProfile` (`For`,
     `EnsureImplemented`, `SupportsSqliteRowIdNames`, `ImpliesSqliteIntegerAffinity`, `IsImplemented`).
