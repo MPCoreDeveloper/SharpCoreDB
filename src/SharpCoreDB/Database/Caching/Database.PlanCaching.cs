@@ -58,6 +58,13 @@ public partial class Database
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _normalizedSqlCache =
         new(System.StringComparer.Ordinal);
 
+    // 2026-12-23: _normalizedSqlCache is keyed by the *exact* SQL text (literals included), so an
+    // application that inlines values produces one entry per distinct statement with nothing ever
+    // evicting it. The sibling _planCacheKeys memo is capped; this one had no bound, so it grew
+    // without limit. Bound it the same way (a volatile counter that only ever over-clears).
+    private const int NormalizedSqlCacheCapacity = 4096;
+    private int _normalizedSqlCacheCount;
+
     // 2026-12-17: the cache-key *string* itself was rebuilt on every parameterized call — the
     // probe measured QueryPlanCache.BuildKey at 248 B/call plus the BuildCacheKey suffix concat at
     // ~146 B/call (~390 B of a 1.7 KB read). The key is a pure function of (normalized SQL, command
@@ -106,7 +113,25 @@ public partial class Database
             return sql;
         }
 
-        return _normalizedSqlCache.GetOrAdd(sql, static s => QueryPlanCache.NormalizeSql(s.Trim()));
+        if (_normalizedSqlCache.TryGetValue(sql, out var normalized))
+        {
+            return normalized;
+        }
+
+        normalized = QueryPlanCache.NormalizeSql(sql.Trim());
+
+        if (Volatile.Read(ref _normalizedSqlCacheCount) >= NormalizedSqlCacheCapacity)
+        {
+            _normalizedSqlCache.Clear();
+            Interlocked.Exchange(ref _normalizedSqlCacheCount, 0);
+        }
+
+        if (_normalizedSqlCache.TryAdd(sql, normalized))
+        {
+            Interlocked.Increment(ref _normalizedSqlCacheCount);
+        }
+
+        return normalized;
     }
 
     /// <summary>
