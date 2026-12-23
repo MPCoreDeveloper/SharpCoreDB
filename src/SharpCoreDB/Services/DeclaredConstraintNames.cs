@@ -169,6 +169,66 @@ internal static class DeclaredConstraintNames
         return null;
     }
 
+    /// <summary>
+    /// Reads a deterministic key-constraint name, as <see cref="TableConstraints"/> reports an unnamed constraint:
+    /// <c>PRIMARY_KEY:&lt;table&gt;</c>, <c>UNIQUE:&lt;table&gt;:&lt;c1,c2&gt;</c> or
+    /// <c>FOREIGN_KEY:&lt;table&gt;:&lt;first column&gt;:&lt;referenced table&gt;</c>.
+    /// </summary>
+    /// <param name="name">The name.</param>
+    /// <param name="kind">The constraint kind.</param>
+    /// <param name="columns">The key columns the name carries: every column of a UNIQUE, the first of a FOREIGN KEY,
+    /// none for a PRIMARY KEY.</param>
+    /// <returns><see langword="true"/> when the name follows the scheme.</returns>
+    internal static bool TryParseGenerated(string name, out DeclaredConstraintKind kind, out List<string> columns)
+    {
+        kind = DeclaredConstraintKind.Check;
+        columns = [];
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return false;
+        }
+
+        var parts = name.Split(':');
+        if (parts[0].Equals(PrimaryKeyKey, StringComparison.OrdinalIgnoreCase) && parts.Length == 2)
+        {
+            kind = DeclaredConstraintKind.PrimaryKey;
+            return true;
+        }
+
+        if (parts[0].Equals("UNIQUE", StringComparison.OrdinalIgnoreCase) && parts.Length == 3)
+        {
+            kind = DeclaredConstraintKind.Unique;
+            columns = [.. parts[2].Split(',')];
+            return true;
+        }
+
+        if (parts[0].Equals("FOREIGN_KEY", StringComparison.OrdinalIgnoreCase) && parts.Length == 4)
+        {
+            kind = DeclaredConstraintKind.ForeignKey;
+            columns = [parts[2]];
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether a key's columns match the columns a deterministic name carries (<see cref="TryParseGenerated"/>): any
+    /// PRIMARY KEY, a UNIQUE over the same columns in the same order, a FOREIGN KEY whose first column is the one named.
+    /// </summary>
+    /// <param name="kind">The constraint kind.</param>
+    /// <param name="keyColumns">The key's columns.</param>
+    /// <param name="named">The columns the name carries.</param>
+    /// <returns><see langword="true"/> when they match.</returns>
+    internal static bool KeyMatches(DeclaredConstraintKind kind, IReadOnlyList<string> keyColumns, IReadOnlyList<string> named) => kind switch
+    {
+        DeclaredConstraintKind.PrimaryKey => true,
+        DeclaredConstraintKind.Unique => keyColumns.SequenceEqual(named, StringComparer.OrdinalIgnoreCase),
+        DeclaredConstraintKind.ForeignKey => keyColumns.Count > 0 && named.Count > 0 &&
+            keyColumns[0].Equals(named[0], StringComparison.OrdinalIgnoreCase),
+        _ => false,
+    };
+
     private static bool Exists(ITable table, string key)
     {
         if (key.Equals(PrimaryKeyKey, StringComparison.OrdinalIgnoreCase))

@@ -9,6 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`ALTER TABLE … ADD [CONSTRAINT name] UNIQUE | PRIMARY KEY | FOREIGN KEY …` and `DROP CONSTRAINT` for those kinds
+  (issue #874 follow-up).** SQLite has none of these statements, so PostgreSQL is the reference; both storage layouts
+  share one implementation (`TableKeyAlterations`) and behave identically.
+  - `ADD UNIQUE (cols)` validates the stored rows (NULLs are distinct) and refuses a duplicate with PostgreSQL's
+    `could not create unique index "name": Key (a)=(1) is duplicated.`; it is then enforced exactly like a UNIQUE
+    declared in `CREATE TABLE` (the UNIQUE list and its automatic index on directory storage, the unique-key sets on
+    single-file storage).
+  - `ADD PRIMARY KEY (cols)` refuses a table that already has one (`multiple primary keys for table "t" are not
+    allowed`), a NULL (`column "a" of relation "t" contains null values`) and a duplicate. On a keyless table the
+    hidden ULID `_rowid` leaves the table and the stored rows are rewritten under the key, as `CREATE TABLE … PRIMARY
+    KEY` stores them: the column becomes the storage key on directory storage, and every key column is recorded on
+    single-file storage. A composite key on directory storage is a UNIQUE over its columns beside the row id, as a
+    composite key in `CREATE TABLE` is. The key columns become NOT NULL. Directory storage converts COLUMNAR tables
+    only; a PAGE_BASED or HYBRID table refuses the statement.
+  - `ADD FOREIGN KEY (cols) REFERENCES p [(cols)] [ON DELETE …] [ON UPDATE …]` references p's primary key when no
+    columns are named, refuses referenced columns that are not a primary key or UNIQUE (`there is no unique constraint
+    matching given keys for referenced table "p"`), validates the stored rows (`insert or update on table "t" violates
+    foreign key constraint "name": Key (a)=(9) is not present in table "p".`) and is then enforced with its actions.
+  - `DROP CONSTRAINT [IF EXISTS] name [CASCADE | RESTRICT]` drops a UNIQUE, PRIMARY KEY or FOREIGN KEY by its declared
+    name or by its deterministic name (`UNIQUE:<t>:<cols>`, `PRIMARY_KEY:<t>`, `FOREIGN_KEY:<t>:<col>:<ref>`), stops
+    enforcing it and drops its automatic index; dropping a primary key stores the table keyless again (a new `_rowid`
+    per row). A PRIMARY KEY or UNIQUE that a foreign key references is refused (`cannot drop constraint … because other
+    objects depend on it`) unless `CASCADE`, which drops the referencing foreign keys too.
+  - Every change reaches `GetConstraints`, the `information_schema` constraint views, gRPC `GetSchema`, the
+    PostgreSQL-wire `pg_constraint`, `GetCreateTableScript` and the recorded `CREATE TABLE` text (`sqlite_master.sql`,
+    which now also loses a dropped column-level `UNIQUE`/`PRIMARY KEY`/`REFERENCES` clause), and survives a reopen
+    (`AlterTableKeyConstraintTests`, `AlterKeyConstraintSchemaTests`).
 - **Schemas in the metadata contract (issue #874).** `TableInfo.Schema` and `TableInfo.LocalName` split a
   schema-qualified name (`sales.orders` → `sales` + `orders`; an unqualified name is in `public`), while
   `TableInfo.Name` stays the canonical identifier. `IMetadataProvider.GetSchemas()` lists every schema. gRPC gains
@@ -106,9 +133,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is now written after the last definition and a dropped one is taken out with its comma, by declared name or by the
   deterministic `CHECK:<table>:<n>` name.
 - **Single-file `ALTER TABLE t ADD CONSTRAINT uq UNIQUE (c)`** (or `ADD PRIMARY KEY`/`ADD FOREIGN KEY`) added a column
-  called `CONSTRAINT`; it is now refused as unsupported, as on directory storage. `DROP CONSTRAINT` naming a declared
-  UNIQUE, PRIMARY KEY or FOREIGN KEY constraint now says that only CHECK constraints can be dropped instead of
-  claiming the constraint does not exist.
+  called `CONSTRAINT`; it is now read as the table constraint it is, on both layouts (see the `ALTER TABLE … ADD … UNIQUE
+  | PRIMARY KEY | FOREIGN KEY` entry under Added).
 - **Directory `ALTER TABLE … RENAME COLUMN` did not rename the column in the table's UNIQUE constraints**, so the
   constraint kept naming the old column, metadata reported it that way and the generated DDL dropped it; it now follows the
   rename, as on single-file storage.

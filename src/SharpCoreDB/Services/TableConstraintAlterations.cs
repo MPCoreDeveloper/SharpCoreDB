@@ -97,7 +97,7 @@ internal static class TableConstraintAlterations
             {
                 // A declared UNIQUE / PRIMARY KEY / FOREIGN KEY name exists: say so, instead of claiming it does not.
                 throw new InvalidOperationException(
-                    $"Constraint '{name}' on table '{tableName}' is a {kind} constraint; ALTER TABLE ... DROP CONSTRAINT supports CHECK constraints only.");
+                    $"Constraint '{name}' on table '{tableName}' is a {kind} constraint whose key the table no longer has.");
             }
 
             if (ifExists)

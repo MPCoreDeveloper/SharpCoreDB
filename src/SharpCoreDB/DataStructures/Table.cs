@@ -605,22 +605,7 @@ public partial class Table : ITable, IDisposable
         if (idx == PrimaryKeyIndex)
             throw new InvalidOperationException($"Cannot drop primary key column '{columnName}'.");
 
-        Columns.RemoveAt(idx);
-        ColumnTypes.RemoveAt(idx);
-        if (idx < IsAuto.Count) IsAuto.RemoveAt(idx);
-        if (idx < AutoIncrementSeeds.Count) AutoIncrementSeeds.RemoveAt(idx);
-        if (idx < AutoIncrementSteps.Count) AutoIncrementSteps.RemoveAt(idx);
-        if (idx < IsNotNull.Count) IsNotNull.RemoveAt(idx);
-        if (idx < DefaultValues.Count) DefaultValues.RemoveAt(idx);
-        if (idx < DefaultExpressions.Count) DefaultExpressions.RemoveAt(idx);
-        if (idx < ColumnCheckExpressions.Count) ColumnCheckExpressions.RemoveAt(idx);
-        if (idx < GeneratedColumnExpressions.Count) GeneratedColumnExpressions.RemoveAt(idx);
-        if (idx < ColumnGenerationKinds.Count) ColumnGenerationKinds.RemoveAt(idx);
-        if (idx < ColumnCollations.Count) ColumnCollations.RemoveAt(idx);
-        if (idx < ColumnLocaleNames.Count) ColumnLocaleNames.RemoveAt(idx);
-
-        if (PrimaryKeyIndex > idx)
-            PrimaryKeyIndex--;
+        RemoveColumnSchemaAt(idx);
 
         // A dropped column changes every record's width; the cached positional layout and the column-name → ordinal
         // cache (which would still resolve the dropped column and shift the ones after it) have to go with it.
