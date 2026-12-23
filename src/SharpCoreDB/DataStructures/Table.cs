@@ -146,6 +146,13 @@ public partial class Table : ITable, IDisposable
     public List<string?> GeneratedColumnExpressions { get; set; } = [];
 
     /// <summary>
+    /// Gets or sets the per-column generation kinds (issue #874; see <see cref="ColumnGenerationKind"/>): the storage
+    /// keyword of a computed column and the generation of an identity column. Persisted in the table metadata; metadata
+    /// written before it existed carries none, which reads as "nothing recorded".
+    /// </summary>
+    public List<string?> ColumnGenerationKinds { get; set; } = [];
+
+    /// <summary>
     /// Gets or sets the table-level CHECK constraints.
     /// </summary>
     public List<string> TableCheckConstraints { get; set; } = [];
@@ -488,6 +495,7 @@ public partial class Table : ITable, IDisposable
         DefaultExpressions = schema.DefaultExpressions;
         ColumnCheckExpressions = schema.ColumnCheckExpressions;
         GeneratedColumnExpressions = schema.GeneratedColumnExpressions is null ? [] : [.. schema.GeneratedColumnExpressions];
+        ColumnGenerationKinds = schema.ColumnGenerationKinds is null ? [] : [.. schema.ColumnGenerationKinds];
         AutoIncrementSeeds = schema.AutoIncrementSeeds is null ? [] : [.. schema.AutoIncrementSeeds];
         AutoIncrementSteps = schema.AutoIncrementSteps is null ? [] : [.. schema.AutoIncrementSteps];
         TableCheckConstraints = schema.TableCheckConstraints;
@@ -536,13 +544,15 @@ public partial class Table : ITable, IDisposable
         Columns.Add(columnDef.Name);
         ColumnTypes.Add(columnType);
         IsAuto.Add(columnDef.IsAutoIncrement);
-        AutoIncrementSeeds.Add(1);
-        AutoIncrementSteps.Add(1);
+        AutoIncrementSeeds.Add(columnDef.AutoIncrementSeed);
+        AutoIncrementSteps.Add(columnDef.AutoIncrementStep);
         IsNotNull.Add(columnDef.IsNotNull);
         DefaultValues.Add(columnDef.DefaultValue);
         DefaultExpressions.Add(columnDef.DefaultExpression);
         ColumnCheckExpressions.Add(columnDef.CheckExpression);
         GeneratedColumnExpressions.Add(columnDef.GeneratedExpression);
+        ColumnGenerationKind.Pad(ColumnGenerationKinds, Columns.Count - 1);
+        ColumnGenerationKinds.Add(columnDef.GenerationKind);
         ColumnCollations.Add(columnDef.Collation); // ✅ COLLATE Phase 1
         ColumnLocaleNames.Add(columnDef.LocaleName); // ✅ Phase 9: Add locale name for LOCALE collations
 
@@ -591,6 +601,7 @@ public partial class Table : ITable, IDisposable
         if (idx < DefaultExpressions.Count) DefaultExpressions.RemoveAt(idx);
         if (idx < ColumnCheckExpressions.Count) ColumnCheckExpressions.RemoveAt(idx);
         if (idx < GeneratedColumnExpressions.Count) GeneratedColumnExpressions.RemoveAt(idx);
+        if (idx < ColumnGenerationKinds.Count) ColumnGenerationKinds.RemoveAt(idx);
         if (idx < ColumnCollations.Count) ColumnCollations.RemoveAt(idx);
         if (idx < ColumnLocaleNames.Count) ColumnLocaleNames.RemoveAt(idx);
 

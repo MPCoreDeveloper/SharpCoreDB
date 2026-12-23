@@ -567,6 +567,9 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
                 {
                     table.GeneratedColumnExpressions.Add(null);
                 }
+                // Issue #874: metadata written before the generation kinds existed carries none (null = nothing recorded).
+                table.ColumnGenerationKinds ??= [];
+                SharpCoreDB.DataStructures.ColumnGenerationKind.Pad(table.ColumnGenerationKinds, table.Columns.Count);
                 // Backward compatible — metadata written before the names existed carries none: pad so the parallel
                 // list matches the CHECK expressions (null = unnamed).
                 while (table.TableCheckConstraintNames.Count < table.TableCheckConstraints.Count)
@@ -673,6 +676,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
             CreateSql = t.CreateSql,
             ColumnCheckExpressions = t.ColumnCheckExpressions,  // CHECK constraints: enforced after a reopen too
             GeneratedColumnExpressions = t.GeneratedColumnExpressions,
+            ColumnGenerationKinds = t.ColumnGenerationKinds.Exists(static kind => kind is not null) ? t.ColumnGenerationKinds : null,
             TableCheckConstraints = t.TableCheckConstraints,
             TableCheckConstraintNames = t.TableCheckConstraintNames,
             ColumnLocaleNames = t.ColumnLocaleNames,  // the culture a LOCALE collation names, not just its type

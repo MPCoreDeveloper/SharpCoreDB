@@ -82,9 +82,50 @@ internal static class SqlCheckClause
     /// <returns>The expression between the parentheses, or <see langword="null"/> when the definition declares none.</returns>
     internal static string? TryReadGeneratedExpression(string definition)
     {
-        if (string.IsNullOrWhiteSpace(definition))
+        var open = FindGeneratedExpressionOpen(definition);
+        return open < 0 ? null : ReadBalanced(definition, open);
+    }
+
+    /// <summary>
+    /// Reads the storage keyword written after a computed column's expression — <c>STORED</c> or <c>VIRTUAL</c> — so
+    /// metadata and generated DDL can reproduce the clause exactly as declared (issue #874). Evaluation is the same for
+    /// both keywords; the keyword is recorded, not interpreted.
+    /// </summary>
+    /// <param name="definition">A column definition, e.g. <c>b INTEGER GENERATED ALWAYS AS (a * 2) STORED</c>.</param>
+    /// <returns><c>STORED</c>, <c>VIRTUAL</c>, or <see langword="null"/> when the column is not a computed column or
+    /// declares no storage keyword.</returns>
+    internal static string? TryReadGeneratedStorage(string definition)
+    {
+        var open = FindGeneratedExpressionOpen(definition);
+        if (open < 0)
         {
             return null;
+        }
+
+        var close = FindBalancedClose(definition, open);
+        if (close < 0)
+        {
+            return null;
+        }
+
+        var rest = definition.AsSpan(close + 1).TrimStart();
+        if (StartsWithWord(rest, "STORED"))
+        {
+            return "STORED";
+        }
+
+        return StartsWithWord(rest, "VIRTUAL") ? "VIRTUAL" : null;
+    }
+
+    /// <summary>
+    /// Finds the opening parenthesis of a computed column's expression: <c>GENERATED ALWAYS AS (</c> or SQLite's
+    /// shorthand <c>AS (</c>. <c>GENERATED … AS IDENTITY</c> is not a computed column and answers <c>-1</c>.
+    /// </summary>
+    private static int FindGeneratedExpressionOpen(string definition)
+    {
+        if (string.IsNullOrWhiteSpace(definition))
+        {
+            return -1;
         }
 
         var generatedIndex = FindKeyword(definition, "GENERATED");
@@ -94,7 +135,7 @@ internal static class SqlCheckClause
             var shorthandAs = FindTopLevelAs(definition);
             if (shorthandAs < 0)
             {
-                return null;
+                return -1;
             }
 
             int shorthandOpen = shorthandAs + "AS".Length;
@@ -103,37 +144,34 @@ internal static class SqlCheckClause
                 shorthandOpen++;
             }
 
-            return shorthandOpen < definition.Length && definition[shorthandOpen] == '('
-                ? ReadBalanced(definition, shorthandOpen)
-                : null;
+            return shorthandOpen < definition.Length && definition[shorthandOpen] == '(' ? shorthandOpen : -1;
         }
 
         var asIndex = definition.IndexOf("AS", generatedIndex + "GENERATED".Length, StringComparison.OrdinalIgnoreCase);
         if (asIndex < 0)
         {
-            return null;
+            return -1;
         }
 
         if (asIndex > 0 && (char.IsLetterOrDigit(definition[asIndex - 1]) || definition[asIndex - 1] == '_'))
         {
-            return null;
+            return -1;
         }
 
         var open = definition.IndexOf('(', asIndex + 2);
         if (open < 0)
         {
-            return null;
+            return -1;
         }
 
         // Only whitespace may sit between AS and the parenthesis; `AS IDENTITY` (or anything else) is not a
         // computed-column expression.
-        if (definition[(asIndex + 2)..open].Trim().Length != 0)
-        {
-            return null;
-        }
-
-        return ReadBalanced(definition, open);
+        return definition[(asIndex + 2)..open].Trim().Length != 0 ? -1 : open;
     }
+
+    private static bool StartsWithWord(ReadOnlySpan<char> text, string word) =>
+        text.StartsWith(word, StringComparison.OrdinalIgnoreCase) &&
+        (text.Length == word.Length || !(char.IsLetterOrDigit(text[word.Length]) || text[word.Length] == '_'));
 
     /// <summary>Finds a top-level <c>AS</c> keyword, skipping quoted text and parenthesized type arguments.</summary>
     private static int FindTopLevelAs(string definition)
@@ -197,6 +235,19 @@ internal static class SqlCheckClause
 
     private static string? ReadBalanced(string definition, int open)
     {
+        var close = FindBalancedClose(definition, open);
+        if (close < 0)
+        {
+            return null;
+        }
+
+        var expression = definition[(open + 1)..close].Trim();
+        return expression.Length == 0 ? null : expression;
+    }
+
+    /// <summary>Finds the parenthesis that closes the one at <paramref name="open"/>, skipping string literals.</summary>
+    private static int FindBalancedClose(string definition, int open)
+    {
         var depth = 0;
         var inString = false;
 
@@ -235,14 +286,13 @@ internal static class SqlCheckClause
                     depth--;
                     if (depth == 0)
                     {
-                        var expression = definition[(open + 1)..i].Trim();
-                        return expression.Length == 0 ? null : expression;
+                        return i;
                     }
 
                     break;
             }
         }
 
-        return null;
+        return -1;
     }
 }

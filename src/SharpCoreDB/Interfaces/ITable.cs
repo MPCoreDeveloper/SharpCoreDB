@@ -168,6 +168,25 @@ public interface ITable
     List<string?> ColumnCheckExpressions { get => []; set { /* Intentionally ignored in this implementation. */ } }
 
     /// <summary>
+    /// Gets or sets the per-column computed-column expressions (<see langword="null"/> = plain column) of
+    /// <c>GENERATED ALWAYS AS (expr) [STORED|VIRTUAL]</c>.
+    /// </summary>
+    List<string?> GeneratedColumnExpressions { get => []; set { /* Intentionally ignored in this implementation. */ } }
+
+    /// <summary>
+    /// Gets or sets the per-column generation kinds (issue #874): the storage keyword of a computed column and the
+    /// generation of an identity column (see <c>ColumnGenerationKind</c> for the vocabulary). <see langword="null"/>
+    /// entries — and a list shorter than the columns — mean "nothing recorded".
+    /// </summary>
+    List<string?> ColumnGenerationKinds { get => []; set { /* Intentionally ignored in this implementation. */ } }
+
+    /// <summary>Gets the per-column identity/auto-increment seed (1 when not declared).</summary>
+    List<long> AutoIncrementSeeds => [];
+
+    /// <summary>Gets the per-column identity/auto-increment step (1 when not declared).</summary>
+    List<long> AutoIncrementSteps => [];
+
+    /// <summary>
     /// Gets or sets table-level CHECK constraint expressions.
     /// </summary>
     List<string> TableCheckConstraints { get => []; set { /* Intentionally ignored in this implementation. */ } }

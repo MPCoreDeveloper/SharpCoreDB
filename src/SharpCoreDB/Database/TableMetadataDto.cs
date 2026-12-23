@@ -103,6 +103,13 @@ public sealed class TableMetadataDto
     public List<string?>? GeneratedColumnExpressions { get; set; }
 
     /// <summary>
+    /// Gets or sets the per-column generation kinds (issue #874): <c>STORED</c>/<c>VIRTUAL</c> for a computed column
+    /// that declares its storage, <c>IDENTITY ALWAYS</c>/<c>IDENTITY BY DEFAULT</c> for an identity column, null
+    /// otherwise. Metadata written before it existed carries none, which reads as "nothing recorded".
+    /// </summary>
+    public List<string?>? ColumnGenerationKinds { get; set; }
+
+    /// <summary>
     /// Gets or sets the per-column locale names for <see cref="CollationType.Locale"/> columns, parallel to
     /// <see cref="ColumnCollations"/>. The collation <em>type</em> has always travelled in the metadata; the culture it
     /// names did not, so a <c>COLLATE LOCALE('de-DE')</c> column came back as a locale collation without a locale.

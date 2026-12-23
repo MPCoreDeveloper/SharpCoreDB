@@ -1359,6 +1359,10 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 {
                     table.GeneratedColumnExpressions.Add(null);
                 }
+                // Issue #874: the computed-column storage keywords and identity generations travel the same way; a
+                // catalog written before them has none, which reads as "nothing recorded".
+                table.ColumnGenerationKinds = [.. _catalog.GetTableColumnGenerationKinds(tableName)];
+                SharpCoreDB.DataStructures.ColumnGenerationKind.Pad(table.ColumnGenerationKinds, table.Columns.Count);
                 // Declared indexes come back the same way, replayed through the DDL's own registration path.
                 table.RestoreIndexDefinitions(_catalog.GetTableIndexes(tableName));
                 // And the declared UNIQUE column lists: without them a reopened single-file table enforced the key of its
@@ -1679,6 +1683,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var uniqueConstraints = new List<List<string>>();
         var columnCheckExpressions = new List<string?>();
         var generatedExpressions = new List<string?>();
+        var generationKinds = new List<string?>();
         var tableCheckConstraints = new List<string>();
         var tableCheckConstraintNames = new List<string?>();
         var defaultValues = new List<object?>();
@@ -1811,9 +1816,10 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
             // Parse column constraints from the full definition string
             var isPrimary = upper.Contains("PRIMARY") && upper.Contains("KEY");
+            bool allowTsqlIdentity = Services.DialectContext.Effective(_options.DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql;
             bool hasIdentity = SqlIdentityClause.TryRead(
                 trimmed,
-                allowTsqlIdentity: Services.DialectContext.Effective(_options.DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql,
+                allowTsqlIdentity,
                 out long identitySeed,
                 out long identityStep);
             var autoInc = upper.Contains("AUTOINCREMENT") || upper.Contains("AUTO_INCREMENT") || upper.Contains("AUTO ") ||
@@ -1854,6 +1860,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             columnCheckExpressions.Add(SqlCheckClause.TryRead(trimmed));
             // `GENERATED ALWAYS AS (expr) [STORED|VIRTUAL]` — a computed column evaluated on every write (item D2).
             generatedExpressions.Add(SqlCheckClause.TryReadGeneratedExpression(trimmed));
+            // Issue #874: the storage keyword of a computed column and the generation of an identity column.
+            generationKinds.Add(SharpCoreDB.DataStructures.ColumnGenerationKind.Read(trimmed, allowTsqlIdentity));
 
             isAuto.Add(autoInc);
             autoIncrementSeeds.Add(autoInc ? (hasIdentity ? identitySeed : 1) : 1);
@@ -1901,6 +1909,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             defaultExpressions.Insert(0, null);
             columnCheckExpressions.Insert(0, null);
             generatedExpressions.Insert(0, null);
+            generationKinds.Insert(0, null);
             primaryKeyIndex = 0;
             primaryKeyIndexes.Insert(0, 0);
             hasInternalRowId = true;
@@ -1920,6 +1929,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 defaultExpressions.Add(null);
                 columnCheckExpressions.Add(null);
                 generatedExpressions.Add(null);
+                generationKinds.Add(null);
             }
         }
 
@@ -1935,6 +1945,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         table.ForeignKeys = foreignKeys;
         table.ColumnCheckExpressions = columnCheckExpressions;
         table.GeneratedColumnExpressions = generatedExpressions;
+        table.ColumnGenerationKinds = generationKinds;
         table.ApplyIdentityOptions(autoIncrementSeeds, autoIncrementSteps);
         table.TableCheckConstraints = tableCheckConstraints;
         table.TableCheckConstraintNames = tableCheckConstraintNames;
@@ -2347,6 +2358,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         {
             _catalog.SetTableChecks(tableName, table.TableCheckConstraints);
             _catalog.SetTableGeneratedColumns(tableName, GetGeneratedColumnExpressions(table));
+            _catalog.SetTableColumnGenerationKinds(tableName, table.ColumnGenerationKinds);
             _catalog.SetTableIndexes(tableName, table.RegisteredIndexDefinitions);
         }
 
@@ -2543,6 +2555,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         _catalog.SetTableChecks(tableName, table.TableCheckConstraints);
         _catalog.SetTableCheckNames(tableName, TableConstraintAlterations.TryGetCheckNames(table) ?? []);
         _catalog.SetTableGeneratedColumns(tableName, GetGeneratedColumnExpressions(table));
+        _catalog.SetTableColumnGenerationKinds(tableName, table.ColumnGenerationKinds);
         _catalog.SetTableIndexes(tableName, table.RegisteredIndexDefinitions);
         _catalog.SetTableUniques(tableName, table.UniqueConstraints);
         _catalog.SetTableSql(tableName, table.CreateSql);
@@ -2772,14 +2785,17 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         var upper = trimmed.ToUpperInvariant();
         SqlDefaultClause.TryRead(trimmed, out var defaultValue, out var defaultExpression);
+        bool allowTsqlIdentity = Services.DialectContext.Effective(_options.DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql;
+        bool hasIdentity = SqlIdentityClause.TryRead(trimmed, allowTsqlIdentity, out long identitySeed, out long identityStep);
 
         return new ColumnDefinition
         {
             Name = name,
             DataType = SqlTypeAffinity.Resolve(declaredType, useSqliteIntegerAffinity: false).ToString(),
-            IsAutoIncrement = upper.Contains("AUTO", StringComparison.Ordinal) || SqlIdentityClause.IsIdentity(
-                trimmed,
-                allowTsqlIdentity: Services.DialectContext.Effective(_options.DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql),
+            IsAutoIncrement = upper.Contains("AUTO", StringComparison.Ordinal) || hasIdentity,
+            AutoIncrementSeed = identitySeed,
+            AutoIncrementStep = identityStep,
+            GenerationKind = SharpCoreDB.DataStructures.ColumnGenerationKind.Read(trimmed, allowTsqlIdentity),
             IsNotNull = upper.Contains("NOT NULL", StringComparison.Ordinal),
             IsPrimaryKey = upper.Contains("PRIMARY", StringComparison.Ordinal) &&
                            upper.Contains("KEY", StringComparison.Ordinal),

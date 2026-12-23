@@ -146,6 +146,20 @@ fresh database and the result describes the same table — which is what a schem
 because the script is built per table. `TableDdlGeneratorTests` executes every generated script on both storage
 layouts and compares the metadata field by field.
 
+### Computed and identity columns (issue #874)
+
+`ColumnMetadata` fields 12–18 carry what the embedded `ColumnInfo` reports for computed and identity columns:
+`is_generated`, `generation_expression` (as declared, e.g. `qty * price`) and `generated_storage` (`STORED`, `VIRTUAL`,
+or empty when the declaration names none) for `GENERATED ALWAYS AS (expr) [STORED|VIRTUAL]` and SQLite's `AS (expr)`;
+`is_identity`, `identity_generation` (`ALWAYS` or `BY DEFAULT`), `identity_start` and `identity_increment` for
+`GENERATED {ALWAYS|BY DEFAULT} AS IDENTITY [(START WITH n INCREMENT BY m)]` and T-SQL `IDENTITY(seed, step)` (reported
+as `BY DEFAULT`). Proto3 defaults stand for "not set": empty strings and `0`. An identity column is also
+`is_auto_increment`; a plain `AUTOINCREMENT` key is `is_auto_increment` without `is_identity`. `create_table_script`
+writes both clauses exactly as declared — `total DECIMAL GENERATED ALWAYS AS (qty * price) STORED` and
+`id INTEGER NOT NULL PRIMARY KEY GENERATED ALWAYS AS IDENTITY (START WITH 100 INCREMENT BY 5)` — and keeps
+`AUTOINCREMENT` for a plain key. REST `/api/v1/schema` columns carry the same fields (`isGenerated`,
+`generationExpression`, `generatedStorage`, `isIdentity`, `identityGeneration`, `identityStart`, `identityIncrement`).
+
 
 ## 9.8 Transactions
 

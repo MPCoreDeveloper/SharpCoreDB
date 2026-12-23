@@ -364,6 +364,13 @@ public sealed class DatabaseController(
                         IsAutoIncrement = column.IsAutoIncrement,
                         DefaultValue = column.DefaultValue,
                         DefaultExpression = column.DefaultExpression,
+                        IsGenerated = column.IsGenerated,
+                        GenerationExpression = column.GenerationExpression,
+                        GeneratedStorage = column.GeneratedStorage,
+                        IsIdentity = column.IsIdentity,
+                        IdentityGeneration = column.IdentityGeneration,
+                        IdentityStart = column.IdentityStart,
+                        IdentityIncrement = column.IdentityIncrement,
                     })],
                     // Issue #574: a REST client could learn that a table exists and nothing about its keys, foreign
                     // keys or checks, which is why SCDMS had to mark its DDL approximate.
@@ -1096,6 +1103,27 @@ public sealed record ColumnInfo
 
     /// <summary>Declared default expression, e.g. <c>CURRENT_TIMESTAMP</c> (issue #574).</summary>
     public string? DefaultExpression { get; init; }
+
+    /// <summary>Whether the column is a computed column (issue #874).</summary>
+    public bool IsGenerated { get; init; }
+
+    /// <summary>The computed column's expression, as declared (issue #874).</summary>
+    public string? GenerationExpression { get; init; }
+
+    /// <summary>The computed column's declared storage keyword, <c>STORED</c> or <c>VIRTUAL</c> (issue #874).</summary>
+    public string? GeneratedStorage { get; init; }
+
+    /// <summary>Whether the column is an identity column rather than a plain AUTOINCREMENT key (issue #874).</summary>
+    public bool IsIdentity { get; init; }
+
+    /// <summary>The identity generation, <c>ALWAYS</c> or <c>BY DEFAULT</c> (issue #874).</summary>
+    public string? IdentityGeneration { get; init; }
+
+    /// <summary>The identity start value (issue #874).</summary>
+    public long? IdentityStart { get; init; }
+
+    /// <summary>The identity increment (issue #874).</summary>
+    public long? IdentityIncrement { get; init; }
 }
 
 /// <summary>Execute request parameters.</summary>

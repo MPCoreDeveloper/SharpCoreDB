@@ -186,11 +186,7 @@ public static class TableDdlGenerator
             builder.Append(" PRIMARY KEY");
         }
 
-        if (column.IsAutoIncrement)
-        {
-            // The reader treats AUTO and AUTOINCREMENT as the same flag (SqlTypeAffinity.ColumnConstraintKeywords).
-            builder.Append(" AUTOINCREMENT");
-        }
+        AppendGeneration(builder, column);
 
         if (FormatDefault(column) is { } defaultLiteral)
         {
@@ -203,6 +199,37 @@ public static class TableDdlGenerator
         }
 
         builder.AppendLine(isLast && !shape.HasTableConstraints ? string.Empty : ",");
+    }
+
+    /// <summary>
+    /// Writes how a column generates its value, exactly as declared (issue #874): an identity column's
+    /// <c>GENERATED {ALWAYS|BY DEFAULT} AS IDENTITY (START WITH n INCREMENT BY m)</c>, a plain key's
+    /// <c>AUTOINCREMENT</c>, and a computed column's <c>GENERATED ALWAYS AS (expr) [STORED|VIRTUAL]</c>.
+    /// </summary>
+    private static void AppendGeneration(StringBuilder builder, ColumnInfo column)
+    {
+        if (column.IsIdentity)
+        {
+            builder.Append(" GENERATED ").Append(column.IdentityGeneration ?? "BY DEFAULT").Append(" AS IDENTITY (START WITH ")
+                .Append((column.IdentityStart ?? 1).ToString(CultureInfo.InvariantCulture))
+                .Append(" INCREMENT BY ")
+                .Append((column.IdentityIncrement ?? 1).ToString(CultureInfo.InvariantCulture))
+                .Append(')');
+        }
+        else if (column.IsAutoIncrement)
+        {
+            // The reader treats AUTO and AUTOINCREMENT as the same flag (SqlTypeAffinity.ColumnConstraintKeywords).
+            builder.Append(" AUTOINCREMENT");
+        }
+
+        if (column.IsGenerated && !string.IsNullOrWhiteSpace(column.GenerationExpression))
+        {
+            builder.Append(" GENERATED ALWAYS AS (").Append(column.GenerationExpression).Append(')');
+            if (!string.IsNullOrEmpty(column.GeneratedStorage))
+            {
+                builder.Append(' ').Append(column.GeneratedStorage);
+            }
+        }
     }
 
     private static List<ColumnInfo> CollectColumns(TableInfo table, IReadOnlyList<ColumnInfo> columns)

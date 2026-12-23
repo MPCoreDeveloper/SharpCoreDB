@@ -206,7 +206,9 @@ The catalog (tables, columns, indexes, statistics) is versioned and cached in me
 
 **Client-facing schema discovery (2.3).** `IMetadataProvider` reports the key identity as well as the
 shape — `TableInfo.PrimaryKeyColumns` / `UniqueConstraints` / `RowIdColumn` and `ColumnInfo.IsPrimaryKey` /
-`IsUnique` / `IsAutoIncrement` / `DefaultValue` / `DefaultExpression` — on both storage layouts. The same
+`IsUnique` / `IsAutoIncrement` / `DefaultValue` / `DefaultExpression`, plus the computed-column and identity fields
+`IsGenerated` / `GenerationExpression` / `GeneratedStorage` / `IsIdentity` / `IdentityGeneration` / `IdentityStart` /
+`IdentityIncrement` (issue #874) — on both storage layouts. The same
 model answers `PRAGMA table_info(name)`, the five `information_schema` constraint views, the gRPC `GetSchema`
 RPC and REST `/api/v1/schema`, so no protocol describes a table differently. The persisted catalog also carries what is
 not a table — views, stored procedures, the declared index definitions — together with each table's column- and
