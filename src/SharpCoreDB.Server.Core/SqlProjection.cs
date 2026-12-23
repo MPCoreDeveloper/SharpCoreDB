@@ -286,6 +286,12 @@ public static class SqlProjection
         }
     }
 
+    /// <summary>
+    /// The first FROM table, as it is registered: each part unquoted and joined with a dot, so <c>"inv"."items"</c> and
+    /// <c>"Mixed Case"."Odd Table"</c> name <c>inv.items</c> and <c>Mixed Case.Odd Table</c>. The name used to be cut at
+    /// the first space and only its outer quotes trimmed (<c>inv"."items</c>), which named no table, so a RETURNING *
+    /// into a quoted schema-qualified table was described with no columns.
+    /// </summary>
     private static string? ParseFirstTable(string fromPart)
     {
         var text = fromPart.TrimStart();
@@ -294,26 +300,22 @@ public static class SqlProjection
             return null;
         }
 
-        var end = 0;
-        while (end < text.Length && !char.IsWhiteSpace(text[end]) && text[end] != ',' && text[end] != ';')
-        {
-            end++;
-        }
-
-        if (end == 0)
+        var parts = new List<SharpCoreDB.DataStructures.QualifiedName.NamePart>(2);
+        if (SharpCoreDB.DataStructures.QualifiedName.ReadParts(text, 0, parts) == 0 || parts.Count == 0)
         {
             return null;
         }
 
-        var token = text[..end];
-        if (token.Equals("WHERE", StringComparison.OrdinalIgnoreCase) ||
-            token.Equals("ORDER", StringComparison.OrdinalIgnoreCase) ||
-            token.Equals("LIMIT", StringComparison.OrdinalIgnoreCase))
+        var first = parts[0];
+        if (parts.Count == 1 && !first.Quoted &&
+            (first.Text.Equals("WHERE", StringComparison.OrdinalIgnoreCase) ||
+             first.Text.Equals("ORDER", StringComparison.OrdinalIgnoreCase) ||
+             first.Text.Equals("LIMIT", StringComparison.OrdinalIgnoreCase)))
         {
             return null;
         }
 
-        return token.Trim('"', '`', '[', ']');
+        return SharpCoreDB.DataStructures.QualifiedName.Join(parts, parts.Count);
     }
 
     private static bool IsSimpleIdentifier(string text)

@@ -71,12 +71,34 @@ internal static class PgWireCasts
             var operandEnd = tokens[i - 1].Start + tokens[i - 1].Length;
             var typeStart = tokens[i + 2].Start;
             var typeEnd = tokens[last].Start + tokens[last].Length;
-            var type = EngineType(sql[typeStart..typeEnd]);
-            rewritten = sql[..operandStart] + "CAST(" + sql[operandStart..operandEnd] + " AS " + type + ")" + sql[typeEnd..];
+            var operand = sql[operandStart..operandEnd];
+            var typeName = sql[typeStart..typeEnd];
+            rewritten = sql[..operandStart] + (HexBytea(operand, typeName) ?? "CAST(" + operand + " AS " + EngineType(typeName) + ")") + sql[typeEnd..];
             return true;
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// PostgreSQL's hex form of a bytea literal (<c>'\x0102ff'::bytea</c>, which DB Deck and pg_dump write) as the blob
+    /// literal <c>X'0102ff'</c> the engine reads; null for any other cast. As <c>CAST('\x0102ff' AS bytea)</c> it stored
+    /// the bytes of the text instead.
+    /// </summary>
+    private static string? HexBytea(string operand, string type)
+    {
+        if (!type.Equals("bytea", StringComparison.OrdinalIgnoreCase) && !type.Equals("pg_catalog.bytea", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        if (operand.Length < 4 || !operand.StartsWith("'\\x", StringComparison.OrdinalIgnoreCase) || operand[^1] != '\'')
+        {
+            return null;
+        }
+
+        var hex = operand[3..^1];
+        return hex.Length % 2 == 0 && hex.All(Uri.IsHexDigit) ? "X'" + hex + "'" : null;
     }
 
     private static bool IsCastOperator(string sql, List<PgToken> tokens, int i) =>

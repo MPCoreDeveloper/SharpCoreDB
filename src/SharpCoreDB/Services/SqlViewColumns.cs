@@ -57,7 +57,7 @@ internal static class SqlViewColumns
         }
 
         var source = fromIndex < 0 ? null : ReadSourceTable(query[(fromIndex + "FROM".Length)..]);
-        var sourceColumns = source is null ? [] : resolveTableColumns(source);
+        var sourceColumns = ResolveSource(ref source, resolveTableColumns);
 
         List<ColumnInfo> columns = [];
         foreach (var item in SplitTopLevel(projection, ','))
@@ -109,7 +109,8 @@ internal static class SqlViewColumns
         {
             // `SELECT t.*` — expand only when the qualifier names the base table.
             var qualifier = Unquote(expression[..^2].Trim());
-            if (source is not null && qualifier.Equals(source, StringComparison.OrdinalIgnoreCase))
+            if (source is not null && (qualifier.Equals(source, StringComparison.OrdinalIgnoreCase) ||
+                qualifier.Equals(QualifiedName.Split(source).LocalName, StringComparison.OrdinalIgnoreCase)))
             {
                 AppendAll(columns, viewName, sourceColumns);
             }
@@ -217,7 +218,32 @@ internal static class SqlViewColumns
         return last is '+' or '-' or '*' or '/' or '%' or '=' or '<' or '>' or '|' or '&' or ',' or '(' or '.' or '~';
     }
 
-    /// <summary>Reads the base object of a <c>FROM</c> clause; <c>null</c> for a subquery or a join.</summary>
+    /// <summary>
+    /// The base table's columns: by the whole name first, so a table in a schema (<c>FROM sales.orders</c>) resolves,
+    /// then by its last part (<c>FROM main.t</c> names <c>t</c>), and <paramref name="source"/> becomes the name that
+    /// resolved. Only the last part used to be tried, so a view over a table in a schema had no columns.
+    /// </summary>
+    private static IReadOnlyList<ColumnInfo> ResolveSource(ref string? source, Func<string, IReadOnlyList<ColumnInfo>> resolveTableColumns)
+    {
+        if (source is null)
+        {
+            return [];
+        }
+
+        var columns = resolveTableColumns(source);
+        if (columns.Count > 0 || QualifiedName.ExplicitSchema(source) is not { } schema)
+        {
+            return columns;
+        }
+
+        source = source[(schema.Length + 1)..];
+        return resolveTableColumns(source);
+    }
+
+    /// <summary>
+    /// Reads the base object of a <c>FROM</c> clause, each part unquoted and the parts joined with a dot
+    /// (<c>"sales"."orders"</c> is <c>sales.orders</c>); <c>null</c> for a subquery or a join.
+    /// </summary>
     private static string? ReadSourceTable(string fromClause)
     {
         var text = fromClause.TrimStart();
@@ -226,27 +252,8 @@ internal static class SqlViewColumns
             return null;
         }
 
-        if (text[0] is '"' or '`' or '[')
-        {
-            char close = text[0] == '[' ? ']' : text[0];
-            int closeIndex = text.IndexOf(close, 1);
-            return closeIndex < 0 ? null : text[1..closeIndex];
-        }
-
-        int end = 0;
-        while (end < text.Length && (char.IsLetterOrDigit(text[end]) || text[end] is '_' or '.' or '$'))
-        {
-            end++;
-        }
-
-        if (end == 0)
-        {
-            return null;
-        }
-
-        var name = text[..end];
-        int lastDot = name.LastIndexOf('.');
-        return lastDot >= 0 ? name[(lastDot + 1)..] : name;
+        var parts = new List<QualifiedName.NamePart>(2);
+        return QualifiedName.ReadParts(text, 0, parts) > 0 && parts.Count > 0 ? QualifiedName.Join(parts, parts.Count) : null;
     }
 
     /// <summary>Drops a leading <c>DISTINCT</c>/<c>ALL</c> set quantifier.</summary>

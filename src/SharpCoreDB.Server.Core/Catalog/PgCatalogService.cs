@@ -441,15 +441,18 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         ["maximum_cardinality"] = null,
         ["dtd_identifier"] = (col.Ordinal + 1).ToString(System.Globalization.CultureInfo.InvariantCulture),
         ["is_self_referencing"] = "NO",
-        ["is_identity"] = "NO",
-        ["identity_generation"] = null,
-        ["identity_start"] = null,
-        ["identity_increment"] = null,
+        // An identity column and a computed column say so, as PostgreSQL's view does: a tool leaves them out of the
+        // INSERT and UPDATE it writes (an explicit value for a GENERATED ALWAYS identity is refused). They were
+        // always NO and NEVER.
+        ["is_identity"] = col.IsIdentity ? "YES" : "NO",
+        ["identity_generation"] = col.IsIdentity ? col.IdentityGeneration?.ToUpperInvariant() : null,
+        ["identity_start"] = col.IdentityStart?.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        ["identity_increment"] = col.IdentityIncrement?.ToString(System.Globalization.CultureInfo.InvariantCulture),
         ["identity_maximum"] = null,
         ["identity_minimum"] = null,
         ["identity_cycle"] = "NO",
-        ["is_generated"] = "NEVER",
-        ["generation_expression"] = null,
+        ["is_generated"] = col.IsGenerated ? "ALWAYS" : "NEVER",
+        ["generation_expression"] = col.IsGenerated ? col.GenerationExpression : null,
         ["is_updatable"] = "YES",
     };
 
