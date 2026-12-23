@@ -98,10 +98,16 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
             var cols = new List<string>();
             var vals = new List<string>();
             IProperty? skippedAutoKeyProp = null;
+            var isGenerated = SharpCoreDBGeneratedColumns.Of(conn.DbInstance, tableName);
 
             foreach (var prop in entry.EntityType.GetProperties())
             {
                 var col = prop.GetColumnName();
+                if (isGenerated(col))
+                {
+                    continue; // a computed column: the database computes it and refuses a value for it
+                }
+
                 if (prop.ValueGenerated == ValueGenerated.OnAdd &&
                     prop.IsPrimaryKey() &&
                     IsDefaultValue(entry.GetCurrentValue(prop), prop.ClrType))
@@ -160,10 +166,16 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
         {
             var setClauses = new List<string>();
             var whereClauses = new List<string>();
+            var isGeneratedColumn = SharpCoreDBGeneratedColumns.Of(conn.DbInstance, tableName);
             foreach (var prop in entry.EntityType.GetProperties())
             {
                 // ✅ FIX: Remove quotes from column names
                 var col = prop.GetColumnName();
+                if (isGeneratedColumn(col))
+                {
+                    continue; // a computed column is never assigned: the database recomputes it from the row
+                }
+
                 if (prop.IsPrimaryKey())
                     whereClauses.Add($"{col} = {FormatSqlValue(entry.GetCurrentValue(prop))}");
                 else if (entry.IsModified(prop))

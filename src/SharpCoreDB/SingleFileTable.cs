@@ -3074,6 +3074,132 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         return new SingleFileRowIdMigration(schemaChanged, ulidBackfilled, virtualBackfilled);
     }
 
+    /// <summary>
+    /// Makes <paramref name="keyColumns"/> the table's primary key, as <c>CREATE TABLE … PRIMARY KEY</c> would have
+    /// (<c>ALTER TABLE … ADD PRIMARY KEY</c>, issue #874 follow-up): the hidden <c>_rowid</c> and the virtual integer
+    /// rowid leave the schema and every cached row, every key column is recorded (the last one is the storage key, as
+    /// for a declared composite key) and made NOT NULL, and the key index is rebuilt. The caller has validated that the
+    /// stored keys are unique and not NULL; the rows are rewritten on the next flush.
+    /// </summary>
+    /// <param name="keyColumns">The key columns, in key order.</param>
+    internal void PromoteToPrimaryKey(IReadOnlyList<string> keyColumns)
+    {
+        ArgumentNullException.ThrowIfNull(keyColumns);
+
+        EnsureCacheLoaded();
+        lock (_tableLock)
+        {
+            if (!HasInternalRowId)
+            {
+                throw new InvalidOperationException($"multiple primary keys for table \"{Name}\" are not allowed");
+            }
+
+            RemoveHiddenColumnLocked(Constants.PersistenceConstants.VirtualRowIdColumnName);
+            RemoveHiddenColumnLocked(Constants.PersistenceConstants.InternalRowIdColumnName);
+            HasInternalRowId = false;
+
+            var ordinals = keyColumns
+                .Select(column => Columns.FindIndex(c => c.Equals(column, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+            PrimaryKeyColumnIndexes = ordinals;
+            PrimaryKeyIndex = ordinals[^1];
+            KeysModelled = true;
+            foreach (var ordinal in ordinals)
+            {
+                IsNotNull[ordinal] = true;
+            }
+
+            _fixedWidthLayout = null;
+            InvalidateVirtualRowIdCache();
+            RebuildPkIndex();
+            _isDirty = true;
+        }
+
+        if (AutoFlush && !_isInTransaction)
+        {
+            FlushCache();
+        }
+    }
+
+    /// <summary>
+    /// Drops the table's primary key (<c>ALTER TABLE … DROP CONSTRAINT</c>, issue #874 follow-up): the table is stored as
+    /// one created without a key — the hidden ULID <c>_rowid</c> returns at ordinal 0 with a new value per row and is the
+    /// storage key again. The former key columns keep their values and their NOT NULL.
+    /// </summary>
+    internal void DemoteToRowIdKey()
+    {
+        EnsureCacheLoaded();
+        lock (_tableLock)
+        {
+            if (HasInternalRowId)
+            {
+                throw new InvalidOperationException($"Table '{Name}' has no primary key to drop.");
+            }
+
+            PrimaryKeyColumnIndexes = [];
+            PrimaryKeyIndex = -1;
+            AddLegacyRowIdColumnLocked(out _);
+            _fixedWidthLayout = null;
+            InvalidateVirtualRowIdCache();
+            RebuildPkIndex();
+            _isDirty = true;
+        }
+
+        if (AutoFlush && !_isInTransaction)
+        {
+            FlushCache();
+        }
+    }
+
+    /// <summary>Removes a hidden row-id column from every per-column list and every cached row.</summary>
+    private void RemoveHiddenColumnLocked(string columnName)
+    {
+        int idx = Columns.FindIndex(c => c.Equals(columnName, StringComparison.OrdinalIgnoreCase));
+        if (idx < 0)
+        {
+            return;
+        }
+
+        Columns.RemoveAt(idx);
+        ColumnTypes.RemoveAt(idx);
+        RemoveAtIfPresent(IsAuto, idx);
+        RemoveAtIfPresent(AutoIncrementSeeds, idx);
+        RemoveAtIfPresent(AutoIncrementSteps, idx);
+        RemoveAtIfPresent(IsNotNull, idx);
+        RemoveAtIfPresent(DefaultValues, idx);
+        RemoveAtIfPresent(DefaultExpressions, idx);
+        RemoveAtIfPresent(ColumnCheckExpressions, idx);
+        RemoveAtIfPresent(GeneratedColumnExpressions, idx);
+        RemoveAtIfPresent(ColumnGenerationKinds, idx);
+        RemoveAtIfPresent(ColumnCollations, idx);
+        RemoveAtIfPresent(ColumnLocaleNames, idx);
+        PrimaryKeyColumnIndexes.Remove(idx);
+        for (int i = 0; i < PrimaryKeyColumnIndexes.Count; i++)
+        {
+            if (PrimaryKeyColumnIndexes[i] > idx)
+            {
+                PrimaryKeyColumnIndexes[i]--;
+            }
+        }
+        if (PrimaryKeyIndex > idx)
+        {
+            PrimaryKeyIndex--;
+        }
+
+        foreach (var row in _rowCache)
+        {
+            row.Remove(columnName);
+        }
+    }
+
+    private static void RemoveAtIfPresent<T>(List<T> list, int idx)
+    {
+        if (idx < list.Count)
+        {
+            list.RemoveAt(idx);
+        }
+    }
+
     private bool AddLegacyRowIdColumnLocked(out int backfilled)
     {
         bool schemaChanged = false;

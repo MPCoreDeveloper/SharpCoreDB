@@ -143,6 +143,31 @@ public partial class EnhancedSqlParser(ISqlDialect? dialect = null)
         return null;
     }
 
+    /// <summary>
+    /// Consumes a table name: one identifier, or a schema-qualified name whose parts are each bare or quoted
+    /// (<c>sales.orders</c>, <c>"sales"."orders"</c>), returned as the flat name the table is registered under
+    /// (issue #874).
+    /// </summary>
+    /// <returns>The table name, or <c>null</c> when no identifier follows.</returns>
+    private string? ConsumeTableName()
+    {
+        int start = _position;
+        while (start < _sql.Length && char.IsWhiteSpace(_sql[start]))
+        {
+            start++;
+        }
+
+        var parts = new List<QualifiedName.NamePart>(2);
+        int end = start < _sql.Length ? QualifiedName.ReadParts(_sql, start, parts) : start;
+        if (parts.Count < 2)
+        {
+            return ConsumeIdentifier();
+        }
+
+        _position = end;
+        return QualifiedName.Join(parts, parts.Count);
+    }
+
     private bool MatchToken(string token)
     {
         var match = Regex.Match(_sql.Substring(_position), @"^\s*(" + Regex.Escape(token) + @")", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));

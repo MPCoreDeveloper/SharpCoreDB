@@ -15,7 +15,7 @@ Status: `Supported` (implemented and pinned) · `Partial` (implemented subset, p
 | B | Table expressions, joins and standard paging (OFFSET/FETCH WITH TIES, VALUES, derived tables, LATERAL, comma/NATURAL/USING joins, set operations) | Supported | AnsiPhase2Tests, AnsiPhase2bTests, JoinNaturalUsingCommaTests, SetOperationTests |
 | C | Grouping and filtered aggregates (ROLLUP, CUBE, GROUPING SETS, GROUPING, aggregate FILTER, LISTAGG) | Supported | AnsiPhase3Tests, AnsiPhase3bTests |
 | D1 | FK enforcement and referential actions (ON DELETE/UPDATE CASCADE/RESTRICT/SET NULL, orphan INSERT rejection, DEFERRABLE) | Supported | AnsiPhase4jTests |
-| D2 | Computed generated columns (GENERATED ALWAYS AS (expr) [STORED\|VIRTUAL]) | Supported | AnsiPhase4gTests |
+| D2 | Computed generated columns (GENERATED ALWAYS AS (expr) [STORED\|VIRTUAL]; a write to one is refused, as in SQLite) | Supported | AnsiPhase4gTests, GeneratedColumnWriteTests |
 | D3 | Identity columns (GENERATED {ALWAYS\|BY DEFAULT} AS IDENTITY) | Supported | AnsiPhase4eTests |
 | D4 | Named table constraints (PRIMARY KEY, CHECK) on both storages | Supported | AnsiPhase4aTests, AnsiPhase4dTests, TableCheckConstraintTests |
 | D5 | CREATE TABLE AS SELECT (CTAS) | Supported | AnsiPhase4aTests |

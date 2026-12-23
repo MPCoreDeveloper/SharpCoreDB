@@ -41,6 +41,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read NULL (`CorrelatedDerivedSourceTests`).
 ### Added
 
+- **Sequences over the PostgreSQL wire (issue #874 follow-up).** `pg_sequences`, `pg_sequence` and `pg_class`
+  answered no sequence rows, so pgAdmin, DBeaver and DB Deck listed none. They are now built from
+  `IMetadataProvider.GetSequences()`: a `pg_class` row per sequence (`relkind 'S'`, in its schema's namespace, a stable
+  OID), a `pg_sequence` row (`int8`, start, increment, PostgreSQL's default bounds for the direction, cache 1, no
+  cycle) and a `pg_sequences` row with `last_value` (NULL before the first `NEXT VALUE FOR`). `pg_namespace` now also
+  lists the schemas `GetSchemas()` reports and those a sequence names. Identity columns are not sequence-backed, so no
+  `pg_depend` link is invented (`PgSequenceCatalogTests` on both storage layouts with a reopen,
+  `NpgsqlSequenceCatalogTests`).
+- **`ALTER TABLE … ADD [CONSTRAINT name] UNIQUE | PRIMARY KEY | FOREIGN KEY …` and `DROP CONSTRAINT` for those kinds
+  (issue #874 follow-up).** SQLite has none of these statements, so PostgreSQL is the reference; both storage layouts
+  share one implementation (`TableKeyAlterations`) and behave identically.
+  - `ADD UNIQUE (cols)` validates the stored rows (NULLs are distinct) and refuses a duplicate with PostgreSQL's
+    `could not create unique index "name": Key (a)=(1) is duplicated.`; it is then enforced exactly like a UNIQUE
+    declared in `CREATE TABLE` (the UNIQUE list and its automatic index on directory storage, the unique-key sets on
+    single-file storage).
+  - `ADD PRIMARY KEY (cols)` refuses a table that already has one (`multiple primary keys for table "t" are not
+    allowed`), a NULL (`column "a" of relation "t" contains null values`) and a duplicate. On a keyless table the
+    hidden ULID `_rowid` leaves the table and the stored rows are rewritten under the key, as `CREATE TABLE … PRIMARY
+    KEY` stores them: the column becomes the storage key on directory storage, and every key column is recorded on
+    single-file storage. A composite key on directory storage is a UNIQUE over its columns beside the row id, as a
+    composite key in `CREATE TABLE` is. The key columns become NOT NULL. Directory storage converts COLUMNAR tables
+    only; a PAGE_BASED or HYBRID table refuses the statement.
+  - `ADD FOREIGN KEY (cols) REFERENCES p [(cols)] [ON DELETE …] [ON UPDATE …]` references p's primary key when no
+    columns are named, refuses referenced columns that are not a primary key or UNIQUE (`there is no unique constraint
+    matching given keys for referenced table "p"`), validates the stored rows (`insert or update on table "t" violates
+    foreign key constraint "name": Key (a)=(9) is not present in table "p".`) and is then enforced with its actions.
+  - `DROP CONSTRAINT [IF EXISTS] name [CASCADE | RESTRICT]` drops a UNIQUE, PRIMARY KEY or FOREIGN KEY by its declared
+    name or by its deterministic name (`UNIQUE:<t>:<cols>`, `PRIMARY_KEY:<t>`, `FOREIGN_KEY:<t>:<col>:<ref>`), stops
+    enforcing it and drops its automatic index; dropping a primary key stores the table keyless again (a new `_rowid`
+    per row). A PRIMARY KEY or UNIQUE that a foreign key references is refused (`cannot drop constraint … because other
+    objects depend on it`) unless `CASCADE`, which drops the referencing foreign keys too.
+  - Every change reaches `GetConstraints`, the `information_schema` constraint views, gRPC `GetSchema`, the
+    PostgreSQL-wire `pg_constraint`, `GetCreateTableScript` and the recorded `CREATE TABLE` text (`sqlite_master.sql`,
+    which now also loses a dropped column-level `UNIQUE`/`PRIMARY KEY`/`REFERENCES` clause), and survives a reopen
+    (`AlterTableKeyConstraintTests`, `AlterKeyConstraintSchemaTests`).
 - **Schemas in the metadata contract (issue #874).** `TableInfo.Schema` and `TableInfo.LocalName` split a
   schema-qualified name (`sales.orders` → `sales` + `orders`; an unqualified name is in `public`), while
   `TableInfo.Name` stays the canonical identifier. `IMetadataProvider.GetSchemas()` lists every schema. gRPC gains
@@ -88,6 +123,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The PostgreSQL wire catalog lists a schema-qualified table, view and index in its schema (issue #874 follow-up).**
+  `pg_class`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_constraint` put `sales.orders` in `public` under the name
+  `sales.orders`, so a tool showed a `public."sales.orders"` that does not exist. Each is now `orders` in the `sales`
+  namespace, and `pg_get_indexdef`/`pg_get_constraintdef` quote a qualified name part by part
+  (`PgSchemaPlacementTests` on both storage layouts with a reopen).
+- **Single-file storage: `CREATE INDEX … ON sales.orders (…)` created no index, and no single-file index was reported
+  as metadata.** The table-name pattern took no dot, so the statement succeeded and did nothing; and single-file
+  storage had no `IMetadataProvider.GetIndexes`, so its indexes never reached gRPC `GetSchema` or the PostgreSQL-wire
+  `pg_class`, `pg_index` and `pg_indexes`. Both layouts now describe indexes with one shared projection
+  (`SchemaMetadataTests.CreateIndex_OnAQualifiedTable_IsRecordedAndReported`).
+- **A `pg_catalog.`-qualified catalog function over the PostgreSQL wire no longer fails to parse.** The catalog
+  rewrite replaced `pg_get_userbyid(relowner)` but left the qualifier, so pgAdmin's
+  `pg_catalog.pg_get_userbyid(relowner)` became `pg_catalog.'admin'` and the query failed with 42601. The qualifier is
+  now replaced with the call (`NpgsqlSequenceCatalogTests.PgAdminSequenceList_WithoutCasts_ListsTheSchemasSequences`).
+- **A schema-qualified name may be quoted part by part (issue #874).** `"sales"."orders"`, `sales."orders"`,
+  `"sales".orders`, `[sales].[orders]` and `` `sales`.`orders` `` now name the table registered as `sales.orders` in
+  every statement that names a table — `CREATE`/`DROP`/`ALTER TABLE`, `TRUNCATE`, `INSERT`, `UPDATE`, `DELETE`,
+  `SELECT … FROM`/`JOIN`, comma joins, `CREATE INDEX … ON`, `CREATE TRIGGER … ON`, `REFERENCES`, views, CTEs and
+  `PRAGMA table_info` — on both storage layouts, as do parts with a space (`"my schema"."my table"`). Before, directory
+  storage read `"sales"."orders"` as the table `sales` (so `CREATE TABLE "sales"."orders"` created a table called
+  `sales`) and single-file storage answered `no such table: sales`. A qualified column still reads as one:
+  `"o"."id"` is a column of `o`, and `"sales"."orders"."amount"` / `"sales"."orders".*` are columns of the table. One
+  quoted part holding a dot (`"sales.orders"`) still names the same flat key. The statement is read once by one
+  shared reader (`SqlQualifiedNames`, on `QualifiedName.Normalize`) before any parser sees it
+  (`QuotedQualifiedNameTests`).
+- **A schema-qualified table in a JOIN, a view or `PRAGMA table_info` (issue #874).** `FROM sales.orders o JOIN …`
+  failed with `Cannot parse FROM clause in JOIN query`, a view over `sales.orders` failed when read
+  (`Expected ) after subquery`), and `PRAGMA table_info(sales.orders)` answered no rows because the schema was dropped
+  as if it were SQLite's `main.`.
+- **`GetCreateTableScript` quotes a schema-qualified name part by part (issue #874).** It wrote `"sales.orders"` and
+  `REFERENCES "sales.orders"`, which PostgreSQL reads as one table with a dot in its name; it now writes `sales.orders`,
+  or `"my schema"."order items"` when a part needs quoting.
+
 - **information_schema reported `public` + `sales.orders` for a schema-qualified table everywhere but `tables`
   (issue #874).** `columns`, `views`, `indexes`, `triggers`, `table_constraints`, `key_column_usage`,
   `referential_constraints`, `constraint_column_usage` and `check_constraints` now report `table_schema = 'sales'`,
@@ -122,8 +190,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A renamed single-file table keeps its identity seed and step.** `ALTER TABLE … RENAME TO` built the renamed table
   without them, so for the rest of the session it stepped by 1 (`100, 101` for `INCREMENT BY 5`) and reported
   the default seed.
-- A write to a computed column is documented: the explicit value in `INSERT`/`UPDATE` is ignored and the column is
-  recomputed from its expression (SQLite rejects such a write; rejecting it is left for a later change).
+- **A statement that writes a computed column is refused, as in SQLite** (issue #874). The explicit value used to be
+  ignored and the column recomputed, which hid the mistake. On both layouts and through every statement entry point
+  (`ExecuteSQL` with or without parameters, prepared statements, `ExecuteBatchSQL`, `ExecuteBatchPrepared`, and so the
+  ADO.NET, EF Core, PostgreSQL wire and gRPC paths): an `INSERT` (VALUES, `INSERT … SELECT`, `WITH … INSERT`,
+  `INSERT OR REPLACE`, `REPLACE INTO`) whose column list names a generated column fails with
+  `cannot INSERT into generated column "total"`; an `UPDATE`, `UPDATE … FROM` or upsert `ON CONFLICT … DO UPDATE SET`
+  that assigns one fails with `cannot UPDATE generated column "total"`, before any row is written. Under the
+  PostgreSQL profile the messages are PostgreSQL's (`cannot insert a non-DEFAULT value into column "total"`,
+  `column "total" can only be updated to DEFAULT`), and `SET total = DEFAULT` is accepted in every profile.
+  An `INSERT` without a column list now supplies values for the non-generated columns only, as SQLite's implicit
+  column list does (`INSERT INTO items VALUES (1, 3, 2.5)` for `id, qty, price, total GENERATED …`); a value for the
+  generated column is one too many: `table items has 3 columns but 4 values were supplied`. Internal row copies
+  (ALTER TABLE rewrites, renames, reopen, backup, password change and crypto migration) are unaffected; the logical
+  copy no longer names computed columns. The EF Core provider and the Dotmim.Sync provider leave computed columns out
+  of the INSERT/UPDATE statements they write (`GeneratedColumnWriteTests`, `GeneratedColumnSaveChangesTests`,
+  `ComputedColumnSyncTests`, oracle corpus `07-generated-column-writes.json`).
+- **Computed columns went stale after some updates.** An upsert `ON CONFLICT … DO UPDATE` and
+  `IDatabase.UpdateByPrimaryKey` on directory storage, `ExecuteBatchSQL` UPDATE batches on both layouts, and
+  `ExecuteBatchPrepared` updates kept the old computed value when a base column changed (`UPDATE items SET qty = 10`
+  left `total` at `qty * price` of the old row). Every one now recomputes from the updated row.
 - **`GetCreateTableScript` wrote a trailing comma** before the closing parenthesis when the last table constraint was
   a CHECK (`CHECK (amount > 0),\n);`). Table constraints are now joined in one place, so the script is valid SQL for
   any mix of columns, PRIMARY KEY, UNIQUE, CHECK and FOREIGN KEY. Declared names are written back
@@ -138,9 +224,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is now written after the last definition and a dropped one is taken out with its comma, by declared name or by the
   deterministic `CHECK:<table>:<n>` name.
 - **Single-file `ALTER TABLE t ADD CONSTRAINT uq UNIQUE (c)`** (or `ADD PRIMARY KEY`/`ADD FOREIGN KEY`) added a column
-  called `CONSTRAINT`; it is now refused as unsupported, as on directory storage. `DROP CONSTRAINT` naming a declared
-  UNIQUE, PRIMARY KEY or FOREIGN KEY constraint now says that only CHECK constraints can be dropped instead of
-  claiming the constraint does not exist.
+  called `CONSTRAINT`; it is now read as the table constraint it is, on both layouts (see the `ALTER TABLE … ADD … UNIQUE
+  | PRIMARY KEY | FOREIGN KEY` entry under Added).
 - **Directory `ALTER TABLE … RENAME COLUMN` did not rename the column in the table's UNIQUE constraints**, so the
   constraint kept naming the old column, metadata reported it that way and the generated DDL dropped it; it now follows the
   rename, as on single-file storage.

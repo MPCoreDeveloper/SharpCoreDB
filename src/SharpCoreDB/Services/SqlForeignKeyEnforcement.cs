@@ -73,6 +73,62 @@ internal static class SqlForeignKeyEnforcement
         }
     }
 
+    /// <summary>
+    /// Checks the rows a table already holds against a foreign key that <c>ALTER TABLE … ADD FOREIGN KEY</c> is about to
+    /// add, as PostgreSQL validates a new constraint: every key without a NULL must exist in the referenced table, or the
+    /// statement is refused and the constraint is not added.
+    /// </summary>
+    /// <param name="tables">All tables of the database.</param>
+    /// <param name="table">The table that declares the key.</param>
+    /// <param name="tableName">The catalog name of that table, for the message.</param>
+    /// <param name="foreignKey">The key about to be added.</param>
+    /// <param name="constraintName">The name the constraint will be reported under, for the message.</param>
+    /// <exception cref="InvalidOperationException">A stored row references a key that does not exist.</exception>
+    internal static void ValidateExistingRows(
+        Dictionary<string, ITable> tables, ITable table, string tableName, ForeignKeyConstraint foreignKey, string constraintName)
+    {
+        var parent = FindTable(tables, foreignKey.ReferencedTable)
+            ?? throw new InvalidOperationException($"relation \"{foreignKey.ReferencedTable}\" does not exist");
+        var referenced = ReferencedColumns(table, parent, foreignKey);
+        var checkedKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in table.Select(null, null, true, false))
+        {
+            if (!TryGetKey(row, foreignKey.KeyColumns, out var values))
+            {
+                continue; // a key with a NULL references nothing (MATCH SIMPLE)
+            }
+
+            var where = KeyWhere(referenced, values);
+            if (checkedKeys.Add(where) && parent.Select(where).Count == 0)
+            {
+                throw new InvalidOperationException(
+                    $"insert or update on table \"{tableName}\" violates foreign key constraint \"{constraintName}\": " +
+                    $"Key ({string.Join(", ", foreignKey.KeyColumns)})=({string.Join(", ", Array.ConvertAll(values, item => Convert.ToString(item, CultureInfo.InvariantCulture)))}) " +
+                    $"is not present in table \"{foreignKey.ReferencedTable}\".");
+            }
+        }
+    }
+
+    /// <summary>
+    /// The parent columns a foreign key references, resolved now (see <see cref="ReferencedColumns"/>), for the
+    /// dependency check of <c>ALTER TABLE … DROP CONSTRAINT</c>.
+    /// </summary>
+    /// <param name="child">The table that declares the key.</param>
+    /// <param name="parent">The referenced table.</param>
+    /// <param name="foreignKey">The key.</param>
+    /// <returns>The referenced columns, or an empty list when they cannot be resolved.</returns>
+    internal static IReadOnlyList<string> TryResolveReferencedColumns(ITable child, ITable parent, ForeignKeyConstraint foreignKey)
+    {
+        try
+        {
+            return ReferencedColumns(child, parent, foreignKey);
+        }
+        catch (InvalidOperationException)
+        {
+            return []; // a mismatched key references no key of the parent
+        }
+    }
+
     /// <summary>Applies the <c>ON DELETE</c> actions of the rows about to be deleted from <paramref name="table"/>.</summary>
     /// <param name="tables">All tables of the database.</param>
     /// <param name="tableName">The catalog name of the table the rows are deleted from.</param>
@@ -355,7 +411,11 @@ internal static class SqlForeignKeyEnforcement
     private static List<Dictionary<string, object>> SelectRows(ITable table, string? whereClause) =>
         string.IsNullOrWhiteSpace(whereClause) ? table.Select(null) : table.Select(whereClause);
 
-    private static ITable? FindTable(Dictionary<string, ITable> tables, string name)
+    /// <summary>Finds a table by its catalog key or its own name, case ignored.</summary>
+    /// <param name="tables">All tables of the database.</param>
+    /// <param name="name">The table name.</param>
+    /// <returns>The table, or <see langword="null"/>.</returns>
+    internal static ITable? FindTable(Dictionary<string, ITable> tables, string name)
     {
         if (tables.TryGetValue(name, out var table))
         {

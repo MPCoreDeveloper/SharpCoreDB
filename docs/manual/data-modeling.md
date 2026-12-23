@@ -71,11 +71,15 @@ Regression coverage: `DeclaredTypeAffinityTests` (the affinity and extraction ta
 | `ALTER TABLE t ALTER [COLUMN] c SET DEFAULT value` | sets the column's default — a quoted or numeric constant, a folded constant, or an evaluated `CURRENT_TIMESTAMP`-family expression; `NULL` clears it. Rows already stored keep their values. |
 | `ALTER TABLE t ALTER [COLUMN] c DROP DEFAULT` | removes the column's default; later inserts that omit the column store `NULL`. |
 | `ALTER TABLE t ADD [CONSTRAINT name] CHECK (expr)` | adds a table-level CHECK. The rows already stored are validated first: a row that violates the expression refuses the statement, and the constraint is not added. A declared name is kept (and persisted) for a later `DROP CONSTRAINT`. |
-| `ALTER TABLE t DROP CONSTRAINT [IF EXISTS] name` | removes a named table-level CHECK — one declared in `CREATE TABLE … CONSTRAINT name CHECK (…)`, added by `ALTER TABLE`, or named by its deterministic `CHECK:table:n` scheme. Without `IF EXISTS` an unknown name is an error; the name of a declared UNIQUE, PRIMARY KEY or FOREIGN KEY constraint is refused with a message saying only CHECK constraints can be dropped. `ADD CONSTRAINT` accepts CHECK only; any other table constraint is refused on both layouts. |
+| `ALTER TABLE t ADD [CONSTRAINT name] UNIQUE (a[, b])` | adds a UNIQUE constraint. The stored rows are validated first (NULLs are distinct): a duplicate refuses the statement with `could not create unique index "name": Key (a)=(…) is duplicated.` Later writes are checked exactly as for a UNIQUE declared in `CREATE TABLE`. |
+| `ALTER TABLE t ADD [CONSTRAINT name] PRIMARY KEY (a[, b])` | makes the columns the table's key. Refused when the table already has one, or when a stored row has a NULL or a duplicate key. On a keyless table the hidden `_rowid` goes and the stored rows are rewritten under the key, as `CREATE TABLE … PRIMARY KEY` stores them; a composite key on directory storage is a UNIQUE over its columns beside the row id, as in `CREATE TABLE`. The key columns become NOT NULL. Directory storage converts COLUMNAR tables only (PAGE_BASED and HYBRID tables refuse the statement). |
+| `ALTER TABLE t ADD [CONSTRAINT name] FOREIGN KEY (a[, b]) REFERENCES p [(x[, y])] [ON DELETE …] [ON UPDATE …]` | adds a foreign key. Without a column list it references p's primary key; named columns must be p's primary key or a UNIQUE. Every stored key without a NULL must exist in p, else `insert or update on table "t" violates foreign key constraint "name"`. Then enforced, with its actions, as a `CREATE TABLE` foreign key. |
+| `ALTER TABLE t DROP CONSTRAINT [IF EXISTS] name [CASCADE \| RESTRICT]` | removes a table-level CHECK, a UNIQUE, a PRIMARY KEY or a FOREIGN KEY — by its declared name, or by the deterministic name an unnamed one is reported under (`CHECK:t:n`, `UNIQUE:t:a,b`, `PRIMARY_KEY:t`, `FOREIGN_KEY:t:a:p`). The constraint stops being enforced and its automatic index goes; a dropped primary key leaves the table keyless (stored with a new `_rowid` per row). A PRIMARY KEY or UNIQUE that a foreign key references is refused (`cannot drop constraint … because other objects depend on it`) unless `CASCADE`, which drops those foreign keys too. Without `IF EXISTS` an unknown name is an error. |
 
 `ADD`/`DROP`/`RENAME COLUMN`, `ADD`/`DROP CONSTRAINT` and `RENAME TO` keep the recorded `CREATE TABLE` text (`sqlite_master.sql`) in step, schema-qualified tables
 (`ALTER TABLE sales.orders …`) included: `ADD CONSTRAINT` writes the constraint after the last definition and
-`DROP CONSTRAINT` takes it out with its comma (issue #874).
+`DROP CONSTRAINT` takes it out with its comma, or takes a column's own `UNIQUE`/`PRIMARY KEY`/`REFERENCES` clause out of
+the column definition (issue #874).
 
 Both storage layouts persist these. Directory storage rewrites the table's metadata; single-file storage flushes
 the rows in the new shape (the fixed-width record layout is positional, so an ADD/DROP re-serializes every record),
@@ -146,7 +150,11 @@ CREATE TABLE line_items (
 A column declared `GENERATED ALWAYS AS (expr)` is computed when the row is written — the expression reads the row as
 the statement leaves it, defaults and auto keys included — and it is recomputed on every `UPDATE` of that row.
 `STORED` and `VIRTUAL` are both accepted and share one model: the value is computed on each write, and the expressions
-persist with the table, so a reopened database recomputes the same values. `GENERATED … AS IDENTITY` (no parenthesis)
+persist with the table, so a reopened database recomputes the same values. A computed column cannot be written, as
+in SQLite: `INSERT INTO line_items (qty, price, line_total) …` fails with
+`cannot INSERT into generated column "line_total"`, `UPDATE line_items SET line_total = …` with
+`cannot UPDATE generated column "line_total"`, and `INSERT INTO line_items VALUES (2, 9.5)` fills `qty` and `price`
+only — a computed column is left out of an INSERT's implicit column list. `GENERATED … AS IDENTITY` (no parenthesis)
 stays the generated-key spelling of [4.2 Primary keys & auto-generated IDs](#42-primary-keys--auto-generated-ids).
 
 ## 4.4 Collation
@@ -201,5 +209,20 @@ for as long as one of its tables or views does: `information_schema.schemata`, `
 gRPC `SchemaResponse.schemas` list it after `public`, `information_schema` and `pg_catalog`, and
 `DROP SCHEMA newschema CASCADE` drops it with its tables.
 
-Write a schema-qualified name as `sales.orders` or quote it whole (`"sales.orders"`); `"sales"."orders"` is not
-read as a schema and a table today.
+Each part of a schema-qualified name may be bare or quoted on its own, with `"…"`, `[…]` or `` `…` ``: `sales.orders`,
+`"sales"."orders"`, `sales."orders"`, `"sales".orders`, `[sales].[orders]` and `` `sales`.`orders` `` all name the
+table registered as `sales.orders`, as schema tools for PostgreSQL, SQL Server and MySQL write it. A quoted part may hold
+a space or a keyword: `CREATE TABLE "my schema"."my table" (…)` registers `my schema.my table`, in schema `my schema`.
+That holds wherever a table is named — `CREATE`/`DROP`/`ALTER TABLE`, `TRUNCATE`, `INSERT`, `UPDATE`, `DELETE`,
+`SELECT … FROM`/`JOIN` (with or without an alias, and in a comma join), `CREATE INDEX … ON`, `CREATE TRIGGER … ON`,
+`REFERENCES`, a view's or a CTE's query and `PRAGMA table_info(…)` — on both storage layouts.
+
+In an expression a dotted name keeps its SQL meaning: two parts are a table (or alias) and a column, so `o.id` and
+`"o"."id"` are the column `id` of `o`; three parts are a schema, a table and a column (`"sales"."orders"."amount"`), and
+`"sales"."orders".*` is every column of the table.
+
+One quoted part that holds a dot is the flat name itself: `"sales.orders"` names the same table as `sales.orders`,
+as it always has. That differs from PostgreSQL, where `"sales.orders"` is a table called `sales.orders` in the default
+schema; a schema-qualified name is never stored as two levels here, so the two spellings cannot name different tables.
+`GetCreateTableScript` writes the schema and the table quoted apart, each only when it needs it (`sales.orders`,
+`"my schema"."order items"`), so its script runs again here and on PostgreSQL.

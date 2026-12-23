@@ -227,18 +227,26 @@ public sealed class GeneratedIdentityMetadataTests : IDisposable
     }
 
     /// <summary>
-    /// Documents the current contract for a write to a computed column (issue #874 asked to reject or document it): the
-    /// explicit value is ignored and the column is recomputed from its expression on INSERT and on UPDATE.
+    /// The contract for a write to a computed column (issue #874 asked to reject or document it): refused, as SQLite
+    /// refuses it. The explicit value used to be ignored and recomputed, which hid the mistake; the column is still
+    /// computed from its expression on INSERT and on UPDATE (GeneratedColumnWriteTests covers every statement shape).
     /// </summary>
     [Theory]
     [InlineData("directory")]
     [InlineData("single-file")]
-    public void Write_ToComputedColumn_IsIgnoredAndRecomputed(string mode)
+    public void Write_ToComputedColumn_IsRefused_AndTheColumnIsComputed(string mode)
     {
         var db = Open(mode, "computed_write");
         db.ExecuteSQL(ItemsDdl);
-        db.ExecuteSQL("INSERT INTO items (id, qty, price, total) VALUES (1, 2, 3, 99)");
-        db.ExecuteSQL("UPDATE items SET doubled = 99 WHERE id = 1");
+
+        Assert.Equal(
+            "cannot INSERT into generated column \"total\"",
+            Assert.Throws<InvalidOperationException>(
+                () => db.ExecuteSQL("INSERT INTO items (id, qty, price, total) VALUES (1, 2, 3, 99)")).Message);
+        db.ExecuteSQL("INSERT INTO items (id, qty, price) VALUES (1, 2, 3)");
+        Assert.Equal(
+            "cannot UPDATE generated column \"doubled\"",
+            Assert.Throws<InvalidOperationException>(() => db.ExecuteSQL("UPDATE items SET doubled = 99 WHERE id = 1")).Message);
 
         var row = Assert.Single(db.ExecuteQuery("SELECT total, doubled FROM items"));
         Assert.Equal(6m, Convert.ToDecimal(row["total"], CultureInfo.InvariantCulture));

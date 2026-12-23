@@ -32,7 +32,7 @@ public partial class Database
     public DataStructures.PreparedStatement Prepare(string sql)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
-        sql = SqlComments.Strip(sql);
+        sql = SqlQualifiedNames.Normalize(SqlComments.Strip(sql));
         
         if (!_preparedPlans.TryGetValue(sql, out var plan))
         {

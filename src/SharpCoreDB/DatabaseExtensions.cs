@@ -547,17 +547,16 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     }
 
     /// <inheritdoc />
-    /// <remarks>
-    /// The same records as directory storage (<see cref="MetadataProjection.DescribeIndexes"/>). This layout had no
-    /// override, so the interface's default answered no index at all, and the PostgreSQL catalog (<c>pg_index</c>,
-    /// <c>pg_indexes</c>) listed none of a single-file database's indexes.
-    /// </remarks>
     public IReadOnlyList<IndexDescriptor> GetIndexes(string tableName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        // Single-file storage fell back to the interface's empty default, so its indexes never reached gRPC GetSchema
+        // or the PostgreSQL-wire pg_class, pg_index and pg_indexes. A view has no index of its own.
         return _tables.TryGetValue(tableName, out var table) ? MetadataProjection.DescribeIndexes(tableName, table) : [];
     }
 
+    /// <inheritdoc />
     public IReadOnlyList<string> GetSchemas() => GetSqlParser().GetSchemaNames();
 
     /// <inheritdoc />
@@ -715,7 +714,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     public SharpCoreDB.DataStructures.PreparedStatement Prepare(string sql)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
-        sql = SqlComments.Strip(sql);
+        sql = SqlQualifiedNames.Normalize(SqlComments.Strip(sql));
 
         if (!_preparedPlans.TryGetValue(sql, out var plan))
         {
@@ -777,7 +776,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     public List<Dictionary<string, object>> ExecuteQuery(string sql, Dictionary<string, object?>? parameters = null)
     {
         // A comment is whitespace (SqlComments); a statement that is nothing but comments returns no rows.
-        sql = SqlComments.Strip(sql);
+        sql = SqlQualifiedNames.Normalize(SqlComments.Strip(sql));
         if (sql is { Length: 0 })
         {
             return [];
@@ -1457,7 +1456,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         }
 
         // A comment is whitespace (SqlComments): the readers below never see one.
-        sql = SqlComments.Strip(sql);
+        sql = SqlQualifiedNames.Normalize(SqlComments.Strip(sql));
         if (sql is { Length: 0 })
         {
             return;
@@ -1601,6 +1600,17 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// <summary>The <c>ALTER TABLE name</c> prefix every single-file ALTER pattern starts with; the name is group 1.</summary>
     private const string SingleFileAlterTablePrefix = @"ALTER\s+TABLE\s+(" + SingleFileQualifiedNamePattern + ")";
 
+
+    /// <summary>
+    /// A table name, schema-qualified or not: <c>sales.orders</c> did not match <see cref="SingleFileIdentifierPattern"/>,
+    /// so <c>CREATE INDEX i ON sales.orders (c)</c> silently created no index.
+    /// </summary>
+    private const string SingleFileQualifiedIdentifierPattern =
+        "(?:" + SingleFileIdentifierPattern + @")(?:\.(?:" + SingleFileIdentifierPattern + "))?";
+
+    /// <summary>The registered name of a table matched by <see cref="SingleFileQualifiedIdentifierPattern"/>.</summary>
+    private static string UnquoteSingleFileTableName(string token) =>
+        token.StartsWith('\'') ? UnquoteSingleFileIdentifier(token) : QualifiedName.Normalize(token);
 
     /// <summary>Strips the quoting from a token matched by <see cref="SingleFileIdentifierPattern"/>.</summary>
     /// <param name="token">The matched identifier token.</param>
@@ -2488,12 +2498,12 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     {
         // CREATE [UNIQUE] INDEX [IF NOT EXISTS] indexName ON tableName (columns); names may be quoted, spaces included.
         var m = Regex.Match(sql,
-            @"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(" + SingleFileIdentifierPattern + @")\s+ON\s+(" + SingleFileIdentifierPattern + @")\s*\(([^)]+)\)",
+            @"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(" + SingleFileIdentifierPattern + @")\s+ON\s+(" + SingleFileQualifiedIdentifierPattern + @")\s*\(([^)]+)\)",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (!m.Success) return;
 
         var indexName = UnquoteSingleFileIdentifier(m.Groups[1].Value);
-        var tableName = UnquoteSingleFileIdentifier(m.Groups[2].Value);
+        var tableName = UnquoteSingleFileTableName(m.Groups[2].Value);
         var unique = Regex.IsMatch(sql, @"CREATE\s+UNIQUE\s+INDEX", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
         if (!_tables.TryGetValue(tableName, out var table))
@@ -2603,7 +2613,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         if (names is { } after && _tables.TryGetValue(after.After, out var altered))
         {
-            altered.CreateSql = SqliteSchemaText.ApplyAlter(createSql, sql);
+            altered.CreateSql = SqliteSchemaText.ApplyAlter(SqliteSchemaText.AlterBase(createSql, altered.CreateSql), sql);
             _catalog.SetTableSql(after.After, altered.CreateSql);
             _catalog.Save();
         }
@@ -2696,6 +2706,28 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             return;
         }
 
+        // ALTER TABLE tableName ADD [CONSTRAINT name] UNIQUE (…) | PRIMARY KEY (…) | FOREIGN KEY (…) REFERENCES p [(…)] …
+        // — read by the reader the directory parser shares, so both layouts accept and refuse the same statements.
+        var addKey = Regex.Match(sql,
+            SingleFileAlterTablePrefix + @"\s+ADD\s+(?<definition>.+)$",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
+        if (addKey.Success && TableKeyAlterations.TryRead(addKey.Groups["definition"].Value, out var addedKey))
+        {
+            var tableName = UnquoteSingleFileIdentifier(addKey.Groups[1].Value);
+            if (!_tables.TryGetValue(tableName, out var keyTable))
+            {
+                throw new InvalidOperationException($"Table {tableName} does not exist");
+            }
+
+            TableKeyAlterations.Add(_tables, keyTable, tableName, addedKey!);
+            if (keyTable is SingleFileTable singleFileKey)
+            {
+                PersistSingleFileSchema(singleFileKey);
+            }
+
+            return;
+        }
+
         // ALTER TABLE tableName ADD [CONSTRAINT name] CHECK (expr)
         var addConstraint = Regex.Match(sql,
             SingleFileAlterTablePrefix + @"\s+ADD\s+(?:CONSTRAINT\s+(?<name>" + SingleFileIdentifierPattern + @")\s+)?CHECK\s*(?<clause>\(.*\))\s*;?\s*$",
@@ -2743,9 +2775,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             return;
         }
 
-        // ALTER TABLE tableName DROP CONSTRAINT [IF EXISTS] name
+        // ALTER TABLE tableName DROP CONSTRAINT [IF EXISTS] name [CASCADE | RESTRICT]
         var dropConstraint = Regex.Match(sql,
-            SingleFileAlterTablePrefix + @"\s+DROP\s+CONSTRAINT\s+(?<ifExists>IF\s+EXISTS\s+)?(?<name>" + SingleFileIdentifierPattern + @")\s*;?\s*$",
+            SingleFileAlterTablePrefix + @"\s+DROP\s+CONSTRAINT\s+(?<ifExists>IF\s+EXISTS\s+)?(?<name>" + SingleFileIdentifierPattern + @")(?:\s+(?<behavior>CASCADE|RESTRICT))?\s*;?\s*$",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (dropConstraint.Success)
         {
@@ -2755,14 +2787,22 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 throw new InvalidOperationException($"Table {tableName} does not exist");
             }
 
-            TableConstraintAlterations.DropConstraint(
+            var cascaded = TableKeyAlterations.DropConstraint(
+                _tables,
                 constraintTable,
                 tableName,
                 UnquoteSingleFileIdentifier(dropConstraint.Groups["name"].Value),
-                dropConstraint.Groups["ifExists"].Success);
+                dropConstraint.Groups["ifExists"].Success,
+                dropConstraint.Groups["behavior"].Value.Equals("CASCADE", StringComparison.OrdinalIgnoreCase));
             if (constraintTable is SingleFileTable singleFileDropped)
             {
                 PersistSingleFileSchema(singleFileDropped);
+            }
+
+            // CASCADE dropped the referencing foreign keys of other tables: they and their recorded text are saved too.
+            foreach (var child in cascaded)
+            {
+                PersistTableCatalog(child.Name, child);
             }
 
             return;

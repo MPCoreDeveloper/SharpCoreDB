@@ -213,6 +213,17 @@ internal static class SqliteSchemaText
         return IsWord(tokens, i, "DROP") ? ApplyDrop(text, table, tokens, i) : null;
     }
 
+    /// <summary>
+    /// The text an <c>ALTER TABLE</c> edits: the one read before the statement ran, unless the statement itself already
+    /// edited the table's text — <c>DROP CONSTRAINT … CASCADE</c> takes the table's own referencing foreign keys out of it
+    /// — in which case that newer text is the base.
+    /// </summary>
+    /// <param name="before">The text read before the statement ran.</param>
+    /// <param name="current">The table's text after the statement ran.</param>
+    /// <returns>The text to apply the statement to.</returns>
+    internal static string? AlterBase(string? before, string? current) =>
+        current is not null && !ReferenceEquals(current, before) ? current : before;
+
     /// <summary>The stored text after <c>RENAME TO</c> or <c>RENAME [COLUMN] … TO</c>.</summary>
     private static string ApplyRename(string text, DeclaredTable table, List<Token> tokens, string alterSql, int i)
     {
@@ -300,10 +311,13 @@ internal static class SqliteSchemaText
     private static string? DropConstraint(string text, DeclaredTable table, string name, bool ifExists)
     {
         var target = table.Constraints.Find(c => !c.IsColumnLevel && name.Equals(c.Name, StringComparison.OrdinalIgnoreCase))
-            ?? FindCheckByOrdinal(table, name);
+            ?? FindCheckByOrdinal(table, name)
+            ?? FindUnnamedTableKey(table, name);
         if (target is null)
         {
-            return ifExists ? text : null;
+            // A column's own key clause (`code TEXT UNIQUE`, `id INTEGER CONSTRAINT pk_t PRIMARY KEY`) is taken out of the
+            // column definition, which stays.
+            return DropColumnKeyClause(text, table, name) ?? (ifExists ? text : null);
         }
 
         // The dropped clause is cut from the end of the definition before it, so its leading comma goes with it.
@@ -314,6 +328,164 @@ internal static class SqliteSchemaText
             .Max();
 
         return text[..previousEnd] + text[target.End..];
+    }
+
+    /// <summary>
+    /// The unnamed table-level key a deterministic name stands for (<c>PRIMARY_KEY:t</c>, <c>UNIQUE:t:a,b</c>,
+    /// <c>FOREIGN_KEY:t:a:p</c> — see <see cref="DeclaredConstraintNames.TryParseGenerated"/>), or null.
+    /// </summary>
+    private static DeclaredConstraint? FindUnnamedTableKey(DeclaredTable table, string name)
+    {
+        if (!DeclaredConstraintNames.TryParseGenerated(name, out var kind, out var columns))
+        {
+            return null;
+        }
+
+        return table.Constraints.Find(c =>
+            !c.IsColumnLevel && c.Name is null && c.Kind == kind && DeclaredConstraintNames.KeyMatches(kind, c.Columns, columns));
+    }
+
+    /// <summary>
+    /// Takes a key clause out of a column definition: the column constraint declared under <paramref name="name"/>, or
+    /// the unnamed <c>PRIMARY KEY</c>, <c>UNIQUE</c> or <c>REFERENCES</c> clause a deterministic name stands for. The
+    /// clause runs from its keyword (or its <c>CONSTRAINT name</c> prefix) to the next column constraint. Null when the
+    /// text declares no such clause.
+    /// </summary>
+    private static string? DropColumnKeyClause(string text, DeclaredTable table, string name)
+    {
+        DeclaredConstraintKind kind;
+        string? column;
+        var named = table.Constraints.Find(c => c.IsColumnLevel && name.Equals(c.Name, StringComparison.OrdinalIgnoreCase));
+        if (named is not null)
+        {
+            kind = named.Kind;
+            column = named.Columns.FirstOrDefault();
+        }
+        else if (DeclaredConstraintNames.TryParseGenerated(name, out kind, out var columns))
+        {
+            column = GeneratedKeyColumn(table, kind, columns);
+        }
+        else
+        {
+            return null;
+        }
+
+        var declared = column is null ? null : table.Columns.Find(c => c.Name.Equals(column, StringComparison.OrdinalIgnoreCase));
+        if (declared is null)
+        {
+            return null;
+        }
+
+        var tokens = Tokenize(text);
+        int first = tokens.FindIndex(t => t.Start >= declared.Start);
+        int last = tokens.FindLastIndex(t => t.End <= declared.End);
+        if (first < 0 || last < first)
+        {
+            return null;
+        }
+
+        int clauseStart = FindColumnKeyClause(tokens, first + 1, last + 1, kind, named?.Name);
+        if (clauseStart < 0)
+        {
+            return null;
+        }
+
+        int clauseEnd = ColumnKeyClauseEnd(tokens, clauseStart, last + 1);
+        return text[..tokens[clauseStart - 1].End] + text[tokens[clauseEnd - 1].End..];
+    }
+
+    /// <summary>The one column whose own clause a deterministic key name can stand for, or null.</summary>
+    private static string? GeneratedKeyColumn(DeclaredTable table, DeclaredConstraintKind kind, List<string> columns)
+    {
+        if (kind == DeclaredConstraintKind.PrimaryKey)
+        {
+            return table.PrimaryKey.Count == 1 ? table.PrimaryKey[0] : null;
+        }
+
+        // A foreign key's deterministic name carries its first column only; a UNIQUE names all of them.
+        return columns.Count == 1 || kind == DeclaredConstraintKind.ForeignKey ? columns.FirstOrDefault() : null;
+    }
+
+    /// <summary>The index of the token that starts the key clause in a column definition's tokens, or -1.</summary>
+    private static int FindColumnKeyClause(List<Token> tokens, int start, int end, DeclaredConstraintKind kind, string? name)
+    {
+        var keyword = kind switch
+        {
+            DeclaredConstraintKind.PrimaryKey => PrimaryKeyword,
+            DeclaredConstraintKind.Unique => UniqueKeyword,
+            DeclaredConstraintKind.ForeignKey => ReferencesKeyword,
+            _ => null,
+        };
+
+        int i = start;
+        while (keyword is not null && i < end)
+        {
+            if (tokens[i].Text == "(")
+            {
+                i = MatchingParen(tokens, i) + 1;
+                continue;
+            }
+
+            bool prefixed = IsWord(tokens, i, ConstraintKeyword) && i + 2 < end;
+            if (name is not null && prefixed && tokens[i + 1].Value.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return i;
+            }
+
+            if (name is null && prefixed)
+            {
+                i += 3; // a named clause is not the unnamed one a deterministic name stands for
+                continue;
+            }
+
+            if (name is null && IsWord(tokens, i, keyword))
+            {
+                return i;
+            }
+
+            i++;
+        }
+
+        return -1;
+    }
+
+    /// <summary>The index just past a column key clause: the next column constraint, or the end of the column.</summary>
+    private static int ColumnKeyClauseEnd(List<Token> tokens, int clauseStart, int end)
+    {
+        int i = IsWord(tokens, clauseStart, ConstraintKeyword) ? clauseStart + 3 : clauseStart + 1;
+        while (i < end)
+        {
+            if (tokens[i].Text == "(")
+            {
+                i = MatchingParen(tokens, i) + 1;
+                continue;
+            }
+
+            if (StartsColumnConstraint(tokens, i))
+            {
+                return i;
+            }
+
+            i++;
+        }
+
+        return end;
+    }
+
+    /// <summary>
+    /// Whether the token at <paramref name="i"/> starts another column constraint inside a key clause. AUTOINCREMENT
+    /// belongs to a PRIMARY KEY, <c>SET NULL</c> / <c>SET DEFAULT</c> and <c>NOT DEFERRABLE</c> to a REFERENCES clause;
+    /// <c>NOT NULL</c> starts the next constraint.
+    /// </summary>
+    private static bool StartsColumnConstraint(List<Token> tokens, int i)
+    {
+        if (tokens[i].Kind != TokenKind.Word || !ColumnConstraintWords.Contains(tokens[i].Text) ||
+            IsWord(tokens, i, "AUTOINCREMENT") || IsWord(tokens, i - 1, "SET"))
+        {
+            return false;
+        }
+
+        return !IsWord(tokens, i, "NOT") || IsWord(tokens, i + 1, "NULL");
     }
 
     private static DeclaredConstraint? FindCheckByOrdinal(DeclaredTable table, string name)

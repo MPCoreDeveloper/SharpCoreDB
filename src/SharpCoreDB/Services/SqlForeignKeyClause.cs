@@ -95,7 +95,12 @@ internal static class SqlForeignKeyClause
     }
 
     /// <summary>Reads a parenthesised, comma-separated list of column names.</summary>
-    private static bool TryReadColumnList(ReadOnlySpan<char> text, int index, out List<string> columns, out int end)
+    /// <param name="text">The definition text.</param>
+    /// <param name="index">Where the opening parenthesis is expected (whitespace is skipped).</param>
+    /// <param name="columns">The column names, unquoted.</param>
+    /// <param name="end">The index just past the closing parenthesis.</param>
+    /// <returns><c>true</c> when a column list was read.</returns>
+    internal static bool TryReadColumnList(ReadOnlySpan<char> text, int index, out List<string> columns, out int end)
     {
         columns = [];
         end = 0;

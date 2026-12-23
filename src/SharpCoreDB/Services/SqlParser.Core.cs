@@ -169,7 +169,7 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     /// <inheritdoc />
     public void Execute(string sql, IWAL? wal = null)
     {
-        sql = SqlComments.Strip(sql);   // a comment is whitespace
+        sql = SqlQualifiedNames.Normalize(SqlComments.Strip(sql));   // a comment is whitespace
         if (TryExecuteTsqlDeclaration(sql, wal))
         {
             return;
@@ -215,7 +215,7 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     /// <inheritdoc />
     public void Execute(string sql, Dictionary<string, object?> parameters, IWAL? wal = null)
     {
-        sql = SqlComments.Strip(sql);   // a comment is whitespace
+        sql = SqlQualifiedNames.Normalize(SqlComments.Strip(sql));   // a comment is whitespace
         if (TryExecuteTsqlDeclaration(sql, wal))
         {
             return;
@@ -314,7 +314,7 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     /// <returns>The query results.</returns>
     public List<Dictionary<string, object>> ExecuteQuery(string sql, Dictionary<string, object?>? parameters = null)
     {
-        sql = SqlComments.Strip(sql);   // a comment is whitespace
+        sql = SqlQualifiedNames.Normalize(SqlComments.Strip(sql));   // a comment is whitespace
         ParameterBinder.ThrowIfPositionalUnbound(sql, parameters);
         // Issue #674 step 1: the values are NOT rendered into the statement here. The template keeps its `@name`
         // placeholders and the dictionary travels with it to the SELECT path, which hands the dictionary to the
@@ -347,7 +347,7 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     /// <returns>The query results.</returns>
     public List<Dictionary<string, object>> ExecuteQuery(string sql, Dictionary<string, object?> parameters, bool noEncrypt)
     {
-        sql = SqlComments.Strip(sql);   // a comment is whitespace
+        sql = SqlQualifiedNames.Normalize(SqlComments.Strip(sql));   // a comment is whitespace
         ParameterBinder.ThrowIfPositionalUnbound(sql, parameters);
         // Issue #674 step 1: the template travels with its dictionary; see the overload above.
         bool hasParams = parameters is { Count: > 0 };
