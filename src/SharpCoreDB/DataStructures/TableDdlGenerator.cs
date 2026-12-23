@@ -77,7 +77,7 @@ public static class TableDdlGenerator
         var shape = ConstraintShape.Read(table, declared, constraints);
 
         var builder = new StringBuilder();
-        builder.Append("CREATE TABLE ").Append(QuoteIdentifier(table.Name)).AppendLine(" (");
+        builder.Append("CREATE TABLE ").Append(QuoteTableName(table.Name)).AppendLine(" (");
 
         for (int i = 0; i < declared.Count; i++)
         {
@@ -109,6 +109,19 @@ public static class TableDdlGenerator
         return identifier.Contains('"') && !identifier.Contains(']')
             ? $"[{identifier}]"
             : $"\"{identifier.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
+    }
+
+    /// <summary>
+    /// Writes a table's registered name as SQL: a schema-qualified name has its schema and its table quoted apart, each
+    /// only when it needs it (<c>sales.orders</c>, <c>"my schema".t</c>), so the script runs again here and on
+    /// PostgreSQL; quoting the whole name (<c>"sales.orders"</c>) would name one table with a dot in it there.
+    /// </summary>
+    /// <param name="tableName">The name the table is registered under.</param>
+    /// <returns>The name as SQL.</returns>
+    public static string QuoteTableName(string tableName)
+    {
+        ArgumentNullException.ThrowIfNull(tableName);
+        return QualifiedName.Format(tableName, QuoteIdentifier);
     }
 
     /// <summary>
@@ -297,7 +310,7 @@ public static class TableDdlGenerator
     {
         var builder = new StringBuilder();
         builder.Append("FOREIGN KEY (").Append(JoinIdentifiers(foreignKey.Columns)).Append(") REFERENCES ")
-            .Append(QuoteIdentifier(foreignKey.ReferencedTable!));
+            .Append(QuoteTableName(foreignKey.ReferencedTable!));
 
         if (foreignKey.ReferencedColumns.Count > 0 && !string.IsNullOrWhiteSpace(foreignKey.ReferencedColumns[0]))
         {

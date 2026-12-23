@@ -704,7 +704,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     public SharpCoreDB.DataStructures.PreparedStatement Prepare(string sql)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
-        sql = SqlComments.Strip(sql);
+        sql = SqlQualifiedNames.Normalize(SqlComments.Strip(sql));
 
         if (!_preparedPlans.TryGetValue(sql, out var plan))
         {
@@ -766,7 +766,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     public List<Dictionary<string, object>> ExecuteQuery(string sql, Dictionary<string, object?>? parameters = null)
     {
         // A comment is whitespace (SqlComments); a statement that is nothing but comments returns no rows.
-        sql = SqlComments.Strip(sql);
+        sql = SqlQualifiedNames.Normalize(SqlComments.Strip(sql));
         if (sql is { Length: 0 })
         {
             return [];
@@ -1446,7 +1446,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         }
 
         // A comment is whitespace (SqlComments): the readers below never see one.
-        sql = SqlComments.Strip(sql);
+        sql = SqlQualifiedNames.Normalize(SqlComments.Strip(sql));
         if (sql is { Length: 0 })
         {
             return;

@@ -78,6 +78,7 @@ internal static class SingleFileDatabaseBatchExtension
         
         var statements = sqlStatements as string[] ?? [.. sqlStatements];
         if (statements.Length == 0) return;
+        statements = SqlQualifiedNames.Normalize(statements);
 
         // ✅ FIX: Use static lock instead of reflection-based instance lock
         // Reflection could fail silently, creating a new lock each time (no synchronization!)

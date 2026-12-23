@@ -201,5 +201,20 @@ for as long as one of its tables or views does: `information_schema.schemata`, `
 gRPC `SchemaResponse.schemas` list it after `public`, `information_schema` and `pg_catalog`, and
 `DROP SCHEMA newschema CASCADE` drops it with its tables.
 
-Write a schema-qualified name as `sales.orders` or quote it whole (`"sales.orders"`); `"sales"."orders"` is not
-read as a schema and a table today.
+Each part of a schema-qualified name may be bare or quoted on its own, with `"…"`, `[…]` or `` `…` ``: `sales.orders`,
+`"sales"."orders"`, `sales."orders"`, `"sales".orders`, `[sales].[orders]` and `` `sales`.`orders` `` all name the
+table registered as `sales.orders`, as schema tools for PostgreSQL, SQL Server and MySQL write it. A quoted part may hold
+a space or a keyword: `CREATE TABLE "my schema"."my table" (…)` registers `my schema.my table`, in schema `my schema`.
+That holds wherever a table is named — `CREATE`/`DROP`/`ALTER TABLE`, `TRUNCATE`, `INSERT`, `UPDATE`, `DELETE`,
+`SELECT … FROM`/`JOIN` (with or without an alias, and in a comma join), `CREATE INDEX … ON`, `CREATE TRIGGER … ON`,
+`REFERENCES`, a view's or a CTE's query and `PRAGMA table_info(…)` — on both storage layouts.
+
+In an expression a dotted name keeps its SQL meaning: two parts are a table (or alias) and a column, so `o.id` and
+`"o"."id"` are the column `id` of `o`; three parts are a schema, a table and a column (`"sales"."orders"."amount"`), and
+`"sales"."orders".*` is every column of the table.
+
+One quoted part that holds a dot is the flat name itself: `"sales.orders"` names the same table as `sales.orders`,
+as it always has. That differs from PostgreSQL, where `"sales.orders"` is a table called `sales.orders` in the default
+schema; a schema-qualified name is never stored as two levels here, so the two spellings cannot name different tables.
+`GetCreateTableScript` writes the schema and the table quoted apart, each only when it needs it (`sales.orders`,
+`"my schema"."order items"`), so its script runs again here and on PostgreSQL.

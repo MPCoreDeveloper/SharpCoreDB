@@ -1634,6 +1634,7 @@ public partial class Database
         
         var statements = sqlStatements as string[] ?? [.. sqlStatements];
         if (statements.Length == 0) return;
+        statements = SqlQualifiedNames.Normalize(statements);
 
         var (hasSelect, hasSchemaChange) = PreScanBatchStatements(statements);
         if (hasSelect)
@@ -2560,6 +2561,7 @@ public partial class Database
         
         var statements = sqlStatements as string[] ?? [.. sqlStatements];
         if (statements.Length == 0) return;
+        statements = SqlQualifiedNames.Normalize(statements);
 
         var (hasSelect, hasSchemaChange) = PreScanBatchStatements(statements);
         if (hasSelect)

@@ -1303,7 +1303,7 @@ public partial class EnhancedSqlParser
             return;
         }
 
-        var tableName = ConsumeIdentifier();
+        var tableName = ConsumeTableName();
         if (tableName is null)
         {
             RecordError(expectTableAfterFrom ? "Expected table name after FROM" : "Expected table name in JOIN");

@@ -6,6 +6,7 @@
 namespace SharpCoreDB.Services;
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
 using System.Linq;
@@ -366,31 +367,27 @@ internal static class SqlPragma
     };
 
     /// <summary>
-    /// Reads the table name out of a pragma argument: strips one layer of SQLite quoting and an optional
-    /// <c>main.</c>/<c>temp.</c> schema prefix.
+    /// Reads the table name out of a pragma argument: a string literal holds the name as text; otherwise each part of a
+    /// dotted name is unquoted on its own, so <c>sales.orders</c>, <c>"sales"."orders"</c> and <c>'sales.orders'</c>
+    /// all name the table registered as <c>sales.orders</c> (issue #874). SQLite's database prefix (<c>main.</c>,
+    /// <c>temp.</c>) and the default schema (<c>public.</c>) are dropped, as an unqualified table lives there.
     /// </summary>
     private static string ReadName(string text)
     {
         var value = text.Trim();
-        int dot = value.LastIndexOf('.');
-        if (dot >= 0 && dot < value.Length - 1)
+        if (value.Length >= 2 && value[0] == '\'' && value[^1] == '\'')
         {
-            value = value[(dot + 1)..].Trim();
+            value = value[1..^1].Replace("''", "'", StringComparison.Ordinal).Trim();
         }
 
-        if (value.Length >= 2)
-        {
-            char first = value[0];
-            char last = value[^1];
-            if ((first == '\'' && last == '\'') || (first == '"' && last == '"') ||
-                (first == '`' && last == '`') || (first == '[' && last == ']'))
-            {
-                value = value[1..^1];
-            }
-        }
-
-        return value.Trim();
+        var name = QualifiedName.Normalize(value);
+        return QualifiedName.ExplicitSchema(name) is { } schema && UnqualifyingPrefixes.Contains(schema)
+            ? name[(schema.Length + 1)..]
+            : name;
     }
+
+    private static readonly FrozenSet<string> UnqualifyingPrefixes =
+        new[] { "main", "temp", QualifiedName.DefaultSchema }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     internal static bool TryResolveTable(IReadOnlyDictionary<string, ITable> tables, string name, out ITable table)
     {
