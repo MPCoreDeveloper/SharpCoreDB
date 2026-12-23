@@ -5466,9 +5466,20 @@ public partial class Table
                     return false; // tombstoned slot or layout mismatch -> generic per-row path
                 }
 
-                // §5.3 tail (2026-09-22): the frame is decrypted where it lies in the range read, so the per-record
-                // ciphertext copy (`new byte[prefix]` + copy) is gone — this path allocated two arrays per record
-                // and now allocates one. Falls back to the copy for a storage without the range overload.
+                var target = raw.AsSpan((int)(i * stride));
+
+                // Decrypt straight into the repacked plaintext range (destination overload with offset): the
+                // frame's plaintext length is exactly layout.FixedSize (the stored prefix carries the +28-byte
+                // AEAD overhead), so the repack loop allocates ONE batch-wide range instead of one plaintext
+                // array per record plus a copy — the UPDATE arm's row buffers already take this shape, and the
+                // at-rest DELETE row-locate measured most of its allocation here. A storage without the
+                // destination overload (a mock) keeps the array overload + copy as the fallback.
+                if (this.storage.TryDecryptRecordPayload(physical, (int)(i * physicalStride) + 4, prefix, raw, (int)(i * stride) + 4))
+                {
+                    BinaryPrimitives.WriteInt32LittleEndian(target, layout.FixedSize);
+                    return true;
+                }
+
                 var plain = this.storage.DecryptRecordPayload(physical, (int)(i * physicalStride) + 4, prefix)
                     ?? this.storage.DecryptRecordPayload(SliceCipher(physical, i, physicalStride, prefix));
                 if (plain is null || plain.Length != layout.FixedSize)
@@ -5476,7 +5487,6 @@ public partial class Table
                     return false;
                 }
 
-                var target = raw.AsSpan((int)(i * stride));
                 BinaryPrimitives.WriteInt32LittleEndian(target, layout.FixedSize);
                 plain.CopyTo(target[4..]);
                 return true;

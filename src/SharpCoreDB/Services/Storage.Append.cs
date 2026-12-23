@@ -318,6 +318,45 @@ public partial class Storage
         }
     }
 
+    /// <inheritdoc />
+    public bool TryDecryptRecordPayload(byte[] buffer, int offset, int length, byte[] destination, int destinationOffset)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        ArgumentNullException.ThrowIfNull(destination);
+        if (offset < 0 || length <= 0 || offset + length > buffer.Length || destinationOffset < 0)
+        {
+            return false;
+        }
+
+        if (!UseRecordEncryption)
+        {
+            if (destinationOffset + length > destination.Length)
+            {
+                return false;
+            }
+
+            Buffer.BlockCopy(buffer, offset, destination, destinationOffset, length);
+            return true;
+        }
+
+        int cipherLength = length - Constants.CryptoConstants.GCM_NONCE_SIZE - Constants.CryptoConstants.GCM_TAG_SIZE;
+        if (cipherLength <= 0 || destinationOffset + cipherLength > destination.Length)
+        {
+            return false;
+        }
+
+        try
+        {
+            // Direct decrypt into the caller's offset slice: one AesGcm call, no intermediate plaintext array
+            // (the at-rest DELETE repack writes each frame straight into the batch-wide plaintext range).
+            return crypto.TryDecrypt(key, buffer.AsSpan(offset, length), destination.AsSpan(destinationOffset, cipherLength));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// Looks up a not-yet-flushed buffered append by its physical position. Lock-free (the index is a
     /// <see cref="ConcurrentDictionary{TKey,TValue}"/>), mirroring how buffered overwrites are read.
