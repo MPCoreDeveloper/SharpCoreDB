@@ -89,7 +89,7 @@ internal static class MetadataProjection
 
             var collation = i < collations.Count ? collations[i] : CollationType.Binary;
 
-            list.Add(new ColumnInfo
+            list.Add(WithGeneration(table, i, new ColumnInfo
             {
                 Table = tableName,
                 Name = columns[i],
@@ -103,10 +103,46 @@ internal static class MetadataProjection
                 IsAutoIncrement = i < isAuto.Count && isAuto[i],
                 DefaultValue = i < defaults.Count ? defaults[i] : null,
                 DefaultExpression = i < defaultExpressions.Count ? defaultExpressions[i] : null,
-            });
+            }));
         }
 
         return list;
+    }
+
+    /// <summary>
+    /// Adds a column's computed-column or identity description (issue #874): the expression and storage keyword of a
+    /// computed column, or the generation, start and increment of an identity column. A plain <c>AUTOINCREMENT</c> key
+    /// stays <see cref="ColumnInfo.IsAutoIncrement"/> only.
+    /// </summary>
+    private static ColumnInfo WithGeneration(ITable table, int ordinal, ColumnInfo column)
+    {
+        var kind = ColumnGenerationKind.At(table.ColumnGenerationKinds, ordinal);
+        var expressions = table.GeneratedColumnExpressions;
+        var expression = ordinal < expressions.Count ? expressions[ordinal] : null;
+        if (!string.IsNullOrEmpty(expression))
+        {
+            return column with
+            {
+                IsGenerated = true,
+                GenerationExpression = expression,
+                GeneratedStorage = ColumnGenerationKind.StorageOf(kind),
+            };
+        }
+
+        if (column.IsAutoIncrement && ColumnGenerationKind.IdentityGenerationOf(kind) is { } generation)
+        {
+            var seeds = table.AutoIncrementSeeds;
+            var steps = table.AutoIncrementSteps;
+            return column with
+            {
+                IsIdentity = true,
+                IdentityGeneration = generation,
+                IdentityStart = ordinal < seeds.Count ? seeds[ordinal] : 1,
+                IdentityIncrement = ordinal < steps.Count ? steps[ordinal] : 1,
+            };
+        }
+
+        return column;
     }
 
     /// <summary>

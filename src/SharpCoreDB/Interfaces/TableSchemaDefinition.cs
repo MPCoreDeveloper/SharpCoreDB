@@ -46,6 +46,12 @@ public sealed record TableSchemaDefinition
     /// </summary>
     public List<string?>? GeneratedColumnExpressions { get; init; }
 
+    /// <summary>
+    /// Gets the per-column generation kinds (issue #874): <c>STORED</c>/<c>VIRTUAL</c> for a computed column that
+    /// declares its storage, <c>IDENTITY ALWAYS</c>/<c>IDENTITY BY DEFAULT</c> for an identity column, null otherwise.
+    /// </summary>
+    public List<string?>? ColumnGenerationKinds { get; init; }
+
     /// <summary>Gets the table-level CHECK constraint expressions.</summary>
     public required List<string> TableCheckConstraints { get; init; }
 

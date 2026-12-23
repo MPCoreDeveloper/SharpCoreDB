@@ -185,7 +185,15 @@ message ColumnMetadata {
   ParameterValue default_value = 8;   // Declared literal default, when it is not an expression
   string default_expression = 9;      // Declared default expression (e.g. CURRENT_TIMESTAMP), when it is one
   bool is_unique = 10;                // Single-column UNIQUE constraint
-  bool is_auto_increment = 11;        // AUTO / AUTOINCREMENT column
+  bool is_auto_increment = 11;        // Generates its own key: AUTO / AUTOINCREMENT, SERIAL or an identity column
+  // Computed and identity columns, matching the embedded ColumnInfo (issue #874). Empty strings and 0 mean "not set".
+  bool is_generated = 12;             // GENERATED ALWAYS AS (expr) [STORED|VIRTUAL] computed column
+  string generation_expression = 13;  // The computed column's expression, as declared
+  string generated_storage = 14;      // STORED, VIRTUAL, or empty when not declared
+  bool is_identity = 15;              // GENERATED {ALWAYS|BY DEFAULT} AS IDENTITY (not a plain AUTOINCREMENT)
+  string identity_generation = 16;    // ALWAYS or BY DEFAULT
+  int64 identity_start = 17;          // START WITH (identity columns only)
+  int64 identity_increment = 18;      // INCREMENT BY (identity columns only)
 }
 
 enum DataType {

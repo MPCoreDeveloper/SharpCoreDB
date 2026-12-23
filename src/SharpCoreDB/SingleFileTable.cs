@@ -298,6 +298,13 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// </summary>
     public List<string?> GeneratedColumnExpressions { get; set; } = [];
 
+    /// <summary>
+    /// Gets or sets the per-column generation kinds (issue #874; see <see cref="DataStructures.ColumnGenerationKind"/>):
+    /// the storage keyword of a computed column and the generation of an identity column. Persisted in the catalog's
+    /// <c>TableColumnGenerationKinds</c> entry, because the table directory has no slot for it.
+    /// </summary>
+    public List<string?> ColumnGenerationKinds { get; set; } = [];
+
     /// <inheritdoc />
     public List<string> TableCheckConstraints { get; set; } = [];
 
@@ -2990,6 +2997,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         DefaultExpressions = schema.DefaultExpressions;
         ColumnCheckExpressions = schema.ColumnCheckExpressions;
         GeneratedColumnExpressions = schema.GeneratedColumnExpressions is null ? [] : [.. schema.GeneratedColumnExpressions];
+        ColumnGenerationKinds = schema.ColumnGenerationKinds is null ? [] : [.. schema.ColumnGenerationKinds];
         TableCheckConstraints = schema.TableCheckConstraints;
         TableCheckConstraintNames = schema.TableCheckConstraintNames is null ? [] : [.. schema.TableCheckConstraintNames];
         ColumnCollations = schema.ColumnCollations;
@@ -3068,6 +3076,10 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             DefaultExpressions.Insert(0, null);
             ColumnCheckExpressions.Insert(0, null);
             GeneratedColumnExpressions.Insert(0, null);
+            if (ColumnGenerationKinds.Count > 0)
+            {
+                ColumnGenerationKinds.Insert(0, null);
+            }
             ColumnCollations.Insert(0, CollationType.Binary);
             ColumnLocaleNames.Insert(0, null);
             for (int i = 0; i < PrimaryKeyColumnIndexes.Count; i++)
@@ -3183,13 +3195,15 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         Columns.Add(columnDef.Name);
         ColumnTypes.Add(dataType);
         IsAuto.Add(columnDef.IsAutoIncrement);
-        AutoIncrementSeeds.Add(1);
-        AutoIncrementSteps.Add(1);
+        AutoIncrementSeeds.Add(columnDef.AutoIncrementSeed);
+        AutoIncrementSteps.Add(columnDef.AutoIncrementStep);
         IsNotNull.Add(columnDef.IsNotNull);
         DefaultValues.Add(columnDef.DefaultValue);
         DefaultExpressions.Add(columnDef.DefaultExpression);
         ColumnCheckExpressions.Add(columnDef.CheckExpression);
         GeneratedColumnExpressions.Add(columnDef.GeneratedExpression);
+        DataStructures.ColumnGenerationKind.Pad(ColumnGenerationKinds, Columns.Count - 1);
+        ColumnGenerationKinds.Add(columnDef.GenerationKind);
         ColumnCollations.Add(columnDef.Collation);
         ColumnLocaleNames.Add(columnDef.LocaleName);
 
@@ -3254,6 +3268,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             if (idx < DefaultExpressions.Count) DefaultExpressions.RemoveAt(idx);
             if (idx < ColumnCheckExpressions.Count) ColumnCheckExpressions.RemoveAt(idx);
             if (idx < GeneratedColumnExpressions.Count) GeneratedColumnExpressions.RemoveAt(idx);
+            if (idx < ColumnGenerationKinds.Count) ColumnGenerationKinds.RemoveAt(idx);
             if (idx < ColumnCollations.Count) ColumnCollations.RemoveAt(idx);
             if (idx < ColumnLocaleNames.Count) ColumnLocaleNames.RemoveAt(idx);
 
@@ -3366,8 +3381,12 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 DefaultExpressions = DefaultExpressions,
                 ColumnCheckExpressions = ColumnCheckExpressions,
                 GeneratedColumnExpressions = GeneratedColumnExpressions,
+                ColumnGenerationKinds = ColumnGenerationKinds,
                 TableCheckConstraints = TableCheckConstraints,
             };
+
+            // The identity seed/step move with the table (the generator position is restored from _nextId below).
+            renamed.ApplyIdentityOptions(AutoIncrementSeeds, AutoIncrementSteps);
 
             renamed.SetFixedWidthInlineValueBytes(_fixedWidthInlineValueBytes);
             renamed.SetFixedWidthRecords(_fixedWidthRecords);

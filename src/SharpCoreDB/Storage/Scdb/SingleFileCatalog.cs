@@ -351,6 +351,11 @@ internal sealed class SingleFileCatalog
             this._document.TableGeneratedColumns = null;
         }
 
+        if (this._document.TableColumnGenerationKinds is { } kinds && kinds.Remove(tableName) && kinds.Count == 0)
+        {
+            this._document.TableColumnGenerationKinds = null;
+        }
+
         if (this._document.TableIndexes is { } indexes && indexes.Remove(tableName) && indexes.Count == 0)
         {
             this._document.TableIndexes = null;
@@ -411,6 +416,12 @@ internal sealed class SingleFileCatalog
         {
             generated.Remove(oldName);
             generated[newName] = generatedExpressions;
+        }
+
+        if (this._document.TableColumnGenerationKinds is { } kinds && kinds.TryGetValue(oldName, out var generationKinds))
+        {
+            kinds.Remove(oldName);
+            kinds[newName] = generationKinds;
         }
 
         if (this._document.TableIndexes is { } indexes && indexes.TryGetValue(oldName, out var indexDefinitions))
@@ -544,6 +555,44 @@ internal sealed class SingleFileCatalog
         this._document.TableGeneratedColumns[tableName] = list;
     }
 
+    /// <summary>Gets the per-column generation kinds persisted for a table (issue #874).</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <returns>The kinds, parallel to the table's columns; empty when none are recorded.</returns>
+    internal IReadOnlyList<string?> GetTableColumnGenerationKinds(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        return this._document.TableColumnGenerationKinds is { } kinds && kinds.TryGetValue(tableName, out var values)
+            ? values
+            : [];
+    }
+
+    /// <summary>Replaces a table's per-column generation kinds (issue #874).</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="kinds">The kinds, parallel to the columns; a list with no recorded kind removes the entry.</param>
+    internal void SetTableColumnGenerationKinds(string tableName, IEnumerable<string?> kinds)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+        ArgumentNullException.ThrowIfNull(kinds);
+
+        List<string?> list = [.. kinds];
+
+        if (!list.Exists(static kind => kind is not null))
+        {
+            if (this._document.TableColumnGenerationKinds is { } existing &&
+                existing.Remove(tableName) &&
+                existing.Count == 0)
+            {
+                this._document.TableColumnGenerationKinds = null;
+            }
+
+            return;
+        }
+
+        this._document.TableColumnGenerationKinds ??= new Dictionary<string, List<string?>>(StringComparer.OrdinalIgnoreCase);
+        this._document.TableColumnGenerationKinds[tableName] = list;
+    }
+
     /// <summary>Gets the declared index definitions persisted for a table.</summary>
     /// <param name="tableName">The table name.</param>
     /// <returns>The definitions, in declaration order; empty when the table declares none.</returns>
@@ -595,6 +644,7 @@ internal sealed class SingleFileCatalog
             (this._document.TableChecks?.Count ?? 0) > 0 ||
             (this._document.TableCheckNames?.Count ?? 0) > 0 ||
             (this._document.TableGeneratedColumns?.Count ?? 0) > 0 ||
+            (this._document.TableColumnGenerationKinds?.Count ?? 0) > 0 ||
             (this._document.TableIndexes?.Count ?? 0) > 0 ||
             (this._document.TableUniques?.Count ?? 0) > 0 ||
             (this._document.TableSql?.Count ?? 0) > 0 ||

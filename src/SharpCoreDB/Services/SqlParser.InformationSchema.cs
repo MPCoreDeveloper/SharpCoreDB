@@ -106,7 +106,9 @@ public partial class SqlParser
         "maximum_cardinality", "dtd_identifier", "is_self_referencing",
         "is_identity", "identity_generation", "identity_start", "identity_increment",
         "identity_maximum", "identity_minimum", "identity_cycle",
-        "is_generated", "generation_expression", "is_updatable"
+        "is_generated", "generation_expression", "is_updatable",
+        // SharpCoreDB extension (issue #874): a computed column's declared STORED/VIRTUAL keyword.
+        "generation_storage"
     ];
 
     /// <summary>Columns of <c>information_schema.triggers</c> (PostgreSQL-compatible).</summary>
@@ -658,7 +660,7 @@ public partial class SqlParser
         foreach (var tableName in this.tables.Keys.OrderBy(static name => name, StringComparer.OrdinalIgnoreCase))
         {
             var table = this.tables[tableName];
-            var concrete = table as Table;
+            var described = MetadataProjection.DescribeColumns(tableName, table, includeHidden: true);
 
             for (var index = 0; index < table.Columns.Count; index++)
             {
@@ -669,10 +671,11 @@ public partial class SqlParser
                 row["table_name"] = tableName;
                 row["column_name"] = table.Columns[index];
                 row["ordinal_position"] = index + 1;
-                row["column_default"] = concrete is not null && index < concrete.DefaultValues.Count
-                    ? concrete.DefaultValues[index]?.ToString() ?? null!
+                // Read through ITable, so single-file tables report their NOT NULL and DEFAULT too (they are not Table).
+                row["column_default"] = index < table.DefaultValues.Count
+                    ? table.DefaultValues[index]?.ToString() ?? null!
                     : null!;
-                row["is_nullable"] = concrete is not null && index < concrete.IsNotNull.Count && concrete.IsNotNull[index]
+                row["is_nullable"] = index < table.IsNotNull.Count && table.IsNotNull[index]
                     ? "NO"
                     : "YES";
                 row["data_type"] = MapInformationSchemaDataType(dataType);
@@ -681,10 +684,9 @@ public partial class SqlParser
                 row["udt_name"] = MapInformationSchemaUdtName(dataType);
                 row["dtd_identifier"] = (index + 1).ToString();
                 row["is_self_referencing"] = "NO";
-                row["is_identity"] = "NO";
                 row["identity_cycle"] = "NO";
-                row["is_generated"] = "NEVER";
                 row["is_updatable"] = "YES";
+                ApplyInformationSchemaGeneration(row, index < described.Count ? described[index] : null);
                 rows.Add(row);
             }
         }
@@ -729,6 +731,36 @@ public partial class SqlParser
         }
 
         return rows;
+    }
+
+    /// <summary>
+    /// Fills a base-table column's computed-column and identity fields from the metadata contract (issue #874), so
+    /// <c>information_schema.columns</c> agrees with <c>GetColumns</c>: <c>is_generated</c> / <c>generation_expression</c>
+    /// / <c>generation_storage</c> for a computed column, <c>is_identity</c> / <c>identity_generation</c> /
+    /// <c>identity_start</c> / <c>identity_increment</c> for an identity column. A plain <c>AUTOINCREMENT</c> key is not
+    /// an identity column and reports <c>is_identity = 'NO'</c>.
+    /// </summary>
+    private static void ApplyInformationSchemaGeneration(Dictionary<string, object> row, ColumnInfo? column)
+    {
+        row["is_identity"] = column is { IsIdentity: true } ? "YES" : "NO";
+        row["is_generated"] = column is { IsGenerated: true } ? "ALWAYS" : "NEVER";
+        if (column is null)
+        {
+            return;
+        }
+
+        if (column.IsGenerated)
+        {
+            row["generation_expression"] = column.GenerationExpression!;
+            row["generation_storage"] = column.GeneratedStorage!;
+        }
+
+        if (column.IsIdentity)
+        {
+            row["identity_generation"] = column.IdentityGeneration!;
+            row["identity_start"] = column.IdentityStart?.ToString(CultureInfo.InvariantCulture)!;
+            row["identity_increment"] = column.IdentityIncrement?.ToString(CultureInfo.InvariantCulture)!;
+        }
     }
 
     /// <summary>Registered hash/B-tree indexes plus the vector indexes stored in table metadata.</summary>

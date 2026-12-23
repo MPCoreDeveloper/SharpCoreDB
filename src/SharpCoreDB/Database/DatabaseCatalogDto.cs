@@ -68,6 +68,14 @@ public sealed class DatabaseCatalogDto
     public Dictionary<string, List<string?>>? TableGeneratedColumns { get; set; }
 
     /// <summary>
+    /// Gets or sets the per-column generation kinds per table, keyed by table name and parallel to the table's columns
+    /// (issue #874): <c>STORED</c>/<c>VIRTUAL</c> for a computed column that declares its storage,
+    /// <c>IDENTITY ALWAYS</c>/<c>IDENTITY BY DEFAULT</c> for an identity column, <see langword="null"/> otherwise. A
+    /// catalog written before this entry existed has none, and its columns read as "nothing recorded".
+    /// </summary>
+    public Dictionary<string, List<string?>>? TableColumnGenerationKinds { get; set; }
+
+    /// <summary>
     /// Gets or sets the declared index definitions per table, keyed by table name. Single-file storage has no place for
     /// them in its table directory; directory storage keeps its own copy in <see cref="TableMetadataDto.Indexes"/>.
     /// </summary>

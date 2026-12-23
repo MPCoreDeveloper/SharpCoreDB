@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Computed and identity column metadata (issue #874, sections 3 and 4).** `ColumnInfo` gains `IsGenerated`,
+  `GenerationExpression`, `GeneratedStorage` (`STORED`/`VIRTUAL`/`null` when not declared), `IsIdentity`,
+  `IdentityGeneration` (`ALWAYS`/`BY DEFAULT`), `IdentityStart` and `IdentityIncrement`, filled by the one projection
+  both storage layouts share. `IsAutoIncrement` stays the "generates its own key" flag: true for every identity column,
+  and true without `IsIdentity` for a plain `AUTO`/`AUTOINCREMENT`/`SERIAL` key. T-SQL `IDENTITY(seed, step)` is an
+  identity column reported as `BY DEFAULT`.
+  - The storage keyword and the identity generation are persisted per column, additively: `TableMetadataDto.ColumnGenerationKinds`
+    (directory) and `DatabaseCatalogDto.TableColumnGenerationKinds` (single-file). Older databases load unchanged and
+    report an identity column as a plain auto-increment key and a computed column without its storage keyword.
+  - `information_schema.columns` reports `is_generated = 'ALWAYS'` and `generation_expression` for computed columns,
+    `is_identity = 'YES'`, `identity_generation`, `identity_start` and `identity_increment` for identity columns, and
+    a SharpCoreDB extension column `generation_storage`.
+  - gRPC `ColumnMetadata` gains `is_generated = 12`, `generation_expression = 13`, `generated_storage = 14`,
+    `is_identity = 15`, `identity_generation = 16`, `identity_start = 17` and `identity_increment = 18` (additive;
+    empty strings and `0` mean "not set"); REST `/api/v1/schema` columns carry the same fields.
+
+### Fixed
+
+- **`GENERATED … AS IDENTITY (START WITH n INCREMENT BY m)` honours its options (issue #874).** The sequence options
+  were ignored, so the key started at 1 and stepped by 1 on both storage layouts; PostgreSQL's `START n` /
+  `INCREMENT n` spelling is accepted too, and `INCREMENT BY 0` is refused like `IDENTITY(seed, 0)`.
+- **`GetCreateTableScript` keeps computed and identity clauses (issue #874).** The script (and the server's
+  `create_table_script`) dropped `GENERATED ALWAYS AS (expr) [STORED|VIRTUAL]` and wrote an identity column as
+  `AUTOINCREMENT`; it now writes both clauses as declared, including `START WITH` / `INCREMENT BY`, and keeps
+  `AUTOINCREMENT` for a plain key, so the script recreates an equivalent table.
+- **`information_schema.columns` reports `is_nullable` and `column_default` for single-file tables.** Both were read
+  from the directory-storage table type only, so every single-file column answered `is_nullable = 'YES'` and no default.
+- **A renamed single-file table keeps its identity seed and step.** `ALTER TABLE … RENAME TO` built the renamed table
+  without them, so for the rest of the session it stepped by 1 (`100, 101` for `INCREMENT BY 5`) and reported
+  the default seed.
+- A write to a computed column is documented: the explicit value in `INSERT`/`UPDATE` is ignored and the column is
+  recomputed from its expression (SQLite rejects such a write; rejecting it is left for a later change).
+
 ## [2.3.16] - 2026-12-22
 
 ### Added

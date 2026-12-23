@@ -50,7 +50,29 @@ public static class SchemaCatalog
         bool IsUnique,
         bool IsAutoIncrement,
         object? DefaultValue = null,
-        string? DefaultExpression = null);
+        string? DefaultExpression = null)
+    {
+        /// <summary>Gets whether the column is a computed column (issue #874).</summary>
+        public bool IsGenerated { get; init; }
+
+        /// <summary>Gets the computed column's expression, or <c>null</c>.</summary>
+        public string? GenerationExpression { get; init; }
+
+        /// <summary>Gets the computed column's declared storage keyword (<c>STORED</c>/<c>VIRTUAL</c>), or <c>null</c>.</summary>
+        public string? GeneratedStorage { get; init; }
+
+        /// <summary>Gets whether the column is an identity column (issue #874).</summary>
+        public bool IsIdentity { get; init; }
+
+        /// <summary>Gets the identity generation (<c>ALWAYS</c>/<c>BY DEFAULT</c>), or <c>null</c>.</summary>
+        public string? IdentityGeneration { get; init; }
+
+        /// <summary>Gets the identity start value, or <c>null</c>.</summary>
+        public long? IdentityStart { get; init; }
+
+        /// <summary>Gets the identity increment, or <c>null</c>.</summary>
+        public long? IdentityIncrement { get; init; }
+    }
 
     /// <summary>An index of a table.</summary>
     /// <param name="Name">Index name.</param>
@@ -146,6 +168,14 @@ public static class SchemaCatalog
                     IsUnique = column.IsUnique,
                     IsAutoIncrement = column.IsAutoIncrement,
                     DefaultExpression = column.DefaultExpression ?? string.Empty,
+                    // Issue #874: computed and identity columns.
+                    IsGenerated = column.IsGenerated,
+                    GenerationExpression = column.GenerationExpression ?? string.Empty,
+                    GeneratedStorage = column.GeneratedStorage ?? string.Empty,
+                    IsIdentity = column.IsIdentity,
+                    IdentityGeneration = column.IdentityGeneration ?? string.Empty,
+                    IdentityStart = column.IdentityStart ?? 0,
+                    IdentityIncrement = column.IdentityIncrement ?? 0,
                 };
 
                 if (column.DefaultValue is not null && column.DefaultExpression is null)
@@ -332,7 +362,16 @@ public static class SchemaCatalog
                 column.IsUnique,
                 column.IsAutoIncrement,
                 column.DefaultValue,
-                column.DefaultExpression));
+                column.DefaultExpression)
+            {
+                IsGenerated = column.IsGenerated,
+                GenerationExpression = column.GenerationExpression,
+                GeneratedStorage = column.GeneratedStorage,
+                IsIdentity = column.IsIdentity,
+                IdentityGeneration = column.IdentityGeneration,
+                IdentityStart = column.IdentityStart,
+                IdentityIncrement = column.IdentityIncrement,
+            });
         }
 
         return descriptors;

@@ -139,9 +139,11 @@ public sealed class InformationSchemaTests : IDisposable
         var rows = db.ExecuteQuery("SELECT * FROM information_schema.columns WHERE table_name = 'users' LIMIT 1");
 
         Assert.Single(rows);
-        Assert.Equal(44, rows[0].Count);
+        // 44 PostgreSQL columns plus the SharpCoreDB extension generation_storage (issue #874).
+        Assert.Equal(45, rows[0].Count);
         Assert.Contains("column_default", rows[0].Keys);
         Assert.Contains("is_updatable", rows[0].Keys);
+        Assert.Contains("generation_storage", rows[0].Keys);
         Assert.Null(rows[0]["character_maximum_length"]);
     }
 
