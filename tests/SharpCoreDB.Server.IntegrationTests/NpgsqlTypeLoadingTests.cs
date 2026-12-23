@@ -35,10 +35,21 @@ public sealed class NpgsqlTypeLoadingTests : IAsyncLifetime
         Assert.Equal("b", int4["typtype"]);
         Assert.Equal("f", int4["typnotnull"]);
         Assert.Null(int4["elemtypoid"]);
-        // Every type is a base type but unknown, the pseudo-type Npgsql sends a parameter in for the server to type.
-        Assert.All(rows, static r => Assert.Equal(Equals(r["typname"], "unknown") ? "p" : "b", r["typtype"]));
+        // Every type is a base type but unknown, the pseudo-type Npgsql sends a parameter in for the server to type, and the
+        // arrays the catalog's columns are typed with (_int2, _oid, _text), which Npgsql's statement reports as 'a' with
+        // their element type, after every base type.
+        Assert.All(rows, static r => Assert.Equal(TypTypeOf((string)r["typname"]!), r["typtype"]));
+        Assert.Equal("21", Assert.Single(rows, static r => Equals(r["typname"], "_int2"))["elemtypoid"]);
+        Assert.True(rows.FindIndex(static r => Equals(r["typtype"], "a")) > rows.FindLastIndex(static r => !Equals(r["typtype"], "a")));
         Assert.Equal("705", Assert.Single(rows, static r => Equals(r["typname"], "unknown"))["oid"]);
     }
+
+    private static string TypTypeOf(string name) => name switch
+    {
+        "unknown" => "p",
+        _ when name.StartsWith('_') => "a",
+        _ => "b",
+    };
 
     [Theory]
     [InlineData(23)]   // int4
@@ -49,6 +60,17 @@ public sealed class NpgsqlTypeLoadingTests : IAsyncLifetime
     [InlineData(16)]   // bool
     [InlineData(1114)] // timestamp
     [InlineData(2950)] // uuid
+    [InlineData(19)]   // name, and below the other types a catalog column is described with
+    [InlineData(18)]   // "char"
+    [InlineData(21)]   // int2
+    [InlineData(26)]   // oid
+    [InlineData(700)]  // float4
+    [InlineData(1043)] // varchar
+    [InlineData(22)]   // int2vector
+    [InlineData(30)]   // oidvector
+    [InlineData(1005)] // _int2
+    [InlineData(1028)] // _oid
+    [InlineData(1009)] // _text
     public void TryHandleCatalogQuery_NpgsqlTypesStatement_ShouldListEveryTypeARowDescriptionNames(int oid)
     {
         var (rows, _) = Answer(Statements()[1]);

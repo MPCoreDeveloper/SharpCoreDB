@@ -139,9 +139,9 @@ public sealed class NpgsqlCatalogToolTests : IAsyncLifetime
             ("schema", "public"), ("name", "customers"));
 
         Assert.Equal(3, rows.Count);
-        Assert.StartsWith("id|integer|t|", rows[0], StringComparison.Ordinal);
-        Assert.StartsWith("name|text|t|", rows[1], StringComparison.Ordinal);
-        Assert.StartsWith("credit|real|f|0|", rows[2], StringComparison.Ordinal);
+        Assert.StartsWith("id|integer|True|", rows[0], StringComparison.Ordinal);
+        Assert.StartsWith("name|text|True|", rows[1], StringComparison.Ordinal);
+        Assert.StartsWith("credit|real|False|0|", rows[2], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -202,7 +202,7 @@ public sealed class NpgsqlCatalogToolTests : IAsyncLifetime
             + "WHERE n.nspname=@schema AND NOT EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conindid=ix.indexrelid) ORDER BY 1, 2",
             ("schema", "public"));
 
-        Assert.Contains(rows, static r => r.StartsWith("orders|ix_orders_customer|f|customer_id|", StringComparison.Ordinal));
+        Assert.Contains(rows, static r => r.StartsWith("orders|ix_orders_customer|False|customer_id|", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -246,8 +246,9 @@ public sealed class NpgsqlCatalogToolTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// Each row's values joined by <c>|</c>, as invariant text, a NULL as nothing. The catalog sends every column as
-    /// text, so a boolean reads <c>t</c> or <c>f</c>.
+    /// Each row's values joined by <c>|</c>, as invariant text, a NULL as nothing. The catalog sends each column in its
+    /// PostgreSQL type, so a boolean (<c>attnotnull</c>, <c>indisunique</c>) arrives as a bool and reads <c>True</c> or
+    /// <c>False</c>; it used to arrive as the text <c>t</c> or <c>f</c>.
     /// </summary>
     private static async Task<List<string>> RowsAsync(NpgsqlConnection connection, string sql, params (string Name, object Value)[] parameters)
     {

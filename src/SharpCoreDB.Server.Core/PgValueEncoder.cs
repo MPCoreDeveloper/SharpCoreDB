@@ -25,7 +25,10 @@ internal static class PgValueEncoder
     private const int Bool = 16;
     private const int Bytea = 17;
     private const int Int8 = 20;
+    private const int Int2 = 21;
     private const int Int4 = 23;
+    private const int Oid = 26;
+    private const int Float4 = 700;
     private const int Float8 = 701;
     private const int Timestamp = 1114;
     private const int Uuid = 2950;
@@ -75,6 +78,27 @@ internal static class PgValueEncoder
     {
         switch (typeOid)
         {
+            case Int2:
+            {
+                var bytes = new byte[2];
+                BinaryPrimitives.WriteInt16BigEndian(bytes, Convert.ToInt16(value, CultureInfo.InvariantCulture));
+                return bytes;
+            }
+
+            case Oid:
+            {
+                var bytes = new byte[4];
+                BinaryPrimitives.WriteUInt32BigEndian(bytes, Convert.ToUInt32(value, CultureInfo.InvariantCulture));
+                return bytes;
+            }
+
+            case Float4:
+            {
+                var bytes = new byte[4];
+                BinaryPrimitives.WriteSingleBigEndian(bytes, Convert.ToSingle(value, CultureInfo.InvariantCulture));
+                return bytes;
+            }
+
             case Int4:
             {
                 var bytes = new byte[4];
