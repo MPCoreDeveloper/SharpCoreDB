@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`pg_attrdef` and `pg_depend` without the `pg_catalog.` prefix were not catalog queries over the PostgreSQL wire.**
+  Every other catalog relation was recognised by its bare name; these two went to the engine, which has no such table
+  (`PgCatalogServiceTests.TryHandleCatalogQuery_UnqualifiedAttrdefAndDepend_AreCatalogQueries`).
 - **PostgreSQL wire: a database tool's schema reads, re-tested with DB Deck against 2.3.16.** DB Deck (Passenger's
   database tool) showed a table's columns and views after #870, but its keys, indexes, triggers, DDL and schema
   comparison failed. Each read is now a test, with DB Deck's query copied verbatim (`NpgsqlCatalogToolTests`).

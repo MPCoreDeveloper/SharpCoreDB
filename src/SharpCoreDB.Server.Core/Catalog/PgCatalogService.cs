@@ -74,6 +74,8 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         "pg_description",
         "pg_stat_user_tables",
         "pg_sequence",
+        "pg_attrdef",
+        "pg_depend",
         "pg_roles",
         "pg_user",
         "pg_database",
