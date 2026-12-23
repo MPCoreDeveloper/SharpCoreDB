@@ -91,6 +91,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The PostgreSQL wire catalog lists a schema-qualified table, view and index in its schema (issue #874 follow-up).**
+  `pg_class`, `pg_tables`, `pg_views`, `pg_indexes` and `pg_constraint` put `sales.orders` in `public` under the name
+  `sales.orders`, so a tool showed a `public."sales.orders"` that does not exist. Each is now `orders` in the `sales`
+  namespace, and `pg_get_indexdef`/`pg_get_constraintdef` quote a qualified name part by part
+  (`PgSchemaPlacementTests` on both storage layouts with a reopen).
+- **Single-file storage: `CREATE INDEX … ON sales.orders (…)` created no index, and no single-file index was reported
+  as metadata.** The table-name pattern took no dot, so the statement succeeded and did nothing; and single-file
+  storage had no `IMetadataProvider.GetIndexes`, so its indexes never reached gRPC `GetSchema` or the PostgreSQL-wire
+  `pg_class`, `pg_index` and `pg_indexes`. Both layouts now describe indexes with one shared projection
+  (`SchemaMetadataTests.CreateIndex_OnAQualifiedTable_IsRecordedAndReported`).
 - **A `pg_catalog.`-qualified catalog function over the PostgreSQL wire no longer fails to parse.** The catalog
   rewrite replaced `pg_get_userbyid(relowner)` but left the qualifier, so pgAdmin's
   `pg_catalog.pg_get_userbyid(relowner)` became `pg_catalog.'admin'` and the query failed with 42601. The qualifier is

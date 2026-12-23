@@ -248,4 +248,40 @@ public sealed class SchemaMetadataTests : IDisposable
             (db as IDisposable)?.Dispose();
         }
     }
+
+    [Theory]
+    [MemberData(nameof(Layouts))]
+    public void CreateIndex_OnAQualifiedTable_IsRecordedAndReported(bool singleFile)
+    {
+        // Single-file storage matched the table name with a pattern that took no dot, so the statement succeeded and
+        // created nothing; and it had no GetIndexes, so no index of it reached gRPC or the PostgreSQL-wire catalog.
+        var db = Open(singleFile);
+        try
+        {
+            Setup(db);
+            db.ExecuteSQL("CREATE INDEX idx_orders_amount ON sales.orders (amount)");
+            AssertIndexed(db);
+        }
+        finally
+        {
+            (db as IDisposable)?.Dispose();
+        }
+
+        var reopened = Open(singleFile);
+        try
+        {
+            AssertIndexed(reopened);
+        }
+        finally
+        {
+            (reopened as IDisposable)?.Dispose();
+        }
+
+        static void AssertIndexed(IDatabase db)
+        {
+            Assert.Contains(((IMetadataProvider)db).GetIndexes("sales.orders"),
+                static i => i.Name == "idx_orders_amount" && i.Column == "amount" && i.Table == "sales.orders");
+            Assert.Contains(Rows(db, "PRAGMA index_list(sales.orders)"), static r => r.Contains("idx_orders_amount", StringComparison.Ordinal));
+        }
+    }
 }

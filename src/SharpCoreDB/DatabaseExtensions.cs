@@ -547,6 +547,16 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     }
 
     /// <inheritdoc />
+    public IReadOnlyList<IndexDescriptor> GetIndexes(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        // Single-file storage fell back to the interface's empty default, so its indexes never reached gRPC GetSchema
+        // or the PostgreSQL-wire pg_class, pg_index and pg_indexes. A view has no index of its own.
+        return _tables.TryGetValue(tableName, out var table) ? MetadataProjection.DescribeIndexes(tableName, table) : [];
+    }
+
+    /// <inheritdoc />
     public IReadOnlyList<string> GetSchemas() => GetSqlParser().GetSchemaNames();
 
     /// <inheritdoc />
@@ -1591,6 +1601,17 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     private const string SingleFileAlterTablePrefix = @"ALTER\s+TABLE\s+(" + SingleFileQualifiedNamePattern + ")";
 
 
+    /// <summary>
+    /// A table name, schema-qualified or not: <c>sales.orders</c> did not match <see cref="SingleFileIdentifierPattern"/>,
+    /// so <c>CREATE INDEX i ON sales.orders (c)</c> silently created no index.
+    /// </summary>
+    private const string SingleFileQualifiedIdentifierPattern =
+        "(?:" + SingleFileIdentifierPattern + @")(?:\.(?:" + SingleFileIdentifierPattern + "))?";
+
+    /// <summary>The registered name of a table matched by <see cref="SingleFileQualifiedIdentifierPattern"/>.</summary>
+    private static string UnquoteSingleFileTableName(string token) =>
+        token.StartsWith('\'') ? UnquoteSingleFileIdentifier(token) : QualifiedName.Normalize(token);
+
     /// <summary>Strips the quoting from a token matched by <see cref="SingleFileIdentifierPattern"/>.</summary>
     /// <param name="token">The matched identifier token.</param>
     /// <returns>The bare name.</returns>
@@ -2477,12 +2498,12 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     {
         // CREATE [UNIQUE] INDEX [IF NOT EXISTS] indexName ON tableName (columns); names may be quoted, spaces included.
         var m = Regex.Match(sql,
-            @"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(" + SingleFileIdentifierPattern + @")\s+ON\s+(" + SingleFileIdentifierPattern + @")\s*\(([^)]+)\)",
+            @"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(" + SingleFileIdentifierPattern + @")\s+ON\s+(" + SingleFileQualifiedIdentifierPattern + @")\s*\(([^)]+)\)",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (!m.Success) return;
 
         var indexName = UnquoteSingleFileIdentifier(m.Groups[1].Value);
-        var tableName = UnquoteSingleFileIdentifier(m.Groups[2].Value);
+        var tableName = UnquoteSingleFileTableName(m.Groups[2].Value);
         var unique = Regex.IsMatch(sql, @"CREATE\s+UNIQUE\s+INDEX", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
         if (!_tables.TryGetValue(tableName, out var table))

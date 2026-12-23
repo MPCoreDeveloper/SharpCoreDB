@@ -106,17 +106,19 @@ internal sealed class PgCatalogModel
         var classRows = new List<Dictionary<string, object?>>();
         foreach (var t in tables)
         {
-            classRows.Add(ClassRow(tableOids[t.Name], t.Name, "r", columns[t.Name].Count, hasIndex.Contains(t.Name), hasTrigger.Contains(t.Name), true));
+            classRows.Add(Place(ClassRow(tableOids[t.Name], t.Name, "r", columns[t.Name].Count, hasIndex.Contains(t.Name), hasTrigger.Contains(t.Name), true), t.Name, namespaceOids));
         }
 
         foreach (var v in views)
         {
-            classRows.Add(ClassRow(viewOids[v.Name], v.Name, v.IsMaterialized ? "m" : "v", columns[v.Name].Count, false, hasTrigger.Contains(v.Name), false));
+            classRows.Add(Place(ClassRow(viewOids[v.Name], v.Name, v.IsMaterialized ? "m" : "v", columns[v.Name].Count, false, hasTrigger.Contains(v.Name), false), v.Name, namespaceOids));
         }
 
         foreach (var idx in indexes)
         {
-            classRows.Add(ClassRow(indexOids[idx.Table + "." + idx.Name], idx.Name, "i", idx.Columns.Count, false, false, false));
+            var indexRow = ClassRow(indexOids[idx.Table + "." + idx.Name], idx.Name, "i", idx.Columns.Count, false, false, false);
+            indexRow["relnamespace"] = NamespaceOf(idx.Table, namespaceOids);
+            classRows.Add(indexRow);
         }
 
         classRows.AddRange(m.AddSequences(sequences, namespaceOids, userName));
@@ -157,7 +159,7 @@ internal sealed class PgCatalogModel
                     string? refOid = con.ReferencedTable is not null && tableOids.TryGetValue(con.ReferencedTable, out var ro) ? ro : null;
                     IReadOnlyList<ColumnInfo> refCols = con.ReferencedTable is not null && columns.TryGetValue(con.ReferencedTable, out var rc) ? rc : [];
                     string? idxOid = type is "p" or "u" ? FindIndex(indexes, indexOids, t.Name, con.Columns) : null;
-                    constraints.Add(R(("oid", oid), ("conname", con.Name), ("connamespace", PublicNamespace), ("contype", type),
+                    constraints.Add(R(("oid", oid), ("conname", con.Name), ("connamespace", NamespaceOf(t.Name, namespaceOids)), ("contype", type),
                         ("condeferrable", false), ("condeferred", false), ("convalidated", true), ("conrelid", tableOid),
                         ("contypid", "0"), ("conindid", idxOid ?? "0"), ("conparentid", "0"), ("confrelid", refOid ?? "0"),
                         ("confupdtype", Action(con.OnUpdate)), ("confdeltype", Action(con.OnDelete)), ("confmatchtype", "s"),
@@ -177,7 +179,7 @@ internal sealed class PgCatalogModel
         foreach (var idx in indexes)
         {
             string oid = indexOids[idx.Table + "." + idx.Name];
-            string def = $"CREATE {(idx.Unique ? "UNIQUE " : "")}INDEX {Q(idx.Name)} ON {Q(idx.Table)} ({string.Join(", ", idx.Columns.Select(Q))})";
+            string def = $"CREATE {(idx.Unique ? "UNIQUE " : "")}INDEX {Q(idx.Name)} ON {QName(idx.Table)} ({string.Join(", ", idx.Columns.Select(Q))})";
             m._defs["idx:" + oid] = def;
             indexRows.Add(R(("indexrelid", oid), ("indrelid", tableOids[idx.Table]), ("indnatts", idx.Columns.Count),
                 ("indnkeyatts", idx.Columns.Count), ("indisunique", idx.Unique), ("indnullsnotdistinct", false),
@@ -185,7 +187,8 @@ internal sealed class PgCatalogModel
                 ("indisvalid", true), ("indcheckxmin", false), ("indisready", true), ("indislive", true),
                 ("indisreplident", false), ("indkey", " " + string.Join(" ", Key(columns[idx.Table], idx.Columns)) + " "),
                 ("indcollation", "0"), ("indclass", "0"), ("indoption", "0"), ("indexprs", null), ("indpred", null)));
-            indexViewRows.Add(R(("schemaname", "public"), ("tablename", idx.Table), ("indexname", idx.Name), ("tablespace", null), ("indexdef", def)));
+            var (indexSchema, indexTable) = QualifiedName.Split(idx.Table);
+            indexViewRows.Add(R(("schemaname", indexSchema), ("tablename", indexTable), ("indexname", idx.Name), ("tablespace", null), ("indexdef", def)));
         }
 
         m.Add("pg_index", PgCatalogService.PgIndexColumns, indexRows);
@@ -196,12 +199,13 @@ internal sealed class PgCatalogModel
         {
             string oid = viewOids[v.Name];
             m._defs["view:" + oid] = v.Definition;
-            viewRows.Add(R(("schemaname", "public"), ("viewname", v.Name), ("viewowner", "admin"), ("definition", v.Definition)));
+            var (viewSchema, viewName) = QualifiedName.Split(v.Name);
+            viewRows.Add(R(("schemaname", viewSchema), ("viewname", viewName), ("viewowner", "admin"), ("definition", v.Definition)));
         }
 
         m.Add("pg_views", ["schemaname", "viewname", "viewowner", "definition"], viewRows);
         m.Add("pg_tables", ["schemaname", "tablename", "tableowner", "tablespace", "hasindexes", "hasrules", "hastriggers", "rowsecurity"],
-            [.. tables.Select(t => R(("schemaname", "public"), ("tablename", t.Name), ("tableowner", "admin"), ("tablespace", null),
+            [.. tables.Select(t => R(("schemaname", QualifiedName.Split(t.Name).Schema), ("tablename", QualifiedName.Split(t.Name).LocalName), ("tableowner", "admin"), ("tablespace", null),
                 ("hasindexes", hasIndex.Contains(t.Name)), ("hasrules", false), ("hastriggers", hasTrigger.Contains(t.Name)), ("rowsecurity", false)))]);
 
         var triggerRows = new List<Dictionary<string, object?>>();
@@ -211,7 +215,7 @@ internal sealed class PgCatalogModel
             string table = tr["table"]?.ToString() ?? "";
             if (!tableOids.TryGetValue(table, out var tableOid)) continue;
             string oid = Oid("trigger", table + ":" + name);
-            m._defs["trg:" + oid] = tr["sql"]?.ToString() ?? $"CREATE TRIGGER {Q(name)} ON {Q(table)}";
+            m._defs["trg:" + oid] = tr["sql"]?.ToString() ?? $"CREATE TRIGGER {Q(name)} ON {QName(table)}";
             triggerRows.Add(R(("oid", oid), ("tgrelid", tableOid), ("tgparentid", "0"), ("tgname", name), ("tgfoid", "0"),
                 ("tgtype", 0), ("tgenabled", "O"), ("tgisinternal", false), ("tgconstrrelid", "0"), ("tgconstrindid", "0"),
                 ("tgconstraint", "0"), ("tgdeferrable", false), ("tginitdeferred", false), ("tgnargs", 0),
@@ -389,7 +393,7 @@ internal sealed class PgCatalogModel
         {
             "p" => $"PRIMARY KEY ({cols})",
             "u" => $"UNIQUE ({cols})",
-            "f" => $"FOREIGN KEY ({cols}) REFERENCES {Q(c.ReferencedTable ?? "")}" +
+            "f" => $"FOREIGN KEY ({cols}) REFERENCES {QName(c.ReferencedTable ?? "")}" +
                    (c.ReferencedColumns.Count > 0 ? $" ({string.Join(", ", c.ReferencedColumns.Select(Q))})" : "") +
                    (c.OnUpdate == "NO ACTION" ? "" : $" ON UPDATE {c.OnUpdate}") +
                    (c.OnDelete == "NO ACTION" ? "" : $" ON DELETE {c.OnDelete}"),
@@ -428,6 +432,24 @@ internal sealed class PgCatalogModel
     };
 
     private static string Q(string name) => "\"" + name.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+
+    /// <summary>Quotes a registered name part by part, so <c>sales.orders</c> is <c>"sales"."orders"</c>, not one name.</summary>
+    private static string QName(string name) => QualifiedName.Format(name, Q);
+
+    /// <summary>The <c>pg_namespace</c> OID of the schema a registered name is in.</summary>
+    private static string NamespaceOf(string name, Dictionary<string, string> namespaceOids) =>
+        namespaceOids.GetValueOrDefault(QualifiedName.Split(name).Schema, PublicNamespace);
+
+    /// <summary>
+    /// Puts a <c>pg_class</c> row in the schema its registered name is in: <c>relname</c> becomes the local name and
+    /// <c>relnamespace</c> that schema's OID, as PostgreSQL lists <c>sales.orders</c> as <c>orders</c> in <c>sales</c>.
+    /// </summary>
+    private static Dictionary<string, object?> Place(Dictionary<string, object?> row, string name, Dictionary<string, string> namespaceOids)
+    {
+        row["relname"] = QualifiedName.Split(name).LocalName;
+        row["relnamespace"] = NamespaceOf(name, namespaceOids);
+        return row;
+    }
 
     internal static string Oid(string kind, string name)
     {
