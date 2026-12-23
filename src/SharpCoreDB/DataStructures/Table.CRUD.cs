@@ -6499,12 +6499,19 @@ public partial class Table
 
             if (StorageMode == StorageMode.Columnar)
             {
-                long newPosition = engine.Insert(Name, rowData);
                 if (keyChanged)
                 {
-                    this.Index.Delete(pkStr);
+                    // The superseded version still carries the old key. A reopen reads every record, so without a
+                    // tombstone the row came back under its old key beside the moved one (ON CONFLICT … DO UPDATE
+                    // SET id = …). The delete core writes the tombstone and drops the old key; the hash entries move below.
+                    var oldVersion = oldHashKeys is null
+                        ? new Dictionary<string, object>(1)
+                        : new Dictionary<string, object>(oldHashKeys);
+                    oldVersion[this.Columns[this.PrimaryKeyIndex]] = key;
+                    DeleteRecordsCore([(storagePosition, oldVersion)]);
                 }
 
+                long newPosition = engine.Insert(Name, rowData);
                 this.Index.Insert(newPkStr, newPosition);
 
                 foreach (var kvp in this.hashIndexes)

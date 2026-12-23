@@ -214,8 +214,10 @@ public partial class SqlParser
             if (colIdx < 0)
                 continue;
 
-            var value = ResolveDoUpdateExpression(
-                exprStr, tableName, incomingRow, existingRow, table.ColumnTypes[colIdx]);
+            // `DO UPDATE SET id = DEFAULT` takes what an INSERT leaving the column out would store (SqlSetDefault).
+            var value = SqlSetDefault.IsDefaultKeyword(exprStr) && SqlSetDefault.Applies(table, colIdx)
+                ? SqlSetDefault.Resolve(table, colIdx)
+                : ResolveDoUpdateExpression(exprStr, tableName, incomingRow, existingRow, table.ColumnTypes[colIdx]);
             if (value is not null)
                 updates[colName] = value;
         }

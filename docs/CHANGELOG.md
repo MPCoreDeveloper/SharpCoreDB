@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`UPDATE t SET col = DEFAULT` stores the column's default, as PostgreSQL does.** The keyword was read as a literal:
+  on both storage layouts an identity primary key failed with `Column 'id' cannot be NULL`, an identity column that is
+  not the key was set to NULL, and a TEXT column declared `DEFAULT 'zz'` stored the text `DEFAULT` (an INTEGER one
+  NULL). The keyword now takes what an INSERT leaving the column out would store: an identity (`ALWAYS` or
+  `BY DEFAULT`), `AUTO`, `AUTOINCREMENT` or rowid `INTEGER PRIMARY KEY` column draws the next value from the counter
+  inserts use, one per updated row, honouring `START WITH`/`INCREMENT BY`, and the counter survives a reopen; a column
+  with a `DEFAULT` clause takes that value or expression; any other column becomes NULL; a computed column keeps its
+  expression. The same holds in `ON CONFLICT … DO UPDATE SET`, `MERGE … UPDATE SET`, a parameterised UPDATE, an UPDATE
+  with a subquery (its `RETURNING` reports the new value) and `ExecuteBatchSQL`. A moved key that another table
+  references cascades the value the row was given under `ON UPDATE CASCADE`, and is refused under `NO ACTION`
+  (`UpdateSetDefaultTests`).
+- **An upsert `DO UPDATE` that changed the primary key duplicated the row after a reopen on directory storage.**
+  `ON CONFLICT (id) DO UPDATE SET id = 40` filed the row under 40 but left the old version live in the file, so a
+  reopen showed the row under both keys. The old version is now tombstoned (`UpdateSetDefaultTests`).
 - **A `GENERATED ALWAYS AS IDENTITY` column refuses an explicit value, as PostgreSQL does.** Every explicit value was
   stored, on both storage layouts. An INSERT that names the column (or, without a column list, supplies a value as far
   as it) now fails with `cannot insert a non-DEFAULT value into column "id"` unless it says `OVERRIDING SYSTEM VALUE`,

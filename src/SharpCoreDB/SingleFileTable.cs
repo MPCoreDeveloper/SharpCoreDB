@@ -33,7 +33,7 @@ internal readonly record struct SingleFileRowIdMigration(
     int UlidRowIdsBackfilled,
     int VirtualRowIdsBackfilled);
 
-public sealed class SingleFileTable(string tableName, IStorageProvider storageProvider) : ITable, ITableSchemaApplicator
+public sealed class SingleFileTable(string tableName, IStorageProvider storageProvider) : ITable, ITableSchemaApplicator, IColumnDefaultSource
 {
     /// <summary>Leading WHERE keyword used when normalizing a WHERE condition for lookup.</summary>
     private const string WhereKeywordPrefix = "WHERE ";
@@ -2715,6 +2715,50 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         return null;
     }
 
+    /// <summary>
+    /// The declared default of the column at <paramref name="i"/>: its <c>DEFAULT</c> expression evaluated now, its
+    /// constant <c>DEFAULT</c>, or NULL.
+    /// </summary>
+    private object DeclaredDefault(int i)
+    {
+        if (i < DefaultExpressions.Count && DefaultExpressions[i] is { } expression)
+        {
+            // A DEFAULT expression is evaluated per row, as SQLite does (issue #546).
+            return TypeConverter.CoerceToType(TypeConverter.EvaluateDefaultExpression(expression, ColumnTypes[i]), ColumnTypes[i]);
+        }
+
+        if (DefaultValues.Count > i && DefaultValues[i] is { } declared)
+        {
+            // A folded constant default (`DEFAULT (2 * 3)`) arrives as the folded CLR type, which is
+            // not necessarily the column's — the writer requires the column's own type (issue #546).
+            return TypeConverter.CoerceToType(declared, ColumnTypes[i]);
+        }
+
+        return DBNull.Value;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// An auto or identity column, and an INTEGER/Long primary key (the rowid an INSERT generates), takes the next value
+    /// of the table's generator, which the stored rows carry across a reopen; any other column its declared default.
+    /// </remarks>
+    object IColumnDefaultSource.ResolveColumnDefault(int ordinal)
+    {
+        bool generated = (IsAuto.Count > ordinal && IsAuto[ordinal]) ||
+                         (ordinal == PrimaryKeyIndex && ColumnTypes[ordinal] is DataType.Integer or DataType.Long);
+        if (!generated)
+        {
+            return DeclaredDefault(ordinal);
+        }
+
+        // The generator is restored from the stored rows when the cache loads.
+        EnsureCacheLoaded();
+        lock (_tableLock)
+        {
+            return GenerateAutoValue(ColumnTypes[ordinal], ordinal);
+        }
+    }
+
     private void ApplyDefaults(Dictionary<string, object> row)
     {
         for (int i = 0; i < Columns.Count; i++)
@@ -2735,27 +2779,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                               (i == PrimaryKeyIndex && PrimaryKeyIndex >= 0);
             if (!row.TryGetValue(col, out var existing))
             {
-                if (shouldAuto)
-                {
-                    row[col] = GenerateAutoValue(ColumnTypes[i], i);
-                }
-                else if (i < DefaultExpressions.Count && DefaultExpressions[i] is { } expression)
-                {
-                    // A DEFAULT expression is evaluated per row, as SQLite does (issue #546).
-                    row[col] = TypeConverter.CoerceToType(
-                        TypeConverter.EvaluateDefaultExpression(expression, ColumnTypes[i]),
-                        ColumnTypes[i]);
-                }
-                else if (DefaultValues.Count > i && DefaultValues[i] is { } declared)
-                {
-                    // A folded constant default (`DEFAULT (2 * 3)`) arrives as the folded CLR type, which is
-                    // not necessarily the column's — the writer requires the column's own type (issue #546).
-                    row[col] = TypeConverter.CoerceToType(declared, ColumnTypes[i]);
-                }
-                else
-                {
-                    row[col] = DBNull.Value;
-                }
+                row[col] = shouldAuto ? GenerateAutoValue(ColumnTypes[i], i) : DeclaredDefault(i);
             }
             else if (shouldAuto && existing is null or DBNull)
             {

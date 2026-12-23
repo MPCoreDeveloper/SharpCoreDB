@@ -1303,9 +1303,10 @@ public partial class Database
             if (!SqlParser.TryParsePlainNumericLiteral(setValRaw, fastTableMeta.ColumnTypes[colIdx], out var parsed))
             {
                 string setValText = setValRaw.ToString();
-                if (SqlParser.IsComputedSetValue(setValText, fastTableMeta.Columns, out _))
+                if (SqlSetDefault.IsDefaultKeyword(setValText) || SqlParser.IsComputedSetValue(setValText, fastTableMeta.Columns, out _))
                 {
-                    // A computed SET value (`SET n = n + 1`) is evaluated per row by the shared parser's UPDATE path.
+                    // A computed SET value (`SET n = n + 1`) is evaluated per row by the shared parser's UPDATE path,
+                    // and `SET id = DEFAULT` draws the column's default there (SqlSetDefault).
                     return false;
                 }
 
@@ -1404,7 +1405,7 @@ public partial class Database
             var valStr = setPart[(eqIdx + 1)..].Trim();
 
             var fallbackColIdx = table.Columns.IndexOf(colName);
-            if (fallbackColIdx < 0 || SqlParser.IsComputedSetValue(valStr, table.Columns, out _)) return false;
+            if (fallbackColIdx < 0 || SqlSetDefault.IsDefaultKeyword(valStr) || SqlParser.IsComputedSetValue(valStr, table.Columns, out _)) return false;
 
             var fallbackParsed = SqlParser.ParseValue(valStr, table.ColumnTypes[fallbackColIdx]);
             fallbackUpdates[colName] = fallbackParsed ?? DBNull.Value;
