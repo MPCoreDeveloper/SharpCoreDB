@@ -19,6 +19,8 @@ namespace SharpCoreDB.Server.Core.Catalog;
 /// </summary>
 public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
 {
+    private const string PublicSchema = "public";
+
     // Server version advertised to clients (pg_catalog `version()`). Derived through ProductVersion — the
     // single resolver the REST root document, the detailed health payload and the gRPC ConnectResponse use
     // too — so it cannot go stale: each of those call sites used to carry its own literal, and three of them
@@ -154,16 +156,49 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         IReadOnlyDictionary<string, object?>? parameters,
         out List<Dictionary<string, object?>> rows,
         out List<string> columns)
-    {
-        var normalized = NormalizeSql(sql);
+        => TryHandle(sql, new CatalogContext(database, databaseName, userName), parameters, out rows, out columns, out _);
 
-        if (TryHandleScalarQuery(normalized, databaseName, userName, out rows, out columns))
+    /// <summary>
+    /// Handles a catalog query as the overload without types does, and gives each result column's PostgreSQL type OID
+    /// in <see cref="PgCatalogResult.ColumnTypes"/>, one per column: the catalog column's own type (bool, int2, oid, name …) for a
+    /// column reference, the result type of an expression whose type is known, and text (25) for anything else. The
+    /// rows keep the catalog's values; the wire layer sends each in its column's type (<see cref="PgCatalogTypes.Encode"/>).
+    /// </summary>
+    public bool TryHandleCatalogQuery(
+        string sql,
+        IDatabase database,
+        string databaseName,
+        string userName,
+        IReadOnlyDictionary<string, object?>? parameters,
+        out PgCatalogResult result)
+    {
+        bool handled = TryHandle(sql, new CatalogContext(database, databaseName, userName), parameters, out var rows, out var columns, out var columnTypes);
+        result = new PgCatalogResult(rows, columns, columnTypes);
+        return handled;
+    }
+
+    /// <summary>The database a catalog query runs against, and the names the session functions answer with.</summary>
+    private readonly record struct CatalogContext(IDatabase Database, string DatabaseName, string UserName);
+
+    private bool TryHandle(
+        string sql,
+        CatalogContext context,
+        IReadOnlyDictionary<string, object?>? parameters,
+        out List<Dictionary<string, object?>> rows,
+        out List<string> columns,
+        out List<int> columnTypes)
+    {
+        var (database, databaseName, userName) = context;
+        var normalized = NormalizeSql(sql);
+        columnTypes = [];
+
+        if (TryHandleScalarQuery(normalized, databaseName, userName, out rows, out columns, out columnTypes))
         {
             logger.LogDebug("Catalog: handled scalar query for '{Sql}'", TruncateSql(sql));
             return true;
         }
 
-        if (TryHandleNpgsqlTypeLoading(normalized, out rows, out columns))
+        if (TryHandleNpgsqlTypeLoading(normalized, out rows, out columns, out columnTypes))
         {
             logger.LogDebug("Catalog: handled Npgsql type loading for '{Sql}'", TruncateSql(sql));
             return true;
@@ -193,6 +228,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
                 : database.ExecuteQuery(rewritten);
             columns = result.Count > 0 ? [.. result[0].Keys] : PgCatalogQuery.DeriveColumns(sql, model);
             rows = result.Select(static r => new Dictionary<string, object?>(r, StringComparer.OrdinalIgnoreCase)).ToList();
+            columnTypes = PgCatalogResultTypes.Infer(sql, model, columns);
             logger.LogDebug("Catalog: executed rewritten query for '{Sql}'", TruncateSql(sql));
             return true;
         }
@@ -249,13 +285,19 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
 
     // --------------- scalar query handlers ---------------
 
+    /// <summary>
+    /// Answers the session functions a client selects alone (<c>SELECT version(), current_schema()</c>), each column in
+    /// PostgreSQL's type for it: <c>name</c> for the identifiers, <c>timestamptz</c> for the start time, text for the version.
+    /// </summary>
     private static bool TryHandleScalarQuery(
         string normalized,
         string databaseName,
         string userName,
         out List<Dictionary<string, object?>> rows,
-        out List<string> columns)
+        out List<string> columns,
+        out List<int> types)
     {
+        types = [];
         // Only intercept pure scalar queries (SELECT ... without FROM pointing at real tables)
         if (!normalized.Contains("select ", StringComparison.OrdinalIgnoreCase))
         {
@@ -289,39 +331,42 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
 
         columns = [];
         Dictionary<string, object?> row = [];
+        var answer = (Columns: columns, Types: types, Row: row);
 
         if (hasCurrentDb)
         {
-            columns.Add("current_database");
-            row["current_database"] = databaseName;
+            AddScalar(answer, "current_database", PgCatalogTypes.Name, databaseName);
         }
 
         if (hasVersion)
         {
-            columns.Add("version");
-            row["version"] = ServerVersion;
+            AddScalar(answer, "version", PgCatalogTypes.Text, ServerVersion);
         }
 
         if (hasCurrentUser)
         {
-            columns.Add("current_user");
-            row["current_user"] = userName;
+            AddScalar(answer, "current_user", PgCatalogTypes.Name, userName);
         }
 
         if (hasCurrentSchema)
         {
-            columns.Add("current_schema");
-            row["current_schema"] = "public";
+            AddScalar(answer, "current_schema", PgCatalogTypes.Name, PublicSchema);
         }
 
         if (hasPostmasterTime)
         {
-            columns.Add("pg_postmaster_start_time");
-            row["pg_postmaster_start_time"] = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ssZ");
+            AddScalar(answer, "pg_postmaster_start_time", PgCatalogTypes.Timestamptz, DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ssZ"));
         }
 
         rows = [row];
         return true;
+    }
+
+    private static void AddScalar((List<string> Columns, List<int> Types, Dictionary<string, object?> Row) answer, string column, int type, object? value)
+    {
+        answer.Columns.Add(column);
+        answer.Types.Add(type);
+        answer.Row[column] = value;
     }
 
     // --------------- information_schema handlers ---------------
@@ -363,7 +408,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
     private static Dictionary<string, object?> ColumnRow(string tableName, ColumnInfo col, string databaseName) => new()
     {
         ["table_catalog"] = databaseName,
-        ["table_schema"] = "public",
+        ["table_schema"] = PublicSchema,
         ["table_name"] = tableName,
         ["column_name"] = col.Name,
         ["ordinal_position"] = col.Ordinal + 1,
@@ -421,7 +466,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
             new()
             {
                 ["catalog_name"] = databaseName,
-                ["schema_name"] = "public",
+                ["schema_name"] = PublicSchema,
                 ["schema_owner"] = "admin",
                 ["default_character_set_catalog"] = null,
                 ["default_character_set_schema"] = null,
@@ -462,7 +507,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         columns = ["schemaname", "tablename", "tableowner", "tablespace", "hasindexes", "hasrules", "hastriggers", "rowsecurity"];
 
         var schemaFilter = ExtractSchemaNameFilter(sql);
-        if (schemaFilter is not null && !string.Equals(schemaFilter, "public", StringComparison.OrdinalIgnoreCase))
+        if (schemaFilter is not null && !string.Equals(schemaFilter, PublicSchema, StringComparison.OrdinalIgnoreCase))
         {
             rows = [];
             return true;
@@ -470,7 +515,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
 
         rows = tables.Select(t => new Dictionary<string, object?>
         {
-            ["schemaname"] = "public",
+            ["schemaname"] = PublicSchema,
             ["tablename"] = t.Name,
             ["tableowner"] = "admin",
             ["tablespace"] = null,
@@ -678,7 +723,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
 
         rows =
         [
-            new() { ["oid"] = "2200",  ["nspname"] = "public",             ["nspowner"] = "10", ["nspacl"] = null },
+            new() { ["oid"] = "2200",  ["nspname"] = PublicSchema,             ["nspowner"] = "10", ["nspacl"] = null },
             new() { ["oid"] = "11",    ["nspname"] = "pg_catalog",          ["nspowner"] = "10", ["nspacl"] = null },
             new() { ["oid"] = "12387", ["nspname"] = "information_schema",  ["nspowner"] = "10", ["nspacl"] = null },
         ];
@@ -699,7 +744,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
                    "typdefaultbin", "typdefault", "typacl"];
 
         // Return the most common base types
-        rows = [.. BaseTypes.Select(static t => PgTypeRow(t.Oid, t.Name, TypType(t.Name), t.Category))];
+        rows = [.. BaseTypes.Select(static t => PgTypeRow(t.Oid, t.Name, TypType(t.Name), t.Category, t.Elem))];
 
         return true;
     }
@@ -708,23 +753,42 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
     /// The base types the catalog reports: every type a RowDescription names (int4, int8, float8, text, bytea, bool,
     /// timestamp, uuid) and the other common ones. Each is a base type, <c>typtype = 'b'</c>.
     /// </summary>
-    internal static readonly (string Oid, string Name, string Category)[] BaseTypes =
+    internal static readonly (string Oid, string Name, string Category, string Elem)[] BaseTypes =
     [
-        ("25",   "text",        "S"),
-        ("23",   "int4",        "N"),
-        ("20",   "int8",        "N"),
-        ("701",  "float8",      "N"),
-        ("16",   "bool",        "B"),
-        ("1114", "timestamp",   "D"),
-        ("1184", "timestamptz", "D"),
-        ("1082", "date",        "D"),
-        ("2950", "uuid",        "U"),
-        ("17",   "bytea",       "U"),
-        ("1700", "numeric",     "N"),
-        ("114",  "json",        "U"),
-        ("3802", "jsonb",       "U"),
-        ("705",  "unknown",     "X"),
+        ("25",   "text",        "S", "0"),
+        ("23",   "int4",        "N", "0"),
+        ("20",   "int8",        "N", "0"),
+        ("701",  "float8",      "N", "0"),
+        ("16",   "bool",        "B", "0"),
+        ("1114", "timestamp",   "D", "0"),
+        ("1184", "timestamptz", "D", "0"),
+        ("1082", "date",        "D", "0"),
+        ("2950", "uuid",        "U", "0"),
+        ("17",   "bytea",       "U", "0"),
+        ("1700", "numeric",     "N", "0"),
+        ("114",  "json",        "U", "0"),
+        ("3802", "jsonb",       "U", "0"),
+        ("705",  "unknown",     "X", "0"),
+        ("19",   "name",        "S", "0"),
+        ("18",   "char",        "Z", "0"),
+        ("21",   "int2",        "N", "0"),
+        ("26",   "oid",         "N", "0"),
+        ("700",  "float4",      "N", "0"),
+        ("1043", "varchar",     "S", "0"),
+        ("22",   "int2vector",  "A", "21"),
+        ("30",   "oidvector",   "A", "26"),
+        ("1005", "_int2",       "A", "21"),
+        ("1028", "_oid",        "A", "26"),
+        ("1009", "_text",       "A", "25"),
     ];
+
+    /// <summary>
+    /// Whether a type of <see cref="BaseTypes"/> is an array (<c>_int2</c>). The base types cover every type a catalog
+    /// column is described with (name, int2, oid, "char", float4, varchar, int2vector, oidvector and the int2, oid and
+    /// text arrays), so a client that loads the server's types decodes every catalog column; the arrays come last, as
+    /// Npgsql resolves an array's element among the types it has already read.
+    /// </summary>
+    private static bool IsArrayType(string name) => name.StartsWith('_');
 
     /// <summary>
     /// A type's <c>typtype</c>: <c>unknown</c> is a pseudo-type (<c>'p'</c>), every other a base type. Npgsql loads
@@ -755,19 +819,23 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
     private static bool TryHandleNpgsqlTypeLoading(
         string normalized,
         out List<Dictionary<string, object?>> rows,
-        out List<string> columns)
+        out List<string> columns,
+        out List<int> types)
     {
         if (NpgsqlTypesPattern.IsMatch(normalized))
         {
             columns = ["nspname", "oid", "typname", "typtype", "typnotnull", "elemtypoid"];
+            types = [PgCatalogTypes.Name, PgCatalogTypes.Oid, PgCatalogTypes.Name, PgCatalogTypes.Char, PgCatalogTypes.Bool, PgCatalogTypes.Oid];
+            // Npgsql's own statement reports an array (typreceive array_recv) as typtype 'a' with its element type;
+            // int2vector and oidvector, which have their own receive functions, are base types it maps by name.
             rows = [.. BaseTypes.Select(static t => new Dictionary<string, object?>
             {
                 ["nspname"] = "pg_catalog",
                 ["oid"] = t.Oid,
                 ["typname"] = t.Name,
-                ["typtype"] = TypType(t.Name),
+                ["typtype"] = IsArrayType(t.Name) ? "a" : TypType(t.Name),
                 ["typnotnull"] = "f",
-                ["elemtypoid"] = null,
+                ["elemtypoid"] = IsArrayType(t.Name) ? t.Elem : null,
             })];
             return true;
         }
@@ -775,6 +843,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         if (NpgsqlCompositeFieldsPattern.IsMatch(normalized))
         {
             columns = ["oid", "attname", "atttypid"];
+            types = [PgCatalogTypes.Oid, PgCatalogTypes.Name, PgCatalogTypes.Oid];
             rows = [];
             return true;
         }
@@ -782,12 +851,14 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         if (NpgsqlEnumLabelsPattern.IsMatch(normalized))
         {
             columns = ["oid", "enumlabel"];
+            types = [PgCatalogTypes.Oid, PgCatalogTypes.Name];
             rows = [];
             return true;
         }
 
         rows = [];
         columns = [];
+        types = [];
         return false;
     }
 
@@ -933,7 +1004,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         _ => 25, // text
     };
 
-    internal static Dictionary<string, object?> PgTypeRow(string oid, string name, string typtype, string typcat)
+    internal static Dictionary<string, object?> PgTypeRow(string oid, string name, string typtype, string typcat, string typelem = "0")
         => new()
         {
             ["oid"] = oid,
@@ -949,7 +1020,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
             ["typdelim"] = ",",
             ["typrelid"] = "0",
             ["typsubscript"] = "-",
-            ["typelem"] = "0",
+            ["typelem"] = typelem,
             ["typarray"] = "0",
             ["typinput"] = name + "in",
             ["typoutput"] = name + "out",

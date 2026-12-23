@@ -13,6 +13,12 @@ internal sealed class PgCatalogTable
 {
     public required List<string> Columns { get; init; }
     public required List<Dictionary<string, object?>> Rows { get; init; }
+
+    /// <summary>Each column's PostgreSQL type OID (<see cref="PgCatalogTypes"/>): text for a column it does not type.</summary>
+    public required Dictionary<string, int> Types { get; init; }
+
+    /// <summary>The type of <paramref name="column"/>, or <see langword="null"/> when the table has no such column.</summary>
+    public int? TypeOf(string column) => Types.TryGetValue(column, out var type) ? type : null;
 }
 
 /// <summary>Builds PostgreSQL catalog tables as rows from the engine metadata; clients' queries run over them.</summary>
@@ -104,7 +110,7 @@ internal sealed class PgCatalogModel
                 ("datfrozenxid", "0"), ("datminmxid", "1"), ("dattablespace", "1663"), ("datcollate", "C"),
                 ("datctype", "C"), ("daticulocale", null), ("daticurules", null), ("datcollversion", null), ("datacl", null)),
         ]);
-        m.Add("pg_type", PgCatalogService.PgTypeColumns, [.. PgCatalogService.BaseTypes.Select(static t => PgCatalogService.PgTypeRow(t.Oid, t.Name, PgCatalogService.TypType(t.Name), t.Category))]);
+        m.Add("pg_type", PgCatalogService.PgTypeColumns, [.. PgCatalogService.BaseTypes.Select(static t => PgCatalogService.PgTypeRow(t.Oid, t.Name, PgCatalogService.TypType(t.Name), t.Category, t.Elem))]);
 
         var classRows = new List<Dictionary<string, object?>>();
         foreach (var t in tables)
@@ -276,13 +282,18 @@ internal sealed class PgCatalogModel
     /// over it, or one joining it to the pg_catalog tables, runs over its rows like any catalog query.
     /// </summary>
     public void AddInformationSchemaView(string view, IReadOnlyList<string> columns, List<Dictionary<string, object?>> rows) =>
-        _tables[InformationSchemaPrefix + view] = new PgCatalogTable { Columns = [.. columns], Rows = rows };
+        _tables[InformationSchemaPrefix + view] = new PgCatalogTable
+        {
+            Columns = [.. columns],
+            Rows = rows,
+            Types = PgCatalogTypes.For(InformationSchemaPrefix + view, columns),
+        };
 
     /// <summary>The qualifier of the information_schema views' keys in <see cref="Tables"/>.</summary>
     public const string InformationSchemaPrefix = "information_schema.";
 
     private void Add(string name, string[] columns, List<Dictionary<string, object?>> rows) =>
-        _tables[name] = new PgCatalogTable { Columns = [.. columns], Rows = rows };
+        _tables[name] = new PgCatalogTable { Columns = [.. columns], Rows = rows, Types = PgCatalogTypes.For(name, columns) };
 
     /// <summary>
     /// Adds <c>pg_namespace</c>: the three built-in schemas with PostgreSQL's own OIDs, then every schema the database

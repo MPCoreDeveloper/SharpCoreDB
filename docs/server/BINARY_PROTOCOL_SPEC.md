@@ -374,6 +374,33 @@ PostgreSQL reports them, so a tool that lists sequences finds them:
   value outside them.
 - Identity and serial columns are not backed by a sequence, so `pg_depend` has no ownership link for them and
   `pg_get_serial_sequence` answers NULL.
+## Catalog queries
+
+A query over `pg_catalog` or `information_schema`, and the session functions selected alone (`version()`,
+`current_database()`, `current_schema()`, `current_user`), are answered by the endpoint's catalog, not the engine's
+tables. Each result column is described and sent in the type PostgreSQL gives it, so a client reads it with a typed
+getter (`GetBoolean`, `GetInt16`, `GetFieldValue<uint>` for an oid):
+
+- A pg_catalog column has PostgreSQL's type: `pg_class.oid` and every other OID column `oid` (26), `relname` and the
+  other identifiers `name` (19), `relnatts` and `attnum` `int2` (21), `relpages` `int4` (23), `reltuples` `float4`
+  (700), `relhasindex`, `attnotnull`, `indisprimary` and the other flags `bool` (16), `relkind` and the other codes
+  `"char"` (18), `indkey` `int2vector` (22), `proargtypes` `oidvector` (30), `conkey` `int2[]` (1005).
+- An information_schema column has its domain's base type, which is what the wire carries for it: `sql_identifier`
+  as `name` (19), `cardinal_number` (`ordinal_position`) as `int4` (23), `character_data` and `yes_or_no`
+  (`is_nullable`) as `varchar` (1043), `time_stamp` as `timestamptz` (1184).
+- A result column that is a column reference keeps its source column's type, plain, qualified, aliased, through a
+  derived table or as a scalar subquery. An expression whose result type is known gets it: `count(*)` `int8`, a
+  `CAST` or `::` its target type, a comparison, `NOT`, `EXISTS`, `has_*_privilege` and `pg_*_is_visible` `bool`, a
+  `CASE` whose results share one type that type, `format_type`, `pg_get_*def`, `array_to_string` and `string_agg`
+  `text`, `current_schema()` and `current_database()` `name`.
+- Anything else, and a column PostgreSQL types as `regproc`, `aclitem[]`, `pg_node_tree` or `xid`, is `text` (25),
+  as every catalog column was before.
+
+The types depend on the query's SQL, not its rows, so Describe and Execute agree. A prepared statement is described
+with every parameter NULL and its Executes send their rows in the types its Describe reported. Text results are
+PostgreSQL's output forms (`t`/`f`, `1 2` for an int2vector, `{1,2}` for an array); binary results are its send
+forms (an array or vector in array_send's layout). Npgsql's type loading is answered with every one of these types,
+the arrays after the base types, so it decodes each column.
 
 ---
 

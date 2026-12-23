@@ -737,10 +737,10 @@ public sealed class BinaryProtocolHandler(
                 session.DatabaseInstance.Database,
                 session.DatabaseInstance.Configuration.Name,
                 session.UserName ?? "anonymous",
-                out var catalogRows,
-                out var catalogColumns))
+                null,
+                out var catalog))
         {
-            await WriteCatalogResultAsync(catalogRows, catalogColumns, [], writer, withDescription: true, cancellationToken);
+            await WriteCatalogResultAsync(catalog.Rows, catalog.Columns, catalog.ColumnTypes, [], writer, withDescription: true, cancellationToken);
             return StatementOutcome.Completed;
         }
 
@@ -1053,11 +1053,12 @@ public sealed class BinaryProtocolHandler(
                 session.DatabaseInstance.Configuration.Name,
                 session.UserName ?? "anonymous",
                 portal.Parameters,
-                out var catalogRows,
-                out var catalogColumns))
+                out var catalog))
         {
-            // Execute sends rows only: in the extended protocol the columns are described at Describe.
-            await WriteCatalogResultAsync(catalogRows, catalogColumns, portal.ResultFormats, writer, withDescription: false, cancellationToken);
+            // Execute sends rows only: in the extended protocol the columns are described at Describe, and a statement's
+            // rows go in the types its Describe reported.
+            var types = portal.StatementTypeOids is { } described && described.Length == catalog.Columns.Count ? described : [.. catalog.ColumnTypes];
+            await WriteCatalogResultAsync(catalog.Rows, catalog.Columns, types, portal.ResultFormats, writer, withDescription: false, cancellationToken);
             return;
         }
 
@@ -1194,19 +1195,24 @@ public sealed class BinaryProtocolHandler(
         IReadOnlyList<short> formats = kind == 'P' && portal is not null ? portal.ResultFormats : [];
 
         // A catalog query is answered by the catalog service, not the engine, at Execute too; describe its columns from
-        // there, as Execute sends its rows without a RowDescription.
+        // there, as Execute sends its rows without a RowDescription. A statement is not bound yet, so it runs with every
+        // parameter NULL: its columns and their types come from its SQL, not its rows, and its Executes keep them.
         if (portal is not null && _pgCatalogService.TryHandleCatalogQuery(
                 portal.Sql,
                 session.DatabaseInstance.Database,
                 session.DatabaseInstance.Configuration.Name,
                 session.UserName ?? "anonymous",
-                portal.Parameters,
-                out _,
-                out var catalogColumns))
+                portal.Parameters ?? UnboundParameters(portal.ParameterCount),
+                out var catalog))
         {
-            if (catalogColumns.Count > 0)
+            if (kind == 'S')
             {
-                await writer.WriteRowDescriptionAsync(CatalogFields(catalogColumns, formats), cancellationToken);
+                portal.StatementTypeOids = [.. catalog.ColumnTypes];
+            }
+
+            if (catalog.Columns.Count > 0)
+            {
+                await writer.WriteRowDescriptionAsync(CatalogFields(catalog.Columns, catalog.ColumnTypes, formats), cancellationToken);
             }
             else
             {
@@ -1331,6 +1337,7 @@ public sealed class BinaryProtocolHandler(
     private static async Task WriteCatalogResultAsync(
         List<Dictionary<string, object?>> rows,
         List<string> columns,
+        IReadOnlyList<int> types,
         IReadOnlyList<short> formats,
         BinaryProtocolWriter writer,
         bool withDescription,
@@ -1342,7 +1349,7 @@ public sealed class BinaryProtocolHandler(
             return;
         }
 
-        var fields = CatalogFields(columns, formats);
+        var fields = CatalogFields(columns, types, formats);
         if (withDescription)
         {
             await writer.WriteRowDescriptionAsync(fields, cancellationToken);
@@ -1350,7 +1357,7 @@ public sealed class BinaryProtocolHandler(
 
         foreach (var row in rows)
         {
-            await writer.WriteDataRowAsync(RowCells(row, fields), cancellationToken);
+            await writer.WriteDataRowAsync(CatalogCells(row, fields), cancellationToken);
         }
 
         await writer.WriteCommandCompleteAsync($"SELECT {rows.Count}", cancellationToken);
@@ -1399,9 +1406,27 @@ public sealed class BinaryProtocolHandler(
         => statements.Values.FirstOrDefault(p => p.BoundPortalName == portalName)
            ?? statements.Values.FirstOrDefault(p => p.BoundPortalName is null or "");
 
-    /// <summary>The fields of a catalog answer: every column is text, in the formats Bind asked for.</summary>
+    /// <summary>Every parameter of a statement not bound yet, as NULL, keyed as Bind keys them (<c>"0"</c>, <c>"1"</c> …).</summary>
+    private static Dictionary<string, object?>? UnboundParameters(int count)
+        => count == 0 ? null : Enumerable.Range(0, count).ToDictionary(static i => i.ToString(CultureInfo.InvariantCulture), static _ => (object?)null);
+
+    /// <summary>The fields of an answer of text columns (SHOW, EXPLAIN), in the formats Bind asked for.</summary>
     private static FieldDescription[] CatalogFields(List<string> columns, IReadOnlyList<short> formats)
-        => [.. columns.Select((col, idx) => Field(col, idx, 25, formats))];
+        => CatalogFields(columns, [], formats);
+
+    /// <summary>
+    /// The fields of a catalog answer, each column in the PostgreSQL type the catalog gave it (text where it gave
+    /// none), in the formats Bind asked for. Describe and Execute run the same query, so they describe alike.
+    /// </summary>
+    private static FieldDescription[] CatalogFields(List<string> columns, IReadOnlyList<int> types, IReadOnlyList<short> formats)
+        => [.. columns.Select((col, idx) => Field(col, idx, idx < types.Count ? types[idx] : 25, formats))];
+
+    /// <summary>A catalog row's DataRow cells, each value converted to its column's type first (an OID kept as text sent as an oid).</summary>
+    private static byte[]?[] CatalogCells(IReadOnlyDictionary<string, object?> row, FieldDescription[] fields)
+        => [.. fields.Select(f => PgCatalogTypes.Encode(
+            row.TryGetValue(f.Name, out var value) ? value : null,
+            f.DataTypeId,
+            (short)f.FormatCode))];
 
     /// <summary>
     /// The fields of a result: each column typed by its first value that is not NULL (text when every value is), in

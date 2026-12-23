@@ -12,6 +12,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`pg_attrdef` and `pg_depend` without the `pg_catalog.` prefix were not catalog queries over the PostgreSQL wire.**
   Every other catalog relation was recognised by its bare name; these two went to the engine, which has no such table
   (`PgCatalogServiceTests.TryHandleCatalogQuery_UnqualifiedAttrdefAndDepend_AreCatalogQueries`).
+- **PostgreSQL wire: catalog columns arrive in their PostgreSQL types, not all as text.** Every column a
+  `pg_catalog` or `information_schema` query, or a session function such as `current_schema()`, returned was
+  described as `text` (OID 25), so Npgsql's `GetBoolean` threw on `relhasindex`, and `relnatts`, `attnum` and
+  every oid arrived as strings. Each column now has PostgreSQL's type: `oid`, `name`, `int2`, `int4`, `float4`,
+  `bool`, `"char"`, `int2vector`, `oidvector`, `int2[]`, `oid[]`, `text[]`, and an information_schema domain's base
+  type (`sql_identifier` `name`, `cardinal_number` `int4`, `yes_or_no` and `character_data` `varchar`). A result
+  column that references a catalog column keeps its type through an alias, a qualifier, a derived table or a scalar
+  subquery; `count(*)`, casts, comparisons, `CASE`, `format_type`, `pg_get_*def` and `has_*_privilege` get their
+  result types; anything else stays text. Values are sent in their type in text and binary, through the simple and
+  the extended protocol, and a prepared catalog statement is described with its parameters unbound
+  (`NpgsqlTypedCatalogTests`, `PgCatalogResultTypesTests`). Npgsql's type loading now lists these types, the arrays
+  as `typtype` `a` with their element type. `NpgsqlCatalogToolTests` reads booleans as `True`/`False` where it read
+  `t`/`f`.
+
 - **PostgreSQL wire: a database tool's schema reads, re-tested with DB Deck against 2.3.16.** DB Deck (Passenger's
   database tool) showed a table's columns and views after #870, but its keys, indexes, triggers, DDL and schema
   comparison failed. Each read is now a test, with DB Deck's query copied verbatim (`NpgsqlCatalogToolTests`).
