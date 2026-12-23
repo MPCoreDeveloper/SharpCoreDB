@@ -312,7 +312,10 @@ public partial class SqlParser
         }
 
         var word = sql.AsSpan(wordStart, last + 1 - wordStart);
-        if (word.Equals("ISNULL", StringComparison.OrdinalIgnoreCase) || word.Equals("NOTNULL", StringComparison.OrdinalIgnoreCase))
+        // FOR never ends an expression: in `NEXT VALUE FOR seq` the name after it is the sequence, not an alias
+        // (issue #874 — the bare `SELECT NEXT VALUE FOR seq` was rewritten to `NEXT VALUE FOR AS seq`).
+        if (word.Equals("ISNULL", StringComparison.OrdinalIgnoreCase) || word.Equals("NOTNULL", StringComparison.OrdinalIgnoreCase) ||
+            word.Equals("FOR", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }

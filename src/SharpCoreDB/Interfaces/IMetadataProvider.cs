@@ -75,4 +75,15 @@ public interface IMetadataProvider
     /// </summary>
     /// <returns>One record per procedure, ordered by name.</returns>
     IReadOnlyList<ProcedureInfo> GetProcedures() => [];
+
+    /// <summary>
+    /// Gets the sequences of the database (<c>CREATE SEQUENCE</c>) — name, schema, <c>START WITH</c>,
+    /// <c>INCREMENT BY</c> and the value last handed out — so a catalog or export can list and recreate them
+    /// (issue #874). The records are read from the registry the catalogue persists, so a reopened database reports
+    /// the same sequences and current values on both storage layouts. <see cref="SequenceInfo.Name"/> is the name
+    /// <c>NEXT VALUE FOR</c> accepts; <see cref="SequenceInfo.Schema"/> is <c>public</c> for an unqualified sequence.
+    /// Default interface implementation returns an empty list.
+    /// </summary>
+    /// <returns>One record per sequence, ordered by name.</returns>
+    IReadOnlyList<SequenceInfo> GetSequences() => [];
 }

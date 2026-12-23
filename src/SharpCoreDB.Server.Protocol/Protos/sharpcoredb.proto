@@ -389,6 +389,7 @@ message SchemaRequest {
   bool include_constraints = 5;
   bool include_create_table_script = 6;  // Fill TableSchema.create_table_script (issue #574)
   bool include_procedures = 7;  // Fill SchemaResponse.procedures (issue #658)
+  bool include_sequences = 8;  // Fill SchemaResponse.sequences (issue #874)
 }
 
 message SchemaResponse {
@@ -396,6 +397,23 @@ message SchemaResponse {
   repeated IndexSchema indexes = 2;
   // Stored procedures, filled only when SchemaRequest.include_procedures is set (issue #658).
   repeated ProcedureSchema procedures = 3;
+  // Sequences, filled only when SchemaRequest.include_sequences is set (issue #874).
+  repeated SequenceSchema sequences = 4;
+}
+
+// A sequence (CREATE SEQUENCE) as the engine catalogs it (issue #874). Both storage layouts persist the same
+// definition and current value, so a client can list, compare and recreate sequences without parsing DDL.
+message SequenceSchema {
+  // The schema part of the name, or "public" for an unqualified sequence.
+  string schema = 1;
+  // The canonical flat name NEXT VALUE FOR accepts: "order_seq", or "sales.seq" when created schema-qualified.
+  string name = 2;
+  int64 start_with = 3;
+  int64 increment_by = 4;
+  // The value last handed out; absent before the first NEXT VALUE FOR (the next one returns start_with).
+  optional int64 current_value = 5;
+  // CREATE SEQUENCE name START WITH n INCREMENT BY n, recreating the declared definition.
+  string create_script = 6;
 }
 
 // A stored procedure as the engine catalogs it (issue #658). Both storage layouts persist the same definition, so a

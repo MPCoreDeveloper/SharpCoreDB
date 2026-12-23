@@ -104,6 +104,7 @@ public static class SchemaCatalog
     /// Whether to fill <c>SchemaResponse.procedures</c> (issue #658). Opt-in for the same reason as the script: the
     /// procedure bodies are not needed by a client that only wants tables.
     /// </param>
+    /// <param name="includeSequences">Whether to fill <c>SchemaResponse.sequences</c> (issue #874). Opt-in, like the procedures.</param>
     /// <returns>The response; an unknown table yields no tables.</returns>
     public static Proto.SchemaResponse BuildSchemaResponse(
         IDatabase database,
@@ -111,7 +112,8 @@ public static class SchemaCatalog
         bool includeIndexes,
         bool includeConstraints,
         bool includeCreateTableScript = false,
-        bool includeProcedures = false)
+        bool includeProcedures = false,
+        bool includeSequences = false)
     {
         ArgumentNullException.ThrowIfNull(database);
 
@@ -232,7 +234,42 @@ public static class SchemaCatalog
             }
         }
 
+        AddSequences(response, database, includeSequences);
         return response;
+    }
+
+    /// <summary>
+    /// Fills <c>SchemaResponse.sequences</c> from the metadata contract (issue #874) when the caller asked for them. A
+    /// database that is not an <see cref="IMetadataProvider"/> carries none.
+    /// </summary>
+    /// <param name="response">The response to fill.</param>
+    /// <param name="database">The live database.</param>
+    /// <param name="includeSequences">Whether the caller asked for sequences.</param>
+    private static void AddSequences(Proto.SchemaResponse response, IDatabase database, bool includeSequences)
+    {
+        if (!includeSequences || database is not IMetadataProvider metadata)
+        {
+            return;
+        }
+
+        foreach (var sequence in metadata.GetSequences())
+        {
+            var entry = new Proto.SequenceSchema
+            {
+                Schema = sequence.Schema,
+                Name = sequence.Name,
+                StartWith = sequence.StartWith,
+                IncrementBy = sequence.IncrementBy,
+                CreateScript = sequence.GetCreateScript(),
+            };
+
+            if (sequence.CurrentValue is { } current)
+            {
+                entry.CurrentValue = current;
+            }
+
+            response.Sequences.Add(entry);
+        }
     }
 
     /// <summary>

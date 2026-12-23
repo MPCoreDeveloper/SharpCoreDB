@@ -179,6 +179,21 @@ public sealed class BackupClientTests
         Assert.True(((SchemaRequest)schemaCall.Request!).IncludeProcedures);
     }
 
+    [Fact]
+    public async Task GetSchemaAsync_WithSequences_AsksTheServerForThem()
+    {
+        var invoker = new RecordingCallInvoker(accessToken: "token-abc");
+        await using var connection = new SharpCoreDBConnection(ConnectionString, invoker);
+        await connection.OpenAsync();
+
+        await connection.GetSchemaAsync(includeSequences: true);
+
+        var schemaCall = Assert.Single(invoker.Calls, call => call.Method.EndsWith("/GetSchema", StringComparison.Ordinal));
+        var request = (SchemaRequest)schemaCall.Request!;
+        Assert.True(request.IncludeSequences);
+        Assert.False(request.IncludeProcedures);
+    }
+
     [Theory]
     [InlineData("full", BackupKind.Full)]
     [InlineData("FULL", BackupKind.Full)]

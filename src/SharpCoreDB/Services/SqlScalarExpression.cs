@@ -1293,8 +1293,7 @@ internal static class SqlScalarExpression
                     if (ReadKeyword("VALUE") && ReadKeyword("FOR"))
                     {
                         SkipWhitespace();
-                        var (sequenceName, _) = ReadIdentifier();
-                        return new Call("NEXT_VALUE_FOR", [new Literal(sequenceName)]);
+                        return new Call("NEXT_VALUE_FOR", [new Literal(ReadSequenceName())]);
                     }
 
                     _pos = keywordStart;
@@ -1575,6 +1574,27 @@ internal static class SqlScalarExpression
                 _pos = start;
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Reads the sequence name after <c>NEXT VALUE FOR</c>: <c>seq</c> or schema-qualified <c>sales.seq</c>, each part
+        /// bare or quoted, joined with a dot — the flat name <c>CREATE SEQUENCE sales.seq</c> registers (issue #874).
+        /// </summary>
+        private string ReadSequenceName()
+        {
+            var (name, _) = ReadIdentifier();
+            int afterName = _pos;
+            SkipWhitespace();
+            if (_pos < text.Length && text[_pos] == '.')
+            {
+                _pos++;
+                SkipWhitespace();
+                var (local, _) = ReadIdentifier();
+                return name + "." + local;
+            }
+
+            _pos = afterName;
+            return name;
         }
 
         private Column ReadColumn()

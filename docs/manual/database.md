@@ -233,6 +233,7 @@ after a reopen. Full syntax and boundaries:
 | `db.Dispose()` / `DisposeAsync()` | Close deterministically |
 | `db.GetTables()` / `db.GetColumns(table)` | Catalog introspection |
 | `db.GetViews()` / `db.GetProcedures()` | Catalog objects: view definitions and stored procedures (name, parameters, body) |
+| `db.GetSequences()` | Sequences: name, schema, `START WITH`, `INCREMENT BY`, current value and `GetCreateScript()` (issue #874) |
 | `factory.CreateBackup(...)` | Consistent backup of a directory or `.scdb` database (see below) |
 | `db.GetLastInsertRowId()` | Last inserted row id |
 | `db.VacuumAsync(mode)` | Reclaim space / defragment single-file databases |
