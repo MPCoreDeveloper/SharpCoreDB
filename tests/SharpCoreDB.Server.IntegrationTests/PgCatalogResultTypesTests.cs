@@ -44,10 +44,10 @@ public sealed class PgCatalogResultTypesTests : IAsyncLifetime
         var service = _fixture.GetPgCatalogService();
         var db = _fixture.DatabaseRegistry!.GetDatabase("testdb")!.Database;
 
-        Assert.True(service.TryHandleCatalogQuery(sql, db, "testdb", "admin", null, out _, out var columns, out var types), "catalog query was not handled");
+        Assert.True(service.TryHandleCatalogQuery(sql, db, "testdb", "admin", null, out var result), "catalog query was not handled");
 
-        Assert.Equal(columns.Count, types.Count);
-        Assert.Equal(expected, types);
+        Assert.Equal(result.Columns.Count, result.ColumnTypes.Count);
+        Assert.Equal(expected, result.ColumnTypes);
     }
 
     /// <summary>
@@ -84,10 +84,10 @@ public sealed class PgCatalogResultTypesTests : IAsyncLifetime
                 var service = _fixture.GetPgCatalogService();
                 foreach (var source in new[] { "pg_class", "pg_attribute", "pg_catalog.pg_attrdef", "pg_index", "pg_constraint", "pg_type", "pg_namespace", "pg_roles", "pg_database", "pg_tables", "pg_catalog.pg_depend", "information_schema.columns", "information_schema.key_column_usage" })
                 {
-                    Assert.True(service.TryHandleCatalogQuery($"SELECT * FROM {source}", database, "typed", "admin", null, out var rows, out var columns, out var types), source);
-                    Assert.NotEmpty(rows);
-                    Assert.Contains(types, static t => t != PgCatalogTypes.Text);
-                    AssertEncodesInType(source, rows, columns, types);
+                    Assert.True(service.TryHandleCatalogQuery($"SELECT * FROM {source}", database, "typed", "admin", null, out var result), source);
+                    Assert.NotEmpty(result.Rows);
+                    Assert.Contains(result.ColumnTypes, static t => t != PgCatalogTypes.Text);
+                    AssertEncodesInType(source, result.Rows, result.Columns, result.ColumnTypes);
                 }
             }
             finally

@@ -738,11 +738,9 @@ public sealed class BinaryProtocolHandler(
                 session.DatabaseInstance.Configuration.Name,
                 session.UserName ?? "anonymous",
                 null,
-                out var catalogRows,
-                out var catalogColumns,
-                out var catalogTypes))
+                out var catalog))
         {
-            await WriteCatalogResultAsync(catalogRows, catalogColumns, catalogTypes, [], writer, withDescription: true, cancellationToken);
+            await WriteCatalogResultAsync(catalog.Rows, catalog.Columns, catalog.ColumnTypes, [], writer, withDescription: true, cancellationToken);
             return StatementOutcome.Completed;
         }
 
@@ -1055,14 +1053,12 @@ public sealed class BinaryProtocolHandler(
                 session.DatabaseInstance.Configuration.Name,
                 session.UserName ?? "anonymous",
                 portal.Parameters,
-                out var catalogRows,
-                out var catalogColumns,
-                out var catalogTypes))
+                out var catalog))
         {
             // Execute sends rows only: in the extended protocol the columns are described at Describe, and a statement's
             // rows go in the types its Describe reported.
-            var types = portal.StatementTypeOids is { } described && described.Length == catalogColumns.Count ? described : [.. catalogTypes];
-            await WriteCatalogResultAsync(catalogRows, catalogColumns, types, portal.ResultFormats, writer, withDescription: false, cancellationToken);
+            var types = portal.StatementTypeOids is { } described && described.Length == catalog.Columns.Count ? described : [.. catalog.ColumnTypes];
+            await WriteCatalogResultAsync(catalog.Rows, catalog.Columns, types, portal.ResultFormats, writer, withDescription: false, cancellationToken);
             return;
         }
 
@@ -1207,18 +1203,16 @@ public sealed class BinaryProtocolHandler(
                 session.DatabaseInstance.Configuration.Name,
                 session.UserName ?? "anonymous",
                 portal.Parameters ?? UnboundParameters(portal.ParameterCount),
-                out _,
-                out var catalogColumns,
-                out var catalogTypes))
+                out var catalog))
         {
             if (kind == 'S')
             {
-                portal.StatementTypeOids = [.. catalogTypes];
+                portal.StatementTypeOids = [.. catalog.ColumnTypes];
             }
 
-            if (catalogColumns.Count > 0)
+            if (catalog.Columns.Count > 0)
             {
-                await writer.WriteRowDescriptionAsync(CatalogFields(catalogColumns, catalogTypes, formats), cancellationToken);
+                await writer.WriteRowDescriptionAsync(CatalogFields(catalog.Columns, catalog.ColumnTypes, formats), cancellationToken);
             }
             else
             {

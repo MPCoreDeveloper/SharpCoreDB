@@ -217,23 +217,6 @@ internal static class PgCatalogResultTypes
             : last;
     }
 
-    /// <summary>The columns one select-list item describes: a star its sources' columns, anything else one column.</summary>
-    private static IEnumerable<(string Name, int Type)> DescribeItem(List<Tok> item, Scope scope, PgCatalogModel model)
-    {
-        if (item.Count == 1 && IsSym(item[0], "*"))
-        {
-            return scope.Sources.SelectMany(static s => s.Columns);
-        }
-
-        if (item.Count == 3 && IsSym(item[1], ".") && IsSym(item[2], "*"))
-        {
-            return scope.Find(item[0].Text)?.Columns ?? [];
-        }
-
-        var (expression, alias) = SplitAlias(item);
-        return [(alias ?? ImplicitName(expression), TypeOf(expression, scope, model))];
-    }
-
     private static (List<Tok> Expression, string? Alias) SplitAlias(List<Tok> item)
     {
         if (item.Count >= 3 && IsWord(item[^2], As))
@@ -541,16 +524,21 @@ internal static class PgCatalogResultTypes
     private static int QuotedEnd(string sql, int start)
     {
         char quote = sql[start];
-        for (int i = start + 1; i < sql.Length; i++)
+        int i = start + 1;
+        while (i < sql.Length)
         {
-            if (sql[i] != quote) continue;
-            if (i + 1 < sql.Length && sql[i + 1] == quote)
+            if (sql[i] != quote)
             {
                 i++;
-                continue;
             }
-
-            return i + 1;
+            else if (i + 1 < sql.Length && sql[i + 1] == quote)
+            {
+                i += 2;
+            }
+            else
+            {
+                return i + 1;
+            }
         }
 
         return sql.Length;
@@ -606,7 +594,7 @@ internal static class PgCatalogResultTypes
 
     private sealed record Source(string Name, List<(string Name, int Type)> Columns)
     {
-        public int? TypeOf(string column) =>
+        public int? ColumnType(string column) =>
             Columns.Where(c => c.Name.Equals(column, StringComparison.OrdinalIgnoreCase)).Select(static c => (int?)c.Type).FirstOrDefault();
     }
 
@@ -634,10 +622,10 @@ internal static class PgCatalogResultTypes
         {
             if (qualifier is not null)
             {
-                return Find(qualifier) is { } source ? source.TypeOf(column) ?? PgCatalogTypes.Text : null;
+                return Find(qualifier) is { } source ? source.ColumnType(column) ?? PgCatalogTypes.Text : null;
             }
 
-            return Sources.Select(s => s.TypeOf(column)).FirstOrDefault(static t => t is not null);
+            return Sources.Select(s => s.ColumnType(column)).FirstOrDefault(static t => t is not null);
         }
     }
 
@@ -645,6 +633,23 @@ internal static class PgCatalogResultTypes
     {
         public Scope Scope => scope;
 
-        public List<(string Name, int Type)> Describe() => [.. items.Where(static i => i.Count > 0).SelectMany(i => DescribeItem(i, scope, model))];
+        public List<(string Name, int Type)> Describe() => [.. items.Where(static i => i.Count > 0).SelectMany(DescribeItem)];
+
+        /// <summary>The columns one select-list item describes: a star its sources' columns, anything else one column.</summary>
+        private IEnumerable<(string Name, int Type)> DescribeItem(List<Tok> item)
+        {
+            if (item.Count == 1 && IsSym(item[0], "*"))
+            {
+                return scope.Sources.SelectMany(static s => s.Columns);
+            }
+
+            if (item.Count == 3 && IsSym(item[1], ".") && IsSym(item[2], "*"))
+            {
+                return scope.Find(item[0].Text)?.Columns ?? [];
+            }
+
+            var (expression, alias) = SplitAlias(item);
+            return [(alias ?? ImplicitName(expression), TypeOf(expression, scope, model))];
+        }
     }
 }

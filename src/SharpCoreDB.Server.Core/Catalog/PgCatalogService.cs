@@ -19,6 +19,8 @@ namespace SharpCoreDB.Server.Core.Catalog;
 /// </summary>
 public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
 {
+    private const string PublicSchema = "public";
+
     // Server version advertised to clients (pg_catalog `version()`). Derived through ProductVersion — the
     // single resolver the REST root document, the detailed health payload and the gRPC ConnectResponse use
     // too — so it cannot go stale: each of those call sites used to carry its own literal, and three of them
@@ -154,11 +156,11 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         IReadOnlyDictionary<string, object?>? parameters,
         out List<Dictionary<string, object?>> rows,
         out List<string> columns)
-        => TryHandleCatalogQuery(sql, database, databaseName, userName, parameters, out rows, out columns, out _);
+        => TryHandle(sql, new CatalogContext(database, databaseName, userName), parameters, out rows, out columns, out _);
 
     /// <summary>
     /// Handles a catalog query as the overload without types does, and gives each result column's PostgreSQL type OID
-    /// in <paramref name="columnTypes"/>, one per column: the catalog column's own type (bool, int2, oid, name …) for a
+    /// in <see cref="PgCatalogResult.ColumnTypes"/>, one per column: the catalog column's own type (bool, int2, oid, name …) for a
     /// column reference, the result type of an expression whose type is known, and text (25) for anything else. The
     /// rows keep the catalog's values; the wire layer sends each in its column's type (<see cref="PgCatalogTypes.Encode"/>).
     /// </summary>
@@ -168,10 +170,25 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         string databaseName,
         string userName,
         IReadOnlyDictionary<string, object?>? parameters,
+        out PgCatalogResult result)
+    {
+        bool handled = TryHandle(sql, new CatalogContext(database, databaseName, userName), parameters, out var rows, out var columns, out var columnTypes);
+        result = new PgCatalogResult(rows, columns, columnTypes);
+        return handled;
+    }
+
+    /// <summary>The database a catalog query runs against, and the names the session functions answer with.</summary>
+    private readonly record struct CatalogContext(IDatabase Database, string DatabaseName, string UserName);
+
+    private bool TryHandle(
+        string sql,
+        CatalogContext context,
+        IReadOnlyDictionary<string, object?>? parameters,
         out List<Dictionary<string, object?>> rows,
         out List<string> columns,
         out List<int> columnTypes)
     {
+        var (database, databaseName, userName) = context;
         var normalized = NormalizeSql(sql);
         columnTypes = [];
 
@@ -333,7 +350,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
 
         if (hasCurrentSchema)
         {
-            AddScalar(answer, "current_schema", PgCatalogTypes.Name, "public");
+            AddScalar(answer, "current_schema", PgCatalogTypes.Name, PublicSchema);
         }
 
         if (hasPostmasterTime)
@@ -391,7 +408,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
     private static Dictionary<string, object?> ColumnRow(string tableName, ColumnInfo col, string databaseName) => new()
     {
         ["table_catalog"] = databaseName,
-        ["table_schema"] = "public",
+        ["table_schema"] = PublicSchema,
         ["table_name"] = tableName,
         ["column_name"] = col.Name,
         ["ordinal_position"] = col.Ordinal + 1,
@@ -449,7 +466,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
             new()
             {
                 ["catalog_name"] = databaseName,
-                ["schema_name"] = "public",
+                ["schema_name"] = PublicSchema,
                 ["schema_owner"] = "admin",
                 ["default_character_set_catalog"] = null,
                 ["default_character_set_schema"] = null,
@@ -490,7 +507,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         columns = ["schemaname", "tablename", "tableowner", "tablespace", "hasindexes", "hasrules", "hastriggers", "rowsecurity"];
 
         var schemaFilter = ExtractSchemaNameFilter(sql);
-        if (schemaFilter is not null && !string.Equals(schemaFilter, "public", StringComparison.OrdinalIgnoreCase))
+        if (schemaFilter is not null && !string.Equals(schemaFilter, PublicSchema, StringComparison.OrdinalIgnoreCase))
         {
             rows = [];
             return true;
@@ -498,7 +515,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
 
         rows = tables.Select(t => new Dictionary<string, object?>
         {
-            ["schemaname"] = "public",
+            ["schemaname"] = PublicSchema,
             ["tablename"] = t.Name,
             ["tableowner"] = "admin",
             ["tablespace"] = null,
@@ -706,7 +723,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
 
         rows =
         [
-            new() { ["oid"] = "2200",  ["nspname"] = "public",             ["nspowner"] = "10", ["nspacl"] = null },
+            new() { ["oid"] = "2200",  ["nspname"] = PublicSchema,             ["nspowner"] = "10", ["nspacl"] = null },
             new() { ["oid"] = "11",    ["nspname"] = "pg_catalog",          ["nspowner"] = "10", ["nspacl"] = null },
             new() { ["oid"] = "12387", ["nspname"] = "information_schema",  ["nspowner"] = "10", ["nspacl"] = null },
         ];
