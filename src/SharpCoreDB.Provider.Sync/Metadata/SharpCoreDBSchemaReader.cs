@@ -64,6 +64,7 @@ public sealed class SharpCoreDBSchemaReader
                 Ordinal = col.Ordinal,
                 MaxLength = GetDefaultMaxLength(col.DataType),
                 DbType = (int)MapToDbType(col.DataType),
+                IsCompute = col.IsGenerated,
             };
 
             result.Add(syncCol);

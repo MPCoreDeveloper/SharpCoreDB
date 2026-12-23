@@ -1274,8 +1274,10 @@ public partial class Database
             }
             else
             {
-                if (!tables.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(fastTable, out fastTableMeta))
+                if (!tables.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(fastTable, out fastTableMeta) ||
+                    GeneratedColumnWrites.HasGeneratedColumns(fastTableMeta))
                 {
+                    // A generated column: the statement path refuses a SET of it and recomputes it from the new row.
                     return false;
                 }
 
@@ -1386,7 +1388,7 @@ public partial class Database
         var where = match.Groups[3].Value.Trim();
         var setClause = match.Groups[2].Value;
 
-        if (!tables.TryGetValue(tableName, out var table))
+        if (!tables.TryGetValue(tableName, out var table) || GeneratedColumnWrites.HasGeneratedColumns(table))
             return false;
 
         // Parse SET clause: "col1 = val1, col2 = val2". Split top-level so a vector literal
@@ -1541,6 +1543,14 @@ public partial class Database
         string setCol = isDelete ? string.Empty : ResolveColumnName(concrete.Columns, setColSpan);
         string whereCol = ResolveColumnName(concrete.Columns, whereColSpan);
 
+        // A table with a generated column: the template may not assign one (SQLite's "cannot UPDATE generated column"),
+        // and every other UPDATE runs through the statement path, which recomputes the generated values from the new
+        // row — the prepared core patches the one assigned field and would leave them stale.
+        if (!isDelete && GeneratedColumnWrites.HasGeneratedColumns(concrete))
+        {
+            return ExecuteBatchPreparedThroughStatements(sqlTemplate, setCol, parameterSets, concrete);
+        }
+
         // DELETE FROM <t> WHERE <key> = @whereParam — the DELETE twin of the UPDATE prepared path. The
         // canonical scanner leaves setCol/setValRaw empty for a DELETE, so the verb is unambiguous here.
         // The typed key goes straight into DeleteBatchStructured, whose PK / hash-index / contiguous
@@ -1579,6 +1589,38 @@ public partial class Database
         }
 
         return RunInBatchTransaction(() => concrete.UpdateMultiplePrepared(ops));
+    }
+
+    /// <summary>
+    /// <see cref="ExecuteBatchPrepared"/> for a table with a generated column: the template is refused when it assigns
+    /// one, and otherwise each parameter set runs through the parameterised statement path in one transaction, so the
+    /// generated values are recomputed from each updated row.
+    /// </summary>
+    /// <returns>The number of rows updated.</returns>
+    private int ExecuteBatchPreparedThroughStatements(
+        string sqlTemplate,
+        string setColumn,
+        IReadOnlyList<Dictionary<string, object?>> parameterSets,
+        ITable table)
+    {
+        if (GeneratedColumnWrites.GeneratedColumnNamed(table, setColumn) is { } generated)
+        {
+            throw new InvalidOperationException(GeneratedColumnWrites.UpdateRefusal(
+                generated, DialectContext.Effective(config?.SqlDialect ?? SqlDialectKind.Native)));
+        }
+
+        return RunInBatchTransaction(() =>
+        {
+            int affected = 0;
+            foreach (var parameters in parameterSets)
+            {
+                ArgumentNullException.ThrowIfNull(parameters);
+                ExecuteSQL(sqlTemplate, parameters);
+                affected += GetLastChanges();
+            }
+
+            return affected;
+        });
     }
 
     /// <summary>
@@ -2404,8 +2446,8 @@ public partial class Database
             }
 
             var tableName = SqlIdentifierScanner.IdentifierText(insertSql[tableStart..tableEnd]);
-            if (!tables.ContainsKey(tableName))
-                return null;
+            if (!tables.TryGetValue(tableName, out var targetTable) || GeneratedColumnWrites.HasGeneratedColumns(targetTable))
+                return null; // a generated column: the statement path checks the column list and leaves it out of an implicit one
 
             // Find the VALUES clause, and before it the optional explicit column list. Only parsed when
             // it is present, so a list-less batch allocates nothing extra.

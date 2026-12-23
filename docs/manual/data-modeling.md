@@ -146,7 +146,11 @@ CREATE TABLE line_items (
 A column declared `GENERATED ALWAYS AS (expr)` is computed when the row is written — the expression reads the row as
 the statement leaves it, defaults and auto keys included — and it is recomputed on every `UPDATE` of that row.
 `STORED` and `VIRTUAL` are both accepted and share one model: the value is computed on each write, and the expressions
-persist with the table, so a reopened database recomputes the same values. `GENERATED … AS IDENTITY` (no parenthesis)
+persist with the table, so a reopened database recomputes the same values. A computed column cannot be written, as
+in SQLite: `INSERT INTO line_items (qty, price, line_total) …` fails with
+`cannot INSERT into generated column "line_total"`, `UPDATE line_items SET line_total = …` with
+`cannot UPDATE generated column "line_total"`, and `INSERT INTO line_items VALUES (2, 9.5)` fills `qty` and `price`
+only — a computed column is left out of an INSERT's implicit column list. `GENERATED … AS IDENTITY` (no parenthesis)
 stays the generated-key spelling of [4.2 Primary keys & auto-generated IDs](#42-primary-keys--auto-generated-ids).
 
 ## 4.4 Collation

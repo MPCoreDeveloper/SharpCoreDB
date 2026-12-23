@@ -90,8 +90,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A renamed single-file table keeps its identity seed and step.** `ALTER TABLE … RENAME TO` built the renamed table
   without them, so for the rest of the session it stepped by 1 (`100, 101` for `INCREMENT BY 5`) and reported
   the default seed.
-- A write to a computed column is documented: the explicit value in `INSERT`/`UPDATE` is ignored and the column is
-  recomputed from its expression (SQLite rejects such a write; rejecting it is left for a later change).
+- **A statement that writes a computed column is refused, as in SQLite** (issue #874). The explicit value used to be
+  ignored and the column recomputed, which hid the mistake. On both layouts and through every statement entry point
+  (`ExecuteSQL` with or without parameters, prepared statements, `ExecuteBatchSQL`, `ExecuteBatchPrepared`, and so the
+  ADO.NET, EF Core, PostgreSQL wire and gRPC paths): an `INSERT` (VALUES, `INSERT … SELECT`, `WITH … INSERT`,
+  `INSERT OR REPLACE`, `REPLACE INTO`) whose column list names a generated column fails with
+  `cannot INSERT into generated column "total"`; an `UPDATE`, `UPDATE … FROM` or upsert `ON CONFLICT … DO UPDATE SET`
+  that assigns one fails with `cannot UPDATE generated column "total"`, before any row is written. Under the
+  PostgreSQL profile the messages are PostgreSQL's (`cannot insert a non-DEFAULT value into column "total"`,
+  `column "total" can only be updated to DEFAULT`), and `SET total = DEFAULT` is accepted in every profile.
+  An `INSERT` without a column list now supplies values for the non-generated columns only, as SQLite's implicit
+  column list does (`INSERT INTO items VALUES (1, 3, 2.5)` for `id, qty, price, total GENERATED …`); a value for the
+  generated column is one too many: `table items has 3 columns but 4 values were supplied`. Internal row copies
+  (ALTER TABLE rewrites, renames, reopen, backup, password change and crypto migration) are unaffected; the logical
+  copy no longer names computed columns. The EF Core provider and the Dotmim.Sync provider leave computed columns out
+  of the INSERT/UPDATE statements they write (`GeneratedColumnWriteTests`, `GeneratedColumnSaveChangesTests`,
+  `ComputedColumnSyncTests`, oracle corpus `07-generated-column-writes.json`).
+- **Computed columns went stale after some updates.** An upsert `ON CONFLICT … DO UPDATE` and
+  `IDatabase.UpdateByPrimaryKey` on directory storage, `ExecuteBatchSQL` UPDATE batches on both layouts, and
+  `ExecuteBatchPrepared` updates kept the old computed value when a base column changed (`UPDATE items SET qty = 10`
+  left `total` at `qty * price` of the old row). Every one now recomputes from the updated row.
 - **`GetCreateTableScript` wrote a trailing comma** before the closing parenthesis when the last table constraint was
   a CHECK (`CHECK (amount > 0),\n);`). Table constraints are now joined in one place, so the script is valid SQL for
   any mix of columns, PRIMARY KEY, UNIQUE, CHECK and FOREIGN KEY. Declared names are written back

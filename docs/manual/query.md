@@ -284,9 +284,12 @@ Boundaries that are reported rather than guessed:
   behaviour those files had).
 - **Computed and identity columns (issue #874).** A `GENERATED ALWAYS AS (expr) [STORED|VIRTUAL]` column (or
   SQLite's `AS (expr)`) reports `IsGenerated`, its `GenerationExpression` as declared and `GeneratedStorage`
-  (`STORED`, `VIRTUAL`, or `null` when the declaration names none; both are evaluated the same way). An explicit value
-  written to a computed column by `INSERT` or `UPDATE` is ignored: the column is recomputed from its expression, so
-  the stored value always equals the expression (SQLite rejects such a write instead). An identity column —
+  (`STORED`, `VIRTUAL`, or `null` when the declaration names none; both are evaluated the same way). A statement that
+  writes a computed column is refused, as SQLite refuses it: an `INSERT` naming it fails with
+  `cannot INSERT into generated column "total"`, an `UPDATE` or upsert `DO UPDATE` assigning it with
+  `cannot UPDATE generated column "total"` (PostgreSQL's wording under the PostgreSQL profile; `SET total = DEFAULT`
+  is accepted), and an `INSERT` without a column list supplies values for the other columns only. The stored value
+  always equals the expression. An identity column —
   `GENERATED {ALWAYS|BY DEFAULT} AS IDENTITY [(START WITH n INCREMENT BY m)]`, or T-SQL `IDENTITY(seed, step)`,
   reported as `BY DEFAULT` — reports `IsIdentity`, `IdentityGeneration`, `IdentityStart` and `IdentityIncrement`;
   `START WITH` / `INCREMENT BY` are honoured when keys are generated (PostgreSQL's `START n` / `INCREMENT n` too).

@@ -201,8 +201,10 @@ internal static class LogicalDatabaseCopy
         string tableName,
         IProgress<string>? progress)
     {
+        // A computed column is not copied: the target recomputes it from the copied row, and an INSERT naming it is
+        // refused (SQLite's "cannot INSERT into generated column").
         var columns = sourceMetadata.GetColumns(tableName)
-            .Where(static column => !column.IsHidden)
+            .Where(static column => !column.IsHidden && !column.IsGenerated)
             .Select(static column => column.Name)
             .ToList();
 
