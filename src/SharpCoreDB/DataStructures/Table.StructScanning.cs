@@ -151,10 +151,7 @@ public partial class Table
             // ✅ Use pooled dictionary for reduced allocations
             var dict = _dictPool.Get();
 
-            for (int i = 0; i < Columns.Count; i++)
-            {
-                dict[Columns[i]] = row.GetValueBoxed(i);
-            }
+            row.CopyValuesBoxed(dict, Columns);
 
             results.Add(dict);
         }

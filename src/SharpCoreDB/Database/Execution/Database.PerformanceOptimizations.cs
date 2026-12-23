@@ -131,10 +131,7 @@ public partial class Database
     {
         var names = row.GetColumnNames();
         var values = new Dictionary<string, object>(names.Length, StringComparer.OrdinalIgnoreCase);
-        for (int i = 0; i < names.Length; i++)
-        {
-            values[names[i]] = row.IsNull(i) ? DBNull.Value : row.GetValueBoxed(i);
-        }
+        row.CopyValuesBoxed(values, names);
 
         return table.MatchesWhere(values, whereClause);
     }

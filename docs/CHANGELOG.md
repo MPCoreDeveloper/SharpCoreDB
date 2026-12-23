@@ -23,6 +23,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An upsert `DO UPDATE` that changed the primary key duplicated the row after a reopen on directory storage.**
   `ON CONFLICT (id) DO UPDATE SET id = 40` filed the row under 40 but left the old version live in the file, so a
   reopen showed the row under both keys. The old version is now tombstoned (`UpdateSetDefaultTests`).
+- **A single-file database that was not closed cleanly could overwrite its own rows on the next write.** The block
+  registry reaches the disk on its own timer and on every durable write, the free-space map only on a full flush. A
+  process that ended in between (killed, crashed, power lost) left a file whose registry pointed at pages its map
+  listed as free, so the next session allocated those pages for a new block (a `CREATE TABLE`, a grown table) and
+  overwrote live data. An encrypted file then failed with "The computed authentication tag did not match the input
+  authentication tag" on the next read, DELETE or UPDATE of that table, after a "Checksum mismatch ... attempting
+  self-heal" line. Not an upgrade problem: 2.3.15 has the same defect, and a clean 2.3.15 file opens and writes
+  correctly with this release on both storage layouts. Opening a file now marks every page the registry, the registry
+  root and the fixed metadata regions use as allocated, so a file left in that state keeps its rows; a block that was
+  already overwritten cannot be recovered (`UncleanExitFreeSpaceTests`).
 - **A `GENERATED ALWAYS AS IDENTITY` column refuses an explicit value, as PostgreSQL does.** Every explicit value was
   stored, on both storage layouts. An INSERT that names the column (or, without a column list, supplies a value as far
   as it) now fails with `cannot insert a non-DEFAULT value into column "id"` unless it says `OVERRIDING SYSTEM VALUE`,
