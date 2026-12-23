@@ -131,20 +131,7 @@ internal static class SqlCheckClause
         var generatedIndex = FindKeyword(definition, "GENERATED");
         if (generatedIndex < 0)
         {
-            // SQLite also accepts the shorthand `c INTEGER AS (expr)` without GENERATED ALWAYS.
-            var shorthandAs = FindTopLevelAs(definition);
-            if (shorthandAs < 0)
-            {
-                return -1;
-            }
-
-            int shorthandOpen = shorthandAs + "AS".Length;
-            while (shorthandOpen < definition.Length && char.IsWhiteSpace(definition[shorthandOpen]))
-            {
-                shorthandOpen++;
-            }
-
-            return shorthandOpen < definition.Length && definition[shorthandOpen] == '(' ? shorthandOpen : -1;
+            return FindShorthandExpressionOpen(definition);
         }
 
         var asIndex = definition.IndexOf("AS", generatedIndex + "GENERATED".Length, StringComparison.OrdinalIgnoreCase);
@@ -167,6 +154,27 @@ internal static class SqlCheckClause
         // Only whitespace may sit between AS and the parenthesis; `AS IDENTITY` (or anything else) is not a
         // computed-column expression.
         return definition[(asIndex + 2)..open].Trim().Length != 0 ? -1 : open;
+    }
+
+    /// <summary>
+    /// The opening parenthesis of SQLite's shorthand computed column, <c>c INTEGER AS (expr)</c> without
+    /// <c>GENERATED ALWAYS</c>, or <c>-1</c>.
+    /// </summary>
+    private static int FindShorthandExpressionOpen(string definition)
+    {
+        var shorthandAs = FindTopLevelAs(definition);
+        if (shorthandAs < 0)
+        {
+            return -1;
+        }
+
+        int open = shorthandAs + "AS".Length;
+        while (open < definition.Length && char.IsWhiteSpace(definition[open]))
+        {
+            open++;
+        }
+
+        return open < definition.Length && definition[open] == '(' ? open : -1;
     }
 
     private static bool StartsWithWord(ReadOnlySpan<char> text, string word) =>
@@ -249,33 +257,17 @@ internal static class SqlCheckClause
     private static int FindBalancedClose(string definition, int open)
     {
         var depth = 0;
-        var inString = false;
-
         for (var i = open; i < definition.Length; i++)
         {
-            var current = definition[i];
-
-            if (inString)
-            {
-                if (current == '\'')
-                {
-                    // A doubled quote is one quote of data and does not close the literal (SQL/SQLite).
-                    if (i + 1 < definition.Length && definition[i + 1] == '\'')
-                    {
-                        i++;
-                        continue;
-                    }
-
-                    inString = false;
-                }
-
-                continue;
-            }
-
-            switch (current)
+            switch (definition[i])
             {
                 case '\'':
-                    inString = true;
+                    i = EndOfStringLiteral(definition, i);
+                    if (i < 0)
+                    {
+                        return -1;
+                    }
+
                     break;
 
                 case '(':
@@ -291,6 +283,31 @@ internal static class SqlCheckClause
 
                     break;
             }
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// The index of the quote that closes the string literal opened at <paramref name="start"/>, or <c>-1</c> when it is
+    /// not closed. A doubled quote is one quote of data and does not close the literal (SQL/SQLite).
+    /// </summary>
+    private static int EndOfStringLiteral(string definition, int start)
+    {
+        for (var i = start + 1; i < definition.Length; i++)
+        {
+            if (definition[i] != '\'')
+            {
+                continue;
+            }
+
+            if (i + 1 < definition.Length && definition[i + 1] == '\'')
+            {
+                i++;
+                continue;
+            }
+
+            return i;
         }
 
         return -1;

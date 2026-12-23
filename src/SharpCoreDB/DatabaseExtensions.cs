@@ -1587,6 +1587,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// </summary>
     private const string SingleFileQualifiedNamePattern = SingleFileIdentifierPattern + @"(?:\.\w+)?";
 
+    /// <summary>The <c>ALTER TABLE name</c> prefix every single-file ALTER pattern starts with; the name is group 1.</summary>
+    private const string SingleFileAlterTablePrefix = @"ALTER\s+TABLE\s+(" + SingleFileQualifiedNamePattern + ")";
+
 
     /// <summary>Strips the quoting from a token matched by <see cref="SingleFileIdentifierPattern"/>.</summary>
     /// <param name="token">The matched identifier token.</param>
@@ -2601,7 +2604,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // identifier pattern alone, no branch matched a qualified name and the ALTER was silently ignored (issue #874).
         // ALTER TABLE tableName RENAME TO newName — table and column names are identifiers, quoted or bare.
         var renameTo = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileQualifiedNamePattern + @")\s+RENAME\s+TO\s+(" + SingleFileQualifiedNamePattern + ")",
+            SingleFileAlterTablePrefix + @"\s+RENAME\s+TO\s+(" + SingleFileQualifiedNamePattern + ")",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (renameTo.Success)
         {
@@ -2634,7 +2637,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ALTER TABLE tableName RENAME COLUMN oldCol TO newCol
         var renameCol = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileQualifiedNamePattern + @")\s+RENAME\s+COLUMN\s+(" + SingleFileIdentifierPattern + @")\s+TO\s+(" + SingleFileIdentifierPattern + ")",
+            SingleFileAlterTablePrefix + @"\s+RENAME\s+COLUMN\s+(" + SingleFileIdentifierPattern + @")\s+TO\s+(" + SingleFileIdentifierPattern + ")",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (renameCol.Success)
         {
@@ -2661,7 +2664,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ALTER TABLE tableName ALTER [COLUMN] colName SET DEFAULT <value> | DROP DEFAULT
         var alterDefault = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileQualifiedNamePattern + @")\s+ALTER\s+(?:COLUMN\s+)?(" + SingleFileIdentifierPattern + @")\s+(?:(?:SET\s+DEFAULT(?<value>[^;]+))|(?:DROP\s+DEFAULT))\s*;?\s*$",
+            SingleFileAlterTablePrefix + @"\s+ALTER\s+(?:COLUMN\s+)?(" + SingleFileIdentifierPattern + @")\s+(?:(?:SET\s+DEFAULT(?<value>[^;]+))|(?:DROP\s+DEFAULT))\s*;?\s*$",
             RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
         if (alterDefault.Success)
         {
@@ -2684,7 +2687,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ALTER TABLE tableName ADD [CONSTRAINT name] CHECK (expr)
         var addConstraint = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileQualifiedNamePattern + @")\s+ADD\s+(?:CONSTRAINT\s+(?<name>" + SingleFileIdentifierPattern + @")\s+)?CHECK\s*(?<clause>\(.*\))\s*;?\s*$",
+            SingleFileAlterTablePrefix + @"\s+ADD\s+(?:CONSTRAINT\s+(?<name>" + SingleFileIdentifierPattern + @")\s+)?CHECK\s*(?<clause>\(.*\))\s*;?\s*$",
             RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
         if (addConstraint.Success)
         {
@@ -2713,7 +2716,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // table-constraint word (`ADD CONSTRAINT uq UNIQUE (c)`, `ADD PRIMARY KEY (…)`) is not a column: it falls through
         // to the unsupported-operation error instead of adding a column called CONSTRAINT, PRIMARY or UNIQUE.
         var addCol = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileQualifiedNamePattern + @")\s+ADD\s+(?:COLUMN\s+|(?!(?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK)\b))(?<definition>[^;]+)\s*;?\s*$",
+            SingleFileAlterTablePrefix + @"\s+ADD\s+(?:COLUMN\s+|(?!(?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK)\b))(?<definition>[^;]+)\s*;?\s*$",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (addCol.Success)
         {
@@ -2731,7 +2734,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ALTER TABLE tableName DROP CONSTRAINT [IF EXISTS] name
         var dropConstraint = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileQualifiedNamePattern + @")\s+DROP\s+CONSTRAINT\s+(?<ifExists>IF\s+EXISTS\s+)?(?<name>" + SingleFileIdentifierPattern + @")\s*;?\s*$",
+            SingleFileAlterTablePrefix + @"\s+DROP\s+CONSTRAINT\s+(?<ifExists>IF\s+EXISTS\s+)?(?<name>" + SingleFileIdentifierPattern + @")\s*;?\s*$",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (dropConstraint.Success)
         {
@@ -2756,7 +2759,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ALTER TABLE tableName DROP [COLUMN] colName
         var dropCol = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileQualifiedNamePattern + @")\s+DROP\s+(?:COLUMN\s+)?(" + SingleFileIdentifierPattern + ")",
+            SingleFileAlterTablePrefix + @"\s+DROP\s+(?:COLUMN\s+)?(" + SingleFileIdentifierPattern + ")",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (dropCol.Success)
         {

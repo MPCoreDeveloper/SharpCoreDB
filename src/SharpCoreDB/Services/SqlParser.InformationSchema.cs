@@ -92,12 +92,16 @@ public partial class SqlParser
     ];
 
     /// <summary>Columns of <c>information_schema.columns</c> (PostgreSQL-compatible).</summary>
+    private const string NumericPrecisionColumn = "numeric_precision";
+    private const string NumericPrecisionRadixColumn = "numeric_precision_radix";
+    private const string NumericScaleColumn = "numeric_scale";
+
     private static readonly string[] InformationSchemaColumnsColumns =
     [
         "table_catalog", "table_schema", "table_name", "column_name",
         "ordinal_position", "column_default", "is_nullable", "data_type",
         "character_maximum_length", "character_octet_length",
-        "numeric_precision", "numeric_precision_radix", "numeric_scale",
+        NumericPrecisionColumn, NumericPrecisionRadixColumn, NumericScaleColumn,
         "datetime_precision", "interval_type", "interval_precision",
         "character_set_catalog", "character_set_schema", "character_set_name",
         "collation_catalog", "collation_schema", "collation_name",
@@ -182,7 +186,7 @@ public partial class SqlParser
         "character_maximum_length", "character_octet_length",
         "character_set_catalog", "character_set_schema", "character_set_name",
         "collation_catalog", "collation_schema", "collation_name",
-        "numeric_precision", "numeric_precision_radix", "numeric_scale",
+        NumericPrecisionColumn, NumericPrecisionRadixColumn, NumericScaleColumn,
         "datetime_precision", "interval_type", "interval_precision",
         "type_udt_catalog", "type_udt_schema", "type_udt_name",
         "scope_catalog", "scope_schema", "scope_name", "maximum_cardinality",
@@ -205,7 +209,7 @@ public partial class SqlParser
         "character_maximum_length", "character_octet_length",
         "character_set_catalog", "character_set_schema", "character_set_name",
         "collation_catalog", "collation_schema", "collation_name",
-        "numeric_precision", "numeric_precision_radix", "numeric_scale",
+        NumericPrecisionColumn, NumericPrecisionRadixColumn, NumericScaleColumn,
         "datetime_precision", "interval_type", "interval_precision",
         "udt_catalog", "udt_schema", "udt_name",
         "scope_catalog", "scope_schema", "scope_name", "maximum_cardinality",
@@ -219,7 +223,7 @@ public partial class SqlParser
     private static readonly string[] InformationSchemaSequencesColumns =
     [
         "sequence_catalog", "sequence_schema", "sequence_name", "data_type",
-        "numeric_precision", "numeric_precision_radix", "numeric_scale",
+        NumericPrecisionColumn, NumericPrecisionRadixColumn, NumericScaleColumn,
         "start_value", "minimum_value", "maximum_value", "increment", "cycle_option",
         "current_value"
     ];
@@ -676,9 +680,9 @@ public partial class SqlParser
             row["sequence_schema"] = sequence.Schema;
             row["sequence_name"] = sequence.LocalName;
             row["data_type"] = "bigint";
-            row["numeric_precision"] = 64;
-            row["numeric_precision_radix"] = 2;
-            row["numeric_scale"] = 0;
+            row[NumericPrecisionColumn] = 64;
+            row[NumericPrecisionRadixColumn] = 2;
+            row[NumericScaleColumn] = 0;
             row["start_value"] = sequence.StartWith;
             row["minimum_value"] = long.MinValue;
             row["maximum_value"] = long.MaxValue;

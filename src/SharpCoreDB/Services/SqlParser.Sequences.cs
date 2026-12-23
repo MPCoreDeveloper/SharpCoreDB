@@ -283,11 +283,13 @@ public partial class SqlParser
     /// </summary>
     private static string ReadSequenceName(List<string> tokens, ref int index)
     {
-        var raw = tokens[index++];
+        var builder = new System.Text.StringBuilder(tokens[index++]);
         while (index < tokens.Count && tokens[index].StartsWith('.'))
         {
-            raw += tokens[index++];
+            builder.Append(tokens[index++]);
         }
+
+        var raw = builder.ToString();
 
         var parts = new List<string>();
         int partStart = 0;

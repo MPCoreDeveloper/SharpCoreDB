@@ -94,20 +94,7 @@ public partial class SqlParser
         }
 
         var name = UnquoteIdentifier(tokens[index++]);
-        bool cascade = false;
-        while (index < tokens.Count)
-        {
-            var word = tokens[index++].ToUpperInvariant();
-            if (word == "CASCADE")
-            {
-                cascade = true;
-            }
-            else if (word != "RESTRICT")
-            {
-                throw new InvalidOperationException(
-                    $"Unsupported DROP SCHEMA option: {word} (supported: IF EXISTS, CASCADE, RESTRICT).");
-            }
-        }
+        bool cascade = ReadDropSchemaCascade(tokens, index);
 
         if (BuiltInSchemas.Contains(name, StringComparer.OrdinalIgnoreCase))
         {
@@ -152,6 +139,29 @@ public partial class SqlParser
         }
     }
 
+    /// <summary>Reads the <c>CASCADE</c> / <c>RESTRICT</c> options after the schema name of a DROP SCHEMA.</summary>
+    /// <param name="tokens">The statement tokens.</param>
+    /// <param name="index">The index of the first option.</param>
+    /// <returns><see langword="true"/> when <c>CASCADE</c> was given.</returns>
+    private static bool ReadDropSchemaCascade(List<string> tokens, int index)
+    {
+        bool cascade = false;
+        foreach (var word in tokens.Skip(index).Select(static token => token.ToUpperInvariant()))
+        {
+            if (word == "CASCADE")
+            {
+                cascade = true;
+            }
+            else if (word != "RESTRICT")
+            {
+                throw new InvalidOperationException(
+                    $"Unsupported DROP SCHEMA option: {word} (supported: IF EXISTS, CASCADE, RESTRICT).");
+            }
+        }
+
+        return cascade;
+    }
+
     /// <summary>Gets the created schema names, ordered by name, for the catalog capture.</summary>
     /// <returns>The created schemas (the built-in ones are implicit and not listed).</returns>
     internal IReadOnlyList<string> GetRegisteredSchemas()
@@ -171,16 +181,10 @@ public partial class SqlParser
     internal IReadOnlyList<string> GetSchemaNames()
     {
         List<string> names = [.. BuiltInSchemas];
-        foreach (var name in GetRegisteredSchemas().Concat(GetImpliedSchemas())
+        names.AddRange(GetRegisteredSchemas().Concat(GetImpliedSchemas())
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(static name => name, StringComparer.OrdinalIgnoreCase))
-        {
-            if (!names.Contains(name, StringComparer.OrdinalIgnoreCase))
-            {
-                names.Add(name);
-            }
-        }
-
+            .Where(name => !BuiltInSchemas.Contains(name, StringComparer.OrdinalIgnoreCase))
+            .OrderBy(static name => name, StringComparer.OrdinalIgnoreCase));
         return names;
     }
 

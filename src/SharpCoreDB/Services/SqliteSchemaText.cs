@@ -24,10 +24,13 @@ using System.Text;
 /// </summary>
 internal static class SqliteSchemaText
 {
+    /// <summary>The keyword that starts a foreign key's referenced table.</summary>
+    private const string ReferencesKeyword = "REFERENCES";
+
     /// <summary>The words that end a column's declared type: the first word of a column constraint.</summary>
     private static readonly FrozenSet<string> ColumnConstraintWords = new[]
     {
-        "CONSTRAINT", "PRIMARY", "NOT", "NULL", "UNIQUE", "CHECK", "DEFAULT", "COLLATE", "REFERENCES", "GENERATED",
+        "CONSTRAINT", "PRIMARY", "NOT", "NULL", "UNIQUE", "CHECK", "DEFAULT", "COLLATE", ReferencesKeyword, "GENERATED",
         "AS", "AUTOINCREMENT", "IDENTITY", "LOCALE",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
@@ -298,22 +301,12 @@ internal static class SqliteSchemaText
             return ifExists ? text : null;
         }
 
-        int previousEnd = table.BodyStart;
-        foreach (var column in table.Columns)
-        {
-            if (column.End <= target.Start && column.End > previousEnd)
-            {
-                previousEnd = column.End;
-            }
-        }
-
-        foreach (var constraint in table.Constraints)
-        {
-            if (!constraint.IsColumnLevel && constraint.End <= target.Start && constraint.End > previousEnd)
-            {
-                previousEnd = constraint.End;
-            }
-        }
+        // The dropped clause is cut from the end of the definition before it, so its leading comma goes with it.
+        int previousEnd = table.Columns.Select(static column => column.End)
+            .Concat(table.Constraints.Where(static constraint => !constraint.IsColumnLevel).Select(static constraint => constraint.End))
+            .Where(end => end <= target.Start)
+            .Append(table.BodyStart)
+            .Max();
 
         return text[..previousEnd] + text[target.End..];
     }
@@ -489,7 +482,7 @@ internal static class SqliteSchemaText
                 table.ExpressionSpans.Add((tokens[i + 1].End, tokens[close].Start));
                 i = close + 1;
             }
-            else if (word.Equals("REFERENCES", StringComparison.OrdinalIgnoreCase))
+            else if (word.Equals(ReferencesKeyword, StringComparison.OrdinalIgnoreCase))
             {
                 i = ReadReference(tokens, i, end, [nameToken.Value], table);
             }
@@ -566,7 +559,7 @@ internal static class SqliteSchemaText
             return DeclaredConstraintKind.Unique;
         }
 
-        if (IsWord(tokens, at, "FOREIGN") || IsWord(tokens, at, "REFERENCES"))
+        if (IsWord(tokens, at, "FOREIGN") || IsWord(tokens, at, ReferencesKeyword))
         {
             return DeclaredConstraintKind.ForeignKey;
         }
@@ -631,31 +624,39 @@ internal static class SqliteSchemaText
                 constraintName, declaredKind, names, tokens[start].Start, tokens[end - 1].End, IsColumnLevel: false));
         }
 
-        bool primary = kind == DeclaredConstraintKind.PrimaryKey;
-        bool unique = kind == DeclaredConstraintKind.Unique;
-        bool foreign = kind == DeclaredConstraintKind.ForeignKey;
-        if (primary)
-        {
-            table.PrimaryKey.Clear();
-            table.PrimaryKey.AddRange(names);
-            table.AutoIndexes.Add((AutoIndexOrigin.PrimaryKey, names));
-        }
-        else if (unique)
-        {
-            table.AutoIndexes.Add((AutoIndexOrigin.Unique, names));
-        }
-        else if (foreign)
-        {
-            int references = close + 1;
-            while (references < end && !IsWord(tokens, references, "REFERENCES"))
-            {
-                references++;
-            }
+        RecordTableKey(tokens, kind, names, close, end, table);
+    }
 
-            if (references < end)
-            {
-                ReadReference(tokens, references, end, names, table);
-            }
+    /// <summary>
+    /// Records what a table-level key implies: a PRIMARY KEY replaces the key and gets an automatic index, a UNIQUE gets
+    /// an automatic index, and a FOREIGN KEY reads its <c>REFERENCES</c> clause.
+    /// </summary>
+    private static void RecordTableKey(
+        List<Token> tokens, DeclaredConstraintKind? kind, List<string> names, int close, int end, DeclaredTable table)
+    {
+        switch (kind)
+        {
+            case DeclaredConstraintKind.PrimaryKey:
+                table.PrimaryKey.Clear();
+                table.PrimaryKey.AddRange(names);
+                table.AutoIndexes.Add((AutoIndexOrigin.PrimaryKey, names));
+                break;
+            case DeclaredConstraintKind.Unique:
+                table.AutoIndexes.Add((AutoIndexOrigin.Unique, names));
+                break;
+            case DeclaredConstraintKind.ForeignKey:
+                int references = close + 1;
+                while (references < end && !IsWord(tokens, references, ReferencesKeyword))
+                {
+                    references++;
+                }
+
+                if (references < end)
+                {
+                    ReadReference(tokens, references, end, names, table);
+                }
+
+                break;
         }
     }
 

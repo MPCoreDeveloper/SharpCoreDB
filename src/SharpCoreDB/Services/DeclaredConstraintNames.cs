@@ -9,6 +9,7 @@ using SharpCoreDB.DataStructures;
 using SharpCoreDB.Interfaces;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 /// <summary>
 /// The names a <c>CREATE TABLE</c> declares for its PRIMARY KEY, UNIQUE and FOREIGN KEY constraints
@@ -97,7 +98,7 @@ internal static class DeclaredConstraintNames
 
             if (key is not null)
             {
-                names[key] = constraint.Name!;
+                names[key] = constraint.Name;
             }
         }
     }
@@ -175,23 +176,8 @@ internal static class DeclaredConstraintNames
             return true; // a primary key cannot be dropped by ALTER TABLE in this engine
         }
 
-        foreach (var unique in table.UniqueConstraints)
-        {
-            if (UniqueKey(unique).Equals(key, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        foreach (var foreignKey in table.ForeignKeys)
-        {
-            if (ForeignKeyKey(foreignKey.KeyColumns).Equals(key, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return table.UniqueConstraints.Any(unique => UniqueKey(unique).Equals(key, StringComparison.OrdinalIgnoreCase))
+            || table.ForeignKeys.Any(foreignKey => ForeignKeyKey(foreignKey.KeyColumns).Equals(key, StringComparison.OrdinalIgnoreCase));
     }
 
     private static string? RenameInKey(string key, string oldColumn, string newColumn)

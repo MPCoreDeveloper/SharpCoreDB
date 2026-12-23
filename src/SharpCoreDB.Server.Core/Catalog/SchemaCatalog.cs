@@ -386,27 +386,37 @@ public static class SchemaCatalog
                 continue;
             }
 
-            bool hasTable = database.TryGetTable(info.Name, out var table);
-            var rawColumns = database.GetColumns(info.Name);
-            var columns = ProjectColumns(rawColumns);
-
-            tables.Add(new TableDescriptor(
-                info.Name,
-                columns,
-                includeConstraints
-                    ? TableConstraints.Read(
-                        info,
-                        rawColumns,
-                        hasTable ? table : null,
-                        catalog,
-                        name => database.TryGetTable(name, out var referenced) ? referenced : null)
-                    : [],
-                includeIndexes && hasTable ? ReadIndexes(info.Name, table) : [],
-                info.RowIdColumn,
-                info.Type));
+            tables.Add(DescribeTable(database, info, catalog, includeIndexes, includeConstraints));
         }
 
         return tables;
+    }
+
+    /// <summary>Describes one catalog entry of <see cref="ReadTables"/>.</summary>
+    private static TableDescriptor DescribeTable(
+        IDatabase database, TableInfo info, IReadOnlyList<TableInfo> catalog, bool includeIndexes, bool includeConstraints)
+    {
+        ITable? table = database.TryGetTable(info.Name, out var found) ? found : null;
+        var rawColumns = database.GetColumns(info.Name);
+
+        IReadOnlyList<ConstraintDescriptor> constraints = [];
+        if (includeConstraints)
+        {
+            constraints = TableConstraints.Read(
+                info,
+                rawColumns,
+                table,
+                catalog,
+                name => database.TryGetTable(name, out var referenced) ? referenced : null);
+        }
+
+        return new TableDescriptor(
+            info.Name,
+            ProjectColumns(rawColumns),
+            constraints,
+            includeIndexes && table is not null ? ReadIndexes(info.Name, table) : [],
+            info.RowIdColumn,
+            info.Type);
     }
 
     private static IReadOnlyList<ColumnDescriptor> ProjectColumns(IReadOnlyList<ColumnInfo> columns)
