@@ -111,6 +111,22 @@ public sealed class PgCatalogServiceTests : IAsyncLifetime
         Assert.Equal("admin", rows[0]["current_user"]);
     }
 
+    [Theory]
+    [InlineData("SELECT adrelid, adnum FROM pg_attrdef")]
+    [InlineData("SELECT objid, refobjid FROM pg_depend")]
+    public void TryHandleCatalogQuery_UnqualifiedAttrdefAndDepend_AreCatalogQueries(string sql)
+    {
+        // Every other pg_catalog relation was known by its bare name; these two only with the pg_catalog. prefix, so a
+        // client that left the prefix off sent the query to the engine, which has no such table.
+        var service = _fixture.GetPgCatalogService();
+        var db = _fixture.DatabaseRegistry!.GetDatabase("testdb")!.Database;
+
+        var handled = service.TryHandleCatalogQuery(sql, db, "testdb", "admin", out _, out var columns);
+
+        Assert.True(handled);
+        Assert.Equal(2, columns.Count);
+    }
+
     // --------- information_schema.tables ---------
 
     [Fact]

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`pg_attrdef` and `pg_depend` without the `pg_catalog.` prefix were not catalog queries over the PostgreSQL wire.**
+  Every other catalog relation was recognised by its bare name; these two went to the engine, which has no such table
+  (`PgCatalogServiceTests.TryHandleCatalogQuery_UnqualifiedAttrdefAndDepend_AreCatalogQueries`).
 - **PostgreSQL wire: catalog columns arrive in their PostgreSQL types, not all as text.** Every column a
   `pg_catalog` or `information_schema` query, or a session function such as `current_schema()`, returned was
   described as `text` (OID 25), so Npgsql's `GetBoolean` threw on `relhasindex`, and `relnatts`, `attnum` and
