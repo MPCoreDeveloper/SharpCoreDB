@@ -12,6 +12,9 @@ namespace SharpCoreDB.DataStructures;
 /// </summary>
 internal static class QualifiedName
 {
+    /// <summary>The most parts a name has: <c>database.schema.table.column</c>. A longer dotted run is not one name.</summary>
+    internal const int MaxParts = 4;
+
     /// <summary>The schema of an unqualified name, as <c>information_schema</c> reports it.</summary>
     internal const string DefaultSchema = "public";
 
@@ -103,7 +106,7 @@ internal static class QualifiedName
             return index;
         }
 
-        while (end + 1 < text.Length && text[end] == '.')
+        while (parts.Count < MaxParts && end + 1 < text.Length && text[end] == '.')
         {
             int next = ReadPart(text, end + 1, parts);
             if (next == end + 1)

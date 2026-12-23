@@ -125,17 +125,6 @@ internal static class SqlQualifiedNames
         return false;
     }
 
-    private static bool IsPlain(QualifiedName.NamePart part)
-    {
-        var text = part.Text;
-        return text.Length > 0
-            && QualifiedName.IsBareStart(text[0])
-            && text.All(static c => char.IsLetterOrDigit(c) || c == '_')
-            && !Keywords.Contains(text);
-    }
-
-    private static string QuoteWhole(string name) => $"\"{name.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
-
     /// <summary>One parenthesis level: whether it holds a query and which clause it is in.</summary>
     private sealed class Level(bool query)
     {
@@ -387,5 +376,16 @@ internal static class SqlQualifiedNames
         {
             _previous = token;
         }
+
+        private static bool IsPlain(QualifiedName.NamePart part)
+        {
+            var text = part.Text;
+            return text.Length > 0
+                && QualifiedName.IsBareStart(text[0])
+                && text.All(static c => char.IsLetterOrDigit(c) || c == '_')
+                && !Keywords.Contains(text);
+        }
+
+        private static string QuoteWhole(string name) => $"\"{name.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
     }
 }

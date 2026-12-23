@@ -21,9 +21,12 @@ internal sealed class PgCatalogModel
     public const string PublicNamespace = "2200";
     public const string OwnerOid = "10";
 
+    private const string SchemaNameColumn = "schemaname";
+    private const string RelNamespaceColumn = "relnamespace";
+
     private static readonly string[] PgSequencesColumns =
     [
-        "schemaname", "sequencename", "sequenceowner", "data_type", "start_value", "min_value", "max_value", "increment_by",
+        SchemaNameColumn, "sequencename", "sequenceowner", "data_type", "start_value", "min_value", "max_value", "increment_by",
         "cycle", "cache_size", "last_value",
     ];
 
@@ -117,7 +120,7 @@ internal sealed class PgCatalogModel
         foreach (var idx in indexes)
         {
             var indexRow = ClassRow(indexOids[idx.Table + "." + idx.Name], idx.Name, "i", idx.Columns.Count, false, false, false);
-            indexRow["relnamespace"] = NamespaceOf(idx.Table, namespaceOids);
+            indexRow[RelNamespaceColumn] = NamespaceOf(idx.Table, namespaceOids);
             classRows.Add(indexRow);
         }
 
@@ -188,7 +191,7 @@ internal sealed class PgCatalogModel
                 ("indisreplident", false), ("indkey", " " + string.Join(" ", Key(columns[idx.Table], idx.Columns)) + " "),
                 ("indcollation", "0"), ("indclass", "0"), ("indoption", "0"), ("indexprs", null), ("indpred", null)));
             var (indexSchema, indexTable) = QualifiedName.Split(idx.Table);
-            indexViewRows.Add(R(("schemaname", indexSchema), ("tablename", indexTable), ("indexname", idx.Name), ("tablespace", null), ("indexdef", def)));
+            indexViewRows.Add(R((SchemaNameColumn, indexSchema), ("tablename", indexTable), ("indexname", idx.Name), ("tablespace", null), ("indexdef", def)));
         }
 
         m.Add("pg_index", PgCatalogService.PgIndexColumns, indexRows);
@@ -200,12 +203,12 @@ internal sealed class PgCatalogModel
             string oid = viewOids[v.Name];
             m._defs["view:" + oid] = v.Definition;
             var (viewSchema, viewName) = QualifiedName.Split(v.Name);
-            viewRows.Add(R(("schemaname", viewSchema), ("viewname", viewName), ("viewowner", "admin"), ("definition", v.Definition)));
+            viewRows.Add(R((SchemaNameColumn, viewSchema), ("viewname", viewName), ("viewowner", "admin"), ("definition", v.Definition)));
         }
 
-        m.Add("pg_views", ["schemaname", "viewname", "viewowner", "definition"], viewRows);
-        m.Add("pg_tables", ["schemaname", "tablename", "tableowner", "tablespace", "hasindexes", "hasrules", "hastriggers", "rowsecurity"],
-            [.. tables.Select(t => R(("schemaname", QualifiedName.Split(t.Name).Schema), ("tablename", QualifiedName.Split(t.Name).LocalName), ("tableowner", "admin"), ("tablespace", null),
+        m.Add("pg_views", [SchemaNameColumn, "viewname", "viewowner", "definition"], viewRows);
+        m.Add("pg_tables", [SchemaNameColumn, "tablename", "tableowner", "tablespace", "hasindexes", "hasrules", "hastriggers", "rowsecurity"],
+            [.. tables.Select(t => R((SchemaNameColumn, QualifiedName.Split(t.Name).Schema), ("tablename", QualifiedName.Split(t.Name).LocalName), ("tableowner", "admin"), ("tablespace", null),
                 ("hasindexes", hasIndex.Contains(t.Name)), ("hasrules", false), ("hastriggers", hasTrigger.Contains(t.Name)), ("rowsecurity", false)))]);
 
         var triggerRows = new List<Dictionary<string, object?>>();
@@ -315,12 +318,12 @@ internal sealed class PgCatalogModel
             string oid = Oid("sequence", s.Name);
             var (min, max) = SequenceBounds(s);
             var row = ClassRow(oid, s.LocalName, "S", 3, false, false, true);
-            row["relnamespace"] = namespaceOids.GetValueOrDefault(s.Schema, PublicNamespace);
+            row[RelNamespaceColumn] = namespaceOids.GetValueOrDefault(s.Schema, PublicNamespace);
             row["reltuples"] = 1;
             classRows.Add(row);
             sequenceRows.Add(R(("seqrelid", oid), ("seqtypid", "20"), ("seqstart", s.StartWith), ("seqincrement", s.IncrementBy),
                 ("seqmax", max), ("seqmin", min), ("seqcache", 1L), ("seqcycle", false)));
-            viewRows.Add(R(("schemaname", s.Schema), ("sequencename", s.LocalName), ("sequenceowner", owner), ("data_type", "bigint"),
+            viewRows.Add(R((SchemaNameColumn, s.Schema), ("sequencename", s.LocalName), ("sequenceowner", owner), ("data_type", "bigint"),
                 ("start_value", s.StartWith), ("min_value", min), ("max_value", max), ("increment_by", s.IncrementBy),
                 ("cycle", false), ("cache_size", 1L), ("last_value", s.CurrentValue)));
         }
@@ -342,7 +345,7 @@ internal sealed class PgCatalogModel
     }
 
     private static Dictionary<string, object?> ClassRow(string oid, string name, string kind, int natts, bool hasIndex, bool hasTrig, bool populated) =>
-        R(("oid", oid), ("relname", name), ("relnamespace", PublicNamespace), ("reltype", "0"), ("reloftype", "0"),
+        R(("oid", oid), ("relname", name), (RelNamespaceColumn, PublicNamespace), ("reltype", "0"), ("reloftype", "0"),
             ("relowner", OwnerOid), ("relam", "0"), ("relfilenode", oid), ("reltablespace", "0"), ("relpages", 1),
             ("reltuples", -1), ("relallvisible", 0), ("reltoastrelid", "0"), ("relhasindex", hasIndex), ("relisshared", false),
             ("relpersistence", "p"), ("relkind", kind), ("relnatts", natts), ("relchecks", 0), ("relhasrules", false),
@@ -447,7 +450,7 @@ internal sealed class PgCatalogModel
     private static Dictionary<string, object?> Place(Dictionary<string, object?> row, string name, Dictionary<string, string> namespaceOids)
     {
         row["relname"] = QualifiedName.Split(name).LocalName;
-        row["relnamespace"] = NamespaceOf(name, namespaceOids);
+        row[RelNamespaceColumn] = NamespaceOf(name, namespaceOids);
         return row;
     }
 

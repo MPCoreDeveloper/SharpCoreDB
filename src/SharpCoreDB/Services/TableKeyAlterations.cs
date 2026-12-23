@@ -372,23 +372,18 @@ internal static class TableKeyAlterations
             return new KeyTarget(DeclaredConstraintKind.PrimaryKey, primaryKey, null, null);
         }
 
-        foreach (var unique in table.UniqueConstraints)
+        var unique = table.UniqueConstraints.FirstOrDefault(
+            u => Matches(DeclaredConstraintNames.UniqueKey(u), $"UNIQUE:{tableName}:{string.Join(",", u)}"));
+        if (unique is not null)
         {
-            if (Matches(DeclaredConstraintNames.UniqueKey(unique), $"UNIQUE:{tableName}:{string.Join(",", unique)}"))
-            {
-                return new KeyTarget(DeclaredConstraintKind.Unique, unique, unique, null);
-            }
+            return new KeyTarget(DeclaredConstraintKind.Unique, unique, unique, null);
         }
 
-        foreach (var foreignKey in table.ForeignKeys)
-        {
-            if (Matches(DeclaredConstraintNames.ForeignKeyKey(foreignKey.KeyColumns), GeneratedForeignKeyName(tableName, foreignKey)))
-            {
-                return new KeyTarget(DeclaredConstraintKind.ForeignKey, [.. foreignKey.KeyColumns], null, foreignKey);
-            }
-        }
-
-        return null;
+        var foreignKey = table.ForeignKeys.FirstOrDefault(
+            fk => Matches(DeclaredConstraintNames.ForeignKeyKey(fk.KeyColumns), GeneratedForeignKeyName(tableName, fk)));
+        return foreignKey is null
+            ? null
+            : new KeyTarget(DeclaredConstraintKind.ForeignKey, [.. foreignKey.KeyColumns], null, foreignKey);
     }
 
     /// <summary>
@@ -609,9 +604,9 @@ internal static class TableKeyAlterations
 
         var onDelete = FkAction.Restrict;
         var onUpdate = FkAction.Restrict;
-        foreach (Match match in ReferentialActionRegex.Matches(definition[end..]))
+        foreach (var groups in ReferentialActionRegex.Matches(definition[end..]).Select(static match => match.Groups))
         {
-            var action = string.Join(' ', match.Groups[2].Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant() switch
+            var action = string.Join(' ', groups[2].Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant() switch
             {
                 "CASCADE" => FkAction.Cascade,
                 "SET NULL" => FkAction.SetNull,
@@ -619,7 +614,7 @@ internal static class TableKeyAlterations
                 _ => FkAction.Restrict,
             };
 
-            if (match.Groups[1].Value.Equals("DELETE", StringComparison.OrdinalIgnoreCase))
+            if (groups[1].Value.Equals("DELETE", StringComparison.OrdinalIgnoreCase))
             {
                 onDelete = action;
             }
