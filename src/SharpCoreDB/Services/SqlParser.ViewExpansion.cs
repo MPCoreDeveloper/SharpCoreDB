@@ -154,16 +154,25 @@ public partial class SqlParser
         if (QualifiedPartAfter(sql, tokens, k) is { } local)
         {
             var localName = NameOf(sql, local);
-            return IsViewReference(sql, token with { End = local.End }, previous, clauseByDepth) &&
-                ReadableView(name + "." + localName, ref commonTables, sql) is { } qualifiedView
-                ? new ViewReference(qualifiedView, local.End, localName, local.Quote == '\0' ? '\0' : '"', Qualified: true)
-                : null;
+            if (!IsViewReference(sql, token with { End = local.End }, previous, clauseByDepth) ||
+                ReadableView(name + "." + localName, ref commonTables, sql) is not { } qualifiedView)
+            {
+                return null;
+            }
+
+            return new ViewReference(qualifiedView, local.End, localName, ReferenceQuote(local), Qualified: true);
         }
 
-        return IsViewReference(sql, token, previous, clauseByDepth) && ReadableView(name, ref commonTables, sql) is { } view
-            ? new ViewReference(view, token.End, name, token.Quote == '\0' ? '\0' : '"', Qualified: false)
-            : null;
+        if (!IsViewReference(sql, token, previous, clauseByDepth) || ReadableView(name, ref commonTables, sql) is not { } view)
+        {
+            return null;
+        }
+
+        return new ViewReference(view, token.End, name, ReferenceQuote(token), Qualified: false);
     }
+
+    /// <summary>The quote a rewritten reference keeps: none for a bare name, a double quote for any quoted one.</summary>
+    private static char ReferenceQuote(IdentifierToken token) => token.Quote == '\0' ? '\0' : '"';
 
     /// <summary>The name after <c>.</c> when token <paramref name="k"/> is followed by a dot and another name.</summary>
     private static IdentifierToken? QualifiedPartAfter(string sql, List<IdentifierToken> tokens, int k)

@@ -58,6 +58,9 @@ public partial class SqlParser
 
     /// <summary>The schema PostgreSQL's built-in types and collations live in.</summary>
     private const string PgCatalogSchemaName = "pg_catalog";
+    private const string CollationCatalogColumn = "collation_catalog";
+    private const string CollationSchemaColumn = "collation_schema";
+    private const string CollationNameColumn = "collation_name";
 
     /// <summary>
     /// Locates an <c>information_schema.&lt;view&gt;</c> source in the FROM clause. Matching the FROM
@@ -107,7 +110,7 @@ public partial class SqlParser
         NumericPrecisionColumn, NumericPrecisionRadixColumn, NumericScaleColumn,
         "datetime_precision", "interval_type", "interval_precision",
         "character_set_catalog", "character_set_schema", "character_set_name",
-        "collation_catalog", "collation_schema", "collation_name",
+        CollationCatalogColumn, CollationSchemaColumn, CollationNameColumn,
         "domain_catalog", "domain_schema", "domain_name",
         "udt_catalog", "udt_schema", "udt_name",
         "scope_catalog", "scope_schema", "scope_name",
@@ -188,7 +191,7 @@ public partial class SqlParser
         "udt_catalog", "udt_schema", "udt_name", "data_type",
         "character_maximum_length", "character_octet_length",
         "character_set_catalog", "character_set_schema", "character_set_name",
-        "collation_catalog", "collation_schema", "collation_name",
+        CollationCatalogColumn, CollationSchemaColumn, CollationNameColumn,
         NumericPrecisionColumn, NumericPrecisionRadixColumn, NumericScaleColumn,
         "datetime_precision", "interval_type", "interval_precision",
         "type_udt_catalog", "type_udt_schema", "type_udt_name",
@@ -211,7 +214,7 @@ public partial class SqlParser
         "parameter_name", "data_type",
         "character_maximum_length", "character_octet_length",
         "character_set_catalog", "character_set_schema", "character_set_name",
-        "collation_catalog", "collation_schema", "collation_name",
+        CollationCatalogColumn, CollationSchemaColumn, CollationNameColumn,
         NumericPrecisionColumn, NumericPrecisionRadixColumn, NumericScaleColumn,
         "datetime_precision", "interval_type", "interval_precision",
         "udt_catalog", "udt_schema", "udt_name",
@@ -831,9 +834,9 @@ public partial class SqlParser
         row["is_updatable"] = "YES";
         if (column?.Collation is { } collation)
         {
-            row["collation_catalog"] = catalog;
-            row["collation_schema"] = PgCatalogSchemaName;
-            row["collation_name"] = collation;
+            row[CollationCatalogColumn] = catalog;
+            row[CollationSchemaColumn] = PgCatalogSchemaName;
+            row[CollationNameColumn] = collation;
         }
 
         ApplyInformationSchemaGeneration(row, column);

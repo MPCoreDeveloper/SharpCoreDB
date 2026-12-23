@@ -21,6 +21,8 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
     private const string PublicSchema = "public";
     private const string ColumnsView = "columns";
     private const string SchemataView = "schemata";
+    private const string TypNameColumn = "typname";
+    private const string TypNotNullColumn = "typnotnull";
 
     /// <summary>The columns of PostgreSQL's <c>information_schema.columns</c>, in its order.</summary>
     private static readonly string[] PostgresColumnsColumns =
@@ -491,7 +493,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
     {
         if (NpgsqlTypesPattern.IsMatch(normalized))
         {
-            columns = ["nspname", "oid", "typname", "typtype", "typnotnull", "elemtypoid"];
+            columns = ["nspname", "oid", TypNameColumn, "typtype", TypNotNullColumn, "elemtypoid"];
             types = [PgCatalogTypes.Name, PgCatalogTypes.Oid, PgCatalogTypes.Name, PgCatalogTypes.Char, PgCatalogTypes.Bool, PgCatalogTypes.Oid];
             // Npgsql's own statement reports an array (typreceive array_recv) as typtype 'a' with its element type;
             // int2vector and oidvector, which have their own receive functions, are base types it maps by name.
@@ -499,9 +501,9 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
             {
                 ["nspname"] = "pg_catalog",
                 ["oid"] = t.Oid,
-                ["typname"] = t.Name,
+                [TypNameColumn] = t.Name,
                 ["typtype"] = IsArrayType(t.Name) ? "a" : TypType(t.Name),
-                ["typnotnull"] = "f",
+                [TypNotNullColumn] = "f",
                 ["elemtypoid"] = IsArrayType(t.Name) ? t.Elem : null,
             })];
             return true;
@@ -551,7 +553,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         => new()
         {
             ["oid"] = oid,
-            ["typname"] = name,
+            [TypNameColumn] = name,
             ["typnamespace"] = "11",
             ["typowner"] = "10",
             ["typlen"] = "-1",
@@ -574,7 +576,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
             ["typanalyze"] = "-",
             ["typalign"] = "i",
             ["typstorage"] = "x",
-            ["typnotnull"] = "f",
+            [TypNotNullColumn] = "f",
             ["typbasetype"] = "0",
             ["typtypmod"] = "-1",
             ["typndims"] = "0",
@@ -587,7 +589,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
     internal static readonly string[] PgClassColumns = ["oid", "relname", "relnamespace", "reltype", "reloftype", "relowner", "relam", "relfilenode", "reltablespace", "relpages", "reltuples", "relallvisible", "reltoastrelid", "relhasindex", "relisshared", "relpersistence", "relkind", "relnatts", "relchecks", "relhasrules", "relhastriggers", "relhassubclass", "relrowsecurity", "relforcerowsecurity", "relispopulated", "relreplident", "relispartition", "relrewrite", "relfrozenxid", "relminmxid", "relacl", "reloptions", "relpartbound"];
     internal static readonly string[] PgAttributeColumns = ["attrelid", "attname", "atttypid", "attstattarget", "attlen", "attnum", "attndims", "attcacheoff", "atttypmod", "attbyval", "attalign", "attstorage", "attcompression", "attnotnull", "atthasdef", "atthasmissing", "attidentity", "attgenerated", "attisdropped", "attislocal", "attinhcount", "attcollation", "attacl", "attoptions", "attfdwoptions"];
     internal static readonly string[] PgDatabaseColumns = ["oid", "datname", "datdba", "encoding", "datlocprovider", "datistemplate", "datallowconn", "datconnlimit", "datfrozenxid", "datminmxid", "dattablespace", "datcollate", "datctype", "daticulocale", "daticurules", "datcollversion", "datacl"];
-    internal static readonly string[] PgTypeColumns = ["oid", "typname", "typnamespace", "typowner", "typlen", "typbyval", "typtype", "typcategory", "typispreferred", "typisdefined", "typdelim", "typrelid", "typsubscript", "typelem", "typarray", "typinput", "typoutput", "typreceive", "typsend", "typmodin", "typmodout", "typanalyze", "typalign", "typstorage", "typnotnull", "typbasetype", "typtypmod", "typndims", "typcollation", "typdefaultbin", "typdefault", "typacl"];
+    internal static readonly string[] PgTypeColumns = ["oid", TypNameColumn, "typnamespace", "typowner", "typlen", "typbyval", "typtype", "typcategory", "typispreferred", "typisdefined", "typdelim", "typrelid", "typsubscript", "typelem", "typarray", "typinput", "typoutput", "typreceive", "typsend", "typmodin", "typmodout", "typanalyze", "typalign", "typstorage", TypNotNullColumn, "typbasetype", "typtypmod", "typndims", "typcollation", "typdefaultbin", "typdefault", "typacl"];
     internal static readonly string[] PgRolesColumns = ["oid", "rolname", "rolsuper", "rolinherit", "rolcreaterole", "rolcreatedb", "rolcanlogin", "rolreplication", "rolconnlimit", "rolpassword", "rolvaliduntil", "rolbypassrls", "rolconfig"];
     internal static readonly string[] PgUserColumns = ["usename", "usesysid", "usecreatedb", "usesuper", "userepl", "usebypassrls", "passwd", "valuntil", "useconfig"];
     internal static readonly string[] PgAmColumns = ["oid", "amname", "amhandler", "amtype"];

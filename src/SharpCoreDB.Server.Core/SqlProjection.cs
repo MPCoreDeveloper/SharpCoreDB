@@ -301,7 +301,7 @@ public static class SqlProjection
         }
 
         var parts = new List<SharpCoreDB.DataStructures.QualifiedName.NamePart>(2);
-        if (SharpCoreDB.DataStructures.QualifiedName.ReadParts(text, 0, parts) == 0 || parts.Count == 0)
+        if (SharpCoreDB.DataStructures.QualifiedName.ReadParts(text, 0, parts) == 0)
         {
             return null;
         }
