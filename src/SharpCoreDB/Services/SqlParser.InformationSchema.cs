@@ -621,11 +621,11 @@ public partial class SqlParser
         {
             var row = NewInformationSchemaRow(InformationSchemaRoutinesColumns);
             row["specific_catalog"] = catalog;
-            row["specific_schema"] = InformationSchemaDefaultSchema;
-            row["specific_name"] = procedure.Name;
             row["routine_catalog"] = catalog;
-            row["routine_schema"] = InformationSchemaDefaultSchema;
-            row["routine_name"] = procedure.Name;
+            // A procedure created in a schema (CREATE PROCEDURE sales.p) is in that schema under its bare name; it used
+            // to be listed in public as "sales.p".
+            SetInformationSchemaObjectName(row, procedure.Name, "specific_schema", "specific_name");
+            SetInformationSchemaObjectName(row, procedure.Name, "routine_schema", "routine_name");
             row["routine_type"] = "PROCEDURE";
             row["routine_body"] = "SQL";
             row["routine_definition"] = procedure.Body;
@@ -656,8 +656,7 @@ public partial class SqlParser
                 var parameter = procedure.Parameters[index];
                 var row = NewInformationSchemaRow(InformationSchemaParametersColumns);
                 row["specific_catalog"] = catalog;
-                row["specific_schema"] = InformationSchemaDefaultSchema;
-                row["specific_name"] = procedure.Name;
+                SetInformationSchemaObjectName(row, procedure.Name, "specific_schema", "specific_name");
                 row["ordinal_position"] = index + 1;
                 row["parameter_mode"] = parameter.Mode switch
                 {

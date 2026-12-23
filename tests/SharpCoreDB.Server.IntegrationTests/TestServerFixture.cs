@@ -75,6 +75,12 @@ public sealed class TestServerFixture : IAsyncLifetime
     }
 
     /// <summary>
+    /// Gets the storage mode the <c>testdb</c> database is hosted in: <c>Directory</c> (the default) or
+    /// <c>SingleFile</c>, for tests that run the same server behaviour on both storage layouts.
+    /// </summary>
+    public string StorageMode { get; init; } = "Directory";
+
+    /// <summary>
     /// Initializes the in-process test server.
     /// </summary>
     public async ValueTask InitializeAsync()
@@ -101,8 +107,8 @@ public sealed class TestServerFixture : IAsyncLifetime
                 new DatabaseInstanceConfiguration
                 {
                     Name = "testdb",
-                    DatabasePath = Path.Combine(_testDataDir, "testdb.db"),
-                    StorageMode = "Directory",
+                    DatabasePath = Path.Combine(_testDataDir, StorageMode == "SingleFile" ? "testdb.scdb" : "testdb.db"),
+                    StorageMode = StorageMode,
                     ConnectionPoolSize = 10,
                 },
                 new DatabaseInstanceConfiguration
