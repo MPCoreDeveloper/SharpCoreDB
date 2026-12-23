@@ -181,8 +181,13 @@ public partial class Database : IMetadataProvider
 
         var info = MetadataProjection.DescribeTable(tableName, table);
         var columns = MetadataProjection.DescribeColumns(tableName, table, includeHidden: false);
-        return TableConstraints.Read(info, columns, table, GetTables());
+        return TableConstraints.Read(info, columns, table, GetTables(), LookupTable);
     }
+
+    /// <summary>Resolves a live table by name, so a foreign key reports the declared name of the key it references.</summary>
+    /// <param name="name">The table name.</param>
+    /// <returns>The table, or <see langword="null"/>.</returns>
+    private ITable? LookupTable(string name) => tables.TryGetValue(name, out var found) ? found : null;
 
     /// <summary>
     /// Gets a <c>CREATE TABLE</c> statement that recreates the table from metadata (issue #574), so a schema tool can
@@ -201,7 +206,7 @@ public partial class Database : IMetadataProvider
 
         var info = MetadataProjection.DescribeTable(tableName, table);
         var columns = MetadataProjection.DescribeColumns(tableName, table, includeHidden: false);
-        var constraints = TableConstraints.Read(info, columns, table, GetTables());
+        var constraints = TableConstraints.Read(info, columns, table, GetTables(), LookupTable);
         return TableDdlGenerator.CreateTable(info, columns, constraints);
     }
 

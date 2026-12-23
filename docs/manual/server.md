@@ -108,9 +108,11 @@ and the declared parameters in declaration order. The flag is opt-in for the sam
 `information_schema.parameters` (`ordinal_position`, `parameter_mode`, `parameter_name`, `data_type`). A database
 without procedures answers an empty list and the same column shape.
 
-
-constraint: `PRIMARY_KEY:<table>`, `UNIQUE:<table>:<c1,c2>`, `NOT_NULL:<table>:<col>`, `CHECK:<table>:<n>` and
-`FOREIGN_KEY:<table>:<col>:<referenced table>`. A table without a declared key reports no `PRIMARY_KEY`
+Each constraint carries the name its DDL declared (`CONSTRAINT uq_amount UNIQUE (amount)`, for a PRIMARY KEY,
+UNIQUE, FOREIGN KEY or table CHECK — issue #874), and an unnamed constraint a deterministic name: `PRIMARY_KEY:<table>`,
+`UNIQUE:<table>:<c1,c2>`, `NOT_NULL:<table>:<col>`, `CHECK:<table>:<n>` and
+`FOREIGN_KEY:<table>:<col>:<referenced table>`; a foreign key's `referenced_constraint` uses the name the referenced
+key is reported under. A table without a declared key reports no `PRIMARY_KEY`
 constraint and carries its locator in `row_id_column` — the hidden `_rowid` column, which `columns` does not list
 (as SQLite omits `rowid`) but `SELECT _rowid` returns. A vector index reports its own engine (`FLAT`, `HNSW` or
 `DISKANN`) because the protocol has those values since the schema RPC was implemented.
@@ -128,7 +130,9 @@ describe one table differently. Errors: an invalid session is `UNAUTHENTICATED`,
 `DataStructures/TableDdlGenerator` from the *same* metadata this RPC reports: single-column key inline
 (`AUTOINCREMENT` included), composite key as a table constraint, a single-column CHECK inline and a table CHECK as
 a constraint, uniques, `DEFAULT` as a literal or an expression, `NOT NULL`, and
-`FOREIGN KEY (col) REFERENCES t(c) ON DELETE … ON UPDATE …`. Identifiers are quoted only when the reader would
+`FOREIGN KEY (col) REFERENCES t(c) ON DELETE … ON UPDATE …`. A declared constraint name is written back as
+`CONSTRAINT name …` (a named single-column key is then written as a table constraint, since the inline form has no
+place for the name), and the table constraints are comma-separated with none after the last (issue #874). Identifiers are quoted only when the reader would
 otherwise misread them and the injected `_rowid` is never scripted, so the statement can be executed against a
 fresh database and the result describes the same table — which is what a schema compare needs. The flag is opt-in
 because the script is built per table. `TableDdlGeneratorTests` executes every generated script on both storage

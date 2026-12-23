@@ -26,7 +26,9 @@ using System.Text;
 /// The output is meant to be executed again: a single-column primary key is written inline
 /// (<c>AUTOINCREMENT</c> included) and a composite key as a table constraint, a single-column CHECK inline and a
 /// table CHECK as a table constraint, uniques as table constraints, and a foreign key with its referenced
-/// table/column and its <c>ON DELETE</c>/<c>ON UPDATE</c> rule. Identifiers are quoted only when they are not a
+/// table/column and its <c>ON DELETE</c>/<c>ON UPDATE</c> rule. A declared constraint name is written back as
+/// <c>CONSTRAINT name …</c> (a named single-column key as a table constraint), and the table constraints are
+/// comma-separated with none after the last (issue #874). Identifiers are quoted only when they are not a
 /// simple word or when they are a keyword this parser reads as syntax, so the common case stays readable.
 /// </para>
 /// <para>
@@ -230,44 +232,62 @@ public static class TableDdlGenerator
 
     private static void AppendTableConstraints(StringBuilder builder, ConstraintShape shape)
     {
-        if (shape.CompositePrimaryKey is { Count: > 0 } compositePrimaryKey)
+        // The table constraints are collected first and joined afterwards, so the separator rule lives in one place:
+        // a comma between two definitions and none after the last (issue #874: a trailing table CHECK was written as
+        // `CHECK (…),` right before the closing parenthesis, which is not valid SQL).
+        List<string> clauses = [];
+        if (shape.TablePrimaryKey is { Count: > 0 } tablePrimaryKey)
         {
-            builder.Append("    PRIMARY KEY (").Append(JoinIdentifiers(compositePrimaryKey)).AppendLine("),");
+            clauses.Add($"{NamePrefix(shape.PrimaryKeyName)}PRIMARY KEY ({JoinIdentifiers(tablePrimaryKey)})");
         }
 
-        foreach (var unique in shape.UniqueConstraints)
+        foreach (var (name, columns) in shape.UniqueConstraints)
         {
-            builder.Append("    UNIQUE (").Append(JoinIdentifiers(unique)).AppendLine("),");
+            clauses.Add($"{NamePrefix(name)}UNIQUE ({JoinIdentifiers(columns)})");
         }
 
-        foreach (var check in shape.TableChecks)
+        foreach (var (name, expression) in shape.TableChecks)
         {
-            builder.Append("    CHECK (").Append(check).AppendLine("),");
+            clauses.Add($"{NamePrefix(name)}CHECK ({expression})");
         }
 
-        for (int i = 0; i < shape.ForeignKeys.Count; i++)
+        foreach (var foreignKey in shape.ForeignKeys)
         {
-            var foreignKey = shape.ForeignKeys[i];
-            builder.Append("    FOREIGN KEY (").Append(JoinIdentifiers(foreignKey.Columns)).Append(") REFERENCES ")
-                .Append(QuoteIdentifier(foreignKey.ReferencedTable!));
-
-            if (foreignKey.ReferencedColumns.Count > 0 && !string.IsNullOrWhiteSpace(foreignKey.ReferencedColumns[0]))
-            {
-                builder.Append('(').Append(JoinIdentifiers(foreignKey.ReferencedColumns)).Append(')');
-            }
-
-            if (ToSqlAction(foreignKey.OnDelete) is { } onDelete)
-            {
-                builder.Append(" ON DELETE ").Append(onDelete);
-            }
-
-            if (ToSqlAction(foreignKey.OnUpdate) is { } onUpdate)
-            {
-                builder.Append(" ON UPDATE ").Append(onUpdate);
-            }
-
-            builder.AppendLine(i == shape.ForeignKeys.Count - 1 ? string.Empty : ",");
+            clauses.Add(NamePrefix(foreignKey.IsDeclaredName ? foreignKey.Name : null) + FormatForeignKey(foreignKey));
         }
+
+        for (int i = 0; i < clauses.Count; i++)
+        {
+            builder.Append("    ").Append(clauses[i]).AppendLine(i == clauses.Count - 1 ? string.Empty : ",");
+        }
+    }
+
+    /// <summary>The <c>CONSTRAINT name </c> prefix of a constraint whose name was declared, else nothing.</summary>
+    private static string NamePrefix(string? declaredName) =>
+        string.IsNullOrWhiteSpace(declaredName) ? string.Empty : $"CONSTRAINT {QuoteIdentifier(declaredName)} ";
+
+    private static string FormatForeignKey(ConstraintDescriptor foreignKey)
+    {
+        var builder = new StringBuilder();
+        builder.Append("FOREIGN KEY (").Append(JoinIdentifiers(foreignKey.Columns)).Append(") REFERENCES ")
+            .Append(QuoteIdentifier(foreignKey.ReferencedTable!));
+
+        if (foreignKey.ReferencedColumns.Count > 0 && !string.IsNullOrWhiteSpace(foreignKey.ReferencedColumns[0]))
+        {
+            builder.Append('(').Append(JoinIdentifiers(foreignKey.ReferencedColumns)).Append(')');
+        }
+
+        if (ToSqlAction(foreignKey.OnDelete) is { } onDelete)
+        {
+            builder.Append(" ON DELETE ").Append(onDelete);
+        }
+
+        if (ToSqlAction(foreignKey.OnUpdate) is { } onUpdate)
+        {
+            builder.Append(" ON UPDATE ").Append(onUpdate);
+        }
+
+        return builder.ToString();
     }
 
     private static string JoinIdentifiers(IReadOnlyList<string> identifiers)
@@ -340,24 +360,36 @@ public static class TableDdlGenerator
     {
         private readonly Dictionary<string, string> _columnChecks = new(StringComparer.OrdinalIgnoreCase);
 
-        /// <summary>Gets the single visible column whose PRIMARY KEY is written inline, when the key is one column.</summary>
+        /// <summary>
+        /// Gets the single visible column whose PRIMARY KEY is written inline, when the key is one column and carries no
+        /// declared name.
+        /// </summary>
         public string? InlinePrimaryKey { get; private set; }
 
-        /// <summary>Gets the columns of a composite PRIMARY KEY, written as a table constraint.</summary>
-        public List<string>? CompositePrimaryKey { get; private set; }
+        /// <summary>
+        /// Gets the columns of a PRIMARY KEY written as a table constraint: a composite key, or a key with a declared
+        /// name (<c>CONSTRAINT pk_t PRIMARY KEY (id)</c>), which the inline form has no place for.
+        /// </summary>
+        public List<string>? TablePrimaryKey { get; private set; }
 
-        /// <summary>Gets the UNIQUE constraints, each as its column list.</summary>
-        public List<IReadOnlyList<string>> UniqueConstraints { get; } = [];
+        /// <summary>Gets the declared name of the PRIMARY KEY, or <c>null</c> when it has none.</summary>
+        public string? PrimaryKeyName { get; private set; }
 
-        /// <summary>Gets the CHECK expressions that belong to the table rather than to one column.</summary>
-        public List<string> TableChecks { get; } = [];
+        /// <summary>Gets the UNIQUE constraints, each as its declared name (or <c>null</c>) and column list.</summary>
+        public List<(string? Name, IReadOnlyList<string> Columns)> UniqueConstraints { get; } = [];
+
+        /// <summary>
+        /// Gets the CHECK constraints that belong to the table rather than to one column, each as its declared name (or
+        /// <c>null</c>) and the expression between the parentheses.
+        /// </summary>
+        public List<(string? Name, string Expression)> TableChecks { get; } = [];
 
         /// <summary>Gets the foreign keys, with their target and referential actions.</summary>
         public List<ConstraintDescriptor> ForeignKeys { get; } = [];
 
         /// <summary>Gets a value indicating whether any table-level constraint follows the column list.</summary>
         public bool HasTableConstraints =>
-            this.CompositePrimaryKey is not null || this.UniqueConstraints.Count > 0 || this.TableChecks.Count > 0 || this.ForeignKeys.Count > 0;
+            this.TablePrimaryKey is { Count: > 0 } || this.UniqueConstraints.Count > 0 || this.TableChecks.Count > 0 || this.ForeignKeys.Count > 0;
 
         /// <summary>Returns the inline CHECK of a column, when the table declares one.</summary>
         /// <param name="columnName">The column name.</param>
@@ -387,45 +419,20 @@ public static class TableDdlGenerator
                 switch (constraint.Kind)
                 {
                     case ConstraintKind.PrimaryKey:
-                        var primaryKey = VisibleKeyColumns(constraint.Columns, table, columnNames);
-                        if (primaryKey.Count == 1)
-                        {
-                            shape.InlinePrimaryKey = primaryKey[0];
-                        }
-                        else if (primaryKey.Count > 1)
-                        {
-                            shape.CompositePrimaryKey = primaryKey;
-                        }
-
+                        shape.AddPrimaryKey(constraint, VisibleKeyColumns(constraint.Columns, table, columnNames));
                         break;
 
                     case ConstraintKind.Unique:
                         var unique = VisibleKeyColumns(constraint.Columns, table, columnNames);
                         if (unique.Count > 0)
                         {
-                            shape.UniqueConstraints.Add(unique);
+                            shape.UniqueConstraints.Add((DeclaredName(constraint), unique));
                         }
 
                         break;
 
                     case ConstraintKind.Check:
-                        var expression = NormalizeCheckExpression(constraint.Expression);
-                        if (expression.Length == 0)
-                        {
-                            break;
-                        }
-
-                        // A CHECK that belongs to exactly one column is emitted inline, which is the form the reader
-                        // records as a column-level check; everything else is a table constraint.
-                        if (constraint.Columns.Count == 1 && columnNames.Contains(constraint.Columns[0]))
-                        {
-                            shape._columnChecks[constraint.Columns[0]] = expression;
-                        }
-                        else
-                        {
-                            shape.TableChecks.Add(expression);
-                        }
-
+                        shape.AddCheck(constraint, columnNames);
                         break;
 
                     case ConstraintKind.ForeignKey:
@@ -444,6 +451,45 @@ public static class TableDdlGenerator
             }
 
             return shape;
+        }
+
+        private static string? DeclaredName(ConstraintDescriptor constraint) =>
+            constraint.IsDeclaredName ? constraint.Name : null;
+
+        private void AddPrimaryKey(ConstraintDescriptor constraint, List<string> primaryKey)
+        {
+            // A single-column key is written inline unless it carries a declared name, which only the table-constraint
+            // form can hold; the two forms describe the same key.
+            var name = DeclaredName(constraint);
+            if (primaryKey.Count == 1 && name is null)
+            {
+                this.InlinePrimaryKey = primaryKey[0];
+            }
+            else if (primaryKey.Count > 0)
+            {
+                this.TablePrimaryKey = primaryKey;
+                this.PrimaryKeyName = name;
+            }
+        }
+
+        private void AddCheck(ConstraintDescriptor constraint, HashSet<string> columnNames)
+        {
+            var expression = NormalizeCheckExpression(constraint.Expression);
+            if (expression.Length == 0)
+            {
+                return;
+            }
+
+            // A CHECK that belongs to exactly one column is emitted inline, which is the form the reader records as a
+            // column-level check; everything else is a table constraint.
+            if (constraint.Columns.Count == 1 && columnNames.Contains(constraint.Columns[0]))
+            {
+                this._columnChecks[constraint.Columns[0]] = expression;
+            }
+            else
+            {
+                this.TableChecks.Add((DeclaredName(constraint), expression));
+            }
         }
 
         private static List<string> VisibleKeyColumns(

@@ -304,7 +304,12 @@ public static class SchemaCatalog
                 info.Name,
                 columns,
                 includeConstraints
-                    ? TableConstraints.Read(info, rawColumns, hasTable ? table : null, catalog)
+                    ? TableConstraints.Read(
+                        info,
+                        rawColumns,
+                        hasTable ? table : null,
+                        catalog,
+                        name => database.TryGetTable(name, out var referenced) ? referenced : null)
                     : [],
                 includeIndexes && hasTable ? ReadIndexes(info.Name, table) : [],
                 info.RowIdColumn,

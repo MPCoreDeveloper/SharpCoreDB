@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Declared constraint names for every constraint kind (issue #874).** A `CONSTRAINT name` prefix on a PRIMARY KEY,
+  UNIQUE or FOREIGN KEY — table-level or on the column itself — is now kept, as a table CHECK's already was:
+  `GetConstraints` (`ConstraintDescriptor.Name`), the five `information_schema` constraint views (including
+  `referential_constraints.unique_constraint_name` and a foreign key's `ReferencedConstraint`), the gRPC/REST schema
+  and the PostgreSQL-wire catalog report it, and the new `ConstraintDescriptor.IsDeclaredName` says whether a name was
+  declared. An unnamed constraint keeps its deterministic name (`PRIMARY_KEY:<table>`, `UNIQUE:<table>:<cols>`, …).
+  The names persist on both storage layouts (directory metadata `DeclaredConstraintNames`, single-file catalog
+  `TableConstraintNames`); files written before carry none and report exactly what they reported before.
+
+### Fixed
+
+- **`GetCreateTableScript` wrote a trailing comma** before the closing parenthesis when the last table constraint was
+  a CHECK (`CHECK (amount > 0),\n);`). Table constraints are now joined in one place, so the script is valid SQL for
+  any mix of columns, PRIMARY KEY, UNIQUE, CHECK and FOREIGN KEY. Declared names are written back
+  (`CONSTRAINT uq_amount UNIQUE (amount)`; a named single-column key is scripted as a table constraint), so the
+  script re-executes into a table with the same constraint names (issue #874).
+- **`ALTER TABLE` on a schema-qualified table left `sqlite_master.sql` stale** (issue #874): the recorded text was
+  looked up under the bare name (`orders` instead of `sales.orders`). On single-file storage every `ALTER TABLE
+  sales.orders …` was silently ignored, because the statement patterns accepted a bare table name only; they now
+  accept a qualified one, and an `ALTER TABLE` no pattern recognises is refused instead of doing nothing.
+- **`ALTER TABLE … ADD CONSTRAINT` / `DROP CONSTRAINT` kept the recorded `CREATE TABLE` text** in step: the text was
+  dropped (and `sqlite_master` fell back to a column-only reconstruction without any constraint); the added constraint
+  is now written after the last definition and a dropped one is taken out with its comma, by declared name or by the
+  deterministic `CHECK:<table>:<n>` name.
+- **Single-file `ALTER TABLE t ADD CONSTRAINT uq UNIQUE (c)`** (or `ADD PRIMARY KEY`/`ADD FOREIGN KEY`) added a column
+  called `CONSTRAINT`; it is now refused as unsupported, as on directory storage. `DROP CONSTRAINT` naming a declared
+  UNIQUE, PRIMARY KEY or FOREIGN KEY constraint now says that only CHECK constraints can be dropped instead of
+  claiming the constraint does not exist.
+- **Directory `ALTER TABLE … RENAME COLUMN` did not rename the column in the table's UNIQUE constraints**, so the
+  constraint kept naming the old column, metadata reported it that way and the generated DDL dropped it; it now follows the
+  rename, as on single-file storage.
+- **Single-file `ALTER TABLE … RENAME TO` dropped the table's declared CHECK names from the live table** (the renamed
+  instance was built without them, so `GetConstraints` reported `CHECK:<table>:<n>` until a reopen); the CHECK and the
+  new PRIMARY KEY / UNIQUE / FOREIGN KEY names now move with the table.
+
 ## [2.3.16] - 2026-12-22
 
 ### Added

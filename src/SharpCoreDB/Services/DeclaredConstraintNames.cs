@@ -1,0 +1,218 @@
+// <copyright file="DeclaredConstraintNames.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+// </copyright>
+
+namespace SharpCoreDB.Services;
+
+using SharpCoreDB.DataStructures;
+using SharpCoreDB.Interfaces;
+using System;
+using System.Collections.Generic;
+
+/// <summary>
+/// The names a <c>CREATE TABLE</c> declares for its PRIMARY KEY, UNIQUE and FOREIGN KEY constraints
+/// (<c>CONSTRAINT uq_amount UNIQUE (amount)</c>) — issue #874: only a table CHECK kept its name, so the other kinds were
+/// reported under the deterministic scheme and the round-trip DDL lost every name.
+/// <para>
+/// One implementation for both storage layouts. A table keeps a map from a table-independent constraint key
+/// (<c>PRIMARY_KEY</c>, <c>UNIQUE:a,b</c>, <c>FOREIGN_KEY:a,b</c>) to the declared name; a constraint without an
+/// entry keeps its deterministic name, so a table created before this change, or with unnamed constraints, reports
+/// exactly what it reported before. Table-level CHECK names keep their own parallel list
+/// (<see cref="TableConstraintAlterations"/>).
+/// </para>
+/// </summary>
+internal static class DeclaredConstraintNames
+{
+    /// <summary>The key of a table's PRIMARY KEY.</summary>
+    internal const string PrimaryKeyKey = "PRIMARY_KEY";
+
+    /// <summary>The key of a UNIQUE constraint over <paramref name="columns"/>.</summary>
+    /// <param name="columns">The key columns, in declaration order.</param>
+    /// <returns>The key.</returns>
+    internal static string UniqueKey(IEnumerable<string> columns) => "UNIQUE:" + string.Join(",", columns);
+
+    /// <summary>The key of a FOREIGN KEY over <paramref name="columns"/>.</summary>
+    /// <param name="columns">The child key columns, in declaration order.</param>
+    /// <returns>The key.</returns>
+    internal static string ForeignKeyKey(IEnumerable<string> columns) => "FOREIGN_KEY:" + string.Join(",", columns);
+
+    /// <summary>
+    /// Gets the live name map of a table that models declared names, or <see langword="null"/> for any other
+    /// <see cref="ITable"/> implementation (a test fake).
+    /// </summary>
+    /// <param name="table">The table.</param>
+    /// <returns>The map, keyed case-insensitively.</returns>
+    internal static Dictionary<string, string>? TryGet(ITable? table) => table switch
+    {
+        Table concrete => concrete.DeclaredConstraintNames,
+        SingleFileTable singleFile => singleFile.DeclaredConstraintNames,
+        _ => null,
+    };
+
+    /// <summary>Gets the declared name of the constraint under <paramref name="key"/>, when one was declared.</summary>
+    /// <param name="table">The table, or <see langword="null"/> when unavailable.</param>
+    /// <param name="key">The constraint key.</param>
+    /// <returns>The declared name, or <see langword="null"/>.</returns>
+    internal static string? Find(ITable? table, string key) =>
+        TryGet(table) is { } names && names.TryGetValue(key, out var name) && !string.IsNullOrWhiteSpace(name)
+            ? name
+            : null;
+
+    /// <summary>
+    /// Records the names the table's stored <c>CREATE TABLE</c> text declares. Called once, when the table is created;
+    /// the text is read by the same reader <c>sqlite_master</c> and <c>PRAGMA table_info</c> use, so both storage
+    /// layouts agree on which constraint carries which name.
+    /// </summary>
+    /// <param name="table">The table just created, with its <see cref="ITable.CreateSql"/> set.</param>
+    internal static void Capture(ITable table)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+
+        if (TryGet(table) is not { } names)
+        {
+            return;
+        }
+
+        names.Clear();
+        if (SqliteSchemaText.ParseTable(table.CreateSql) is not { } declared)
+        {
+            return;
+        }
+
+        foreach (var constraint in declared.Constraints)
+        {
+            if (string.IsNullOrWhiteSpace(constraint.Name))
+            {
+                continue;
+            }
+
+            var key = constraint.Kind switch
+            {
+                DeclaredConstraintKind.PrimaryKey => PrimaryKeyKey,
+                DeclaredConstraintKind.Unique => UniqueKey(constraint.Columns),
+                DeclaredConstraintKind.ForeignKey => ForeignKeyKey(constraint.Columns),
+                _ => null, // a table CHECK keeps its name in its own list; a column CHECK has no named slot
+            };
+
+            if (key is not null)
+            {
+                names[key] = constraint.Name!;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Keeps the map aligned with the table after <c>ALTER TABLE … RENAME COLUMN</c> or <c>DROP COLUMN</c>: a key that
+    /// named the renamed column follows it when the table's constraint now names the new column, and a key whose
+    /// constraint is gone is removed, so a later constraint over the same columns does not inherit a stale name.
+    /// </summary>
+    /// <param name="table">The altered table.</param>
+    /// <param name="oldColumn">The column's name before a rename, or <see langword="null"/>.</param>
+    /// <param name="newColumn">The column's name after a rename, or <see langword="null"/>.</param>
+    internal static void Synchronize(ITable table, string? oldColumn = null, string? newColumn = null)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+
+        if (TryGet(table) is not { Count: > 0 } names)
+        {
+            return;
+        }
+
+        foreach (var key in new List<string>(names.Keys))
+        {
+            if (Exists(table, key))
+            {
+                continue;
+            }
+
+            var renamed = oldColumn is null || newColumn is null ? null : RenameInKey(key, oldColumn, newColumn);
+            if (renamed is not null && Exists(table, renamed))
+            {
+                names[renamed] = names[key];
+            }
+
+            names.Remove(key);
+        }
+    }
+
+    /// <summary>
+    /// Describes the declared constraint named <paramref name="name"/> that is not a CHECK, for the error
+    /// <c>ALTER TABLE … DROP CONSTRAINT</c> gives when it cannot drop that kind.
+    /// </summary>
+    /// <param name="table">The table.</param>
+    /// <param name="name">The constraint name.</param>
+    /// <returns>The SQL kind (<c>UNIQUE</c>, <c>PRIMARY KEY</c>, <c>FOREIGN KEY</c>), or <see langword="null"/>.</returns>
+    internal static string? FindKindByName(ITable table, string name)
+    {
+        if (TryGet(table) is not { } names)
+        {
+            return null;
+        }
+
+        foreach (var (key, declaredName) in names)
+        {
+            if (!declaredName.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (key.Equals(PrimaryKeyKey, StringComparison.OrdinalIgnoreCase))
+            {
+                return "PRIMARY KEY";
+            }
+
+            return key.StartsWith("UNIQUE:", StringComparison.OrdinalIgnoreCase) ? "UNIQUE" : "FOREIGN KEY";
+        }
+
+        return null;
+    }
+
+    private static bool Exists(ITable table, string key)
+    {
+        if (key.Equals(PrimaryKeyKey, StringComparison.OrdinalIgnoreCase))
+        {
+            return true; // a primary key cannot be dropped by ALTER TABLE in this engine
+        }
+
+        foreach (var unique in table.UniqueConstraints)
+        {
+            if (UniqueKey(unique).Equals(key, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        foreach (var foreignKey in table.ForeignKeys)
+        {
+            if (ForeignKeyKey(foreignKey.KeyColumns).Equals(key, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string? RenameInKey(string key, string oldColumn, string newColumn)
+    {
+        int separator = key.IndexOf(':');
+        if (separator < 0)
+        {
+            return null;
+        }
+
+        var columns = key[(separator + 1)..].Split(',');
+        bool changed = false;
+        for (int i = 0; i < columns.Length; i++)
+        {
+            if (columns[i].Equals(oldColumn, StringComparison.OrdinalIgnoreCase))
+            {
+                columns[i] = newColumn;
+                changed = true;
+            }
+        }
+
+        return changed ? key[..(separator + 1)] + string.Join(",", columns) : null;
+    }
+}

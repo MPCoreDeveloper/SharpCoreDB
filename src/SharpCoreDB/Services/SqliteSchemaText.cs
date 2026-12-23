@@ -8,6 +8,7 @@ namespace SharpCoreDB.Services;
 using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 
@@ -131,7 +132,10 @@ internal static class SqliteSchemaText
             return null;
         }
 
-        var table = new DeclaredTable(tokens[name].Value, tokens[name].Start, tokens[name].End, tokens[open].End, tokens[close].Start);
+        var table = new DeclaredTable(tokens[name].Value, tokens[name].Start, tokens[name].End, tokens[open].End, tokens[close].Start)
+        {
+            QualifiedNameStart = name >= 2 && tokens[name - 1].Text == "." ? tokens[name - 2].Start : tokens[name].Start,
+        };
         foreach (var (start, end) in SplitTopLevel(tokens, open + 1, close))
         {
             if (start >= end)
@@ -156,9 +160,11 @@ internal static class SqliteSchemaText
     /// The stored text after an <c>ALTER TABLE</c>, edited as SQLite edits it: <c>RENAME TO</c> writes the new name in
     /// double quotes, <c>RENAME COLUMN</c> renames the column and its uses in the table's constraints, <c>ADD COLUMN</c>
     /// writes the definition after the last column, and <c>DROP COLUMN</c> takes the definition out with its comma.
-    /// An ALTER this text cannot follow (<c>ALTER COLUMN</c>, <c>ADD CONSTRAINT</c>, <c>DROP CONSTRAINT</c>) returns null,
-    /// so the table reports the schema its columns describe rather than a stale text; a text with no column list is
-    /// returned unchanged.
+    /// <c>ADD [CONSTRAINT name] …</c> writes the table constraint after the last definition and <c>DROP CONSTRAINT name</c>
+    /// takes the named table constraint out with its comma (issue #874). A schema-qualified table name
+    /// (<c>sales.orders</c>) is read like a bare one. An ALTER this text cannot follow (<c>ALTER COLUMN</c>, or a
+    /// <c>DROP CONSTRAINT</c> whose constraint the text does not declare) returns null, so the table reports the schema
+    /// its columns describe rather than a stale text; a text with no column list is returned unchanged.
     /// </summary>
     /// <param name="createSql">The stored text before the statement.</param>
     /// <param name="alterSql">The ALTER TABLE statement.</param>
@@ -186,48 +192,150 @@ internal static class SqliteSchemaText
             i += 2;
         }
 
-        if (IsWord(tokens, i, "RENAME") && IsWord(tokens, i + 1, "TO") && i + 2 < tokens.Count)
-        {
-            return text[..table.NameStart] + Quote(tokens[i + 2].Value) + text[table.NameEnd..];
-        }
-
         if (IsWord(tokens, i, "RENAME"))
         {
-            int at = IsWord(tokens, i + 1, "COLUMN") ? i + 2 : i + 1;
-            if (at + 2 < tokens.Count && IsWord(tokens, at + 1, "TO"))
-            {
-                var target = tokens[at + 2];
-                var spelled = target.Kind == TokenKind.Quoted ? Quote(target.Value) : target.Text;
-                return RenameColumn(text, table, tokens[at].Value, spelled);
-            }
-
-            return text;
+            return ApplyRename(text, table, tokens, alterSql, i);
         }
 
         if (IsWord(tokens, i, "ADD"))
         {
-            int at = IsWord(tokens, i + 1, "COLUMN") ? i + 2 : i + 1;
-            if (at >= tokens.Count || table.Columns.Count == 0 ||
-                (at == i + 1 && tokens[at].Kind == TokenKind.Word && TableConstraintWords.Contains(tokens[at].Text)))
-            {
-                return null;
-            }
-
-            var last = tokens[^1].Text == ";" && tokens.Count > at + 1 ? tokens[^2] : tokens[^1];
-            var definition = alterSql[tokens[at].Start..last.End];
-            int insertAt = table.Columns[^1].End;
-            return text[..insertAt] + ", " + definition + text[insertAt..];
+            return ApplyAdd(text, table, tokens, alterSql, i);
         }
 
-        if (IsWord(tokens, i, "DROP") && !IsWord(tokens, i + 1, "CONSTRAINT"))
-        {
-            int at = IsWord(tokens, i + 1, "COLUMN") ? i + 2 : i + 1;
-            if (IsWord(tokens, at, "IF") && IsWord(tokens, at + 1, "EXISTS"))
-            {
-                at += 2;
-            }
+        return IsWord(tokens, i, "DROP") ? ApplyDrop(text, table, tokens, i) : null;
+    }
 
-            return at < tokens.Count ? DropColumn(text, table, tokens[at].Value) : text;
+    /// <summary>The stored text after <c>RENAME TO</c> or <c>RENAME [COLUMN] … TO</c>.</summary>
+    private static string ApplyRename(string text, DeclaredTable table, List<Token> tokens, string alterSql, int i)
+    {
+        if (IsWord(tokens, i + 1, "TO") && i + 2 < tokens.Count)
+        {
+            // The whole stored name is replaced, schema qualifier included, so the text names the table the engine
+            // registers: a bare target is written quoted, as SQLite writes it, and a qualified one as it was written.
+            var renamed = i + 4 < tokens.Count && tokens[i + 3].Text == "."
+                ? alterSql[tokens[i + 2].Start..tokens[i + 4].End]
+                : Quote(tokens[i + 2].Value);
+            return text[..table.QualifiedNameStart] + renamed + text[table.NameEnd..];
+        }
+
+        int at = IsWord(tokens, i + 1, "COLUMN") ? i + 2 : i + 1;
+        if (at + 2 < tokens.Count && IsWord(tokens, at + 1, "TO"))
+        {
+            var target = tokens[at + 2];
+            var spelled = target.Kind == TokenKind.Quoted ? Quote(target.Value) : target.Text;
+            return RenameColumn(text, table, tokens[at].Value, spelled);
+        }
+
+        return text;
+    }
+
+    /// <summary>The stored text after <c>ADD [COLUMN] definition</c> or <c>ADD [CONSTRAINT name] constraint</c>.</summary>
+    private static string? ApplyAdd(string text, DeclaredTable table, List<Token> tokens, string alterSql, int i)
+    {
+        int at = IsWord(tokens, i + 1, "COLUMN") ? i + 2 : i + 1;
+        if (at >= tokens.Count || table.Columns.Count == 0)
+        {
+            return null;
+        }
+
+        var last = tokens[^1].Text == ";" && tokens.Count > at + 1 ? tokens[^2] : tokens[^1];
+        var definition = alterSql[tokens[at].Start..last.End];
+
+        // A table constraint goes after the last definition, a column after the last column.
+        bool isConstraint = at == i + 1 && tokens[at].Kind == TokenKind.Word && TableConstraintWords.Contains(tokens[at].Text);
+        int insertAt = isConstraint ? LastDefinitionEnd(table) : table.Columns[^1].End;
+        return text[..insertAt] + ", " + definition + text[insertAt..];
+    }
+
+    /// <summary>The stored text after <c>DROP CONSTRAINT [IF EXISTS] name</c> or <c>DROP [COLUMN] [IF EXISTS] name</c>.</summary>
+    private static string? ApplyDrop(string text, DeclaredTable table, List<Token> tokens, int i)
+    {
+        bool constraint = IsWord(tokens, i + 1, "CONSTRAINT");
+        int at = constraint || IsWord(tokens, i + 1, "COLUMN") ? i + 2 : i + 1;
+        bool ifExists = IsWord(tokens, at, "IF") && IsWord(tokens, at + 1, "EXISTS");
+        if (ifExists)
+        {
+            at += 2;
+        }
+
+        if (at >= tokens.Count)
+        {
+            return constraint ? null : text;
+        }
+
+        return constraint
+            ? DropConstraint(text, table, tokens[at].Value, ifExists)
+            : DropColumn(text, table, tokens[at].Value);
+    }
+
+    /// <summary>The end of the last column or table-constraint definition of the body.</summary>
+    private static int LastDefinitionEnd(DeclaredTable table)
+    {
+        int end = table.Columns.Count > 0 ? table.Columns[^1].End : table.BodyStart;
+        foreach (var constraint in table.Constraints)
+        {
+            if (!constraint.IsColumnLevel && constraint.End > end)
+            {
+                end = constraint.End;
+            }
+        }
+
+        return end;
+    }
+
+    /// <summary>
+    /// Takes a table constraint out of the text with the separator before it: the one declared under
+    /// <paramref name="name"/>, or — for the deterministic <c>CHECK:table:n</c> name an unnamed CHECK is reported
+    /// under — the n-th table-level CHECK. Null when the text declares no such constraint (it is then stale), unless
+    /// <c>IF EXISTS</c> made the statement a no-op.
+    /// </summary>
+    private static string? DropConstraint(string text, DeclaredTable table, string name, bool ifExists)
+    {
+        var target = table.Constraints.Find(c => !c.IsColumnLevel && name.Equals(c.Name, StringComparison.OrdinalIgnoreCase))
+            ?? FindCheckByOrdinal(table, name);
+        if (target is null)
+        {
+            return ifExists ? text : null;
+        }
+
+        int previousEnd = table.BodyStart;
+        foreach (var column in table.Columns)
+        {
+            if (column.End <= target.Start && column.End > previousEnd)
+            {
+                previousEnd = column.End;
+            }
+        }
+
+        foreach (var constraint in table.Constraints)
+        {
+            if (!constraint.IsColumnLevel && constraint.End <= target.Start && constraint.End > previousEnd)
+            {
+                previousEnd = constraint.End;
+            }
+        }
+
+        return text[..previousEnd] + text[target.End..];
+    }
+
+    private static DeclaredConstraint? FindCheckByOrdinal(DeclaredTable table, string name)
+    {
+        // TableConstraints reports an unnamed table CHECK as CHECK:<table>:<n> (1-based, counting every table CHECK).
+        int separator = name.LastIndexOf(':');
+        if (!name.StartsWith("CHECK:", StringComparison.OrdinalIgnoreCase) || separator < 0 ||
+            !int.TryParse(name.AsSpan(separator + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int ordinal) ||
+            ordinal < 1)
+        {
+            return null;
+        }
+
+        int seen = 0;
+        foreach (var constraint in table.Constraints)
+        {
+            if (!constraint.IsColumnLevel && constraint.Kind == DeclaredConstraintKind.Check && ++seen == ordinal)
+            {
+                return constraint;
+            }
         }
 
         return null;
@@ -247,17 +355,22 @@ internal static class SqliteSchemaText
             return null;
         }
 
-        int i = 2;
-        if (i + 2 < tokens.Count && tokens[i + 1].Text == ".")
+        // A schema-qualified name (`sales.orders`) is the table's whole name: the engine registers it under that flat
+        // key, so reading only the last part missed the table and left its stored text stale (issue #874).
+        var (before, i) = ReadQualifiedName(tokens, 2);
+        if (IsWord(tokens, i + 1, "RENAME") && IsWord(tokens, i + 2, "TO") && i + 3 < tokens.Count)
         {
-            i += 2;
+            return (before, ReadQualifiedName(tokens, i + 3).Name);
         }
 
-        var before = tokens[i].Value;
-        return IsWord(tokens, i + 1, "RENAME") && IsWord(tokens, i + 2, "TO") && i + 3 < tokens.Count
-            ? (before, tokens[i + 3].Value)
-            : (before, before);
+        return (before, before);
     }
+
+    /// <summary>Reads <c>name</c> or <c>schema.name</c> at <paramref name="at"/>; returns it and its last token's index.</summary>
+    private static (string Name, int Last) ReadQualifiedName(List<Token> tokens, int at) =>
+        at + 2 < tokens.Count && tokens[at + 1].Text == "." && tokens[at + 2].Kind != TokenKind.Symbol
+            ? (tokens[at].Value + "." + tokens[at + 2].Value, at + 2)
+            : (tokens[at].Value, at);
 
     /// <summary>A name written as SQLite writes a renamed object: in double quotes, an inner quote doubled.</summary>
     /// <param name="name">The name.</param>
@@ -399,6 +512,66 @@ internal static class SqliteSchemaText
         {
             table.AutoIndexes.Add((AutoIndexOrigin.Unique, [nameToken.Value]));
         }
+
+        ReadNamedColumnConstraints(tokens, start, end, nameToken.Value, table);
+    }
+
+    /// <summary>
+    /// Records the <c>CONSTRAINT name</c> prefixes of a column's own constraints (<c>id INTEGER CONSTRAINT pk_t
+    /// PRIMARY KEY</c>, <c>code TEXT CONSTRAINT uq_code UNIQUE</c>, <c>parent INTEGER CONSTRAINT fk_p REFERENCES p</c>),
+    /// so a declared name is kept whichever of the two places declares it.
+    /// </summary>
+    private static void ReadNamedColumnConstraints(List<Token> tokens, int start, int end, string column, DeclaredTable table)
+    {
+        int i = start + 1;
+        while (i + 2 < end)
+        {
+            if (tokens[i].Text == "(")
+            {
+                int close = MatchingParen(tokens, i);
+                if (close < 0)
+                {
+                    return;
+                }
+
+                i = close + 1;
+                continue;
+            }
+
+            var kind = IsWord(tokens, i, "CONSTRAINT") ? ReadConstraintKind(tokens, i + 2) : null;
+            if (kind is { } declaredKind)
+            {
+                table.Constraints.Add(new DeclaredConstraint(
+                    tokens[i + 1].Value, declaredKind, [column], tokens[i].Start, tokens[end - 1].End, IsColumnLevel: true));
+                i += 2;
+            }
+
+            i++;
+        }
+    }
+
+    /// <summary>
+    /// The kind of constraint whose keyword starts at <paramref name="at"/> (<c>REFERENCES</c> being a column's foreign
+    /// key), or null.
+    /// </summary>
+    private static DeclaredConstraintKind? ReadConstraintKind(List<Token> tokens, int at)
+    {
+        if (IsWord(tokens, at, "PRIMARY"))
+        {
+            return DeclaredConstraintKind.PrimaryKey;
+        }
+
+        if (IsWord(tokens, at, "UNIQUE"))
+        {
+            return DeclaredConstraintKind.Unique;
+        }
+
+        if (IsWord(tokens, at, "FOREIGN") || IsWord(tokens, at, "REFERENCES"))
+        {
+            return DeclaredConstraintKind.ForeignKey;
+        }
+
+        return IsWord(tokens, at, "CHECK") ? DeclaredConstraintKind.Check : null;
     }
 
     private static (string Text, int Next) ReadDefault(string sql, List<Token> tokens, int at, int end, DeclaredTable table)
@@ -423,20 +596,22 @@ internal static class SqliteSchemaText
     {
         table.FirstConstraintStart ??= tokens[start].Start;
         int i = start;
+        string? constraintName = null;
         if (IsWord(tokens, i, "CONSTRAINT"))
         {
+            constraintName = i + 1 < end ? tokens[i + 1].Value : null;
             i += 2;
         }
 
         if (IsWord(tokens, i, "CHECK") && i + 1 < end && tokens[i + 1].Text == "(")
         {
             table.ExpressionSpans.Add((tokens[i + 1].End, tokens[MatchingParen(tokens, i + 1)].Start));
+            table.Constraints.Add(new DeclaredConstraint(
+                constraintName, DeclaredConstraintKind.Check, [], tokens[start].Start, tokens[end - 1].End, IsColumnLevel: false));
             return;
         }
 
-        bool primary = IsWord(tokens, i, "PRIMARY");
-        bool unique = IsWord(tokens, i, "UNIQUE");
-        bool foreign = IsWord(tokens, i, "FOREIGN");
+        var kind = ReadConstraintKind(tokens, i);
         while (i < end && tokens[i].Text != "(")
         {
             i++;
@@ -450,6 +625,15 @@ internal static class SqliteSchemaText
         int close = MatchingParen(tokens, i);
         table.ExpressionSpans.Add((tokens[i].End, tokens[close].Start));
         var names = KeyColumnNames(tokens, i + 1, close);
+        if (kind is { } declaredKind)
+        {
+            table.Constraints.Add(new DeclaredConstraint(
+                constraintName, declaredKind, names, tokens[start].Start, tokens[end - 1].End, IsColumnLevel: false));
+        }
+
+        bool primary = kind == DeclaredConstraintKind.PrimaryKey;
+        bool unique = kind == DeclaredConstraintKind.Unique;
+        bool foreign = kind == DeclaredConstraintKind.ForeignKey;
         if (primary)
         {
             table.PrimaryKey.Clear();
@@ -814,4 +998,39 @@ internal sealed class DeclaredTable(string name, int nameStart, int nameEnd, int
 
     /// <summary>Gets or sets the start of the first table constraint, when there is one.</summary>
     public int? FirstConstraintStart { get; set; }
+
+    /// <summary>Gets the start of the whole name, its schema qualifier included (<c>sales.orders</c>).</summary>
+    public int QualifiedNameStart { get; init; }
+
+    /// <summary>
+    /// Gets the constraints the text declares — every table constraint, and each column constraint written with a
+    /// <c>CONSTRAINT name</c> prefix — in declaration order.
+    /// </summary>
+    public List<DeclaredConstraint> Constraints { get; } = [];
 }
+
+/// <summary>The kind of a constraint a CREATE TABLE text declares.</summary>
+internal enum DeclaredConstraintKind
+{
+    /// <summary>PRIMARY KEY.</summary>
+    PrimaryKey,
+
+    /// <summary>UNIQUE.</summary>
+    Unique,
+
+    /// <summary>FOREIGN KEY, or a column's REFERENCES.</summary>
+    ForeignKey,
+
+    /// <summary>CHECK.</summary>
+    Check,
+}
+
+/// <summary>A constraint as the CREATE TABLE text declares it, with its span in that text.</summary>
+/// <param name="Name">The declared name (<c>CONSTRAINT name</c>), or null for an unnamed constraint.</param>
+/// <param name="Kind">The constraint kind.</param>
+/// <param name="Columns">The key columns (the column itself for a column constraint; empty for a CHECK).</param>
+/// <param name="Start">The start of the definition (or of the <c>CONSTRAINT</c> word, for a column constraint).</param>
+/// <param name="End">The end of the definition.</param>
+/// <param name="IsColumnLevel">Whether the constraint is part of a column definition.</param>
+internal sealed record DeclaredConstraint(
+    string? Name, DeclaredConstraintKind Kind, List<string> Columns, int Start, int End, bool IsColumnLevel);

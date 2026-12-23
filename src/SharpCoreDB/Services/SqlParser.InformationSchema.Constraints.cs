@@ -65,7 +65,7 @@ public partial class SqlParser
             var table = this.tables[info.Name];
             var columns = MetadataProjection.DescribeColumns(info.Name, table, includeHidden: false);
             material.Add(new TableConstraintMaterial(
-                info, columns, table, TableConstraints.Read(info, columns, table, tables)));
+                info, columns, table, TableConstraints.Read(info, columns, table, tables, name => this.tables.GetValueOrDefault(name))));
         }
 
         return new ConstraintCatalog(tables, byName, material);

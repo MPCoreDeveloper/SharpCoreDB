@@ -196,8 +196,8 @@ expression, and an unknown view (`information_schema.foo`) all throw instead of 
 question. The **constraint views** — `table_constraints`, `key_column_usage`,
 `referential_constraints`, `constraint_column_usage` and `check_constraints` — are populated from the
 engine's own model (the same reader as `IMetadataProvider`, the gRPC `GetSchema` RPC and the REST
-`/schema` endpoint), with deterministic constraint names (`PRIMARY_KEY:<table>`,
-`UNIQUE:<table>:<c1,c2>`, …). A table without a declared key reports no `PRIMARY_KEY`; its stable
+`/schema` endpoint). A constraint declared with `CONSTRAINT name` is reported under that name (issue #874);
+an unnamed one under its deterministic name (`PRIMARY_KEY:<table>`, `UNIQUE:<table>:<c1,c2>`, …). A table without a declared key reports no `PRIMARY_KEY`; its stable
 locator is the hidden `_rowid`, which the column list omits (as SQLite omits `rowid`). The routine
 views (`routines`, `parameters`) are recognised and answer **empty** with their standard column list —
 the engine keeps no routine catalog.

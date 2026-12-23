@@ -308,6 +308,20 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// </summary>
     public List<string?> TableCheckConstraintNames { get; set; } = [];
 
+    /// <summary>
+    /// Gets or sets the names a <c>CONSTRAINT name</c> prefix declares for the PRIMARY KEY, UNIQUE and FOREIGN KEY
+    /// constraints, keyed by <c>PRIMARY_KEY</c>, <c>UNIQUE:a,b</c> or <c>FOREIGN_KEY:a,b</c> (issue #874). A constraint
+    /// without an entry is reported under its deterministic name. Persisted with the table, and empty for a table
+    /// written before the names were kept; the keys compare case-insensitively whatever map is assigned.
+    /// </summary>
+    public Dictionary<string, string> DeclaredConstraintNames
+    {
+        get;
+        set => field = value is null
+            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(value, StringComparer.OrdinalIgnoreCase);
+    } = new(StringComparer.OrdinalIgnoreCase);
+
     /// <inheritdoc />
     public List<bool> IsAuto { get; set; } = [];
 
@@ -3367,6 +3381,11 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 ColumnCheckExpressions = ColumnCheckExpressions,
                 GeneratedColumnExpressions = GeneratedColumnExpressions,
                 TableCheckConstraints = TableCheckConstraints,
+
+                // The declared constraint names move with the table (issue #874): without them the renamed table
+                // reported the deterministic names until a reopen read the catalog again.
+                TableCheckConstraintNames = TableCheckConstraintNames,
+                DeclaredConstraintNames = DeclaredConstraintNames,
             };
 
             renamed.SetFixedWidthInlineValueBytes(_fixedWidthInlineValueBytes);
