@@ -278,6 +278,22 @@ class Program
             return;
         }
 
+        // Optional: --pk-profile-enc → the UPDATE-arm stage profile for the at-rest (encrypted) fixed-width
+        // column of the `--pk` table. The default profile modes run the plaintext parity arm; the at-rest
+        // tax (UPDATE 2.7x, DELETE 4.5x on the 2026-12-23 run) had no attribution at all.
+        if (args.Any(a => a.Equals("--pk-profile-enc", StringComparison.OrdinalIgnoreCase)))
+        {
+            RunPkUpdateProfile(ParseEngineType(args), noEncrypt: false);
+            return;
+        }
+
+        // Optional: --pk-profile-delete-enc → the same treatment for the at-rest DELETE arm.
+        if (args.Any(a => a.Equals("--pk-profile-delete-enc", StringComparison.OrdinalIgnoreCase)))
+        {
+            RunPkDeleteProfile(ParseEngineType(args), noEncrypt: false);
+            return;
+        }
+
         // Optional: --pk-profile-insert → the same treatment for the INSERT arm (plan §9 priority 2). INSERT is
         // the only fair-PK column still behind SQLite, and neither --pk-profile (UPDATE) nor --multirowinsert
         // (a different, SQL-statement-driven shape) attributes it.
@@ -4441,14 +4457,15 @@ class Program
     /// question is where the ~34 µs/update goes, not how much of it there is, and the per-stage call counts
     /// are what turn a plausible story into an attributable one.
     /// </summary>
-    static void RunPkUpdateProfile(SharpCoreDB.Interfaces.StorageEngineType engineType)
+    static void RunPkUpdateProfile(SharpCoreDB.Interfaces.StorageEngineType engineType, bool noEncrypt = true)
     {
         var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? "PageBased" : "AppendOnly";
-        Console.WriteLine($"═══ UPDATE-arm stage profile: {engineLabel}, fixed-width plaintext (the --pk parity arm) ═══");
+        var armLabel = noEncrypt ? "plaintext (the --pk parity arm)" : "at-rest encrypted (the --pk at-rest arm)";
+        Console.WriteLine($"═══ UPDATE-arm stage profile: {engineLabel}, fixed-width {armLabel} ═══");
         Console.WriteLine($"    {UpdateCount:N0} UPDATE … WHERE id = ? statements in ONE ExecuteBatchSQL transaction, over {InsertCount:N0} rows");
         Console.WriteLine();
 
-        var result = RunSharpCoreDBPk(engineType, fixedWidth: true, profileUpdateArm: true);
+        var result = RunSharpCoreDBPk(engineType, fixedWidth: true, noEncrypt: noEncrypt, profileUpdateArm: true);
 
         Console.WriteLine();
         Console.WriteLine($"  UPDATE: {result.UpdateOpsPerSec:N0} ops/sec ({result.UpdateTime * 1_000_000 / UpdateCount:F2} µs/update)");
@@ -4463,14 +4480,15 @@ class Program
     /// stamped region, so <b>one</b> <c>engine-write</c> call means the contiguous fast path ran once for the
     /// whole batch, while <b>10,000</b> means the batch fell through to the per-statement generic route.
     /// </summary>
-    static void RunPkDeleteProfile(SharpCoreDB.Interfaces.StorageEngineType engineType)
+    static void RunPkDeleteProfile(SharpCoreDB.Interfaces.StorageEngineType engineType, bool noEncrypt = true)
     {
         var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? "PageBased" : "AppendOnly";
-        Console.WriteLine($"═══ DELETE-arm stage profile: {engineLabel}, fixed-width plaintext (the --pk parity arm) ═══");
+        var armLabel = noEncrypt ? "plaintext (the --pk parity arm)" : "at-rest encrypted (the --pk at-rest arm)";
+        Console.WriteLine($"═══ DELETE-arm stage profile: {engineLabel}, fixed-width {armLabel} ═══");
         Console.WriteLine($"    {DeleteCount:N0} DELETE FROM docs WHERE id = ? statements in ONE ExecuteBatchSQL transaction, over {InsertCount:N0} rows");
         Console.WriteLine();
 
-        var result = RunSharpCoreDBPk(engineType, fixedWidth: true, profileDeleteArm: true);
+        var result = RunSharpCoreDBPk(engineType, fixedWidth: true, noEncrypt: noEncrypt, profileDeleteArm: true);
 
         Console.WriteLine();
         Console.WriteLine($"  DELETE: {result.DeleteOpsPerSec:N0} ops/sec ({result.DeleteTime * 1_000_000 / DeleteCount:F2} µs/delete)");

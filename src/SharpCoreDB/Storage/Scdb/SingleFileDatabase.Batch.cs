@@ -585,6 +585,12 @@ internal static class SingleFileDatabaseBatchExtension
                 var colIdx = table.Columns.IndexOf(colName);
                 if (colIdx < 0) continue;
                 
+                if (Services.SqlSetDefault.IsDefaultKeyword(valueStr))
+                {
+                    // `SET id = DEFAULT` draws the column's default on the statement path (SqlSetDefault).
+                    return null;
+                }
+
                 var colType = table.ColumnTypes[colIdx];
                 var value = SqlParser.ParseValue(TrimQuotes(valueStr.AsSpan()), colType);
                 if (value is not null)

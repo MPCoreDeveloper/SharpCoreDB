@@ -340,6 +340,53 @@ public readonly struct StructRow
     }
 
     /// <summary>
+    /// Copies every column's boxed value into <paramref name="target"/> in one pass, computing each
+    /// variable-length column's offset once. O(n) for a whole row, where the equivalent per-column
+    /// <see cref="GetValueBoxed(int)"/> loop rescans the leading columns on every call and is O(n²).
+    /// </summary>
+    /// <param name="target">The dictionary to fill, keyed by column name.</param>
+    /// <param name="columns">The column names in schema order (typically <c>Table.Columns</c>).</param>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    internal void CopyValuesBoxed(Dictionary<string, object> target, IReadOnlyList<string> columns)
+    {
+        var data = _data.Span;
+
+        if (_fixedSchema.HasValue)
+        {
+            var schema = _fixedSchema.Value;
+            for (int i = 0; i < columns.Count; i++)
+            {
+                target[columns[i]] = DeserializeValueBoxed(
+                    data.Slice(_rowOffset + schema.ColumnOffsets[i]), schema.ColumnTypes[i]);
+            }
+
+            return;
+        }
+
+        if (_variableSchema.HasValue)
+        {
+            var schema = _variableSchema.Value;
+            int offset = 0;
+            for (int i = 0; i < columns.Count; i++)
+            {
+                if (offset < data.Length)
+                {
+                    target[columns[i]] = DeserializeValueBoxed(data.Slice(offset), schema.ColumnTypes[i]);
+                    offset += GetValueSize(data.Slice(offset), schema.ColumnTypes[i]);
+                }
+                else
+                {
+                    target[columns[i]] = DBNull.Value;
+                }
+            }
+
+            return;
+        }
+
+        throw new InvalidOperationException("No schema defined for this StructRow");
+    }
+
+    /// <summary>
     /// Checks if the specified column is null.
     /// </summary>
     /// <param name="columnIndex">The zero-based column index.</param>

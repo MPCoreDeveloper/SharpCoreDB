@@ -830,6 +830,13 @@ internal static class SqlMergeStatement
                 sql.Append(", ");
             }
 
+            if (SqlSetDefault.IsDefaultKeyword(set[i].Expression))
+            {
+                // `UPDATE SET col = DEFAULT` takes the column's default on the UPDATE path (SqlSetDefault).
+                sql.Append(set[i].Column).Append(" = DEFAULT");
+                continue;
+            }
+
             sql.Append(set[i].Column).Append(" = @m").Append(i);
             parameters[$"@m{i}"] = EvaluateValue(set[i].Expression, merged);
         }

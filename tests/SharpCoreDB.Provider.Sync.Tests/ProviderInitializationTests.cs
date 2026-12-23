@@ -1,5 +1,6 @@
 #nullable enable
 
+using System.IO;
 using Xunit;
 
 namespace SharpCoreDB.Provider.Sync.Tests;
@@ -44,7 +45,9 @@ public class ProviderInitializationTests
     public void Provider_GetDatabaseName_ReturnsValidName()
     {
         // Arrange
-        var connectionString = "Path=C:\\data\\test.scdb;Password=secret";
+        // A platform-neutral path so the filename-without-extension assertion holds on Linux, macOS and
+        // Windows alike (a hardcoded "C:\data\test.scdb" parsed as a literal name on non-Windows hosts).
+        var connectionString = $"Path={Path.Combine("data", "test.scdb")};Password=secret";
         var options = new SyncProviderOptions();
         var provider = new SharpCoreDBSyncProvider(connectionString, options);
 

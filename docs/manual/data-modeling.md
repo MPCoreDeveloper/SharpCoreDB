@@ -123,6 +123,13 @@ CREATE TABLE t4 (id ULID PRIMARY KEY, name TEXT);
   `column "id" can only be updated to DEFAULT`. A NULL asks for the generated value (there is no `DEFAULT` inside
   `VALUES`). `OVERRIDING USER VALUE` is not supported. Backup, password change and
   migration copy the stored values as they are.
+- `UPDATE t SET id = DEFAULT` gives each updated row the identity's next value (for `ALWAYS` and `BY DEFAULT` alike, and
+  for an `AUTO`, `AUTOINCREMENT` or rowid `INTEGER PRIMARY KEY` key), drawn from the counter inserts use, so the key
+  changes and the counter moves on. A referenced key follows the foreign key's `ON UPDATE` action. In general
+  `SET col = DEFAULT` stores what an INSERT leaving the column out would: the declared `DEFAULT`, or NULL.
+- An explicit key (`OVERRIDING SYSTEM VALUE`, or any value given to a `BY DEFAULT` identity or `AUTO` key on INSERT)
+  keeps the counter above it, so a later generated key cannot collide with it. PostgreSQL does not move its sequence
+  there.
 
 See [`docs/features/AUTO_ROWID.md`](../features/AUTO_ROWID.md).
 

@@ -4795,14 +4795,18 @@ public partial class SqlParser
         // SQLite: `cannot UPDATE generated column "total"` — before any route below writes (SqlParser.GeneratedColumns).
         GeneratedColumnWrites.ThrowIfUpdateSetsGenerated(table, setList, EffectiveDialect);
 
+        // `SET col = DEFAULT` takes what an INSERT leaving the column out would store; a generated key is drawn once per
+        // row and shared by the foreign-key check below and the write (SqlSetDefault).
+        var setDefaults = setList.Contains("DEFAULT", StringComparison.OrdinalIgnoreCase) ? new SqlSetDefault(table) : null;
+
         // Foreign-key actions before the update writes (issue #789, item D1): a changed referenced key cascades / nulls
         // the child references or is rejected, and a changed foreign-key column must reference an existing parent row.
-        SqlForeignKeyEnforcement.BeforeUpdate(tables, tableName, table, whereClause, setList);
+        SqlForeignKeyEnforcement.BeforeUpdate(tables, tableName, table, whereClause, setList, setDefaults);
 
         // A subquery in the WHERE or a SET value is answered by the AST evaluator (SqlParser.DML.Subqueries).
         if (ContainsSubquery(setList) || ContainsSubquery(whereClause))
         {
-            ExecuteUpdateThroughAst(sqlWithoutReturning, tableName, table, wal, withExecutor, returningColumns);
+            ExecuteUpdateThroughAst(sqlWithoutReturning, tableName, table, wal, withExecutor, returningColumns, setDefaults);
             return;
         }
 
@@ -4857,6 +4861,12 @@ public partial class SqlParser
                 if (colIndex >= 0)
                 {
                     var colType = table.ColumnTypes[colIndex];
+
+                    if (setDefaults is not null && SqlSetDefault.IsDefaultKeyword(valueStr) && SqlSetDefault.Applies(table, colIndex))
+                    {
+                        (computed ??= []).Add(new(colName, setDefaults.For(colIndex)));
+                        continue;
+                    }
 
                     // Issue #525 (option 2), exception: an unquoted date in a date/time column stays a date. A DATETIME
                     // column cannot hold the integer 2008 that SQLite's `2024-01-15` arithmetic would store.

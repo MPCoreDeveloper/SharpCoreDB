@@ -267,6 +267,31 @@ public interface IStorage
     bool TryDecryptRecordPayload(byte[] buffer, int offset, int length, byte[] destination) => false;
 
     /// <summary>
+    /// Destination variant with a destination offset: decrypts the AEAD frame at <paramref name="offset"/>
+    /// straight into <paramref name="destination"/> starting at <paramref name="destinationOffset"/>, so a
+    /// batch repack can decrypt into the batch-wide plaintext range at each record's slot — no per-record
+    /// plaintext array and no copy (the at-rest DELETE repack loop). The default decrypts through the range
+    /// overload and copies into the offset slice, so a mock or alternate storage stays correct; the storage
+    /// overrides it with a direct decrypt.
+    /// </summary>
+    /// <param name="buffer">The buffer holding the AEAD frame.</param>
+    /// <param name="offset">The frame's start offset inside <paramref name="buffer"/> (the bytes after the 4-byte length prefix).</param>
+    /// <param name="length">The frame's length (including nonce and tag).</param>
+    /// <param name="destination">The batch-wide buffer that receives the plaintext.</param>
+    /// <param name="destinationOffset">Where the plaintext starts inside <paramref name="destination"/>.</param>
+    bool TryDecryptRecordPayload(byte[] buffer, int offset, int length, byte[] destination, int destinationOffset)
+    {
+        var plain = DecryptRecordPayload(buffer, offset, length);
+        if (plain is null || destinationOffset < 0 || destinationOffset + plain.Length > destination.Length)
+        {
+            return false;
+        }
+
+        plain.CopyTo(destination, destinationOffset);
+        return true;
+    }
+
+    /// <summary>
     /// Seals one in-place-overwrite payload for <paramref name="path"/> exactly as
     /// <see cref="OverwriteRecordAtSameLength"/> would before buffering or writing it (an encrypted frame when
     /// the file's records are encrypted, the payload itself otherwise), so a caller that seals rows on worker

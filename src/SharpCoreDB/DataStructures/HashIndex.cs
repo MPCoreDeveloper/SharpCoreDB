@@ -94,8 +94,28 @@ public class HashIndex : IDisposable
         // PERF: Non-unique unsafe path — skip outer RWLS; UnsafeEqualityIndex._gate handles sync.
         if (_useUnsafeEqualityIndex && !_isUnique)
         {
-            var keyBytes = BuildUnsafeKey(normalizedKey);
-            _unsafeIndex.Add(keyBytes, position);
+            // Fixed-size keys serialize into stack memory — zero allocation; variable-length keys
+            // (string/blob) go through one pooled buffer instead of the two arrays BuildUnsafeKey made.
+            Span<byte> stackBuf = stackalloc byte[24];
+            int keyLength = SerializeUnsafeKeyTo(normalizedKey, stackBuf);
+            if (keyLength > 0)
+            {
+                _unsafeIndex.Add(stackBuf[..keyLength], position);
+            }
+            else
+            {
+                byte[] rented = ArrayPool<byte>.Shared.Rent(Math.Max(GetUnsafeKeyByteCount(normalizedKey), 32));
+                try
+                {
+                    keyLength = SerializeUnsafeKeyTo(normalizedKey, rented);
+                    _unsafeIndex.Add(rented.AsSpan(0, keyLength), position);
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(rented, clearArray: true);
+                }
+            }
+
             Interlocked.Increment(ref _unsafeTotalRows);
             return;
         }
@@ -436,9 +456,13 @@ public class HashIndex : IDisposable
         // artifacts/s80-hint-ab-summary.txt, artifacts/s80-nohint-{1,2}.txt.
         if (_useUnsafeEqualityIndex && !_isUnique)
         {
-            var keyArrays = ArrayPool<byte[]>.Shared.Rent(keys.Length);
+            // Hefboom #3: serialize every key into ONE rented buffer (packed contiguously) and hand the
+            // batch to the index in a single lock acquisition — no per-key byte[] and no per-key lock.
+            var lengths = ArrayPool<int>.Shared.Rent(keys.Length);
             var rowIdBuf = ArrayPool<long>.Shared.Rent(keys.Length);
+            byte[] keyBuffer = ArrayPool<byte>.Shared.Rent(Math.Max(256, keys.Length * 24));
             int validCount = 0;
+            int written = 0;
 
             try
             {
@@ -449,20 +473,34 @@ public class HashIndex : IDisposable
                         continue;
                     }
 
-                    keyArrays[validCount] = BuildUnsafeKey(NormalizeKey(keys[i]));
+                    var normalizedKey = NormalizeKey(keys[i]);
+                    int len = SerializeUnsafeKeyTo(normalizedKey, keyBuffer.AsSpan(written));
+                    while (len < 0)
+                    {
+                        // The buffer cannot hold this key: grow (doubling), copying the keys written so far.
+                        var grown = ArrayPool<byte>.Shared.Rent(keyBuffer.Length * 2);
+                        keyBuffer.AsSpan(0, written).CopyTo(grown);
+                        ArrayPool<byte>.Shared.Return(keyBuffer, clearArray: true);
+                        keyBuffer = grown;
+                        len = SerializeUnsafeKeyTo(normalizedKey, keyBuffer.AsSpan(written));
+                    }
+
+                    lengths[validCount] = len;
                     rowIdBuf[validCount] = positions[i];
+                    written += len;
                     validCount++;
                 }
 
                 if (validCount > 0)
                 {
-                    _unsafeIndex.AddBatch(keyArrays, rowIdBuf, validCount);
+                    _unsafeIndex.AddBatchRaw(keyBuffer, lengths, rowIdBuf, validCount);
                     Interlocked.Add(ref _unsafeTotalRows, validCount);
                 }
             }
             finally
             {
-                ArrayPool<byte[]>.Shared.Return(keyArrays, clearArray: true);
+                ArrayPool<byte>.Shared.Return(keyBuffer, clearArray: true);
+                ArrayPool<int>.Shared.Return(lengths);
                 ArrayPool<long>.Shared.Return(rowIdBuf);
             }
 
@@ -529,12 +567,14 @@ public class HashIndex : IDisposable
         ArgumentNullException.ThrowIfNull(positions);
 
         // PERF: Non-unique unsafe path — skip outer RWLS; batch keys then call
-        // UnsafeEqualityIndex.AddBatch with a single _gate acquisition.
+        // UnsafeEqualityIndex.AddBatchRaw with a single _gate acquisition and no per-key byte[].
         if (_useUnsafeEqualityIndex && !_isUnique)
         {
-            var keyArrays = ArrayPool<byte[]>.Shared.Rent(rows.Count);
+            var lengths = ArrayPool<int>.Shared.Rent(rows.Count);
             var rowIdBuf = ArrayPool<long>.Shared.Rent(rows.Count);
+            byte[] keyBuffer = ArrayPool<byte>.Shared.Rent(Math.Max(256, rows.Count * 24));
             int validCount = 0;
+            int written = 0;
 
             try
             {
@@ -543,20 +583,33 @@ public class HashIndex : IDisposable
                     if (!rows[i].TryGetValue(_columnName, out var key) || key is null)
                         continue;
 
-                    keyArrays[validCount] = BuildUnsafeKey(NormalizeKey(key));
+                    var normalizedKey = NormalizeKey(key);
+                    int len = SerializeUnsafeKeyTo(normalizedKey, keyBuffer.AsSpan(written));
+                    while (len < 0)
+                    {
+                        var grown = ArrayPool<byte>.Shared.Rent(keyBuffer.Length * 2);
+                        keyBuffer.AsSpan(0, written).CopyTo(grown);
+                        ArrayPool<byte>.Shared.Return(keyBuffer, clearArray: true);
+                        keyBuffer = grown;
+                        len = SerializeUnsafeKeyTo(normalizedKey, keyBuffer.AsSpan(written));
+                    }
+
+                    lengths[validCount] = len;
                     rowIdBuf[validCount] = positions[i];
+                    written += len;
                     validCount++;
                 }
 
                 if (validCount > 0)
                 {
-                    _unsafeIndex.AddBatch(keyArrays, rowIdBuf, validCount);
+                    _unsafeIndex.AddBatchRaw(keyBuffer, lengths, rowIdBuf, validCount);
                     Interlocked.Add(ref _unsafeTotalRows, validCount);
                 }
             }
             finally
             {
-                ArrayPool<byte[]>.Shared.Return(keyArrays, clearArray: true);
+                ArrayPool<byte>.Shared.Return(keyBuffer, clearArray: true);
+                ArrayPool<int>.Shared.Return(lengths);
                 ArrayPool<long>.Shared.Return(rowIdBuf);
             }
 
@@ -990,6 +1043,116 @@ public class HashIndex : IDisposable
                 }
         }
     }
+
+    /// <summary>
+    /// Serializes a normalized key into the [type-tag][payload] layout <see cref="BuildUnsafeKey"/> produces,
+    /// straight into the caller's buffer — the same bytes, so the stored hash and the key arena contents are
+    /// byte-identical (no format change, only the intermediate array is gone). Returns the byte length, or a
+    /// negative value when <paramref name="destination"/> is too small (the caller grows the buffer and retries).
+    /// </summary>
+    private static int SerializeUnsafeKeyTo(object key, Span<byte> destination)
+    {
+        switch (key)
+        {
+            case int intValue:
+                if (destination.Length < 5) return -1;
+                destination[0] = 1;
+                BinaryPrimitives.WriteInt32LittleEndian(destination[1..], intValue);
+                return 5;
+
+            case long longValue:
+                if (destination.Length < 9) return -1;
+                destination[0] = 2;
+                BinaryPrimitives.WriteInt64LittleEndian(destination[1..], longValue);
+                return 9;
+
+            case double doubleValue:
+                if (destination.Length < 9) return -1;
+                destination[0] = 3;
+                BinaryPrimitives.WriteInt64LittleEndian(destination[1..], BitConverter.DoubleToInt64Bits(doubleValue));
+                return 9;
+
+            case bool boolValue:
+                if (destination.Length < 2) return -1;
+                destination[0] = 4;
+                destination[1] = boolValue ? (byte)1 : (byte)0;
+                return 2;
+
+            case DateTime dateTimeValue:
+                if (destination.Length < 9) return -1;
+                destination[0] = 5;
+                BinaryPrimitives.WriteInt64LittleEndian(destination[1..], dateTimeValue.ToBinary());
+                return 9;
+
+            case decimal decimalValue:
+                {
+                    if (destination.Length < 17) return -1;
+                    destination[0] = 6;
+                    var bits = decimal.GetBits(decimalValue);
+                    BinaryPrimitives.WriteInt32LittleEndian(destination[1..], bits[0]);
+                    BinaryPrimitives.WriteInt32LittleEndian(destination[5..], bits[1]);
+                    BinaryPrimitives.WriteInt32LittleEndian(destination[9..], bits[2]);
+                    BinaryPrimitives.WriteInt32LittleEndian(destination[13..], bits[3]);
+                    return 17;
+                }
+
+            case Guid guidValue:
+                if (destination.Length < 17) return -1;
+                destination[0] = 7;
+                guidValue.TryWriteBytes(destination[1..]);
+                return 17;
+
+            case byte[] blob:
+                {
+                    int total = 5 + blob.Length;
+                    if (destination.Length < total) return -1;
+                    destination[0] = 8;
+                    BinaryPrimitives.WriteInt32LittleEndian(destination[1..], blob.Length);
+                    blob.CopyTo(destination[5..]);
+                    return total;
+                }
+
+            case string str:
+                {
+                    int utf8Len = Encoding.UTF8.GetByteCount(str);
+                    int total = 5 + utf8Len;
+                    if (destination.Length < total) return -1;
+                    destination[0] = 9;
+                    BinaryPrimitives.WriteInt32LittleEndian(destination[1..], utf8Len);
+                    Encoding.UTF8.GetBytes(str, destination[5..]);
+                    return total;
+                }
+
+            default:
+                {
+                    var text = key.ToString() ?? string.Empty;
+                    int utf8Len = Encoding.UTF8.GetByteCount(text);
+                    int total = 5 + utf8Len;
+                    if (destination.Length < total) return -1;
+                    destination[0] = 10;
+                    BinaryPrimitives.WriteInt32LittleEndian(destination[1..], utf8Len);
+                    Encoding.UTF8.GetBytes(text, destination[5..]);
+                    return total;
+                }
+        }
+    }
+
+    /// <summary>
+    /// The serialized byte length a key produces, for sizing a pooled buffer before
+    /// <see cref="SerializeUnsafeKeyTo"/> (variable-length keys only — fixed-size keys serialize into stack
+    /// memory).
+    /// </summary>
+    private static int GetUnsafeKeyByteCount(object key) =>
+        key switch
+        {
+            int => 5,
+            long or double or DateTime => 9,
+            bool => 2,
+            decimal or Guid => 17,
+            byte[] blob => 5 + blob.Length,
+            string str => 5 + Encoding.UTF8.GetByteCount(str),
+            _ => 5 + Encoding.UTF8.GetByteCount(key.ToString() ?? string.Empty),
+        };
 
     /// <summary>
     /// Read-only view of one key's positions: a single position is carried inline, several positions reference

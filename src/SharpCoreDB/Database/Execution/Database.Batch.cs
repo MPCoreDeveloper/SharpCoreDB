@@ -14,6 +14,7 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using SharpCoreDB.Interfaces;
 using SharpCoreDB.Services;
@@ -851,7 +852,8 @@ public partial class Database
         out ReadOnlySpan<char> setCol,
         out ReadOnlySpan<char> setValRaw,
         out ReadOnlySpan<char> whereCol,
-        out ReadOnlySpan<char> whereValRaw)
+        out ReadOnlySpan<char> whereValRaw,
+        out int valueStart)
     {
         // U1 (2026-12-16): the scanner returns spans into `sql` instead of five materialised strings; the
         // callers resolve the table/column names against the registry's own strings (no copy) and only
@@ -861,12 +863,18 @@ public partial class Database
         setValRaw = default;
         whereCol = default;
         whereValRaw = default;
+        valueStart = 0;
 
-        var s = sql.AsSpan().Trim();
+        // The scanner walks the trimmed span; the batch classifier's prefix memo needs the literal's
+        // ABSOLUTE start within `sql`, so the leading whitespace the Trim removed is reported back too.
+        var raw = sql.AsSpan();
+        var s = raw.Trim();
         if (s.Length == 0)
         {
             return false;
         }
+
+        int leading = raw.Length - raw.TrimStart().Length;
 
         int i = 0;
 
@@ -875,7 +883,7 @@ public partial class Database
         if (s[i] is 'U' or 'u')
         {
             isUpdate = true;
-            if (!TryConsumeKeyword(s, ref i, "UPDATE") || !TryConsumeWhitespace(s, ref i))
+            if (!TryConsumeKeyword(s, ref i, KwUpdate) || !TryConsumeWhitespace(s, ref i))
             {
                 return false;
             }
@@ -883,12 +891,12 @@ public partial class Database
         else if (s[i] is 'D' or 'd')
         {
             isUpdate = false;
-            if (!TryConsumeKeyword(s, ref i, "DELETE") || !TryConsumeWhitespace(s, ref i))
+            if (!TryConsumeKeyword(s, ref i, KwDelete) || !TryConsumeWhitespace(s, ref i))
             {
                 return false;
             }
 
-            if (!TryConsumeKeyword(s, ref i, "FROM") || !TryConsumeWhitespace(s, ref i))
+            if (!TryConsumeKeyword(s, ref i, KwFrom) || !TryConsumeWhitespace(s, ref i))
             {
                 return false;
             }
@@ -909,7 +917,7 @@ public partial class Database
 
         if (isUpdate)
         {
-            if (!TryConsumeWhitespace(s, ref i) || !TryConsumeKeyword(s, ref i, "SET") || !TryConsumeWhitespace(s, ref i))
+            if (!TryConsumeWhitespace(s, ref i) || !TryConsumeKeyword(s, ref i, KwSet) || !TryConsumeWhitespace(s, ref i))
             {
                 return false;
             }
@@ -950,7 +958,7 @@ public partial class Database
             // the whitespace before the WHERE column. (Missing before — every canonical DELETE fell
             // back to the regex path, bypassing the structured batch-DELETE fast paths.)
             if (!TryConsumeWhitespace(s, ref i) ||
-                !TryConsumeKeyword(s, ref i, "WHERE") ||
+                !TryConsumeKeyword(s, ref i, KwWhere) ||
                 !TryConsumeWhitespace(s, ref i))
             {
                 return false;
@@ -972,6 +980,20 @@ public partial class Database
         }
 
         int v0 = i;
+        valueStart = leading + v0;
+        return TryReadValueTail(s, v0, out whereValRaw);
+    }
+
+    /// <summary>
+    /// Validates the value tail of a canonical statement starting at <paramref name="v0"/>: quotes are
+    /// honoured through <see cref="SqlLiteralScanner"/>'s rules, a trailing semicolon rejects the shape, and
+    /// the trimmed remainder must not be empty. Shared by the full scanner and the batch classifier's
+    /// prefix-memo fast path, so a memoised statement is validated by exactly the same rules.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryReadValueTail(ReadOnlySpan<char> s, int v0, out ReadOnlySpan<char> literal)
+    {
+        int i = v0;
         while (i < s.Length)
         {
             char ch = s[i];
@@ -982,6 +1004,7 @@ public partial class Database
                 // canonical-shape scanners do not carry a second copy of the rules.
                 if (!TrySkipLiteral(s, ref i))
                 {
+                    literal = default;
                     return false; // unterminated string literal
                 }
 
@@ -990,19 +1013,15 @@ public partial class Database
 
             if (ch == ';')
             {
+                literal = default;
                 return false; // trailing semicolon not part of the canonical shape
             }
 
             i++;
         }
 
-        whereValRaw = s[v0..].Trim();
-        if (whereValRaw.IsEmpty)
-        {
-            return false;
-        }
-
-        return true;
+        literal = s[v0..].Trim();
+        return !literal.IsEmpty;
     }
 
     /// <summary>
@@ -1039,6 +1058,7 @@ public partial class Database
         return index >= 0 ? columns[index] : name.ToString();
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TryConsumeWhitespace(ReadOnlySpan<char> s, ref int i)
     {
         int start = i;
@@ -1058,6 +1078,7 @@ public partial class Database
     /// <param name="s">The statement text.</param>
     /// <param name="i">Index of the opening quote; advanced past the closing quote on success.</param>
     /// <returns><c>true</c> when a complete literal was skipped.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TrySkipLiteral(ReadOnlySpan<char> s, ref int i)
     {
         int closing = SqlLiteralScanner.FindClosingQuote(s, i, out _);
@@ -1070,28 +1091,38 @@ public partial class Database
         return true;
     }
 
-    private static bool TryConsumeKeyword(ReadOnlySpan<char> s, ref int i, string keyword)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryConsumeKeyword(ReadOnlySpan<char> s, ref int i, in KeywordPattern keyword)
     {
-        if (i + keyword.Length > s.Length)
+        int len = keyword.Length;
+        if (i + len > s.Length)
         {
             return false;
         }
 
-        if (!s.Slice(i, keyword.Length).Equals(keyword.AsSpan(), StringComparison.OrdinalIgnoreCase))
+        ReadOnlySpan<char> slice = s.Slice(i, len);
+
+        // Exact-spelling fast path: two unaligned word loads (measured ≈3,5× the span SequenceEqual).
+        // The reads stay inside the statement when the span holds at least eight more chars — every
+        // canonical keyword is followed by whitespace and more, and anything shorter takes the
+        // case-insensitive compare below, so no read ever crosses the span's end.
+        bool matched = i + 8 <= s.Length && keyword.MatchesExact(slice);
+        if (!matched && !slice.Equals(keyword.Text.AsSpan(), StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
         // word boundary: next char must be whitespace (or end)
-        if (i + keyword.Length < s.Length && !char.IsWhiteSpace(s[i + keyword.Length]))
+        if (i + len < s.Length && !char.IsWhiteSpace(s[i + len]))
         {
             return false;
         }
 
-        i += keyword.Length;
+        i += len;
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TryReadSimpleIdent(ReadOnlySpan<char> s, ref int i, out ReadOnlySpan<char> ident)
     {
         ident = default;
@@ -1110,6 +1141,7 @@ public partial class Database
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TrySkipWsAndEquals(ReadOnlySpan<char> s, ref int i)
     {
         while (i < s.Length && char.IsWhiteSpace(s[i]))
@@ -1229,6 +1261,87 @@ public partial class Database
     }
 
     /// <summary>
+    /// Per-batch memo of the last canonical DELETE shape the classifier resolved: the table, the WHERE column and
+    /// the verified statement prefix up to the key literal. A batch's DELETE statements normally differ only in
+    /// their literal, so the whole prefix is re-verified with ONE vectorized span compare
+    /// (<see cref="ReadOnlySpan{T}.SequenceEqual{T}(ReadOnlySpan{T}, ReadOnlySpan{T})"/> — SIMD under the hood)
+    /// instead of the sequential keyword scan, and the resolved table and column come out of the memo. Only the
+    /// PREVIOUS statement's shape is held: a mismatch falls back to the full scanner, so the memo can never
+    /// misclassify — it can only be conservative (a differing case or spelling re-runs the scan).
+    /// </summary>
+    private struct CanonicalDeleteShapeMemo
+    {
+        /// <summary>Gets or sets the resolved table of the last canonical DELETE.</summary>
+        public ITable? Table;
+
+        /// <summary>Gets or sets the registry's table name the last lookup resolved (the batch's grouping key).</summary>
+        public string TableName;
+
+        /// <summary>Gets or sets the WHERE column's registered name.</summary>
+        public string? WhereColumn;
+
+        /// <summary>Gets or sets the verified statement prefix (verb, table, WHERE column and '='), a view into the last statement's text.</summary>
+        public ReadOnlyMemory<char> Prefix;
+
+        /// <summary>Gets or sets the prefix's length in chars — the absolute offset where the key literal starts.</summary>
+        public int PrefixLength;
+
+        /// <summary>
+        /// Gets or sets the bucket's table key, so the per-statement dictionary lookup in
+        /// <see cref="DeletesByTable"/> collapses to one reference compare (the same pattern the UPDATE
+        /// classifier's <c>lastUpdateTable</c>/<c>lastUpdateList</c> memoises, session 127).
+        /// </summary>
+        public string? BucketTableName;
+
+        /// <summary>Gets or sets the DELETE bucket the last statement was appended to.</summary>
+        public BatchOperationList<BatchDeleteOperation>? Bucket;
+    }
+
+    /// <summary>
+    /// One classified batch DELETE operation. A canonical statement
+    /// (<c>DELETE FROM &lt;t&gt; WHERE &lt;col&gt; = &lt;literal&gt;</c>) carries the resolved column name and a
+    /// reference to its own statement text with the literal's start offset — the literal itself is never
+    /// materialised, so a same-shape batch allocates no per-statement string in the classifier (the last
+    /// per-statement allocation of the <c>parse</c> stage). Every other statement carries its predicate
+    /// text (<see cref="Where"/>), exactly as the previous tuple form did.
+    /// </summary>
+    internal readonly struct BatchDeleteOperation
+    {
+        /// <summary>Gets the predicate text for the text route, empty for a canonical statement.</summary>
+        public readonly string Where;
+
+        /// <summary>Gets the resolved WHERE column name for a canonical statement, null for the text route.</summary>
+        public readonly string? Column;
+
+        /// <summary>Gets the statement text the literal lives in (canonical statements only).</summary>
+        public readonly string? Statement;
+
+        /// <summary>Gets the literal's start offset inside <see cref="Statement"/>.</summary>
+        public readonly int LiteralStart;
+
+        public BatchDeleteOperation(string where, string? column, string? statement, int literalStart)
+        {
+            Where = where;
+            Column = column;
+            Statement = statement;
+            LiteralStart = literalStart;
+        }
+
+        /// <summary>Gets whether this is a canonical single-row DELETE (structured key, no WHERE text).</summary>
+        public readonly bool IsCanonical => Column is not null;
+
+        /// <summary>
+        /// Gets the literal as a span (canonical only). The scanner's literal was trimmed at classification
+        /// time; Trim() re-applies that normalisation so the span equals the string the previous
+        /// <c>Literal</c> field held.
+        /// </summary>
+        public readonly ReadOnlySpan<char> LiteralSpan => Statement.AsSpan(LiteralStart).Trim();
+
+        /// <summary>Materialises the literal string — used only by the fallback routes.</summary>
+        public readonly string MaterializeLiteral() => LiteralSpan.ToString();
+    }
+
+    /// <summary>
     /// Attempts to parse an UPDATE statement for batch execution.
     /// Extracts the table name and the operation in the shared UPDATE core's own shape.
     /// </summary>
@@ -1252,7 +1365,7 @@ public partial class Database
         // Phase-2 fast path: canonical single-column shape
         // `UPDATE <table> SET <col> = <literal> WHERE <col> = <literal>` — regex-free. A canonical DELETE has no SET
         // column and is never an UPDATE.
-        if (TryScanCanonicalDml(sql, out var fastTable, out var setCol, out var setValRaw, out var whereCol, out var whereValRaw) &&
+        if (TryScanCanonicalDml(sql, out var fastTable, out var setCol, out var setValRaw, out var whereCol, out var whereValRaw, out _) &&
             setCol.Length > 0)
         {
             // U1 (2026-12-16): the table and column lookups run on the scanned spans and the operation
@@ -1303,9 +1416,10 @@ public partial class Database
             if (!SqlParser.TryParsePlainNumericLiteral(setValRaw, fastTableMeta.ColumnTypes[colIdx], out var parsed))
             {
                 string setValText = setValRaw.ToString();
-                if (SqlParser.IsComputedSetValue(setValText, fastTableMeta.Columns, out _))
+                if (SqlSetDefault.IsDefaultKeyword(setValText) || SqlParser.IsComputedSetValue(setValText, fastTableMeta.Columns, out _))
                 {
-                    // A computed SET value (`SET n = n + 1`) is evaluated per row by the shared parser's UPDATE path.
+                    // A computed SET value (`SET n = n + 1`) is evaluated per row by the shared parser's UPDATE path,
+                    // and `SET id = DEFAULT` draws the column's default there (SqlSetDefault).
                     return false;
                 }
 
@@ -1404,7 +1518,7 @@ public partial class Database
             var valStr = setPart[(eqIdx + 1)..].Trim();
 
             var fallbackColIdx = table.Columns.IndexOf(colName);
-            if (fallbackColIdx < 0 || SqlParser.IsComputedSetValue(valStr, table.Columns, out _)) return false;
+            if (fallbackColIdx < 0 || SqlSetDefault.IsDefaultKeyword(valStr) || SqlParser.IsComputedSetValue(valStr, table.Columns, out _)) return false;
 
             var fallbackParsed = SqlParser.ParseValue(valStr, table.ColumnTypes[fallbackColIdx]);
             fallbackUpdates[colName] = fallbackParsed ?? DBNull.Value;
@@ -1431,6 +1545,70 @@ public partial class Database
     /// </summary>
     private static readonly SearchValues<char> BareColumnStopChars = SearchValues.Create(".\"[]`".AsSpan());
 
+    // The canonical-shape keywords, pre-packaged as unaligned word reads for TryConsumeKeyword's exact-spelling
+    // fast path. Precomputed once at type-init; the pattern struct carries the masked head (first up-to-four
+    // chars), tail (chars four and five) and the original spelling for the case-insensitive fallback.
+    private static readonly KeywordPattern KwUpdate = new("UPDATE");
+    private static readonly KeywordPattern KwDelete = new("DELETE");
+    private static readonly KeywordPattern KwFrom = new("FROM");
+    private static readonly KeywordPattern KwWhere = new("WHERE");
+    private static readonly KeywordPattern KwSet = new("SET");
+
+    /// <summary>
+    /// A canonical-scan keyword pre-packaged as two unaligned word reads. The exact spelling is compared with
+    /// <c>Unsafe.ReadUnaligned</c> (measured ≈3,5× the span <c>SequenceEqual</c> it replaces, micro-bench
+    /// 2026-12-23); any mismatch falls back to the original case-insensitive compare in
+    /// <see cref="TryConsumeKeyword"/>, so a case-differing spelling still classifies exactly as before.
+    /// </summary>
+    private readonly struct KeywordPattern
+    {
+        private readonly ulong _head;
+        private readonly ulong _headMask;
+        private readonly uint _tail;
+        private readonly uint _tailMask;
+
+        /// <summary>Gets the keyword's spelling, for the case-insensitive fallback.</summary>
+        public readonly string Text;
+
+        /// <summary>Gets the keyword's length in chars.</summary>
+        public readonly int Length;
+
+        public KeywordPattern(string text)
+        {
+            Text = text;
+            Length = text.Length;
+            _head = 0;
+            _tail = 0;
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (i < 4)
+                {
+                    _head |= (ulong)text[i] << (i * 16);
+                }
+                else if (i < 6)
+                {
+                    _tail |= (uint)text[i] << ((i - 4) * 16);
+                }
+            }
+
+            _headMask = text.Length >= 4 ? ulong.MaxValue : (1UL << (text.Length * 16)) - 1;
+            _tailMask = text.Length <= 4 ? 0u : (text.Length == 5 ? 0xFFFFu : uint.MaxValue);
+        }
+
+        /// <summary>
+        /// Compares <paramref name="slice"/> (at least <see cref="Length"/> chars, eight bytes readable after its
+        /// start — the caller guarantees that) against the keyword's exact spelling with two unaligned loads.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public readonly bool MatchesExact(ReadOnlySpan<char> slice)
+        {
+            ref char start = ref MemoryMarshal.GetReference(slice);
+            return (Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<char, byte>(ref start)) & _headMask) == _head &&
+                   (_tailMask == 0 ||
+                    (Unsafe.ReadUnaligned<uint>(ref Unsafe.As<char, byte>(ref Unsafe.Add(ref start, 4))) & _tailMask) == _tail);
+        }
+    }
+
     private static bool IsBareColumnIdent(ReadOnlySpan<char> ident) =>
         ident.IndexOfAny(BareColumnStopChars) < 0;
 
@@ -1439,15 +1617,43 @@ public partial class Database
     /// Extracts the table name and WHERE clause.
     /// </summary>
     /// <param name="sql">The SQL statement to parse.</param>
+    /// <param name="memo">The per-batch canonical-DELETE prefix memo (in/out).</param>
     /// <param name="tableName">The parsed table name.</param>
     /// <param name="where">The parsed WHERE clause.</param>
+    /// <param name="whereColumn">The resolved WHERE column name for a canonical statement.</param>
+    /// <param name="statement">The statement text the literal lives in (canonical only — the literal is never materialised).</param>
+    /// <param name="literalStart">The literal's start offset inside <paramref name="statement"/> (canonical only).</param>
     /// <returns>True if the statement was successfully parsed as a DELETE.</returns>
-    private bool TryParseDeleteForBatch(string sql, out string tableName, out string where, out string? whereColumn, out string? whereLiteral)
+    private bool TryParseDeleteForBatch(string sql, ref CanonicalDeleteShapeMemo memo, out string tableName, out string where, out string? whereColumn, out string? statement, out int literalStart)
     {
         tableName = string.Empty;
         where = string.Empty;
         whereColumn = null;
-        whereLiteral = null;
+        statement = null;
+        literalStart = 0;
+
+        // Prefix-memo fast path: a batch repeats one canonical DELETE shape, so the statement text up to the
+        // key literal is byte-identical across statements. One vectorized span SequenceEqual (SIMD) verifies
+        // that prefix instead of the sequential keyword scan, and the resolved table + column come from the
+        // memo. Any deviation — a different case, spelling, table or column, or a rejected literal tail —
+        // falls back to the full scanner below, so the memo can never misclassify.
+        if (memo.Table is not null)
+        {
+            var fastSpan = sql.AsSpan();
+            int fastPrefix = memo.PrefixLength;
+            if (fastSpan.Length >= fastPrefix && fastSpan[..fastPrefix].SequenceEqual(memo.Prefix.Span))
+            {
+                if (TryReadValueTail(fastSpan, fastPrefix, out _))
+                {
+                    tableName = memo.TableName;
+                    whereColumn = memo.WhereColumn;
+                    statement = sql;
+                    literalStart = fastPrefix;
+                    System.Threading.Interlocked.Increment(ref _canonicalDeleteStatements);
+                    return true;
+                }
+            }
+        }
 
         // Phase-2 fast path: canonical single-row shape
         // `DELETE FROM <table> WHERE <col> = <literal>` — regex-free. The scanner accepts the canonical UPDATE shape
@@ -1455,7 +1661,7 @@ public partial class Database
         // check, and an UPDATE the UPDATE classifier declined — a quoted SET column such as `SET "n" = 5`, which linq2db
         // and EF Core write — was executed here as `DELETE ... WHERE <col> = <literal>`: the batch deleted the rows it
         // was asked to update.
-        if (TryScanCanonicalDml(sql, out var fastTable, out var scannedSetColumn, out _, out var whereCol, out var whereValRaw) &&
+        if (TryScanCanonicalDml(sql, out var fastTable, out var scannedSetColumn, out _, out var whereCol, out _, out var valueStart) &&
             scannedSetColumn.Length == 0)
         {
             if (!tables.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(fastTable, out var fastTableMeta))
@@ -1465,9 +1671,19 @@ public partial class Database
 
             tableName = fastTableMeta.Name;
             whereColumn = ResolveColumnName(fastTableMeta.Columns, whereCol);
-            whereLiteral = whereValRaw.ToString();
-            // Where stays empty for canonical statements — the table layer reconstructs it only
-            // when a fallback actually needs it (B3: no per-statement string allocation).
+            // Where stays empty for canonical statements; the literal is carried as (statement, offset) so
+            // no string is materialised per statement (the last per-statement allocation of the parse stage).
+
+            // Remember this shape so the next same-shape statement takes the prefix fast path above. The
+            // prefix is a view into this statement's own text (no copy); the absolute value start the
+            // scanner reported marks where the next statement's literal begins.
+            memo.Table = fastTableMeta;
+            memo.TableName = tableName;
+            memo.WhereColumn = whereColumn;
+            memo.Prefix = sql.AsMemory(0, valueStart);
+            memo.PrefixLength = valueStart;
+            statement = sql;
+            literalStart = valueStart;
             System.Threading.Interlocked.Increment(ref _canonicalDeleteStatements);
             return true;
         }
@@ -1512,7 +1728,7 @@ public partial class Database
 
         // Classify the SHAPE once — TryScanCanonicalDml reads `@score` / `@id` as the value halves.
         // Both canonical verbs are accepted: UPDATE leaves a SET half, DELETE leaves it empty.
-        if (!TryScanCanonicalDml(sqlTemplate, out var tableSpan, out var setColSpan, out var setValSpan, out var whereColSpan, out var whereValSpan))
+        if (!TryScanCanonicalDml(sqlTemplate, out var tableSpan, out var setColSpan, out var setValSpan, out var whereColSpan, out var whereValSpan, out _))
         {
             throw new ArgumentException(
                 "The template must be a canonical UPDATE <t> SET <col> = <lit> WHERE <key> = <lit> " +
@@ -1806,11 +2022,11 @@ public partial class Database
         public Dictionary<string, BatchOperationList<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, DataStructures.UpdateSet Updates)>> UpdatesByTable { get; } = [];
 
         /// <summary>
-        /// Gets the DELETE operations, grouped per table. Canonical statements carry the pre-parsed column
-        /// and raw literal instead of a WHERE clause, so the table layer can skip the per-statement WHERE
-        /// rebuild and re-parse (B3); Where stays empty for those.
+        /// Gets the DELETE operations, grouped per table. Canonical statements carry the resolved column and a
+        /// reference to the statement with the literal's start offset (no per-statement string); every other
+        /// statement carries its WHERE text.
         /// </summary>
-        public Dictionary<string, BatchOperationList<(string Where, string? Column, string? Literal)>> DeletesByTable { get; } = [];
+        public Dictionary<string, BatchOperationList<BatchDeleteOperation>> DeletesByTable { get; } = [];
 
         /// <summary>Gets the statements no batch fast path claimed; the shared parser runs them.</summary>
         public List<string> NonInserts { get; } = [];
@@ -1944,6 +2160,11 @@ public partial class Database
         string? lastUpdateTable = null;
         BatchOperationList<(string, string?, object?, string?, DataStructures.UpdateSet)>? lastUpdateList = null;
 
+        // Perf #882-style: per-batch memo of the last canonical DELETE shape with its verified statement
+        // prefix, so a batch of same-shape DELETE statements re-verifies the prefix with one vectorized
+        // span compare instead of re-scanning and re-resolving per statement.
+        CanonicalDeleteShapeMemo deleteMemo = default;
+
         // Session 130 (Lever C): the four statement kinds a classification can hold. Once two of them have been
         // seen the batch cannot be homogeneous — the grouped executor is off the table and the dispatcher runs
         // the statements one by one — so the buckets built so far are released and the rest of the batch is not
@@ -1961,7 +2182,41 @@ public partial class Database
             // table layer stamps itself), so nothing is double counted.
             long batchParseStart = stampPerStatement ? Diagnostics.WritePathProfiler.Stamp() : 0L;
 
-            if (IsInsertStatement(sql))
+            // Verb dispatch (perf #882-style): the first non-whitespace character decides which classifier
+            // scans the statement. A DELETE used to pay the UPDATE classifier's full canonical scan first
+            // (the scanner reads it as "UPDATE with an empty SET column" and declines), so every canonical
+            // DELETE was scanned twice before the DELETE classifier ever saw it.
+            ReadOnlySpan<char> verbSpan = sql.AsSpan().TrimStart();
+            char verb = verbSpan.Length > 0 ? verbSpan[0] : '\0';
+            if (verb is 'D' or 'd')
+            {
+                if (TryParseDeleteForBatch(sql, ref deleteMemo, out var delTableName, out var delWhere, out var delCol, out var delStatement, out var delLiteralStart))
+                {
+                    // Bucket memo (mirrors the UPDATE classifier's lastUpdateTable/lastUpdateList, session 127):
+                    // the memo hands back the registry's own table-name string, so the per-statement
+                    // dictionary lookup collapses to one reference compare.
+                    if (!ReferenceEquals(deleteMemo.BucketTableName, delTableName))
+                    {
+                        if (!batch.DeletesByTable.TryGetValue(delTableName, out var delList))
+                        {
+                            delList = new BatchOperationList<BatchDeleteOperation>(length);
+                            batch.DeletesByTable[delTableName] = delList;
+                        }
+
+                        deleteMemo.BucketTableName = delTableName;
+                        deleteMemo.Bucket = delList;
+                    }
+
+                    deleteMemo.Bucket!.Add(new BatchDeleteOperation(delWhere, delCol, delStatement, delLiteralStart));
+                    sawDelete = true;
+                }
+                else
+                {
+                    batch.NonInserts.Add(sql);
+                    sawNonInsert = true;
+                }
+            }
+            else if (IsInsertStatement(sql))
             {
                 // ✅ PHASE 3: Fast path — parse directly into column-ordered object[] rows
                 var parsed = ParseInsertStatementFastToArray(sql, preparedStatements);
@@ -2004,15 +2259,15 @@ public partial class Database
                 lastUpdateList!.Add(updOperation);
                 sawUpdate = true;
             }
-            else if (TryParseDeleteForBatch(sql, out var delTableName, out var delWhere, out var delCol, out var delLiteral))
+            else if (TryParseDeleteForBatch(sql, ref deleteMemo, out var delTableName, out var delWhere, out var delCol, out var delStatement, out var delLiteralStart))
             {
                 if (!batch.DeletesByTable.TryGetValue(delTableName, out var delList))
                 {
-                    delList = new BatchOperationList<(string, string?, string?)>(length);
+                    delList = new BatchOperationList<BatchDeleteOperation>(length);
                     batch.DeletesByTable[delTableName] = delList;
                 }
 
-                delList.Add((delWhere, delCol, delLiteral));
+                delList.Add(new BatchDeleteOperation(delWhere, delCol, delStatement, delLiteralStart));
                 sawDelete = true;
             }
             else
@@ -2093,7 +2348,7 @@ public partial class Database
             {
                 if (!merged.DeletesByTable.TryGetValue(tableName, out var target))
                 {
-                    target = new BatchOperationList<(string, string?, string?)>(deletes.Count);
+                    target = new BatchOperationList<BatchDeleteOperation>(deletes.Count);
                     merged.DeletesByTable[tableName] = target;
                 }
 
@@ -2194,13 +2449,15 @@ public partial class Database
             {
                 if (tables.TryGetValue(tableName, out var tbl) && tbl is DataStructures.Table concreteDelete)
                 {
-                    // Canonical batches go through the structured path (no WHERE rebuild or re-parse).
-                    // NOSONAR:S125 - prose description: any non-canonical statement forces the
-                    // string form for the whole table, not commented-out code.
+                    // Canonical batches go through the structured path: the literal is still a span into its
+                    // statement (no per-statement string was materialised), so the table layer parses the key
+                    // straight off it — no WHERE rebuild and no re-parse. NOSONAR:S125 - prose description:
+                    // any non-canonical statement forces the string form for the whole table, not
+                    // commented-out code.
                     bool allCanonical = true;
-                    foreach (var (_, column, _) in deletes)
+                    foreach (var op in deletes)
                     {
-                        if (column is null)
+                        if (!op.IsCanonical)
                         {
                             allCanonical = false;
                             break;
@@ -2209,20 +2466,14 @@ public partial class Database
 
                     if (allCanonical)
                     {
-                        var keys = new List<(string Column, string Literal)>(deletes.Count);
-                        foreach (var (_, column, literal) in deletes)
-                        {
-                            keys.Add((column!, literal!));
-                        }
-
-                        concreteDelete.DeleteMultipleKeys(keys);
+                        concreteDelete.DeleteMultipleKeysStructured(deletes);
                     }
                     else
                     {
                         var wheres = new List<string>(deletes.Count);
-                        foreach (var (where, column, literal) in deletes)
+                        foreach (var op in deletes)
                         {
-                            wheres.Add(where.Length > 0 ? where : column + " = " + literal);
+                            wheres.Add(op.Where.Length > 0 ? op.Where : op.Column + " = " + op.MaterializeLiteral());
                         }
 
                         concreteDelete.DeleteMultiple(wheres);

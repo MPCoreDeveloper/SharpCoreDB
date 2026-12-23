@@ -7,6 +7,7 @@ namespace SharpCoreDB.DataStructures;
 
 using System;
 using System.Collections.Generic;
+using SharpCoreDB.Interfaces;
 using SharpCoreDB.Storage.Hybrid;
 
 /// <summary>
@@ -18,8 +19,15 @@ using SharpCoreDB.Storage.Hybrid;
 /// the first row is written, so an expression or constraint that fails leaves the table unchanged.
 /// </para>
 /// </summary>
-public partial class Table
+public partial class Table : IColumnDefaultSource
 {
+    /// <inheritdoc />
+    /// <remarks>
+    /// The same resolver an INSERT runs for an omitted column, so <c>UPDATE … SET id = DEFAULT</c> draws from the
+    /// identity counter inserts use (persisted with the table's metadata).
+    /// </remarks>
+    object IColumnDefaultSource.ResolveColumnDefault(int ordinal) => ResolveAbsentColumnValue(ordinal);
+
     /// <inheritdoc />
     public int UpdateAffectedCount(
         string? where,

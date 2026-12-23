@@ -34,6 +34,7 @@
       "tests\\SharpCoreDB.EntityFrameworkCore.Tests\\SharpCoreDB.EntityFrameworkCore.Tests.csproj",
       "tests\\SharpCoreDB.Functional.Linq2DB.Tests\\SharpCoreDB.Functional.Linq2DB.Tests.csproj",
       "tests\\SharpCoreDB.Server.IntegrationTests\\SharpCoreDB.Server.IntegrationTests.csproj",
+      "tests\\SharpCoreDB.Provider.Sync.Tests\\SharpCoreDB.Provider.Sync.Tests.csproj",
 
       "tools\\SharpCoreDB.Demo\\SharpCoreDB.Demo.csproj"
     ]

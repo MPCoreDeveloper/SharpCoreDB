@@ -190,6 +190,20 @@ jobs:
         CI: "true"
         GITHUB_ACTIONS: "true"
 
+    # The Dotmim.Sync provider's suite: without it, its change-tracking tests broke on master unseen.
+    - name: Test SharpCoreDB.Provider.Sync.Tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p ./TestResults/SharpCoreDB.Provider.Sync.Tests
+        tests/SharpCoreDB.Provider.Sync.Tests/bin/Release/net11.0/SharpCoreDB.Provider.Sync.Tests \
+          -filterVSTest "${{ env.CI_TEST_FILTER }}" \
+          -result-trx "./TestResults/SharpCoreDB.Provider.Sync.Tests/SharpCoreDB.Provider.Sync.Tests.trx"
+      timeout-minutes: 10
+      env:
+        CI: "true"
+        GITHUB_ACTIONS: "true"
+
     # When a suite fails, surface the failing test names as annotations. A run's raw log needs an
     # authenticated download, so a red macOS/Linux run otherwise reports only "exit code 1" to anyone
     # reading it through the API; these `::error::` lines become check-run annotations that are public,

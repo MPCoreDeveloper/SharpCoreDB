@@ -7,6 +7,7 @@ namespace SharpCoreDB;
 
 using System.Buffers;
 using System.Collections;
+using System.Runtime.CompilerServices;
 
 /// <summary>
 /// A growable list for the batch dispatcher's per-table operation buckets, backed by an array rented
@@ -63,6 +64,7 @@ internal sealed class BatchOperationList<T> : IReadOnlyList<T>
 
     /// <summary>Appends an operation to the bucket.</summary>
     /// <param name="item">The operation to append.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Add(T item)
     {
         if (_count == _items.Length)

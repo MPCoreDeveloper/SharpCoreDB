@@ -318,6 +318,45 @@ public partial class Storage
         }
     }
 
+    /// <inheritdoc />
+    public bool TryDecryptRecordPayload(byte[] buffer, int offset, int length, byte[] destination, int destinationOffset)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        ArgumentNullException.ThrowIfNull(destination);
+        if (offset < 0 || length <= 0 || offset + length > buffer.Length || destinationOffset < 0)
+        {
+            return false;
+        }
+
+        if (!UseRecordEncryption)
+        {
+            if (destinationOffset + length > destination.Length)
+            {
+                return false;
+            }
+
+            Buffer.BlockCopy(buffer, offset, destination, destinationOffset, length);
+            return true;
+        }
+
+        int cipherLength = length - Constants.CryptoConstants.GCM_NONCE_SIZE - Constants.CryptoConstants.GCM_TAG_SIZE;
+        if (cipherLength <= 0 || destinationOffset + cipherLength > destination.Length)
+        {
+            return false;
+        }
+
+        try
+        {
+            // Direct decrypt into the caller's offset slice: one AesGcm call, no intermediate plaintext array
+            // (the at-rest DELETE repack writes each frame straight into the batch-wide plaintext range).
+            return crypto.TryDecrypt(key, buffer.AsSpan(offset, length), destination.AsSpan(destinationOffset, cipherLength));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// Looks up a not-yet-flushed buffered append by its physical position. Lock-free (the index is a
     /// <see cref="ConcurrentDictionary{TKey,TValue}"/>), mirroring how buffered overwrites are read.
@@ -583,7 +622,7 @@ public partial class Storage
         // was presumably guarding against.
         // Session 134: the bytes at this offset are about to change — every page the record read cache holds
         // for the file is stale from here (Storage.RecordReadCache.cs).
-        InvalidateRecordReadCache(path);
+        InvalidateRecordReadCacheRange(path, offset, offset + 4 + record.Length);
         SafeFileHandle writeHandle = GetOrOpenWriteHandle(path);
         RandomAccess.Write(writeHandle, lengthPrefix, offset);
         RandomAccess.Write(writeHandle, record, offset + 4);
@@ -656,9 +695,9 @@ public partial class Storage
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public long AppendBytes(string path, byte[] data)
     {
-        // Session 134: an append extends the file (and may fill a cached tail page), so pages cached before
-        // it must not be served after it.
-        InvalidateRecordReadCache(path);
+        // Session 134: an append extends the file (and may fill a cached tail page). The buffered branch
+        // invalidates at flush (FlushBufferedAppends); the immediate branch invalidates the exact tail range
+        // right after the write below, so earlier pages stay warm.
 
         // ✅ Known Issue 1 FIX: Encrypt the record BEFORE buffering/writing so the payload
         // never reaches disk as plaintext (unless NoEncryptMode is active, OR the target is
@@ -724,6 +763,7 @@ public partial class Storage
         SharpCoreDB.Diagnostics.WritePathProfiler.Add(
             SharpCoreDB.Diagnostics.WritePathProfiler.Stage.AppendOpen, appendOpenStart);
         long position = fs.Position;
+        long appendStartOffset = position;
 
         // ✅ Known Issue 1 FIX: brand-new encrypted files (position 0) receive the 8-byte
         // magic header; records then start immediately after it.
@@ -742,6 +782,9 @@ public partial class Storage
 
         // Write encrypted (or plaintext) data
         fs.Write(record.AsSpan());
+
+        // Session 134: only the tail pages this append extended are stale; earlier pages stay warm.
+        InvalidateRecordReadCacheRange(path, appendStartOffset, position + 4 + recordLength);
 
         // Invalidate cache
         if (this.pageCache != null)
@@ -830,7 +873,7 @@ public partial class Storage
     /// </summary>
     private bool BufferOrWriteOverwriteInPlace(string path, long offset, byte[] record)
     {
-        InvalidateRecordReadCache(path);
+        InvalidateRecordReadCacheRange(path, offset, offset + 4 + record.Length);
         bool inTransaction = IsInTransaction;
         int recordLength = record.Length;
 
@@ -1029,7 +1072,7 @@ public partial class Storage
             return;
         }
 
-        InvalidateRecordReadCache(path);
+        InvalidateRecordReadCacheRange(path, offset, offset + 4);
 
         lock (appendLock)
         {
@@ -1348,61 +1391,77 @@ public partial class Storage
         HashSet<int>? pagesToEvict = this.pageCache != null ? new HashSet<int>() : null;
         Span<byte> marker = stackalloc byte[4];
         BinaryPrimitives.WriteInt32LittleEndian(marker, -(4 + slotSize));
-        var pageBuffer = new byte[pageSizeInt];
 
         try
         {
             SafeFileHandle readHandle = GetOrOpenReadHandle(path);
             SafeFileHandle writeHandle = GetOrOpenWriteHandle(path);
-            int offsetIndex = 0;
 
-            foreach (long pageStart in pages)
+            // Contiguous-span fast path: a fixed-width batch tombstones at a constant stride, so its
+            // touched pages form ONE uninterrupted run. Read the span once, patch every marker word in
+            // the buffer and write the span back once — 2 IOPS instead of 2 per page (~352 pages ≈ 700
+            // IOPS for the 10k-row batch, the dominant share of the DELETE commit measured on the
+            // at-rest arm). The bytes outside the marker words are copied through unchanged, so the
+            // write is byte-for-byte what the per-page loop below writes. A sparse batch (not one
+            // uninterrupted run) or an oversized span keeps the per-page loop.
+            if (TryWriteContiguousTombstoneSpan(
+                    path, sortedOffsets, pages, marker, pageBytes, fileLength, readHandle, writeHandle, pagesToEvict))
             {
-                long pageEnd = pageStart + pageBytes;
-                int writeLength = (int)Math.Min(pageBytes, fileLength - pageStart);
-                if (writeLength <= 0)
-                {
-                    continue;
-                }
+                // Committed contiguously — the eviction happens below with the shared block.
+            }
+            else
+            {
+                var pageBuffer = new byte[pageSizeInt];
+                int offsetIndex = 0;
 
-                // Skip offsets whose marker ends at or before this page.
-                while (offsetIndex < sortedOffsets.Length && sortedOffsets[offsetIndex] + 4 <= pageStart)
+                foreach (long pageStart in pages)
                 {
-                    offsetIndex++;
-                }
-
-                bool touched = false;
-                for (int scan = offsetIndex; scan < sortedOffsets.Length && sortedOffsets[scan] < pageEnd; scan++)
-                {
-                    long offset = sortedOffsets[scan];
-                    int from = (int)Math.Max(offset, pageStart);
-                    int to = (int)Math.Min(offset + 4, pageEnd);
-                    if (to <= from)
+                    long pageEnd = pageStart + pageBytes;
+                    int writeLength = (int)Math.Min(pageBytes, fileLength - pageStart);
+                    if (writeLength <= 0)
                     {
                         continue;
                     }
 
-                    if (!touched)
+                    // Skip offsets whose marker ends at or before this page.
+                    while (offsetIndex < sortedOffsets.Length && sortedOffsets[offsetIndex] + 4 <= pageStart)
                     {
-                        int read = RandomAccess.Read(readHandle, pageBuffer.AsSpan(0, writeLength), pageStart);
-                        if (read < writeLength)
+                        offsetIndex++;
+                    }
+
+                    bool touched = false;
+                    for (int scan = offsetIndex; scan < sortedOffsets.Length && sortedOffsets[scan] < pageEnd; scan++)
+                    {
+                        long offset = sortedOffsets[scan];
+                        int from = (int)Math.Max(offset, pageStart);
+                        int to = (int)Math.Min(offset + 4, pageEnd);
+                        if (to <= from)
                         {
-                            Array.Clear(pageBuffer, read, writeLength - read);
+                            continue;
                         }
 
-                        touched = true;
+                        if (!touched)
+                        {
+                            int read = RandomAccess.Read(readHandle, pageBuffer.AsSpan(0, writeLength), pageStart);
+                            if (read < writeLength)
+                            {
+                                Array.Clear(pageBuffer, read, writeLength - read);
+                            }
+
+                            touched = true;
+                        }
+
+                        for (int absolute = from; absolute < to; absolute++)
+                        {
+                            pageBuffer[absolute - (int)pageStart] = marker[absolute - (int)offset];
+                        }
                     }
 
-                    for (int absolute = from; absolute < to; absolute++)
+                    if (touched)
                     {
-                        pageBuffer[absolute - (int)pageStart] = marker[absolute - (int)offset];
+                        RandomAccess.Write(writeHandle, pageBuffer.AsSpan(0, writeLength), pageStart);
+                        pagesToEvict?.Add(ComputePageId(path, pageStart));
                     }
-                }
-
-                if (touched)
-                {
-                    RandomAccess.Write(writeHandle, pageBuffer.AsSpan(0, writeLength), pageStart);
-                    pagesToEvict?.Add(ComputePageId(path, pageStart));
                 }
             }
         }
@@ -1420,6 +1479,75 @@ public partial class Storage
         }
     }
 
+    /// <summary>
+    /// One-read/one-write fast path for a tombstone batch whose touched pages form ONE uninterrupted run —
+    /// the fixed-width DELETE's constant-stride markers. The span is read once, every marker word is patched
+    /// in the buffer and the span is written back once: 2 IOPS instead of 2 per page (~352 pages ≈ 700 IOPS
+    /// for the 10k-row batch, the dominant share of the DELETE commit measured on the at-rest arm). The bytes
+    /// outside the marker words are copied through unchanged, so the write is byte-for-byte what the per-page
+    /// loop writes. Returns false (and writes nothing) when the touched pages are not fully contiguous or the
+    /// span exceeds <see cref="RangeMarkerReadLimitBytes"/> — the caller keeps the per-page loop, whose
+    /// read-verify-patch-write sequence stays the exact fallback.
+    /// </summary>
+    private bool TryWriteContiguousTombstoneSpan(
+        string path,
+        long[] sortedOffsets,
+        SortedSet<long> pages,
+        ReadOnlySpan<byte> marker,
+        long pageBytes,
+        long fileLength,
+        SafeFileHandle readHandle,
+        SafeFileHandle writeHandle,
+        HashSet<int>? pagesToEvict)
+    {
+        long firstPage = pages.Min;
+        long lastPage = pages.Max;
+        long spanPages = (lastPage - firstPage) / pageBytes + 1;
+        if (pages.Count != spanPages)
+        {
+            return false; // sparse batch — not one uninterrupted run
+        }
+
+        long spanEnd = Math.Min(firstPage + spanPages * pageBytes, fileLength);
+        int spanLength = (int)(spanEnd - firstPage);
+        if (spanLength <= 0 || spanLength > RangeMarkerReadLimitBytes)
+        {
+            return false;
+        }
+
+        byte[] spanBuffer = new byte[spanLength];
+        if (RandomAccess.Read(readHandle, spanBuffer, firstPage) != spanLength)
+        {
+            return false; // short read — the per-page loop re-reads each page and stays exact
+        }
+
+        foreach (long offset in sortedOffsets)
+        {
+            if (offset < firstPage || offset + 4 > spanEnd)
+            {
+                continue;
+            }
+
+            int from = (int)Math.Max(offset, firstPage);
+            int to = (int)Math.Min(offset + 4, spanEnd);
+            for (int absolute = from; absolute < to; absolute++)
+            {
+                spanBuffer[absolute - (int)firstPage] = marker[absolute - (int)offset];
+            }
+        }
+
+        RandomAccess.Write(writeHandle, spanBuffer, firstPage);
+
+        if (pagesToEvict is not null)
+        {
+            foreach (long pageStart in pages)
+            {
+                pagesToEvict.Add(ComputePageId(path, pageStart));
+            }
+        }
+
+        return true;
+    }
 
     /// <summary>
     /// Applies commit-time tombstone markers for a batch whose record lengths are already resolved
@@ -1532,8 +1660,8 @@ public partial class Storage
         if (dataBlocks == null || dataBlocks.Count == 0)
             return Array.Empty<long>();
 
-        // Session 134: see AppendBytes.
-        InvalidateRecordReadCache(path);
+        // Session 134: see AppendBytes. The immediate branch below invalidates its appended tail range; the
+        // buffered branch flushes through FlushBufferedAppends (which also invalidates a range).
 
         // ✅ CRITICAL FIX: Check if in transaction - if so, BUFFER all appends!
         if (IsInTransaction || BuffersAppends)
@@ -1577,6 +1705,7 @@ public partial class Storage
         int appendBufferSize = (int)Math.Clamp(pendingBytes, 4096L, 65536L);
 
         using var fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete, appendBufferSize, FileOptions.WriteThrough);
+        long batchStart = fs.Position;
 
         Span<byte> lengthBuffer = stackalloc byte[4];
 
@@ -1608,6 +1737,8 @@ public partial class Storage
                 this.pageCache.EvictPage(pageId);
             }
         }
+
+        InvalidateRecordReadCacheRange(path, batchStart, fs.Position);
 
         return positions;
     }
@@ -1650,6 +1781,7 @@ public partial class Storage
                     continue;
 
                 using var fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete, 65536);
+                long flushStart = fs.Position;
 
                 // ✅ Known Issue 1 FIX: Write the 8-byte magic header when this was a
                 // brand-new file created while encryption is enabled.
@@ -1668,7 +1800,7 @@ public partial class Storage
                 }
 
                 fs.Flush(flushToDisk: false);
-                InvalidateRecordReadCache(path);
+                InvalidateRecordReadCacheRange(path, flushStart, fs.Position);
             }
 
             bufferedAppends.Clear();

@@ -237,12 +237,17 @@ internal static class SqlForeignKeyEnforcement
     /// <param name="table">The updated table.</param>
     /// <param name="whereClause">The statement's WHERE clause, or empty/null for a full update.</param>
     /// <param name="setList">The statement's SET list (<c>col = expr, …</c>).</param>
+    /// <param name="setDefaults">
+    /// The statement's <c>col = DEFAULT</c> values, when its SET list may hold one: the new key a row takes is the one the
+    /// write will store.
+    /// </param>
     internal static void BeforeUpdate(
         Dictionary<string, ITable> tables,
         string tableName,
         ITable table,
         string? whereClause,
-        string setList)
+        string setList,
+        SqlSetDefault? setDefaults = null)
     {
         // A table neither holding nor referenced by a foreign key pays one scan and allocates nothing: the SET list
         // is only parsed when a foreign key can react to the update.
@@ -257,7 +262,7 @@ internal static class SqlForeignKeyEnforcement
             return;
         }
 
-        ValidateOwnForeignKeys(tables, table, whereClause, assignments);
+        ValidateOwnForeignKeys(tables, table, whereClause, assignments, setDefaults);
 
         List<(ITable Child, IReadOnlyList<string> Columns, string Where, object?[] NewValues)> pending = [];
         foreach (var (_, child) in tables)
@@ -267,7 +272,7 @@ internal static class SqlForeignKeyEnforcement
                 if (foreignKey.ReferencedTable.Equals(tableName, StringComparison.OrdinalIgnoreCase) &&
                     AssignsAny(assignments, ReferencedColumns(child, table, foreignKey)))
                 {
-                    CollectReferencedKeyUpdates(table, whereClause, assignments, child, foreignKey, pending);
+                    CollectReferencedKeyUpdates(table, whereClause, assignments, child, foreignKey, pending, setDefaults);
                 }
             }
         }
@@ -294,9 +299,11 @@ internal static class SqlForeignKeyEnforcement
         List<(string Column, string Expression)> assignments,
         ITable child,
         ForeignKeyConstraint foreignKey,
-        List<(ITable Child, IReadOnlyList<string> Columns, string Where, object?[] NewValues)> pending)
+        List<(ITable Child, IReadOnlyList<string> Columns, string Where, object?[] NewValues)> pending,
+        SqlSetDefault? setDefaults)
     {
         var referenced = ReferencedColumns(child, table, foreignKey);
+        Func<string, Dictionary<string, object>, object>? defaultOf = setDefaults is null ? null : setDefaults.ReferencedKeyValue;
         foreach (var parentRow in SelectRows(table, whereClause))
         {
             if (!TryGetKey(parentRow, referenced, out var oldValues))
@@ -304,7 +311,7 @@ internal static class SqlForeignKeyEnforcement
                 continue;
             }
 
-            var newValues = NewKey(referenced, assignments, parentRow);
+            var newValues = NewKey(referenced, assignments, parentRow, defaultOf);
             if (KeyUnchanged(oldValues, newValues))
             {
                 continue;
@@ -369,12 +376,17 @@ internal static class SqlForeignKeyEnforcement
         Dictionary<string, ITable> tables,
         ITable table,
         string? whereClause,
-        List<(string Column, string Expression)> assignments)
+        List<(string Column, string Expression)> assignments,
+        SqlSetDefault? setDefaults)
     {
         if (table.ForeignKeys.Count == 0)
         {
             return;
         }
+
+        Func<string, Dictionary<string, object>, object>? defaultOf = setDefaults is null
+            ? null
+            : (column, row) => setDefaults.ValueFor(table.Columns.FindIndex(c => c.Equals(column, StringComparison.OrdinalIgnoreCase)), row);
 
         foreach (var foreignKey in table.ForeignKeys)
         {
@@ -392,7 +404,7 @@ internal static class SqlForeignKeyEnforcement
             foreach (var row in SelectRows(table, whereClause))
             {
                 // The row's key after the update: the assigned columns' new values and the others' current ones.
-                var values = NewKey(foreignKey.KeyColumns, assignments, row);
+                var values = NewKey(foreignKey.KeyColumns, assignments, row, defaultOf);
                 if (Array.Exists(values, value => value is null or DBNull))
                 {
                     continue;
@@ -614,17 +626,25 @@ internal static class SqlForeignKeyEnforcement
         return false;
     }
 
-    /// <summary>A key's values after an update: each assigned column evaluated on the row, the others as they are.</summary>
+    /// <summary>
+    /// A key's values after an update: each assigned column evaluated on the row (<c>DEFAULT</c> through
+    /// <paramref name="defaultOf"/>), the others as they are.
+    /// </summary>
     private static object?[] NewKey(
-        IReadOnlyList<string> columns, List<(string Column, string Expression)> assignments, Dictionary<string, object> row)
+        IReadOnlyList<string> columns,
+        List<(string Column, string Expression)> assignments,
+        Dictionary<string, object> row,
+        Func<string, Dictionary<string, object>, object>? defaultOf)
     {
         var values = new object?[columns.Count];
         for (int i = 0; i < columns.Count; i++)
         {
-            var expression = FindAssignment(assignments, columns[i]);
-            values[i] = expression is not null
-                ? Evaluate(expression, row)
-                : TryGetValue(row, columns[i], out var current) ? current : null;
+            values[i] = FindAssignment(assignments, columns[i]) switch
+            {
+                null => TryGetValue(row, columns[i], out var current) ? current : null,
+                var expression when defaultOf is not null && SqlSetDefault.IsDefaultKeyword(expression) => defaultOf(columns[i], row),
+                var expression => Evaluate(expression, row),
+            };
         }
 
         return values;
