@@ -36,12 +36,14 @@
 
   <ItemGroup>
     <PackageReference Include="BLite" />
-    <!-- Microsoft.Data.Sqlite + SQLitePCLRaw.bundle_e_sqlite3 are managed centrally in Directory.Packages.props
-         (kept explicit here to force safe non-vulnerable SQLite stack for comparative benchmarks) -->
-    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <!-- Microsoft.Data.Sqlite.Core + SQLite3MC.PCLRaw.bundle (SQLite3 Multiple Ciphers, sqlite3mc) replace the
+         plain Microsoft.Data.Sqlite + SQLitePCLRaw.bundle_e_sqlite3 stack. sqlite3mc opens plaintext AND encrypted
+         databases, so the plain reference arm is unchanged while an encrypted-SQLite arm is possible
+         (see the "-pk-default-enc" flag). One bundle only: mixing SQLitePCLRaw bundles in one process collides. -->
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" />
     <PackageReference Include="LiteDB" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
-    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
+    <PackageReference Include="SQLite3MC.PCLRaw.bundle" />
   </ItemGroup>
 
   <ItemGroup>

@@ -184,6 +184,10 @@ class Program
 
     static async Task Main(string[] args)
     {
+        // Encrypted-SQLite support: activate the SQLite3 Multiple Ciphers (sqlite3mc) native provider. sqlite3mc
+        // reads and writes plaintext databases too, so the plain SQLite reference arm is unchanged by this.
+        SQLitePCL.Batteries_V2.Init();
+
         // §2 rule 6: the regime travels with every number. These switches are environment variables and the shell that
         // runs this harness persists, so a leaked switch has already cost one session of figures (plan §11) — and an
         // unstated regime is how a "default" measurement turns out not to be one. Print whatever is set, every run.
@@ -319,6 +323,14 @@ class Program
         if (args.Any(a => a.Equals("--pk-default", StringComparison.OrdinalIgnoreCase)))
         {
             RunPkDefaultComparison(ParseEngineType(args));
+            return;
+        }
+
+        // Optional: --pk-default-enc → the same fair-PK default comparison, but SQLite is opened ENCRYPTED
+        // through sqlite3mc, so both sides are encrypted at rest (SharpCoreDB at-rest default vs SQLite AEAD).
+        if (args.Any(a => a.Equals("--pk-default-enc", StringComparison.OrdinalIgnoreCase)))
+        {
+            RunPkDefaultEncComparison(ParseEngineType(args));
             return;
         }
 
@@ -485,7 +497,7 @@ class Program
 
         // ── SQLite ──
         Console.WriteLine("━━━ SQLite ━━━");
-        results["SQLite"] = RunLadderMedianOf("SQLite", ladderReps, RunSQLite);
+        results["SQLite"] = RunLadderMedianOf("SQLite", ladderReps, () => RunSQLite());
         Console.WriteLine();
 
         // ── LiteDB ──
@@ -2202,14 +2214,19 @@ class Program
     // ══════════════════════════════════════
     // SQLite
     // ══════════════════════════════════════
-    static BenchmarkResult RunSQLite()
+    static BenchmarkResult RunSQLite(bool encrypt = false)
     {
         var dbFile = Path.Combine(BenchTempDirectory(), $"bench-sqlite-{Guid.NewGuid()}.db");
         var result = new BenchmarkResult();
 
         try
         {
-            using var conn = new SqliteConnection($"Data Source={dbFile}");
+            // encrypt=true opens the database with a key through sqlite3mc's default AEAD cipher
+            // (ChaCha20-Poly1305). The password is applied at Open() before any pragma or DDL.
+            var connString = encrypt
+                ? $"Data Source={dbFile};Password={BenchDbPassword}"
+                : $"Data Source={dbFile}";
+            using var conn = new SqliteConnection(connString);
             conn.Open();
 
             using (var cmd = conn.CreateCommand())
@@ -3339,7 +3356,7 @@ class Program
             "Reference note: SQLite carries `id INTEGER PRIMARY KEY` here, so trap 4's rowid asymmetry is present.",
             engineLabel,
             batch => RunSharpCoreDBPk(engineType, useDefaultConfig: true, batchDml: batch),
-            RunSQLite,
+            () => RunSQLite(),
             "pk_default_batch");
     }
 
@@ -3358,7 +3375,7 @@ class Program
             "Reference note: `docs` has no PK and matches on `name`; SQLite's reference resolves through its rowid,",
             engineLabel,
             batch => RunSharpCoreDbMode(engineType, noEncrypt: false, atRestRecords: null, batchDml: batch),
-            RunSQLite,
+            () => RunSQLite(),
             "docs_batch");
     }
 
@@ -4658,7 +4675,7 @@ class Program
         int reps = ResolveReps();
         var (runsScDb, runsSqlite) = RunInterleavedPairedReps(
             () => RunSharpCoreDBPk(engineType, useDefaultConfig: true),
-            RunSQLite,
+            () => RunSQLite(),
             "SharpCoreDB",
             "SQLite",
             reps);
@@ -4681,6 +4698,52 @@ class Program
 
         var dir = ResultsDirectory();
         var path = Path.Combine(dir, $"pk_default_{DateTime.UtcNow:yyyyMMdd_HHmmss}.json");
+        File.WriteAllText(path, JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
+        Console.WriteLine($"\nResults saved to: {path}");
+    }
+
+    /// <summary>
+    /// Encrypted-vs-encrypted fair PK comparison: SharpCoreDB's PURE default posture (at-rest records on)
+    /// against SQLite opened through SQLite3 Multiple Ciphers (sqlite3mc) with a database key, so BOTH
+    /// sides are encrypted at rest. Same interleaved paired-rep protocol as
+    /// <see cref="RunPkDefaultComparison"/> — only the SQLite reference arm is opened with a key.
+    /// </summary>
+    static void RunPkDefaultEncComparison(SharpCoreDB.Interfaces.StorageEngineType engineType)
+    {
+        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? "PageBased" : "AppendOnly";
+        Console.WriteLine(BannerTop);
+        Console.WriteLine("║  Fair PK: SharpCoreDB (default) vs SQLite (encrypted)      ║");
+        Console.WriteLine("║  (both encrypted at rest; SQLite = sqlite3mc ChaCha20 AEAD)║");
+        Console.WriteLine(BannerBottom);
+        Console.WriteLine();
+        Console.WriteLine($"Engine: {engineLabel}");
+        Console.WriteLine("(paired interleaved reps, arm order alternated, with discarded warm-up reps)");
+        Console.WriteLine("Arm B is the product default posture; SQLite is opened with a key via sqlite3mc.");
+        Console.WriteLine();
+
+        int reps = ResolveReps();
+        var (runsScDb, runsSqlite) = RunInterleavedPairedReps(
+            () => RunSharpCoreDBPk(engineType, useDefaultConfig: true),
+            () => RunSQLite(encrypt: true),
+            "SharpCoreDB (encrypted)",
+            "SQLite (encrypted, sqlite3mc)",
+            reps);
+
+        var paired = ReportPaired("SharpCoreDB (default, encrypted)", "SQLite (sqlite3mc, encrypted)", runsScDb, runsSqlite);
+        Console.WriteLine();
+
+        var scdb = MedianArm(runsScDb);
+        var sqlite = MedianArm(runsSqlite, ArmRegime(runsSqlite));
+
+        var results = new Dictionary<string, object>
+        {
+            ["SharpCoreDB (SQL, PK, default, encrypted)"] = scdb,
+            ["SQLite (sqlite3mc, encrypted)"] = sqlite,
+            ["Paired ratios"] = paired,
+        };
+
+        var dir = ResultsDirectory();
+        var path = Path.Combine(dir, $"pk_default_enc_{DateTime.UtcNow:yyyyMMdd_HHmmss}.json");
         File.WriteAllText(path, JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine($"\nResults saved to: {path}");
     }

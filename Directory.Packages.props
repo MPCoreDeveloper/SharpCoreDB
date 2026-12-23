@@ -131,6 +131,12 @@
     <!-- See MySqlConnector above: pins the fixed ImageSharp for the OrchardCore example
          (the advisories affect < 3.2.0; 4.x is the current fixed major). -->
     <PackageVersion Include="SixLabors.ImageSharp" Version="4.1.4" />
+    <!-- Encrypted-SQLite comparative benchmark arm: SQLite3 Multiple Ciphers (MIT, @utelle).
+         The free SQLitePCLRaw.bundle_e_sqlcipher was deprecated at 2.1.11 and SQLitePCLRaw 3.x no
+         longer ships free encryption builds, so the open-source route is this single bundle. One
+         native library (sqlite3mc) exposes ChaCha20-Poly1305, AES-256-GCM and SQLCipher-compat
+         schemes for a fair encrypted-at-rest comparison against SharpCoreDB's AES-256-GCM. -->
+    <PackageVersion Include="SQLite3MC.PCLRaw.bundle" Version="2.8.0" />
     <PackageVersion Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
     <PackageVersion Include="System.Diagnostics.PerformanceCounter" Version="11.0.1" />
     <PackageVersion Include="System.IdentityModel.Tokens.Jwt" Version="8.25.0" />
