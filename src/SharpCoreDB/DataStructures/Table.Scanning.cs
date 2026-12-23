@@ -317,6 +317,27 @@ public partial class Table
         return (stripped, parts);
     }
 
+    /// <summary>Sentinel stored for a WHERE the compiler does not support, so it is not recompiled per row.</summary>
+    private static readonly Func<StructRow, bool> CompiledPredicateFallback = static _ => false;
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Func<StructRow, bool>> _compiledWherePredicates =
+        new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Returns a compiled <see cref="StructRow"/> predicate for <paramref name="where"/>, memoized per unique
+    /// WHERE text, or <see langword="null"/> when the clause is not a supported shape (the caller then runs the
+    /// general per-row evaluator).
+    /// </summary>
+    internal Func<StructRow, bool>? GetCompiledWherePredicate(string where)
+    {
+        var predicate = this._compiledWherePredicates.GetOrAdd(
+            where,
+            static (w, table) => CompiledWherePredicate.TryCompile(w, (Table)table) ?? CompiledPredicateFallback,
+            this);
+
+        return ReferenceEquals(predicate, CompiledPredicateFallback) ? null : predicate;
+    }
+
     private bool EvaluateWhere(Dictionary<string, object> row, string? where)
     {
         if (string.IsNullOrEmpty(where)) return true;

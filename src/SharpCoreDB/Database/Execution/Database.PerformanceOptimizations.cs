@@ -129,6 +129,12 @@ public partial class Database
     /// </summary>
     private static bool EvaluateWhereOnStructRow(StructRow row, string whereClause, Table table)
     {
+        var compiled = table.GetCompiledWherePredicate(whereClause);
+        if (compiled is not null)
+        {
+            return compiled(row);
+        }
+
         var names = row.GetColumnNames();
         var values = new Dictionary<string, object>(names.Length, StringComparer.OrdinalIgnoreCase);
         row.CopyValuesBoxed(values, names);
