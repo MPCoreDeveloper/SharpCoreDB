@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Dotmim.Sync change tracking records changes again.** Every insert, update or delete on a tracked table failed with
+  `Invalid value 'SYNC_TIMESTAMP()' for data type Long`: `SYNC_TIMESTAMP()` inside `INSERT … VALUES` or `UPDATE … SET`
+  was stored as its own text, and the tracking triggers write exactly that. It is now evaluated wherever an expression
+  is, as UTC ticks. Provisioning tracking for a table without a primary key is refused again, as the provider
+  documents: the hidden row id such a table gets is not a key sync peers can match rows on. The
+  `SharpCoreDB.Provider.Sync.Tests` suite now runs in CI, so a break there shows on the pull request.
 - **A `GENERATED ALWAYS AS IDENTITY` column refuses an explicit value, as PostgreSQL does.** Every explicit value was
   stored, on both storage layouts. An INSERT that names the column (or, without a column list, supplies a value as far
   as it) now fails with `cannot insert a non-DEFAULT value into column "id"` unless it says `OVERRIDING SYSTEM VALUE`,
