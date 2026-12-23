@@ -69,13 +69,19 @@ public partial class SqlParser
     /// The executor of a WITH clause that precedes the UPDATE, when there is one (its CTEs are in scope for the WHERE and
     /// SET subqueries); otherwise a new one is made.
     /// </param>
+    /// <param name="returningColumns">The RETURNING columns, when the statement has the clause.</param>
+    /// <param name="setDefaults">
+    /// The statement's <c>col = DEFAULT</c> values, shared with the foreign-key check that ran before; a new one is made
+    /// when the SET list holds the keyword and none was passed.
+    /// </param>
     private void ExecuteUpdateThroughAst(
         string sql,
         string tableName,
         ITable table,
         IWAL? wal,
         AstExecutor? executor = null,
-        List<string>? returningColumns = null)
+        List<string>? returningColumns = null,
+        SqlSetDefault? setDefaults = null)
     {
         if (ParseStrictWithEnhancedParser(sql) is not UpdateNode node)
         {
@@ -96,7 +102,12 @@ public partial class SqlParser
             }
 
             var type = table.ColumnTypes[colIndex];
-            if (expression is LiteralNode literal)
+            if (SqlSetDefault.IsDefaultExpression(expression) && SqlSetDefault.Applies(table, colIndex))
+            {
+                // Drawn once per row (by its key), so the RETURNING projection below sees the value the write stored.
+                computed.Add(new(column, (setDefaults ??= new SqlSetDefault(table)).For(colIndex)));
+            }
+            else if (expression is LiteralNode literal)
             {
                 updates[column] = ConvertParameterValue(literal.Value, type);
             }
