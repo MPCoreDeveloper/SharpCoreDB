@@ -217,21 +217,6 @@ internal static class PgCatalogResultTypes
             : last;
     }
 
-    private static (List<Tok> Expression, string? Alias) SplitAlias(List<Tok> item)
-    {
-        if (item.Count >= 3 && IsWord(item[^2], As))
-        {
-            return (item[..^2], item[^1].Text);
-        }
-
-        if (item.Count >= 2 && IsAliasName(item[^1]) && IsAliasable(item[^2]))
-        {
-            return (item[..^1], item[^1].Text);
-        }
-
-        return (item, null);
-    }
-
     private static bool IsAliasName(Tok token) =>
         token.Kind == Kind.Quoted || (token.Kind == Kind.Word && !NotAliases.Contains(token.Text));
 
@@ -241,14 +226,6 @@ internal static class PgCatalogResultTypes
         Kind.Sym => false,
         _ => true,
     };
-
-    private static string ImplicitName(List<Tok> expression)
-    {
-        if (expression.Count == 0) return UnnamedColumn;
-        var last = expression[^1];
-        if (last.Kind is Kind.Word or Kind.Quoted) return last.Text;
-        return expression.Count == 2 && expression[0].Kind == Kind.Word && last.Kind == Kind.Group ? expression[0].Text : UnnamedColumn;
-    }
 
     private static int TypeOf(List<Tok> expression, Scope scope, PgCatalogModel model)
     {
@@ -650,6 +627,29 @@ internal static class PgCatalogResultTypes
 
             var (expression, alias) = SplitAlias(item);
             return [(alias ?? ImplicitName(expression), TypeOf(expression, scope, model))];
+        }
+
+        private static (List<Tok> Expression, string? Alias) SplitAlias(List<Tok> item)
+        {
+            if (item.Count >= 3 && IsWord(item[^2], As))
+            {
+                return (item[..^2], item[^1].Text);
+            }
+
+            if (item.Count >= 2 && IsAliasName(item[^1]) && IsAliasable(item[^2]))
+            {
+                return (item[..^1], item[^1].Text);
+            }
+
+            return (item, null);
+        }
+
+        private static string ImplicitName(List<Tok> expression)
+        {
+            if (expression.Count == 0) return UnnamedColumn;
+            var last = expression[^1];
+            if (last.Kind is Kind.Word or Kind.Quoted) return last.Text;
+            return expression.Count == 2 && expression[0].Kind == Kind.Word && last.Kind == Kind.Group ? expression[0].Text : UnnamedColumn;
         }
     }
 }
