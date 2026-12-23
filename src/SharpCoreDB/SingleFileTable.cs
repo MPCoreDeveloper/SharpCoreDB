@@ -4154,6 +4154,13 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             return element.GetDouble();
         }
 
+        // A DECIMAL column keeps its exact value: JSON holds the decimal's own digits, and reading them as a double
+        // brought 9.99 back as 9.990000000000000213 (a Double) after a reopen, and 7 as an Int32.
+        if (columnType == DataType.Decimal && element.TryGetDecimal(out var decimalValue))
+        {
+            return TypeConverter.NormalizeDecimal(decimalValue);
+        }
+
         if (element.TryGetInt32(out var intValue))
         {
             return intValue;

@@ -1905,6 +1905,11 @@ public partial class Table
                         coercedValue = (int)doubleInt;
                         return true;
                     }
+                    if (value is decimal decimalInt && decimalInt >= int.MinValue && decimalInt <= int.MaxValue && decimalInt == decimal.Truncate(decimalInt))
+                    {
+                        coercedValue = (int)decimalInt;
+                        return true;
+                    }
                     break;
                     
                 case DataType.Long:
@@ -1916,6 +1921,11 @@ public partial class Table
                     if (value is int intLong)
                     {
                         coercedValue = (long)intLong;
+                        return true;
+                    }
+                    if (value is decimal decimalLong && decimalLong >= long.MinValue && decimalLong <= long.MaxValue && decimalLong == decimal.Truncate(decimalLong))
+                    {
+                        coercedValue = (long)decimalLong;
                         return true;
                     }
                     break;
@@ -1939,7 +1949,9 @@ public partial class Table
                     break;
 
                 case DataType.Real:
-                    if (value is string strReal && double.TryParse(strReal, out var doubleVal))
+                    // The invariant culture, as the DECIMAL branch reads: the current culture read '1.5' as 15 where ',' is
+                    // the decimal separator.
+                    if (value is string strReal && double.TryParse(strReal, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var doubleVal))
                     {
                         coercedValue = doubleVal;
                         return true;
@@ -1957,6 +1969,13 @@ public partial class Table
                     if (value is long longReal)
                     {
                         coercedValue = (double)longReal;
+                        return true;
+                    }
+                    if (value is decimal decimalReal)
+                    {
+                        // A DECIMAL value written to a REAL column (CTAS, INSERT … SELECT, a decimal parameter) was refused
+                        // with "Type mismatch … expected Real, got Decimal".
+                        coercedValue = (double)decimalReal;
                         return true;
                     }
                     break;

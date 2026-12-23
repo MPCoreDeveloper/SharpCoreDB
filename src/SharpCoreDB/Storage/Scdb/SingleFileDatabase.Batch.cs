@@ -289,7 +289,7 @@ internal static class SingleFileDatabaseBatchExtension
 
             var tableName = afterInto[..tableNameEnd].Trim();
             if (!database.Tables.TryGetValue(tableName, out var table) ||
-                SharpCoreDB.Services.GeneratedColumnWrites.HasGeneratedColumns(table))
+                SharpCoreDB.Services.GeneratedColumnWrites.HasWriteRestrictedColumns(table))
             {
                 // A generated column: the statement path checks the column list and leaves it out of an implicit one.
                 return null;
@@ -536,7 +536,7 @@ internal static class SingleFileDatabaseBatchExtension
             // Extract table name (between UPDATE and SET)
             var tableName = sql[(updateIdx + 6)..setIdx].Trim();
             if (!database.Tables.TryGetValue(tableName, out var table) ||
-                SharpCoreDB.Services.GeneratedColumnWrites.HasGeneratedColumns(table))
+                SharpCoreDB.Services.GeneratedColumnWrites.HasWriteRestrictedColumns(table))
             {
                 // A generated column: the statement path refuses a SET of it and recomputes it from the new row.
                 return null;

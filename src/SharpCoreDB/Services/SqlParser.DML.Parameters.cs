@@ -124,7 +124,7 @@ public partial class SqlParser
 
         // A table with a generated column keeps the bound path: its column list is checked there, and its implicit
         // column list (without one) leaves the generated columns out (SqlParser.GeneratedColumns).
-        if (GeneratedColumnWrites.HasGeneratedColumns(table))
+        if (GeneratedColumnWrites.HasWriteRestrictedColumns(table))
             return false;
 
         bool skipInternalRowId = node.Columns.Count == 0;
@@ -217,7 +217,7 @@ public partial class SqlParser
             return false;
 
         // A table with a generated column keeps the bound path, which refuses a SET of a generated column.
-        if (GeneratedColumnWrites.HasGeneratedColumns(table))
+        if (GeneratedColumnWrites.HasWriteRestrictedColumns(table))
             return false;
 
         var updates = new Dictionary<string, object>(node.Assignments.Count, StringComparer.OrdinalIgnoreCase);

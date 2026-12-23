@@ -47,7 +47,7 @@ public sealed class ComputedColumnSyncTests : IDisposable
         table.PrimaryKeys.Add("id");
         var names = new SharpCoreDBObjectNames(table);
 
-        names.InsertCommand.Should().Be("INSERT OR REPLACE INTO [items] ([id], [qty]) VALUES (@id, @qty)");
+        names.InsertCommand.Should().Be("INSERT OR REPLACE INTO [items] ([id], [qty]) OVERRIDING SYSTEM VALUE VALUES (@id, @qty)");
         names.UpdateCommand.Should().Be("UPDATE [items] SET [qty] = @qty WHERE [id] = @id");
         names.SelectRowCommand.Should().Contain("[total]");
     }

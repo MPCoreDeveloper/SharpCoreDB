@@ -8,6 +8,8 @@ namespace SharpCoreDB.Services;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
+using SharpCoreDB.DataStructures;
 using SharpCoreDB.Interfaces;
 
 /// <summary>
@@ -21,6 +23,11 @@ using SharpCoreDB.Interfaces;
 /// the engine copies whole rows internally (ALTER TABLE rewrites, renames, reloads, migrations), and those copies
 /// recompute the value as before.
 /// </para>
+/// <para>
+/// An identity column declared <c>GENERATED ALWAYS AS IDENTITY</c> follows PostgreSQL's rule, the only one there is
+/// (SQLite has no identity columns): an INSERT may not give it a value unless it says <c>OVERRIDING SYSTEM VALUE</c>,
+/// and an UPDATE may only set it to <c>DEFAULT</c>. A <c>BY DEFAULT</c> identity column takes any value.
+/// </para>
 /// </summary>
 internal static class GeneratedColumnWrites
 {
@@ -32,6 +39,117 @@ internal static class GeneratedColumnWrites
     /// <returns><see langword="true"/> when a column is computed.</returns>
     internal static bool HasGeneratedColumns(ITable table) =>
         GeneratedColumnEvaluator.AnyGenerated(table.GeneratedColumnExpressions);
+
+    /// <summary>
+    /// Whether a statement that writes <paramref name="table"/> must go through the checked statement path: the table
+    /// has a computed column or a <c>GENERATED ALWAYS</c> identity column. The batch and parameter fast paths step
+    /// aside for such a table.
+    /// </summary>
+    /// <param name="table">The table.</param>
+    /// <returns><see langword="true"/> when a statement may not write every column.</returns>
+    internal static bool HasWriteRestrictedColumns(ITable table) => HasGeneratedColumns(table) || HasIdentityAlways(table);
+
+    /// <summary>Whether <paramref name="table"/> declares a <c>GENERATED ALWAYS AS IDENTITY</c> column.</summary>
+    /// <param name="table">The table.</param>
+    /// <returns><see langword="true"/> when one column is an always-generated identity.</returns>
+    internal static bool HasIdentityAlways(ITable table) =>
+        table.ColumnGenerationKinds.Exists(static kind => kind == ColumnGenerationKind.IdentityAlways);
+
+    /// <summary>Whether the column at <paramref name="ordinal"/> is declared <c>GENERATED ALWAYS AS IDENTITY</c>.</summary>
+    /// <param name="table">The table.</param>
+    /// <param name="ordinal">The column's position.</param>
+    /// <returns><see langword="true"/> for an always-generated identity column.</returns>
+    internal static bool IsIdentityAlways(ITable table, int ordinal) =>
+        ColumnGenerationKind.At(table.ColumnGenerationKinds, ordinal) == ColumnGenerationKind.IdentityAlways;
+
+    /// <summary>
+    /// Reads and removes an INSERT's <c>OVERRIDING SYSTEM VALUE</c> clause from the text after its column list.
+    /// <c>OVERRIDING USER VALUE</c> (PostgreSQL: ignore the values given for identity columns) is refused rather than
+    /// skipped: it was read past, so the given values were stored, the opposite of what it asks for.
+    /// </summary>
+    /// <param name="rest">The text after the table name and column list; the clause is removed from it.</param>
+    /// <returns><see langword="true"/> when the statement says <c>OVERRIDING SYSTEM VALUE</c>.</returns>
+    /// <exception cref="NotSupportedException">The statement says <c>OVERRIDING USER VALUE</c>.</exception>
+    internal static bool ReadOverridingSystemValue(ref string rest)
+    {
+        var match = OverridingClause.Match(rest);
+        if (!match.Success)
+        {
+            return false;
+        }
+
+        if (match.Groups[1].Value.Equals("USER", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new NotSupportedException("INSERT … OVERRIDING USER VALUE is not supported; leave the identity column out of the column list instead.");
+        }
+
+        rest = rest[match.Length..];
+        return true;
+    }
+
+    /// <summary>
+    /// Refuses an INSERT that gives a <c>GENERATED ALWAYS</c> identity column a value: a row's value at the column's
+    /// position, whether the column list names it or an INSERT without one reaches it. A NULL is not a value here: the
+    /// engine has no <c>DEFAULT</c> inside <c>VALUES</c>, so NULL is how a positional row asks for the generated key.
+    /// </summary>
+    /// <param name="table">The target table.</param>
+    /// <param name="columns">The columns the values go to, in order: the column list, or the implicit one.</param>
+    /// <param name="rows">Each row's values in column order: parsed values, or the literal text of a VALUES row.</param>
+    /// <exception cref="InvalidOperationException">A row gives an always-generated identity column a value.</exception>
+    internal static void ThrowIfInsertWritesIdentityAlways(
+        ITable table, IReadOnlyList<string> columns, IEnumerable<IReadOnlyList<object?>> rows)
+    {
+        var identities = new List<(int Position, string Name)>();
+        for (int i = 0; i < columns.Count; i++)
+        {
+            int ordinal = table.Columns.FindIndex(c => c.Equals(columns[i], StringComparison.OrdinalIgnoreCase));
+            if (IsIdentityAlways(table, ordinal))
+            {
+                identities.Add((i, table.Columns[ordinal]));
+            }
+        }
+
+        if (identities.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var row in rows)
+        {
+            foreach (var (position, name) in identities)
+            {
+                if (position < row.Count && !IsNullValue(row[position]))
+                {
+                    throw new InvalidOperationException(IdentityInsertRefusal(name));
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// The declared name of the <c>GENERATED ALWAYS</c> identity column <paramref name="column"/> names, or
+    /// <see langword="null"/>.
+    /// </summary>
+    /// <param name="table">The table.</param>
+    /// <param name="column">The column as the statement spells it.</param>
+    /// <returns>The declared column name, or <see langword="null"/>.</returns>
+    internal static string? IdentityAlwaysColumnNamed(ITable table, string column)
+    {
+        int ordinal = OrdinalNamed(table, column);
+        return IsIdentityAlways(table, ordinal) ? table.Columns[ordinal] : null;
+    }
+
+    /// <summary>PostgreSQL's message for an INSERT that gives a <c>GENERATED ALWAYS</c> identity column a value.</summary>
+    /// <param name="column">The column's declared name.</param>
+    /// <returns>The message.</returns>
+    internal static string IdentityInsertRefusal(string column) =>
+        $"cannot insert a non-DEFAULT value into column \"{column}\": it is an identity column defined as GENERATED ALWAYS (use OVERRIDING SYSTEM VALUE to override)";
+
+    /// <summary>PostgreSQL's message for an UPDATE that assigns a <c>GENERATED ALWAYS</c> identity column.</summary>
+    /// <param name="column">The column's declared name.</param>
+    /// <returns>The message.</returns>
+    internal static string IdentityUpdateRefusal(string column) =>
+        $"column \"{column}\" can only be updated to DEFAULT: it is an identity column defined as GENERATED ALWAYS";
 
     /// <summary>Whether the column at <paramref name="ordinal"/> is a computed generated column.</summary>
     /// <param name="table">The table.</param>
@@ -52,6 +170,13 @@ internal static class GeneratedColumnWrites
     /// <returns>The declared column name, or <see langword="null"/>.</returns>
     internal static string? GeneratedColumnNamed(ITable table, string column)
     {
+        int ordinal = OrdinalNamed(table, column);
+        return IsGenerated(table, ordinal) ? table.Columns[ordinal] : null;
+    }
+
+    /// <summary>The position of the column <paramref name="column"/> names (case-insensitively, quotes and a qualifier removed), or -1.</summary>
+    private static int OrdinalNamed(ITable table, string column)
+    {
         var name = SqlIdentifierScanner.IdentifierText(column.Trim().AsSpan());
         int dot = name.LastIndexOf('.');
         if (dot >= 0 && table.Columns.FindIndex(c => c.Equals(name, StringComparison.OrdinalIgnoreCase)) < 0)
@@ -59,8 +184,7 @@ internal static class GeneratedColumnWrites
             name = SqlIdentifierScanner.IdentifierText(name[(dot + 1)..].AsSpan());
         }
 
-        int ordinal = table.Columns.FindIndex(c => c.Equals(name, StringComparison.OrdinalIgnoreCase));
-        return IsGenerated(table, ordinal) ? table.Columns[ordinal] : null;
+        return table.Columns.FindIndex(c => c.Equals(name, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -103,18 +227,22 @@ internal static class GeneratedColumnWrites
     internal static void ThrowIfUpdateSetsGenerated(
         ITable table, IEnumerable<KeyValuePair<string, string>> assignments, SqlDialectKind dialect)
     {
-        if (!HasGeneratedColumns(table))
+        if (!HasWriteRestrictedColumns(table))
         {
             return;
         }
 
-        var generated = assignments
-            .Where(static assignment => !IsDefaultKeyword(assignment.Value))
-            .Select(assignment => GeneratedColumnNamed(table, assignment.Key))
-            .FirstOrDefault(static name => name is not null);
-        if (generated is not null)
+        foreach (var column in assignments.Where(static assignment => !IsDefaultKeyword(assignment.Value)).Select(static assignment => assignment.Key))
         {
-            throw new InvalidOperationException(UpdateRefusal(generated, dialect));
+            if (GeneratedColumnNamed(table, column) is { } generated)
+            {
+                throw new InvalidOperationException(UpdateRefusal(generated, dialect));
+            }
+
+            if (IdentityAlwaysColumnNamed(table, column) is { } identity)
+            {
+                throw new InvalidOperationException(IdentityUpdateRefusal(identity));
+            }
         }
     }
 
@@ -128,7 +256,7 @@ internal static class GeneratedColumnWrites
     /// <exception cref="InvalidOperationException">An assigned column is generated.</exception>
     internal static void ThrowIfUpdateSetsGenerated(ITable table, string setList, SqlDialectKind dialect)
     {
-        if (!HasGeneratedColumns(table))
+        if (!HasWriteRestrictedColumns(table))
         {
             return;
         }
@@ -169,6 +297,12 @@ internal static class GeneratedColumnWrites
     internal static string UpdateRefusal(string column, SqlDialectKind dialect) => dialect == SqlDialectKind.Postgres
         ? $"column \"{column}\" can only be updated to DEFAULT"
         : $"cannot UPDATE generated column \"{column}\"";
+
+    private static readonly Regex OverridingClause = new(
+        @"^\s*OVERRIDING\s+(SYSTEM|USER)\s+VALUE\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
+    private static bool IsNullValue(object? value) =>
+        value is null or DBNull || (value is string text && text.Trim().Equals("NULL", StringComparison.OrdinalIgnoreCase));
 
     private static bool IsDefaultKeyword(string? value) =>
         value is not null && value.Trim().TrimEnd(';').Trim().Equals(DefaultKeyword, StringComparison.OrdinalIgnoreCase);
