@@ -352,6 +352,25 @@ statement that writes, `SELECT … FOR UPDATE` included, is then refused with SQ
   JSON document in PostgreSQL's plan shape (`Node Type`, `Relation Name`, `Filter`, `Sort Key`, `Plans`).
   `ANALYZE` and the YAML and XML formats are refused (0A000).
 
+## Sequences in the catalog
+
+The engine's sequences (`CREATE SEQUENCE`, read through `IMetadataProvider.GetSequences()`) are answered as
+PostgreSQL reports them, so a tool that lists sequences finds them:
+
+- `pg_class`: one row per sequence, `relkind = 'S'`, `relname` the name without its schema, `relnamespace` the OID of
+  its schema's `pg_namespace` row, `relnatts = 3`, `reltuples = 1`. The OID is stable: it is derived from the name.
+- `pg_namespace` lists `public`, `pg_catalog`, `information_schema`, then every schema the database reports and every
+  schema a sequence names (`CREATE SEQUENCE audit.s` without `CREATE SCHEMA audit` still has its row).
+- `pg_sequence`: `seqrelid` (the `pg_class` OID), `seqtypid = 20` (`int8`), `seqstart`, `seqincrement`, `seqmin`,
+  `seqmax`, `seqcache = 1`, `seqcycle = false`.
+- `pg_sequences`: `schemaname`, `sequencename`, `sequenceowner`, `data_type = 'bigint'`, `start_value`, `min_value`,
+  `max_value`, `increment_by`, `cycle`, `cache_size`, and `last_value` — NULL until the first `NEXT VALUE FOR`.
+- The engine has no `MINVALUE`, `MAXVALUE`, `CACHE` or `CYCLE`: the bounds are PostgreSQL's defaults for the
+  direction (1 to 9223372036854775807 ascending, -9223372036854775808 to -1 descending), widened to take in a start
+  value outside them.
+- Identity and serial columns are not backed by a sequence, so `pg_depend` has no ownership link for them and
+  `pg_get_serial_sequence` answers NULL.
+
 ---
 
 ## SharpCoreDB Extensions

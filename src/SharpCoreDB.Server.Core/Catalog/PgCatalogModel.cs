@@ -21,6 +21,12 @@ internal sealed class PgCatalogModel
     public const string PublicNamespace = "2200";
     public const string OwnerOid = "10";
 
+    private static readonly string[] PgSequencesColumns =
+    [
+        "schemaname", "sequencename", "sequenceowner", "data_type", "start_value", "min_value", "max_value", "increment_by",
+        "cycle", "cache_size", "last_value",
+    ];
+
     private readonly Dictionary<string, PgCatalogTable> _tables = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _defs = new(StringComparer.Ordinal);
     public IReadOnlyDictionary<string, PgCatalogTable> Tables => _tables;
@@ -65,12 +71,8 @@ internal sealed class PgCatalogModel
         var hasIndex = indexes.Select(static i => i.Table).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var hasTrigger = triggers.Select(static r => r["table"]?.ToString() ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        m.Add("pg_namespace", ["oid", "nspname", "nspowner", "nspacl"],
-        [
-            R(("oid", PublicNamespace), ("nspname", "public"), ("nspowner", OwnerOid), ("nspacl", null)),
-            R(("oid", "11"), ("nspname", "pg_catalog"), ("nspowner", OwnerOid), ("nspacl", null)),
-            R(("oid", "12387"), ("nspname", "information_schema"), ("nspowner", OwnerOid), ("nspacl", null)),
-        ]);
+        var sequences = meta?.GetSequences() ?? [];
+        var namespaceOids = m.AddNamespaces(meta, sequences);
         m.Add("pg_roles", PgCatalogService.PgRolesColumns,
         [
             R(("oid", OwnerOid), ("rolname", userName), ("rolsuper", true), ("rolinherit", true), ("rolcreaterole", true),
@@ -117,6 +119,7 @@ internal sealed class PgCatalogModel
             classRows.Add(ClassRow(indexOids[idx.Table + "." + idx.Name], idx.Name, "i", idx.Columns.Count, false, false, false));
         }
 
+        classRows.AddRange(m.AddSequences(sequences, namespaceOids, userName));
         m.Add("pg_class", PgCatalogService.PgClassColumns, classRows);
         var attrs = new List<Dictionary<string, object?>>();
         var attrDefs = new List<Dictionary<string, object?>>();
@@ -256,8 +259,6 @@ internal sealed class PgCatalogModel
         m.Add("pg_depend", PgCatalogService.PgDependColumns, deps);
         m.Add("pg_description", PgCatalogService.PgDescriptionColumns, []);
         m.Add("pg_stat_user_tables", PgCatalogService.PgStatUserTablesColumns, []);
-        m.Add("pg_sequence", PgCatalogService.PgSequenceColumns, []);
-        m.Add("pg_sequences", ["schemaname", "sequencename", "sequenceowner", "data_type", "start_value", "min_value", "max_value", "increment_by", "cycle", "cache_size", "last_value"], []);
         m.Add("pg_enum", ["oid", "enumtypid", "enumsortorder", "enumlabel"], []);
         m.Add("pg_settings", ["name", "setting", "unit", "category", "short_desc", "context", "vartype", "source", "boot_val", "reset_val"], []);
         return m;
@@ -265,6 +266,69 @@ internal sealed class PgCatalogModel
 
     private void Add(string name, string[] columns, List<Dictionary<string, object?>> rows) =>
         _tables[name] = new PgCatalogTable { Columns = [.. columns], Rows = rows };
+
+    /// <summary>
+    /// Adds <c>pg_namespace</c>: the three built-in schemas with PostgreSQL's own OIDs, then every schema the database
+    /// reports (<see cref="IMetadataProvider.GetSchemas"/>: created, or implied by a table or view name) and every schema
+    /// a sequence names, with a stable OID derived from the name, so a sequence in a created schema joins to its row.
+    /// </summary>
+    /// <returns>The namespace OID of each schema, by name.</returns>
+    private Dictionary<string, string> AddNamespaces(IMetadataProvider? meta, IReadOnlyList<SequenceInfo> sequences)
+    {
+        var oids = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["public"] = PublicNamespace,
+            ["pg_catalog"] = "11",
+            ["information_schema"] = "12387",
+        };
+
+        var declared = (meta?.GetSchemas() ?? []).Concat(sequences.Select(static s => s.Schema));
+        foreach (var schema in declared.Where(static s => s.Length > 0))
+        {
+            oids.TryAdd(schema, Oid("namespace", schema));
+        }
+
+        Add("pg_namespace", ["oid", "nspname", "nspowner", "nspacl"],
+            [.. oids.Select(static n => R(("oid", n.Value), ("nspname", n.Key), ("nspowner", OwnerOid), ("nspacl", null)))]);
+        return oids;
+    }
+
+    /// <summary>
+    /// Adds <c>pg_sequence</c> and the <c>pg_sequences</c> view from the engine's sequences, and returns their
+    /// <c>pg_class</c> rows (relkind <c>S</c>). The engine stores only <c>START WITH</c>, <c>INCREMENT BY</c> and the
+    /// value last handed out: a sequence is a <c>bigint</c> that neither caches nor cycles, so the bounds are
+    /// PostgreSQL's defaults for its direction (1 .. int8 max ascending, int8 min .. -1 descending), widened to take in
+    /// a start value outside them, because the engine does not refuse one.
+    /// </summary>
+    private List<Dictionary<string, object?>> AddSequences(
+        IReadOnlyList<SequenceInfo> sequences, Dictionary<string, string> namespaceOids, string owner)
+    {
+        var classRows = new List<Dictionary<string, object?>>(sequences.Count);
+        var sequenceRows = new List<Dictionary<string, object?>>(sequences.Count);
+        var viewRows = new List<Dictionary<string, object?>>(sequences.Count);
+        foreach (var s in sequences)
+        {
+            string oid = Oid("sequence", s.Name);
+            var (min, max) = SequenceBounds(s);
+            var row = ClassRow(oid, s.LocalName, "S", 3, false, false, true);
+            row["relnamespace"] = namespaceOids.GetValueOrDefault(s.Schema, PublicNamespace);
+            row["reltuples"] = 1;
+            classRows.Add(row);
+            sequenceRows.Add(R(("seqrelid", oid), ("seqtypid", "20"), ("seqstart", s.StartWith), ("seqincrement", s.IncrementBy),
+                ("seqmax", max), ("seqmin", min), ("seqcache", 1L), ("seqcycle", false)));
+            viewRows.Add(R(("schemaname", s.Schema), ("sequencename", s.LocalName), ("sequenceowner", owner), ("data_type", "bigint"),
+                ("start_value", s.StartWith), ("min_value", min), ("max_value", max), ("increment_by", s.IncrementBy),
+                ("cycle", false), ("cache_size", 1L), ("last_value", s.CurrentValue)));
+        }
+
+        Add("pg_sequence", PgCatalogService.PgSequenceColumns, sequenceRows);
+        Add("pg_sequences", PgSequencesColumns, viewRows);
+        return classRows;
+    }
+
+    private static (long Min, long Max) SequenceBounds(SequenceInfo s) => s.IncrementBy < 0
+        ? (long.MinValue, Math.Max(-1L, s.StartWith))
+        : (Math.Min(1L, s.StartWith), long.MaxValue);
 
     private static Dictionary<string, object?> R(params (string Key, object? Value)[] values)
     {
