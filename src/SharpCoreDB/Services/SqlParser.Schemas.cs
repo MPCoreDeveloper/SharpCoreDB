@@ -94,29 +94,18 @@ public partial class SqlParser
         }
 
         var name = UnquoteIdentifier(tokens[index++]);
-        bool cascade = false;
-        while (index < tokens.Count)
-        {
-            var word = tokens[index++].ToUpperInvariant();
-            if (word == "CASCADE")
-            {
-                cascade = true;
-            }
-            else if (word != "RESTRICT")
-            {
-                throw new InvalidOperationException(
-                    $"Unsupported DROP SCHEMA option: {word} (supported: IF EXISTS, CASCADE, RESTRICT).");
-            }
-        }
+        bool cascade = ReadDropSchemaCascade(tokens, index);
 
         if (BuiltInSchemas.Contains(name, StringComparer.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException($"Schema '{name}' is built in and cannot be dropped.");
         }
 
+        // A schema only a table name implies (CREATE TABLE s.x without CREATE SCHEMA s) exists too (issue #874).
+        bool implied = GetImpliedSchemas().Contains(name, StringComparer.OrdinalIgnoreCase);
         lock (_schemaLock)
         {
-            if (!_schemas.Contains(name))
+            if (!_schemas.Contains(name) && !implied)
             {
                 if (ifExists)
                 {
@@ -150,6 +139,29 @@ public partial class SqlParser
         }
     }
 
+    /// <summary>Reads the <c>CASCADE</c> / <c>RESTRICT</c> options after the schema name of a DROP SCHEMA.</summary>
+    /// <param name="tokens">The statement tokens.</param>
+    /// <param name="index">The index of the first option.</param>
+    /// <returns><see langword="true"/> when <c>CASCADE</c> was given.</returns>
+    private static bool ReadDropSchemaCascade(List<string> tokens, int index)
+    {
+        bool cascade = false;
+        foreach (var word in tokens.Skip(index).Select(static token => token.ToUpperInvariant()))
+        {
+            if (word == "CASCADE")
+            {
+                cascade = true;
+            }
+            else if (word != "RESTRICT")
+            {
+                throw new InvalidOperationException(
+                    $"Unsupported DROP SCHEMA option: {word} (supported: IF EXISTS, CASCADE, RESTRICT).");
+            }
+        }
+
+        return cascade;
+    }
+
     /// <summary>Gets the created schema names, ordered by name, for the catalog capture.</summary>
     /// <returns>The created schemas (the built-in ones are implicit and not listed).</returns>
     internal IReadOnlyList<string> GetRegisteredSchemas()
@@ -159,6 +171,33 @@ public partial class SqlParser
             return [.. _schemas.OrderBy(static name => name, StringComparer.OrdinalIgnoreCase)];
         }
     }
+
+    /// <summary>
+    /// Gets every schema the database exposes (issue #874): the built-in ones first, then the created ones and the
+    /// ones only a table or view name implies (<c>CREATE TABLE newschema.t2</c> without <c>CREATE SCHEMA</c>), ordered
+    /// by name. <c>information_schema.schemata</c> and <c>IMetadataProvider.GetSchemas</c> both answer this list.
+    /// </summary>
+    /// <returns>The schema names.</returns>
+    internal IReadOnlyList<string> GetSchemaNames()
+    {
+        List<string> names = [.. BuiltInSchemas];
+        names.AddRange(GetRegisteredSchemas().Concat(GetImpliedSchemas())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(name => !BuiltInSchemas.Contains(name, StringComparer.OrdinalIgnoreCase))
+            .OrderBy(static name => name, StringComparer.OrdinalIgnoreCase));
+        return names;
+    }
+
+    /// <summary>
+    /// The schemas named by the prefix of a table or view name. A schema-qualified table can be created without
+    /// <c>CREATE SCHEMA</c>; its schema exists for as long as one of its objects does, so it is listed, can be
+    /// dropped with <c>CASCADE</c>, and is reported the same way after a reopen without a catalog change.
+    /// </summary>
+    private List<string> GetImpliedSchemas() =>
+        [.. tables.Keys.Concat(GetViewNames())
+            .Select(DataStructures.QualifiedName.ExplicitSchema)
+            .OfType<string>()
+            .Distinct(StringComparer.OrdinalIgnoreCase)];
 
     /// <summary>Re-registers a schema from persisted catalog metadata (restore, not DDL).</summary>
     /// <param name="name">Schema name.</param>
@@ -178,7 +217,12 @@ public partial class SqlParser
     {
         lock (_schemaLock)
         {
-            return BuiltInSchemas.Contains(name, StringComparer.OrdinalIgnoreCase) || _schemas.Contains(name);
+            if (BuiltInSchemas.Contains(name, StringComparer.OrdinalIgnoreCase) || _schemas.Contains(name))
+            {
+                return true;
+            }
         }
+
+        return GetImpliedSchemas().Contains(name, StringComparer.OrdinalIgnoreCase);
     }
 }

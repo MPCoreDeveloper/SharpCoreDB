@@ -61,11 +61,27 @@ public sealed class DatabaseCatalogDto
     public Dictionary<string, List<string?>>? TableCheckNames { get; set; }
 
     /// <summary>
+    /// Gets or sets the declared names of each table's PRIMARY KEY, UNIQUE and FOREIGN KEY constraints, keyed by table
+    /// name and then by constraint (<c>PRIMARY_KEY</c>, <c>UNIQUE:a,b</c>, <c>FOREIGN_KEY:a,b</c>) — issue #874. Only
+    /// single-file storage needs this (its table directory has no slot for a name); a table without an entry reports
+    /// the deterministic names, which is what a file written before this change does.
+    /// </summary>
+    public Dictionary<string, Dictionary<string, string>>? TableConstraintNames { get; set; }
+
+    /// <summary>
     /// Gets or sets the computed-column expressions per table, keyed by table name and parallel to the table's columns
     /// (a <see langword="null"/> entry is a plain column) — the <c>GENERATED ALWAYS AS (expr)</c> expressions of
     /// single-file storage, which the table directory has no slot for.
     /// </summary>
     public Dictionary<string, List<string?>>? TableGeneratedColumns { get; set; }
+
+    /// <summary>
+    /// Gets or sets the per-column generation kinds per table, keyed by table name and parallel to the table's columns
+    /// (issue #874): <c>STORED</c>/<c>VIRTUAL</c> for a computed column that declares its storage,
+    /// <c>IDENTITY ALWAYS</c>/<c>IDENTITY BY DEFAULT</c> for an identity column, <see langword="null"/> otherwise. A
+    /// catalog written before this entry existed has none, and its columns read as "nothing recorded".
+    /// </summary>
+    public Dictionary<string, List<string?>>? TableColumnGenerationKinds { get; set; }
 
     /// <summary>
     /// Gets or sets the declared index definitions per table, keyed by table name. Single-file storage has no place for

@@ -290,6 +290,18 @@ public class ColumnDefinition
     public string? GeneratedExpression { get; set; }
 
     /// <summary>
+    /// Gets or sets the column's generation kind (issue #874): <c>IDENTITY ALWAYS</c> / <c>IDENTITY BY DEFAULT</c> for an
+    /// identity column, <c>STORED</c> / <c>VIRTUAL</c> for a computed column that declares its storage, or null.
+    /// </summary>
+    public string? GenerationKind { get; set; }
+
+    /// <summary>Gets or sets the identity/auto-increment seed (<c>START WITH</c>; 1 when not declared).</summary>
+    public long AutoIncrementSeed { get; set; } = 1;
+
+    /// <summary>Gets or sets the identity/auto-increment step (<c>INCREMENT BY</c>; 1 when not declared).</summary>
+    public long AutoIncrementStep { get; set; } = 1;
+
+    /// <summary>
     /// Gets or sets the vector dimensions for VECTOR(N) columns.
     /// Null for non-vector columns.
     /// </summary>

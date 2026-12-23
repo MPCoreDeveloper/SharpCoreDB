@@ -80,6 +80,9 @@ public partial class Database : IMetadataProvider
     }
 
     /// <inheritdoc />
+    public IReadOnlyList<string> GetSchemas() => GetSharedSqlParser().GetSchemaNames();
+
+    /// <inheritdoc />
     public IReadOnlyList<ViewInfo> GetViews()
     {
         List<ViewInfo> views = [];
@@ -121,6 +124,14 @@ public partial class Database : IMetadataProvider
     /// <returns>One record per procedure, ordered by name; empty when the database declares none.</returns>
     public IReadOnlyList<ProcedureInfo> GetProcedures() =>
         MetadataProjection.DescribeProcedures(GetSharedSqlParser().GetRegisteredProcedures());
+
+    /// <summary>
+    /// Gets the sequences of this database (issue #874) — the registry the catalogue persists, so a reopened database
+    /// reports them with their current values.
+    /// </summary>
+    /// <returns>One record per sequence, ordered by name; empty when the database declares none.</returns>
+    public IReadOnlyList<SequenceInfo> GetSequences() =>
+        MetadataProjection.DescribeSequences(GetSharedSqlParser().GetRegisteredSequences());
 
     private IReadOnlyList<ColumnInfo> ResolveBaseColumns(string tableName) =>
         tables.TryGetValue(tableName, out var baseTable)
@@ -164,8 +175,13 @@ public partial class Database : IMetadataProvider
 
         var info = MetadataProjection.DescribeTable(tableName, table);
         var columns = MetadataProjection.DescribeColumns(tableName, table, includeHidden: false);
-        return TableConstraints.Read(info, columns, table, GetTables());
+        return TableConstraints.Read(info, columns, table, GetTables(), LookupTable);
     }
+
+    /// <summary>Resolves a live table by name, so a foreign key reports the declared name of the key it references.</summary>
+    /// <param name="name">The table name.</param>
+    /// <returns>The table, or <see langword="null"/>.</returns>
+    private ITable? LookupTable(string name) => tables.TryGetValue(name, out var found) ? found : null;
 
     /// <summary>
     /// Gets a <c>CREATE TABLE</c> statement that recreates the table from metadata (issue #574), so a schema tool can
@@ -184,7 +200,7 @@ public partial class Database : IMetadataProvider
 
         var info = MetadataProjection.DescribeTable(tableName, table);
         var columns = MetadataProjection.DescribeColumns(tableName, table, includeHidden: false);
-        var constraints = TableConstraints.Read(info, columns, table, GetTables());
+        var constraints = TableConstraints.Read(info, columns, table, GetTables(), LookupTable);
         return TableDdlGenerator.CreateTable(info, columns, constraints);
     }
 

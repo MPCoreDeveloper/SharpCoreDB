@@ -67,11 +67,15 @@ Regression coverage: `DeclaredTypeAffinityTests` (the affinity and extraction ta
 | `ALTER TABLE t ADD [COLUMN] c TYPE [constraints]` | appends the column. The constraints the DDL reads are `NOT NULL`, `UNIQUE`, `AUTO`, `PRIMARY KEY`, `COLLATE …` and `DEFAULT …`; existing rows take the declared default (NULL when there is none). Adding a `NOT NULL` column **without** a default to a table that already holds rows is rejected, as SQLite rejects it. |
 | `ALTER TABLE t DROP [COLUMN] c` | removes the column and its value from every row. A primary-key column cannot be dropped. |
 | `ALTER TABLE t RENAME COLUMN a TO b` | renames the column wherever it is referenced (rows, unique constraints, foreign keys). |
-| `ALTER TABLE t RENAME TO u` | renames the table. On single-file storage the name-keyed blocks move with it and the old name's blocks are removed. |
+| `ALTER TABLE t RENAME TO u` | renames the table. An unqualified `u` keeps the table in its schema (`sales.orders RENAME TO orders2` is `sales.orders2`, as in PostgreSQL); a qualified one is taken as written. On single-file storage the name-keyed blocks move with it and the old name's blocks are removed. |
 | `ALTER TABLE t ALTER [COLUMN] c SET DEFAULT value` | sets the column's default — a quoted or numeric constant, a folded constant, or an evaluated `CURRENT_TIMESTAMP`-family expression; `NULL` clears it. Rows already stored keep their values. |
 | `ALTER TABLE t ALTER [COLUMN] c DROP DEFAULT` | removes the column's default; later inserts that omit the column store `NULL`. |
 | `ALTER TABLE t ADD [CONSTRAINT name] CHECK (expr)` | adds a table-level CHECK. The rows already stored are validated first: a row that violates the expression refuses the statement, and the constraint is not added. A declared name is kept (and persisted) for a later `DROP CONSTRAINT`. |
-| `ALTER TABLE t DROP CONSTRAINT [IF EXISTS] name` | removes a named table-level CHECK — one declared in `CREATE TABLE … CONSTRAINT name CHECK (…)`, added by `ALTER TABLE`, or named by its deterministic `CHECK:table:n` scheme. Without `IF EXISTS` an unknown name is an error. |
+| `ALTER TABLE t DROP CONSTRAINT [IF EXISTS] name` | removes a named table-level CHECK — one declared in `CREATE TABLE … CONSTRAINT name CHECK (…)`, added by `ALTER TABLE`, or named by its deterministic `CHECK:table:n` scheme. Without `IF EXISTS` an unknown name is an error; the name of a declared UNIQUE, PRIMARY KEY or FOREIGN KEY constraint is refused with a message saying only CHECK constraints can be dropped. `ADD CONSTRAINT` accepts CHECK only; any other table constraint is refused on both layouts. |
+
+`ADD`/`DROP`/`RENAME COLUMN`, `ADD`/`DROP CONSTRAINT` and `RENAME TO` keep the recorded `CREATE TABLE` text (`sqlite_master.sql`) in step, schema-qualified tables
+(`ALTER TABLE sales.orders …`) included: `ADD CONSTRAINT` writes the constraint after the last definition and
+`DROP CONSTRAINT` takes it out with its comma (issue #874).
 
 Both storage layouts persist these. Directory storage rewrites the table's metadata; single-file storage flushes
 the rows in the new shape (the fixed-width record layout is positional, so an ADD/DROP re-serializes every record),
@@ -183,6 +187,19 @@ DROP SCHEMA sales CASCADE;
 `CREATE SCHEMA [IF NOT EXISTS] name [AUTHORIZATION owner]` registers a schema; `DROP SCHEMA [IF EXISTS] name
 [CASCADE|RESTRICT]` removes it — `RESTRICT` (and the default) refuses while the schema has tables, `CASCADE` drops
 them first. A schema is the namespace prefix of the table name: `s1.t` is a table in schema `s1` and works in
-`CREATE TABLE`, `INSERT`, `SELECT`, `UPDATE`, `DELETE`, `DROP TABLE`, `information_schema.tables` (which reports
-`table_schema` and bare `table_name`) and `information_schema.schemata` (which lists the created schemas beside
-`public`, `information_schema` and `pg_catalog`). The registry persists with the catalog on both storage layouts.
+`CREATE TABLE`, `INSERT`, `SELECT`, `UPDATE`, `DELETE` and `DROP TABLE`. The registry persists with the catalog on
+both storage layouts.
+
+Every metadata surface splits the name the same way: `sales.orders` is schema `sales`, table `orders`, and an
+unqualified name is in schema `public`. That holds for `information_schema.tables`, `columns`, `views`, `indexes`,
+`triggers` and the constraint views (`table_schema`/`table_name`, `constraint_schema`, `event_object_schema`), for
+`TableInfo.Schema`/`TableInfo.LocalName`, and for gRPC `TableSchema.schema_name`. `TableInfo.Name` stays the
+canonical identifier (`sales.orders`) that `GetColumns`, `GetConstraints` and SQL accept.
+
+A table can be created in a schema without `CREATE SCHEMA` (`CREATE TABLE newschema.t2 (…)`). That schema exists
+for as long as one of its tables or views does: `information_schema.schemata`, `IMetadataProvider.GetSchemas()` and
+gRPC `SchemaResponse.schemas` list it after `public`, `information_schema` and `pg_catalog`, and
+`DROP SCHEMA newschema CASCADE` drops it with its tables.
+
+Write a schema-qualified name as `sales.orders` or quote it whole (`"sales.orders"`); `"sales"."orders"` is not
+read as a schema and a table today.

@@ -330,6 +330,44 @@ internal sealed class SingleFileCatalog
         this._document.TableCheckNames[tableName] = list;
     }
 
+    /// <summary>
+    /// Gets the declared names of a table's PRIMARY KEY, UNIQUE and FOREIGN KEY constraints (issue #874).
+    /// </summary>
+    /// <param name="tableName">The table name.</param>
+    /// <returns>The names keyed by constraint; empty when the table declares none or was written before they were kept.</returns>
+    internal IReadOnlyDictionary<string, string> GetTableConstraintNames(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        return this._document.TableConstraintNames is { } names && names.TryGetValue(tableName, out var declared)
+            ? declared
+            : new Dictionary<string, string>();
+    }
+
+    /// <summary>Replaces the declared names of a table's PRIMARY KEY, UNIQUE and FOREIGN KEY constraints.</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="names">The names keyed by constraint; empty removes the entry.</param>
+    internal void SetTableConstraintNames(string tableName, IReadOnlyDictionary<string, string> names)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+        ArgumentNullException.ThrowIfNull(names);
+
+        if (names.Count == 0)
+        {
+            if (this._document.TableConstraintNames is { } existing &&
+                existing.Remove(tableName) &&
+                existing.Count == 0)
+            {
+                this._document.TableConstraintNames = null;
+            }
+
+            return;
+        }
+
+        this._document.TableConstraintNames ??= new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+        this._document.TableConstraintNames[tableName] = new Dictionary<string, string>(names, StringComparer.OrdinalIgnoreCase);
+    }
+
     /// <summary>Drops a table's entry, as <c>DROP TABLE</c> does.</summary>
     /// <param name="tableName">The table name.</param>
     internal void RemoveTable(string tableName)
@@ -346,9 +384,21 @@ internal sealed class SingleFileCatalog
             this._document.TableCheckNames = null;
         }
 
+        if (this._document.TableConstraintNames is { } constraintNames &&
+            constraintNames.Remove(tableName) &&
+            constraintNames.Count == 0)
+        {
+            this._document.TableConstraintNames = null;
+        }
+
         if (this._document.TableGeneratedColumns is { } generated && generated.Remove(tableName) && generated.Count == 0)
         {
             this._document.TableGeneratedColumns = null;
+        }
+
+        if (this._document.TableColumnGenerationKinds is { } kinds && kinds.Remove(tableName) && kinds.Count == 0)
+        {
+            this._document.TableColumnGenerationKinds = null;
         }
 
         if (this._document.TableIndexes is { } indexes && indexes.Remove(tableName) && indexes.Count == 0)
@@ -407,10 +457,23 @@ internal sealed class SingleFileCatalog
             checkNames[newName] = declaredNames;
         }
 
+        if (this._document.TableConstraintNames is { } constraintNames &&
+            constraintNames.TryGetValue(oldName, out var declaredConstraintNames))
+        {
+            constraintNames.Remove(oldName);
+            constraintNames[newName] = declaredConstraintNames;
+        }
+
         if (this._document.TableGeneratedColumns is { } generated && generated.TryGetValue(oldName, out var generatedExpressions))
         {
             generated.Remove(oldName);
             generated[newName] = generatedExpressions;
+        }
+
+        if (this._document.TableColumnGenerationKinds is { } kinds && kinds.TryGetValue(oldName, out var generationKinds))
+        {
+            kinds.Remove(oldName);
+            kinds[newName] = generationKinds;
         }
 
         if (this._document.TableIndexes is { } indexes && indexes.TryGetValue(oldName, out var indexDefinitions))
@@ -544,6 +607,44 @@ internal sealed class SingleFileCatalog
         this._document.TableGeneratedColumns[tableName] = list;
     }
 
+    /// <summary>Gets the per-column generation kinds persisted for a table (issue #874).</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <returns>The kinds, parallel to the table's columns; empty when none are recorded.</returns>
+    internal IReadOnlyList<string?> GetTableColumnGenerationKinds(string tableName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        return this._document.TableColumnGenerationKinds is { } kinds && kinds.TryGetValue(tableName, out var values)
+            ? values
+            : [];
+    }
+
+    /// <summary>Replaces a table's per-column generation kinds (issue #874).</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="kinds">The kinds, parallel to the columns; a list with no recorded kind removes the entry.</param>
+    internal void SetTableColumnGenerationKinds(string tableName, IEnumerable<string?> kinds)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+        ArgumentNullException.ThrowIfNull(kinds);
+
+        List<string?> list = [.. kinds];
+
+        if (!list.Exists(static kind => kind is not null))
+        {
+            if (this._document.TableColumnGenerationKinds is { } existing &&
+                existing.Remove(tableName) &&
+                existing.Count == 0)
+            {
+                this._document.TableColumnGenerationKinds = null;
+            }
+
+            return;
+        }
+
+        this._document.TableColumnGenerationKinds ??= new Dictionary<string, List<string?>>(StringComparer.OrdinalIgnoreCase);
+        this._document.TableColumnGenerationKinds[tableName] = list;
+    }
+
     /// <summary>Gets the declared index definitions persisted for a table.</summary>
     /// <param name="tableName">The table name.</param>
     /// <returns>The definitions, in declaration order; empty when the table declares none.</returns>
@@ -594,7 +695,9 @@ internal sealed class SingleFileCatalog
             (this._document.Schemas?.Count ?? 0) > 0 ||
             (this._document.TableChecks?.Count ?? 0) > 0 ||
             (this._document.TableCheckNames?.Count ?? 0) > 0 ||
+            (this._document.TableConstraintNames?.Count ?? 0) > 0 ||
             (this._document.TableGeneratedColumns?.Count ?? 0) > 0 ||
+            (this._document.TableColumnGenerationKinds?.Count ?? 0) > 0 ||
             (this._document.TableIndexes?.Count ?? 0) > 0 ||
             (this._document.TableUniques?.Count ?? 0) > 0 ||
             (this._document.TableSql?.Count ?? 0) > 0 ||

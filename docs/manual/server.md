@@ -71,17 +71,21 @@ row locator before it stages an edit. The REST endpoint `/api/v1/schema` is buil
 | `include_constraints` | fill `TableSchema.constraints` |
 | `include_create_table_script` | fill `TableSchema.create_table_script` with a round-trip `CREATE TABLE` (issue #574) |
 | `include_procedures` | fill `SchemaResponse.procedures[]` with the database's stored procedures (issue #658) |
+| `include_sequences` | fill `SchemaResponse.sequences[]` with the database's sequences (issue #874) |
 
 | Response field | Meaning |
 |---|---|
 | `TableSchema.name` | table name |
 | `TableSchema.type` | `TABLE`, or `VIEW` for a view (issue #570) |
+| `TableSchema.schema_name` | the table's schema: the prefix of `name` (`sales` for `sales.orders`), or `public` for an unqualified name (issue #874) |
 | `TableSchema.row_id_column` | the documented stable row locator (`_rowid`) for a table without a declared key, else empty |
 | `TableSchema.columns[]` | `name`, `type`, `nullable`, and `ordinal` — the zero-based column position (also its position in the list) |
 | `TableSchema.constraints[]` | `PRIMARY_KEY`, `UNIQUE`, `FOREIGN_KEY`, `CHECK`, `NOT_NULL` with `columns`, `expression` (check or foreign key), and — for a foreign key — `referenced_table`, `referenced_columns`, `referenced_constraint`, `on_update` and `on_delete` |
 | `TableSchema.create_table_script` | a `CREATE TABLE` that recreates the table from metadata; empty unless `include_create_table_script` is set |
 | `SchemaResponse.indexes[]` | `name`, `table_name`, `columns`, `is_unique`, `type` (`BTREE`, `HASH`, `VECTOR_HNSW`, `FLAT`, `DISKANN`, `FULLTEXT`) |
+| `SchemaResponse.schemas[]` | every schema: `public`, `information_schema`, `pg_catalog`, then the created ones and those a table name implies, by name; always filled (issue #874) |
 | `SchemaResponse.procedures[]` | `name`, `body` and `parameters[]` (`name` with its `@`, `type_name`, `mode` = `IN`/`OUT`/`INOUT`); filled only when `include_procedures` is set (issue #658) |
+| `SchemaResponse.sequences[]` | `schema` (`public` when unqualified), `name` (the flat name `NEXT VALUE FOR` accepts, `sales.seq` for a qualified one), `start_with`, `increment_by`, `current_value` (absent before the first `NEXT VALUE FOR`; proto3 `optional`, so `HasCurrentValue` tells) and `create_script`; filled only when `include_sequences` is set (issue #874) |
 
 ### Views (issue #570)
 
@@ -108,9 +112,11 @@ and the declared parameters in declaration order. The flag is opt-in for the sam
 `information_schema.parameters` (`ordinal_position`, `parameter_mode`, `parameter_name`, `data_type`). A database
 without procedures answers an empty list and the same column shape.
 
-
-constraint: `PRIMARY_KEY:<table>`, `UNIQUE:<table>:<c1,c2>`, `NOT_NULL:<table>:<col>`, `CHECK:<table>:<n>` and
-`FOREIGN_KEY:<table>:<col>:<referenced table>`. A table without a declared key reports no `PRIMARY_KEY`
+Each constraint carries the name its DDL declared (`CONSTRAINT uq_amount UNIQUE (amount)`, for a PRIMARY KEY,
+UNIQUE, FOREIGN KEY or table CHECK — issue #874), and an unnamed constraint a deterministic name: `PRIMARY_KEY:<table>`,
+`UNIQUE:<table>:<c1,c2>`, `NOT_NULL:<table>:<col>`, `CHECK:<table>:<n>` and
+`FOREIGN_KEY:<table>:<col>:<referenced table>`; a foreign key's `referenced_constraint` uses the name the referenced
+key is reported under. A table without a declared key reports no `PRIMARY_KEY`
 constraint and carries its locator in `row_id_column` — the hidden `_rowid` column, which `columns` does not list
 (as SQLite omits `rowid`) but `SELECT _rowid` returns. A vector index reports its own engine (`FLAT`, `HNSW` or
 `DISKANN`) because the protocol has those values since the schema RPC was implemented.
@@ -122,17 +128,41 @@ and `check_constraints` — and the PostgreSQL-wire catalog answers them by exec
 describe one table differently. Errors: an invalid session is `UNAUTHENTICATED`, a database mismatch is
 `PERMISSION_DENIED`, and a transport-level failure is `INTERNAL` with the engine's message.
 
+### Sequences (issue #874)
+
+Sequences were persisted with the catalogue (issue #789) but no client could list them, so an export lost every
+`CREATE SEQUENCE` and its position. `GetSchema(include_sequences: true)` fills `SchemaResponse.sequences[]` from the
+records `IMetadataProvider.GetSequences()` returns, on both storage layouts and after a reopen; `create_script`
+recreates the declared definition (`CREATE SEQUENCE name START WITH n INCREMENT BY n`). SQL readers get the same rows
+from `information_schema.sequences`. The .NET client asks for them with `GetSchemaAsync(includeSequences: true)`.
+
 ### The round-trip script (issue #574)
 
 `include_create_table_script` fills `TableSchema.create_table_script` with a `CREATE TABLE` produced by
 `DataStructures/TableDdlGenerator` from the *same* metadata this RPC reports: single-column key inline
 (`AUTOINCREMENT` included), composite key as a table constraint, a single-column CHECK inline and a table CHECK as
 a constraint, uniques, `DEFAULT` as a literal or an expression, `NOT NULL`, and
-`FOREIGN KEY (col) REFERENCES t(c) ON DELETE … ON UPDATE …`. Identifiers are quoted only when the reader would
+`FOREIGN KEY (col) REFERENCES t(c) ON DELETE … ON UPDATE …`. A declared constraint name is written back as
+`CONSTRAINT name …` (a named single-column key is then written as a table constraint, since the inline form has no
+place for the name), and the table constraints are comma-separated with none after the last (issue #874). Identifiers are quoted only when the reader would
 otherwise misread them and the injected `_rowid` is never scripted, so the statement can be executed against a
 fresh database and the result describes the same table — which is what a schema compare needs. The flag is opt-in
 because the script is built per table. `TableDdlGeneratorTests` executes every generated script on both storage
 layouts and compares the metadata field by field.
+
+### Computed and identity columns (issue #874)
+
+`ColumnMetadata` fields 12–18 carry what the embedded `ColumnInfo` reports for computed and identity columns:
+`is_generated`, `generation_expression` (as declared, e.g. `qty * price`) and `generated_storage` (`STORED`, `VIRTUAL`,
+or empty when the declaration names none) for `GENERATED ALWAYS AS (expr) [STORED|VIRTUAL]` and SQLite's `AS (expr)`;
+`is_identity`, `identity_generation` (`ALWAYS` or `BY DEFAULT`), `identity_start` and `identity_increment` for
+`GENERATED {ALWAYS|BY DEFAULT} AS IDENTITY [(START WITH n INCREMENT BY m)]` and T-SQL `IDENTITY(seed, step)` (reported
+as `BY DEFAULT`). Proto3 defaults stand for "not set": empty strings and `0`. An identity column is also
+`is_auto_increment`; a plain `AUTOINCREMENT` key is `is_auto_increment` without `is_identity`. `create_table_script`
+writes both clauses exactly as declared — `total DECIMAL GENERATED ALWAYS AS (qty * price) STORED` and
+`id INTEGER NOT NULL PRIMARY KEY GENERATED ALWAYS AS IDENTITY (START WITH 100 INCREMENT BY 5)` — and keeps
+`AUTOINCREMENT` for a plain key. REST `/api/v1/schema` columns carry the same fields (`isGenerated`,
+`generationExpression`, `generatedStorage`, `isIdentity`, `identityGeneration`, `identityStart`, `identityIncrement`).
 
 
 ## 9.8 Transactions

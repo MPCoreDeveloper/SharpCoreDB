@@ -82,58 +82,104 @@ internal static class SqlCheckClause
     /// <returns>The expression between the parentheses, or <see langword="null"/> when the definition declares none.</returns>
     internal static string? TryReadGeneratedExpression(string definition)
     {
-        if (string.IsNullOrWhiteSpace(definition))
-        {
-            return null;
-        }
+        var open = FindGeneratedExpressionOpen(definition);
+        return open < 0 ? null : ReadBalanced(definition, open);
+    }
 
-        var generatedIndex = FindKeyword(definition, "GENERATED");
-        if (generatedIndex < 0)
-        {
-            // SQLite also accepts the shorthand `c INTEGER AS (expr)` without GENERATED ALWAYS.
-            var shorthandAs = FindTopLevelAs(definition);
-            if (shorthandAs < 0)
-            {
-                return null;
-            }
-
-            int shorthandOpen = shorthandAs + "AS".Length;
-            while (shorthandOpen < definition.Length && char.IsWhiteSpace(definition[shorthandOpen]))
-            {
-                shorthandOpen++;
-            }
-
-            return shorthandOpen < definition.Length && definition[shorthandOpen] == '('
-                ? ReadBalanced(definition, shorthandOpen)
-                : null;
-        }
-
-        var asIndex = definition.IndexOf("AS", generatedIndex + "GENERATED".Length, StringComparison.OrdinalIgnoreCase);
-        if (asIndex < 0)
-        {
-            return null;
-        }
-
-        if (asIndex > 0 && (char.IsLetterOrDigit(definition[asIndex - 1]) || definition[asIndex - 1] == '_'))
-        {
-            return null;
-        }
-
-        var open = definition.IndexOf('(', asIndex + 2);
+    /// <summary>
+    /// Reads the storage keyword written after a computed column's expression — <c>STORED</c> or <c>VIRTUAL</c> — so
+    /// metadata and generated DDL can reproduce the clause exactly as declared (issue #874). Evaluation is the same for
+    /// both keywords; the keyword is recorded, not interpreted.
+    /// </summary>
+    /// <param name="definition">A column definition, e.g. <c>b INTEGER GENERATED ALWAYS AS (a * 2) STORED</c>.</param>
+    /// <returns><c>STORED</c>, <c>VIRTUAL</c>, or <see langword="null"/> when the column is not a computed column or
+    /// declares no storage keyword.</returns>
+    internal static string? TryReadGeneratedStorage(string definition)
+    {
+        var open = FindGeneratedExpressionOpen(definition);
         if (open < 0)
         {
             return null;
         }
 
-        // Only whitespace may sit between AS and the parenthesis; `AS IDENTITY` (or anything else) is not a
-        // computed-column expression.
-        if (definition[(asIndex + 2)..open].Trim().Length != 0)
+        var close = FindBalancedClose(definition, open);
+        if (close < 0)
         {
             return null;
         }
 
-        return ReadBalanced(definition, open);
+        var rest = definition.AsSpan(close + 1).TrimStart();
+        if (StartsWithWord(rest, "STORED"))
+        {
+            return "STORED";
+        }
+
+        return StartsWithWord(rest, "VIRTUAL") ? "VIRTUAL" : null;
     }
+
+    /// <summary>
+    /// Finds the opening parenthesis of a computed column's expression: <c>GENERATED ALWAYS AS (</c> or SQLite's
+    /// shorthand <c>AS (</c>. <c>GENERATED … AS IDENTITY</c> is not a computed column and answers <c>-1</c>.
+    /// </summary>
+    private static int FindGeneratedExpressionOpen(string definition)
+    {
+        if (string.IsNullOrWhiteSpace(definition))
+        {
+            return -1;
+        }
+
+        var generatedIndex = FindKeyword(definition, "GENERATED");
+        if (generatedIndex < 0)
+        {
+            return FindShorthandExpressionOpen(definition);
+        }
+
+        var asIndex = definition.IndexOf("AS", generatedIndex + "GENERATED".Length, StringComparison.OrdinalIgnoreCase);
+        if (asIndex < 0)
+        {
+            return -1;
+        }
+
+        if (asIndex > 0 && (char.IsLetterOrDigit(definition[asIndex - 1]) || definition[asIndex - 1] == '_'))
+        {
+            return -1;
+        }
+
+        var open = definition.IndexOf('(', asIndex + 2);
+        if (open < 0)
+        {
+            return -1;
+        }
+
+        // Only whitespace may sit between AS and the parenthesis; `AS IDENTITY` (or anything else) is not a
+        // computed-column expression.
+        return definition[(asIndex + 2)..open].Trim().Length != 0 ? -1 : open;
+    }
+
+    /// <summary>
+    /// The opening parenthesis of SQLite's shorthand computed column, <c>c INTEGER AS (expr)</c> without
+    /// <c>GENERATED ALWAYS</c>, or <c>-1</c>.
+    /// </summary>
+    private static int FindShorthandExpressionOpen(string definition)
+    {
+        var shorthandAs = FindTopLevelAs(definition);
+        if (shorthandAs < 0)
+        {
+            return -1;
+        }
+
+        int open = shorthandAs + "AS".Length;
+        while (open < definition.Length && char.IsWhiteSpace(definition[open]))
+        {
+            open++;
+        }
+
+        return open < definition.Length && definition[open] == '(' ? open : -1;
+    }
+
+    private static bool StartsWithWord(ReadOnlySpan<char> text, string word) =>
+        text.StartsWith(word, StringComparison.OrdinalIgnoreCase) &&
+        (text.Length == word.Length || !(char.IsLetterOrDigit(text[word.Length]) || text[word.Length] == '_'));
 
     /// <summary>Finds a top-level <c>AS</c> keyword, skipping quoted text and parenthesized type arguments.</summary>
     private static int FindTopLevelAs(string definition)
@@ -197,34 +243,27 @@ internal static class SqlCheckClause
 
     private static string? ReadBalanced(string definition, int open)
     {
-        var depth = 0;
-        var inString = false;
-
-        for (var i = open; i < definition.Length; i++)
+        var close = FindBalancedClose(definition, open);
+        if (close < 0)
         {
-            var current = definition[i];
+            return null;
+        }
 
-            if (inString)
-            {
-                if (current == '\'')
-                {
-                    // A doubled quote is one quote of data and does not close the literal (SQL/SQLite).
-                    if (i + 1 < definition.Length && definition[i + 1] == '\'')
-                    {
-                        i++;
-                        continue;
-                    }
+        var expression = definition[(open + 1)..close].Trim();
+        return expression.Length == 0 ? null : expression;
+    }
 
-                    inString = false;
-                }
-
-                continue;
-            }
-
-            switch (current)
+    /// <summary>Finds the parenthesis that closes the one at <paramref name="open"/>, skipping string literals.</summary>
+    private static int FindBalancedClose(string definition, int open)
+    {
+        var depth = 0;
+        var i = open;
+        while (i >= 0 && i < definition.Length)
+        {
+            switch (definition[i])
             {
                 case '\'':
-                    inString = true;
+                    i = EndOfStringLiteral(definition, i); // -1 when the literal is not closed ends the scan
                     break;
 
                 case '(':
@@ -235,14 +274,44 @@ internal static class SqlCheckClause
                     depth--;
                     if (depth == 0)
                     {
-                        var expression = definition[(open + 1)..i].Trim();
-                        return expression.Length == 0 ? null : expression;
+                        return i;
                     }
 
                     break;
             }
+
+            if (i >= 0)
+            {
+                i++;
+            }
         }
 
-        return null;
+        return -1;
+    }
+
+    /// <summary>
+    /// The index of the quote that closes the string literal opened at <paramref name="start"/>, or <c>-1</c> when it is
+    /// not closed. A doubled quote is one quote of data and does not close the literal (SQL/SQLite).
+    /// </summary>
+    private static int EndOfStringLiteral(string definition, int start)
+    {
+        var i = start + 1;
+        while (i < definition.Length)
+        {
+            if (definition[i] != '\'')
+            {
+                i++;
+            }
+            else if (i + 1 < definition.Length && definition[i + 1] == '\'')
+            {
+                i += 2; // a doubled quote
+            }
+            else
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 }

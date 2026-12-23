@@ -75,4 +75,29 @@ public interface IMetadataProvider
     /// </summary>
     /// <returns>One record per procedure, ordered by name.</returns>
     IReadOnlyList<ProcedureInfo> GetProcedures() => [];
+
+    /// <summary>
+    /// Gets the sequences of the database (<c>CREATE SEQUENCE</c>) — name, schema, <c>START WITH</c>,
+    /// <c>INCREMENT BY</c> and the value last handed out — so a catalog or export can list and recreate them
+    /// (issue #874). The records are read from the registry the catalogue persists, so a reopened database reports
+    /// the same sequences and current values on both storage layouts. <see cref="SequenceInfo.Name"/> is the name
+    /// <c>NEXT VALUE FOR</c> accepts; <see cref="SequenceInfo.Schema"/> is <c>public</c> for an unqualified sequence.
+    /// Default interface implementation returns an empty list.
+    /// </summary>
+    /// <returns>One record per sequence, ordered by name.</returns>
+    IReadOnlyList<SequenceInfo> GetSequences() => [];
+
+    /// <summary>
+    /// Gets the schemas of the database (issue #874): the built-in <c>public</c>, <c>information_schema</c> and
+    /// <c>pg_catalog</c> first, then every schema created with <c>CREATE SCHEMA</c> or named by a table or view
+    /// (<c>CREATE TABLE sales.orders</c> without <c>CREATE SCHEMA sales</c>), ordered by name — the list
+    /// <c>information_schema.schemata</c> answers. <see cref="TableInfo.Schema"/> names the schema of each table.
+    /// <para>
+    /// A schema is the prefix of the name a table is registered under, so <see cref="TableInfo.Name"/> stays the
+    /// canonical identifier (<c>sales.orders</c>) that <see cref="GetColumns"/> and SQL accept.
+    /// </para>
+    /// Default interface implementation returns an empty list.
+    /// </summary>
+    /// <returns>The schema names.</returns>
+    IReadOnlyList<string> GetSchemas() => [];
 }

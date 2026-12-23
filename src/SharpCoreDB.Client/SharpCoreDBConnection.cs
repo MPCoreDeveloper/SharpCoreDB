@@ -272,6 +272,7 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <param name="includeCreateTableScript">Whether the response should carry a round-trip <c>CREATE TABLE</c> per table (issue #574).</param>
     /// <param name="includeProcedures">Whether the response should carry the database's stored procedures (issue #658).</param>
+    /// <param name="includeSequences">Whether the response should carry the database's sequences (issue #874).</param>
     /// <returns>
     /// The server's <see cref="SchemaResponse"/>: tables with real column types, nullability, ordinals, keys,
     /// constraints and (optionally) indexes, plus the documented <c>row_id_column</c> for keyless tables.
@@ -282,7 +283,8 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
         bool includeConstraints = true,
         CancellationToken cancellationToken = default,
         bool includeCreateTableScript = false,
-        bool includeProcedures = false)
+        bool includeProcedures = false,
+        bool includeSequences = false)
     {
         if (_state != ConnectionState.Open)
         {
@@ -304,6 +306,8 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
             IncludeCreateTableScript = includeCreateTableScript,
             // Issue #658: procedures are opt-in, like the script.
             IncludeProcedures = includeProcedures,
+            // Issue #874: sequences are opt-in too.
+            IncludeSequences = includeSequences,
         };
 
         return await _client.GetSchemaAsync(

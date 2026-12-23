@@ -558,6 +558,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         return _tables.TryGetValue(tableName, out var table) ? MetadataProjection.DescribeIndexes(tableName, table) : [];
     }
 
+    public IReadOnlyList<string> GetSchemas() => GetSqlParser().GetSchemaNames();
+
     /// <inheritdoc />
     public IReadOnlyList<ViewInfo> GetViews()
     {
@@ -584,6 +586,15 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// <returns>One record per procedure, ordered by name; empty when the database declares none.</returns>
     public IReadOnlyList<ProcedureInfo> GetProcedures() =>
         MetadataProjection.DescribeProcedures(GetSqlParser().GetRegisteredProcedures());
+
+    /// <summary>
+    /// Gets the sequences of this database (issue #874). The registry lives in the <c>sys:catalog</c> block and is
+    /// re-seeded when the parser is created, so this layout reports the same sequences and current values as
+    /// directory storage, after a reopen too.
+    /// </summary>
+    /// <returns>One record per sequence, ordered by name; empty when the database declares none.</returns>
+    public IReadOnlyList<SequenceInfo> GetSequences() =>
+        MetadataProjection.DescribeSequences(GetSqlParser().GetRegisteredSequences());
 
     private IReadOnlyList<ColumnInfo> ColumnsOfView(string tableName)
     {
@@ -613,8 +624,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         var info = MetadataProjection.DescribeTable(tableName, table);
         var columns = MetadataProjection.DescribeColumns(tableName, table, includeHidden: false);
-        return TableConstraints.Read(info, columns, table, GetTables());
+        return TableConstraints.Read(info, columns, table, GetTables(), LookupTable);
     }
+
+    /// <summary>Resolves a live table by name, so a foreign key reports the declared name of the key it references.</summary>
+    /// <param name="name">The table name.</param>
+    /// <returns>The table, or <see langword="null"/>.</returns>
+    private ITable? LookupTable(string name) => _tables.TryGetValue(name, out var found) ? found : null;
 
     /// <inheritdoc />
     public string? GetCreateTableScript(string tableName)
@@ -626,7 +642,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         var info = MetadataProjection.DescribeTable(tableName, table);
         var columns = MetadataProjection.DescribeColumns(tableName, table, includeHidden: false);
-        var constraints = TableConstraints.Read(info, columns, table, GetTables());
+        var constraints = TableConstraints.Read(info, columns, table, GetTables(), LookupTable);
         return TableDdlGenerator.CreateTable(info, columns, constraints);
     }
 
@@ -1352,6 +1368,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 {
                     table.TableCheckConstraintNames.Add(null);
                 }
+                // The declared PRIMARY KEY / UNIQUE / FOREIGN KEY names travel in the catalog too (issue #874); a file
+                // written before they were kept has none, and its constraints keep their deterministic names.
+                table.DeclaredConstraintNames = new Dictionary<string, string>(_catalog.GetTableConstraintNames(tableName));
                 // Computed-column expressions live in the catalog block as well (the table directory has no slot), so
                 // a reopened table recomputes the same values; pad the list so it is parallel to the columns.
                 table.GeneratedColumnExpressions = [.. _catalog.GetTableGeneratedColumns(tableName)];
@@ -1359,6 +1378,10 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 {
                     table.GeneratedColumnExpressions.Add(null);
                 }
+                // Issue #874: the computed-column storage keywords and identity generations travel the same way; a
+                // catalog written before them has none, which reads as "nothing recorded".
+                table.ColumnGenerationKinds = [.. _catalog.GetTableColumnGenerationKinds(tableName)];
+                SharpCoreDB.DataStructures.ColumnGenerationKind.Pad(table.ColumnGenerationKinds, table.Columns.Count);
                 // Declared indexes come back the same way, replayed through the DDL's own registration path.
                 table.RestoreIndexDefinitions(_catalog.GetTableIndexes(tableName));
                 // And the declared UNIQUE column lists: without them a reopened single-file table enforced the key of its
@@ -1575,6 +1598,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// </summary>
     private const string SingleFileQualifiedNamePattern = SingleFileIdentifierPattern + @"(?:\.\w+)?";
 
+    /// <summary>The <c>ALTER TABLE name</c> prefix every single-file ALTER pattern starts with; the name is group 1.</summary>
+    private const string SingleFileAlterTablePrefix = @"ALTER\s+TABLE\s+(" + SingleFileQualifiedNamePattern + ")";
+
 
     /// <summary>Strips the quoting from a token matched by <see cref="SingleFileIdentifierPattern"/>.</summary>
     /// <param name="token">The matched identifier token.</param>
@@ -1679,6 +1705,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var uniqueConstraints = new List<List<string>>();
         var columnCheckExpressions = new List<string?>();
         var generatedExpressions = new List<string?>();
+        var generationKinds = new List<string?>();
         var tableCheckConstraints = new List<string>();
         var tableCheckConstraintNames = new List<string?>();
         var defaultValues = new List<object?>();
@@ -1811,9 +1838,10 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
             // Parse column constraints from the full definition string
             var isPrimary = upper.Contains("PRIMARY") && upper.Contains("KEY");
+            bool allowTsqlIdentity = Services.DialectContext.Effective(_options.DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql;
             bool hasIdentity = SqlIdentityClause.TryRead(
                 trimmed,
-                allowTsqlIdentity: Services.DialectContext.Effective(_options.DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql,
+                allowTsqlIdentity,
                 out long identitySeed,
                 out long identityStep);
             var autoInc = upper.Contains("AUTOINCREMENT") || upper.Contains("AUTO_INCREMENT") || upper.Contains("AUTO ") ||
@@ -1854,6 +1882,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             columnCheckExpressions.Add(SqlCheckClause.TryRead(trimmed));
             // `GENERATED ALWAYS AS (expr) [STORED|VIRTUAL]` — a computed column evaluated on every write (item D2).
             generatedExpressions.Add(SqlCheckClause.TryReadGeneratedExpression(trimmed));
+            // Issue #874: the storage keyword of a computed column and the generation of an identity column.
+            generationKinds.Add(SharpCoreDB.DataStructures.ColumnGenerationKind.Read(trimmed, allowTsqlIdentity));
 
             isAuto.Add(autoInc);
             autoIncrementSeeds.Add(autoInc ? (hasIdentity ? identitySeed : 1) : 1);
@@ -1901,6 +1931,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             defaultExpressions.Insert(0, null);
             columnCheckExpressions.Insert(0, null);
             generatedExpressions.Insert(0, null);
+            generationKinds.Insert(0, null);
             primaryKeyIndex = 0;
             primaryKeyIndexes.Insert(0, 0);
             hasInternalRowId = true;
@@ -1920,6 +1951,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 defaultExpressions.Add(null);
                 columnCheckExpressions.Add(null);
                 generatedExpressions.Add(null);
+                generationKinds.Add(null);
             }
         }
 
@@ -1935,6 +1967,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         table.ForeignKeys = foreignKeys;
         table.ColumnCheckExpressions = columnCheckExpressions;
         table.GeneratedColumnExpressions = generatedExpressions;
+        table.ColumnGenerationKinds = generationKinds;
         table.ApplyIdentityOptions(autoIncrementSeeds, autoIncrementSteps);
         table.TableCheckConstraints = tableCheckConstraints;
         table.TableCheckConstraintNames = tableCheckConstraintNames;
@@ -1952,6 +1985,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // multi-file path has taken the capacity from the config all along, so this also makes the two modes agree.
         table.SetFixedWidthInlineValueBytes(_options.DatabaseConfig?.FixedWidthInlineValueBytes ?? 0);
         table.CreateSql = SqliteSchemaText.Normalize(sql);
+        DeclaredConstraintNames.Capture(table);
         _tables[tableName] = table;
 
         // Register table schema with the directory manager so it persists on disk
@@ -2277,12 +2311,15 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // DROP SCHEMA … CASCADE drops the schema's tables first: the parser's DROP TABLE deletes a directory-mode
         // data file, while a single-file table lives inside the database file — it must go through this layout's
         // own drop path, or the cascade would try to delete the .scdb file itself.
-        if (isSchema && trimmedSql.StartsWith("DROP SCHEMA", StringComparison.OrdinalIgnoreCase))
-        {
-            DropSingleFileSchemaTables(sql);
-        }
+        // A schema only its tables implied (CREATE TABLE s.x without CREATE SCHEMA s, issue #874) is gone with them:
+        // the parser has nothing left to drop and would report it missing.
+        bool droppedImpliedSchema = isSchema && trimmedSql.StartsWith("DROP SCHEMA", StringComparison.OrdinalIgnoreCase)
+            && DropSingleFileSchemaTables(sql);
 
-        ExecuteDMLInternal(sql, null);
+        if (!droppedImpliedSchema)
+        {
+            ExecuteDMLInternal(sql, null);
+        }
 
         if (isVectorIndex)
         {
@@ -2301,7 +2338,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// parser removes the schema itself (see <see cref="ExecuteCatalogDdl"/>).
     /// </summary>
     /// <param name="sql">The DROP SCHEMA statement as written.</param>
-    private void DropSingleFileSchemaTables(string sql)
+    /// <returns>
+    /// <see langword="true"/> when the schema existed only through the tables just dropped (it was never created with
+    /// <c>CREATE SCHEMA</c>), so nothing is left for the parser to drop.
+    /// </returns>
+    private bool DropSingleFileSchemaTables(string sql)
     {
         var tokens = Services.SqlStatementTokenizer.Tokenize(sql);
         int index = 2;
@@ -2314,16 +2355,19 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         if (index >= tokens.Count ||
             !tokens.Exists(static token => token.Equals("CASCADE", StringComparison.OrdinalIgnoreCase)))
         {
-            return;
+            return false;
         }
 
         var schema = tokens[index].Trim('"', '`', '[', ']');
         List<string> tableNames = [.. _tables.Keys.Where(key =>
             key.StartsWith(schema + ".", StringComparison.OrdinalIgnoreCase))];
+        bool created = GetSqlParser().GetRegisteredSchemas().Contains(schema, StringComparer.OrdinalIgnoreCase);
         foreach (var tableName in tableNames)
         {
             ExecuteDropTableInternal($"DROP TABLE {tableName}");
         }
+
+        return tableNames.Count > 0 && !created;
     }
 
     /// <summary>
@@ -2337,6 +2381,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         {
             _catalog.SetTableChecks(tableName, table.TableCheckConstraints);
             _catalog.SetTableGeneratedColumns(tableName, GetGeneratedColumnExpressions(table));
+            _catalog.SetTableColumnGenerationKinds(tableName, table.ColumnGenerationKinds);
             _catalog.SetTableIndexes(tableName, table.RegisteredIndexDefinitions);
         }
 
@@ -2532,7 +2577,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     {
         _catalog.SetTableChecks(tableName, table.TableCheckConstraints);
         _catalog.SetTableCheckNames(tableName, TableConstraintAlterations.TryGetCheckNames(table) ?? []);
+        _catalog.SetTableConstraintNames(tableName, DeclaredConstraintNames.TryGet(table) ?? new Dictionary<string, string>());
         _catalog.SetTableGeneratedColumns(tableName, GetGeneratedColumnExpressions(table));
+        _catalog.SetTableColumnGenerationKinds(tableName, table.ColumnGenerationKinds);
         _catalog.SetTableIndexes(tableName, table.RegisteredIndexDefinitions);
         _catalog.SetTableUniques(tableName, table.UniqueConstraints);
         _catalog.SetTableSql(tableName, table.CreateSql);
@@ -2564,14 +2611,17 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     private void ExecuteAlterTableStatement(string sql)
     {
+        // Every pattern takes a schema-qualified table name (`sales.orders`) as well as a bare one: with the bare
+        // identifier pattern alone, no branch matched a qualified name and the ALTER was silently ignored (issue #874).
         // ALTER TABLE tableName RENAME TO newName — table and column names are identifiers, quoted or bare.
         var renameTo = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+RENAME\s+TO\s+(" + SingleFileIdentifierPattern + ")",
+            SingleFileAlterTablePrefix + @"\s+RENAME\s+TO\s+(" + SingleFileQualifiedNamePattern + ")",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (renameTo.Success)
         {
             var oldName = UnquoteSingleFileIdentifier(renameTo.Groups[1].Value);
-            var newName = UnquoteSingleFileIdentifier(renameTo.Groups[2].Value);
+            // An unqualified target stays in the table's schema, as PostgreSQL renames (issue #874).
+            var newName = DataStructures.QualifiedName.RenameTarget(oldName, UnquoteSingleFileIdentifier(renameTo.Groups[2].Value));
             if (_tables.TryGetValue(oldName, out var tblToRename))
             {
                 if (tblToRename is SingleFileTable singleFileTable)
@@ -2598,7 +2648,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ALTER TABLE tableName RENAME COLUMN oldCol TO newCol
         var renameCol = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+RENAME\s+COLUMN\s+(" + SingleFileIdentifierPattern + @")\s+TO\s+(" + SingleFileIdentifierPattern + ")",
+            SingleFileAlterTablePrefix + @"\s+RENAME\s+COLUMN\s+(" + SingleFileIdentifierPattern + @")\s+TO\s+(" + SingleFileIdentifierPattern + ")",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (renameCol.Success)
         {
@@ -2608,6 +2658,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             if (_tables.TryGetValue(tableName, out var tbl))
             {
                 tbl.RenameColumn(oldCol, newCol);
+                DeclaredConstraintNames.Synchronize(tbl, oldCol, newCol);
                 if (tbl is SingleFileTable singleFile)
                 {
                     PersistSingleFileSchema(singleFile);
@@ -2624,7 +2675,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ALTER TABLE tableName ALTER [COLUMN] colName SET DEFAULT <value> | DROP DEFAULT
         var alterDefault = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+ALTER\s+(?:COLUMN\s+)?(" + SingleFileIdentifierPattern + @")\s+(?:(?:SET\s+DEFAULT(?<value>[^;]+))|(?:DROP\s+DEFAULT))\s*;?\s*$",
+            SingleFileAlterTablePrefix + @"\s+ALTER\s+(?:COLUMN\s+)?(" + SingleFileIdentifierPattern + @")\s+(?:(?:SET\s+DEFAULT(?<value>[^;]+))|(?:DROP\s+DEFAULT))\s*;?\s*$",
             RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
         if (alterDefault.Success)
         {
@@ -2647,7 +2698,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ALTER TABLE tableName ADD [CONSTRAINT name] CHECK (expr)
         var addConstraint = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+ADD\s+(?:CONSTRAINT\s+(?<name>" + SingleFileIdentifierPattern + @")\s+)?CHECK\s*(?<clause>\(.*\))\s*;?\s*$",
+            SingleFileAlterTablePrefix + @"\s+ADD\s+(?:CONSTRAINT\s+(?<name>" + SingleFileIdentifierPattern + @")\s+)?CHECK\s*(?<clause>\(.*\))\s*;?\s*$",
             RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
         if (addConstraint.Success)
         {
@@ -2672,9 +2723,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             return;
         }
 
-        // ALTER TABLE tableName ADD [COLUMN] colName TYPE ... [constraints]
+        // ALTER TABLE tableName ADD [COLUMN] colName TYPE ... [constraints]. Without COLUMN, a definition opening with a
+        // table-constraint word (`ADD CONSTRAINT uq UNIQUE (c)`, `ADD PRIMARY KEY (…)`) is not a column: it falls through
+        // to the unsupported-operation error instead of adding a column called CONSTRAINT, PRIMARY or UNIQUE.
         var addCol = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+ADD\s+(?:COLUMN\s+)?(?<definition>[^;]+)\s*;?\s*$",
+            SingleFileAlterTablePrefix + @"\s+ADD\s+(?:COLUMN\s+|(?!(?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK)\b))(?<definition>[^;]+)\s*;?\s*$",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (addCol.Success)
         {
@@ -2692,7 +2745,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ALTER TABLE tableName DROP CONSTRAINT [IF EXISTS] name
         var dropConstraint = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+DROP\s+CONSTRAINT\s+(?<ifExists>IF\s+EXISTS\s+)?(?<name>" + SingleFileIdentifierPattern + @")\s*;?\s*$",
+            SingleFileAlterTablePrefix + @"\s+DROP\s+CONSTRAINT\s+(?<ifExists>IF\s+EXISTS\s+)?(?<name>" + SingleFileIdentifierPattern + @")\s*;?\s*$",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (dropConstraint.Success)
         {
@@ -2717,7 +2770,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ALTER TABLE tableName DROP [COLUMN] colName
         var dropCol = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+DROP\s+(?:COLUMN\s+)?(" + SingleFileIdentifierPattern + ")",
+            SingleFileAlterTablePrefix + @"\s+DROP\s+(?:COLUMN\s+)?(" + SingleFileIdentifierPattern + ")",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (dropCol.Success)
         {
@@ -2726,6 +2779,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             if (_tables.TryGetValue(tableName, out var tbl))
             {
                 tbl.DropColumn(colName);
+                DeclaredConstraintNames.Synchronize(tbl);
                 if (tbl is SingleFileTable singleFile)
                 {
                     PersistSingleFileSchema(singleFile);
@@ -2733,6 +2787,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             }
             return;
         }
+
+        throw new InvalidOperationException($"Unsupported ALTER TABLE operation: {sql}");
     }
 
     /// <summary>
@@ -2762,14 +2818,17 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         var upper = trimmed.ToUpperInvariant();
         SqlDefaultClause.TryRead(trimmed, out var defaultValue, out var defaultExpression);
+        bool allowTsqlIdentity = Services.DialectContext.Effective(_options.DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql;
+        bool hasIdentity = SqlIdentityClause.TryRead(trimmed, allowTsqlIdentity, out long identitySeed, out long identityStep);
 
         return new ColumnDefinition
         {
             Name = name,
             DataType = SqlTypeAffinity.Resolve(declaredType, useSqliteIntegerAffinity: false).ToString(),
-            IsAutoIncrement = upper.Contains("AUTO", StringComparison.Ordinal) || SqlIdentityClause.IsIdentity(
-                trimmed,
-                allowTsqlIdentity: Services.DialectContext.Effective(_options.DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql),
+            IsAutoIncrement = upper.Contains("AUTO", StringComparison.Ordinal) || hasIdentity,
+            AutoIncrementSeed = identitySeed,
+            AutoIncrementStep = identityStep,
+            GenerationKind = SharpCoreDB.DataStructures.ColumnGenerationKind.Read(trimmed, allowTsqlIdentity),
             IsNotNull = upper.Contains("NOT NULL", StringComparison.Ordinal),
             IsPrimaryKey = upper.Contains("PRIMARY", StringComparison.Ordinal) &&
                            upper.Contains("KEY", StringComparison.Ordinal),
@@ -2891,7 +2950,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var parser = GetSqlParser();
         if (_options.DatabaseConfig?.EnableCompiledPlanCache == false)
         {
-            return parser.ExecuteQuery(sql, parameters);
+            var uncached = parser.ExecuteQuery(sql, parameters);
+            PersistCatalogIfSequenceAdvanced(parser);
+            return uncached;
         }
 
         // 2026-12-17: reuse the directory path's cached-plan route. The plan holds the tokenized parts and the
@@ -2904,7 +2965,23 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 Key = entryKey,
                 CachedPlan = new CachedQueryPlan(statement, SqlLiteralScanner.SplitStatement(statement)),
             });
-        return parser.ExecuteQuery(entry.CachedPlan, parameters);
+        var rows = parser.ExecuteQuery(entry.CachedPlan, parameters);
+        PersistCatalogIfSequenceAdvanced(parser);
+        return rows;
+    }
+
+    /// <summary>
+    /// Persists the catalog when a <c>NEXT VALUE FOR</c>, <c>nextval()</c> or <c>setval()</c> advanced a sequence. A
+    /// SELECT can advance one too (<c>SELECT NEXT VALUE FOR seq</c>), and this layout only writes its catalog block on
+    /// demand: without this a reopen reported, and restarted from, the value before the SELECT (issue #874).
+    /// </summary>
+    /// <param name="parser">The parser the statement ran on.</param>
+    private void PersistCatalogIfSequenceAdvanced(SqlParser parser)
+    {
+        if (parser.ConsumeSequenceChange())
+        {
+            PersistCatalog();
+        }
     }
 
     private bool EvaluateWhereClause(Dictionary<string, object> row, string whereClause)

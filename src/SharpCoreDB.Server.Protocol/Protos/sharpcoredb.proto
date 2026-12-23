@@ -185,7 +185,15 @@ message ColumnMetadata {
   ParameterValue default_value = 8;   // Declared literal default, when it is not an expression
   string default_expression = 9;      // Declared default expression (e.g. CURRENT_TIMESTAMP), when it is one
   bool is_unique = 10;                // Single-column UNIQUE constraint
-  bool is_auto_increment = 11;        // AUTO / AUTOINCREMENT column
+  bool is_auto_increment = 11;        // Generates its own key: AUTO / AUTOINCREMENT, SERIAL or an identity column
+  // Computed and identity columns, matching the embedded ColumnInfo (issue #874). Empty strings and 0 mean "not set".
+  bool is_generated = 12;             // GENERATED ALWAYS AS (expr) [STORED|VIRTUAL] computed column
+  string generation_expression = 13;  // The computed column's expression, as declared
+  string generated_storage = 14;      // STORED, VIRTUAL, or empty when not declared
+  bool is_identity = 15;              // GENERATED {ALWAYS|BY DEFAULT} AS IDENTITY (not a plain AUTOINCREMENT)
+  string identity_generation = 16;    // ALWAYS or BY DEFAULT
+  int64 identity_start = 17;          // START WITH (identity columns only)
+  int64 identity_increment = 18;      // INCREMENT BY (identity columns only)
 }
 
 enum DataType {
@@ -389,6 +397,7 @@ message SchemaRequest {
   bool include_constraints = 5;
   bool include_create_table_script = 6;  // Fill TableSchema.create_table_script (issue #574)
   bool include_procedures = 7;  // Fill SchemaResponse.procedures (issue #658)
+  bool include_sequences = 8;  // Fill SchemaResponse.sequences (issue #874)
 }
 
 message SchemaResponse {
@@ -396,6 +405,26 @@ message SchemaResponse {
   repeated IndexSchema indexes = 2;
   // Stored procedures, filled only when SchemaRequest.include_procedures is set (issue #658).
   repeated ProcedureSchema procedures = 3;
+  // Sequences, filled only when SchemaRequest.include_sequences is set (issue #874).
+  repeated SequenceSchema sequences = 4;
+  // Every schema of the database: public, information_schema, pg_catalog, then the created and implied ones, by name
+  // (issue #874). Always filled; it is the list information_schema.schemata answers.
+  repeated string schemas = 5;
+}
+
+// A sequence (CREATE SEQUENCE) as the engine catalogs it (issue #874). Both storage layouts persist the same
+// definition and current value, so a client can list, compare and recreate sequences without parsing DDL.
+message SequenceSchema {
+  // The schema part of the name, or "public" for an unqualified sequence.
+  string schema = 1;
+  // The canonical flat name NEXT VALUE FOR accepts: "order_seq", or "sales.seq" when created schema-qualified.
+  string name = 2;
+  int64 start_with = 3;
+  int64 increment_by = 4;
+  // The value last handed out; absent before the first NEXT VALUE FOR (the next one returns start_with).
+  optional int64 current_value = 5;
+  // CREATE SEQUENCE name START WITH n INCREMENT BY n, recreating the declared definition.
+  string create_script = 6;
 }
 
 // A stored procedure as the engine catalogs it (issue #658). Both storage layouts persist the same definition, so a
@@ -422,6 +451,9 @@ message TableSchema {
   string row_id_column = 4;  // Documented stable row locator for a keyless table (issue #546)
   string create_table_script = 5;  // Round-trip DDL, when SchemaRequest.include_create_table_script is set (issue #574)
   string type = 6;  // TABLE or VIEW (issue #570)
+  // The schema the table lives in: the prefix of name (sales for sales.orders), or public when name is unqualified
+  // (issue #874). name stays the canonical identifier SQL and the other RPCs accept.
+  string schema_name = 7;
 }
 
 message ConstraintSchema {

@@ -114,4 +114,20 @@ public sealed class SchemaCatalogTests : IAsyncLifetime
             constraint.Type == Proto.ConstraintType.PrimaryKey &&
             constraint.Columns.Contains("id"));
     }
+
+    [Fact]
+    public async Task BuildSchemaResponse_CarriesSchemasAndEachTablesSchema()
+    {
+        // Issue #874: the response had no schema list and a table only its flat name.
+        await _fixture.ExecuteSetupSqlAsync("CREATE TABLE IF NOT EXISTS sc_region.sc_qualified (id INTEGER PRIMARY KEY)");
+
+        var response = SchemaCatalog.BuildSchemaResponse(_db, tableName: null, includeIndexes: false, includeConstraints: false);
+
+        Assert.Equal(["public", "information_schema", "pg_catalog"], response.Schemas.Take(3));
+        Assert.Contains("sc_region", response.Schemas);
+
+        var qualified = Assert.Single(response.Tables, static t => t.Name == "sc_region.sc_qualified");
+        Assert.Equal("sc_region", qualified.SchemaName);
+        Assert.Equal("public", Assert.Single(response.Tables, static t => t.Name == "sc_probe").SchemaName);
+    }
 }

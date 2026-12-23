@@ -39,6 +39,114 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a.attrelid = con.conrelid …)` takes once rewritten, which pgAdmin, DBeaver and DB Deck use to name a key's columns.
   A window function in such a subquery keeps its value: it was evaluated on the merged inner-and-outer row, where it
   read NULL (`CorrelatedDerivedSourceTests`).
+### Added
+
+- **Schemas in the metadata contract (issue #874).** `TableInfo.Schema` and `TableInfo.LocalName` split a
+  schema-qualified name (`sales.orders` → `sales` + `orders`; an unqualified name is in `public`), while
+  `TableInfo.Name` stays the canonical identifier. `IMetadataProvider.GetSchemas()` lists every schema. gRPC gains
+  `TableSchema.schema_name` (7) and `SchemaResponse.schemas` (5), and REST `/schema` gains `tables[].schema` and
+  `schemas` (`SchemaMetadataTests`, `SchemaCatalogTests`).
+- **Sequence metadata: `information_schema.sequences`, `IMetadataProvider.GetSequences()` and gRPC sequences
+  (issue #874).** Sequences were persisted with the catalogue since issue #789, but no client could enumerate them, so
+  a schema export silently lost every `CREATE SEQUENCE` and its current value.
+  - `information_schema.sequences` lists one row per sequence through the normal projection/filter/order path:
+    `sequence_catalog`, `sequence_schema`, `sequence_name`, `data_type` (`bigint`), `numeric_precision`,
+    `numeric_precision_radix`, `numeric_scale`, `start_value`, `minimum_value`/`maximum_value` (the `bigint` range — the
+    engine has no `MINVALUE`/`MAXVALUE`), `increment`, `cycle_option` (`NO`) and the SharpCoreDB extension
+    `current_value` (NULL before the first `NEXT VALUE FOR`). Values are integers rather than PostgreSQL's text.
+  - `IMetadataProvider.GetSequences()` (default `=> []`) returns `SequenceInfo { Name, Schema, LocalName, StartWith,
+    IncrementBy, CurrentValue }` on directory and single-file storage, from the registry the catalogue persists, so a
+    reopened database answers the same. `Name` is the flat name `NEXT VALUE FOR` accepts (`sales.seq` for a qualified
+    sequence, as `TableInfo.Name` is for tables); `Schema` is `public` for an unqualified one.
+    `SequenceInfo.GetCreateScript()` emits `CREATE SEQUENCE name START WITH n INCREMENT BY n`.
+  - gRPC (additive): `SchemaRequest.include_sequences = 8` and `SchemaResponse.sequences = 4`
+    (`SequenceSchema { schema, name, start_with, increment_by, optional current_value, create_script }`); the .NET
+    client takes `GetSchemaAsync(includeSequences: true)`.
+- **Computed and identity column metadata (issue #874, sections 3 and 4).** `ColumnInfo` gains `IsGenerated`,
+  `GenerationExpression`, `GeneratedStorage` (`STORED`/`VIRTUAL`/`null` when not declared), `IsIdentity`,
+  `IdentityGeneration` (`ALWAYS`/`BY DEFAULT`), `IdentityStart` and `IdentityIncrement`, filled by the one projection
+  both storage layouts share. `IsAutoIncrement` stays the "generates its own key" flag: true for every identity column,
+  and true without `IsIdentity` for a plain `AUTO`/`AUTOINCREMENT`/`SERIAL` key. T-SQL `IDENTITY(seed, step)` is an
+  identity column reported as `BY DEFAULT`.
+  - The storage keyword and the identity generation are persisted per column, additively: `TableMetadataDto.ColumnGenerationKinds`
+    (directory) and `DatabaseCatalogDto.TableColumnGenerationKinds` (single-file). Older databases load unchanged and
+    report an identity column as a plain auto-increment key and a computed column without its storage keyword.
+  - `information_schema.columns` reports `is_generated = 'ALWAYS'` and `generation_expression` for computed columns,
+    `is_identity = 'YES'`, `identity_generation`, `identity_start` and `identity_increment` for identity columns, and
+    a SharpCoreDB extension column `generation_storage`.
+  - gRPC `ColumnMetadata` gains `is_generated = 12`, `generation_expression = 13`, `generated_storage = 14`,
+    `is_identity = 15`, `identity_generation = 16`, `identity_start = 17` and `identity_increment = 18` (additive;
+    empty strings and `0` mean "not set"); REST `/api/v1/schema` columns carry the same fields.
+- **Declared constraint names for every constraint kind (issue #874).** A `CONSTRAINT name` prefix on a PRIMARY KEY,
+  UNIQUE or FOREIGN KEY — table-level or on the column itself — is now kept, as a table CHECK's already was:
+  `GetConstraints` (`ConstraintDescriptor.Name`), the five `information_schema` constraint views (including
+  `referential_constraints.unique_constraint_name` and a foreign key's `ReferencedConstraint`), the gRPC/REST schema
+  and the PostgreSQL-wire catalog report it, and the new `ConstraintDescriptor.IsDeclaredName` says whether a name was
+  declared. An unnamed constraint keeps its deterministic name (`PRIMARY_KEY:<table>`, `UNIQUE:<table>:<cols>`, …).
+  The names persist on both storage layouts (directory metadata `DeclaredConstraintNames`, single-file catalog
+  `TableConstraintNames`); files written before carry none and report exactly what they reported before.
+
+### Fixed
+
+- **information_schema reported `public` + `sales.orders` for a schema-qualified table everywhere but `tables`
+  (issue #874).** `columns`, `views`, `indexes`, `triggers`, `table_constraints`, `key_column_usage`,
+  `referential_constraints`, `constraint_column_usage` and `check_constraints` now report `table_schema = 'sales'`,
+  `table_name = 'orders'` (and the matching `constraint_schema` / `event_object_schema`), so
+  `WHERE table_name = 'orders'` finds the table's columns.
+- **A schema only a table name implied was invisible (issue #874).** `CREATE TABLE newschema.t2` without
+  `CREATE SCHEMA newschema` left `newschema` out of `information_schema.schemata`, and `DROP SCHEMA newschema
+  CASCADE` said it did not exist. It is now listed and dropped like a created schema on both layouts, with no
+  catalog change, so existing databases report it too.
+- **`SELECT NEXT VALUE FOR seq` without an alias (issue #874).** The select list's implicit-alias rewrite read the
+  sequence name as an alias (`NEXT VALUE FOR AS seq`) and the statement failed with "unsupported expression: NEXT VALUE
+  FOR". The column is now named by its expression text, `NEXT VALUE FOR seq`, as SQLite names an unaliased expression.
+- **Schema-qualified sequences (issue #874).** `CREATE SEQUENCE sales.seq` was accepted but `NEXT VALUE FOR sales.seq`
+  failed; it now resolves, as do `"sales"."seq"` and a quoted part with a space (`sales."Odd Seq"`), in `CREATE`,
+  `DROP` and `NEXT VALUE FOR`. The schema is not checked against `CREATE SCHEMA`.
+- **Single-file storage kept a sequence advanced by a SELECT only until close (issue #874).** `SELECT NEXT VALUE FOR
+  seq` (or `nextval()`/`setval()` in a SELECT) did not write the catalog block, so a reopen reported and restarted from
+  the value before the SELECT; only `NEXT VALUE FOR` inside INSERT/UPDATE was persisted.
+- **`GENERATED … AS IDENTITY (START WITH n INCREMENT BY m)` honours its options (issue #874).** The sequence options
+  were ignored, so the key started at 1 and stepped by 1 on both storage layouts; PostgreSQL's `START n` /
+  `INCREMENT n` spelling is accepted too, and `INCREMENT BY 0` is refused like `IDENTITY(seed, 0)`.
+- **`GetCreateTableScript` keeps computed and identity clauses (issue #874).** The script (and the server's
+  `create_table_script`) dropped `GENERATED ALWAYS AS (expr) [STORED|VIRTUAL]` and wrote an identity column as
+  `AUTOINCREMENT`; it now writes both clauses as declared, including `START WITH` / `INCREMENT BY`, and keeps
+  `AUTOINCREMENT` for a plain key, so the script recreates an equivalent table.
+- **`information_schema.columns` reports `is_nullable` and `column_default` for single-file tables.** Both were read
+  from the directory-storage table type only, so every single-file column answered `is_nullable = 'YES'` and no default.
+- **`ALTER TABLE sales.orders RENAME TO orders2` moved the table out of its schema (issue #874).** Both layouts
+  registered it as the bare `orders2`, in `public`. An unqualified new name now stays in the table's schema
+  (`sales.orders2`), as PostgreSQL renames, and the recorded `CREATE TABLE` text follows; a qualified new name is
+  taken as written.
+- **A renamed single-file table keeps its identity seed and step.** `ALTER TABLE … RENAME TO` built the renamed table
+  without them, so for the rest of the session it stepped by 1 (`100, 101` for `INCREMENT BY 5`) and reported
+  the default seed.
+- A write to a computed column is documented: the explicit value in `INSERT`/`UPDATE` is ignored and the column is
+  recomputed from its expression (SQLite rejects such a write; rejecting it is left for a later change).
+- **`GetCreateTableScript` wrote a trailing comma** before the closing parenthesis when the last table constraint was
+  a CHECK (`CHECK (amount > 0),\n);`). Table constraints are now joined in one place, so the script is valid SQL for
+  any mix of columns, PRIMARY KEY, UNIQUE, CHECK and FOREIGN KEY. Declared names are written back
+  (`CONSTRAINT uq_amount UNIQUE (amount)`; a named single-column key is scripted as a table constraint), so the
+  script re-executes into a table with the same constraint names (issue #874).
+- **`ALTER TABLE` on a schema-qualified table left `sqlite_master.sql` stale** (issue #874): the recorded text was
+  looked up under the bare name (`orders` instead of `sales.orders`). On single-file storage every `ALTER TABLE
+  sales.orders …` was silently ignored, because the statement patterns accepted a bare table name only; they now
+  accept a qualified one, and an `ALTER TABLE` no pattern recognises is refused instead of doing nothing.
+- **`ALTER TABLE … ADD CONSTRAINT` / `DROP CONSTRAINT` kept the recorded `CREATE TABLE` text** in step: the text was
+  dropped (and `sqlite_master` fell back to a column-only reconstruction without any constraint); the added constraint
+  is now written after the last definition and a dropped one is taken out with its comma, by declared name or by the
+  deterministic `CHECK:<table>:<n>` name.
+- **Single-file `ALTER TABLE t ADD CONSTRAINT uq UNIQUE (c)`** (or `ADD PRIMARY KEY`/`ADD FOREIGN KEY`) added a column
+  called `CONSTRAINT`; it is now refused as unsupported, as on directory storage. `DROP CONSTRAINT` naming a declared
+  UNIQUE, PRIMARY KEY or FOREIGN KEY constraint now says that only CHECK constraints can be dropped instead of
+  claiming the constraint does not exist.
+- **Directory `ALTER TABLE … RENAME COLUMN` did not rename the column in the table's UNIQUE constraints**, so the
+  constraint kept naming the old column, metadata reported it that way and the generated DDL dropped it; it now follows the
+  rename, as on single-file storage.
+- **Single-file `ALTER TABLE … RENAME TO` dropped the table's declared CHECK names from the live table** (the renamed
+  instance was built without them, so `GetConstraints` reported `CHECK:<table>:<n>` until a reopen); the CHECK and the
+  new PRIMARY KEY / UNIQUE / FOREIGN KEY names now move with the table.
 
 ## [2.3.16] - 2026-12-22
 

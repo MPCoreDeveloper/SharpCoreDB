@@ -32,6 +32,28 @@ var procedures = ((IMetadataProvider)db).GetProcedures();   // name, declared pa
 // SELECT parameter_name, parameter_mode FROM information_schema.parameters
 ```
 
+Sequences (`CREATE SEQUENCE [IF NOT EXISTS] name [AS type] [START WITH n] [INCREMENT BY n]`, `DROP SEQUENCE`,
+`NEXT VALUE FOR name`, `nextval('name')`) are persisted the same way, current value included, and read back the same
+way (issue #874):
+
+```csharp
+var sequences = ((IMetadataProvider)db).GetSequences();   // Name, Schema, LocalName, StartWith, IncrementBy, CurrentValue
+var script = sequences[0].GetCreateScript();              // CREATE SEQUENCE order_seq START WITH 10 INCREMENT BY 5
+// or over SQL:
+// SELECT sequence_schema, sequence_name, start_value, increment, current_value FROM information_schema.sequences
+```
+
+- `CurrentValue` is the value last handed out, or `null` before the first `NEXT VALUE FOR` (the next one returns
+  `StartWith`). Every value is a 64-bit integer; there are no `MINVALUE`/`MAXVALUE`/`CYCLE` options, so
+  `information_schema.sequences` reports `data_type = bigint`, the `bigint` range and `cycle_option = NO`.
+- A sequence may be schema-qualified: `CREATE SEQUENCE sales.seq` registers the flat name `sales.seq`, which
+  `NEXT VALUE FOR sales.seq`, `NEXT VALUE FOR "sales"."seq"`, `nextval('sales.seq')` and `DROP SEQUENCE` all resolve.
+  `SequenceInfo.Name` is that flat name (as `TableInfo.Name` is for tables), `Schema` is `sales` and `LocalName` is
+  `seq`; an unqualified sequence reports `Schema = public`. The schema is not checked against `CREATE SCHEMA`.
+- `SELECT NEXT VALUE FOR order_seq` without an alias names its column by the expression text,
+  `NEXT VALUE FOR order_seq` — the rule SQLite uses for every unaliased expression, and the one `nextval('order_seq')`
+  already followed.
+
 ## 13.2 Views & materialized views
 
 Views act as virtual tables; `CREATE MATERIALIZED VIEW` is accepted, stored and reported (its `MATERIALIZED` flag is part

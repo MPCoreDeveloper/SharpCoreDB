@@ -196,8 +196,8 @@ expression, and an unknown view (`information_schema.foo`) all throw instead of 
 question. The **constraint views** — `table_constraints`, `key_column_usage`,
 `referential_constraints`, `constraint_column_usage` and `check_constraints` — are populated from the
 engine's own model (the same reader as `IMetadataProvider`, the gRPC `GetSchema` RPC and the REST
-`/schema` endpoint), with deterministic constraint names (`PRIMARY_KEY:<table>`,
-`UNIQUE:<table>:<c1,c2>`, …). A table without a declared key reports no `PRIMARY_KEY`; its stable
+`/schema` endpoint). A constraint declared with `CONSTRAINT name` is reported under that name (issue #874);
+an unnamed one under its deterministic name (`PRIMARY_KEY:<table>`, `UNIQUE:<table>:<c1,c2>`, …). A table without a declared key reports no `PRIMARY_KEY`; its stable
 locator is the hidden `_rowid`, which the column list omits (as SQLite omits `rowid`). The routine
 views (`routines`, `parameters`) are recognised and answer **empty** with their standard column list —
 the engine keeps no routine catalog.
@@ -254,7 +254,9 @@ if (database is IMetadataProvider meta)
     foreach (var column in meta.GetColumns("people"))
     {
         // column.IsPrimaryKey, column.IsUnique, column.IsAutoIncrement,
-        // column.IsNullable, column.DefaultValue, column.DefaultExpression, column.IsHidden
+        // column.IsNullable, column.DefaultValue, column.DefaultExpression, column.IsHidden,
+        // column.IsGenerated, column.GenerationExpression, column.GeneratedStorage,
+        // column.IsIdentity, column.IdentityGeneration, column.IdentityStart, column.IdentityIncrement
     }
 }
 ```
@@ -280,6 +282,22 @@ Boundaries that are reported rather than guessed:
   its metadata JSON, single-file storage in the variable tail `ColumnDefinitionEntry` already reserves
   (`DefaultValueLength`; a file written before this stores zero there and reports no default, which is the
   behaviour those files had).
+- **Computed and identity columns (issue #874).** A `GENERATED ALWAYS AS (expr) [STORED|VIRTUAL]` column (or
+  SQLite's `AS (expr)`) reports `IsGenerated`, its `GenerationExpression` as declared and `GeneratedStorage`
+  (`STORED`, `VIRTUAL`, or `null` when the declaration names none; both are evaluated the same way). An explicit value
+  written to a computed column by `INSERT` or `UPDATE` is ignored: the column is recomputed from its expression, so
+  the stored value always equals the expression (SQLite rejects such a write instead). An identity column —
+  `GENERATED {ALWAYS|BY DEFAULT} AS IDENTITY [(START WITH n INCREMENT BY m)]`, or T-SQL `IDENTITY(seed, step)`,
+  reported as `BY DEFAULT` — reports `IsIdentity`, `IdentityGeneration`, `IdentityStart` and `IdentityIncrement`;
+  `START WITH` / `INCREMENT BY` are honoured when keys are generated (PostgreSQL's `START n` / `INCREMENT n` too).
+  `IsAutoIncrement` stays the "generates its own key" flag: true for every identity column, and true without
+  `IsIdentity` for a plain `AUTO` / `AUTOINCREMENT` / `SERIAL` key. `ALWAYS` is recorded as declared; the engine does
+  not refuse an explicit key value for it. `information_schema.columns` reports the same facts (`is_generated =
+  'ALWAYS'`, `generation_expression`, the extension column `generation_storage`, `is_identity = 'YES'`,
+  `identity_generation`, `identity_start`, `identity_increment`), `GetCreateTableScript` writes both clauses exactly
+  as declared, and both layouts persist them across a reopen (a database written by 2.3.16 or earlier reads an identity
+  column as a plain auto-increment key and a computed column without its storage keyword until the table is
+  recreated).
 - **gRPC.** `GetSchema` answers the same contract over the network — primary key, unique constraints,
   `NOT_NULL`, checks, foreign keys, indexes and `row_id_column` — and the REST `/api/v1/schema` endpoint is
   built from the same reader; see `docs/manual/server.md` §9.7. A column's ordinal is its position in

@@ -90,6 +90,13 @@ public sealed class TableMetadataDto
     public List<string?>? TableCheckConstraintNames { get; set; }
 
     /// <summary>
+    /// Gets or sets the declared names of the PRIMARY KEY, UNIQUE and FOREIGN KEY constraints, keyed by constraint
+    /// (<c>PRIMARY_KEY</c>, <c>UNIQUE:a,b</c>, <c>FOREIGN_KEY:a,b</c>) — issue #874. Null when the table declares none,
+    /// and missing in metadata written before the names were kept: such a table reports the deterministic names.
+    /// </summary>
+    public Dictionary<string, string>? DeclaredConstraintNames { get; set; }
+
+    /// <summary>
     /// Gets or sets the column-level CHECK constraint expressions, one entry per column (null when a column declares
     /// none). Missing in metadata written before 2.3.8, which carried no CHECK at all — such a table reopens with
     /// every other constraint and no check, the behaviour those files had.
@@ -101,6 +108,13 @@ public sealed class TableMetadataDto
     /// <c>GENERATED ALWAYS AS (expr) [STORED|VIRTUAL]</c>, so the expressions survive a reopen.
     /// </summary>
     public List<string?>? GeneratedColumnExpressions { get; set; }
+
+    /// <summary>
+    /// Gets or sets the per-column generation kinds (issue #874): <c>STORED</c>/<c>VIRTUAL</c> for a computed column
+    /// that declares its storage, <c>IDENTITY ALWAYS</c>/<c>IDENTITY BY DEFAULT</c> for an identity column, null
+    /// otherwise. Metadata written before it existed carries none, which reads as "nothing recorded".
+    /// </summary>
+    public List<string?>? ColumnGenerationKinds { get; set; }
 
     /// <summary>
     /// Gets or sets the per-column locale names for <see cref="CollationType.Locale"/> columns, parallel to

@@ -350,6 +350,7 @@ public sealed class DatabaseController(
                 .Select(table => new RestTableInfo
                 {
                     Name = table.Name,
+                    Schema = SchemaCatalog.SchemaOf(table.Name),
                     Type = table.Type,
                     RowIdColumn = table.RowIdColumn,
                     Columns = [.. table.Columns.Select((column, ordinal) => new ColumnInfo
@@ -363,6 +364,13 @@ public sealed class DatabaseController(
                         IsAutoIncrement = column.IsAutoIncrement,
                         DefaultValue = column.DefaultValue,
                         DefaultExpression = column.DefaultExpression,
+                        IsGenerated = column.IsGenerated,
+                        GenerationExpression = column.GenerationExpression,
+                        GeneratedStorage = column.GeneratedStorage,
+                        IsIdentity = column.IsIdentity,
+                        IdentityGeneration = column.IdentityGeneration,
+                        IdentityStart = column.IdentityStart,
+                        IdentityIncrement = column.IdentityIncrement,
                     })],
                     // Issue #574: a REST client could learn that a table exists and nothing about its keys, foreign
                     // keys or checks, which is why SCDMS had to mark its DDL approximate.
@@ -375,6 +383,7 @@ public sealed class DatabaseController(
             {
                 Database = databaseName,
                 Tables = tableInfos,
+                Schemas = [.. SchemaCatalog.ReadSchemas(connection.Database)],
                 // Issue #658: procedures are a catalog object like a view, so the REST payload can carry them too —
                 // opt-in, because the bodies are of no interest to a client that only wants tables.
                 Procedures = includeProcedures
@@ -1094,6 +1103,27 @@ public sealed record ColumnInfo
 
     /// <summary>Declared default expression, e.g. <c>CURRENT_TIMESTAMP</c> (issue #574).</summary>
     public string? DefaultExpression { get; init; }
+
+    /// <summary>Whether the column is a computed column (issue #874).</summary>
+    public bool IsGenerated { get; init; }
+
+    /// <summary>The computed column's expression, as declared (issue #874).</summary>
+    public string? GenerationExpression { get; init; }
+
+    /// <summary>The computed column's declared storage keyword, <c>STORED</c> or <c>VIRTUAL</c> (issue #874).</summary>
+    public string? GeneratedStorage { get; init; }
+
+    /// <summary>Whether the column is an identity column rather than a plain AUTOINCREMENT key (issue #874).</summary>
+    public bool IsIdentity { get; init; }
+
+    /// <summary>The identity generation, <c>ALWAYS</c> or <c>BY DEFAULT</c> (issue #874).</summary>
+    public string? IdentityGeneration { get; init; }
+
+    /// <summary>The identity start value (issue #874).</summary>
+    public long? IdentityStart { get; init; }
+
+    /// <summary>The identity increment (issue #874).</summary>
+    public long? IdentityIncrement { get; init; }
 }
 
 /// <summary>Execute request parameters.</summary>
@@ -1158,6 +1188,12 @@ public sealed record SchemaResponse
     public required RestTableInfo[] Tables { get; init; }
 
     /// <summary>
+    /// Every schema of the database: <c>public</c>, <c>information_schema</c>, <c>pg_catalog</c>, then the created
+    /// ones and those a table name implies, by name (issue #874).
+    /// </summary>
+    public string[] Schemas { get; init; } = [];
+
+    /// <summary>
     /// Stored procedures of the database, filled only when the request asked for them
     /// (<c>?includeProcedures=true</c>); otherwise an empty array (issue #658).
     /// </summary>
@@ -1172,6 +1208,12 @@ public sealed record RestTableInfo
 {
     /// <summary>Table name.</summary>
     public required string Name { get; init; }
+
+    /// <summary>
+    /// The table's schema: the prefix of <see cref="Name"/> (<c>sales</c> for <c>sales.orders</c>), or <c>public</c>
+    /// for an unqualified name (issue #874).
+    /// </summary>
+    public string Schema { get; init; } = "public";
 
     /// <summary>Table columns.</summary>
     public required ColumnInfo[] Columns { get; init; }

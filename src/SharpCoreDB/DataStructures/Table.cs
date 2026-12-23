@@ -146,6 +146,13 @@ public partial class Table : ITable, IDisposable
     public List<string?> GeneratedColumnExpressions { get; set; } = [];
 
     /// <summary>
+    /// Gets or sets the per-column generation kinds (issue #874; see <see cref="ColumnGenerationKind"/>): the storage
+    /// keyword of a computed column and the generation of an identity column. Persisted in the table metadata; metadata
+    /// written before it existed carries none, which reads as "nothing recorded".
+    /// </summary>
+    public List<string?> ColumnGenerationKinds { get; set; } = [];
+
+    /// <summary>
     /// Gets or sets the table-level CHECK constraints.
     /// </summary>
     public List<string> TableCheckConstraints { get; set; } = [];
@@ -158,6 +165,20 @@ public partial class Table : ITable, IDisposable
     /// with the table so <c>ALTER TABLE … DROP CONSTRAINT name</c> still resolves it after a reopen.
     /// </summary>
     public List<string?> TableCheckConstraintNames { get; set; } = [];
+
+    /// <summary>
+    /// Gets or sets the names a <c>CONSTRAINT name</c> prefix declares for the PRIMARY KEY, UNIQUE and FOREIGN KEY
+    /// constraints, keyed by <c>PRIMARY_KEY</c>, <c>UNIQUE:a,b</c> or <c>FOREIGN_KEY:a,b</c> (issue #874). A constraint
+    /// without an entry is reported under its deterministic name. Persisted with the table, and empty for a table
+    /// written before the names were kept; the keys compare case-insensitively whatever map is assigned.
+    /// </summary>
+    public Dictionary<string, string> DeclaredConstraintNames
+    {
+        get;
+        set => field = value is null
+            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(value, StringComparer.OrdinalIgnoreCase);
+    } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Gets or sets the unique constraints for the table.
@@ -488,6 +509,7 @@ public partial class Table : ITable, IDisposable
         DefaultExpressions = schema.DefaultExpressions;
         ColumnCheckExpressions = schema.ColumnCheckExpressions;
         GeneratedColumnExpressions = schema.GeneratedColumnExpressions is null ? [] : [.. schema.GeneratedColumnExpressions];
+        ColumnGenerationKinds = schema.ColumnGenerationKinds is null ? [] : [.. schema.ColumnGenerationKinds];
         AutoIncrementSeeds = schema.AutoIncrementSeeds is null ? [] : [.. schema.AutoIncrementSeeds];
         AutoIncrementSteps = schema.AutoIncrementSteps is null ? [] : [.. schema.AutoIncrementSteps];
         TableCheckConstraints = schema.TableCheckConstraints;
@@ -536,13 +558,15 @@ public partial class Table : ITable, IDisposable
         Columns.Add(columnDef.Name);
         ColumnTypes.Add(columnType);
         IsAuto.Add(columnDef.IsAutoIncrement);
-        AutoIncrementSeeds.Add(1);
-        AutoIncrementSteps.Add(1);
+        AutoIncrementSeeds.Add(columnDef.AutoIncrementSeed);
+        AutoIncrementSteps.Add(columnDef.AutoIncrementStep);
         IsNotNull.Add(columnDef.IsNotNull);
         DefaultValues.Add(columnDef.DefaultValue);
         DefaultExpressions.Add(columnDef.DefaultExpression);
         ColumnCheckExpressions.Add(columnDef.CheckExpression);
         GeneratedColumnExpressions.Add(columnDef.GeneratedExpression);
+        ColumnGenerationKind.Pad(ColumnGenerationKinds, Columns.Count - 1);
+        ColumnGenerationKinds.Add(columnDef.GenerationKind);
         ColumnCollations.Add(columnDef.Collation); // ✅ COLLATE Phase 1
         ColumnLocaleNames.Add(columnDef.LocaleName); // ✅ Phase 9: Add locale name for LOCALE collations
 
@@ -591,6 +615,7 @@ public partial class Table : ITable, IDisposable
         if (idx < DefaultExpressions.Count) DefaultExpressions.RemoveAt(idx);
         if (idx < ColumnCheckExpressions.Count) ColumnCheckExpressions.RemoveAt(idx);
         if (idx < GeneratedColumnExpressions.Count) GeneratedColumnExpressions.RemoveAt(idx);
+        if (idx < ColumnGenerationKinds.Count) ColumnGenerationKinds.RemoveAt(idx);
         if (idx < ColumnCollations.Count) ColumnCollations.RemoveAt(idx);
         if (idx < ColumnLocaleNames.Count) ColumnLocaleNames.RemoveAt(idx);
 

@@ -50,7 +50,29 @@ public static class SchemaCatalog
         bool IsUnique,
         bool IsAutoIncrement,
         object? DefaultValue = null,
-        string? DefaultExpression = null);
+        string? DefaultExpression = null)
+    {
+        /// <summary>Gets whether the column is a computed column (issue #874).</summary>
+        public bool IsGenerated { get; init; }
+
+        /// <summary>Gets the computed column's expression, or <c>null</c>.</summary>
+        public string? GenerationExpression { get; init; }
+
+        /// <summary>Gets the computed column's declared storage keyword (<c>STORED</c>/<c>VIRTUAL</c>), or <c>null</c>.</summary>
+        public string? GeneratedStorage { get; init; }
+
+        /// <summary>Gets whether the column is an identity column (issue #874).</summary>
+        public bool IsIdentity { get; init; }
+
+        /// <summary>Gets the identity generation (<c>ALWAYS</c>/<c>BY DEFAULT</c>), or <c>null</c>.</summary>
+        public string? IdentityGeneration { get; init; }
+
+        /// <summary>Gets the identity start value, or <c>null</c>.</summary>
+        public long? IdentityStart { get; init; }
+
+        /// <summary>Gets the identity increment, or <c>null</c>.</summary>
+        public long? IdentityIncrement { get; init; }
+    }
 
     /// <summary>An index of a table.</summary>
     /// <param name="Name">Index name.</param>
@@ -104,6 +126,7 @@ public static class SchemaCatalog
     /// Whether to fill <c>SchemaResponse.procedures</c> (issue #658). Opt-in for the same reason as the script: the
     /// procedure bodies are not needed by a client that only wants tables.
     /// </param>
+    /// <param name="includeSequences">Whether to fill <c>SchemaResponse.sequences</c> (issue #874). Opt-in, like the procedures.</param>
     /// <returns>The response; an unknown table yields no tables.</returns>
     public static Proto.SchemaResponse BuildSchemaResponse(
         IDatabase database,
@@ -111,7 +134,8 @@ public static class SchemaCatalog
         bool includeIndexes,
         bool includeConstraints,
         bool includeCreateTableScript = false,
-        bool includeProcedures = false)
+        bool includeProcedures = false,
+        bool includeSequences = false)
     {
         ArgumentNullException.ThrowIfNull(database);
 
@@ -125,6 +149,7 @@ public static class SchemaCatalog
                 Name = table.Name,
                 RowIdColumn = table.RowIdColumn ?? string.Empty,
                 Type = table.Type,
+                SchemaName = SchemaOf(table.Name),
             };
 
             if (metadata?.GetCreateTableScript(table.Name) is { } script)
@@ -146,6 +171,14 @@ public static class SchemaCatalog
                     IsUnique = column.IsUnique,
                     IsAutoIncrement = column.IsAutoIncrement,
                     DefaultExpression = column.DefaultExpression ?? string.Empty,
+                    // Issue #874: computed and identity columns.
+                    IsGenerated = column.IsGenerated,
+                    GenerationExpression = column.GenerationExpression ?? string.Empty,
+                    GeneratedStorage = column.GeneratedStorage ?? string.Empty,
+                    IsIdentity = column.IsIdentity,
+                    IdentityGeneration = column.IdentityGeneration ?? string.Empty,
+                    IdentityStart = column.IdentityStart ?? 0,
+                    IdentityIncrement = column.IdentityIncrement ?? 0,
                 };
 
                 if (column.DefaultValue is not null && column.DefaultExpression is null)
@@ -208,6 +241,8 @@ public static class SchemaCatalog
             }
         }
 
+        response.Schemas.AddRange(ReadSchemas(database));
+
         if (includeProcedures)
         {
             foreach (var procedure in ReadProcedures(database))
@@ -232,7 +267,42 @@ public static class SchemaCatalog
             }
         }
 
+        AddSequences(response, database, includeSequences);
         return response;
+    }
+
+    /// <summary>
+    /// Fills <c>SchemaResponse.sequences</c> from the metadata contract (issue #874) when the caller asked for them. A
+    /// database that is not an <see cref="IMetadataProvider"/> carries none.
+    /// </summary>
+    /// <param name="response">The response to fill.</param>
+    /// <param name="database">The live database.</param>
+    /// <param name="includeSequences">Whether the caller asked for sequences.</param>
+    private static void AddSequences(Proto.SchemaResponse response, IDatabase database, bool includeSequences)
+    {
+        if (!includeSequences || database is not IMetadataProvider metadata)
+        {
+            return;
+        }
+
+        foreach (var sequence in metadata.GetSequences())
+        {
+            var entry = new Proto.SequenceSchema
+            {
+                Schema = sequence.Schema,
+                Name = sequence.Name,
+                StartWith = sequence.StartWith,
+                IncrementBy = sequence.IncrementBy,
+                CreateScript = sequence.GetCreateScript(),
+            };
+
+            if (sequence.CurrentValue is { } current)
+            {
+                entry.CurrentValue = current;
+            }
+
+            response.Sequences.Add(entry);
+        }
     }
 
     /// <summary>
@@ -259,6 +329,26 @@ public static class SchemaCatalog
 
         return descriptors;
     }
+
+    /// <summary>
+    /// Reads the schemas of a database (issue #874) — built-in, created and implied by a table name — so gRPC and REST
+    /// list the same ones. A database that is not an <see cref="IMetadataProvider"/> reports none.
+    /// </summary>
+    /// <param name="database">The live database.</param>
+    /// <returns>The schema names, built-in first.</returns>
+    public static IReadOnlyList<string> ReadSchemas(IDatabase database)
+    {
+        ArgumentNullException.ThrowIfNull(database);
+        return database is IMetadataProvider metadata ? metadata.GetSchemas() : [];
+    }
+
+    /// <summary>
+    /// The schema a table lives in (issue #874): the prefix of its registered name, or <c>public</c> when it is
+    /// unqualified — the split <c>information_schema</c> and <see cref="TableInfo.Schema"/> report.
+    /// </summary>
+    /// <param name="tableName">The name the table is registered under.</param>
+    /// <returns>The schema.</returns>
+    public static string SchemaOf(string tableName) => QualifiedName.Split(tableName).Schema;
 
     /// <summary>Maps a parameter direction to the wire spelling (<c>IN</c>, <c>OUT</c>, <c>INOUT</c>).</summary>
     /// <param name="mode">The parameter direction.</param>
@@ -296,22 +386,37 @@ public static class SchemaCatalog
                 continue;
             }
 
-            bool hasTable = database.TryGetTable(info.Name, out var table);
-            var rawColumns = database.GetColumns(info.Name);
-            var columns = ProjectColumns(rawColumns);
-
-            tables.Add(new TableDescriptor(
-                info.Name,
-                columns,
-                includeConstraints
-                    ? TableConstraints.Read(info, rawColumns, hasTable ? table : null, catalog)
-                    : [],
-                includeIndexes && hasTable ? ReadIndexes(info.Name, table) : [],
-                info.RowIdColumn,
-                info.Type));
+            tables.Add(DescribeTable(database, info, catalog, includeIndexes, includeConstraints));
         }
 
         return tables;
+    }
+
+    /// <summary>Describes one catalog entry of <see cref="ReadTables"/>.</summary>
+    private static TableDescriptor DescribeTable(
+        IDatabase database, TableInfo info, IReadOnlyList<TableInfo> catalog, bool includeIndexes, bool includeConstraints)
+    {
+        ITable? table = database.TryGetTable(info.Name, out var found) ? found : null;
+        var rawColumns = database.GetColumns(info.Name);
+
+        IReadOnlyList<ConstraintDescriptor> constraints = [];
+        if (includeConstraints)
+        {
+            constraints = TableConstraints.Read(
+                info,
+                rawColumns,
+                table,
+                catalog,
+                name => database.TryGetTable(name, out var referenced) ? referenced : null);
+        }
+
+        return new TableDescriptor(
+            info.Name,
+            ProjectColumns(rawColumns),
+            constraints,
+            includeIndexes && table is not null ? ReadIndexes(info.Name, table) : [],
+            info.RowIdColumn,
+            info.Type);
     }
 
     private static IReadOnlyList<ColumnDescriptor> ProjectColumns(IReadOnlyList<ColumnInfo> columns)
@@ -332,7 +437,16 @@ public static class SchemaCatalog
                 column.IsUnique,
                 column.IsAutoIncrement,
                 column.DefaultValue,
-                column.DefaultExpression));
+                column.DefaultExpression)
+            {
+                IsGenerated = column.IsGenerated,
+                GenerationExpression = column.GenerationExpression,
+                GeneratedStorage = column.GeneratedStorage,
+                IsIdentity = column.IsIdentity,
+                IdentityGeneration = column.IdentityGeneration,
+                IdentityStart = column.IdentityStart,
+                IdentityIncrement = column.IdentityIncrement,
+            });
         }
 
         return descriptors;

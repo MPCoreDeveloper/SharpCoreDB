@@ -44,6 +44,12 @@ public partial class SqlParser
     /// <returns><see langword="true"/> when a sequence advanced since the previous call.</returns>
     internal bool ConsumeSequenceChange()
     {
+        // Fast path for the common statement that touched no sequence: no lock on every query.
+        if (!Volatile.Read(ref _sequenceValueAdvanced))
+        {
+            return false;
+        }
+
         lock (_sequenceLock)
         {
             bool changed = _sequenceValueAdvanced;
@@ -65,7 +71,7 @@ public partial class SqlParser
         if (index >= tokens.Count)
             throw new ArgumentException("Sequence name is required");
 
-        var name = UnquoteIdentifier(tokens[index++]);
+        var name = ReadSequenceName(tokens, ref index);
         long startWith = 1;
         long incrementBy = 1;
 
@@ -131,7 +137,7 @@ public partial class SqlParser
         if (index >= tokens.Count)
             throw new ArgumentException("Sequence name is required");
 
-        var name = UnquoteIdentifier(tokens[index++]);
+        var name = ReadSequenceName(tokens, ref index);
         if (index < tokens.Count && tokens[index].ToUpperInvariant() is not ("CASCADE" or "RESTRICT"))
         {
             throw new InvalidOperationException($"Unsupported DROP SEQUENCE option: {tokens[index]}.");
@@ -268,6 +274,46 @@ public partial class SqlParser
         {
             return _sequences.ContainsKey(name);
         }
+    }
+
+    /// <summary>
+    /// Reads a sequence name token by token: <c>seq</c>, or schema-qualified <c>sales.seq</c> with each part bare or
+    /// quoted (<c>"sales"."seq"</c>). The parts are unquoted and joined with a dot, so every spelling registers and finds
+    /// the same flat name — the one <c>NEXT VALUE FOR sales.seq</c> resolves (issue #874).
+    /// </summary>
+    private static string ReadSequenceName(List<string> tokens, ref int index)
+    {
+        var builder = new System.Text.StringBuilder(tokens[index++]);
+        while (index < tokens.Count && tokens[index].StartsWith('.'))
+        {
+            builder.Append(tokens[index++]);
+        }
+
+        var raw = builder.ToString();
+
+        var parts = new List<string>();
+        int partStart = 0;
+        char quote = '\0';
+        for (int i = 0; i < raw.Length; i++)
+        {
+            char c = raw[i];
+            if (quote != '\0')
+            {
+                quote = c == quote ? '\0' : quote;
+            }
+            else if (c is '"' or '`' or '[')
+            {
+                quote = c == '[' ? ']' : c;
+            }
+            else if (c == '.')
+            {
+                parts.Add(UnquoteIdentifier(raw[partStart..i]));
+                partStart = i + 1;
+            }
+        }
+
+        parts.Add(UnquoteIdentifier(raw[partStart..]));
+        return string.Join('.', parts);
     }
 
     private static long ReadSequenceNumber(List<string> tokens, int index, string option, string sequenceName)

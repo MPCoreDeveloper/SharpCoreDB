@@ -32,13 +32,15 @@ public enum ConstraintKind
 /// <summary>
 /// One constraint of a table, with its columns and — for a check or a foreign key — its expression/target.
 /// <para>
-/// <see cref="Name"/> is a deterministic identifier, not a declared name: SQLite and this engine keep no name for an
-/// unnamed constraint, so a client can key on it without a name ever colliding. The format is
-/// <c>PRIMARY_KEY:&lt;table&gt;</c>, <c>UNIQUE:&lt;table&gt;:&lt;c1,c2&gt;</c>, <c>NOT_NULL:&lt;table&gt;:&lt;col&gt;</c>,
-/// <c>CHECK:&lt;table&gt;:&lt;n|col&gt;</c> and <c>FOREIGN_KEY:&lt;table&gt;:&lt;col&gt;:&lt;referenced table&gt;</c>.
+/// <see cref="Name"/> is the name the DDL declared (<c>CONSTRAINT uq_amount UNIQUE (amount)</c>) for a PRIMARY KEY,
+/// UNIQUE, FOREIGN KEY or table-level CHECK constraint, and <see cref="IsDeclaredName"/> is then <see langword="true"/>
+/// (issue #874). An unnamed constraint keeps a deterministic identifier, so a client can key on it without a name ever
+/// colliding: <c>PRIMARY_KEY:&lt;table&gt;</c>, <c>UNIQUE:&lt;table&gt;:&lt;c1,c2&gt;</c>,
+/// <c>NOT_NULL:&lt;table&gt;:&lt;col&gt;</c>, <c>CHECK:&lt;table&gt;:&lt;n|col&gt;</c> and
+/// <c>FOREIGN_KEY:&lt;table&gt;:&lt;col&gt;:&lt;referenced table&gt;</c>.
 /// </para>
 /// </summary>
-/// <param name="Name">Deterministic constraint identifier.</param>
+/// <param name="Name">The declared constraint name, or the deterministic identifier of an unnamed constraint.</param>
 /// <param name="Kind">Constraint kind.</param>
 /// <param name="Columns">Columns the constraint covers, in declaration order.</param>
 /// <param name="Expression">CHECK expression, when the kind carries one.</param>
@@ -65,6 +67,12 @@ public sealed record ConstraintDescriptor(
     public IReadOnlyList<string> ReferencedColumns { get; init; } =
         ReferencedColumn is null ? [] : [ReferencedColumn];
 
+    /// <summary>
+    /// Gets a value indicating whether <see cref="Name"/> was declared by the DDL (<c>CONSTRAINT name …</c>) rather than
+    /// derived by the deterministic scheme — the generated <c>CREATE TABLE</c> script writes a declared name back.
+    /// </summary>
+    public bool IsDeclaredName { get; init; }
+
     /// <summary>The SQL spelling of <see cref="Kind"/> (<c>PRIMARY KEY</c>, <c>NOT NULL</c>, …).</summary>
     public string SqlName => Kind switch
     {
@@ -85,8 +93,9 @@ public sealed record ConstraintDescriptor(
 /// cannot be told two different things about the same table depending on which protocol it speaks.
 /// </para>
 /// <para>
-/// Nothing is inferred: a table without a declared key reports no PRIMARY KEY, and an unnamed constraint is named by
-/// the deterministic scheme documented on <see cref="ConstraintDescriptor"/>.
+/// Nothing is inferred: a table without a declared key reports no PRIMARY KEY, a declared constraint name is reported as
+/// declared, and an unnamed constraint is named by the deterministic scheme documented on
+/// <see cref="ConstraintDescriptor"/>.
 /// </para>
 /// </summary>
 public static class TableConstraints
@@ -96,12 +105,17 @@ public static class TableConstraints
     /// <param name="columns">The table's client-facing columns, used for NOT NULL.</param>
     /// <param name="table">The live table, for CHECK and foreign-key details; <c>null</c> when unavailable.</param>
     /// <param name="catalog">The database's tables, so a foreign key can name the key it references; optional.</param>
+    /// <param name="tableLookup">
+    /// Resolves a live table by name, so a foreign key reports the declared name of the key it references; optional
+    /// (without it the referenced key is named by the deterministic scheme).
+    /// </param>
     /// <returns>The constraints: primary key, unique, NOT NULL, check and foreign key, in that order.</returns>
     public static IReadOnlyList<ConstraintDescriptor> Read(
         TableInfo info,
         IReadOnlyList<ColumnInfo> columns,
         ITable? table = null,
-        IReadOnlyList<TableInfo>? catalog = null)
+        IReadOnlyList<TableInfo>? catalog = null,
+        Func<string, ITable?>? tableLookup = null)
     {
         ArgumentNullException.ThrowIfNull(info);
         ArgumentNullException.ThrowIfNull(columns);
@@ -120,20 +134,30 @@ public static class TableConstraints
             }
         }
 
+        // A declared name (CONSTRAINT pk_t PRIMARY KEY …) wins over the deterministic scheme; an unnamed constraint keeps
+        // the scheme, which other code keys on (issue #874).
         if (primaryKey.Count > 0)
         {
+            var declaredPrimaryKey = DeclaredConstraintNames.Find(table, DeclaredConstraintNames.PrimaryKeyKey);
             constraints.Add(new ConstraintDescriptor(
-                $"PRIMARY_KEY:{info.Name}",
+                declaredPrimaryKey ?? $"PRIMARY_KEY:{info.Name}",
                 ConstraintKind.PrimaryKey,
-                primaryKey));
+                primaryKey)
+            {
+                IsDeclaredName = declaredPrimaryKey is not null,
+            });
         }
 
         foreach (var unique in info.UniqueConstraints)
         {
+            var declaredUnique = DeclaredConstraintNames.Find(table, DeclaredConstraintNames.UniqueKey(unique));
             constraints.Add(new ConstraintDescriptor(
-                $"UNIQUE:{info.Name}:{string.Join(",", unique)}",
+                declaredUnique ?? $"UNIQUE:{info.Name}:{string.Join(",", unique)}",
                 ConstraintKind.Unique,
-                [.. unique]));
+                [.. unique])
+            {
+                IsDeclaredName = declaredUnique is not null,
+            });
         }
 
         for (int i = 0; i < columns.Count; i++)
@@ -164,11 +188,15 @@ public static class TableConstraints
             }
 
             var declaredName = checkNames is not null && i < checkNames.Count ? checkNames[i] : null;
+            bool isDeclared = !string.IsNullOrWhiteSpace(declaredName);
             constraints.Add(new ConstraintDescriptor(
-                string.IsNullOrWhiteSpace(declaredName) ? $"CHECK:{info.Name}:{i + 1}" : declaredName!,
+                isDeclared ? declaredName! : $"CHECK:{info.Name}:{i + 1}",
                 ConstraintKind.Check,
                 [],
-                expression));
+                expression)
+            {
+                IsDeclaredName = isDeclared,
+            });
         }
 
         // Column-level CHECK constraints, named by their column.
@@ -189,8 +217,9 @@ public static class TableConstraints
 
         foreach (var foreignKey in table.ForeignKeys)
         {
+            var declaredForeignKey = DeclaredConstraintNames.Find(table, DeclaredConstraintNames.ForeignKeyKey(foreignKey.KeyColumns));
             constraints.Add(new ConstraintDescriptor(
-                $"FOREIGN_KEY:{info.Name}:{foreignKey.ColumnName}:{foreignKey.ReferencedTable}",
+                declaredForeignKey ?? $"FOREIGN_KEY:{info.Name}:{foreignKey.ColumnName}:{foreignKey.ReferencedTable}",
                 ConstraintKind.ForeignKey,
                 [.. foreignKey.KeyColumns],
                 foreignKey.ReferencesPrimaryKey
@@ -199,18 +228,22 @@ public static class TableConstraints
                         string.Join(", ", foreignKey.ReferencedKeyColumns.Select(column => $"\"{column}\"")) + ")",
                 foreignKey.ReferencedTable,
                 foreignKey.ReferencedColumn,
-                ResolvePrimaryKeyConstraintName(catalog, foreignKey.ReferencedTable),
+                ResolvePrimaryKeyConstraintName(catalog, foreignKey.ReferencedTable, tableLookup),
                 foreignKey.OnUpdate.ToString().ToUpperInvariant(),
                 foreignKey.OnDelete.ToString().ToUpperInvariant())
             {
                 ReferencedColumns = foreignKey.ReferencesPrimaryKey ? [] : [.. foreignKey.ReferencedKeyColumns],
+                IsDeclaredName = declaredForeignKey is not null,
             });
         }
 
         return constraints;
     }
 
-    private static string? ResolvePrimaryKeyConstraintName(IReadOnlyList<TableInfo>? catalog, string referencedTable)
+    private static string? ResolvePrimaryKeyConstraintName(
+        IReadOnlyList<TableInfo>? catalog,
+        string referencedTable,
+        Func<string, ITable?>? tableLookup)
     {
         if (catalog is null)
         {
@@ -222,7 +255,9 @@ public static class TableConstraints
             if (candidate.Name.Equals(referencedTable, StringComparison.OrdinalIgnoreCase) &&
                 candidate.PrimaryKeyColumns.Count > 0)
             {
-                return $"PRIMARY_KEY:{candidate.Name}";
+                // The referenced key under the name its own table reports it by, declared or deterministic.
+                return DeclaredConstraintNames.Find(tableLookup?.Invoke(candidate.Name), DeclaredConstraintNames.PrimaryKeyKey)
+                    ?? $"PRIMARY_KEY:{candidate.Name}";
             }
         }
 

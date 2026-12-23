@@ -88,6 +88,7 @@ public partial class SqlParser
         var defaultExpressions = new List<string?>();
         var columnCheckExpressions = new List<string?>();
         var generatedExpressions = new List<string?>();
+        var generationKinds = new List<string?>();
         var tableCheckConstraints = new List<string>();
         var tableCheckConstraintNames = new List<string?>();
         
@@ -199,9 +200,10 @@ public partial class SqlParser
             // AUTO / AUTOINCREMENT, or the standard identity clause `GENERATED {ALWAYS|BY DEFAULT} AS IDENTITY` (D3 of
             // the ANSI audit: the clause was ignored, so an omitted key was NULL and the directory path refused it),
             // or T-SQL IDENTITY(seed, step).
+            bool allowTsqlIdentity = DialectContext.Effective(this.config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql;
             bool hasIdentity = SqlIdentityClause.TryRead(
                 def,
-                allowTsqlIdentity: DialectContext.Effective(this.config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql,
+                allowTsqlIdentity,
                 out long identitySeed,
                 out long identityStep);
             var isAutoGen = defUpper.Contains("AUTO") || hasIdentity || postgresSerial;
@@ -251,6 +253,8 @@ public partial class SqlParser
             defaultExpressions.Add(declaredDefaultExpression);
             columnCheckExpressions.Add(colCheckExpr); // Phase 2: Column CHECK constraints
             generatedExpressions.Add(generatedExpression);
+            // Issue #874: the storage keyword of a computed column and the generation of an identity column.
+            generationKinds.Add(ColumnGenerationKind.Read(def, allowTsqlIdentity));
             columnCollations.Add(collation); // ✅ COLLATE Phase 2
             columnLocaleNames.Add(localeName); // ✅ Phase 9
             
@@ -304,6 +308,7 @@ public partial class SqlParser
             defaultExpressions.Insert(0, null);
             columnCheckExpressions.Insert(0, null);
             generatedExpressions.Insert(0, null);
+            generationKinds.Insert(0, null);
             columnCollations.Insert(0, CollationType.Binary);
             columnLocaleNames.Insert(0, null);
 
@@ -325,6 +330,7 @@ public partial class SqlParser
                 defaultExpressions.Add(null);
                 columnCheckExpressions.Add(null);
                 generatedExpressions.Add(null);
+                generationKinds.Add(null);
                 columnCollations.Add(CollationType.Binary);
                 columnLocaleNames.Add(null);
             }
@@ -472,6 +478,7 @@ public partial class SqlParser
             DefaultExpressions = defaultExpressions,
             ColumnCheckExpressions = columnCheckExpressions,
             GeneratedColumnExpressions = generatedExpressions,
+            ColumnGenerationKinds = generationKinds,
             TableCheckConstraints = tableCheckConstraints,
             TableCheckConstraintNames = tableCheckConstraintNames,
             ColumnCollations = columnCollations,
@@ -487,6 +494,7 @@ public partial class SqlParser
 
         table.Name = tableName;
         table.CreateSql = SqliteSchemaText.Normalize(sql);
+        DeclaredConstraintNames.Capture(table);
 
         // B7+: new columnar tables with an explicitly declared PRIMARY KEY default to the fixed-width
         // record layout (DatabaseConfig.AutoFixedWidthRecords, default true) so keyed UPDATE/DELETE
@@ -1236,7 +1244,7 @@ public partial class SqlParser
             // The target name arrives from the statement and becomes `<name>.dat` inside the database directory, so it
             // is quote-stripped like every other identifier and then refused if it would resolve outside that
             // directory — `..\..\x` via SQL is a real traversal sink (S2083), not a host-configured path.
-            newName = TableNameRules.Validate(newName);
+            newName = TableNameRules.Validate(QualifiedName.RenameTarget(tableName, newName));
             
             if (this.tables.ContainsKey(newName))
                 throw new InvalidOperationException($"Table {newName} already exists");
@@ -1377,6 +1385,7 @@ public partial class SqlParser
 
             // The table's own foreign keys and the keys that reference the column follow it to its new name.
             ForeignKeyRenames.ColumnRenamed(this.tables.Values, table, tableName, oldCol, newCol);
+            DeclaredConstraintNames.Synchronize(table, oldCol, newCol);
 
             wal?.Log(sql);
         }
@@ -1396,6 +1405,7 @@ public partial class SqlParser
                     : null;
 
             table.DropColumn(colName);
+            DeclaredConstraintNames.Synchronize(table);
 
             if (rowsBeforeDrop is not null && table is Table dropped)
             {
@@ -1567,13 +1577,17 @@ public partial class SqlParser
             DataType = hasType ? parts[0] : string.Empty
         };
 
-        // `ALTER TABLE … ADD COLUMN id INTEGER GENERATED ALWAYS AS IDENTITY` — the added column is a generated key.
-        if (SqlIdentityClause.IsIdentity(
-                definition,
-                allowTsqlIdentity: DialectContext.Effective(this.config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql))
+        // `ALTER TABLE … ADD COLUMN id INTEGER GENERATED ALWAYS AS IDENTITY` — the added column is a generated key, with
+        // its declared seed/step and generation recorded (issue #874).
+        bool allowTsqlIdentity = DialectContext.Effective(this.config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql;
+        if (SqlIdentityClause.TryRead(definition, allowTsqlIdentity, out long identitySeed, out long identityStep))
         {
             column.IsAutoIncrement = true;
+            column.AutoIncrementSeed = identitySeed;
+            column.AutoIncrementStep = identityStep;
         }
+
+        column.GenerationKind = ColumnGenerationKind.Read(definition, allowTsqlIdentity);
 
         // Parse constraints
         int i = hasType ? 1 : 0;

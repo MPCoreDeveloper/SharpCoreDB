@@ -39,7 +39,8 @@ using System.Text.RegularExpressions;
 /// <item>the constraint views (<c>table_constraints</c>, <c>key_column_usage</c>,
 /// <c>referential_constraints</c>, <c>constraint_column_usage</c>, <c>check_constraints</c>) and the routine views
 /// (<c>routines</c>, <c>parameters</c>) are populated from the engine's own model; before issue #658 the routine
-/// views were recognised but answered an empty result set. Any other
+/// views were recognised but answered an empty result set. <c>sequences</c> (issue #874) lists every
+/// <c>CREATE SEQUENCE</c> with the SharpCoreDB extension column <c>current_value</c>. Any other
 /// <c>information_schema.&lt;name&gt;</c> fails with <c>information_schema.&lt;name&gt; does not exist</c>.</item>
 /// </list>
 /// </para>
@@ -91,12 +92,16 @@ public partial class SqlParser
     ];
 
     /// <summary>Columns of <c>information_schema.columns</c> (PostgreSQL-compatible).</summary>
+    private const string NumericPrecisionColumn = "numeric_precision";
+    private const string NumericPrecisionRadixColumn = "numeric_precision_radix";
+    private const string NumericScaleColumn = "numeric_scale";
+
     private static readonly string[] InformationSchemaColumnsColumns =
     [
         "table_catalog", "table_schema", "table_name", "column_name",
         "ordinal_position", "column_default", "is_nullable", "data_type",
         "character_maximum_length", "character_octet_length",
-        "numeric_precision", "numeric_precision_radix", "numeric_scale",
+        NumericPrecisionColumn, NumericPrecisionRadixColumn, NumericScaleColumn,
         "datetime_precision", "interval_type", "interval_precision",
         "character_set_catalog", "character_set_schema", "character_set_name",
         "collation_catalog", "collation_schema", "collation_name",
@@ -106,7 +111,9 @@ public partial class SqlParser
         "maximum_cardinality", "dtd_identifier", "is_self_referencing",
         "is_identity", "identity_generation", "identity_start", "identity_increment",
         "identity_maximum", "identity_minimum", "identity_cycle",
-        "is_generated", "generation_expression", "is_updatable"
+        "is_generated", "generation_expression", "is_updatable",
+        // SharpCoreDB extension (issue #874): a computed column's declared STORED/VIRTUAL keyword.
+        "generation_storage"
     ];
 
     /// <summary>Columns of <c>information_schema.triggers</c> (PostgreSQL-compatible).</summary>
@@ -179,7 +186,7 @@ public partial class SqlParser
         "character_maximum_length", "character_octet_length",
         "character_set_catalog", "character_set_schema", "character_set_name",
         "collation_catalog", "collation_schema", "collation_name",
-        "numeric_precision", "numeric_precision_radix", "numeric_scale",
+        NumericPrecisionColumn, NumericPrecisionRadixColumn, NumericScaleColumn,
         "datetime_precision", "interval_type", "interval_precision",
         "type_udt_catalog", "type_udt_schema", "type_udt_name",
         "scope_catalog", "scope_schema", "scope_name", "maximum_cardinality",
@@ -202,11 +209,23 @@ public partial class SqlParser
         "character_maximum_length", "character_octet_length",
         "character_set_catalog", "character_set_schema", "character_set_name",
         "collation_catalog", "collation_schema", "collation_name",
-        "numeric_precision", "numeric_precision_radix", "numeric_scale",
+        NumericPrecisionColumn, NumericPrecisionRadixColumn, NumericScaleColumn,
         "datetime_precision", "interval_type", "interval_precision",
         "udt_catalog", "udt_schema", "udt_name",
         "scope_catalog", "scope_schema", "scope_name", "maximum_cardinality",
         "dtd_identifier", "parameter_default"
+    ];
+
+    /// <summary>
+    /// Columns of <c>information_schema.sequences</c> (PostgreSQL-compatible) plus the SharpCoreDB extension
+    /// <c>current_value</c> (issue #874).
+    /// </summary>
+    private static readonly string[] InformationSchemaSequencesColumns =
+    [
+        "sequence_catalog", "sequence_schema", "sequence_name", "data_type",
+        NumericPrecisionColumn, NumericPrecisionRadixColumn, NumericScaleColumn,
+        "start_value", "minimum_value", "maximum_value", "increment", "cycle_option",
+        "current_value"
     ];
 
     /// <summary>
@@ -303,6 +322,7 @@ public partial class SqlParser
             "check_constraints" => (BuildInformationSchemaCheckConstraintsRows(catalog), InformationSchemaCheckConstraintsColumns),
             "routines" => (BuildInformationSchemaRoutinesRows(catalog), InformationSchemaRoutinesColumns),
             "parameters" => (BuildInformationSchemaParametersRows(catalog), InformationSchemaParametersColumns),
+            "sequences" => (BuildInformationSchemaSequencesRows(catalog), InformationSchemaSequencesColumns),
             _ => throw new InvalidOperationException($"{InformationSchemaSchemaName}.{viewName} does not exist"),
         };
 
@@ -525,12 +545,8 @@ public partial class SqlParser
         string[] columns, string catalog, string objectName, string objectType)
     {
         var row = NewInformationSchemaRow(columns);
-        // A schema-qualified catalog name (s1.x) reports its schema part and bare name, as SQL splits them.
-        int dot = objectName.IndexOf('.');
-        bool qualified = dot > 0 && dot < objectName.Length - 1;
         row["table_catalog"] = catalog;
-        row["table_schema"] = qualified ? objectName[..dot] : InformationSchemaDefaultSchema;
-        row["table_name"] = qualified ? objectName[(dot + 1)..] : objectName;
+        SetInformationSchemaObjectName(row, objectName);
         row["table_type"] = objectType;
 
         // Base tables are writable through the normal write path; a view is read-only.
@@ -539,6 +555,29 @@ public partial class SqlParser
         row["is_typed"] = "NO";
         return row;
     }
+
+    /// <summary>
+    /// Writes an object's schema and bare name into a row. A schema-qualified catalog name (<c>sales.orders</c>)
+    /// reports its schema part and bare name, as SQL splits them; an unqualified one reports <c>public</c>. Every view
+    /// that names a table uses this, so <c>WHERE table_schema = 'sales' AND table_name = 'orders'</c> finds the same
+    /// object in each of them (issue #874: only <c>tables</c> split the name).
+    /// </summary>
+    /// <param name="row">The row.</param>
+    /// <param name="objectName">The name the object is registered under.</param>
+    /// <param name="schemaColumn">The schema column.</param>
+    /// <param name="nameColumn">The name column.</param>
+    private static void SetInformationSchemaObjectName(
+        Dictionary<string, object> row, string objectName, string schemaColumn = "table_schema", string nameColumn = "table_name")
+    {
+        var (schema, localName) = QualifiedName.Split(objectName);
+        row[schemaColumn] = schema;
+        row[nameColumn] = localName;
+    }
+
+    /// <summary>The schema part of a registered name, <c>public</c> when it is unqualified.</summary>
+    /// <param name="objectName">The name the object is registered under.</param>
+    /// <returns>The schema.</returns>
+    private static string InformationSchemaSchemaOf(string objectName) => QualifiedName.Split(objectName).Schema;
 
     /// <summary>Registered views with their SELECT definition.</summary>
     private List<Dictionary<string, object>> BuildInformationSchemaViewsRows(string catalog)
@@ -549,8 +588,7 @@ public partial class SqlParser
             var definition = TryGetView(viewName);
             var row = NewInformationSchemaRow(InformationSchemaViewsColumns);
             row["table_catalog"] = catalog;
-            row["table_schema"] = InformationSchemaDefaultSchema;
-            row["table_name"] = viewName;
+            SetInformationSchemaObjectName(row, viewName);
             row["view_definition"] = definition?.SelectQuery ?? null!;
             row["check_option"] = "NONE";
             row["is_updatable"] = "NO";
@@ -648,20 +686,46 @@ public partial class SqlParser
             : typeName.ToLowerInvariant();
 
     /// <summary>
+    /// One row per sequence (issue #874), from the projection <see cref="IMetadataProvider.GetSequences"/> uses, so the
+    /// view and the metadata contract cannot disagree. A qualified name (<c>sales.seq</c>) reports its schema part and
+    /// bare name; every value is a 64-bit integer, so <c>data_type</c> is <c>bigint</c> and the bounds are the
+    /// <c>bigint</c> range (the engine has no <c>MINVALUE</c>/<c>MAXVALUE</c>/<c>CYCLE</c> options). The values are
+    /// reported as integers, not as PostgreSQL's text, and <c>current_value</c> (a SharpCoreDB extension) is the value
+    /// last handed out, or NULL before the first <c>NEXT VALUE FOR</c>.
+    /// </summary>
+    private List<Dictionary<string, object>> BuildInformationSchemaSequencesRows(string catalog)
+    {
+        var sequences = MetadataProjection.DescribeSequences(GetRegisteredSequences());
+        var rows = new List<Dictionary<string, object>>(sequences.Count);
+        foreach (var sequence in sequences)
+        {
+            var row = NewInformationSchemaRow(InformationSchemaSequencesColumns);
+            row["sequence_catalog"] = catalog;
+            row["sequence_schema"] = sequence.Schema;
+            row["sequence_name"] = sequence.LocalName;
+            row["data_type"] = "bigint";
+            row[NumericPrecisionColumn] = 64;
+            row[NumericPrecisionRadixColumn] = 2;
+            row[NumericScaleColumn] = 0;
+            row["start_value"] = sequence.StartWith;
+            row["minimum_value"] = long.MinValue;
+            row["maximum_value"] = long.MaxValue;
+            row["increment"] = sequence.IncrementBy;
+            row["cycle_option"] = "NO";
+            row["current_value"] = sequence.CurrentValue!;
+            rows.Add(row);
+        }
+
+        return rows;
+    }
+
+    /// <summary>
     /// The schemas this engine exposes: <c>public</c>, <c>information_schema</c> and <c>pg_catalog</c>, followed by
     /// the schemas registered with <c>CREATE SCHEMA</c>.
     /// </summary>
     private List<Dictionary<string, object>> BuildInformationSchemaSchemataRows(string catalog)
     {
-        List<string> schemaNames = [InformationSchemaDefaultSchema, InformationSchemaSchemaName, "pg_catalog"];
-        foreach (var created in GetRegisteredSchemas())
-        {
-            if (!schemaNames.Exists(existing => existing.Equals(created, StringComparison.OrdinalIgnoreCase)))
-            {
-                schemaNames.Add(created);
-            }
-        }
-
+        var schemaNames = GetSchemaNames();
         var rows = new List<Dictionary<string, object>>(schemaNames.Count);
         foreach (var schemaName in schemaNames)
         {
@@ -682,21 +746,21 @@ public partial class SqlParser
         foreach (var tableName in this.tables.Keys.OrderBy(static name => name, StringComparer.OrdinalIgnoreCase))
         {
             var table = this.tables[tableName];
-            var concrete = table as Table;
+            var described = MetadataProjection.DescribeColumns(tableName, table, includeHidden: true);
 
             for (var index = 0; index < table.Columns.Count; index++)
             {
                 var dataType = index < table.ColumnTypes.Count ? table.ColumnTypes[index] : DataType.String;
                 var row = NewInformationSchemaRow(InformationSchemaColumnsColumns);
                 row["table_catalog"] = catalog;
-                row["table_schema"] = InformationSchemaDefaultSchema;
-                row["table_name"] = tableName;
+                SetInformationSchemaObjectName(row, tableName);
                 row["column_name"] = table.Columns[index];
                 row["ordinal_position"] = index + 1;
-                row["column_default"] = concrete is not null && index < concrete.DefaultValues.Count
-                    ? concrete.DefaultValues[index]?.ToString() ?? null!
+                // Read through ITable, so single-file tables report their NOT NULL and DEFAULT too (they are not Table).
+                row["column_default"] = index < table.DefaultValues.Count
+                    ? table.DefaultValues[index]?.ToString() ?? null!
                     : null!;
-                row["is_nullable"] = concrete is not null && index < concrete.IsNotNull.Count && concrete.IsNotNull[index]
+                row["is_nullable"] = index < table.IsNotNull.Count && table.IsNotNull[index]
                     ? "NO"
                     : "YES";
                 row["data_type"] = MapInformationSchemaDataType(dataType);
@@ -705,10 +769,9 @@ public partial class SqlParser
                 row["udt_name"] = MapInformationSchemaUdtName(dataType);
                 row["dtd_identifier"] = (index + 1).ToString();
                 row["is_self_referencing"] = "NO";
-                row["is_identity"] = "NO";
                 row["identity_cycle"] = "NO";
-                row["is_generated"] = "NEVER";
                 row["is_updatable"] = "YES";
+                ApplyInformationSchemaGeneration(row, index < described.Count ? described[index] : null);
                 rows.Add(row);
             }
         }
@@ -732,8 +795,7 @@ public partial class SqlParser
                 var dataType = Enum.TryParse<DataType>(column.DataType, ignoreCase: true, out var parsed) ? parsed : DataType.String;
                 var row = NewInformationSchemaRow(InformationSchemaColumnsColumns);
                 row["table_catalog"] = catalog;
-                row["table_schema"] = InformationSchemaDefaultSchema;
-                row["table_name"] = viewName;
+                SetInformationSchemaObjectName(row, viewName);
                 row["column_name"] = column.Name;
                 row["ordinal_position"] = index + 1;
                 row["column_default"] = null!;
@@ -753,6 +815,36 @@ public partial class SqlParser
         }
 
         return rows;
+    }
+
+    /// <summary>
+    /// Fills a base-table column's computed-column and identity fields from the metadata contract (issue #874), so
+    /// <c>information_schema.columns</c> agrees with <c>GetColumns</c>: <c>is_generated</c> / <c>generation_expression</c>
+    /// / <c>generation_storage</c> for a computed column, <c>is_identity</c> / <c>identity_generation</c> /
+    /// <c>identity_start</c> / <c>identity_increment</c> for an identity column. A plain <c>AUTOINCREMENT</c> key is not
+    /// an identity column and reports <c>is_identity = 'NO'</c>.
+    /// </summary>
+    private static void ApplyInformationSchemaGeneration(Dictionary<string, object> row, ColumnInfo? column)
+    {
+        row["is_identity"] = column is { IsIdentity: true } ? "YES" : "NO";
+        row["is_generated"] = column is { IsGenerated: true } ? "ALWAYS" : "NEVER";
+        if (column is null)
+        {
+            return;
+        }
+
+        if (column.IsGenerated)
+        {
+            row["generation_expression"] = column.GenerationExpression!;
+            row["generation_storage"] = column.GeneratedStorage!;
+        }
+
+        if (column.IsIdentity)
+        {
+            row["identity_generation"] = column.IdentityGeneration!;
+            row["identity_start"] = column.IdentityStart?.ToString(CultureInfo.InvariantCulture)!;
+            row["identity_increment"] = column.IdentityIncrement?.ToString(CultureInfo.InvariantCulture)!;
+        }
     }
 
     /// <summary>Registered hash/B-tree indexes plus the vector indexes stored in table metadata.</summary>
@@ -787,8 +879,7 @@ public partial class SqlParser
     {
         var row = NewInformationSchemaRow(InformationSchemaIndexesColumns);
         row["table_catalog"] = catalog;
-        row["table_schema"] = InformationSchemaDefaultSchema;
-        row["table_name"] = tableName;
+        SetInformationSchemaObjectName(row, tableName);
         row["index_name"] = indexName;
         row["column_name"] = columnName;
         row["index_type"] = indexType;
@@ -807,12 +898,11 @@ public partial class SqlParser
             {
                 var row = NewInformationSchemaRow(InformationSchemaTriggersColumns);
                 row["trigger_catalog"] = catalog;
-                row["trigger_schema"] = InformationSchemaDefaultSchema;
+                row["trigger_schema"] = InformationSchemaSchemaOf(trigger.TableName);
                 row["trigger_name"] = trigger.Name;
                 row["event_manipulation"] = trigger.Event.ToString().ToUpperInvariant();
                 row["event_object_catalog"] = catalog;
-                row["event_object_schema"] = InformationSchemaDefaultSchema;
-                row["event_object_table"] = trigger.TableName;
+                SetInformationSchemaObjectName(row, trigger.TableName, "event_object_schema", "event_object_table");
                 row["action_order"] = 1;
                 row["action_statement"] = trigger.Body;
                 row["action_orientation"] = "ROW";
