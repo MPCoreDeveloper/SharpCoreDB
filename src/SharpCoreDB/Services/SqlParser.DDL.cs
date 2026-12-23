@@ -494,6 +494,7 @@ public partial class SqlParser
 
         table.Name = tableName;
         table.CreateSql = SqliteSchemaText.Normalize(sql);
+        DeclaredConstraintNames.Capture(table);
 
         // B7+: new columnar tables with an explicitly declared PRIMARY KEY default to the fixed-width
         // record layout (DatabaseConfig.AutoFixedWidthRecords, default true) so keyed UPDATE/DELETE
@@ -1384,6 +1385,7 @@ public partial class SqlParser
 
             // The table's own foreign keys and the keys that reference the column follow it to its new name.
             ForeignKeyRenames.ColumnRenamed(this.tables.Values, table, tableName, oldCol, newCol);
+            DeclaredConstraintNames.Synchronize(table, oldCol, newCol);
 
             wal?.Log(sql);
         }
@@ -1403,6 +1405,7 @@ public partial class SqlParser
                     : null;
 
             table.DropColumn(colName);
+            DeclaredConstraintNames.Synchronize(table);
 
             if (rowsBeforeDrop is not null && table is Table dropped)
             {

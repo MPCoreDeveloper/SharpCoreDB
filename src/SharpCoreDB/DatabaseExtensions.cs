@@ -613,8 +613,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         var info = MetadataProjection.DescribeTable(tableName, table);
         var columns = MetadataProjection.DescribeColumns(tableName, table, includeHidden: false);
-        return TableConstraints.Read(info, columns, table, GetTables());
+        return TableConstraints.Read(info, columns, table, GetTables(), LookupTable);
     }
+
+    /// <summary>Resolves a live table by name, so a foreign key reports the declared name of the key it references.</summary>
+    /// <param name="name">The table name.</param>
+    /// <returns>The table, or <see langword="null"/>.</returns>
+    private ITable? LookupTable(string name) => _tables.TryGetValue(name, out var found) ? found : null;
 
     /// <inheritdoc />
     public string? GetCreateTableScript(string tableName)
@@ -626,7 +631,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         var info = MetadataProjection.DescribeTable(tableName, table);
         var columns = MetadataProjection.DescribeColumns(tableName, table, includeHidden: false);
-        var constraints = TableConstraints.Read(info, columns, table, GetTables());
+        var constraints = TableConstraints.Read(info, columns, table, GetTables(), LookupTable);
         return TableDdlGenerator.CreateTable(info, columns, constraints);
     }
 
@@ -1352,6 +1357,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 {
                     table.TableCheckConstraintNames.Add(null);
                 }
+                // The declared PRIMARY KEY / UNIQUE / FOREIGN KEY names travel in the catalog too (issue #874); a file
+                // written before they were kept has none, and its constraints keep their deterministic names.
+                table.DeclaredConstraintNames = new Dictionary<string, string>(_catalog.GetTableConstraintNames(tableName));
                 // Computed-column expressions live in the catalog block as well (the table directory has no slot), so
                 // a reopened table recomputes the same values; pad the list so it is parallel to the columns.
                 table.GeneratedColumnExpressions = [.. _catalog.GetTableGeneratedColumns(tableName)];
@@ -1963,6 +1971,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // multi-file path has taken the capacity from the config all along, so this also makes the two modes agree.
         table.SetFixedWidthInlineValueBytes(_options.DatabaseConfig?.FixedWidthInlineValueBytes ?? 0);
         table.CreateSql = SqliteSchemaText.Normalize(sql);
+        DeclaredConstraintNames.Capture(table);
         _tables[tableName] = table;
 
         // Register table schema with the directory manager so it persists on disk
@@ -2554,6 +2563,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     {
         _catalog.SetTableChecks(tableName, table.TableCheckConstraints);
         _catalog.SetTableCheckNames(tableName, TableConstraintAlterations.TryGetCheckNames(table) ?? []);
+        _catalog.SetTableConstraintNames(tableName, DeclaredConstraintNames.TryGet(table) ?? new Dictionary<string, string>());
         _catalog.SetTableGeneratedColumns(tableName, GetGeneratedColumnExpressions(table));
         _catalog.SetTableColumnGenerationKinds(tableName, table.ColumnGenerationKinds);
         _catalog.SetTableIndexes(tableName, table.RegisteredIndexDefinitions);
@@ -2587,9 +2597,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     private void ExecuteAlterTableStatement(string sql)
     {
+        // Every pattern takes a schema-qualified table name (`sales.orders`) as well as a bare one: with the bare
+        // identifier pattern alone, no branch matched a qualified name and the ALTER was silently ignored (issue #874).
         // ALTER TABLE tableName RENAME TO newName — table and column names are identifiers, quoted or bare.
         var renameTo = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+RENAME\s+TO\s+(" + SingleFileIdentifierPattern + ")",
+            @"ALTER\s+TABLE\s+(" + SingleFileQualifiedNamePattern + @")\s+RENAME\s+TO\s+(" + SingleFileQualifiedNamePattern + ")",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (renameTo.Success)
         {
@@ -2621,7 +2633,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ALTER TABLE tableName RENAME COLUMN oldCol TO newCol
         var renameCol = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+RENAME\s+COLUMN\s+(" + SingleFileIdentifierPattern + @")\s+TO\s+(" + SingleFileIdentifierPattern + ")",
+            @"ALTER\s+TABLE\s+(" + SingleFileQualifiedNamePattern + @")\s+RENAME\s+COLUMN\s+(" + SingleFileIdentifierPattern + @")\s+TO\s+(" + SingleFileIdentifierPattern + ")",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (renameCol.Success)
         {
@@ -2631,6 +2643,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             if (_tables.TryGetValue(tableName, out var tbl))
             {
                 tbl.RenameColumn(oldCol, newCol);
+                DeclaredConstraintNames.Synchronize(tbl, oldCol, newCol);
                 if (tbl is SingleFileTable singleFile)
                 {
                     PersistSingleFileSchema(singleFile);
@@ -2647,7 +2660,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ALTER TABLE tableName ALTER [COLUMN] colName SET DEFAULT <value> | DROP DEFAULT
         var alterDefault = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+ALTER\s+(?:COLUMN\s+)?(" + SingleFileIdentifierPattern + @")\s+(?:(?:SET\s+DEFAULT(?<value>[^;]+))|(?:DROP\s+DEFAULT))\s*;?\s*$",
+            @"ALTER\s+TABLE\s+(" + SingleFileQualifiedNamePattern + @")\s+ALTER\s+(?:COLUMN\s+)?(" + SingleFileIdentifierPattern + @")\s+(?:(?:SET\s+DEFAULT(?<value>[^;]+))|(?:DROP\s+DEFAULT))\s*;?\s*$",
             RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
         if (alterDefault.Success)
         {
@@ -2670,7 +2683,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ALTER TABLE tableName ADD [CONSTRAINT name] CHECK (expr)
         var addConstraint = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+ADD\s+(?:CONSTRAINT\s+(?<name>" + SingleFileIdentifierPattern + @")\s+)?CHECK\s*(?<clause>\(.*\))\s*;?\s*$",
+            @"ALTER\s+TABLE\s+(" + SingleFileQualifiedNamePattern + @")\s+ADD\s+(?:CONSTRAINT\s+(?<name>" + SingleFileIdentifierPattern + @")\s+)?CHECK\s*(?<clause>\(.*\))\s*;?\s*$",
             RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
         if (addConstraint.Success)
         {
@@ -2695,9 +2708,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             return;
         }
 
-        // ALTER TABLE tableName ADD [COLUMN] colName TYPE ... [constraints]
+        // ALTER TABLE tableName ADD [COLUMN] colName TYPE ... [constraints]. Without COLUMN, a definition opening with a
+        // table-constraint word (`ADD CONSTRAINT uq UNIQUE (c)`, `ADD PRIMARY KEY (…)`) is not a column: it falls through
+        // to the unsupported-operation error instead of adding a column called CONSTRAINT, PRIMARY or UNIQUE.
         var addCol = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+ADD\s+(?:COLUMN\s+)?(?<definition>[^;]+)\s*;?\s*$",
+            @"ALTER\s+TABLE\s+(" + SingleFileQualifiedNamePattern + @")\s+ADD\s+(?:COLUMN\s+|(?!(?:CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK)\b))(?<definition>[^;]+)\s*;?\s*$",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (addCol.Success)
         {
@@ -2715,7 +2730,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ALTER TABLE tableName DROP CONSTRAINT [IF EXISTS] name
         var dropConstraint = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+DROP\s+CONSTRAINT\s+(?<ifExists>IF\s+EXISTS\s+)?(?<name>" + SingleFileIdentifierPattern + @")\s*;?\s*$",
+            @"ALTER\s+TABLE\s+(" + SingleFileQualifiedNamePattern + @")\s+DROP\s+CONSTRAINT\s+(?<ifExists>IF\s+EXISTS\s+)?(?<name>" + SingleFileIdentifierPattern + @")\s*;?\s*$",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (dropConstraint.Success)
         {
@@ -2740,7 +2755,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ALTER TABLE tableName DROP [COLUMN] colName
         var dropCol = Regex.Match(sql,
-            @"ALTER\s+TABLE\s+(" + SingleFileIdentifierPattern + @")\s+DROP\s+(?:COLUMN\s+)?(" + SingleFileIdentifierPattern + ")",
+            @"ALTER\s+TABLE\s+(" + SingleFileQualifiedNamePattern + @")\s+DROP\s+(?:COLUMN\s+)?(" + SingleFileIdentifierPattern + ")",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (dropCol.Success)
         {
@@ -2749,6 +2764,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             if (_tables.TryGetValue(tableName, out var tbl))
             {
                 tbl.DropColumn(colName);
+                DeclaredConstraintNames.Synchronize(tbl);
                 if (tbl is SingleFileTable singleFile)
                 {
                     PersistSingleFileSchema(singleFile);
@@ -2756,6 +2772,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             }
             return;
         }
+
+        throw new InvalidOperationException($"Unsupported ALTER TABLE operation: {sql}");
     }
 
     /// <summary>

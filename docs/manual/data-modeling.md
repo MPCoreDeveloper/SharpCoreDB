@@ -71,7 +71,11 @@ Regression coverage: `DeclaredTypeAffinityTests` (the affinity and extraction ta
 | `ALTER TABLE t ALTER [COLUMN] c SET DEFAULT value` | sets the column's default — a quoted or numeric constant, a folded constant, or an evaluated `CURRENT_TIMESTAMP`-family expression; `NULL` clears it. Rows already stored keep their values. |
 | `ALTER TABLE t ALTER [COLUMN] c DROP DEFAULT` | removes the column's default; later inserts that omit the column store `NULL`. |
 | `ALTER TABLE t ADD [CONSTRAINT name] CHECK (expr)` | adds a table-level CHECK. The rows already stored are validated first: a row that violates the expression refuses the statement, and the constraint is not added. A declared name is kept (and persisted) for a later `DROP CONSTRAINT`. |
-| `ALTER TABLE t DROP CONSTRAINT [IF EXISTS] name` | removes a named table-level CHECK — one declared in `CREATE TABLE … CONSTRAINT name CHECK (…)`, added by `ALTER TABLE`, or named by its deterministic `CHECK:table:n` scheme. Without `IF EXISTS` an unknown name is an error. |
+| `ALTER TABLE t DROP CONSTRAINT [IF EXISTS] name` | removes a named table-level CHECK — one declared in `CREATE TABLE … CONSTRAINT name CHECK (…)`, added by `ALTER TABLE`, or named by its deterministic `CHECK:table:n` scheme. Without `IF EXISTS` an unknown name is an error; the name of a declared UNIQUE, PRIMARY KEY or FOREIGN KEY constraint is refused with a message saying only CHECK constraints can be dropped. `ADD CONSTRAINT` accepts CHECK only; any other table constraint is refused on both layouts. |
+
+`ADD`/`DROP`/`RENAME COLUMN`, `ADD`/`DROP CONSTRAINT` and `RENAME TO` keep the recorded `CREATE TABLE` text (`sqlite_master.sql`) in step, schema-qualified tables
+(`ALTER TABLE sales.orders …`) included: `ADD CONSTRAINT` writes the constraint after the last definition and
+`DROP CONSTRAINT` takes it out with its comma (issue #874).
 
 Both storage layouts persist these. Directory storage rewrites the table's metadata; single-file storage flushes
 the rows in the new shape (the fixed-width record layout is positional, so an ADD/DROP re-serializes every record),

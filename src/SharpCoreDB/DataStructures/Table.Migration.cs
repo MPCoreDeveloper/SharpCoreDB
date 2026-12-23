@@ -470,6 +470,19 @@ public partial class Table
             // Update column name
             this.Columns[colIdx] = newName;
 
+            // UNIQUE constraints name their columns, so they follow the rename as single-file storage's do (issue #874:
+            // the constraint kept the old name, which metadata reported and the generated DDL then dropped).
+            foreach (var unique in this.UniqueConstraints)
+            {
+                for (int i = 0; i < unique.Count; i++)
+                {
+                    if (unique[i].Equals(oldName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        unique[i] = newName;
+                    }
+                }
+            }
+
             // Update indexes that reference this column
             if (this.hashIndexes.TryGetValue(oldName, out var hashIndex))
             {

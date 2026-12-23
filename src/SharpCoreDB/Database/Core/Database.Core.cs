@@ -679,6 +679,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
             ColumnGenerationKinds = t.ColumnGenerationKinds.Exists(static kind => kind is not null) ? t.ColumnGenerationKinds : null,
             TableCheckConstraints = t.TableCheckConstraints,
             TableCheckConstraintNames = t.TableCheckConstraintNames,
+            DeclaredConstraintNames = t.DeclaredConstraintNames.Count > 0 ? t.DeclaredConstraintNames : null,
             ColumnLocaleNames = t.ColumnLocaleNames,  // the culture a LOCALE collation names, not just its type
             // Declared index definitions: an index — and with it a UNIQUE index's enforcement — survives a reopen.
             Indexes = t.RegisteredIndexDefinitions.Count > 0 ? [.. t.RegisteredIndexDefinitions] : null,

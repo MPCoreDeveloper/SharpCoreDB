@@ -93,6 +93,13 @@ internal static class TableConstraintAlterations
 
         if (index < 0)
         {
+            if (DeclaredConstraintNames.FindKindByName(table, name) is { } kind)
+            {
+                // A declared UNIQUE / PRIMARY KEY / FOREIGN KEY name exists: say so, instead of claiming it does not.
+                throw new InvalidOperationException(
+                    $"Constraint '{name}' on table '{tableName}' is a {kind} constraint; ALTER TABLE ... DROP CONSTRAINT supports CHECK constraints only.");
+            }
+
             if (ifExists)
             {
                 return;

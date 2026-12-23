@@ -112,17 +112,11 @@ and the declared parameters in declaration order. The flag is opt-in for the sam
 `information_schema.parameters` (`ordinal_position`, `parameter_mode`, `parameter_name`, `data_type`). A database
 without procedures answers an empty list and the same column shape.
 
-### Sequences (issue #874)
-
-Sequences were persisted with the catalogue (issue #789) but no client could list them, so an export lost every
-`CREATE SEQUENCE` and its position. `GetSchema(include_sequences: true)` fills `SchemaResponse.sequences[]` from the
-records `IMetadataProvider.GetSequences()` returns, on both storage layouts and after a reopen; `create_script`
-recreates the declared definition (`CREATE SEQUENCE name START WITH n INCREMENT BY n`). SQL readers get the same rows
-from `information_schema.sequences`. The .NET client asks for them with `GetSchemaAsync(includeSequences: true)`.
-
-
-constraint: `PRIMARY_KEY:<table>`, `UNIQUE:<table>:<c1,c2>`, `NOT_NULL:<table>:<col>`, `CHECK:<table>:<n>` and
-`FOREIGN_KEY:<table>:<col>:<referenced table>`. A table without a declared key reports no `PRIMARY_KEY`
+Each constraint carries the name its DDL declared (`CONSTRAINT uq_amount UNIQUE (amount)`, for a PRIMARY KEY,
+UNIQUE, FOREIGN KEY or table CHECK — issue #874), and an unnamed constraint a deterministic name: `PRIMARY_KEY:<table>`,
+`UNIQUE:<table>:<c1,c2>`, `NOT_NULL:<table>:<col>`, `CHECK:<table>:<n>` and
+`FOREIGN_KEY:<table>:<col>:<referenced table>`; a foreign key's `referenced_constraint` uses the name the referenced
+key is reported under. A table without a declared key reports no `PRIMARY_KEY`
 constraint and carries its locator in `row_id_column` — the hidden `_rowid` column, which `columns` does not list
 (as SQLite omits `rowid`) but `SELECT _rowid` returns. A vector index reports its own engine (`FLAT`, `HNSW` or
 `DISKANN`) because the protocol has those values since the schema RPC was implemented.
@@ -134,13 +128,23 @@ and `check_constraints` — and the PostgreSQL-wire catalog answers them by exec
 describe one table differently. Errors: an invalid session is `UNAUTHENTICATED`, a database mismatch is
 `PERMISSION_DENIED`, and a transport-level failure is `INTERNAL` with the engine's message.
 
+### Sequences (issue #874)
+
+Sequences were persisted with the catalogue (issue #789) but no client could list them, so an export lost every
+`CREATE SEQUENCE` and its position. `GetSchema(include_sequences: true)` fills `SchemaResponse.sequences[]` from the
+records `IMetadataProvider.GetSequences()` returns, on both storage layouts and after a reopen; `create_script`
+recreates the declared definition (`CREATE SEQUENCE name START WITH n INCREMENT BY n`). SQL readers get the same rows
+from `information_schema.sequences`. The .NET client asks for them with `GetSchemaAsync(includeSequences: true)`.
+
 ### The round-trip script (issue #574)
 
 `include_create_table_script` fills `TableSchema.create_table_script` with a `CREATE TABLE` produced by
 `DataStructures/TableDdlGenerator` from the *same* metadata this RPC reports: single-column key inline
 (`AUTOINCREMENT` included), composite key as a table constraint, a single-column CHECK inline and a table CHECK as
 a constraint, uniques, `DEFAULT` as a literal or an expression, `NOT NULL`, and
-`FOREIGN KEY (col) REFERENCES t(c) ON DELETE … ON UPDATE …`. Identifiers are quoted only when the reader would
+`FOREIGN KEY (col) REFERENCES t(c) ON DELETE … ON UPDATE …`. A declared constraint name is written back as
+`CONSTRAINT name …` (a named single-column key is then written as a table constraint, since the inline form has no
+place for the name), and the table constraints are comma-separated with none after the last (issue #874). Identifiers are quoted only when the reader would
 otherwise misread them and the injected `_rowid` is never scripted, so the statement can be executed against a
 fresh database and the result describes the same table — which is what a schema compare needs. The flag is opt-in
 because the script is built per table. `TableDdlGeneratorTests` executes every generated script on both storage
