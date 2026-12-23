@@ -78,7 +78,11 @@ public sealed class SharpCoreDBSyncProvider(string connectionString, SyncProvide
             return "SharpCoreDB";
 
         var path = pathPart.Substring(5); // Skip "Path="
-        return Path.GetFileNameWithoutExtension(path);
+
+        // Both separators: a path written on Windows (C:\data\test.scdb) names the same database on Linux and macOS,
+        // where Path treats a backslash as part of the file name.
+        var fileName = path[(path.LastIndexOfAny(['/', '\\']) + 1)..];
+        return Path.GetFileNameWithoutExtension(fileName);
     }
 
     /// <inheritdoc />
