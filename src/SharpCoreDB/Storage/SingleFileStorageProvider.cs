@@ -173,11 +173,40 @@ public sealed class SingleFileStorageProvider : IStorageProvider
                 options.DatabaseConfig?.SingleFileMinExtensionBytes ?? 0)
             : new FreeSpaceManager(this, 0, 0, header.PageSize,
                 options.DatabaseConfig?.SingleFileMinExtensionBytes ?? 0);
+        ReserveRegisteredPages();
         _walManager = new WalManager(this, header.WalOffset, header.WalLength, options.WalBufferSizePages);
         _tableDirectoryManager = new TableDirectoryManager(this, header.TableDirOffset, header.TableDirLength);
-        
+
         // ✅ C# 15: Start write-behind worker task (Task 1.3)
         _writeWorkerTask = Task.Run(ProcessWriteQueueAsync, _writeCts.Token);
+    }
+
+    /// <summary>
+    /// Marks every page that the block registry, the registry root and the fixed metadata regions occupy as allocated in
+    /// the free-space map. The registry is persisted on its own timer and on every durable write, the map only on a full
+    /// flush, so a process that ends without closing the file can leave a registry that points at pages the map on disk
+    /// lists as free. Without this, the next allocation reused those pages and overwrote a live block (seen as
+    /// "authentication tag did not match" on an encrypted file). Only marks pages, never frees them; the corrected map is
+    /// written with the next flush.
+    /// </summary>
+    private void ReserveRegisteredPages()
+    {
+        var reserved = _freeSpaceManager.ReserveRange(0, _header.WalOffset);
+        reserved += _freeSpaceManager.ReserveRange(_header.WalOffset, _header.WalLength);
+        reserved += _freeSpaceManager.ReserveRange(_header.TableDirOffset, _header.TableDirLength);
+        reserved += _freeSpaceManager.ReserveRange(_header.RegistryRootOffset, _header.RegistryRootLength);
+
+        foreach (var entry in _blockRegistry.EnumerateEntries())
+        {
+            reserved += _freeSpaceManager.ReserveRange(entry.Offset, entry.Length);
+        }
+
+        if (reserved > 0)
+        {
+            Trace.TraceWarning(
+                $"[SingleFileStorageProvider] {reserved} page(s) in use by registered blocks were marked free " +
+                "(the file was not closed cleanly); they are now reserved.");
+        }
     }
 
     /// <summary>
