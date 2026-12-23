@@ -385,6 +385,15 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     {
         foreach (var row in rows)
         {
+            // Fast path: the common result set has no DATE/TIMESTAMP column, so it is skipped
+            // without the keys snapshot below. The snapshot exists only because replacing a value
+            // bumps the dictionary's version, which invalidates the enumerator — so it is only
+            // needed once this row is known to actually hold a temporal value.
+            if (!HasTemporalValue(row))
+            {
+                continue;
+            }
+
             foreach (var key in new List<string>(row.Keys))
             {
                 switch (row[key])
@@ -400,6 +409,23 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
         }
 
         return rows;
+    }
+
+    /// <summary>
+    /// Returns <c>true</c> when any column of <paramref name="row"/> holds a <see cref="DateTime"/> or
+    /// <see cref="DateTimeOffset"/> that the temporal normalization would rewrite. Allocation-free scan.
+    /// </summary>
+    private static bool HasTemporalValue(Dictionary<string, object> row)
+    {
+        foreach (var value in row.Values)
+        {
+            if (value is DateTime or DateTimeOffset)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private List<Dictionary<string, object>> ExecuteQueryPlan(CachedQueryPlan plan, Dictionary<string, object?>? parameters = null)
