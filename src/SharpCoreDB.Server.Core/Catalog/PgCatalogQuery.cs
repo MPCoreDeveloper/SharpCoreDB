@@ -422,7 +422,8 @@ internal static class PgCatalogQuery
 
             if (replacement is not null)
             {
-                output.Append(sql, copied, start - copied).Append(replacement);
+                int from = Math.Max(copied, QualifierStart(sql, start));
+                output.Append(sql, copied, from - copied).Append(replacement);
                 copied = close + 1;
                 i = close + 1;
                 continue;
@@ -446,6 +447,24 @@ internal static class PgCatalogQuery
     }
 
 
+
+    /// <summary>
+    /// Where a <c>pg_catalog.</c> qualifier in front of the function name at <paramref name="nameStart"/> begins, so a
+    /// replaced call such as pgAdmin's <c>pg_catalog.pg_get_userbyid(relowner)</c> leaves no dangling qualifier;
+    /// <paramref name="nameStart"/> itself when the name is unqualified.
+    /// </summary>
+    private static int QualifierStart(string sql, int nameStart)
+    {
+        const string Qualifier = "pg_catalog";
+        int at = nameStart - 1;
+        while (at >= 0 && char.IsWhiteSpace(sql[at])) at--;
+        if (at < 0 || sql[at] != '.') return nameStart;
+        at--;
+        while (at >= 0 && char.IsWhiteSpace(sql[at])) at--;
+        int begin = at - Qualifier.Length + 1;
+        if (begin < 0 || !sql.AsSpan(begin, Qualifier.Length).Equals(Qualifier, StringComparison.OrdinalIgnoreCase)) return nameStart;
+        return begin > 0 && IsWordChar(sql[begin - 1]) ? nameStart : begin;
+    }
 
     private static string DefCase(string expression, PgCatalogModel model, string tableName, string oidColumn, string kind)
     {

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Sequences over the PostgreSQL wire (issue #874 follow-up).** `pg_sequences`, `pg_sequence` and `pg_class`
+  answered no sequence rows, so pgAdmin, DBeaver and DB Deck listed none. They are now built from
+  `IMetadataProvider.GetSequences()`: a `pg_class` row per sequence (`relkind 'S'`, in its schema's namespace, a stable
+  OID), a `pg_sequence` row (`int8`, start, increment, PostgreSQL's default bounds for the direction, cache 1, no
+  cycle) and a `pg_sequences` row with `last_value` (NULL before the first `NEXT VALUE FOR`). `pg_namespace` now also
+  lists the schemas `GetSchemas()` reports and those a sequence names. Identity columns are not sequence-backed, so no
+  `pg_depend` link is invented (`PgSequenceCatalogTests` on both storage layouts with a reopen,
+  `NpgsqlSequenceCatalogTests`).
 - **Schemas in the metadata contract (issue #874).** `TableInfo.Schema` and `TableInfo.LocalName` split a
   schema-qualified name (`sales.orders` → `sales` + `orders`; an unqualified name is in `public`), while
   `TableInfo.Name` stays the canonical identifier. `IMetadataProvider.GetSchemas()` lists every schema. gRPC gains
@@ -56,6 +64,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A `pg_catalog.`-qualified catalog function over the PostgreSQL wire no longer fails to parse.** The catalog
+  rewrite replaced `pg_get_userbyid(relowner)` but left the qualifier, so pgAdmin's
+  `pg_catalog.pg_get_userbyid(relowner)` became `pg_catalog.'admin'` and the query failed with 42601. The qualifier is
+  now replaced with the call (`NpgsqlSequenceCatalogTests.PgAdminSequenceList_WithoutCasts_ListsTheSchemasSequences`).
 - **information_schema reported `public` + `sales.orders` for a schema-qualified table everywhere but `tables`
   (issue #874).** `columns`, `views`, `indexes`, `triggers`, `table_constraints`, `key_column_usage`,
   `referential_constraints`, `constraint_column_usage` and `check_constraints` now report `table_schema = 'sales'`,
