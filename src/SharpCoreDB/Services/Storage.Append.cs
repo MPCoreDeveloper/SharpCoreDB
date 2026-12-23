@@ -1391,61 +1391,77 @@ public partial class Storage
         HashSet<int>? pagesToEvict = this.pageCache != null ? new HashSet<int>() : null;
         Span<byte> marker = stackalloc byte[4];
         BinaryPrimitives.WriteInt32LittleEndian(marker, -(4 + slotSize));
-        var pageBuffer = new byte[pageSizeInt];
 
         try
         {
             SafeFileHandle readHandle = GetOrOpenReadHandle(path);
             SafeFileHandle writeHandle = GetOrOpenWriteHandle(path);
-            int offsetIndex = 0;
 
-            foreach (long pageStart in pages)
+            // Contiguous-span fast path: a fixed-width batch tombstones at a constant stride, so its
+            // touched pages form ONE uninterrupted run. Read the span once, patch every marker word in
+            // the buffer and write the span back once — 2 IOPS instead of 2 per page (~352 pages ≈ 700
+            // IOPS for the 10k-row batch, the dominant share of the DELETE commit measured on the
+            // at-rest arm). The bytes outside the marker words are copied through unchanged, so the
+            // write is byte-for-byte what the per-page loop below writes. A sparse batch (not one
+            // uninterrupted run) or an oversized span keeps the per-page loop.
+            if (TryWriteContiguousTombstoneSpan(
+                    path, sortedOffsets, pages, marker, pageBytes, fileLength, readHandle, writeHandle, pagesToEvict))
             {
-                long pageEnd = pageStart + pageBytes;
-                int writeLength = (int)Math.Min(pageBytes, fileLength - pageStart);
-                if (writeLength <= 0)
-                {
-                    continue;
-                }
+                // Committed contiguously — the eviction happens below with the shared block.
+            }
+            else
+            {
+                var pageBuffer = new byte[pageSizeInt];
+                int offsetIndex = 0;
 
-                // Skip offsets whose marker ends at or before this page.
-                while (offsetIndex < sortedOffsets.Length && sortedOffsets[offsetIndex] + 4 <= pageStart)
+                foreach (long pageStart in pages)
                 {
-                    offsetIndex++;
-                }
-
-                bool touched = false;
-                for (int scan = offsetIndex; scan < sortedOffsets.Length && sortedOffsets[scan] < pageEnd; scan++)
-                {
-                    long offset = sortedOffsets[scan];
-                    int from = (int)Math.Max(offset, pageStart);
-                    int to = (int)Math.Min(offset + 4, pageEnd);
-                    if (to <= from)
+                    long pageEnd = pageStart + pageBytes;
+                    int writeLength = (int)Math.Min(pageBytes, fileLength - pageStart);
+                    if (writeLength <= 0)
                     {
                         continue;
                     }
 
-                    if (!touched)
+                    // Skip offsets whose marker ends at or before this page.
+                    while (offsetIndex < sortedOffsets.Length && sortedOffsets[offsetIndex] + 4 <= pageStart)
                     {
-                        int read = RandomAccess.Read(readHandle, pageBuffer.AsSpan(0, writeLength), pageStart);
-                        if (read < writeLength)
+                        offsetIndex++;
+                    }
+
+                    bool touched = false;
+                    for (int scan = offsetIndex; scan < sortedOffsets.Length && sortedOffsets[scan] < pageEnd; scan++)
+                    {
+                        long offset = sortedOffsets[scan];
+                        int from = (int)Math.Max(offset, pageStart);
+                        int to = (int)Math.Min(offset + 4, pageEnd);
+                        if (to <= from)
                         {
-                            Array.Clear(pageBuffer, read, writeLength - read);
+                            continue;
                         }
 
-                        touched = true;
+                        if (!touched)
+                        {
+                            int read = RandomAccess.Read(readHandle, pageBuffer.AsSpan(0, writeLength), pageStart);
+                            if (read < writeLength)
+                            {
+                                Array.Clear(pageBuffer, read, writeLength - read);
+                            }
+
+                            touched = true;
+                        }
+
+                        for (int absolute = from; absolute < to; absolute++)
+                        {
+                            pageBuffer[absolute - (int)pageStart] = marker[absolute - (int)offset];
+                        }
                     }
 
-                    for (int absolute = from; absolute < to; absolute++)
+                    if (touched)
                     {
-                        pageBuffer[absolute - (int)pageStart] = marker[absolute - (int)offset];
+                        RandomAccess.Write(writeHandle, pageBuffer.AsSpan(0, writeLength), pageStart);
+                        pagesToEvict?.Add(ComputePageId(path, pageStart));
                     }
-                }
-
-                if (touched)
-                {
-                    RandomAccess.Write(writeHandle, pageBuffer.AsSpan(0, writeLength), pageStart);
-                    pagesToEvict?.Add(ComputePageId(path, pageStart));
                 }
             }
         }
@@ -1463,6 +1479,75 @@ public partial class Storage
         }
     }
 
+    /// <summary>
+    /// One-read/one-write fast path for a tombstone batch whose touched pages form ONE uninterrupted run —
+    /// the fixed-width DELETE's constant-stride markers. The span is read once, every marker word is patched
+    /// in the buffer and the span is written back once: 2 IOPS instead of 2 per page (~352 pages ≈ 700 IOPS
+    /// for the 10k-row batch, the dominant share of the DELETE commit measured on the at-rest arm). The bytes
+    /// outside the marker words are copied through unchanged, so the write is byte-for-byte what the per-page
+    /// loop writes. Returns false (and writes nothing) when the touched pages are not fully contiguous or the
+    /// span exceeds <see cref="RangeMarkerReadLimitBytes"/> — the caller keeps the per-page loop, whose
+    /// read-verify-patch-write sequence stays the exact fallback.
+    /// </summary>
+    private bool TryWriteContiguousTombstoneSpan(
+        string path,
+        long[] sortedOffsets,
+        SortedSet<long> pages,
+        ReadOnlySpan<byte> marker,
+        long pageBytes,
+        long fileLength,
+        SafeFileHandle readHandle,
+        SafeFileHandle writeHandle,
+        HashSet<int>? pagesToEvict)
+    {
+        long firstPage = pages.Min;
+        long lastPage = pages.Max;
+        long spanPages = (lastPage - firstPage) / pageBytes + 1;
+        if (pages.Count != spanPages)
+        {
+            return false; // sparse batch — not one uninterrupted run
+        }
+
+        long spanEnd = Math.Min(firstPage + spanPages * pageBytes, fileLength);
+        int spanLength = (int)(spanEnd - firstPage);
+        if (spanLength <= 0 || spanLength > RangeMarkerReadLimitBytes)
+        {
+            return false;
+        }
+
+        byte[] spanBuffer = new byte[spanLength];
+        if (RandomAccess.Read(readHandle, spanBuffer, firstPage) != spanLength)
+        {
+            return false; // short read — the per-page loop re-reads each page and stays exact
+        }
+
+        foreach (long offset in sortedOffsets)
+        {
+            if (offset < firstPage || offset + 4 > spanEnd)
+            {
+                continue;
+            }
+
+            int from = (int)Math.Max(offset, firstPage);
+            int to = (int)Math.Min(offset + 4, spanEnd);
+            for (int absolute = from; absolute < to; absolute++)
+            {
+                spanBuffer[absolute - (int)firstPage] = marker[absolute - (int)offset];
+            }
+        }
+
+        RandomAccess.Write(writeHandle, spanBuffer, firstPage);
+
+        if (pagesToEvict is not null)
+        {
+            foreach (long pageStart in pages)
+            {
+                pagesToEvict.Add(ComputePageId(path, pageStart));
+            }
+        }
+
+        return true;
+    }
 
     /// <summary>
     /// Applies commit-time tombstone markers for a batch whose record lengths are already resolved
