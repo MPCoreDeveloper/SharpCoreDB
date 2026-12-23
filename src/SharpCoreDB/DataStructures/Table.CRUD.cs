@@ -4741,6 +4741,70 @@ public partial class Table
     }
 
     /// <summary>
+    /// The structured entry of the canonical batch DELETE route (hefboom #2): every operation is a canonical
+    /// <c>DELETE FROM &lt;t&gt; WHERE &lt;pk&gt; = &lt;literal&gt;</c> whose literal the classifier kept as a span into
+    /// its statement — no per-statement string was materialised. The contiguous fast path parses the keys
+    /// straight off those spans; only a batch the fast path declines materialises the string form (once per
+    /// operation) and takes the existing structured-keys route. The write lock is released between the two
+    /// phases because that route acquires it itself; callers hold the database-level batch lock, so no
+    /// writer can interleave.
+    /// </summary>
+    internal void DeleteMultipleKeysStructured(IReadOnlyList<Database.BatchDeleteOperation> ops)
+    {
+        if (this.isReadOnly) throw new InvalidOperationException(ReadOnlyDeleteError);
+        if (ops.Count == 0) return;
+
+        bool handled = false;
+        this.rwLock.EnterWriteLock();
+        try
+        {
+            var engine = GetOrCreateStorageEngine();
+            EnsureAllRegisteredIndexesLoaded();
+
+            if (this.PrimaryKeyIndex >= 0 && AllStructuredPkConditions(ops))
+            {
+                handled = TryBulkDeleteContiguousFixedWidthStructured(ops);
+            }
+        }
+        finally
+        {
+            this.rwLock.ExitWriteLock();
+        }
+
+        if (!handled)
+        {
+            // The batch the contiguous path declined: materialise the string form once per operation and
+            // take the existing structured-keys route (its own lock acquisition).
+            var conditions = new List<(string Column, string Literal)>(ops.Count);
+            foreach (var op in ops)
+            {
+                conditions.Add((op.Column ?? string.Empty, op.MaterializeLiteral()));
+            }
+
+            DeleteMultipleKeys(conditions);
+        }
+    }
+
+    /// <summary>
+    /// The structured twin of <see cref="AllPkLiteralConditions"/>: true when every canonical operation
+    /// targets the PK column — the contiguous fast path's precondition.
+    /// </summary>
+    private bool AllStructuredPkConditions(IReadOnlyList<Database.BatchDeleteOperation> ops)
+    {
+        var pkCol = this.Columns[this.PrimaryKeyIndex];
+        foreach (var op in ops)
+        {
+            if (op.Column is null ||
+                !string.Equals(op.Column, pkCol, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// Returns true when the file is physically PK-ordered (strictly ascending keys, no tombstone or
     /// zero-length anomalies) from offset 0 up to <paramref name="firstSearch"/>. This is the
     /// pre-pass guard for the sequential PK batch scan: only a proven-ordered file lets the
@@ -5670,28 +5734,12 @@ public partial class Table
             return false;
         }
 
-        // Identical safety gate to the UPDATE fast path: fixed-width columnar table with an explicit
-        // PK and no buffered overwrites. Per-record encryption is allowed — the span is read as one
-        // ciphertext range and repacked through DecryptRecordPayload (see
-        // TryReadContiguousFixedWidthRecords); the delete itself only removes index entries and writes
-        // a length-prefix marker, so no record payload is ever rewritten. DeleteMultiple loads every
-        // registered hash index before calling this.
-        if (!_fixedWidthRecords ||
-            StorageMode != StorageMode.Columnar ||
-            this.PrimaryKeyIndex < 0 ||
-            this.storage is null ||
-            this.storage.HasBufferedOverwrite(DataFile) ||
-            this.storage.HasBufferedAppends(DataFile))
+        if (!TryGetBulkDeleteFixedWidthContext(out var layout, out var stride))
         {
             return false;
         }
 
-        bool encrypted = this.storage.AreRecordsEncrypted(DataFile);
-
         var pkName = this.Columns[this.PrimaryKeyIndex];
-        var layout = GetFixedWidthLayout();
-        long stride = 4L + layout.FixedSize;
-
         var positions = new long[count];
         var keys = new string[count];
         var keyValues = new long[count];
@@ -5724,6 +5772,118 @@ public partial class Table
             keys[i] = keyStr;
             keyValues[i] = key;
         }
+
+        return TryBulkDeleteContiguousFixedWidthResolved(keys, keyValues, layout, stride, positions);
+    }
+
+    /// <summary>
+    /// The structured twin of <see cref="TryBulkDeleteContiguousFixedWidth"/> for a canonical batch the SQL
+    /// classifier carried as (column, statement, literal offset) — no where-string was built and no re-parse
+    /// happens. The literal's value half is gated and normalised exactly as the text route's
+    /// <c>TryParseSimpleWhereClause</c> would (<see cref="IsSimpleWhereValueSpan"/>, then
+    /// <see cref="SqlLiteralScanner.Unquote"/>); the key string the B-tree verification needs is the only
+    /// per-operation allocation, and a plain numeric literal parses straight off the span.
+    /// </summary>
+    private bool TryBulkDeleteContiguousFixedWidthStructured(IReadOnlyList<Database.BatchDeleteOperation> ops)
+    {
+        int count = ops.Count;
+        if (count < 2)
+        {
+            return false;
+        }
+
+        if (!TryGetBulkDeleteFixedWidthContext(out var layout, out var stride))
+        {
+            return false;
+        }
+
+        var pkName = this.Columns[this.PrimaryKeyIndex];
+        var positions = new long[count];
+        var keys = new string[count];
+        var keyValues = new long[count];
+        long parsedPrev = 0;
+
+        for (int i = 0; i < count; i++)
+        {
+            var op = ops[i];
+            if (op.Column is null ||
+                !string.Equals(op.Column, pkName, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            ReadOnlySpan<char> literalSpan = op.LiteralSpan;
+            if (!IsSimpleWhereValueSpan(literalSpan))
+            {
+                return false;
+            }
+
+            long key;
+            string keyStr;
+            if (long.TryParse(literalSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out key))
+            {
+                // A plain numeric literal (the common shape) parses straight off the span — no string.
+                keyStr = literalSpan.ToString();
+            }
+            else
+            {
+                // A quoted literal: the text route unquotes via SqlLiteralScanner before parsing.
+                keyStr = SqlLiteralScanner.Unquote(literalSpan.ToString());
+                if (string.IsNullOrEmpty(keyStr) ||
+                    !long.TryParse(keyStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out key))
+                {
+                    return false;
+                }
+            }
+
+            if (i > 0 && key <= parsedPrev)
+            {
+                return false;
+            }
+
+            parsedPrev = key;
+            keys[i] = keyStr;
+            keyValues[i] = key;
+        }
+
+        return TryBulkDeleteContiguousFixedWidthResolved(keys, keyValues, layout, stride, positions);
+    }
+
+    /// <summary>
+    /// The shared safety gate of the two contiguous DELETE entry points: fixed-width columnar table with an
+    /// explicit PK and no buffered overwrites or appends. Per-record encryption is allowed — the span is
+    /// read as one ciphertext range and repacked through DecryptRecordPayload (see
+    /// TryReadContiguousFixedWidthRecords); the delete itself only removes index entries and writes a
+    /// length-prefix marker, so no record payload is ever rewritten. DeleteMultiple loads every registered
+    /// hash index before calling this.
+    /// </summary>
+    private bool TryGetBulkDeleteFixedWidthContext(out FixedWidthRecordLayout layout, out long stride)
+    {
+        layout = default;
+        stride = 0;
+        if (!_fixedWidthRecords ||
+            StorageMode != StorageMode.Columnar ||
+            this.PrimaryKeyIndex < 0 ||
+            this.storage is null ||
+            this.storage.HasBufferedOverwrite(DataFile) ||
+            this.storage.HasBufferedAppends(DataFile))
+        {
+            return false;
+        }
+
+        layout = GetFixedWidthLayout();
+        stride = 4L + layout.FixedSize;
+        return true;
+    }
+
+    /// <summary>
+    /// The shared tail of the two contiguous DELETE entry points: everything from the deferred-index
+    /// decision through the target resolution, index maintenance and tombstone buffering.
+    /// </summary>
+    private bool TryBulkDeleteContiguousFixedWidthResolved(string[] keys, long[] keyValues, FixedWidthRecordLayout layout, long stride, long[] positions)
+    {
+        int count = keys.Length;
+        bool encrypted = this.storage.AreRecordsEncrypted(DataFile);
 
         // Index maintenance — and under the product default it is SKIPPED here too, exactly as DeleteRecordsCore
         // skips it. Measured on this path (2026-09-16, --pk DELETE arm, 10,000 statements, profiled pass):
