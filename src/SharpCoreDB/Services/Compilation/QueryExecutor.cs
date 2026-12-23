@@ -233,10 +233,7 @@ public sealed class QueryExecutor
         {
             var dict = new Dictionary<string, object>(columns.Count);
 
-            for (int i = 0; i < columns.Count; i++)
-            {
-                dict[columns[i]] = row.GetValueBoxed(i);
-            }
+            row.CopyValuesBoxed(dict, columns);
 
             // Apply projection if present
             if (plan.HasProjection && plan.ProjectionFunc != null)

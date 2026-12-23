@@ -278,14 +278,54 @@ public partial class Table
     /// <returns><c>true</c> when the row satisfies the predicate.</returns>
     public bool MatchesPredicate(Dictionary<string, object> row, string? where) => EvaluateWhere(row, where);
 
+    private const int WherePartsCacheCapacity = 4096;
+
+    /// <summary>
+    /// Memoizes the row-independent WHERE pre-parse — the outer-parenthesis strip and the top-level
+    /// whitespace tokenization — keyed by the exact WHERE text. <c>EvaluateWhere</c> runs per row on the
+    /// directory scan and StructRow paths, and <c>SplitTopLevelWhitespace</c> allocates a List plus one
+    /// substring per token on every call, so this turns per-row allocations into per-unique-WHERE ones.
+    /// Bounded the same way as the plan-cache memos (a volatile counter that only ever over-clears).
+    /// </summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Where, List<string> Parts)> _wherePartsCache =
+        new(StringComparer.Ordinal);
+
+    private static int _wherePartsCacheCount;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static (string Where, List<string> Parts) GetWhereParts(string where)
+    {
+        if (_wherePartsCache.TryGetValue(where, out var cached))
+        {
+            return cached;
+        }
+
+        var stripped = SqlInPredicate.StripOuterParentheses(where);
+        var parts = SqlLiteralScanner.SplitTopLevelWhitespace(stripped);
+
+        if (System.Threading.Volatile.Read(ref _wherePartsCacheCount) >= WherePartsCacheCapacity)
+        {
+            _wherePartsCache.Clear();
+            System.Threading.Interlocked.Exchange(ref _wherePartsCacheCount, 0);
+        }
+
+        if (_wherePartsCache.TryAdd(where, (stripped, parts)))
+        {
+            System.Threading.Interlocked.Increment(ref _wherePartsCacheCount);
+        }
+
+        return (stripped, parts);
+    }
+
     private bool EvaluateWhere(Dictionary<string, object> row, string? where)
     {
         if (string.IsNullOrEmpty(where)) return true;
 
-        // ✅ Issue #348: strip redundant outer parentheses so "(a = 1 OR b = 2)" and
-        // "(a = 1 AND b = 2)" evaluate like their unparenthesized forms (the legacy
-        // split-based evaluator treats a leading "(" as part of the column name).
-        where = SqlInPredicate.StripOuterParentheses(where);
+        // Strip outer parentheses and tokenize on top-level whitespace once per unique WHERE (memoized
+        // above) instead of on every row: SplitTopLevelWhitespace allocates a List + one substring per token.
+        (string Where, List<string> Parts) parsed = GetWhereParts(where);
+        where = parsed.Where;
+        var parts = parsed.Parts;
 
         // SQL three-valued NOT: NOT (comparison) is UNKNOWN when the comparison meets a NULL, so the row is not
         // returned — not the boolean complement of a NULL-as-false comparison. `NOT IN` / `NOT LIKE` and a bare
@@ -294,11 +334,6 @@ public partial class Table
         {
             return !SqlInPredicate.IsUnknown(row, negatedInner) && !EvaluateWhere(row, negatedInner);
         }
-
-        // Tokenised on top-level whitespace (SqlLiteralScanner): a quoted value keeps its spaces and its doubled
-        // quotes, so 'it''s fine, really' is one token and compares as it''s→it's after Unquote. Splitting on ' '
-        // truncated such a value at its first space and the row could never match (known issue 7's shape).
-        var parts = SqlLiteralScanner.SplitTopLevelWhitespace(where);
         if (parts.Count < 3)
         {
             // A single column reference is SQLite's truth test (`WHERE is_active`), optionally negated

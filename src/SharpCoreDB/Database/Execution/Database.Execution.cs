@@ -131,10 +131,44 @@ public partial class Database
         return sql[start..i];
     }
 
+    /// <summary>
+    /// Increments the statement-mix event counter for <paramref name="sql"/>'s first keyword, when a
+    /// listener is attached. Zero-cost otherwise: <see cref="System.Diagnostics.Tracing.EventSource.IsEnabled()"/>
+    /// returns false with no dotnet-counters attached, and the keyword is read as a span (no allocation).
+    /// </summary>
+    /// <param name="sql">The statement being executed.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void CountStatement(string sql)
+    {
+        if (!SharpCoreDB.Diagnostics.DatabaseEventSource.Log.IsEnabled())
+        {
+            return;
+        }
+
+        ReadOnlySpan<char> token = FirstToken(sql);
+        if (token.Equals(SqlConstants.SELECT.AsSpan(), StringComparison.OrdinalIgnoreCase))
+        {
+            SharpCoreDB.Diagnostics.DatabaseEventSource.Log.IncrementSelect();
+        }
+        else if (token.Equals(SqlConstants.INSERT.AsSpan(), StringComparison.OrdinalIgnoreCase))
+        {
+            SharpCoreDB.Diagnostics.DatabaseEventSource.Log.IncrementInsert();
+        }
+        else if (token.Equals(SqlConstants.UPDATE.AsSpan(), StringComparison.OrdinalIgnoreCase))
+        {
+            SharpCoreDB.Diagnostics.DatabaseEventSource.Log.IncrementUpdate();
+        }
+        else if (token.Equals(SqlConstants.DELETE.AsSpan(), StringComparison.OrdinalIgnoreCase))
+        {
+            SharpCoreDB.Diagnostics.DatabaseEventSource.Log.IncrementDelete();
+        }
+    }
+
     /// <inheritdoc />
     public void ExecuteSQL(string sql)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
+        CountStatement(sql);
 
         if (SharpCoreDB.Services.DialectContext.Effective(config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql && TsqlBatchSplitter.TrySplit(sql, out var batches))
         {
@@ -230,6 +264,7 @@ public partial class Database
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
         ArgumentNullException.ThrowIfNull(parameters);
+        CountStatement(sql);
 
         if (SharpCoreDB.Services.DialectContext.Effective(config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql && TsqlBatchSplitter.TrySplit(sql, out var batches))
         {
@@ -327,6 +362,7 @@ public partial class Database
     public async Task ExecuteSQLAsync(string sql, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
+        CountStatement(sql);
 
         if (SharpCoreDB.Services.DialectContext.Effective(config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql && TsqlBatchSplitter.TrySplit(sql, out var batches))
         {
@@ -411,6 +447,7 @@ public partial class Database
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
         ArgumentNullException.ThrowIfNull(parameters);
+        CountStatement(sql);
 
         if (SharpCoreDB.Services.DialectContext.Effective(config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql && TsqlBatchSplitter.TrySplit(sql, out var batches))
         {
@@ -514,6 +551,8 @@ public partial class Database
             return [];
         }
 
+        CountStatement(sql);
+
         // ✅ FIX (Known Issue 4): Flush pending BATCH (ITable bulk/transaction) writes before
         // executing the query so they are visible without an explicit database.Flush().
         // NOTE: We deliberately do NOT flush on plain _metadataDirty — SQL INSERTs are already
@@ -546,6 +585,8 @@ public partial class Database
         {
             return [];
         }
+
+        CountStatement(sql);
 
         // ✅ FIX (Known Issue 4): Flush pending BATCH writes so they are visible without an
         // explicit database.Flush() (see the parameterless overload for the _metadataDirty note).

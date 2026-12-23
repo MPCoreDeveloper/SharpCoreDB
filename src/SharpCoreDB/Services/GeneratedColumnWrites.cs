@@ -304,7 +304,10 @@ internal static class GeneratedColumnWrites
     private static bool IsNullValue(object? value) =>
         value is null or DBNull || (value is string text && text.Trim().Equals("NULL", StringComparison.OrdinalIgnoreCase));
 
-    private static bool IsDefaultKeyword(string? value) =>
+    /// <summary>Whether an assignment's value text is the <c>DEFAULT</c> keyword.</summary>
+    /// <param name="value">The value text.</param>
+    /// <returns><see langword="true"/> for <c>DEFAULT</c> in any case.</returns>
+    internal static bool IsDefaultKeyword(string? value) =>
         value is not null && value.Trim().TrimEnd(';').Trim().Equals(DefaultKeyword, StringComparison.OrdinalIgnoreCase);
 
     private static IEnumerable<KeyValuePair<string, string>> ReadAssignments(string setList) =>

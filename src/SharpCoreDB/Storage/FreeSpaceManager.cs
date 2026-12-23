@@ -316,6 +316,74 @@ internal sealed class FreeSpaceManager : IDisposable
         }
     }
 
+    /// <summary>
+    /// Marks the pages under a byte range as allocated when the map says they are free, and returns how many it had to
+    /// mark. Used on open to reconcile the map with the block registry: the registry is persisted on its own schedule,
+    /// so after an unclean exit it can reference pages that the map on disk still lists as free. Pages past the tracked
+    /// end are brought into the map (unreferenced ones stay free). A map that tracks no pages is left alone.
+    /// </summary>
+    /// <param name="offset">Byte offset of the range.</param>
+    /// <param name="length">Length of the range in bytes; zero does nothing.</param>
+    /// <returns>The number of pages that were free and are now allocated.</returns>
+    internal int ReserveRange(ulong offset, ulong length)
+    {
+        var pageSize = (ulong)_pageSize;
+        var startPage = offset / pageSize;
+        var endPage = (offset + length + pageSize - 1) / pageSize;
+
+        lock (_allocationLock)
+        {
+            if (length == 0 || _totalPages == 0)
+            {
+                return 0;
+            }
+
+            if (endPage > _totalPages)
+            {
+                TrackPagesUpTo(endPage);
+            }
+
+            var reserved = 0;
+            for (var page = startPage; page < endPage; page++)
+            {
+                if (_l1Bitmap.Get((int)page))
+                {
+                    continue;
+                }
+
+                _l1Bitmap.Set((int)page, true);
+                _freePages = _freePages > 0 ? _freePages - 1 : 0;
+                reserved++;
+            }
+
+            if (reserved > 0)
+            {
+                _l2Extents.RemoveAll(e => e.StartPage < endPage && startPage < e.StartPage + e.Length);
+                _isDirty = true;
+            }
+
+            return reserved;
+        }
+    }
+
+    /// <summary>Extends the tracked page count to <paramref name="endPage"/>; the new pages start free.</summary>
+    private void TrackPagesUpTo(ulong endPage)
+    {
+        if ((int)endPage > _l1Bitmap.Length)
+        {
+            _l1Bitmap.Length = (int)endPage * 2;
+        }
+
+        for (var page = _totalPages; page < endPage; page++)
+        {
+            _l1Bitmap.Set((int)page, false);
+        }
+
+        _freePages += endPage - _totalPages;
+        _totalPages = endPage;
+        _isDirty = true;
+    }
+
     public (long FreeSpace, long FreePages) GetStatistics()
     {
         lock (_allocationLock)

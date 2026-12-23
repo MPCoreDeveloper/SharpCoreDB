@@ -6489,8 +6489,16 @@ public partial class Table
                 }
             }
 
-            // Serialize updated row (WP13: exact-size allocation, no pool + copy)
-            var rowData = SerializeRowExact(row);
+            // Serialize the updated row. When the table has no computed generated columns, try an
+            // in-place patch of just the SET fields (Issue #6) so the columnar slot is overwritten
+            // without a new version. A computed column that depends on a SET column must be re-encoded
+            // in full, which the field patcher does not do, so such tables keep the full serialization.
+            bool hasComputedColumns = GeneratedColumnEvaluator.AnyGenerated(this.GeneratedColumnExpressions);
+            bool canPatchInPlace = !hasComputedColumns && StorageMode == StorageMode.Columnar;
+            var updateSet = (UpdateSet)updates;
+            var rowData = canPatchInPlace
+                ? TryPatchOrSerializeRow(data, updateSet, row)
+                : SerializeRowExact(row);
 
             // An update may change the key itself (ON CONFLICT … DO UPDATE SET id = …): the row is then filed under its
             // new key. It was filed under the old one, so the row could no longer be found and read as deleted.
@@ -6499,13 +6507,39 @@ public partial class Table
 
             if (StorageMode == StorageMode.Columnar)
             {
-                long newPosition = engine.Insert(Name, rowData);
-                if (keyChanged)
-                {
-                    this.Index.Delete(pkStr);
-                }
+                // Issue #6: overwrite the existing slot when the patched record still fits (same stored
+                // length), which keeps the PK/hash entries valid and avoids a stale version + a later
+                // compaction pass. A record that changed size falls back to the append below.
+                bool updatedInPlace = canPatchInPlace
+                    && engine.TryUpdateInPlace(Name, storagePosition, rowData);
 
-                this.Index.Insert(newPkStr, newPosition);
+                long newPosition;
+                if (updatedInPlace)
+                {
+                    newPosition = storagePosition;
+                    if (keyChanged)
+                    {
+                        this.Index.Delete(pkStr);
+                        this.Index.Insert(newPkStr, newPosition);
+                    }
+                }
+                else
+                {
+                    if (keyChanged)
+                    {
+                        // The superseded version still carries the old key. A reopen reads every record, so without a
+                        // tombstone the row came back under its old key beside the moved one (ON CONFLICT … DO UPDATE
+                        // SET id = …). The delete core writes the tombstone and drops the old key; the hash entries move below.
+                        var oldVersion = oldHashKeys is null
+                            ? new Dictionary<string, object>(1)
+                            : new Dictionary<string, object>(oldHashKeys);
+                        oldVersion[this.Columns[this.PrimaryKeyIndex]] = key;
+                        DeleteRecordsCore([(storagePosition, oldVersion)]);
+                    }
+
+                    newPosition = engine.Insert(Name, rowData);
+                    this.Index.Insert(newPkStr, newPosition);
+                }
 
                 foreach (var kvp in this.hashIndexes)
                 {

@@ -171,6 +171,13 @@ internal sealed class BlockRegistry : IDisposable
         return _blocks.Keys;
     }
 
+    /// <summary>Enumerates the registered block entries (a point-in-time view of the in-memory registry).</summary>
+    /// <returns>The block entries.</returns>
+    internal IEnumerable<BlockEntry> EnumerateEntries()
+    {
+        return _blocks.Values;
+    }
+
     /// <summary>
     /// ✅ C# 15: Periodic flush background task using PeriodicTimer.
     /// Ensures dirty blocks are flushed even if threshold not reached.
