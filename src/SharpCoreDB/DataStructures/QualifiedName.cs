@@ -106,8 +106,14 @@ internal static class QualifiedName
             return index;
         }
 
-        while (parts.Count < MaxParts && end + 1 < text.Length && text[end] == '.')
+        // A fixed bound, not the text's length: a name has at most MaxParts parts, whatever follows it.
+        for (int part = 1; part < MaxParts; part++)
         {
+            if (end + 1 >= text.Length || text[end] != '.')
+            {
+                break;
+            }
+
             int next = ReadPart(text, end + 1, parts);
             if (next == end + 1)
             {
