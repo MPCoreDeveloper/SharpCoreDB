@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`pg_attrdef` and `pg_depend` without the `pg_catalog.` prefix were not catalog queries over the PostgreSQL wire.**
+  Every other catalog relation was recognised by its bare name; these two went to the engine, which has no such table
+  (`PgCatalogServiceTests.TryHandleCatalogQuery_UnqualifiedAttrdefAndDepend_AreCatalogQueries`).
+- **PostgreSQL wire: a database tool's schema reads, re-tested with DB Deck against 2.3.16.** DB Deck (Passenger's
+  database tool) showed a table's columns and views after #870, but its keys, indexes, triggers, DDL and schema
+  comparison failed. Each read is now a test, with DB Deck's query copied verbatim (`NpgsqlCatalogToolTests`).
+  - `value::type` casts are rewritten as `CAST(value AS type)` before the catalog, the session settings or the
+    engine read the statement (`PgWireCasts`). Every `::` was refused with 42601, including the
+    `a.attidentity::text`, `k.contype::text` and `c.relkind::text` in DB Deck's DDL reads.
+  - information_schema queries run over the views' rows, as pg_catalog queries do since #870. The select list, a
+    parameterised WHERE, joins between views or to pg_catalog, aggregates (`string_agg(DISTINCT …)`) and ORDER BY
+    now behave like ordinary SQL. Before this, `columns` ignored a parameterised WHERE and always sent all 44
+    columns. `table_constraints` and `key_column_usage` ran the client's SQL during Describe without its parameter
+    values, and the error closed the connection. `triggers`, `views`, `routines`, `parameters`,
+    `check_constraints` and `indexes` are now read through the wire catalog too.
+  - A single-file database reports its indexes (`IMetadataProvider.GetIndexes`). It had no override, so the
+    interface's default answered none, and `pg_index`, `pg_indexes` and `pg_class` listed no index of a single-file
+    database. Both layouts now share `MetadataProjection.DescribeIndexes`.
+- **`CAST(value AS type)` over a derived table or a join.** The AST parser had no CAST, so
+  `SELECT CAST(o.total AS text) FROM (SELECT …) o` was refused ("Expected ) after function arguments"), while the
+  same cast over a plain table worked. The catalog rewrite produces exactly that shape, so every catalog query with a
+  CAST fell back to the engine and failed with "no such table: pg_class".
+- **A correlated subquery's derived table, join condition and recursive CTE read the enclosing row.**
+  `(SELECT … FROM (SELECT … WHERE rel = o.id) d)`, `(SELECT … FROM k JOIN a ON a.rel = o.id)` and a recursive CTE
+  whose anchor reads `o.keys` failed with "no such column". The derived table ran without the enclosing row, a join
+  condition was evaluated without it, and a recursive CTE's arms were run without it. This is the shape the
+  correlated `ARRAY(SELECT … FROM unnest(con.conkey) WITH ORDINALITY k(n, o) JOIN pg_attribute a ON
+  a.attrelid = con.conrelid …)` takes once rewritten, which pgAdmin, DBeaver and DB Deck use to name a key's columns.
+  A window function in such a subquery keeps its value: it was evaluated on the merged inner-and-outer row, where it
+  read NULL (`CorrelatedDerivedSourceTests`).
+
 ## [2.3.16] - 2026-12-22
 
 ### Added

@@ -36,6 +36,12 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         "information_schema.key_column_usage",
         "information_schema.referential_constraints",
         "information_schema.constraint_column_usage",
+        "information_schema.check_constraints",
+        "information_schema.views",
+        "information_schema.triggers",
+        "information_schema.routines",
+        "information_schema.parameters",
+        "information_schema.indexes",
         "pg_catalog.pg_tables",
         "pg_catalog.pg_class",
         "pg_catalog.pg_attribute",
@@ -68,6 +74,8 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         "pg_description",
         "pg_stat_user_tables",
         "pg_sequence",
+        "pg_attrdef",
+        "pg_depend",
         "pg_roles",
         "pg_user",
         "pg_database",
@@ -99,17 +107,15 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         new(@"\bpg_postmaster_start_time\s*\(\s*\)", RegexOptions.IgnoreCase | RegexOptions.Compiled, System.TimeSpan.FromSeconds(1));
 
     // WHERE clause extraction helpers
-    private static readonly Regex TableNameWherePattern =
-        new(@"table_name\s*=\s*'([^']+)'", RegexOptions.IgnoreCase | RegexOptions.Compiled, System.TimeSpan.FromSeconds(1));
-
-    private static readonly Regex TableSchemaWherePattern =
-        new(@"table_schema\s*=\s*'([^']+)'", RegexOptions.IgnoreCase | RegexOptions.Compiled, System.TimeSpan.FromSeconds(1));
-
     private static readonly Regex DatabaseNameWherePattern =
         new(@"datname\s*=\s*'([^']+)'", RegexOptions.IgnoreCase | RegexOptions.Compiled, System.TimeSpan.FromSeconds(1));
 
     private static readonly Regex SelectListPattern =
         new(@"^\s*select\s+(?!distinct\b)(.+?)\s+from\s", RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.Singleline, System.TimeSpan.FromSeconds(1));
+
+    /// <summary>An information_schema view a query names: <c>information_schema.columns</c>, <c>"information_schema"."tables"</c>.</summary>
+    private static readonly Regex InformationSchemaViewPattern =
+        new(@"\binformation_schema""?\s*\.\s*""?([a-z_][a-z0-9_]*)", RegexOptions.IgnoreCase | RegexOptions.Compiled, System.TimeSpan.FromSeconds(1));
 
     private static readonly Regex SchemaNameWherePattern =
         new(@"schemaname\s*=\s*'([^']+)'", RegexOptions.IgnoreCase | RegexOptions.Compiled, System.TimeSpan.FromSeconds(1));
@@ -171,29 +177,8 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
             return false;
         }
 
-        if (source.StartsWith("information_schema.", StringComparison.OrdinalIgnoreCase))
-        {
-            var tables = database.GetTables();
-            var handled = source switch
-            {
-                var s when s.EndsWith("information_schema.tables", StringComparison.OrdinalIgnoreCase)
-                    => HandleInformationSchemaTables(normalized, tables, databaseName, out rows, out columns),
-                var s when s.EndsWith("information_schema.columns", StringComparison.OrdinalIgnoreCase)
-                    => HandleInformationSchemaColumns(normalized, tables, database, databaseName, out rows, out columns),
-                var s when s.EndsWith("information_schema.schemata", StringComparison.OrdinalIgnoreCase)
-                    => HandleInformationSchemaSchemata(databaseName, out rows, out columns),
-                var s when s.EndsWith("information_schema.table_constraints", StringComparison.OrdinalIgnoreCase)
-                    => HandleInformationSchemaConstraintView("table_constraints", normalized, database, out rows, out columns),
-                var s when s.EndsWith("information_schema.key_column_usage", StringComparison.OrdinalIgnoreCase)
-                    => HandleInformationSchemaConstraintView("key_column_usage", normalized, database, out rows, out columns),
-                var s when s.EndsWith("information_schema.referential_constraints", StringComparison.OrdinalIgnoreCase)
-                    => HandleInformationSchemaConstraintView("referential_constraints", normalized, database, out rows, out columns),
-                _ => HandleInformationSchemaConstraintView("constraint_column_usage", normalized, database, out rows, out columns),
-            };
-            return handled;
-        }
-
         var model = PgCatalogModel.Build(database, databaseName, userName);
+        AddInformationSchemaViews(sql, database, databaseName, model);
         if (!PgCatalogQuery.TryRewrite(sql, model, out var rewritten))
         {
             rows = [];
@@ -217,6 +202,48 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
             rows = [];
             columns = [];
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Adds each <c>information_schema</c> view <paramref name="sql"/> names to <paramref name="model"/> as rows, so the
+    /// client's query runs over them as a pg_catalog query does: its select list, a parameterised WHERE, joins to
+    /// pg_catalog, aggregates and ORDER BY all behave like ordinary SQL. <c>columns</c> and <c>schemata</c> are this
+    /// endpoint's own PostgreSQL-shaped rows (<c>integer</c>, <c>int4</c>); every other view is the engine's.
+    /// </summary>
+    private static void AddInformationSchemaViews(string sql, IDatabase database, string databaseName, PgCatalogModel model)
+    {
+        foreach (Match match in InformationSchemaViewPattern.Matches(sql))
+        {
+            var view = match.Groups[1].Value.ToLowerInvariant();
+            if (model.Tables.ContainsKey(PgCatalogModel.InformationSchemaPrefix + view))
+            {
+                continue;
+            }
+
+            List<Dictionary<string, object?>> rows;
+            List<string> columns;
+            switch (view)
+            {
+                case "columns":
+                    InformationSchemaColumnsRows(database.GetTables(), database, databaseName, out rows, out columns);
+                    break;
+                case "schemata":
+                    InformationSchemaSchemataRows(databaseName, out rows, out columns);
+                    break;
+                default:
+                    if (SharpCoreDB.Services.SqlParser.InformationSchemaViewColumns(view) is not { } declared)
+                    {
+                        continue;
+                    }
+
+                    columns = [.. declared];
+                    rows = [.. database.ExecuteQuery($"SELECT * FROM information_schema.{view}")
+                        .Select(static row => new Dictionary<string, object?>(row, StringComparer.OrdinalIgnoreCase))];
+                    break;
+            }
+
+            model.AddInformationSchemaView(view, columns, rows);
         }
     }
 
@@ -299,92 +326,8 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
 
     // --------------- information_schema handlers ---------------
 
-    /// <summary>
-    /// Answers one of the constraint views by executing it against the engine, which owns the single
-    /// implementation (<c>information_schema.table_constraints</c> and its siblings). The PostgreSQL-wire catalog
-    /// and a SQL client therefore cannot disagree — before this, the wire catalog answered these four views empty
-    /// (issue #546).
-    /// </summary>
-    private static bool HandleInformationSchemaConstraintView(
-        string viewName,
-        string sql,
-        IDatabase database,
-        out List<Dictionary<string, object?>> rows,
-        out List<string> columns)
-    {
-        var result = database.ExecuteQuery(sql);
-
-        columns = result.Count > 0
-            ? [.. result[0].Keys]
-            : [.. ConstraintViewFallbackColumns(viewName)];
-
-        rows = new List<Dictionary<string, object?>>(result.Count);
-        foreach (var row in result)
-        {
-            var copy = new Dictionary<string, object?>(row.Count, StringComparer.OrdinalIgnoreCase);
-            foreach (var pair in row)
-            {
-                copy[pair.Key] = pair.Value;
-            }
-
-            rows.Add(copy);
-        }
-
-        return true;
-    }
-
-    private static string[] ConstraintViewFallbackColumns(string viewName) => viewName switch
-    {
-        "key_column_usage" => KeyColumnUsageColumns,
-        "referential_constraints" => ReferentialConstraintColumns,
-        "constraint_column_usage" => ConstraintColumnUsageColumns,
-        _ => ConstraintColumns,
-    };
-
-    private static bool HandleInformationSchemaTables(
-        string sql,
-        IReadOnlyList<TableInfo> tables,
-        string databaseName,
-        out List<Dictionary<string, object?>> rows,
-        out List<string> columns)
-    {
-        columns =
-        [
-            "table_catalog", "table_schema", "table_name", "table_type",
-            "self_referencing_column_name", "reference_generation",
-            "user_defined_type_catalog", "user_defined_type_schema", "user_defined_type_name",
-            "is_insertable_into", "is_typed", "commit_action"
-        ];
-
-        // Filter by schema if requested — we only have 'public'
-        var schemaFilter = ExtractTableSchemaFilter(sql);
-        if (schemaFilter is not null && !string.Equals(schemaFilter, "public", StringComparison.OrdinalIgnoreCase))
-        {
-            rows = [];
-            return true;
-        }
-
-        rows = tables.Select(t => new Dictionary<string, object?>
-        {
-            ["table_catalog"] = databaseName,
-            ["table_schema"] = "public",
-            ["table_name"] = t.Name,
-            ["table_type"] = "BASE TABLE",
-            ["self_referencing_column_name"] = null,
-            ["reference_generation"] = null,
-            ["user_defined_type_catalog"] = null,
-            ["user_defined_type_schema"] = null,
-            ["user_defined_type_name"] = null,
-            ["is_insertable_into"] = "YES",
-            ["is_typed"] = "NO",
-            ["commit_action"] = null,
-        }).ToList();
-
-        return true;
-    }
-
-    private static bool HandleInformationSchemaColumns(
-        string sql,
+    /// <summary>Every column of every table and view, in PostgreSQL's types (<c>integer</c>, <c>int4</c>).</summary>
+    private static void InformationSchemaColumnsRows(
         IReadOnlyList<TableInfo> tables,
         IDatabase database,
         string databaseName,
@@ -409,78 +352,63 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
             "is_generated", "generation_expression", "is_updatable"
         ];
 
-        var tableFilter = ExtractTableNameFilter(sql);
-        var schemaFilter = ExtractTableSchemaFilter(sql);
-
-        if (schemaFilter is not null && !string.Equals(schemaFilter, "public", StringComparison.OrdinalIgnoreCase))
-        {
-            rows = [];
-            return true;
-        }
-
         rows = [];
         foreach (var tableInfo in tables)
         {
-            if (tableFilter is not null && !string.Equals(tableFilter, tableInfo.Name, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            var cols = database.GetColumns(tableInfo.Name);
-            foreach (var col in cols)
-            {
-                rows.Add(new Dictionary<string, object?>
-                {
-                    ["table_catalog"] = databaseName,
-                    ["table_schema"] = "public",
-                    ["table_name"] = tableInfo.Name,
-                    ["column_name"] = col.Name,
-                    ["ordinal_position"] = col.Ordinal + 1,
-                    ["column_default"] = null,
-                    ["is_nullable"] = col.IsNullable ? "YES" : "NO",
-                    ["data_type"] = MapToSqlType(col.DataType),
-                    ["character_maximum_length"] = IsStringType(col.DataType) ? (object?)null : null,
-                    ["character_octet_length"] = null,
-                    ["numeric_precision"] = IsNumericType(col.DataType) ? (object?)null : null,
-                    ["numeric_precision_radix"] = null,
-                    ["numeric_scale"] = null,
-                    ["datetime_precision"] = null,
-                    ["interval_type"] = null,
-                    ["interval_precision"] = null,
-                    ["character_set_catalog"] = null,
-                    ["character_set_schema"] = null,
-                    ["character_set_name"] = null,
-                    ["collation_catalog"] = col.Collation is not null ? databaseName : null,
-                    ["collation_schema"] = col.Collation is not null ? "pg_catalog" : null,
-                    ["collation_name"] = col.Collation,
-                    ["domain_catalog"] = null,
-                    ["domain_schema"] = null,
-                    ["domain_name"] = null,
-                    ["udt_catalog"] = databaseName,
-                    ["udt_schema"] = "pg_catalog",
-                    ["udt_name"] = MapToUdtName(col.DataType),
-                    ["scope_catalog"] = null,
-                    ["scope_schema"] = null,
-                    ["scope_name"] = null,
-                    ["maximum_cardinality"] = null,
-                    ["dtd_identifier"] = (col.Ordinal + 1).ToString(),
-                    ["is_self_referencing"] = "NO",
-                    ["is_identity"] = "NO",
-                    ["identity_generation"] = null,
-                    ["identity_start"] = null,
-                    ["identity_increment"] = null,
-                    ["identity_maximum"] = null,
-                    ["identity_minimum"] = null,
-                    ["identity_cycle"] = "NO",
-                    ["is_generated"] = "NEVER",
-                    ["generation_expression"] = null,
-                    ["is_updatable"] = "YES",
-                });
-            }
+            rows.AddRange(database.GetColumns(tableInfo.Name).Select(col => ColumnRow(tableInfo.Name, col, databaseName)));
         }
-
-        return true;
     }
 
-    private static bool HandleInformationSchemaSchemata(
+    /// <summary>One <c>information_schema.columns</c> row.</summary>
+    private static Dictionary<string, object?> ColumnRow(string tableName, ColumnInfo col, string databaseName) => new()
+    {
+        ["table_catalog"] = databaseName,
+        ["table_schema"] = "public",
+        ["table_name"] = tableName,
+        ["column_name"] = col.Name,
+        ["ordinal_position"] = col.Ordinal + 1,
+        ["column_default"] = null,
+        ["is_nullable"] = col.IsNullable ? "YES" : "NO",
+        ["data_type"] = MapToSqlType(col.DataType),
+        ["character_maximum_length"] = null,
+        ["character_octet_length"] = null,
+        ["numeric_precision"] = null,
+        ["numeric_precision_radix"] = null,
+        ["numeric_scale"] = null,
+        ["datetime_precision"] = null,
+        ["interval_type"] = null,
+        ["interval_precision"] = null,
+        ["character_set_catalog"] = null,
+        ["character_set_schema"] = null,
+        ["character_set_name"] = null,
+        ["collation_catalog"] = col.Collation is not null ? databaseName : null,
+        ["collation_schema"] = col.Collation is not null ? "pg_catalog" : null,
+        ["collation_name"] = col.Collation,
+        ["domain_catalog"] = null,
+        ["domain_schema"] = null,
+        ["domain_name"] = null,
+        ["udt_catalog"] = databaseName,
+        ["udt_schema"] = "pg_catalog",
+        ["udt_name"] = MapToUdtName(col.DataType),
+        ["scope_catalog"] = null,
+        ["scope_schema"] = null,
+        ["scope_name"] = null,
+        ["maximum_cardinality"] = null,
+        ["dtd_identifier"] = (col.Ordinal + 1).ToString(System.Globalization.CultureInfo.InvariantCulture),
+        ["is_self_referencing"] = "NO",
+        ["is_identity"] = "NO",
+        ["identity_generation"] = null,
+        ["identity_start"] = null,
+        ["identity_increment"] = null,
+        ["identity_maximum"] = null,
+        ["identity_minimum"] = null,
+        ["identity_cycle"] = "NO",
+        ["is_generated"] = "NEVER",
+        ["generation_expression"] = null,
+        ["is_updatable"] = "YES",
+    };
+
+    private static void InformationSchemaSchemataRows(
         string databaseName,
         out List<Dictionary<string, object?>> rows,
         out List<string> columns)
@@ -521,8 +449,6 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
                 ["sql_path"] = null,
             },
         ];
-
-        return true;
     }
 
     // --------------- pg_catalog handlers ---------------
@@ -940,18 +866,6 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         return matched;
     }
 
-    private static string? ExtractTableNameFilter(string sql)
-    {
-        var m = TableNameWherePattern.Match(sql);
-        return m.Success ? m.Groups[1].Value : null;
-    }
-
-    private static string? ExtractTableSchemaFilter(string sql)
-    {
-        var m = TableSchemaWherePattern.Match(sql);
-        return m.Success ? m.Groups[1].Value : null;
-    }
-
     private static string? ExtractSchemaNameFilter(string sql)
     {
         var m = SchemaNameWherePattern.Match(sql);
@@ -1019,23 +933,6 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         _ => 25, // text
     };
 
-    private static bool IsStringType(string? dataType) => (dataType?.ToUpperInvariant()) switch
-    {
-        "TEXT" or "STRING" or "VARCHAR" or "NVARCHAR" or "CHAR" => true,
-        _ => false,
-    };
-
-    private static bool IsNumericType(string? dataType) => (dataType?.ToUpperInvariant()) switch
-    {
-        "INTEGER" or "INT" or "INT4" or "INT32"
-            or "BIGINT" or "INT8" or "INT64"
-            or "SMALLINT" or "INT2" or "INT16"
-            or "FLOAT" or "REAL" or "FLOAT4"
-            or "DOUBLE" or "FLOAT8"
-            or "DECIMAL" or "NUMERIC" => true,
-        _ => false,
-    };
-
     internal static Dictionary<string, object?> PgTypeRow(string oid, string name, string typtype, string typcat)
         => new()
         {
@@ -1080,34 +977,6 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
     internal static readonly string[] PgRolesColumns = ["oid", "rolname", "rolsuper", "rolinherit", "rolcreaterole", "rolcreatedb", "rolcanlogin", "rolreplication", "rolconnlimit", "rolpassword", "rolvaliduntil", "rolbypassrls", "rolconfig"];
     internal static readonly string[] PgUserColumns = ["usename", "usesysid", "usecreatedb", "usesuper", "userepl", "usebypassrls", "passwd", "valuntil", "useconfig"];
     internal static readonly string[] PgAmColumns = ["oid", "amname", "amhandler", "amtype"];
-
-    // Column list for empty catalog result sets
-    private static readonly string[] ConstraintColumns =
-    [
-        "constraint_catalog", "constraint_schema", "constraint_name",
-        "table_catalog", "table_schema", "table_name", "constraint_type",
-        "is_deferrable", "initially_deferred", "enforced"
-    ];
-
-    private static readonly string[] KeyColumnUsageColumns =
-    [
-        "constraint_catalog", "constraint_schema", "constraint_name",
-        "table_catalog", "table_schema", "table_name", "column_name",
-        "ordinal_position", "position_in_unique_constraint"
-    ];
-
-    private static readonly string[] ReferentialConstraintColumns =
-    [
-        "constraint_catalog", "constraint_schema", "constraint_name",
-        "unique_constraint_catalog", "unique_constraint_schema", "unique_constraint_name",
-        "match_option", "update_rule", "delete_rule"
-    ];
-
-    private static readonly string[] ConstraintColumnUsageColumns =
-    [
-        "table_catalog", "table_schema", "table_name", "column_name",
-        "constraint_catalog", "constraint_schema", "constraint_name"
-    ];
 
     internal static readonly string[] PgIndexesColumns =
     [

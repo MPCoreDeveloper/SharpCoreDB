@@ -262,6 +262,30 @@ public partial class SqlParser
         return ProjectInformationSchemaRows(rows, projection, declaredColumns);
     }
 
+    /// <summary>
+    /// The declared columns of the <c>information_schema</c> view <paramref name="viewName"/>, or
+    /// <see langword="null"/> for a view the engine does not have. The PostgreSQL endpoint reads them to keep a view's
+    /// shape when it has no rows.
+    /// </summary>
+    internal static IReadOnlyList<string>? InformationSchemaViewColumns(string viewName) =>
+        viewName.ToLowerInvariant() switch
+        {
+            "tables" => InformationSchemaTablesColumns,
+            "views" => InformationSchemaViewsColumns,
+            "columns" => InformationSchemaColumnsColumns,
+            "schemata" => InformationSchemaSchemataColumns,
+            "indexes" => InformationSchemaIndexesColumns,
+            "triggers" => InformationSchemaTriggersColumns,
+            "table_constraints" => InformationSchemaTableConstraintsColumns,
+            "key_column_usage" => InformationSchemaKeyColumnUsageColumns,
+            "referential_constraints" => InformationSchemaReferentialConstraintsColumns,
+            "constraint_column_usage" => InformationSchemaConstraintColumnUsageColumns,
+            "check_constraints" => InformationSchemaCheckConstraintsColumns,
+            "routines" => InformationSchemaRoutinesColumns,
+            "parameters" => InformationSchemaParametersColumns,
+            _ => null,
+        };
+
     /// <summary>Builds the unfiltered rows of a metadata view plus its declared column list.</summary>
     private (List<Dictionary<string, object>> Rows, string[] Columns) BuildInformationSchemaRows(string viewName, string catalog) =>
         viewName.ToLowerInvariant() switch

@@ -342,6 +342,10 @@ statement that writes, `SELECT … FOR UPDATE` included, is then refused with SQ
 
 ## Statements the endpoint reads before the engine
 
+- `value::type` is `CAST(value AS type)`, for a literal, a parameter (`$1::int4`), a qualified name, a
+  parenthesized expression or a function call, with type modifiers (`varchar(20)`), multi-word types
+  (`double precision`, `timestamp with time zone`) and chains (`x::text::int`). A type the engine has no affinity for
+  (`name`, `regclass`, `"char"`, `json`, an array such as `text[]`) is cast to text, and `oid` to an integer.
 - `public` names the schema every table is in: `"public"."t"` and `public.t` are `t`.
 - A row-locking clause (`FOR UPDATE`, `FOR NO KEY UPDATE`, `FOR SHARE`, `FOR KEY SHARE`, with `OF`, `NOWAIT` or
   `SKIP LOCKED`) is removed; in a transaction the statement runs as a write, which takes the database's single

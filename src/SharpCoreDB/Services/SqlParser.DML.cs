@@ -6468,7 +6468,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             if (ReadsTable(cte.Query, cte.Name))
             {
                 var outerLimitReached = i == ctes.Count - 1 ? OuterLimitReached(with.OuterQuery, cte) : null;
-                rows = EvaluateRecursiveCte(cte, outerLimitReached);
+                rows = EvaluateRecursiveCte(cte, outerLimitReached, outerRow);
             }
             else
             {
@@ -6568,12 +6568,13 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// </summary>
     private List<Dictionary<string, object>> EvaluateRecursiveCte(
         CommonTableExpressionNode cte,
-        Func<List<Dictionary<string, object>>, List<string>, bool>? outerLimitReached = null)
+        Func<List<Dictionary<string, object>>, List<string>, bool>? outerLimitReached = null,
+        Dictionary<string, object>? outerRow = null)
     {
         var (compound, arms, firstRecursive) = RecursiveCteArms(cte);
         bool distinct = arms[firstRecursive].Operation == SetOperationType.Union;
 
-        var result = NameCteColumns(cte, ExecuteAnchorArms(arms, firstRecursive));
+        var result = NameCteColumns(cte, ExecuteAnchorArms(arms, firstRecursive, outerRow));
         var columns = CteColumns(cte, result);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         if (distinct)
@@ -6595,7 +6596,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 }
             }
 
-            step = ExecuteRecursiveArms(cte.Name, step, arms, firstRecursive, columns);
+            step = ExecuteRecursiveArms(cte.Name, step, arms, firstRecursive, columns, outerRow);
             if (distinct)
             {
                 step = step.FindAll(row => seen.Add(SqlParser.DistinctRowKey(row)));
@@ -6643,15 +6644,18 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         return (compound, arms, firstRecursive);
     }
 
-    /// <summary>The anchor arms' rows, combined by their own operators, under the first arm's column names.</summary>
+    /// <summary>
+    /// The anchor arms' rows, combined by their own operators, under the first arm's column names. In a correlated
+    /// subquery the arms read the enclosing row (<paramref name="outerRow"/>), as a non-recursive CTE's query does.
+    /// </summary>
     private List<Dictionary<string, object>> ExecuteAnchorArms(
-        List<(SetOperationType Operation, SelectNode Arm)> arms, int firstRecursive)
+        List<(SetOperationType Operation, SelectNode Arm)> arms, int firstRecursive, Dictionary<string, object>? outerRow)
     {
-        var rows = ExecuteSelect(arms[0].Arm).ConvertAll(BareRow);
+        var rows = ExecuteSelect(arms[0].Arm, outerRow).ConvertAll(BareRow);
         var names = rows.Count > 0 ? rows[0].Keys.ToList() : null;
         foreach (var (operation, arm) in arms.Take(firstRecursive).Skip(1))
         {
-            var armRows = ExecuteSelect(arm).ConvertAll(BareRow);
+            var armRows = ExecuteSelect(arm, outerRow).ConvertAll(BareRow);
             names ??= armRows.Count > 0 ? armRows[0].Keys.ToList() : null;
             rows = CombineSetOperation(operation, rows, names is null ? armRows : armRows.ConvertAll(row => RenameByPosition(row, names)));
         }
@@ -6670,13 +6674,14 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         List<Dictionary<string, object>> previous,
         List<(SetOperationType Operation, SelectNode Arm)> arms,
         int firstRecursive,
-        List<string> columns)
+        List<string> columns,
+        Dictionary<string, object>? outerRow)
     {
         var added = new List<Dictionary<string, object>>();
         if (arms.Count - firstRecursive == 1)
         {
             _commonTables[cteName] = (previous, columns);
-            added.AddRange(ExecuteSelect(arms[firstRecursive].Arm).Select(row => RenameByPosition(BareRow(row), columns)));
+            added.AddRange(ExecuteSelect(arms[firstRecursive].Arm, outerRow).Select(row => RenameByPosition(BareRow(row), columns)));
             return added;
         }
 
@@ -6685,7 +6690,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             _commonTables[cteName] = ([row], columns);
             foreach (var (_, arm) in arms.Skip(firstRecursive))
             {
-                added.AddRange(ExecuteSelect(arm).Select(result => RenameByPosition(BareRow(result), columns)));
+                added.AddRange(ExecuteSelect(arm, outerRow).Select(result => RenameByPosition(BareRow(result), columns)));
             }
         }
 
@@ -7142,7 +7147,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         }
         else if (from.Subquery is not null)
         {
-            var rows = RenameDerivedColumns(ExecuteSelect(from.Subquery), from.ColumnAliases);
+            var rows = RenameDerivedColumns(ExecuteSelect(from.Subquery, outerRow), from.ColumnAliases);
             var alias = string.IsNullOrWhiteSpace(from.Alias) ? null : from.Alias;
 
             // A derived table re-qualifies its own output with its alias, so a qualified reference is an exact key.
@@ -7242,18 +7247,31 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                     rightAlias);
             }
 
-            result = join.Type switch
+            var enclosingJoinRow = _joinOuterRow;
+            var enclosingJoinNames = _joinInnerNames;
+            _joinOuterRow = outerRow;
+            _joinInnerNames = outerRow is null ? null : VisibleSourceNames(from);
+            try
             {
-                JoinNode.JoinType.Inner or JoinNode.JoinType.Cross => ExecuteInnerJoin(result, rightRows, onCondition),
-                JoinNode.JoinType.Left => ExecuteLeftJoin(result, rightRows, onCondition, rightNullTemplate),
-                JoinNode.JoinType.Right => ExecuteLeftJoin(
-                    rightRows,
-                    result,
-                    onCondition,
-                    BuildNullTemplateFor(result, leftAliasForTemplate, leftNameForTemplate, leftDeclaredColumns ?? leftTable?.Columns)),
-                JoinNode.JoinType.Full => ExecuteFullJoin(result, rightRows, onCondition),
-                _ => ExecuteInnerJoin(result, rightRows, onCondition),
-            };
+                result = join.Type switch
+                {
+                    JoinNode.JoinType.Inner or JoinNode.JoinType.Cross => ExecuteInnerJoin(result, rightRows, onCondition),
+                    JoinNode.JoinType.Left => ExecuteLeftJoin(result, rightRows, onCondition, rightNullTemplate),
+                    JoinNode.JoinType.Right => ExecuteLeftJoin(
+                        rightRows,
+                        result,
+                        onCondition,
+                        BuildNullTemplateFor(result, leftAliasForTemplate, leftNameForTemplate, leftDeclaredColumns ?? leftTable?.Columns)),
+                    JoinNode.JoinType.Full => ExecuteFullJoin(result, rightRows, onCondition),
+                    _ => ExecuteInnerJoin(result, rightRows, onCondition),
+                };
+            }
+            finally
+            {
+                _joinOuterRow = enclosingJoinRow;
+                _joinInnerNames = enclosingJoinNames;
+            }
+
             joinedSources?.Add((rightAlias, rightColumns!));
         }
 
@@ -7288,7 +7306,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     {
         if (source.Subquery is not null)
         {
-            var rows = RenameDerivedColumns(ExecuteSelect(source.Subquery), source.ColumnAliases);
+            var rows = RenameDerivedColumns(ExecuteSelect(source.Subquery, outerRow), source.ColumnAliases);
             return BuildDerivedJoinSource(source.Alias, rows, DeclaredDerivedColumns(source), includeColumns);
         }
 
@@ -7517,6 +7535,34 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             return qualified;
         })];
 
+    /// <summary>
+    /// The enclosing row of the correlated subquery whose joins are being executed, and the names its own sources make
+    /// visible: an ON condition reads the outer columns as WHERE does (<see cref="FilterByWhere"/>), so
+    /// <c>(SELECT … FROM t JOIN u ON u.k = outer.k)</c> joined on the outer row instead of failing.
+    /// </summary>
+    private Dictionary<string, object>? _joinOuterRow;
+    private HashSet<string>? _joinInnerNames;
+
+    private bool EvaluateJoinCondition(ExpressionNode condition, Dictionary<string, object> merged)
+    {
+        if (_joinOuterRow is not { } outerRow)
+        {
+            return EvaluateCondition(condition, merged);
+        }
+
+        var evaluationRow = new Dictionary<string, object>(merged, StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in outerRow)
+        {
+            int dot = key.LastIndexOf('.');
+            if (!evaluationRow.ContainsKey(key) || (dot > 0 && _joinInnerNames?.Contains(key[..dot]) == false))
+            {
+                evaluationRow[key] = value;
+            }
+        }
+
+        return EvaluateCondition(condition, evaluationRow);
+    }
+
     private List<Dictionary<string, object>> ExecuteInnerJoin(
         List<Dictionary<string, object>> left,
         List<Dictionary<string, object>> right,
@@ -7528,7 +7574,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             foreach (var rightRow in right)
             {
                 var merged = MergeRows(leftRow, rightRow);
-                if (onCondition is null || EvaluateCondition(onCondition, merged))
+                if (onCondition is null || EvaluateJoinCondition(onCondition, merged))
                     output.Add(merged);
             }
         }
@@ -7548,7 +7594,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             foreach (var rightRow in right)
             {
                 var merged = MergeRows(leftRow, rightRow);
-                if (onCondition is null || EvaluateCondition(onCondition, merged))
+                if (onCondition is null || EvaluateJoinCondition(onCondition, merged))
                 {
                     output.Add(merged);
                     matched = true;
@@ -7580,7 +7626,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             bool matched = left.Any(leftRow =>
             {
                 var merged = MergeRows(leftRow, rightRow);
-                return onCondition is null || EvaluateCondition(onCondition, merged);
+                return onCondition is null || EvaluateJoinCondition(onCondition, merged);
             });
             if (!matched)
             {
@@ -8444,7 +8490,10 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 object? value;
                 if (column.Expression is not null)
                 {
-                    value = EvaluateExpression(column.Expression, valueRow);
+                    // A window function's value belongs to the row it was computed for (ApplyWindowFunctions), not to
+                    // the merged copy a correlated subquery reads: on the copy it was NULL, so COUNT(*) OVER (…) in a
+                    // derived table of a correlated subquery answered nothing.
+                    value = EvaluateExpression(column.Expression, HasWindowCall(column.Expression) ? row : valueRow);
                 }
                 else
                 {
@@ -8648,6 +8697,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         var name = func.FunctionName.ToUpperInvariant();
         return name switch
         {
+            "CAST" => args.Length == 2 && args[1] is string typeName ? SqlScalarExpression.CastTo(args[0], typeName) : null,
             "COALESCE" => args.FirstOrDefault(a => a is not null and not DBNull),
             "IFNULL" => args.Length == 2 ? (args[0] is null or DBNull ? args[1] : args[0]) : null,
             "NULLIF" => args.Length == 2 ? EvalNullIf(args) : null,

@@ -111,6 +111,22 @@ public sealed class PgCatalogServiceTests : IAsyncLifetime
         Assert.Equal("admin", rows[0]["current_user"]);
     }
 
+    [Theory]
+    [InlineData("SELECT adrelid, adnum FROM pg_attrdef")]
+    [InlineData("SELECT objid, refobjid FROM pg_depend")]
+    public void TryHandleCatalogQuery_UnqualifiedAttrdefAndDepend_AreCatalogQueries(string sql)
+    {
+        // Every other pg_catalog relation was known by its bare name; these two only with the pg_catalog. prefix, so a
+        // client that left the prefix off sent the query to the engine, which has no such table.
+        var service = _fixture.GetPgCatalogService();
+        var db = _fixture.DatabaseRegistry!.GetDatabase("testdb")!.Database;
+
+        var handled = service.TryHandleCatalogQuery(sql, db, "testdb", "admin", out _, out var columns);
+
+        Assert.True(handled);
+        Assert.Equal(2, columns.Count);
+    }
+
     // --------- information_schema.tables ---------
 
     [Fact]
@@ -122,13 +138,13 @@ public sealed class PgCatalogServiceTests : IAsyncLifetime
 
         // Act
         var handled = service.TryHandleCatalogQuery(
-            "SELECT table_name FROM information_schema.tables ORDER BY table_name",
+            "SELECT table_name, table_type, table_schema FROM information_schema.tables ORDER BY table_name",
             db, "testdb", "admin",
             out var rows, out var columns);
 
-        // Assert
+        // Assert: the columns the query selects (every column of the view was sent whatever the select list said).
         Assert.True(handled);
-        Assert.Contains("table_name", columns);
+        Assert.Equal(["table_name", "table_type", "table_schema"], columns);
         Assert.Contains(rows, r => r["table_name"]?.ToString() == "catalog_test_orders");
         Assert.Contains(rows, r => r["table_name"]?.ToString() == "catalog_test_products");
         Assert.All(rows, r => Assert.Equal("BASE TABLE", r["table_type"]?.ToString()));

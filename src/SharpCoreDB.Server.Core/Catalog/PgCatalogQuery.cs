@@ -99,7 +99,7 @@ internal static class PgCatalogQuery
             string word = sql[start..i];
             string lower = word.ToLowerInvariant();
             bool afterFrom = previous.Equals("FROM", StringComparison.OrdinalIgnoreCase) || previous.Equals("JOIN", StringComparison.OrdinalIgnoreCase);
-            if (afterFrom && lower == "pg_catalog")
+            if (afterFrom && lower is "pg_catalog" or "information_schema")
             {
                 int dot = SkipSpace(sql, i);
                 if (dot < sql.Length && sql[dot] == '.')
@@ -107,7 +107,8 @@ internal static class PgCatalogQuery
                     int next = SkipSpace(sql, dot + 1);
                     int nameEnd = ReadWord(sql, next);
                     string source = sql[next..nameEnd].ToLowerInvariant();
-                    if (model.Tables.TryGetValue(source, out var table))
+                    string key = lower == "pg_catalog" ? source : PgCatalogModel.InformationSchemaPrefix + source;
+                    if (model.Tables.TryGetValue(key, out var table))
                     {
                         output.Append(Derived(table)).Append(SourceAlias(sql, nameEnd, source));
                         i = nameEnd;
@@ -520,6 +521,10 @@ internal static class PgCatalogQuery
 
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(1);
 
+    /// <summary>The model key of a source a DeriveColumns pattern matched: group 1 the information_schema qualifier, group 2 the name.</summary>
+    private static string SourceKey(System.Text.RegularExpressions.Match match) =>
+        match.Groups[1].Success ? PgCatalogModel.InformationSchemaPrefix + match.Groups[2].Value : match.Groups[2].Value;
+
     internal static List<string> DeriveColumns(string sql, PgCatalogModel model)
     {
         string trimmed = sql.Trim();
@@ -533,8 +538,8 @@ internal static class PgCatalogQuery
             string item = raw.Trim();
             if (item == "*")
             {
-                var match = System.Text.RegularExpressions.Regex.Match(sql, @"\bFROM\s+(?:pg_catalog\.)?(\w+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, RegexTimeout);
-                if (match.Success && model.Tables.TryGetValue(match.Groups[1].Value, out var table))
+                var match = System.Text.RegularExpressions.Regex.Match(sql, @"\bFROM\s+(?:pg_catalog\.|(information_schema)\.)?(\w+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase, RegexTimeout);
+                if (match.Success && model.Tables.TryGetValue(SourceKey(match), out var table))
                     result.AddRange(table.Columns);
                 continue;
             }
@@ -542,12 +547,12 @@ internal static class PgCatalogQuery
             if (item.EndsWith(".*", StringComparison.Ordinal))
             {
                 string alias = item[..^2].Trim('"');
-                foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(sql, @"\b(?:FROM|JOIN)\s+(?:pg_catalog\.)?(\w+)(?:\s+(?:AS\s+)?(\w+))?", System.Text.RegularExpressions.RegexOptions.IgnoreCase, RegexTimeout))
+                foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(sql, @"\b(?:FROM|JOIN)\s+(?:pg_catalog\.|(information_schema)\.)?(\w+)(?:\s+(?:AS\s+)?(\w+))?", System.Text.RegularExpressions.RegexOptions.IgnoreCase, RegexTimeout))
                 {
-                    if ((m.Groups[2].Success && m.Groups[2].Value.Equals(alias, StringComparison.OrdinalIgnoreCase)) ||
-                        m.Groups[1].Value.Equals(alias, StringComparison.OrdinalIgnoreCase))
+                    if ((m.Groups[3].Success && m.Groups[3].Value.Equals(alias, StringComparison.OrdinalIgnoreCase)) ||
+                        m.Groups[2].Value.Equals(alias, StringComparison.OrdinalIgnoreCase))
                     {
-                        if (model.Tables.TryGetValue(m.Groups[1].Value, out var table)) result.AddRange(table.Columns);
+                        if (model.Tables.TryGetValue(SourceKey(m), out var table)) result.AddRange(table.Columns);
                         break;
                     }
                 }
