@@ -66,6 +66,9 @@ public partial class Storage
     {
         private long generation;
 
+        /// <summary>Approximate count of this file's cached pages (races only over-clear).</summary>
+        private int pageCount;
+
         /// <summary>Gets the current generation; a cached page is valid only when its stamp equals this.</summary>
         public long Generation => Volatile.Read(ref this.generation);
 
@@ -74,6 +77,21 @@ public partial class Storage
 
         /// <summary>Gets the cached pages, keyed by page index.</summary>
         public ConcurrentDictionary<long, CachedRecordPage> Pages { get; } = new();
+
+        /// <summary>Records that one more page was stored for this file.</summary>
+        public void NotePageStored() => Interlocked.Increment(ref this.pageCount);
+
+        /// <summary>
+        /// Drops every cached page of this file and returns the approximate number dropped, so the
+        /// Storage-wide capacity counter stays close to the truth. Generations are left alone: an
+        /// in-flight reader still validates whatever it holds.
+        /// </summary>
+        public int ClearPages()
+        {
+            int dropped = Interlocked.Exchange(ref this.pageCount, 0);
+            Pages.Clear();
+            return dropped;
+        }
     }
 
     /// <summary>A cached page: the raw file bytes and the generation they were loaded under.</summary>
@@ -118,7 +136,8 @@ public partial class Storage
             cache.Invalidate();
             // Buffers are not returned to the pool here: a reader on another thread may still be reading a
             // page it took from Pages just before the drop. The GC reclaims them; disposal returns the rest.
-            cache.Pages.Clear();
+            int dropped = cache.ClearPages();
+            Interlocked.Add(ref this.recordReadCachePageCount, -dropped);
         }
     }
 
@@ -280,17 +299,16 @@ public partial class Storage
         // is a pread-path race the cache does not make worse).
         this.recordReadCachePopulated = true;
         cache.Pages[pageIndex] = page;
+        cache.NotePageStored();
 
         if (Interlocked.Increment(ref this.recordReadCachePageCount) > this.maxRecordReadCachePages)
         {
-            // Bounded like the page cache it borrows its capacity from: over the bound, drop the pages
-            // (generations stay as they are, so an in-flight reader still validates what it holds).
-            foreach (var entry in this.recordReadCaches)
-            {
-                entry.Value.Pages.Clear();
-            }
-
-            Interlocked.Exchange(ref this.recordReadCachePageCount, 0);
+            // Bounded like the page cache it borrows its capacity from, but evict only the cache that just
+            // crossed the bound: the old global Clear dropped every other file's warm pages too, so a single
+            // file over the limit evicted the whole database. Generations stay as they are, so an in-flight
+            // reader still validates what it holds; the decrement keeps the capacity counter exact.
+            int evicted = cache.ClearPages();
+            Interlocked.Add(ref this.recordReadCachePageCount, -evicted);
         }
 
         return true;
