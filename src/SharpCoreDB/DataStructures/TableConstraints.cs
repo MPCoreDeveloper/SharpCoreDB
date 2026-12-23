@@ -240,6 +240,24 @@ public static class TableConstraints
         return constraints;
     }
 
+    /// <summary>
+    /// Reads a table's constraints without a live-table resolver — the public shape shipped in 2.3.15.
+    /// Kept as an exact overload for binary compatibility (the API validation gate compares against the
+    /// 2.3.15 package): callers compiled against that signature keep binding, and the lookup-less
+    /// behavior is unchanged (a foreign key names the referenced key by the deterministic scheme).
+    /// </summary>
+    /// <param name="info">The table metadata (its key and unique constraints).</param>
+    /// <param name="columns">The table's client-facing columns, used for NOT NULL.</param>
+    /// <param name="table">The live table, for CHECK and foreign-key details; <c>null</c> when unavailable.</param>
+    /// <param name="catalog">The database's tables, so a foreign key can name the key it references; optional.</param>
+    /// <returns>The constraints: primary key, unique, NOT NULL, check and foreign key, in that order.</returns>
+    public static IReadOnlyList<ConstraintDescriptor> Read(
+        TableInfo info,
+        IReadOnlyList<ColumnInfo> columns,
+        ITable? table,
+        IReadOnlyList<TableInfo>? catalog) =>
+        Read(info, columns, table, catalog, tableLookup: null);
+
     private static string? ResolvePrimaryKeyConstraintName(
         IReadOnlyList<TableInfo>? catalog,
         string referencedTable,

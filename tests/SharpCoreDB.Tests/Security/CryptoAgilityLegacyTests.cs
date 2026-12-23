@@ -99,28 +99,68 @@ public sealed class CryptoAgilityLegacyTests : IDisposable
         RandomNumberGenerator.Fill(data);
         var frame = new byte[data.Length + AesGcmEncryption.OverheadSize];
         var plain = new byte[data.Length];
-        using var aes = new AesGcmEncryption(key);
-        aes.Encrypt(data.AsSpan(), frame.AsSpan());
-        aes.Decrypt(frame.AsSpan(), plain.AsSpan());
 
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 100; i++)
+        // The platform's raw AesGcm is the allocation baseline: the engine's span paths must add exactly
+        // nothing on top of the provider. Measuring the baseline on the same thread keeps this gate
+        // meaningful on every platform, even when the provider itself performs a lazy allocation the
+        // engine cannot control (the previous absolute-zero assertion went flaky on CI ubuntu-latest,
+        // where the identical code passed and then failed across two consecutive runs).
+        var rawNonce = new byte[12];
+        var rawCipher = new byte[data.Length];
+        var rawTag = new byte[16];
+        var rawPlain = new byte[data.Length];
+        RandomNumberGenerator.Fill(rawNonce);
+        using var rawAes = new AesGcm(key, rawTag.Length);
+
+        long rawEncryptDecryptDelta = MeasureAllocations(() =>
+        {
+            rawAes.Encrypt(rawNonce, data, rawCipher, rawTag);
+            rawAes.Decrypt(rawNonce, rawCipher, rawTag, rawPlain);
+        });
+
+        using var aes = new AesGcmEncryption(key);
+        long engineEncryptDecryptDelta = MeasureAllocations(() =>
         {
             aes.Encrypt(data.AsSpan(), frame.AsSpan());
             aes.Decrypt(frame.AsSpan(), plain.AsSpan());
-        }
+        });
 
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        Assert.Equal(rawEncryptDecryptDelta, engineEncryptDecryptDelta);
 
         using var service = new CryptoService();
         var serviceFrame = service.Encrypt(key, data);
         Assert.True(service.TryDecrypt(key, serviceFrame, plain));
-        var serviceBefore = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 100; i++)
+
+        long rawDecryptDelta = MeasureAllocations(() =>
+            rawAes.Decrypt(
+                serviceFrame.AsSpan(0, 12),
+                serviceFrame.AsSpan(12, data.Length),
+                serviceFrame.AsSpan(12 + data.Length, 16),
+                rawPlain));
+
+        long serviceDecryptDelta = MeasureAllocations(() =>
+            Assert.True(service.TryDecrypt(key, serviceFrame, plain)));
+
+        Assert.Equal(rawDecryptDelta, serviceDecryptDelta);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="operation"/> for ten priming iterations past any lazy initialization, then
+    /// returns the bytes allocated by one hundred measured iterations on the current thread.
+    /// </summary>
+    private static long MeasureAllocations(Action operation)
+    {
+        for (var i = 0; i < 10; i++)
         {
-            Assert.True(service.TryDecrypt(key, serviceFrame, plain));
+            operation();
         }
 
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - serviceBefore);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 100; i++)
+        {
+            operation();
+        }
+
+        return GC.GetAllocatedBytesForCurrentThread() - before;
     }
 }
