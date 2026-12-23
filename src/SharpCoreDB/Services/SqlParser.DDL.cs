@@ -1213,7 +1213,7 @@ public partial class SqlParser
 
         if (names is { } after && this.tables.TryGetValue(after.After, out var altered))
         {
-            altered.CreateSql = SqliteSchemaText.ApplyAlter(createSql, sql);
+            altered.CreateSql = SqliteSchemaText.ApplyAlter(SqliteSchemaText.AlterBase(createSql, altered.CreateSql), sql);
         }
     }
 
@@ -1437,6 +1437,13 @@ public partial class SqlParser
 
             wal?.Log(sql);
         }
+        else if (SqlIdentifierScanner.TrySkipKeyword(alterText, alterCursor, "ADD", out int afterAddKey)
+            && TableKeyAlterations.TryRead(sql[afterAddKey..], out var addedKey))
+        {
+            // ALTER TABLE t ADD [CONSTRAINT name] UNIQUE (…) | PRIMARY KEY (…) | FOREIGN KEY (…) REFERENCES p [(…)] …
+            TableKeyAlterations.Add(this.tables, table, tableName, addedKey!);
+            wal?.Log(sql);
+        }
         else if (SqlIdentifierScanner.TrySkipKeyword(alterText, alterCursor, "ADD", out int afterAddConstraint))
         {
             // ALTER TABLE t ADD [CONSTRAINT name] CHECK (expr)
@@ -1451,10 +1458,10 @@ public partial class SqlParser
         }
         else if (SqlIdentifierScanner.TrySkipKeyword(alterText, alterCursor, "DROP", out int afterDropConstraint)
             && SqlIdentifierScanner.TrySkipKeyword(alterText, afterDropConstraint, "CONSTRAINT", out int afterConstraintKeyword)
-            && TryReadDroppedConstraint(alterText, afterConstraintKeyword, out var droppedName, out bool dropIfExists))
+            && TryReadDroppedConstraint(alterText, afterConstraintKeyword, out var droppedName, out bool dropIfExists, out bool dropCascade))
         {
-            // ALTER TABLE t DROP CONSTRAINT [IF EXISTS] name
-            TableConstraintAlterations.DropConstraint(table, tableName, droppedName, dropIfExists);
+            // ALTER TABLE t DROP CONSTRAINT [IF EXISTS] name [CASCADE | RESTRICT]
+            TableKeyAlterations.DropConstraint(this.tables, table, tableName, droppedName, dropIfExists, dropCascade);
             wal?.Log(sql);
         }
         else
@@ -1505,18 +1512,22 @@ public partial class SqlParser
         return true;
     }
 
-    /// <summary>Reads the <c>[IF EXISTS] name</c> tail of <c>ALTER TABLE … DROP CONSTRAINT</c>.</summary>
+    /// <summary>Reads the <c>[IF EXISTS] name [CASCADE | RESTRICT]</c> tail of <c>ALTER TABLE … DROP CONSTRAINT</c>.</summary>
     /// <param name="text">The statement text.</param>
     /// <param name="index">The cursor just after <c>CONSTRAINT</c>.</param>
     /// <param name="name">The constraint name, unquoted.</param>
     /// <param name="ifExists">Whether <c>IF EXISTS</c> preceded the name.</param>
+    /// <param name="cascade">Whether <c>CASCADE</c> followed the name.</param>
     /// <returns><see langword="true"/> when an identifier was read.</returns>
-    private static bool TryReadDroppedConstraint(ReadOnlySpan<char> text, int index, out string name, out bool ifExists)
+    private static bool TryReadDroppedConstraint(ReadOnlySpan<char> text, int index, out string name, out bool ifExists, out bool cascade)
     {
         ifExists = TrySkipKeywordSequence(text, index, ["IF", ExistsKeyword], out int afterIfExists);
-        if (TryReadDdlIdentifier(text, ifExists ? afterIfExists : index, out name, out _))
+        cascade = false;
+        if (TryReadDdlIdentifier(text, ifExists ? afterIfExists : index, out name, out int afterName))
         {
-            return true;
+            var behavior = text[afterName..].Trim().TrimEnd(';').Trim();
+            cascade = behavior.Equals("CASCADE", StringComparison.OrdinalIgnoreCase);
+            return cascade || behavior.IsEmpty || behavior.Equals("RESTRICT", StringComparison.OrdinalIgnoreCase);
         }
 
         name = string.Empty;

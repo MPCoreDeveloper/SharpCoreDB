@@ -2592,7 +2592,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         if (names is { } after && _tables.TryGetValue(after.After, out var altered))
         {
-            altered.CreateSql = SqliteSchemaText.ApplyAlter(createSql, sql);
+            altered.CreateSql = SqliteSchemaText.ApplyAlter(SqliteSchemaText.AlterBase(createSql, altered.CreateSql), sql);
             _catalog.SetTableSql(after.After, altered.CreateSql);
             _catalog.Save();
         }
@@ -2685,6 +2685,28 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             return;
         }
 
+        // ALTER TABLE tableName ADD [CONSTRAINT name] UNIQUE (…) | PRIMARY KEY (…) | FOREIGN KEY (…) REFERENCES p [(…)] …
+        // — read by the reader the directory parser shares, so both layouts accept and refuse the same statements.
+        var addKey = Regex.Match(sql,
+            SingleFileAlterTablePrefix + @"\s+ADD\s+(?<definition>.+)$",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
+        if (addKey.Success && TableKeyAlterations.TryRead(addKey.Groups["definition"].Value, out var addedKey))
+        {
+            var tableName = UnquoteSingleFileIdentifier(addKey.Groups[1].Value);
+            if (!_tables.TryGetValue(tableName, out var keyTable))
+            {
+                throw new InvalidOperationException($"Table {tableName} does not exist");
+            }
+
+            TableKeyAlterations.Add(_tables, keyTable, tableName, addedKey!);
+            if (keyTable is SingleFileTable singleFileKey)
+            {
+                PersistSingleFileSchema(singleFileKey);
+            }
+
+            return;
+        }
+
         // ALTER TABLE tableName ADD [CONSTRAINT name] CHECK (expr)
         var addConstraint = Regex.Match(sql,
             SingleFileAlterTablePrefix + @"\s+ADD\s+(?:CONSTRAINT\s+(?<name>" + SingleFileIdentifierPattern + @")\s+)?CHECK\s*(?<clause>\(.*\))\s*;?\s*$",
@@ -2732,9 +2754,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             return;
         }
 
-        // ALTER TABLE tableName DROP CONSTRAINT [IF EXISTS] name
+        // ALTER TABLE tableName DROP CONSTRAINT [IF EXISTS] name [CASCADE | RESTRICT]
         var dropConstraint = Regex.Match(sql,
-            SingleFileAlterTablePrefix + @"\s+DROP\s+CONSTRAINT\s+(?<ifExists>IF\s+EXISTS\s+)?(?<name>" + SingleFileIdentifierPattern + @")\s*;?\s*$",
+            SingleFileAlterTablePrefix + @"\s+DROP\s+CONSTRAINT\s+(?<ifExists>IF\s+EXISTS\s+)?(?<name>" + SingleFileIdentifierPattern + @")(?:\s+(?<behavior>CASCADE|RESTRICT))?\s*;?\s*$",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (dropConstraint.Success)
         {
@@ -2744,14 +2766,22 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 throw new InvalidOperationException($"Table {tableName} does not exist");
             }
 
-            TableConstraintAlterations.DropConstraint(
+            var cascaded = TableKeyAlterations.DropConstraint(
+                _tables,
                 constraintTable,
                 tableName,
                 UnquoteSingleFileIdentifier(dropConstraint.Groups["name"].Value),
-                dropConstraint.Groups["ifExists"].Success);
+                dropConstraint.Groups["ifExists"].Success,
+                dropConstraint.Groups["behavior"].Value.Equals("CASCADE", StringComparison.OrdinalIgnoreCase));
             if (constraintTable is SingleFileTable singleFileDropped)
             {
                 PersistSingleFileSchema(singleFileDropped);
+            }
+
+            // CASCADE dropped the referencing foreign keys of other tables: they and their recorded text are saved too.
+            foreach (var child in cascaded)
+            {
+                PersistTableCatalog(child.Name, child);
             }
 
             return;

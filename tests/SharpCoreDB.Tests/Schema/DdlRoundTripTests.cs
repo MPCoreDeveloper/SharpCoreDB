@@ -304,26 +304,27 @@ public sealed class DdlRoundTripTests : IDisposable
 
     [Theory]
     [MemberData(nameof(Modes))]
-    public void AlterTableDropConstraint_NamedUnique_ExplainsThatOnlyChecksCanBeDropped(string mode)
+    public void AlterTableDropConstraint_NamedUnique_DropsItAndItsRecordedClause(string mode)
     {
         var db = CreateNamedTables(mode, "drop_unique");
 
-        var error = Assert.Throws<InvalidOperationException>(() => db.ExecuteSQL("ALTER TABLE named_t DROP CONSTRAINT uq_amount"));
+        db.ExecuteSQL("ALTER TABLE named_t DROP CONSTRAINT uq_amount");
 
-        Assert.Contains("UNIQUE", error.Message, StringComparison.Ordinal);
-        AssertDeclared(((IMetadataProvider)db).GetConstraints("named_t"), ConstraintKind.Unique, "uq_amount");
+        Assert.DoesNotContain(((IMetadataProvider)db).GetConstraints("named_t"), c => c.Kind == ConstraintKind.Unique);
+        Assert.DoesNotContain("uq_amount", StoredSql(db, "named_t"), StringComparison.Ordinal);
     }
 
     [Theory]
     [MemberData(nameof(Modes))]
-    public void AlterTableAddConstraint_UniqueConstraint_IsRefusedWithoutAddingAColumn(string mode)
+    public void AlterTableAddConstraint_UniqueConstraint_AddsTheConstraintWithoutAddingAColumn(string mode)
     {
         var db = CreateNamedTables(mode, "add_unique");
         var columnsBefore = ((IMetadataProvider)db).GetColumns("named_t").Select(c => c.Name).ToList();
 
-        Assert.Throws<InvalidOperationException>(() => db.ExecuteSQL("ALTER TABLE named_t ADD CONSTRAINT uq_pid UNIQUE (pid)"));
+        db.ExecuteSQL("ALTER TABLE named_t ADD CONSTRAINT uq_pid UNIQUE (pid)");
 
         Assert.Equal(columnsBefore, ((IMetadataProvider)db).GetColumns("named_t").Select(c => c.Name).ToList());
+        AssertDeclared(((IMetadataProvider)db).GetConstraints("named_t"), ConstraintKind.Unique, "uq_pid");
     }
 
     [Theory]
