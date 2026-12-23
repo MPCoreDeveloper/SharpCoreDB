@@ -743,6 +743,7 @@ public partial class SqlParser
     {
         bool sawValue = false;
         bool sawReal = false;
+        bool sawDecimal = false;
         bool sawBlob = false;
         bool sawText = false;
         foreach (var row in rows)
@@ -760,7 +761,10 @@ public partial class SqlParser
                     break;
                 case bool or byte or sbyte or short or ushort or int or uint or long or ulong:
                     break;
-                case float or double or decimal:
+                case decimal:
+                    sawDecimal = true;
+                    break;
+                case float or double:
                     sawReal = true;
                     break;
                 default:
@@ -784,7 +788,9 @@ public partial class SqlParser
             return "REAL";
         }
 
-        return "INTEGER";
+        // A DECIMAL column (or an expression the engine computes in decimal) keeps its type, as PostgreSQL's CTAS does:
+        // it was declared REAL, which lost the exact value and, on directory storage, refused the decimal row outright.
+        return sawDecimal ? "DECIMAL" : "INTEGER";
     }
 
     /// <summary>Executes <c>TRUNCATE TABLE name</c> by deleting every row, as SQLite's <c>DELETE FROM name</c> does.</summary>

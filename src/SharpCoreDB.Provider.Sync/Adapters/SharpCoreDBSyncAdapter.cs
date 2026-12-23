@@ -177,7 +177,9 @@ public sealed class SharpCoreDBSyncAdapter(SyncTable tableDescription, ScopeInfo
         var columns = string.Join(", ", writable.Select(c => $"[{SqlIdentifier.EnsureSafe(c.ColumnName, nameof(c.ColumnName))}]"));
         var parameters = string.Join(", ", writable.Select(c => $"@{SqlIdentifier.EnsureSafe(c.ColumnName, nameof(c.ColumnName))}"));
 
-        var sql = $"INSERT OR REPLACE INTO [{tableName}] ({columns}) VALUES ({parameters})";
+        // A synced row keeps its key: OVERRIDING SYSTEM VALUE lets it into a GENERATED ALWAYS identity column, and a
+        // table without one ignores the clause.
+        var sql = $"INSERT OR REPLACE INTO [{tableName}] ({columns}) OVERRIDING SYSTEM VALUE VALUES ({parameters})";
 
         var command = connection.CreateCommand();
         command.Transaction = transaction;

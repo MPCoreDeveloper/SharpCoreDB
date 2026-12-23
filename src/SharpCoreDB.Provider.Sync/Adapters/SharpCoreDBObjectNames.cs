@@ -56,10 +56,11 @@ public sealed class SharpCoreDBObjectNames(SyncTable tableDescription)
         $"SELECT {AllColumns} FROM [{TableName}] WHERE [{PrimaryKeyColumn}] = @{PrimaryKeyColumn}";
 
     /// <summary>
-    /// INSERT a new row (or replace if it already exists).
+    /// INSERT a new row (or replace if it already exists). The row keeps its key: OVERRIDING SYSTEM VALUE lets it into
+    /// a GENERATED ALWAYS identity column, and a table without one ignores the clause.
     /// </summary>
     public string InsertCommand =>
-        $"INSERT OR REPLACE INTO [{TableName}] ({WritableColumns}) VALUES ({WritableParameters})";
+        $"INSERT OR REPLACE INTO [{TableName}] ({WritableColumns}) OVERRIDING SYSTEM VALUE VALUES ({WritableParameters})";
 
     /// <summary>
     /// UPDATE an existing row by primary key.

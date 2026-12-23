@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A `GENERATED ALWAYS AS IDENTITY` column refuses an explicit value, as PostgreSQL does.** Every explicit value was
+  stored, on both storage layouts. An INSERT that names the column (or, without a column list, supplies a value as far
+  as it) now fails with `cannot insert a non-DEFAULT value into column "id"` unless it says `OVERRIDING SYSTEM VALUE`,
+  and an UPDATE or upsert `DO UPDATE` that assigns it fails with `column "id" can only be updated to DEFAULT`. A NULL still asks for the generated value, as there is
+  no `DEFAULT` inside `VALUES`.
+  `OVERRIDING USER VALUE` used to be read past, so the given values were stored; it is now refused as unsupported. A
+  `BY DEFAULT` identity takes any value as before. The logical copy behind backup, password change and migration, and
+  the Dotmim.Sync row inserts, write `OVERRIDING SYSTEM VALUE`, so they keep the stored keys (`IdentityAlwaysWriteTests`).
+- **`CREATE TABLE … AS SELECT` over a DECIMAL column failed on directory storage** with `Type mismatch for column price:
+  expected Real, got Decimal`. The copy declared the column REAL from its values; it now declares DECIMAL, keeping the
+  exact value as PostgreSQL keeps the type. A REAL column also takes a decimal value (as a double), an INTEGER or BIGINT
+  column a whole-number decimal, and a REAL column's text is read in the invariant culture (`'1.5'` was 15 where `,`
+  is the decimal separator) (`CreateTableAsSelectDecimalTests`).
+- **Single-file storage read every DECIMAL value back as a double after a reopen**: `9.99` came back as
+  `9.990000000000000213` (`Double`) and `7` as an `Int32`. The stored digits are now read as a decimal
+  (`CreateTableAsSelectDecimalTests`).
 - **`pg_attrdef` and `pg_depend` without the `pg_catalog.` prefix were not catalog queries over the PostgreSQL wire.**
   Every other catalog relation was recognised by its bare name; these two went to the engine, which has no such table
   (`PgCatalogServiceTests.TryHandleCatalogQuery_UnqualifiedAttrdefAndDepend_AreCatalogQueries`).

@@ -203,10 +203,18 @@ internal static class LogicalDatabaseCopy
     {
         // A computed column is not copied: the target recomputes it from the copied row, and an INSERT naming it is
         // refused (SQLite's "cannot INSERT into generated column").
-        var columns = sourceMetadata.GetColumns(tableName)
+        var described = sourceMetadata.GetColumns(tableName);
+        var columns = described
             .Where(static column => !column.IsHidden && !column.IsGenerated)
             .Select(static column => column.Name)
             .ToList();
+
+        // A GENERATED ALWAYS identity column keeps the source's values, as pg_dump writes them: an INSERT that names it
+        // is refused without OVERRIDING SYSTEM VALUE.
+        var overriding = described.Any(static column => column.IsIdentity &&
+            string.Equals(column.IdentityGeneration, "ALWAYS", StringComparison.OrdinalIgnoreCase))
+            ? " OVERRIDING SYSTEM VALUE"
+            : string.Empty;
 
         // A keyless table's identity lives in the injected `_rowid`; leaving it out would give every row a new ULID and
         // break anything that referenced it. It is a hidden column, so it is added back explicitly.
@@ -241,7 +249,7 @@ internal static class LogicalDatabaseCopy
             }
 
             target.ExecuteSQL(
-                $"INSERT INTO {Quote(tableName)} ({columnList}) VALUES ({string.Join(", ", placeholders)})",
+                $"INSERT INTO {Quote(tableName)} ({columnList}){overriding} VALUES ({string.Join(", ", placeholders)})",
                 parameters);
 
             copied++;

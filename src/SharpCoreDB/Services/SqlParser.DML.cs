@@ -763,6 +763,11 @@ public partial class SqlParser
             GeneratedColumnWrites.ThrowIfInsertNamesGenerated(table, insertColumns, EffectiveDialect);
         }
 
+        // PostgreSQL: a GENERATED ALWAYS identity column takes a value only under OVERRIDING SYSTEM VALUE. The clause
+        // was read past as noise, so every explicit value was stored.
+        bool overridingSystemValue = GeneratedColumnWrites.ReadOverridingSystemValue(ref rest);
+        bool checkIdentityAlways = !overridingSystemValue && GeneratedColumnWrites.HasIdentityAlways(table);
+
         // An upsert's DO UPDATE SET is an UPDATE: it may not assign a generated column either.
         if (onConflictClause is { Action: InsertOnConflictAction.DoUpdate })
         {
@@ -852,6 +857,12 @@ public partial class SqlParser
                 if (implicitSkipsGenerated)
                 {
                     GeneratedColumnWrites.ThrowIfTooManyImplicitValues(tableName, sourceRows[0].Count, destColumns.Count);
+                }
+
+                if (checkIdentityAlways)
+                {
+                    GeneratedColumnWrites.ThrowIfInsertWritesIdentityAlways(
+                        table, destColumns, sourceRows.Select(static r => (IReadOnlyList<object?>)[.. r.Values]));
                 }
 
                 ThrowIfValueCountDiffers(tableName, sourceRows[0].Count, destColumns.Count, explicitColumnList);
@@ -988,6 +999,13 @@ public partial class SqlParser
         if (implicitSkipsGenerated && allRowValues.Count > 0)
         {
             GeneratedColumnWrites.ThrowIfTooManyImplicitValues(tableName, allRowValues.Max(static r => r.Count), expectedValueCount);
+        }
+
+        if (checkIdentityAlways)
+        {
+            var valueColumns = insertColumns ?? [.. table.Columns.Where(c => !IsHiddenStorageColumn(table, c))];
+            GeneratedColumnWrites.ThrowIfInsertWritesIdentityAlways(
+                table, valueColumns, allRowValues.Select(static r => (IReadOnlyList<object?>)r));
         }
 
         ThrowIfValuesShapeIsRefused(tableName, allRowValues, expectedValueCount, explicitColumnList);

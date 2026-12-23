@@ -1275,7 +1275,7 @@ public partial class Database
             else
             {
                 if (!tables.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(fastTable, out fastTableMeta) ||
-                    GeneratedColumnWrites.HasGeneratedColumns(fastTableMeta))
+                    GeneratedColumnWrites.HasWriteRestrictedColumns(fastTableMeta))
                 {
                     // A generated column: the statement path refuses a SET of it and recomputes it from the new row.
                     return false;
@@ -1388,7 +1388,7 @@ public partial class Database
         var where = match.Groups[3].Value.Trim();
         var setClause = match.Groups[2].Value;
 
-        if (!tables.TryGetValue(tableName, out var table) || GeneratedColumnWrites.HasGeneratedColumns(table))
+        if (!tables.TryGetValue(tableName, out var table) || GeneratedColumnWrites.HasWriteRestrictedColumns(table))
             return false;
 
         // Parse SET clause: "col1 = val1, col2 = val2". Split top-level so a vector literal
@@ -1546,7 +1546,7 @@ public partial class Database
         // A table with a generated column: the template may not assign one (SQLite's "cannot UPDATE generated column"),
         // and every other UPDATE runs through the statement path, which recomputes the generated values from the new
         // row — the prepared core patches the one assigned field and would leave them stale.
-        if (!isDelete && GeneratedColumnWrites.HasGeneratedColumns(concrete))
+        if (!isDelete && GeneratedColumnWrites.HasWriteRestrictedColumns(concrete))
         {
             return ExecuteBatchPreparedThroughStatements(sqlTemplate, setCol, parameterSets, concrete);
         }
@@ -1607,6 +1607,11 @@ public partial class Database
         {
             throw new InvalidOperationException(GeneratedColumnWrites.UpdateRefusal(
                 generated, DialectContext.Effective(config?.SqlDialect ?? SqlDialectKind.Native)));
+        }
+
+        if (GeneratedColumnWrites.IdentityAlwaysColumnNamed(table, setColumn) is { } identity)
+        {
+            throw new InvalidOperationException(GeneratedColumnWrites.IdentityUpdateRefusal(identity));
         }
 
         return RunInBatchTransaction(() =>
@@ -2447,7 +2452,7 @@ public partial class Database
             }
 
             var tableName = SqlIdentifierScanner.IdentifierText(insertSql[tableStart..tableEnd]);
-            if (!tables.TryGetValue(tableName, out var targetTable) || GeneratedColumnWrites.HasGeneratedColumns(targetTable))
+            if (!tables.TryGetValue(tableName, out var targetTable) || GeneratedColumnWrites.HasWriteRestrictedColumns(targetTable))
                 return null; // a generated column: the statement path checks the column list and leaves it out of an implicit one
 
             // Find the VALUES clause, and before it the optional explicit column list. Only parsed when
