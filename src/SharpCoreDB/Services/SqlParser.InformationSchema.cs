@@ -56,6 +56,9 @@ public partial class SqlParser
     /// <summary>Schema reported for engine tables — kept identical to the server catalog layer.</summary>
     internal const string InformationSchemaDefaultSchema = "public";
 
+    /// <summary>The schema PostgreSQL's built-in types and collations live in.</summary>
+    private const string PgCatalogSchemaName = "pg_catalog";
+
     /// <summary>
     /// Locates an <c>information_schema.&lt;view&gt;</c> source in the FROM clause. Matching the FROM
     /// clause (rather than the mere presence of the text) keeps a real table that is filtered on the
@@ -666,7 +669,7 @@ public partial class SqlParser
                 row["parameter_name"] = parameter.Name;
                 row["data_type"] = MapInformationSchemaProcedureDataType(parameter.TypeName);
                 row["udt_catalog"] = catalog;
-                row["udt_schema"] = "pg_catalog";
+                row["udt_schema"] = PgCatalogSchemaName;
                 row["udt_name"] = parameter.TypeName.ToLowerInvariant();
                 row["dtd_identifier"] = (index + 1).ToString();
                 rows.Add(row);
@@ -750,29 +753,14 @@ public partial class SqlParser
 
             for (var index = 0; index < table.Columns.Count; index++)
             {
-                var dataType = index < table.ColumnTypes.Count ? table.ColumnTypes[index] : DataType.String;
-                var row = NewInformationSchemaRow(InformationSchemaColumnsColumns);
-                row["table_catalog"] = catalog;
-                SetInformationSchemaObjectName(row, tableName);
-                row["column_name"] = table.Columns[index];
-                row["ordinal_position"] = index + 1;
-                // Read through ITable, so single-file tables report their NOT NULL and DEFAULT too (they are not Table).
-                row["column_default"] = index < table.DefaultValues.Count
-                    ? table.DefaultValues[index]?.ToString() ?? null!
-                    : null!;
-                row["is_nullable"] = index < table.IsNotNull.Count && table.IsNotNull[index]
-                    ? "NO"
-                    : "YES";
-                row["data_type"] = MapInformationSchemaDataType(dataType);
-                row["udt_catalog"] = catalog;
-                row["udt_schema"] = "pg_catalog";
-                row["udt_name"] = MapInformationSchemaUdtName(dataType);
-                row["dtd_identifier"] = (index + 1).ToString();
-                row["is_self_referencing"] = "NO";
-                row["identity_cycle"] = "NO";
-                row["is_updatable"] = "YES";
-                ApplyInformationSchemaGeneration(row, index < described.Count ? described[index] : null);
-                rows.Add(row);
+                var column = index < described.Count ? described[index] : null;
+
+                // The internal _rowid key is invisible in schema discovery, as GetColumns and PRAGMA table_info keep
+                // it; the ordinal positions stay storage positions, so they match pg_attribute.attnum.
+                if (column is not { IsHidden: true })
+                {
+                    rows.Add(NewInformationSchemaBaseColumnRow(catalog, tableName, table, index, column));
+                }
             }
         }
 
@@ -802,7 +790,7 @@ public partial class SqlParser
                 row["is_nullable"] = "YES";
                 row["data_type"] = MapInformationSchemaDataType(dataType);
                 row["udt_catalog"] = catalog;
-                row["udt_schema"] = "pg_catalog";
+                row["udt_schema"] = PgCatalogSchemaName;
                 row["udt_name"] = MapInformationSchemaUdtName(dataType);
                 row["dtd_identifier"] = (index + 1).ToString();
                 row["is_self_referencing"] = "NO";
@@ -815,6 +803,42 @@ public partial class SqlParser
         }
 
         return rows;
+    }
+
+    /// <summary>One <c>information_schema.columns</c> row for the base-table column at <paramref name="index"/>.</summary>
+    private static Dictionary<string, object> NewInformationSchemaBaseColumnRow(
+        string catalog, string tableName, ITable table, int index, ColumnInfo? column)
+    {
+        var dataType = index < table.ColumnTypes.Count ? table.ColumnTypes[index] : DataType.String;
+        var row = NewInformationSchemaRow(InformationSchemaColumnsColumns);
+        row["table_catalog"] = catalog;
+        SetInformationSchemaObjectName(row, tableName);
+        row["column_name"] = table.Columns[index];
+        row["ordinal_position"] = index + 1;
+        // Read through ITable, so single-file tables report their NOT NULL and DEFAULT too (they are not Table).
+        row["column_default"] = index < table.DefaultValues.Count
+            ? table.DefaultValues[index]?.ToString() ?? null!
+            : null!;
+        row["is_nullable"] = index < table.IsNotNull.Count && table.IsNotNull[index]
+            ? "NO"
+            : "YES";
+        row["data_type"] = MapInformationSchemaDataType(dataType);
+        row["udt_catalog"] = catalog;
+        row["udt_schema"] = PgCatalogSchemaName;
+        row["udt_name"] = MapInformationSchemaUdtName(dataType);
+        row["dtd_identifier"] = (index + 1).ToString();
+        row["is_self_referencing"] = "NO";
+        row["identity_cycle"] = "NO";
+        row["is_updatable"] = "YES";
+        if (column?.Collation is { } collation)
+        {
+            row["collation_catalog"] = catalog;
+            row["collation_schema"] = PgCatalogSchemaName;
+            row["collation_name"] = collation;
+        }
+
+        ApplyInformationSchemaGeneration(row, column);
+        return row;
     }
 
     /// <summary>

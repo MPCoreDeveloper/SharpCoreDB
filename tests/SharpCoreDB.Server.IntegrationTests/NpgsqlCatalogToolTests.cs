@@ -18,6 +18,7 @@ namespace SharpCoreDB.Server.IntegrationTests;
 /// </summary>
 public sealed class NpgsqlCatalogToolTests : IAsyncLifetime
 {
+    // REAL is stored as a double and sent as float8, so pg_attribute and information_schema.columns name it double precision.
     private const string ColumnType = "(SELECT format_type(a.atttypid, a.atttypmod) FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid "
         + "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=table_schema AND c.relname=table_name AND a.attname=column_name)";
 
@@ -57,7 +58,7 @@ public sealed class NpgsqlCatalogToolTests : IAsyncLifetime
             + "FROM information_schema.columns WHERE table_schema=@schema AND table_name=@table ORDER BY ordinal_position",
             ("schema", "public"), ("table", "orders"));
 
-        Assert.Equal(["id|integer|NO|0", "customer_id|integer|YES|0", "total|real|YES|0"], rows);
+        Assert.Equal(["id|integer|NO|0", "customer_id|integer|YES|0", "total|double precision|YES|0"], rows);
     }
 
     [Fact]
@@ -69,7 +70,7 @@ public sealed class NpgsqlCatalogToolTests : IAsyncLifetime
             $"SELECT table_schema, table_name, column_name, {ColumnType} FROM information_schema.columns "
             + "WHERE table_schema NOT IN ('pg_catalog','information_schema') ORDER BY 1, 2, ordinal_position");
 
-        Assert.Contains("public|customers|credit|real", rows);
+        Assert.Contains("public|customers|credit|double precision", rows);
         Assert.Contains("public|orders|customer_id|integer", rows);
     }
 
@@ -141,7 +142,7 @@ public sealed class NpgsqlCatalogToolTests : IAsyncLifetime
         Assert.Equal(3, rows.Count);
         Assert.StartsWith("id|integer|True|", rows[0], StringComparison.Ordinal);
         Assert.StartsWith("name|text|True|", rows[1], StringComparison.Ordinal);
-        Assert.StartsWith("credit|real|False|0|", rows[2], StringComparison.Ordinal);
+        Assert.StartsWith("credit|double precision|False|0|", rows[2], StringComparison.Ordinal);
     }
 
     [Fact]

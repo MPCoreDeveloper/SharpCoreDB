@@ -174,8 +174,8 @@ the same metadata. `sqlite_master` and `PRAGMA` are untouched — this is additi
 | View | Rows | Notes |
 |---|---|---|
 | `information_schema.tables` | base tables and views | views carry `table_type = 'VIEW'`; 12 PostgreSQL-compatible columns |
-| `information_schema.columns` | one row per column of every base table **and view** | `ordinal_position`, `column_default`, `is_nullable` and `data_type` are populated; the remaining standard columns are `NULL`; a view's derived columns are listed (issue #570 — measured 2026-12-15, both layouts) |
-| `information_schema.schemata` | `public`, `information_schema`, `pg_catalog` | |
+| `information_schema.columns` | one row per column of every base table **and view** | `ordinal_position`, `column_default`, `is_nullable`, `data_type`, `collation_name` and the identity/generated columns are populated; the remaining standard columns are `NULL`; a view's derived columns are listed, typed from its base table even when that table is schema-qualified (issue #570 — measured 2026-12-15, both layouts); a keyless table's hidden `_rowid` is not listed, and `ordinal_position` is the storage position, as `pg_attribute.attnum` |
+| `information_schema.schemata` | `public`, `information_schema`, `pg_catalog`, then every created schema and every schema a table or view name implies | |
 | `information_schema.views` | registered views | `view_definition` holds the SELECT text |
 | `information_schema.triggers` | registered triggers | timing, event, table and body |
 | `information_schema.indexes` | hash, B-tree and vector indexes | SharpCoreDB-specific (PostgreSQL uses `pg_indexes`); `index_type` is `HASH`, `BTREE`, `FLAT`, `HNSW` or `DISKANN` |
@@ -190,6 +190,12 @@ Supported statement shapes: explicit column lists with `AS` aliases, `*`, `WHERE
 `<`, `<=`, `>`, `>=`, `LIKE`, `NOT LIKE`, `IN`, `NOT IN`, `IS [NOT] NULL`, `AND`/`OR`, parentheses),
 `ORDER BY` (multi-column, `ASC`/`DESC`, ordinals), `LIMIT`/`OFFSET` and `COUNT(*)` — which returns the
 engine's usual `cnt` column. `table_catalog` reports the database name.
+
+Over the PostgreSQL wire every `information_schema` view is answered from these engine rows, so a schema-qualified
+object is in its schema there too (`sales.orders` → `table_schema = 'sales'`, `table_name = 'orders'`) and the
+client's own SQL runs over them (joins, parameters, aggregates). `columns` keeps PostgreSQL's 44 columns (the
+`generation_storage` extension is left out), `schemata` lists the schemas `pg_namespace` lists, and every
+`*_catalog` column names the database the session opened, as `current_database()` does.
 
 Nothing is guessed. A predicate on a column the view does not expose, a projection using an
 expression, and an unknown view (`information_schema.foo`) all throw instead of answering the wrong

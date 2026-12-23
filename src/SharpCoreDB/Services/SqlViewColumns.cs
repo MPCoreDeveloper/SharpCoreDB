@@ -57,7 +57,7 @@ internal static class SqlViewColumns
         }
 
         var source = fromIndex < 0 ? null : ReadSourceTable(query[(fromIndex + "FROM".Length)..]);
-        var sourceColumns = source is null ? [] : resolveTableColumns(source);
+        var sourceColumns = source is null ? [] : ResolveSourceColumns(source, resolveTableColumns);
 
         List<ColumnInfo> columns = [];
         foreach (var item in SplitTopLevel(projection, ','))
@@ -108,8 +108,10 @@ internal static class SqlViewColumns
         if (expression.EndsWith(".*", StringComparison.Ordinal))
         {
             // `SELECT t.*` — expand only when the qualifier names the base table.
-            var qualifier = Unquote(expression[..^2].Trim());
-            if (source is not null && qualifier.Equals(source, StringComparison.OrdinalIgnoreCase))
+            var qualifier = QualifiedName.Normalize(expression[..^2].Trim());
+            if (source is not null &&
+                (qualifier.Equals(source, StringComparison.OrdinalIgnoreCase) ||
+                 qualifier.Equals(LocalName(source), StringComparison.OrdinalIgnoreCase)))
             {
                 AppendAll(columns, viewName, sourceColumns);
             }
@@ -217,7 +219,10 @@ internal static class SqlViewColumns
         return last is '+' or '-' or '*' or '/' or '%' or '=' or '<' or '>' or '|' or '&' or ',' or '(' or '.' or '~';
     }
 
-    /// <summary>Reads the base object of a <c>FROM</c> clause; <c>null</c> for a subquery or a join.</summary>
+    /// <summary>
+    /// Reads the base object of a <c>FROM</c> clause as the flat name it is registered under: <c>sales.orders</c>,
+    /// <c>"sales"."orders"</c> and <c>[sales].[orders]</c> all read <c>sales.orders</c>. <c>null</c> for a subquery.
+    /// </summary>
     private static string? ReadSourceTable(string fromClause)
     {
         var text = fromClause.TrimStart();
@@ -226,28 +231,25 @@ internal static class SqlViewColumns
             return null;
         }
 
-        if (text[0] is '"' or '`' or '[')
-        {
-            char close = text[0] == '[' ? ']' : text[0];
-            int closeIndex = text.IndexOf(close, 1);
-            return closeIndex < 0 ? null : text[1..closeIndex];
-        }
-
-        int end = 0;
-        while (end < text.Length && (char.IsLetterOrDigit(text[end]) || text[end] is '_' or '.' or '$'))
-        {
-            end++;
-        }
-
-        if (end == 0)
-        {
-            return null;
-        }
-
-        var name = text[..end];
-        int lastDot = name.LastIndexOf('.');
-        return lastDot >= 0 ? name[(lastDot + 1)..] : name;
+        var parts = new List<QualifiedName.NamePart>(2);
+        return QualifiedName.ReadParts(text, 0, parts) == 0 ? null : QualifiedName.Join(parts, parts.Count);
     }
+
+    /// <summary>
+    /// The columns of the base object a view reads: a schema-qualified table (<c>sales.orders</c>) is registered under
+    /// its qualified name, and <c>public.customers</c> under its local name, so the qualified name is tried first.
+    /// </summary>
+    private static IReadOnlyList<ColumnInfo> ResolveSourceColumns(
+        string source, Func<string, IReadOnlyList<ColumnInfo>> resolveTableColumns)
+    {
+        var columns = resolveTableColumns(source);
+        return columns.Count == 0 && source.Contains('.', StringComparison.Ordinal)
+            ? resolveTableColumns(LocalName(source))
+            : columns;
+    }
+
+    /// <summary>The last part of a flat name: <c>orders</c> for <c>sales.orders</c>.</summary>
+    private static string LocalName(string name) => name[(name.LastIndexOf('.') + 1)..];
 
     /// <summary>Drops a leading <c>DISTINCT</c>/<c>ALL</c> set quantifier.</summary>
     private static string StripSetQuantifier(string projection)

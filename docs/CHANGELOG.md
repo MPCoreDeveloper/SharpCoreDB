@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **PostgreSQL wire: `information_schema.columns` and `information_schema.schemata` reported every object in
+  `public`.** The wire built both views itself: a column of `sales.orders` was `table_schema = 'public'`,
+  `table_name = 'sales.orders'`, so `WHERE table_schema = 'sales'` and `WHERE table_name = 'orders'` found nothing,
+  and `schemata` listed only `public`, `pg_catalog` and `information_schema`. Every `information_schema` view on the
+  wire is now the engine's own, so `sales.orders` is `orders` in `sales` there as in `tables`, `pg_class` and
+  `pg_namespace`; `schemata` lists the schemas `pg_namespace` lists (created, implied by a table or view name, or named
+  by a sequence); and every `*_catalog` column names the session's database, as `current_database()` does (the engine
+  views named the database file). `columns` keeps PostgreSQL's 44 columns and now also reports `column_default`, the
+  identity and generated columns, a `LONG` column as `bigint` (it was `text`) and a `REAL` column as `double precision`. `pg_attribute` describes the
+  engine's `REAL` (a double) as `double precision` and `LONG` as `bigint`, as the wire sends their values; they were
+  `real` and `text`. The unreachable hand-built `pg_tables`, `pg_class`, `pg_attribute`, `pg_namespace` and other
+  legacy handlers were removed (`PgInformationSchemaSchemaTests`, `NpgsqlInformationSchemaSchemaTests`).
+- **`information_schema.columns` listed a keyless table's hidden `_rowid` key and no collation.** `GetColumns`,
+  `PRAGMA table_info` and the wire's `pg_attribute` hide it; the view now does too (the other columns keep their
+  storage positions, so `ordinal_position` still equals `pg_attribute.attnum`), and a `COLLATE` column reports
+  `collation_name`. A view over a schema-qualified table (`SELECT … FROM sales.orders`, or `"sales"."orders"`)
+  reported every column as `text` in `information_schema.columns`, `GetViews()` and `pg_attribute`, because its source
+  was looked up under the local name only; it now takes the base table's types (`InformationSchemaColumnsSchemaTests`).
 - **A `GENERATED ALWAYS AS IDENTITY` column refuses an explicit value, as PostgreSQL does.** Every explicit value was
   stored, on both storage layouts. An INSERT that names the column (or, without a column list, supplies a value as far
   as it) now fails with `cannot insert a non-DEFAULT value into column "id"` unless it says `OVERRIDING SYSTEM VALUE`,

@@ -445,11 +445,16 @@ internal sealed class PgCatalogModel
         return list;
     }
 
+    /// <summary>
+    /// The type OID of a column's engine type (<see cref="ColumnInfo.DataType"/>, the <see cref="DataType"/> name) or a
+    /// declared parameter type. The engine's <c>Real</c> is a double and <c>Long</c> a 64-bit integer, so they are
+    /// <c>float8</c> and <c>int8</c>, as the wire sends their values and <c>information_schema.columns</c> names them.
+    /// </summary>
     private static int TypeOid(string? type) => (type?.ToUpperInvariant()) switch
     {
-        "INTEGER" or "INT" or "INT4" or "INT32" => 23, "BIGINT" or "INT8" or "INT64" => 20,
-        "SMALLINT" or "INT2" or "INT16" => 21, "FLOAT" or "REAL" or "FLOAT4" => 700,
-        "DOUBLE" or "FLOAT8" or "DOUBLE PRECISION" => 701, "DECIMAL" or "NUMERIC" => 1700,
+        "INTEGER" or "INT" or "INT4" or "INT32" => 23, "BIGINT" or "LONG" or "INT8" or "INT64" => 20,
+        "SMALLINT" or "INT2" or "INT16" => 21, "FLOAT4" => 700,
+        "FLOAT" or "REAL" or "DOUBLE" or "FLOAT8" or "DOUBLE PRECISION" => 701, "DECIMAL" or "NUMERIC" => 1700,
         "BOOLEAN" or "BOOL" => 16, "BLOB" or "BYTEA" or "BINARY" => 17, "TIMESTAMP" or "DATETIME" => 1114,
         "TIMESTAMPTZ" => 1184, "DATE" => 1082, "TIME" => 1083, "UUID" or "GUID" => 2950,
         "JSON" => 114, "JSONB" => 3802, _ => 25,

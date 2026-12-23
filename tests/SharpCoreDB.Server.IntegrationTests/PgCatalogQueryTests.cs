@@ -48,7 +48,8 @@ public sealed class PgCatalogQueryTests : IAsyncLifetime
         Assert.Equal("text", rows[1]["type_name"]?.ToString());
         Assert.Equal("'guest'", rows[1]["default_expr"]?.ToString());
         Assert.Equal("integer", rows[0]["type_name"]?.ToString());
-        Assert.Equal("real", rows[2]["type_name"]?.ToString());
+        // REAL is stored as a double, which the wire sends as float8 and information_schema.columns names double precision.
+        Assert.Equal("double precision", rows[2]["type_name"]?.ToString());
     }
 
     [Fact]
