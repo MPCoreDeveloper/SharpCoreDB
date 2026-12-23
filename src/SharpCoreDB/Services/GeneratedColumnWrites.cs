@@ -232,14 +232,14 @@ internal static class GeneratedColumnWrites
             return;
         }
 
-        foreach (var assignment in assignments.Where(static assignment => !IsDefaultKeyword(assignment.Value)))
+        foreach (var column in assignments.Where(static assignment => !IsDefaultKeyword(assignment.Value)).Select(static assignment => assignment.Key))
         {
-            if (GeneratedColumnNamed(table, assignment.Key) is { } generated)
+            if (GeneratedColumnNamed(table, column) is { } generated)
             {
                 throw new InvalidOperationException(UpdateRefusal(generated, dialect));
             }
 
-            if (IdentityAlwaysColumnNamed(table, assignment.Key) is { } identity)
+            if (IdentityAlwaysColumnNamed(table, column) is { } identity)
             {
                 throw new InvalidOperationException(IdentityUpdateRefusal(identity));
             }

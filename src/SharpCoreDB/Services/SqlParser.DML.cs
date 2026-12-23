@@ -1004,8 +1004,7 @@ public partial class SqlParser
         if (checkIdentityAlways)
         {
             var valueColumns = insertColumns ?? [.. table.Columns.Where(c => !IsHiddenStorageColumn(table, c))];
-            GeneratedColumnWrites.ThrowIfInsertWritesIdentityAlways(
-                table, valueColumns, allRowValues.Select(static r => (IReadOnlyList<object?>)r));
+            GeneratedColumnWrites.ThrowIfInsertWritesIdentityAlways(table, valueColumns, allRowValues);
         }
 
         ThrowIfValuesShapeIsRefused(tableName, allRowValues, expectedValueCount, explicitColumnList);

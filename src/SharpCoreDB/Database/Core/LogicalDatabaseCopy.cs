@@ -209,12 +209,7 @@ internal static class LogicalDatabaseCopy
             .Select(static column => column.Name)
             .ToList();
 
-        // A GENERATED ALWAYS identity column keeps the source's values, as pg_dump writes them: an INSERT that names it
-        // is refused without OVERRIDING SYSTEM VALUE.
-        var overriding = described.Any(static column => column.IsIdentity &&
-            string.Equals(column.IdentityGeneration, "ALWAYS", StringComparison.OrdinalIgnoreCase))
-            ? " OVERRIDING SYSTEM VALUE"
-            : string.Empty;
+        var overriding = OverridingClause(described);
 
         // A keyless table's identity lives in the injected `_rowid`; leaving it out would give every row a new ULID and
         // break anything that referenced it. It is a hidden column, so it is added back explicitly.
@@ -264,6 +259,17 @@ internal static class LogicalDatabaseCopy
 
     /// <summary>Quotes an identifier for the DDL/DML the engine parses.</summary>
     private static string Quote(string identifier) => SharpCoreDB.DataStructures.TableDdlGenerator.QuoteIdentifier(identifier);
+
+    /// <summary>
+    /// <c> OVERRIDING SYSTEM VALUE</c> when the table has a <c>GENERATED ALWAYS</c> identity column, else nothing: the copy
+    /// keeps the source's identity values, as pg_dump writes them, and an INSERT that names such a column is refused
+    /// without the clause.
+    /// </summary>
+    private static string OverridingClause(IReadOnlyList<ColumnInfo> columns) =>
+        columns.Any(static column => column.IsIdentity &&
+            string.Equals(column.IdentityGeneration, "ALWAYS", StringComparison.OrdinalIgnoreCase))
+            ? " OVERRIDING SYSTEM VALUE"
+            : string.Empty;
 
     /// <summary>
     /// Recreates a table's declared indexes from the persisted definitions.
