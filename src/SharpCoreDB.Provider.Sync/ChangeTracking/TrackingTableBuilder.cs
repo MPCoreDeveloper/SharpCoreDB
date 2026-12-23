@@ -1,5 +1,6 @@
 #nullable enable
 
+using SharpCoreDB.Constants;
 using SharpCoreDB.Interfaces;
 using SharpCoreDB.Services;
 
@@ -14,6 +15,22 @@ public sealed class TrackingTableBuilder(SqliteDialect dialect)
     private readonly SqliteDialect _dialect = dialect ?? throw new ArgumentNullException(nameof(dialect));
 
     /// <summary>
+    /// The ordinal of the table's declared primary-key column, or -1 when it has none. A table created without a
+    /// primary key is keyed by the engine's hidden row id, which is not a column a sync peer can match rows on.
+    /// </summary>
+    /// <param name="table">The table to read.</param>
+    /// <returns>The key column's ordinal, or -1.</returns>
+    internal static int DeclaredPrimaryKeyIndex(ITable table)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+        var index = table.PrimaryKeyIndex;
+        return index >= 0 && index < table.Columns.Count &&
+            !PersistenceConstants.IsHiddenInternalColumnName(table.Columns[index])
+            ? index
+            : -1;
+    }
+
+    /// <summary>
     /// Builds the CREATE TABLE statement for a tracking table.
     /// </summary>
     /// <param name="table">Source table metadata.</param>
@@ -22,11 +39,12 @@ public sealed class TrackingTableBuilder(SqliteDialect dialect)
     {
         ArgumentNullException.ThrowIfNull(table);
 
-        if (table.PrimaryKeyIndex < 0)
+        var pkIndex = DeclaredPrimaryKeyIndex(table);
+        if (pkIndex < 0)
             throw new InvalidOperationException($"Table '{table.Name}' must have a primary key for sync.");
 
-        var pkName = table.Columns[table.PrimaryKeyIndex];
-        var pkType = table.ColumnTypes[table.PrimaryKeyIndex];
+        var pkName = table.Columns[pkIndex];
+        var pkType = table.ColumnTypes[pkIndex];
         var pkTypeSql = MapDataType(pkType);
 
         var trackingTableName = GetTrackingTableName(table.Name);

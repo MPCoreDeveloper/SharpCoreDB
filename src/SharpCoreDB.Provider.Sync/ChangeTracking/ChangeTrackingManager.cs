@@ -26,10 +26,11 @@ public sealed class ChangeTrackingManager(TrackingTableBuilder trackingTableBuil
         if (!database.TryGetTable(tableName, out var table))
             throw new InvalidOperationException($"Table '{tableName}' does not exist.");
 
-        if (table.PrimaryKeyIndex < 0)
+        var pkIndex = TrackingTableBuilder.DeclaredPrimaryKeyIndex(table);
+        if (pkIndex < 0)
             throw new InvalidOperationException($"Table '{tableName}' must have a primary key for sync.");
 
-        var pkColumn = table.Columns[table.PrimaryKeyIndex];
+        var pkColumn = table.Columns[pkIndex];
         var statements = new List<string>
         {
             _trackingTableBuilder.BuildCreateTrackingTableSql(table)

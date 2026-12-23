@@ -64,6 +64,7 @@ internal static class SqlScalarExpression
         "CHARACTER_LENGTH", "CHAR_LENGTH", "LEN", "OCTET_LENGTH", "BIT_LENGTH", "EXTRACT", "CONCAT_WS", "BITNOT",
         "ULID", "ULID_NEW", "NEWULID", "ULID_EPOCH", "ULID_TIMESTAMP",
         "NOW", "GEN_RANDOM_UUID", "LASTVAL", "TO_CHAR", "NEXTVAL", "CURRVAL", "SETVAL",
+        "SYNC_TIMESTAMP",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -2261,7 +2262,8 @@ internal static class SqlScalarExpression
     };
 
     /// <summary>
-    /// <c>hex</c>, <c>zeroblob</c> and <c>printf</c> (with its alias <c>format</c>), kept out of the main switch.
+    /// <c>hex</c>, <c>zeroblob</c>, <c>printf</c> (with its alias <c>format</c>) and <c>sync_timestamp</c>, kept out
+    /// of the main switch.
     /// </summary>
     private static bool TryInvokeBlobOrFormatFunction(string name, object?[] a, out object? result)
     {
@@ -2289,6 +2291,11 @@ internal static class SqlScalarExpression
                 return true;
             case "PRINTF" or "FORMAT":
                 result = SqlPrintf.Format(a);
+                return true;
+            case "SYNC_TIMESTAMP":
+                // The change-tracking clock the Sync provider's triggers write: UTC ticks as a BIGINT.
+                RequireArguments("sync_timestamp", a, 0);
+                result = SqlFunctions.SyncTimestamp();
                 return true;
             default:
                 result = null;
