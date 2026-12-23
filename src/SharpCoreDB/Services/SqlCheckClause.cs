@@ -257,17 +257,13 @@ internal static class SqlCheckClause
     private static int FindBalancedClose(string definition, int open)
     {
         var depth = 0;
-        for (var i = open; i < definition.Length; i++)
+        var i = open;
+        while (i >= 0 && i < definition.Length)
         {
             switch (definition[i])
             {
                 case '\'':
-                    i = EndOfStringLiteral(definition, i);
-                    if (i < 0)
-                    {
-                        return -1;
-                    }
-
+                    i = EndOfStringLiteral(definition, i); // -1 when the literal is not closed ends the scan
                     break;
 
                 case '(':
@@ -283,6 +279,11 @@ internal static class SqlCheckClause
 
                     break;
             }
+
+            if (i >= 0)
+            {
+                i++;
+            }
         }
 
         return -1;
@@ -294,20 +295,21 @@ internal static class SqlCheckClause
     /// </summary>
     private static int EndOfStringLiteral(string definition, int start)
     {
-        for (var i = start + 1; i < definition.Length; i++)
+        var i = start + 1;
+        while (i < definition.Length)
         {
             if (definition[i] != '\'')
             {
-                continue;
-            }
-
-            if (i + 1 < definition.Length && definition[i + 1] == '\'')
-            {
                 i++;
-                continue;
             }
-
-            return i;
+            else if (i + 1 < definition.Length && definition[i + 1] == '\'')
+            {
+                i += 2; // a doubled quote
+            }
+            else
+            {
+                return i;
+            }
         }
 
         return -1;

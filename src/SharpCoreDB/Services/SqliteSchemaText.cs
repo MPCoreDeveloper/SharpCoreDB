@@ -27,17 +27,22 @@ internal static class SqliteSchemaText
     /// <summary>The keyword that starts a foreign key's referenced table.</summary>
     private const string ReferencesKeyword = "REFERENCES";
 
+    private const string ConstraintKeyword = "CONSTRAINT";
+    private const string PrimaryKeyword = "PRIMARY";
+    private const string UniqueKeyword = "UNIQUE";
+    private const string CheckKeyword = "CHECK";
+
     /// <summary>The words that end a column's declared type: the first word of a column constraint.</summary>
     private static readonly FrozenSet<string> ColumnConstraintWords = new[]
     {
-        "CONSTRAINT", "PRIMARY", "NOT", "NULL", "UNIQUE", "CHECK", "DEFAULT", "COLLATE", ReferencesKeyword, "GENERATED",
+        ConstraintKeyword, PrimaryKeyword, "NOT", "NULL", UniqueKeyword, CheckKeyword, "DEFAULT", "COLLATE", ReferencesKeyword, "GENERATED",
         "AS", "AUTOINCREMENT", "IDENTITY", "LOCALE",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The words that start a table constraint in a CREATE TABLE body.</summary>
     private static readonly FrozenSet<string> TableConstraintWords = new[]
     {
-        "CONSTRAINT", "PRIMARY", "UNIQUE", "CHECK", "FOREIGN",
+        ConstraintKeyword, PrimaryKeyword, UniqueKeyword, CheckKeyword, "FOREIGN",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The kinds of object whose statement SQLite stores.</summary>
@@ -72,7 +77,7 @@ internal static class SqliteSchemaText
             i++;
         }
 
-        bool unique = IsWord(tokens, i, "UNIQUE");
+        bool unique = IsWord(tokens, i, UniqueKeyword);
         if (unique)
         {
             i++;
@@ -253,7 +258,7 @@ internal static class SqliteSchemaText
     /// <summary>The stored text after <c>DROP CONSTRAINT [IF EXISTS] name</c> or <c>DROP [COLUMN] [IF EXISTS] name</c>.</summary>
     private static string? ApplyDrop(string text, DeclaredTable table, List<Token> tokens, int i)
     {
-        bool constraint = IsWord(tokens, i + 1, "CONSTRAINT");
+        bool constraint = IsWord(tokens, i + 1, ConstraintKeyword);
         int at = constraint || IsWord(tokens, i + 1, "COLUMN") ? i + 2 : i + 1;
         bool ifExists = IsWord(tokens, at, "IF") && IsWord(tokens, at + 1, "EXISTS");
         if (ifExists)
@@ -461,12 +466,12 @@ internal static class SqliteSchemaText
                 notNull = true;
                 i += 2;
             }
-            else if (word.Equals("PRIMARY", StringComparison.OrdinalIgnoreCase))
+            else if (word.Equals(PrimaryKeyword, StringComparison.OrdinalIgnoreCase))
             {
                 primaryKey = true;
                 i++;
             }
-            else if (word.Equals("UNIQUE", StringComparison.OrdinalIgnoreCase))
+            else if (word.Equals(UniqueKeyword, StringComparison.OrdinalIgnoreCase))
             {
                 unique = true;
                 i++;
@@ -475,7 +480,7 @@ internal static class SqliteSchemaText
             {
                 (defaultText, i) = ReadDefault(sql, tokens, i + 1, end, table);
             }
-            else if ((word.Equals("CHECK", StringComparison.OrdinalIgnoreCase) || word.Equals("AS", StringComparison.OrdinalIgnoreCase)) &&
+            else if ((word.Equals(CheckKeyword, StringComparison.OrdinalIgnoreCase) || word.Equals("AS", StringComparison.OrdinalIgnoreCase)) &&
                 i + 1 < end && tokens[i + 1].Text == "(")
             {
                 int close = MatchingParen(tokens, i + 1);
@@ -531,7 +536,7 @@ internal static class SqliteSchemaText
                 continue;
             }
 
-            var kind = IsWord(tokens, i, "CONSTRAINT") ? ReadConstraintKind(tokens, i + 2) : null;
+            var kind = IsWord(tokens, i, ConstraintKeyword) ? ReadConstraintKind(tokens, i + 2) : null;
             if (kind is { } declaredKind)
             {
                 table.Constraints.Add(new DeclaredConstraint(
@@ -549,12 +554,12 @@ internal static class SqliteSchemaText
     /// </summary>
     private static DeclaredConstraintKind? ReadConstraintKind(List<Token> tokens, int at)
     {
-        if (IsWord(tokens, at, "PRIMARY"))
+        if (IsWord(tokens, at, PrimaryKeyword))
         {
             return DeclaredConstraintKind.PrimaryKey;
         }
 
-        if (IsWord(tokens, at, "UNIQUE"))
+        if (IsWord(tokens, at, UniqueKeyword))
         {
             return DeclaredConstraintKind.Unique;
         }
@@ -564,7 +569,7 @@ internal static class SqliteSchemaText
             return DeclaredConstraintKind.ForeignKey;
         }
 
-        return IsWord(tokens, at, "CHECK") ? DeclaredConstraintKind.Check : null;
+        return IsWord(tokens, at, CheckKeyword) ? DeclaredConstraintKind.Check : null;
     }
 
     private static (string Text, int Next) ReadDefault(string sql, List<Token> tokens, int at, int end, DeclaredTable table)
@@ -590,13 +595,13 @@ internal static class SqliteSchemaText
         table.FirstConstraintStart ??= tokens[start].Start;
         int i = start;
         string? constraintName = null;
-        if (IsWord(tokens, i, "CONSTRAINT"))
+        if (IsWord(tokens, i, ConstraintKeyword))
         {
             constraintName = i + 1 < end ? tokens[i + 1].Value : null;
             i += 2;
         }
 
-        if (IsWord(tokens, i, "CHECK") && i + 1 < end && tokens[i + 1].Text == "(")
+        if (IsWord(tokens, i, CheckKeyword) && i + 1 < end && tokens[i + 1].Text == "(")
         {
             table.ExpressionSpans.Add((tokens[i + 1].End, tokens[MatchingParen(tokens, i + 1)].Start));
             table.Constraints.Add(new DeclaredConstraint(
