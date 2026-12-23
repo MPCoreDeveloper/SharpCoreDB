@@ -219,7 +219,13 @@ public sealed class SessionManager(
         _logger.LogInformation("Removed session {SessionId} for user '{User}'",
             LogText.OneLine(sessionId), LogText.OneLine(session.UserName ?? "anonymous"));
 
-        if (session.HasActiveTransaction)
+        // GHSA-3hcr-9fw7-824h: roll back on removal only what this session owns. A session that began a transaction but
+        // never wrote owns nothing (`HasActiveTransaction` true, but neither `StorageTransactionOpen` nor the gate). Rolling
+        // the shared storage transaction back then would silently discard another session's uncommitted — and later
+        // committed — writes, whose commit still reported success. `EndTransactionAsync` already guards on ownership;
+        // mirror that check here.
+        if (session.HasActiveTransaction &&
+            (session.StorageTransactionOpen || session.DatabaseInstance.TransactionGate.IsOwner(sessionId)))
         {
             try
             {
