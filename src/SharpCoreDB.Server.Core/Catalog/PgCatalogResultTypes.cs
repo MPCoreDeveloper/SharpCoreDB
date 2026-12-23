@@ -220,13 +220,6 @@ internal static class PgCatalogResultTypes
     private static bool IsAliasName(Tok token) =>
         token.Kind == Kind.Quoted || (token.Kind == Kind.Word && !NotAliases.Contains(token.Text));
 
-    private static bool IsAliasable(Tok previous) => previous.Kind switch
-    {
-        Kind.Word => !NotAliases.Contains(previous.Text),
-        Kind.Sym => false,
-        _ => true,
-    };
-
     private static int TypeOf(List<Tok> expression, Scope scope, PgCatalogModel model)
     {
         if (expression.Count == 0) return PgCatalogTypes.Text;
@@ -651,5 +644,12 @@ internal static class PgCatalogResultTypes
             if (last.Kind is Kind.Word or Kind.Quoted) return last.Text;
             return expression.Count == 2 && expression[0].Kind == Kind.Word && last.Kind == Kind.Group ? expression[0].Text : UnnamedColumn;
         }
+
+        private static bool IsAliasable(Tok previous) => previous.Kind switch
+        {
+            Kind.Word => !NotAliases.Contains(previous.Text),
+            Kind.Sym => false,
+            _ => true,
+        };
     }
 }
