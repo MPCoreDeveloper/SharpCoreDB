@@ -142,6 +142,40 @@ internal static class MetadataProjection
         return list;
     }
 
+    /// <summary>
+    /// Describes a database's sequences (issue #874), so directory storage, single-file storage and
+    /// <c>information_schema.sequences</c> cannot report the same sequence differently. A name with a dot
+    /// (<c>sales.seq</c>) is split at its first dot into schema and local name, as <c>information_schema.tables</c>
+    /// splits a qualified table name; any other name lives in the default schema, <c>public</c>.
+    /// </summary>
+    /// <param name="definitions">The engine's sequence definitions.</param>
+    /// <returns>One record per sequence, ordered by name (case-insensitive).</returns>
+    internal static List<SequenceInfo> DescribeSequences(
+        IEnumerable<SharpCoreDB.Services.SequenceDefinition> definitions)
+    {
+        ArgumentNullException.ThrowIfNull(definitions);
+
+        List<SequenceInfo> list = [];
+        foreach (var definition in definitions.OrderBy(
+            static sequence => sequence.Name,
+            StringComparer.OrdinalIgnoreCase))
+        {
+            var name = definition.Name;
+            var (schema, localName) = QualifiedName.Split(name);
+            list.Add(new SequenceInfo
+            {
+                Name = name,
+                Schema = schema,
+                LocalName = localName,
+                StartWith = definition.StartWith,
+                IncrementBy = definition.IncrementBy,
+                CurrentValue = definition.CurrentValue,
+            });
+        }
+
+        return list;
+    }
+
     private static bool HasSingleColumnUnique(List<List<string>> constraints, string column)
     {
         foreach (var constraint in constraints)

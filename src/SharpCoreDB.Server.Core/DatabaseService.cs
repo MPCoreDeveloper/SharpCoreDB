@@ -858,7 +858,8 @@ public sealed class DatabaseService(
                 request.IncludeIndexes,
                 request.IncludeConstraints,
                 request.IncludeCreateTableScript,
-                request.IncludeProcedures);
+                request.IncludeProcedures,
+                request.IncludeSequences);
 
             var elapsed = Stopwatch.GetElapsedTime(start);
             _metricsCollector.RecordSuccessfulRequest(

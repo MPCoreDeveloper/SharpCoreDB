@@ -71,6 +71,7 @@ row locator before it stages an edit. The REST endpoint `/api/v1/schema` is buil
 | `include_constraints` | fill `TableSchema.constraints` |
 | `include_create_table_script` | fill `TableSchema.create_table_script` with a round-trip `CREATE TABLE` (issue #574) |
 | `include_procedures` | fill `SchemaResponse.procedures[]` with the database's stored procedures (issue #658) |
+| `include_sequences` | fill `SchemaResponse.sequences[]` with the database's sequences (issue #874) |
 
 | Response field | Meaning |
 |---|---|
@@ -84,6 +85,7 @@ row locator before it stages an edit. The REST endpoint `/api/v1/schema` is buil
 | `SchemaResponse.indexes[]` | `name`, `table_name`, `columns`, `is_unique`, `type` (`BTREE`, `HASH`, `VECTOR_HNSW`, `FLAT`, `DISKANN`, `FULLTEXT`) |
 | `SchemaResponse.schemas[]` | every schema: `public`, `information_schema`, `pg_catalog`, then the created ones and those a table name implies, by name; always filled (issue #874) |
 | `SchemaResponse.procedures[]` | `name`, `body` and `parameters[]` (`name` with its `@`, `type_name`, `mode` = `IN`/`OUT`/`INOUT`); filled only when `include_procedures` is set (issue #658) |
+| `SchemaResponse.sequences[]` | `schema` (`public` when unqualified), `name` (the flat name `NEXT VALUE FOR` accepts, `sales.seq` for a qualified one), `start_with`, `increment_by`, `current_value` (absent before the first `NEXT VALUE FOR`; proto3 `optional`, so `HasCurrentValue` tells) and `create_script`; filled only when `include_sequences` is set (issue #874) |
 
 ### Views (issue #570)
 
@@ -109,6 +111,14 @@ and the declared parameters in declaration order. The flag is opt-in for the sam
 `information_schema.routines` (`routine_name`, `routine_type` = `PROCEDURE`, `routine_definition`) and
 `information_schema.parameters` (`ordinal_position`, `parameter_mode`, `parameter_name`, `data_type`). A database
 without procedures answers an empty list and the same column shape.
+
+### Sequences (issue #874)
+
+Sequences were persisted with the catalogue (issue #789) but no client could list them, so an export lost every
+`CREATE SEQUENCE` and its position. `GetSchema(include_sequences: true)` fills `SchemaResponse.sequences[]` from the
+records `IMetadataProvider.GetSequences()` returns, on both storage layouts and after a reopen; `create_script`
+recreates the declared definition (`CREATE SEQUENCE name START WITH n INCREMENT BY n`). SQL readers get the same rows
+from `information_schema.sequences`. The .NET client asks for them with `GetSchemaAsync(includeSequences: true)`.
 
 
 constraint: `PRIMARY_KEY:<table>`, `UNIQUE:<table>:<c1,c2>`, `NOT_NULL:<table>:<col>`, `CHECK:<table>:<n>` and

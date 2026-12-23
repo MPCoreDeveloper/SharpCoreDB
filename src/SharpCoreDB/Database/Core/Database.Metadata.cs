@@ -142,6 +142,14 @@ public partial class Database : IMetadataProvider
     public IReadOnlyList<ProcedureInfo> GetProcedures() =>
         MetadataProjection.DescribeProcedures(GetSharedSqlParser().GetRegisteredProcedures());
 
+    /// <summary>
+    /// Gets the sequences of this database (issue #874) — the registry the catalogue persists, so a reopened database
+    /// reports them with their current values.
+    /// </summary>
+    /// <returns>One record per sequence, ordered by name; empty when the database declares none.</returns>
+    public IReadOnlyList<SequenceInfo> GetSequences() =>
+        MetadataProjection.DescribeSequences(GetSharedSqlParser().GetRegisteredSequences());
+
     private IReadOnlyList<ColumnInfo> ResolveBaseColumns(string tableName) =>
         tables.TryGetValue(tableName, out var baseTable)
             ? MetadataProjection.DescribeColumns(tableName, baseTable, includeHidden: false)

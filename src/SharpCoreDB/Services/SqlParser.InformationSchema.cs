@@ -39,7 +39,8 @@ using System.Text.RegularExpressions;
 /// <item>the constraint views (<c>table_constraints</c>, <c>key_column_usage</c>,
 /// <c>referential_constraints</c>, <c>constraint_column_usage</c>, <c>check_constraints</c>) and the routine views
 /// (<c>routines</c>, <c>parameters</c>) are populated from the engine's own model; before issue #658 the routine
-/// views were recognised but answered an empty result set. Any other
+/// views were recognised but answered an empty result set. <c>sequences</c> (issue #874) lists every
+/// <c>CREATE SEQUENCE</c> with the SharpCoreDB extension column <c>current_value</c>. Any other
 /// <c>information_schema.&lt;name&gt;</c> fails with <c>information_schema.&lt;name&gt; does not exist</c>.</item>
 /// </list>
 /// </para>
@@ -210,6 +211,18 @@ public partial class SqlParser
     ];
 
     /// <summary>
+    /// Columns of <c>information_schema.sequences</c> (PostgreSQL-compatible) plus the SharpCoreDB extension
+    /// <c>current_value</c> (issue #874).
+    /// </summary>
+    private static readonly string[] InformationSchemaSequencesColumns =
+    [
+        "sequence_catalog", "sequence_schema", "sequence_name", "data_type",
+        "numeric_precision", "numeric_precision_radix", "numeric_scale",
+        "start_value", "minimum_value", "maximum_value", "increment", "cycle_option",
+        "current_value"
+    ];
+
+    /// <summary>
     /// Executes a SELECT against one of the <c>information_schema</c> metadata views.
     /// </summary>
     /// <param name="sql">The complete SELECT statement.</param>
@@ -279,6 +292,7 @@ public partial class SqlParser
             "check_constraints" => (BuildInformationSchemaCheckConstraintsRows(catalog), InformationSchemaCheckConstraintsColumns),
             "routines" => (BuildInformationSchemaRoutinesRows(catalog), InformationSchemaRoutinesColumns),
             "parameters" => (BuildInformationSchemaParametersRows(catalog), InformationSchemaParametersColumns),
+            "sequences" => (BuildInformationSchemaSequencesRows(catalog), InformationSchemaSequencesColumns),
             _ => throw new InvalidOperationException($"{InformationSchemaSchemaName}.{viewName} does not exist"),
         };
 
@@ -640,6 +654,40 @@ public partial class SqlParser
         Enum.TryParse<DataType>(typeName, ignoreCase: true, out var dataType)
             ? MapInformationSchemaDataType(dataType)
             : typeName.ToLowerInvariant();
+
+    /// <summary>
+    /// One row per sequence (issue #874), from the projection <see cref="IMetadataProvider.GetSequences"/> uses, so the
+    /// view and the metadata contract cannot disagree. A qualified name (<c>sales.seq</c>) reports its schema part and
+    /// bare name; every value is a 64-bit integer, so <c>data_type</c> is <c>bigint</c> and the bounds are the
+    /// <c>bigint</c> range (the engine has no <c>MINVALUE</c>/<c>MAXVALUE</c>/<c>CYCLE</c> options). The values are
+    /// reported as integers, not as PostgreSQL's text, and <c>current_value</c> (a SharpCoreDB extension) is the value
+    /// last handed out, or NULL before the first <c>NEXT VALUE FOR</c>.
+    /// </summary>
+    private List<Dictionary<string, object>> BuildInformationSchemaSequencesRows(string catalog)
+    {
+        var sequences = MetadataProjection.DescribeSequences(GetRegisteredSequences());
+        var rows = new List<Dictionary<string, object>>(sequences.Count);
+        foreach (var sequence in sequences)
+        {
+            var row = NewInformationSchemaRow(InformationSchemaSequencesColumns);
+            row["sequence_catalog"] = catalog;
+            row["sequence_schema"] = sequence.Schema;
+            row["sequence_name"] = sequence.LocalName;
+            row["data_type"] = "bigint";
+            row["numeric_precision"] = 64;
+            row["numeric_precision_radix"] = 2;
+            row["numeric_scale"] = 0;
+            row["start_value"] = sequence.StartWith;
+            row["minimum_value"] = long.MinValue;
+            row["maximum_value"] = long.MaxValue;
+            row["increment"] = sequence.IncrementBy;
+            row["cycle_option"] = "NO";
+            row["current_value"] = sequence.CurrentValue!;
+            rows.Add(row);
+        }
+
+        return rows;
+    }
 
     /// <summary>
     /// The schemas this engine exposes: <c>public</c>, <c>information_schema</c> and <c>pg_catalog</c>, followed by

@@ -36,34 +36,28 @@ internal static class SqlStatementTokenizer
                 break;
             }
 
+            // A quoted part may start the token or follow a dot inside it ("sales"."order seq", sales."Odd Seq"), and a
+            // separator inside the quotes does not end the token (issue #874: a quoted part of a qualified name was cut
+            // at its first space).
             int start = i;
-            if (span[i] is '"' or '\'' or '`' or '[')
+            do
             {
-                char closing = span[i] == '[' ? ']' : span[i];
-                i++;
-                while (i < span.Length && span[i] != closing)
-                {
-                    i++;
-                }
-
-                if (i < span.Length)
-                {
-                    i++;
-                }
-
-                tokens.Add(span[start..i].ToString());
-                continue;
+                i = span[i] is '"' or '`' or '[' || (i == start && span[i] == '\'') ? SkipQuoted(span, i) : i + 1;
             }
-
-            while (i < span.Length && !IsSeparator(span[i], splitOnCommas))
-            {
-                i++;
-            }
+            while (i < span.Length && !IsSeparator(span[i], splitOnCommas));
 
             tokens.Add(span[start..i].ToString());
         }
 
         return tokens;
+    }
+
+    /// <summary>Returns the index after the quote that closes the one at <paramref name="open"/>, or the length.</summary>
+    private static int SkipQuoted(ReadOnlySpan<char> span, int open)
+    {
+        char closing = span[open] == '[' ? ']' : span[open];
+        int close = span[(open + 1)..].IndexOf(closing);
+        return close < 0 ? span.Length : open + close + 2;
     }
 
     private static bool IsSeparator(char c, bool splitOnCommas) =>

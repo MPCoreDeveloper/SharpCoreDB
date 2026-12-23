@@ -576,6 +576,15 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     public IReadOnlyList<ProcedureInfo> GetProcedures() =>
         MetadataProjection.DescribeProcedures(GetSqlParser().GetRegisteredProcedures());
 
+    /// <summary>
+    /// Gets the sequences of this database (issue #874). The registry lives in the <c>sys:catalog</c> block and is
+    /// re-seeded when the parser is created, so this layout reports the same sequences and current values as
+    /// directory storage, after a reopen too.
+    /// </summary>
+    /// <returns>One record per sequence, ordered by name; empty when the database declares none.</returns>
+    public IReadOnlyList<SequenceInfo> GetSequences() =>
+        MetadataProjection.DescribeSequences(GetSqlParser().GetRegisteredSequences());
+
     private IReadOnlyList<ColumnInfo> ColumnsOfView(string tableName)
     {
         foreach (var view in GetViews())
@@ -2892,7 +2901,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var parser = GetSqlParser();
         if (_options.DatabaseConfig?.EnableCompiledPlanCache == false)
         {
-            return parser.ExecuteQuery(sql, parameters);
+            var uncached = parser.ExecuteQuery(sql, parameters);
+            PersistCatalogIfSequenceAdvanced(parser);
+            return uncached;
         }
 
         // 2026-12-17: reuse the directory path's cached-plan route. The plan holds the tokenized parts and the
@@ -2905,7 +2916,23 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 Key = entryKey,
                 CachedPlan = new CachedQueryPlan(statement, SqlLiteralScanner.SplitStatement(statement)),
             });
-        return parser.ExecuteQuery(entry.CachedPlan, parameters);
+        var rows = parser.ExecuteQuery(entry.CachedPlan, parameters);
+        PersistCatalogIfSequenceAdvanced(parser);
+        return rows;
+    }
+
+    /// <summary>
+    /// Persists the catalog when a <c>NEXT VALUE FOR</c>, <c>nextval()</c> or <c>setval()</c> advanced a sequence. A
+    /// SELECT can advance one too (<c>SELECT NEXT VALUE FOR seq</c>), and this layout only writes its catalog block on
+    /// demand: without this a reopen reported, and restarted from, the value before the SELECT (issue #874).
+    /// </summary>
+    /// <param name="parser">The parser the statement ran on.</param>
+    private void PersistCatalogIfSequenceAdvanced(SqlParser parser)
+    {
+        if (parser.ConsumeSequenceChange())
+        {
+            PersistCatalog();
+        }
     }
 
     private bool EvaluateWhereClause(Dictionary<string, object> row, string whereClause)

@@ -14,6 +14,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TableInfo.Name` stays the canonical identifier. `IMetadataProvider.GetSchemas()` lists every schema. gRPC gains
   `TableSchema.schema_name` (7) and `SchemaResponse.schemas` (5), and REST `/schema` gains `tables[].schema` and
   `schemas` (`SchemaMetadataTests`, `SchemaCatalogTests`).
+- **Sequence metadata: `information_schema.sequences`, `IMetadataProvider.GetSequences()` and gRPC sequences
+  (issue #874).** Sequences were persisted with the catalogue since issue #789, but no client could enumerate them, so
+  a schema export silently lost every `CREATE SEQUENCE` and its current value.
+  - `information_schema.sequences` lists one row per sequence through the normal projection/filter/order path:
+    `sequence_catalog`, `sequence_schema`, `sequence_name`, `data_type` (`bigint`), `numeric_precision`,
+    `numeric_precision_radix`, `numeric_scale`, `start_value`, `minimum_value`/`maximum_value` (the `bigint` range — the
+    engine has no `MINVALUE`/`MAXVALUE`), `increment`, `cycle_option` (`NO`) and the SharpCoreDB extension
+    `current_value` (NULL before the first `NEXT VALUE FOR`). Values are integers rather than PostgreSQL's text.
+  - `IMetadataProvider.GetSequences()` (default `=> []`) returns `SequenceInfo { Name, Schema, LocalName, StartWith,
+    IncrementBy, CurrentValue }` on directory and single-file storage, from the registry the catalogue persists, so a
+    reopened database answers the same. `Name` is the flat name `NEXT VALUE FOR` accepts (`sales.seq` for a qualified
+    sequence, as `TableInfo.Name` is for tables); `Schema` is `public` for an unqualified one.
+    `SequenceInfo.GetCreateScript()` emits `CREATE SEQUENCE name START WITH n INCREMENT BY n`.
+  - gRPC (additive): `SchemaRequest.include_sequences = 8` and `SchemaResponse.sequences = 4`
+    (`SequenceSchema { schema, name, start_with, increment_by, optional current_value, create_script }`); the .NET
+    client takes `GetSchemaAsync(includeSequences: true)`.
 
 ### Fixed
 
@@ -26,6 +42,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CREATE SCHEMA newschema` left `newschema` out of `information_schema.schemata`, and `DROP SCHEMA newschema
   CASCADE` said it did not exist. It is now listed and dropped like a created schema on both layouts, with no
   catalog change, so existing databases report it too.
+- **`SELECT NEXT VALUE FOR seq` without an alias (issue #874).** The select list's implicit-alias rewrite read the
+  sequence name as an alias (`NEXT VALUE FOR AS seq`) and the statement failed with "unsupported expression: NEXT VALUE
+  FOR". The column is now named by its expression text, `NEXT VALUE FOR seq`, as SQLite names an unaliased expression.
+- **Schema-qualified sequences (issue #874).** `CREATE SEQUENCE sales.seq` was accepted but `NEXT VALUE FOR sales.seq`
+  failed; it now resolves, as do `"sales"."seq"` and a quoted part with a space (`sales."Odd Seq"`), in `CREATE`,
+  `DROP` and `NEXT VALUE FOR`. The schema is not checked against `CREATE SCHEMA`.
+- **Single-file storage kept a sequence advanced by a SELECT only until close (issue #874).** `SELECT NEXT VALUE FOR
+  seq` (or `nextval()`/`setval()` in a SELECT) did not write the catalog block, so a reopen reported and restarted from
+  the value before the SELECT; only `NEXT VALUE FOR` inside INSERT/UPDATE was persisted.
 
 ## [2.3.16] - 2026-12-22
 
