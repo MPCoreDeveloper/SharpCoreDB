@@ -3611,7 +3611,7 @@ public partial class SqlParser
     /// <returns>The table name and the alias (the table name when no alias is written).</returns>
     private static (string Table, string Alias) ReadLegacyTable(string sql, ref int position, int end)
     {
-        var table = ReadLegacyIdentifier(sql, ref position, end)
+        var table = ReadLegacyTableName(sql, ref position, end)
             ?? throw new InvalidOperationException("Cannot parse FROM clause in JOIN query");
         var alias = table;
 
@@ -3682,6 +3682,28 @@ public partial class SqlParser
     /// <param name="c">The character.</param>
     /// <returns><see langword="true"/> for a letter, digit or underscore.</returns>
     private static bool IsLegacyWordCharacter(char c) => char.IsLetterOrDigit(c) || c == '_';
+
+    /// <summary>
+    /// Reads a table name of the legacy join path: an identifier, or a schema-qualified name whose parts are each bare
+    /// or quoted, returned as the flat name the table is registered under (issue #874).
+    /// </summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="position">The scan position; advanced past the name.</param>
+    /// <param name="end">The end of the FROM clause.</param>
+    /// <returns>The name, or <see langword="null"/> when no identifier starts there.</returns>
+    private static string? ReadLegacyTableName(string sql, ref int position, int end)
+    {
+        SkipLegacyWhitespace(sql, ref position, end);
+        var parts = new List<QualifiedName.NamePart>(2);
+        int after = position < end ? QualifiedName.ReadParts(sql.AsSpan(0, end), position, parts) : position;
+        if (parts.Count < 2)
+        {
+            return ReadLegacyIdentifier(sql, ref position, end);
+        }
+
+        position = after;
+        return QualifiedName.Join(parts, parts.Count);
+    }
 
     /// <summary>
     /// Reads an identifier of the legacy join path: a bare word, or a quoted name (<c>"x"</c>, <c>`x`</c>, <c>[x]</c>)

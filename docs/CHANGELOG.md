@@ -56,6 +56,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A schema-qualified name may be quoted part by part (issue #874).** `"sales"."orders"`, `sales."orders"`,
+  `"sales".orders`, `[sales].[orders]` and `` `sales`.`orders` `` now name the table registered as `sales.orders` in
+  every statement that names a table — `CREATE`/`DROP`/`ALTER TABLE`, `TRUNCATE`, `INSERT`, `UPDATE`, `DELETE`,
+  `SELECT … FROM`/`JOIN`, comma joins, `CREATE INDEX … ON`, `CREATE TRIGGER … ON`, `REFERENCES`, views, CTEs and
+  `PRAGMA table_info` — on both storage layouts, as do parts with a space (`"my schema"."my table"`). Before, directory
+  storage read `"sales"."orders"` as the table `sales` (so `CREATE TABLE "sales"."orders"` created a table called
+  `sales`) and single-file storage answered `no such table: sales`. A qualified column still reads as one:
+  `"o"."id"` is a column of `o`, and `"sales"."orders"."amount"` / `"sales"."orders".*` are columns of the table. One
+  quoted part holding a dot (`"sales.orders"`) still names the same flat key. The statement is read once by one
+  shared reader (`SqlQualifiedNames`, on `QualifiedName.Normalize`) before any parser sees it
+  (`QuotedQualifiedNameTests`).
+- **A schema-qualified table in a JOIN, a view or `PRAGMA table_info` (issue #874).** `FROM sales.orders o JOIN …`
+  failed with `Cannot parse FROM clause in JOIN query`, a view over `sales.orders` failed when read
+  (`Expected ) after subquery`), and `PRAGMA table_info(sales.orders)` answered no rows because the schema was dropped
+  as if it were SQLite's `main.`.
+- **`GetCreateTableScript` quotes a schema-qualified name part by part (issue #874).** It wrote `"sales.orders"` and
+  `REFERENCES "sales.orders"`, which PostgreSQL reads as one table with a dot in its name; it now writes `sales.orders`,
+  or `"my schema"."order items"` when a part needs quoting.
+
 - **information_schema reported `public` + `sales.orders` for a schema-qualified table everywhere but `tables`
   (issue #874).** `columns`, `views`, `indexes`, `triggers`, `table_constraints`, `key_column_usage`,
   `referential_constraints`, `constraint_column_usage` and `check_constraints` now report `table_schema = 'sales'`,
