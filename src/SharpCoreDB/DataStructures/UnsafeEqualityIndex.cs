@@ -268,6 +268,63 @@ public sealed unsafe class UnsafeEqualityIndex : IDisposable
         }
     }
 
+    /// <summary>
+    /// Adds <paramref name="count"/> key-row mappings whose keys are already serialized back-to-back into
+    /// <paramref name="keysBuffer"/> (key i spans <c>keysBuffer[sum(lengths[0..i]) .. +lengths[i]]</c>), in ONE
+    /// lock acquisition and with no per-key byte[] — the INSERT arm's hash-index maintenance measured ~35 %
+    /// of its allocations in those arrays (hefboom #3, 2026-12-23). Each key is copied into the key arena
+    /// immediately, so the caller's buffer is free to reuse right after this returns.
+    /// </summary>
+    /// <param name="keysBuffer">The buffer holding the serialized keys, packed contiguously.</param>
+    /// <param name="lengths">The serialized length of each key (a length of zero skips the entry, like a null key).</param>
+    /// <param name="rowIds">Corresponding row identifiers.</param>
+    /// <param name="count">Number of entries to process.</param>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    internal void AddBatchRaw(byte[] keysBuffer, int[] lengths, long[] rowIds, int count)
+    {
+        ThrowIfDisposed();
+        if (count <= 0)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            int offset = 0;
+            for (int i = 0; i < count; i++)
+            {
+                int keyLength = lengths[i];
+                if (keyLength <= 0)
+                {
+                    continue;
+                }
+
+                EnsureSlotCapacity();
+
+                ReadOnlySpan<byte> key = keysBuffer.AsSpan(offset, keyLength);
+                offset += keyLength;
+
+                var hash = Hash64(key);
+                var slotIndex = FindSlotForInsert(hash, key, out var exists);
+
+                if (!exists)
+                {
+                    var keyOffset = AppendKey(key);
+                    ref var slot = ref _slots[slotIndex];
+                    slot.Hash = hash;
+                    slot.KeyOffset = keyOffset;
+                    slot.KeyLength = key.Length;
+                    slot.RowHead = -1;
+                    slot.State = SlotOccupied;
+                    _slotUsed++;
+                }
+
+                var nodeIndex = AppendRowNode(rowIds[i], _slots[slotIndex].RowHead);
+                _slots[slotIndex].RowHead = nodeIndex;
+            }
+        }
+    }
+
     private void EnsureSlotCapacity()
     {
         var threshold = (int)(_slotCount * MaxLoadFactor);

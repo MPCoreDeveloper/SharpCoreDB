@@ -955,10 +955,12 @@ public partial class Table
 
             Interlocked.Add(ref _cachedRowCount, validatedRows.Length);
 
-            // Bulk index in B-tree if indexes exist
+            // Bulk index in B-tree if indexes exist — straight from the column-ordered rows (no per-row
+            // dictionary conversion; RowsToDictionaries measured ~10% of the INSERT index-maintenance
+            // allocations, hefboom #3).
             if (_btreeManager != null)
             {
-                BulkIndexRowsInBTree(RowsToDictionaries(validatedRows), positions);
+                BulkIndexRowsInBTree(validatedRows, positions);
             }
 
             Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.IndexMaintenance, indexStart);

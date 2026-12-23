@@ -437,28 +437,63 @@ public partial class Table
             if (!row.TryGetValue(col, out var value) || value == null)
                 continue;
 
-            try
-            {
-                // Get B-tree index
-                var index = GetBTreeIndex(col);
-                if (index == null)
-                    continue;
+            IndexColumnValueInBTree(i, col, value, position);
+        }
+    }
 
-                // Convert the value to the index's key type, then insert through the non-generic
-                // index view (no GetMethod, no MethodInfo.Invoke)
-                var convertedValue = ConvertValueForBTreeKey(value, this.ColumnTypes[i]);
-                if (convertedValue != null)
-                {
-                    index.Add(convertedValue, position);
-                }
-            }
-            catch (Exception)
+    /// <summary>
+    /// The array-based twin of <see cref="IndexRowInBTree(Dictionary{string, object}, long)"/> for the
+    /// column-ordered rows the optimized batch INSERT already holds — the value is read straight out of
+    /// the row array, so no per-row <see cref="Dictionary{TKey, TValue}"/> is materialised (hefboom #3:
+    /// <c>RowsToDictionaries</c> measured ~10 % of the INSERT index-maintenance allocations).
+    /// </summary>
+    /// <param name="row">The column-ordered row.</param>
+    /// <param name="position">The storage position of the row.</param>
+    private void IndexRowInBTree(object[] row, long position)
+    {
+        if (_btreeManager == null)
+            return;
+
+        for (int i = 0; i < this.Columns.Count; i++)
+        {
+            if (!HasBTreeIndex(this.Columns[i]))
+                continue;
+
+            var value = row[i];
+            if (value == null)
+                continue;
+
+            IndexColumnValueInBTree(i, this.Columns[i], value, position);
+        }
+    }
+
+    /// <summary>
+    /// Inserts one converted value into the B-tree index of column <paramref name="columnIndex"/> — the
+    /// shared tail of the dictionary- and array-based row indexers (same conversion, same error contract:
+    /// a failed conversion skips the column, like the previous inline try/catch).
+    /// </summary>
+    private void IndexColumnValueInBTree(int columnIndex, string column, object value, long position)
+    {
+        try
+        {
+            var index = GetBTreeIndex(column);
+            if (index == null)
+                return;
+
+            // Convert the value to the index's key type, then insert through the non-generic
+            // index view (no GetMethod, no MethodInfo.Invoke)
+            var convertedValue = ConvertValueForBTreeKey(value, this.ColumnTypes[columnIndex]);
+            if (convertedValue != null)
             {
-#if DEBUG
-                Console.WriteLine($"[BTREE] Warning: Failed to index column '{col}'");
-#endif
-                // Continue indexing other columns
+                index.Add(convertedValue, position);
             }
+        }
+        catch (Exception)
+        {
+#if DEBUG
+            Console.WriteLine($"[BTREE] Warning: Failed to index column '{column}'");
+#endif
+            // Continue indexing other columns
         }
     }
 
@@ -489,6 +524,38 @@ public partial class Table
 
 #if DEBUG
         Console.WriteLine($"[BTREE] Bulk indexed {rows.Count} rows across {_btreeManager.Count} B-tree indexes");
+#endif
+    }
+
+    /// <summary>
+    /// The array-based twin of <see cref="BulkIndexRowsInBTree(List{Dictionary{string, object}}, long[])"/>
+    /// for the column-ordered rows the optimized batch INSERT already holds — the per-row
+    /// <see cref="RowsToDictionaries"/> conversion (a Dictionary per row, hefboom #3) is gone; each row is
+    /// indexed straight from its <c>object[]</c>.
+    /// </summary>
+    /// <param name="rows">The column-ordered rows to index.</param>
+    /// <param name="positions">The storage positions (must match rows.Length).</param>
+    private void BulkIndexRowsInBTree(object[][] rows, long[] positions)
+    {
+        if (_btreeManager == null || rows.Length == 0)
+            return;
+
+        if (rows.Length != positions.Length)
+        {
+#if DEBUG
+            Console.WriteLine($"[BTREE] Warning: Row count mismatch in BulkIndexRowsInBTree");
+#endif
+            return;
+        }
+
+        // Index each row straight from its column-ordered array — no per-row dictionary.
+        for (int rowIdx = 0; rowIdx < rows.Length; rowIdx++)
+        {
+            IndexRowInBTree(rows[rowIdx], positions[rowIdx]);
+        }
+
+#if DEBUG
+        Console.WriteLine($"[BTREE] Bulk indexed {rows.Length} rows across {_btreeManager.Count} B-tree indexes");
 #endif
     }
 
