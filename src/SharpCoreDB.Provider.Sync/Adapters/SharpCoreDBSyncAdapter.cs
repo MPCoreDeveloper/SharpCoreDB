@@ -173,8 +173,9 @@ public sealed class SharpCoreDBSyncAdapter(SyncTable tableDescription, ScopeInfo
     private DbCommand GetInsertRowCommand(DbConnection connection, DbTransaction? transaction)
     {
         var tableName = SqlIdentifier.EnsureSafe(_tableDescription.TableName, nameof(_tableDescription.TableName));
-        var columns = string.Join(", ", _tableDescription.Columns.Select(c => $"[{SqlIdentifier.EnsureSafe(c.ColumnName, nameof(c.ColumnName))}]"));
-        var parameters = string.Join(", ", _tableDescription.Columns.Select(c => $"@{SqlIdentifier.EnsureSafe(c.ColumnName, nameof(c.ColumnName))}"));
+        var writable = WritableColumns();
+        var columns = string.Join(", ", writable.Select(c => $"[{SqlIdentifier.EnsureSafe(c.ColumnName, nameof(c.ColumnName))}]"));
+        var parameters = string.Join(", ", writable.Select(c => $"@{SqlIdentifier.EnsureSafe(c.ColumnName, nameof(c.ColumnName))}"));
 
         var sql = $"INSERT OR REPLACE INTO [{tableName}] ({columns}) VALUES ({parameters})";
 
@@ -182,7 +183,7 @@ public sealed class SharpCoreDBSyncAdapter(SyncTable tableDescription, ScopeInfo
         command.Transaction = transaction;
         command.CommandText = sql;
 
-        foreach (var column in _tableDescription.Columns)
+        foreach (var column in writable)
         {
             var param = command.CreateParameter();
             param.ParameterName = $"@{column.ColumnName}";
@@ -204,7 +205,8 @@ public sealed class SharpCoreDBSyncAdapter(SyncTable tableDescription, ScopeInfo
                 ?? throw new InvalidOperationException($"Table '{tableName}' must have a primary key"),
             PkColumnParamName);
 
-        var setClause = string.Join(", ", _tableDescription.Columns
+        var writable = WritableColumns();
+        var setClause = string.Join(", ", writable
             .Where(c => c.ColumnName != pkColumn)
             .Select(c => $"[{SqlIdentifier.EnsureSafe(c.ColumnName, nameof(c.ColumnName))}] = @{SqlIdentifier.EnsureSafe(c.ColumnName, nameof(c.ColumnName))}"));
 
@@ -214,7 +216,7 @@ public sealed class SharpCoreDBSyncAdapter(SyncTable tableDescription, ScopeInfo
         command.Transaction = transaction;
         command.CommandText = sql;
 
-        foreach (var column in _tableDescription.Columns)
+        foreach (var column in writable)
         {
             var param = command.CreateParameter();
             param.ParameterName = $"@{column.ColumnName}";
@@ -224,6 +226,12 @@ public sealed class SharpCoreDBSyncAdapter(SyncTable tableDescription, ScopeInfo
 
         return command;
     }
+
+    /// <summary>
+    /// The columns a sync INSERT or UPDATE writes: every column but a computed one, which the database computes from
+    /// the row and refuses a value for (SQLite's "cannot INSERT into generated column").
+    /// </summary>
+    private List<SyncColumn> WritableColumns() => [.. _tableDescription.Columns.Where(static c => !c.IsCompute)];
 
     /// <summary>
     /// Gets command to delete a row.

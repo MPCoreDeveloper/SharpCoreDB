@@ -23,12 +23,16 @@ public sealed class SharpCoreDBObjectNames(SyncTable tableDescription)
     private string AllColumns =>
         string.Join(", ", _table.Columns.Select(c => $"[{c.ColumnName}]"));
 
-    private string AllParameters =>
-        string.Join(", ", _table.Columns.Select(c => $"@{c.ColumnName}"));
+    // A computed column is read but never written: the database computes it and refuses a value for it.
+    private string WritableColumns =>
+        string.Join(", ", _table.Columns.Where(static c => !c.IsCompute).Select(c => $"[{c.ColumnName}]"));
+
+    private string WritableParameters =>
+        string.Join(", ", _table.Columns.Where(static c => !c.IsCompute).Select(c => $"@{c.ColumnName}"));
 
     private string NonPkSetClause =>
         string.Join(", ", _table.Columns
-            .Where(c => c.ColumnName != PrimaryKeyColumn)
+            .Where(c => c.ColumnName != PrimaryKeyColumn && !c.IsCompute)
             .Select(c => $"[{c.ColumnName}] = @{c.ColumnName}"));
 
     /// <summary>
@@ -55,7 +59,7 @@ public sealed class SharpCoreDBObjectNames(SyncTable tableDescription)
     /// INSERT a new row (or replace if it already exists).
     /// </summary>
     public string InsertCommand =>
-        $"INSERT OR REPLACE INTO [{TableName}] ({AllColumns}) VALUES ({AllParameters})";
+        $"INSERT OR REPLACE INTO [{TableName}] ({WritableColumns}) VALUES ({WritableParameters})";
 
     /// <summary>
     /// UPDATE an existing row by primary key.

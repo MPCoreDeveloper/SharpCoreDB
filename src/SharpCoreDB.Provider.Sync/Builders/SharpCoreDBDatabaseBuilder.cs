@@ -90,6 +90,7 @@ public sealed class SharpCoreDBDatabaseBuilder : DbDatabaseBuilder
 
         using var reader = await command.ExecuteReaderAsync().ConfigureAwait(false);
         var syncTable = new SyncTable(tableName, schemaName);
+        var computed = ComputedColumns(connection, tableName);
 
         while (await reader.ReadAsync().ConfigureAwait(false))
         {
@@ -101,7 +102,8 @@ public sealed class SharpCoreDBDatabaseBuilder : DbDatabaseBuilder
             var syncColumn = new SyncColumn(columnName)
             {
                 DataType = dataType,
-                AllowDBNull = !notNull
+                AllowDBNull = !notNull,
+                IsCompute = computed.Contains(columnName),
             };
 
             syncTable.Columns.Add(syncColumn);
@@ -114,6 +116,17 @@ public sealed class SharpCoreDBDatabaseBuilder : DbDatabaseBuilder
 
         return syncTable;
     }
+
+    /// <summary>
+    /// The computed columns (<c>GENERATED ALWAYS AS (expr)</c>) of <paramref name="tableName"/>: sync reads them but never
+    /// writes them, because the database computes them and refuses a value for one.
+    /// </summary>
+    private static HashSet<string> ComputedColumns(DbConnection connection, string tableName) =>
+        connection is SharpCoreDB.Data.Provider.SharpCoreDBConnection { DbInstance: { } database }
+            ? new HashSet<string>(
+                database.GetColumns(tableName).Where(static c => c.IsGenerated).Select(static c => c.Name),
+                StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
     /// <inheritdoc />
     public override async Task<bool> ExistsTableAsync(string tableName, string? schemaName, DbConnection connection, DbTransaction transaction)

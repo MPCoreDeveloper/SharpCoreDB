@@ -6465,6 +6465,10 @@ public partial class Table
                 row[update.Key] = update.Value;
             }
 
+            // Computed columns follow the row as the update leaves it, as the single-file point update already did: an
+            // upsert's DO UPDATE (which lands here) left them stale, and a value handed in for one is not kept.
+            ApplyGeneratedColumns(row);
+
             // NOT NULL validation
             for (int i = 0; i < this.Columns.Count; i++)
             {

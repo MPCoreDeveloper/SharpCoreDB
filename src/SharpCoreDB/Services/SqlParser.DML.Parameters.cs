@@ -122,6 +122,11 @@ public partial class SqlParser
         if (!this.tables.TryGetValue(node.TableName, out var table))
             return false;   // the bound path reports the missing table with its own message
 
+        // A table with a generated column keeps the bound path: its column list is checked there, and its implicit
+        // column list (without one) leaves the generated columns out (SqlParser.GeneratedColumns).
+        if (GeneratedColumnWrites.HasGeneratedColumns(table))
+            return false;
+
         bool skipInternalRowId = node.Columns.Count == 0;
 
         List<string> columns;
@@ -209,6 +214,10 @@ public partial class SqlParser
             return false;
 
         if (!this.tables.TryGetValue(node.TableName, out var table))
+            return false;
+
+        // A table with a generated column keeps the bound path, which refuses a SET of a generated column.
+        if (GeneratedColumnWrites.HasGeneratedColumns(table))
             return false;
 
         var updates = new Dictionary<string, object>(node.Assignments.Count, StringComparer.OrdinalIgnoreCase);

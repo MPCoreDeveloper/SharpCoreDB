@@ -758,6 +758,15 @@ public partial class SqlParser
 
                 insertColumns[columnIndex] = table.Columns[knownIndex];
             }
+
+            // SQLite: `cannot INSERT into generated column "total"` (SqlParser.GeneratedColumns).
+            GeneratedColumnWrites.ThrowIfInsertNamesGenerated(table, insertColumns, EffectiveDialect);
+        }
+
+        // An upsert's DO UPDATE SET is an UPDATE: it may not assign a generated column either.
+        if (onConflictClause is { Action: InsertOnConflictAction.DoUpdate })
+        {
+            GeneratedColumnWrites.ThrowIfUpdateSetsGenerated(table, onConflictClause.Assignments, EffectiveDialect);
         }
 
         // ─── INSERT INTO … SELECT / WITH (no VALUES keyword) ──────────────
@@ -814,6 +823,16 @@ public partial class SqlParser
             return;
         }
 
+        // Without a column list the values go to the writable columns only: a generated column is left out of the
+        // implicit list, as in SQLite, so `INSERT INTO items VALUES (1, 3, 2.5)` fills id, qty and price and a value
+        // for the generated column is one value too many. Spelled as the explicit list from here on.
+        bool explicitColumnList = insertColumns is not null;
+        bool implicitSkipsGenerated = !explicitColumnList && GeneratedColumnWrites.HasGeneratedColumns(table);
+        if (implicitSkipsGenerated)
+        {
+            insertColumns = GeneratedColumnWrites.ImplicitInsertColumns(table, column => IsHiddenStorageColumn(table, column));
+        }
+
         // Under the Sqlite profile an ON CONFLICT target that is no key of the table is refused before anything runs.
         ThrowIfConflictTargetMatchesNoKey(table, onConflictClause);
 
@@ -830,7 +849,12 @@ public partial class SqlParser
                 [.. table.Columns.Where(c => !IsHiddenStorageColumn(table, c))];
             if (sourceRows.Count > 0)
             {
-                ThrowIfValueCountDiffers(tableName, sourceRows[0].Count, destColumns.Count, insertColumns is not null);
+                if (implicitSkipsGenerated)
+                {
+                    GeneratedColumnWrites.ThrowIfTooManyImplicitValues(tableName, sourceRows[0].Count, destColumns.Count);
+                }
+
+                ThrowIfValueCountDiffers(tableName, sourceRows[0].Count, destColumns.Count, explicitColumnList);
             }
             else if (RefusesWhatSqliteRefuses &&
                      restTrimmed.StartsWith(SqlConstants.SELECT, StringComparison.OrdinalIgnoreCase))
@@ -841,7 +865,7 @@ public partial class SqlParser
                 int derivedColumns = DeriveSelectOutputCount(restTrimmed);
                 if (derivedColumns > 0)
                 {
-                    ThrowIfValueCountDiffers(tableName, derivedColumns, destColumns.Count, insertColumns is not null);
+                    ThrowIfValueCountDiffers(tableName, derivedColumns, destColumns.Count, explicitColumnList);
                 }
             }
 
@@ -961,7 +985,12 @@ public partial class SqlParser
         // the Native profile: that is the documented missing-value path, and the column falls to NULL. The Sqlite
         // profile refuses any count but the column count, as SQLite does (ThrowIfValuesShapeIsRefused).
         int expectedValueCount = insertColumns?.Count ?? table.Columns.Count - HiddenStorageColumnCount(table);
-        ThrowIfValuesShapeIsRefused(tableName, allRowValues, expectedValueCount, insertColumns is not null);
+        if (implicitSkipsGenerated && allRowValues.Count > 0)
+        {
+            GeneratedColumnWrites.ThrowIfTooManyImplicitValues(tableName, allRowValues.Max(static r => r.Count), expectedValueCount);
+        }
+
+        ThrowIfValuesShapeIsRefused(tableName, allRowValues, expectedValueCount, explicitColumnList);
         for (int rowIndex = 0; rowIndex < allRowValues.Count; rowIndex++)
         {
             var rowValues = allRowValues[rowIndex];
@@ -4745,6 +4774,9 @@ public partial class SqlParser
         }
 
         var (setList, whereClause) = SplitUpdateSetAndWhere(updateMatch.Groups[2].Value);
+
+        // SQLite: `cannot UPDATE generated column "total"` — before any route below writes (SqlParser.GeneratedColumns).
+        GeneratedColumnWrites.ThrowIfUpdateSetsGenerated(table, setList, EffectiveDialect);
 
         // Foreign-key actions before the update writes (issue #789, item D1): a changed referenced key cascades / nulls
         // the child references or is rejected, and a changed foreign-key column must reference an existing parent row.
