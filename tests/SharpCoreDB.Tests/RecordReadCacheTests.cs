@@ -272,4 +272,54 @@ public sealed class RecordReadCacheTests : IDisposable
             writer.Dispose();
         }
     }
+
+    [Fact]
+    public void Append_AfterWarmRead_LeavesEarlierPagesReadable()
+    {
+        // Regression guard for page-range invalidation (perf #879): an append only extends the tail, so the
+        // pages holding earlier rows must stay valid — and, correctness-wise, every earlier row must read back
+        // exactly as before while the appended row is visible immediately.
+        var db = CreateDb();
+        Seed(db, 40);
+
+        // Warm the early pages (rows 1..20 sit on the first few pages).
+        for (int i = 0; i < 20; i++)
+        {
+            AssertSeededRow(Assert.Single(ReadById(db, i + 1)), i);
+        }
+
+        // Append a new row at the tail of the file.
+        db.ExecuteSQL("INSERT INTO docs (id, name, email, age, score, data) VALUES (1000, 'TailRow', 'tail@test.com', 1, 1.0, 'tail-payload')");
+        db.Flush();
+
+        // Earlier rows still read back correctly (their pages were not evicted by the append).
+        for (int i = 0; i < 20; i++)
+        {
+            AssertSeededRow(Assert.Single(ReadById(db, i + 1)), i);
+        }
+
+        // The appended row is visible immediately.
+        var tail = Assert.Single(ReadById(db, 1000));
+        Assert.Equal("TailRow", tail["name"]);
+        Assert.Equal("tail-payload", tail["data"]);
+    }
+
+    [Fact]
+    public void InPlaceOverwrite_LeavesDistantPageReadable()
+    {
+        // Range invalidation for a single in-place overwrite must touch only the overwritten record's page.
+        var db = CreateDb();
+        Seed(db, 60);
+
+        // Warm two records that live on different pages: the earliest and the last.
+        AssertSeededRow(Assert.Single(ReadById(db, 1)), 0);
+        AssertSeededRow(Assert.Single(ReadById(db, 60)), 59);
+
+        // Overwrite one record in place (same length so the in-place path is taken).
+        db.ExecuteSQL("UPDATE docs SET name = 'PatchOne' WHERE id = 1");
+        db.Flush();
+
+        Assert.Equal("PatchOne", Assert.Single(ReadById(db, 1))["name"]);
+        AssertSeededRow(Assert.Single(ReadById(db, 60)), 59);
+    }
 }

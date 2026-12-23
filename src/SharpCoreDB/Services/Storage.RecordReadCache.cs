@@ -46,6 +46,18 @@ public partial class Storage
     /// <summary>Upper bound on cached pages across all paths of this Storage (the page cache capacity).</summary>
     private readonly int maxRecordReadCachePages;
 
+    /// <summary>
+    /// The widest page range a range-invalidation will mark page-by-page before falling back to a whole-file
+    /// invalidation. A single append/overwrite touches one or two pages; tombstone batches fall back here.
+    /// </summary>
+    private const int MaxRangeInvalidationPages = 64;
+
+    /// <summary>
+    /// The most per-page invalidation stamps one file keeps before a whole-file invalidation resets the map.
+    /// Keeps the stamp map bounded regardless of how many distinct pages a long-running table writes.
+    /// </summary>
+    private const int MaxTrackedInvalidations = 1024;
+
     /// <summary>Per-file read caches, keyed by the table file path the append engine resolved.</summary>
     private readonly ConcurrentDictionary<string, ReadCacheForPath> recordReadCaches = new(StringComparer.OrdinalIgnoreCase);
 
@@ -69,11 +81,76 @@ public partial class Storage
         /// <summary>Approximate count of this file's cached pages (races only over-clear).</summary>
         private int pageCount;
 
+        /// <summary>Generation of the last whole-file invalidation; 0 means none yet.</summary>
+        private long wholeFileInvalidation;
+
+        /// <summary>Per-page invalidation stamps: page index → the generation at which that page was last written.</summary>
+        private readonly ConcurrentDictionary<long, long> pageInvalidations = new();
+
+        /// <summary>Approximate number of tracked per-page invalidations (mutations are single-writer per file).</summary>
+        private int invalidationCount;
+
         /// <summary>Gets the current generation; a cached page is valid only when its stamp equals this.</summary>
         public long Generation => Volatile.Read(ref this.generation);
 
         /// <summary>Invalidates every cached page of this file.</summary>
-        public void Invalidate() => Interlocked.Increment(ref this.generation);
+        public void Invalidate()
+        {
+            long stamp = Interlocked.Increment(ref this.generation);
+            Volatile.Write(ref this.wholeFileInvalidation, stamp);
+            this.pageInvalidations.Clear();
+            this.invalidationCount = 0;
+        }
+
+        /// <summary>
+        /// Invalidates only the pages in [<paramref name="startPage"/>, <paramref name="endPage"/>] (inclusive).
+        /// A wide range, or a range tracked once too many pages are already marked, falls back to a whole-file
+        /// invalidation so the per-page stamp map stays small and a storm of scattered writes never outgrows it.
+        /// </summary>
+        /// <param name="startPage">First page index to invalidate.</param>
+        /// <param name="endPage">Last page index to invalidate (inclusive).</param>
+        public void InvalidateRange(long startPage, long endPage)
+        {
+            if (endPage < startPage)
+            {
+                return;
+            }
+
+            long span = endPage - startPage + 1;
+            if (span > MaxRangeInvalidationPages || this.invalidationCount > MaxTrackedInvalidations)
+            {
+                Invalidate();
+                return;
+            }
+
+            long stamp = Interlocked.Increment(ref this.generation);
+            for (long page = startPage; page <= endPage; page++)
+            {
+                if (this.pageInvalidations.TryAdd(page, stamp))
+                {
+                    this.invalidationCount++;
+                }
+                else
+                {
+                    this.pageInvalidations[page] = stamp;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Whether the cached page at <paramref name="pageIndex"/> loaded at <paramref name="loadedGeneration"/>
+        /// is stale: a whole-file or range write bumped past the stamp it was loaded under.
+        /// </summary>
+        public bool IsStale(long pageIndex, long loadedGeneration)
+        {
+            if (Volatile.Read(ref this.wholeFileInvalidation) > loadedGeneration)
+            {
+                return true;
+            }
+
+            return this.pageInvalidations.TryGetValue(pageIndex, out long writtenGeneration) &&
+                   writtenGeneration > loadedGeneration;
+        }
 
         /// <summary>Gets the cached pages, keyed by page index.</summary>
         public ConcurrentDictionary<long, CachedRecordPage> Pages { get; } = new();
@@ -116,6 +193,38 @@ public partial class Storage
         if (this.recordReadCaches.TryGetValue(path, out var cache))
         {
             cache.Invalidate();
+        }
+    }
+
+    /// <summary>
+    /// Invalidates only the cached pages that overlap the byte range [<paramref name="startOffset"/>,
+    /// <paramref name="endOffsetExclusive"/>), leaving every other page of <paramref name="path"/> warm. Used by
+    /// the append and in-place overwrite/tombstone writers, which know exactly which bytes they touch. A no-op
+    /// while no page has been cached.
+    /// </summary>
+    /// <param name="path">The table file path.</param>
+    /// <param name="startOffset">The first byte offset the write touches (inclusive).</param>
+    /// <param name="endOffsetExclusive">One past the last byte offset the write touches.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void InvalidateRecordReadCacheRange(string path, long startOffset, long endOffsetExclusive)
+    {
+        if (!this.recordReadCacheEnabled || !this.recordReadCachePopulated)
+        {
+            return;
+        }
+
+        if (this.recordReadCaches.TryGetValue(path, out var cache))
+        {
+            int pageSize = this.pageSize;
+            if (pageSize <= 0 || endOffsetExclusive <= startOffset)
+            {
+                cache.Invalidate();
+                return;
+            }
+
+            long startPage = startOffset / pageSize;
+            long endPage = (endOffsetExclusive - 1) / pageSize;
+            cache.InvalidateRange(startPage, endPage);
         }
     }
 
@@ -194,7 +303,7 @@ public partial class Storage
         long pageIndex = offset / pageSize;
         int inPage = (int)(offset - (pageIndex * pageSize));
 
-        if (!cache.Pages.TryGetValue(pageIndex, out var page) || page.Generation != generation)
+        if (!cache.Pages.TryGetValue(pageIndex, out var page) || cache.IsStale(pageIndex, page.Generation))
         {
             if (!this.TryLoadRecordPage(cache, path, pageIndex, generation, out page))
             {

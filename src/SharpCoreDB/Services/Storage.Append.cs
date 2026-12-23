@@ -583,7 +583,7 @@ public partial class Storage
         // was presumably guarding against.
         // Session 134: the bytes at this offset are about to change — every page the record read cache holds
         // for the file is stale from here (Storage.RecordReadCache.cs).
-        InvalidateRecordReadCache(path);
+        InvalidateRecordReadCacheRange(path, offset, offset + 4 + record.Length);
         SafeFileHandle writeHandle = GetOrOpenWriteHandle(path);
         RandomAccess.Write(writeHandle, lengthPrefix, offset);
         RandomAccess.Write(writeHandle, record, offset + 4);
@@ -656,9 +656,9 @@ public partial class Storage
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public long AppendBytes(string path, byte[] data)
     {
-        // Session 134: an append extends the file (and may fill a cached tail page), so pages cached before
-        // it must not be served after it.
-        InvalidateRecordReadCache(path);
+        // Session 134: an append extends the file (and may fill a cached tail page). The buffered branch
+        // invalidates at flush (FlushBufferedAppends); the immediate branch invalidates the exact tail range
+        // right after the write below, so earlier pages stay warm.
 
         // ✅ Known Issue 1 FIX: Encrypt the record BEFORE buffering/writing so the payload
         // never reaches disk as plaintext (unless NoEncryptMode is active, OR the target is
@@ -724,6 +724,7 @@ public partial class Storage
         SharpCoreDB.Diagnostics.WritePathProfiler.Add(
             SharpCoreDB.Diagnostics.WritePathProfiler.Stage.AppendOpen, appendOpenStart);
         long position = fs.Position;
+        long appendStartOffset = position;
 
         // ✅ Known Issue 1 FIX: brand-new encrypted files (position 0) receive the 8-byte
         // magic header; records then start immediately after it.
@@ -742,6 +743,9 @@ public partial class Storage
 
         // Write encrypted (or plaintext) data
         fs.Write(record.AsSpan());
+
+        // Session 134: only the tail pages this append extended are stale; earlier pages stay warm.
+        InvalidateRecordReadCacheRange(path, appendStartOffset, position + 4 + recordLength);
 
         // Invalidate cache
         if (this.pageCache != null)
@@ -830,7 +834,7 @@ public partial class Storage
     /// </summary>
     private bool BufferOrWriteOverwriteInPlace(string path, long offset, byte[] record)
     {
-        InvalidateRecordReadCache(path);
+        InvalidateRecordReadCacheRange(path, offset, offset + 4 + record.Length);
         bool inTransaction = IsInTransaction;
         int recordLength = record.Length;
 
@@ -1029,7 +1033,7 @@ public partial class Storage
             return;
         }
 
-        InvalidateRecordReadCache(path);
+        InvalidateRecordReadCacheRange(path, offset, offset + 4);
 
         lock (appendLock)
         {
@@ -1532,8 +1536,8 @@ public partial class Storage
         if (dataBlocks == null || dataBlocks.Count == 0)
             return Array.Empty<long>();
 
-        // Session 134: see AppendBytes.
-        InvalidateRecordReadCache(path);
+        // Session 134: see AppendBytes. The immediate branch below invalidates its appended tail range; the
+        // buffered branch flushes through FlushBufferedAppends (which also invalidates a range).
 
         // ✅ CRITICAL FIX: Check if in transaction - if so, BUFFER all appends!
         if (IsInTransaction || BuffersAppends)
@@ -1577,6 +1581,7 @@ public partial class Storage
         int appendBufferSize = (int)Math.Clamp(pendingBytes, 4096L, 65536L);
 
         using var fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete, appendBufferSize, FileOptions.WriteThrough);
+        long batchStart = fs.Position;
 
         Span<byte> lengthBuffer = stackalloc byte[4];
 
@@ -1608,6 +1613,8 @@ public partial class Storage
                 this.pageCache.EvictPage(pageId);
             }
         }
+
+        InvalidateRecordReadCacheRange(path, batchStart, fs.Position);
 
         return positions;
     }
@@ -1650,6 +1657,7 @@ public partial class Storage
                     continue;
 
                 using var fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete, 65536);
+                long flushStart = fs.Position;
 
                 // ✅ Known Issue 1 FIX: Write the 8-byte magic header when this was a
                 // brand-new file created while encryption is enabled.
@@ -1668,7 +1676,7 @@ public partial class Storage
                 }
 
                 fs.Flush(flushToDisk: false);
-                InvalidateRecordReadCache(path);
+                InvalidateRecordReadCacheRange(path, flushStart, fs.Position);
             }
 
             bufferedAppends.Clear();
