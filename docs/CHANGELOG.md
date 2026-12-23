@@ -83,6 +83,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AUTOINCREMENT` for a plain key, so the script recreates an equivalent table.
 - **`information_schema.columns` reports `is_nullable` and `column_default` for single-file tables.** Both were read
   from the directory-storage table type only, so every single-file column answered `is_nullable = 'YES'` and no default.
+- **`ALTER TABLE sales.orders RENAME TO orders2` moved the table out of its schema (issue #874).** Both layouts
+  registered it as the bare `orders2`, in `public`. An unqualified new name now stays in the table's schema
+  (`sales.orders2`), as PostgreSQL renames, and the recorded `CREATE TABLE` text follows; a qualified new name is
+  taken as written.
 - **A renamed single-file table keeps its identity seed and step.** `ALTER TABLE … RENAME TO` built the renamed table
   without them, so for the rest of the session it stepped by 1 (`100, 101` for `INCREMENT BY 5`) and reported
   the default seed.

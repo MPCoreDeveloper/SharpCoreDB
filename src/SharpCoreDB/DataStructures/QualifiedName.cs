@@ -26,6 +26,17 @@ internal static class QualifiedName
             : (DefaultSchema, name);
     }
 
+    /// <summary>
+    /// The name a table gets from <c>ALTER TABLE old RENAME TO target</c>: an unqualified target stays in the old
+    /// name's schema (<c>sales.orders RENAME TO orders2</c> is <c>sales.orders2</c>), as PostgreSQL renames within the
+    /// schema; a qualified target is taken as written.
+    /// </summary>
+    /// <param name="oldName">The name the table is registered under.</param>
+    /// <param name="target">The name the statement gives.</param>
+    /// <returns>The name to register the table under.</returns>
+    internal static string RenameTarget(string oldName, string target) =>
+        ExplicitSchema(target) is null && ExplicitSchema(oldName) is { } schema ? schema + "." + target : target;
+
     /// <summary>The schema part of a registered name, or <c>null</c> when it is unqualified.</summary>
     /// <param name="name">The name the object is registered under.</param>
     /// <returns>The explicit schema, or <c>null</c>.</returns>

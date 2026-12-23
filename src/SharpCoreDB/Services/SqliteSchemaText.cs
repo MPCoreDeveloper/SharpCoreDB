@@ -210,12 +210,12 @@ internal static class SqliteSchemaText
     {
         if (IsWord(tokens, i + 1, "TO") && i + 2 < tokens.Count)
         {
-            // The whole stored name is replaced, schema qualifier included, so the text names the table the engine
-            // registers: a bare target is written quoted, as SQLite writes it, and a qualified one as it was written.
-            var renamed = i + 4 < tokens.Count && tokens[i + 3].Text == "."
-                ? alterSql[tokens[i + 2].Start..tokens[i + 4].End]
-                : Quote(tokens[i + 2].Value);
-            return text[..table.QualifiedNameStart] + renamed + text[table.NameEnd..];
+            // The text names the table the engine registers: a qualified target replaces the whole stored name as it was
+            // written; a bare one, written quoted as SQLite writes it, replaces only the last part, so the table stays
+            // in its schema (QualifiedName.RenameTarget).
+            return i + 4 < tokens.Count && tokens[i + 3].Text == "."
+                ? text[..table.QualifiedNameStart] + alterSql[tokens[i + 2].Start..tokens[i + 4].End] + text[table.NameEnd..]
+                : text[..table.NameStart] + Quote(tokens[i + 2].Value) + text[table.NameEnd..];
         }
 
         int at = IsWord(tokens, i + 1, "COLUMN") ? i + 2 : i + 1;
@@ -360,7 +360,7 @@ internal static class SqliteSchemaText
         var (before, i) = ReadQualifiedName(tokens, 2);
         if (IsWord(tokens, i + 1, "RENAME") && IsWord(tokens, i + 2, "TO") && i + 3 < tokens.Count)
         {
-            return (before, ReadQualifiedName(tokens, i + 3).Name);
+            return (before, DataStructures.QualifiedName.RenameTarget(before, ReadQualifiedName(tokens, i + 3).Name));
         }
 
         return (before, before);

@@ -1244,7 +1244,7 @@ public partial class SqlParser
             // The target name arrives from the statement and becomes `<name>.dat` inside the database directory, so it
             // is quote-stripped like every other identifier and then refused if it would resolve outside that
             // directory — `..\..\x` via SQL is a real traversal sink (S2083), not a host-configured path.
-            newName = TableNameRules.Validate(newName);
+            newName = TableNameRules.Validate(QualifiedName.RenameTarget(tableName, newName));
             
             if (this.tables.ContainsKey(newName))
                 throw new InvalidOperationException($"Table {newName} already exists");

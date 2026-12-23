@@ -2606,7 +2606,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         if (renameTo.Success)
         {
             var oldName = UnquoteSingleFileIdentifier(renameTo.Groups[1].Value);
-            var newName = UnquoteSingleFileIdentifier(renameTo.Groups[2].Value);
+            // An unqualified target stays in the table's schema, as PostgreSQL renames (issue #874).
+            var newName = DataStructures.QualifiedName.RenameTarget(oldName, UnquoteSingleFileIdentifier(renameTo.Groups[2].Value));
             if (_tables.TryGetValue(oldName, out var tblToRename))
             {
                 if (tblToRename is SingleFileTable singleFileTable)

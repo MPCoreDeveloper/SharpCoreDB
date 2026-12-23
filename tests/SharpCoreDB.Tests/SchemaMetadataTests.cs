@@ -192,6 +192,43 @@ public sealed class SchemaMetadataTests : IDisposable
 
     [Theory]
     [MemberData(nameof(Layouts))]
+    public void RenameTo_AnUnqualifiedName_StaysInTheSchema(bool singleFile)
+    {
+        var db = Open(singleFile);
+        try
+        {
+            Setup(db);
+            db.ExecuteSQL("INSERT INTO sales.orders (id, amount, code) VALUES (1, 10, 'a')");
+
+            // PostgreSQL renames within the schema; the table used to move to public as a bare orders2.
+            db.ExecuteSQL("ALTER TABLE sales.orders RENAME TO orders2");
+
+            Assert.Equal(["1|10"], Rows(db, "SELECT id, amount FROM sales.orders2"));
+        }
+        finally
+        {
+            (db as IDisposable)?.Dispose();
+        }
+
+        var reopened = Open(singleFile);
+        try
+        {
+            var tables = ((IMetadataProvider)reopened).GetTables();
+            Assert.Contains(tables, static t => t.Name == "sales.orders2" && t.Schema == "sales" && t.LocalName == "orders2");
+            Assert.DoesNotContain(tables, static t => t.Name == "orders2");
+            Assert.Equal(["1|10"], Rows(reopened, "SELECT id, amount FROM sales.orders2"));
+
+            var sql = Assert.Single(Rows(reopened, "SELECT sql FROM sqlite_master WHERE name = 'sales.orders2'"));
+            Assert.StartsWith("CREATE TABLE sales.\"orders2\"", sql, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            (reopened as IDisposable)?.Dispose();
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Layouts))]
     public void Triggers_ReportTheTablesSchema(bool singleFile)
     {
         var db = Open(singleFile);
