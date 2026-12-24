@@ -362,7 +362,10 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
         return false;
     }
 
-    private static string FormatSqlValue(object? value) => value switch
+    // internal (not private) so SqlValueFormattingTests can pin the literal contract for both copies of this
+    // switch: SharpCoreDBRelationalDatabase carries the same formatter and no code path reaches that class, so a
+    // culture bug fixed in one copy only would sit unnoticed in the other.
+    internal static string FormatSqlValue(object? value) => value switch
     {
         null => "NULL",
         bool b => b ? "1" : "0",

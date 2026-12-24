@@ -193,7 +193,10 @@ public class SharpCoreDBRelationalDatabase : RelationalDatabase
         return false;
     }
 
-    private static string FormatSqlValue(object? value) => value switch
+    // internal (not private) so SqlValueFormattingTests pins this copy of the formatter too: nothing in the
+    // repository instantiates this class, so without the test the identical switch in SharpCoreDBDatabaseProvider
+    // is the only one a suite would ever execute.
+    internal static string FormatSqlValue(object? value) => value switch
     {
         null => "NULL",
         bool b => b ? "1" : "0",

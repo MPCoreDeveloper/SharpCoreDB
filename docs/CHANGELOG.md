@@ -27,7 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`SaveChanges_OnATableWithComputedColumns_LeavesThemToTheDatabase`) failed with `Column count mismatch in
   INSERT INTO 'GenItems': VALUES tuple 0 produced 4 values but 3 can be consumed` (the comma split the VALUES
   tuple). They now format `IFormattable` values with `CultureInfo.InvariantCulture`; the EF Core suite is
-  124/124 on `nl-NL` (was 122/124).
+  124/124 on `nl-NL` (was 122/124). Both formatters are `internal` now (`InternalsVisibleTo` for the EF test
+  project) and the new `SqlValueFormattingTests` pins the SQL literal for **both** copies under a comma-decimal
+  culture — 20 cases, 6 of them red against the old `value.ToString()` and green now. That test is also what
+  turns `codecov/patch` green again: the second copy of the switch lives in `SharpCoreDBRelationalDatabase`, a
+  class nothing in the repository instantiates, so its three changed lines were measured at 0 % and the
+  `77a1e2f6` upload read **33.33 % of diff hit against the 50 % target**.
 - **Two timing tests were made stable in Debug builds** (both passed in Release, like CI):
   `DatabaseTests.Database_Index_Lookup_FasterThanScan` now warms up before it times its two 100-query loops
   (the cold first loop measured 2862 ms against 506 ms for the warm second loop and tripped the 5x ratio guard),

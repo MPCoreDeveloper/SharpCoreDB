@@ -8016,3 +8016,48 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   (cold first loop 2862 ms vs 506 ms warm tripped the 5x ratio guard) and a Debug-scaled budget (12 000 ms) in
   `HashIndex_MultipleQueries_ConsistentPerformance`, keeping 1200 ms in Release (Debug per-row diagnostics:
   50 queries ~7-8 s). Both classes re-verified in Debug and Release; engine suite re-run confirms the result.
+
+### 2026-12-24 — the red `codecov/patch` status on `77a1e2f6` (33.33 % of diff hit) closed: both copies of the SQL literal formatter are pinned by a test
+
+- Trigger: after `77a1e2f6` every GitHub check on `master` was green (16/16 `check-runs`), and the one red
+  thing was the legacy status `codecov/patch` — `33.33% of diff hit (target 50.00%)`. The `Coverage (net11.0)`
+  job itself was green, including its `Upload to Codecov` step (`fail_ci_if_error: false`).
+- Read, not inferred: `gh api repos/MPCoreDeveloper/SharpCoreDB/commits/77a1e2f6/status` (one status, the
+  Codecov one) against `.../check-runs`; the commit's Codecov totals
+  (`api.codecov.io/api/v2/github/MPCoreDeveloper/repos/SharpCoreDB/commits/77a1e2f6…` →
+  `diff: hits=2, lines=6, partials=2`, coverage `33.33333`); and a local `dotnet-coverage collect` run of the
+  EF Core suite on the same commit, where `SharpCoreDBDatabaseProvider.cs` L341-343 are `hits=1` (L341 partial
+  1/2) and `SharpCoreDBRelationalDatabase.cs` L179-181 are `hits=0`.
+- Cause: the patch is 6 executable lines — 3 in `SharpCoreDBDatabaseProvider.FormatSqlValue` and the same 3 in
+  `SharpCoreDBRelationalDatabase.FormatSqlValue`. Nothing in the repository instantiates the
+  relational-database class (grep over `src/`, `tests/`, `Examples/`: only its own declaration and constructor),
+  so no suite can reach that copy of the switch: half the patch is measured at 0 % by construction and the
+  three covered provider lines alone are `3/6 = 50 %`, which the partial line 341 pulls under the target. The
+  bug fixed in `77a1e2f6` was therefore only *half* pinned — the copy in the unreachable class was fixed by
+  hand, with nothing to keep it fixed.
+- Fix (no change to the formatter's behaviour): both `FormatSqlValue` methods are `internal` instead of
+  `private`, `SharpCoreDB.EntityFrameworkCore.csproj` grants
+  `<InternalsVisibleTo Include="SharpCoreDB.EntityFrameworkCore.Tests" />` (the pattern `SharpCoreDB.csproj`
+  and `SharpCoreDB.Functional.Linq2DB.csproj` already use), and the new
+  `tests/SharpCoreDB.EntityFrameworkCore.Tests/Infrastructure/SqlValueFormattingTests.cs` runs one row per
+  (formatter, value) pair — 2 copies × 10 values, one value per arm of the switch — under a culture cloned
+  from the invariant one with `,` as decimal separator: `2.5m` → `"2.5"`, `-1.25m` → `"-1.25"`, `0.5d` →
+  `"0.5"`, `'x'` (not `IFormattable`, the fallback arm) → `"x"`, plus `null`/`bool`/quoted-string/`Guid`/
+  `DateTime` to pin the other arms. A cloned invariant culture instead of `new CultureInfo("nl-NL")` so the
+  case needs no ICU data.
+- Red→green, measured: with both switches temporarily reverted to `_ => value.ToString()` the class reads
+  **Total: 20, Failed: 6** (the three numeric values in both copies; `2,5` vs `"2.5"`), and with the fix
+  restored **20/20**. EF Core suite **144/144** (124 before + 20 new), `SharpCoreDB.Functional.EntityFrameworkCore`
+  **3/3**, `dotnet build` of the EF test project 0 errors. Coverage of the changed lines after the fix
+  (`artifacts/coverage/ef_after.cobertura.xml`, EF suite alone): provider L344-346 all `hits=1`, relational
+  L182-184 all `hits=1` → 6/6 = 100 % of diff hit, target 50 %.
+- Docs: `docs/CHANGELOG.md` (the EF Core culture bullet extended with the pinning test and the codecov number),
+  WORKLOG (this entry).
+- Commit: EF provider + EF test project + this documentation, pushed to `master`; the red-to-green status is
+  read back from `commits/<sha>/status` after the CI run uploads the report.
+- NEXT: unchanged — the 183 `S3776` cognitive-complexity refactors and the remaining `S107`/`S6932` findings
+  in the leak window; `codecov/project` still never posted and the `unittests` flag registry entry still
+  orphaned (both Codecov-side, `BLOCKED`); `SharpCoreDBRelationalDatabase` remains a public class nothing
+  registers — deleting it would be an ApiCompat break (`CP0002`), so it stays and is now covered by the test
+  above.
+
