@@ -1613,6 +1613,38 @@ public partial class Database
         ident.IndexOfAny(BareColumnStopChars) < 0;
 
     /// <summary>
+    /// The DELETE classifier's prefix-memo probe: true when the statement matches the memoised canonical shape — its
+    /// prefix up to the key literal is byte-identical to the memo's (one vectorized span SequenceEqual) and the
+    /// literal tail passes the canonical validation — filling the memo's resolved column name and the literal's
+    /// start offset. A miss means the full scanner must run; the memo can never misclassify.
+    /// </summary>
+    private static bool TryMatchDeletePrefixMemo(string sql, in CanonicalDeleteShapeMemo memo, out string? whereColumn, out int literalStart)
+    {
+        whereColumn = null;
+        literalStart = 0;
+        if (memo.Table is null)
+        {
+            return false;
+        }
+
+        var fastSpan = sql.AsSpan();
+        int fastPrefix = memo.PrefixLength;
+        if (fastSpan.Length < fastPrefix || !fastSpan[..fastPrefix].SequenceEqual(memo.Prefix.Span))
+        {
+            return false;
+        }
+
+        if (!TryReadValueTail(fastSpan, fastPrefix, out _))
+        {
+            return false;
+        }
+
+        whereColumn = memo.WhereColumn;
+        literalStart = fastPrefix;
+        return true;
+    }
+
+    /// <summary>
     /// Attempts to parse a DELETE statement for batch execution.
     /// Extracts the table name and WHERE clause.
     /// </summary>
@@ -1637,22 +1669,12 @@ public partial class Database
         // that prefix instead of the sequential keyword scan, and the resolved table + column come from the
         // memo. Any deviation — a different case, spelling, table or column, or a rejected literal tail —
         // falls back to the full scanner below, so the memo can never misclassify.
-        if (memo.Table is not null)
+        if (TryMatchDeletePrefixMemo(sql, memo, out whereColumn, out literalStart))
         {
-            var fastSpan = sql.AsSpan();
-            int fastPrefix = memo.PrefixLength;
-            if (fastSpan.Length >= fastPrefix && fastSpan[..fastPrefix].SequenceEqual(memo.Prefix.Span))
-            {
-                if (TryReadValueTail(fastSpan, fastPrefix, out _))
-                {
-                    tableName = memo.TableName;
-                    whereColumn = memo.WhereColumn;
-                    statement = sql;
-                    literalStart = fastPrefix;
-                    System.Threading.Interlocked.Increment(ref _canonicalDeleteStatements);
-                    return true;
-                }
-            }
+            tableName = memo.TableName;
+            statement = sql;
+            System.Threading.Interlocked.Increment(ref _canonicalDeleteStatements);
+            return true;
         }
 
         // Phase-2 fast path: canonical single-row shape
@@ -2190,31 +2212,7 @@ public partial class Database
             char verb = verbSpan.Length > 0 ? verbSpan[0] : '\0';
             if (verb is 'D' or 'd')
             {
-                if (TryParseDeleteForBatch(sql, ref deleteMemo, out var delTableName, out var delWhere, out var delCol, out var delStatement, out var delLiteralStart))
-                {
-                    // Bucket memo (mirrors the UPDATE classifier's lastUpdateTable/lastUpdateList, session 127):
-                    // the memo hands back the registry's own table-name string, so the per-statement
-                    // dictionary lookup collapses to one reference compare.
-                    if (!ReferenceEquals(deleteMemo.BucketTableName, delTableName))
-                    {
-                        if (!batch.DeletesByTable.TryGetValue(delTableName, out var delList))
-                        {
-                            delList = new BatchOperationList<BatchDeleteOperation>(length);
-                            batch.DeletesByTable[delTableName] = delList;
-                        }
-
-                        deleteMemo.BucketTableName = delTableName;
-                        deleteMemo.Bucket = delList;
-                    }
-
-                    deleteMemo.Bucket!.Add(new BatchDeleteOperation(delWhere, delCol, delStatement, delLiteralStart));
-                    sawDelete = true;
-                }
-                else
-                {
-                    batch.NonInserts.Add(sql);
-                    sawNonInsert = true;
-                }
+                ClassifyDeleteStatement(sql, batch, length, ref deleteMemo, ref sawDelete, ref sawNonInsert);
             }
             else if (IsInsertStatement(sql))
             {
@@ -2297,6 +2295,45 @@ public partial class Database
         }
 
         return batch;
+    }
+
+    /// <summary>
+    /// Classifies one DELETE-verb statement into the batch's DELETE bucket (verb dispatch: a DELETE never pays the
+    /// UPDATE classifier's scan). The bucket memo collapses the per-statement dictionary lookup to one reference
+    /// compare (the same pattern the UPDATE classifier's lastUpdateTable/lastUpdateList memoises, session 127).
+    /// </summary>
+    private void ClassifyDeleteStatement(
+        string sql,
+        BatchClassification batch,
+        int length,
+        ref CanonicalDeleteShapeMemo deleteMemo,
+        ref bool sawDelete,
+        ref bool sawNonInsert)
+    {
+        if (TryParseDeleteForBatch(sql, ref deleteMemo, out var delTableName, out var delWhere, out var delCol, out var delStatement, out var delLiteralStart))
+        {
+            // The memo hands back the registry's own table-name string, so the per-statement dictionary
+            // lookup collapses to one reference compare.
+            if (!ReferenceEquals(deleteMemo.BucketTableName, delTableName))
+            {
+                if (!batch.DeletesByTable.TryGetValue(delTableName, out var delList))
+                {
+                    delList = new BatchOperationList<BatchDeleteOperation>(length);
+                    batch.DeletesByTable[delTableName] = delList;
+                }
+
+                deleteMemo.BucketTableName = delTableName;
+                deleteMemo.Bucket = delList;
+            }
+
+            deleteMemo.Bucket!.Add(new BatchDeleteOperation(delWhere, delCol, delStatement, delLiteralStart));
+            sawDelete = true;
+        }
+        else
+        {
+            batch.NonInserts.Add(sql);
+            sawNonInsert = true;
+        }
     }
 
     /// <summary>

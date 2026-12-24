@@ -1052,87 +1052,89 @@ public class HashIndex : IDisposable
     /// </summary>
     private static int SerializeUnsafeKeyTo(object key, Span<byte> destination)
     {
+        int total = GetUnsafeKeyByteCount(key);
+        if (total <= 0 || destination.Length < total)
+        {
+            return -1;
+        }
+
+        WriteUnsafeKeyPayload(key, destination);
+        return total;
+    }
+
+    /// <summary>
+    /// Writes the [type-tag][payload] bytes of one key — the one format definition, so each case is a fixed layout
+    /// write. <see cref="SerializeUnsafeKeyTo"/> has already checked the destination against
+    /// <see cref="GetUnsafeKeyByteCount"/>, so no case branches on the buffer size.
+    /// </summary>
+    private static void WriteUnsafeKeyPayload(object key, Span<byte> destination)
+    {
         switch (key)
         {
             case int intValue:
-                if (destination.Length < 5) return -1;
                 destination[0] = 1;
                 BinaryPrimitives.WriteInt32LittleEndian(destination[1..], intValue);
-                return 5;
+                break;
 
             case long longValue:
-                if (destination.Length < 9) return -1;
                 destination[0] = 2;
                 BinaryPrimitives.WriteInt64LittleEndian(destination[1..], longValue);
-                return 9;
+                break;
 
             case double doubleValue:
-                if (destination.Length < 9) return -1;
                 destination[0] = 3;
                 BinaryPrimitives.WriteInt64LittleEndian(destination[1..], BitConverter.DoubleToInt64Bits(doubleValue));
-                return 9;
+                break;
 
             case bool boolValue:
-                if (destination.Length < 2) return -1;
                 destination[0] = 4;
                 destination[1] = boolValue ? (byte)1 : (byte)0;
-                return 2;
+                break;
 
             case DateTime dateTimeValue:
-                if (destination.Length < 9) return -1;
                 destination[0] = 5;
                 BinaryPrimitives.WriteInt64LittleEndian(destination[1..], dateTimeValue.ToBinary());
-                return 9;
+                break;
 
             case decimal decimalValue:
                 {
-                    if (destination.Length < 17) return -1;
                     destination[0] = 6;
                     var bits = decimal.GetBits(decimalValue);
                     BinaryPrimitives.WriteInt32LittleEndian(destination[1..], bits[0]);
                     BinaryPrimitives.WriteInt32LittleEndian(destination[5..], bits[1]);
                     BinaryPrimitives.WriteInt32LittleEndian(destination[9..], bits[2]);
                     BinaryPrimitives.WriteInt32LittleEndian(destination[13..], bits[3]);
-                    return 17;
+                    break;
                 }
 
             case Guid guidValue:
-                if (destination.Length < 17) return -1;
                 destination[0] = 7;
                 guidValue.TryWriteBytes(destination[1..]);
-                return 17;
+                break;
 
             case byte[] blob:
-                {
-                    int total = 5 + blob.Length;
-                    if (destination.Length < total) return -1;
-                    destination[0] = 8;
-                    BinaryPrimitives.WriteInt32LittleEndian(destination[1..], blob.Length);
-                    blob.CopyTo(destination[5..]);
-                    return total;
-                }
+                destination[0] = 8;
+                BinaryPrimitives.WriteInt32LittleEndian(destination[1..], blob.Length);
+                blob.CopyTo(destination[5..]);
+                break;
 
             case string str:
                 {
                     int utf8Len = Encoding.UTF8.GetByteCount(str);
-                    int total = 5 + utf8Len;
-                    if (destination.Length < total) return -1;
                     destination[0] = 9;
                     BinaryPrimitives.WriteInt32LittleEndian(destination[1..], utf8Len);
                     Encoding.UTF8.GetBytes(str, destination[5..]);
-                    return total;
+                    break;
                 }
 
             default:
                 {
                     var text = key.ToString() ?? string.Empty;
                     int utf8Len = Encoding.UTF8.GetByteCount(text);
-                    int total = 5 + utf8Len;
-                    if (destination.Length < total) return -1;
                     destination[0] = 10;
                     BinaryPrimitives.WriteInt32LittleEndian(destination[1..], utf8Len);
                     Encoding.UTF8.GetBytes(text, destination[5..]);
-                    return total;
+                    break;
                 }
         }
     }
