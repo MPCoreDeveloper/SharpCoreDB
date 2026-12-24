@@ -239,7 +239,10 @@ internal sealed class PgCatalogModel
             string oid = Oid("proc", p.Name);
             string args = string.Join(", ", p.Parameters.Select(static x => $"{x.Name} {x.TypeName}"));
             string types = string.Join(" ", p.Parameters.Select(static x => TypeOid(x.TypeName).ToString(CultureInfo.InvariantCulture)));
-            m._defs["proc:" + oid] = $"CREATE PROCEDURE {QName(p.Name)}({args}) AS BEGIN {p.Body} END";
+            // Issue #901: pg_get_functiondef prints PostgreSQL's shape — CREATE OR REPLACE PROCEDURE with a
+            // dollar-quoted body — instead of the engine's own CREATE PROCEDURE … AS BEGIN … END spelling.
+            string pgArguments = string.Join(", ", p.Parameters.Select(static x => $"{x.Name.TrimStart('@')} {x.TypeName.ToLowerInvariant()}"));
+            m._defs["proc:" + oid] = $"CREATE OR REPLACE PROCEDURE {QName(p.Name)}({pgArguments}) LANGUAGE sql AS $procedure$ {p.Body} $procedure$";
             m._defs["procargs:" + oid] = args;
             // A procedure created in a schema is listed there under its bare name, as a table is (Place).
             procRows.Add(R(("oid", oid), ("proname", QualifiedName.Split(p.Name).LocalName), ("pronamespace", NamespaceOf(p.Name, namespaceOids)), ("proowner", OwnerOid),

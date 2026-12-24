@@ -122,6 +122,65 @@ public partial class SqlParser
         var argsText = sql[afterName..].Trim().TrimEnd(';');
         var argValues = ParseExecArguments(argsText);
 
+        RunProcedureBody(proc, argValues);
+    }
+
+    /// <summary>
+    /// Executes a <c>CALL name(arg, ...)</c> statement (issue #901): PostgreSQL's spelling for invoking a procedure.
+    /// The positional arguments map onto the declared parameters in declaration order, and the body runs through the
+    /// same path as <c>EXEC</c>.
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <param name="parts">The statement split on whitespace.</param>
+    private void ExecuteCallProcedure(string sql, string[] parts)
+    {
+        var text = sql.AsSpan();
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, "CALL", out int cursor)
+            || !TryReadDdlIdentifier(text, cursor, out var procName, out int afterName))
+        {
+            throw new ArgumentException("Procedure name is required for CALL");
+        }
+
+        StoredProcedureDefinition proc;
+        lock (_procedureLock)
+        {
+            if (!_procedures.TryGetValue(procName, out proc))
+                throw new InvalidOperationException($"Procedure '{procName}' not found");
+        }
+
+        var argValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var rest = sql[afterName..].Trim().TrimEnd(';');
+        if (rest.StartsWith('(') && rest.EndsWith(')'))
+        {
+            var argsText = rest[1..^1].Trim();
+            if (argsText.Length > 0)
+            {
+                var values = argsText.Split(',').Select(static argument => argument.Trim()).ToList();
+                if (values.Count > proc.Parameters.Count)
+                {
+                    throw new ArgumentException(
+                        $"CALL '{procName}' takes {proc.Parameters.Count} argument(s), got {values.Count}");
+                }
+
+                for (var i = 0; i < values.Count; i++)
+                {
+                    argValues[proc.Parameters[i].Name] = values[i];
+                }
+            }
+        }
+        else if (rest.Length > 0)
+        {
+            throw new ArgumentException("CALL arguments must be written in parentheses: CALL name(arg, ...)");
+        }
+
+        RunProcedureBody(proc, argValues);
+    }
+
+    /// <summary>Substitutes the argument values into the body and executes each of its statements.</summary>
+    /// <param name="proc">The procedure.</param>
+    /// <param name="argValues">The argument values, by parameter name.</param>
+    private void RunProcedureBody(StoredProcedureDefinition proc, Dictionary<string, string> argValues)
+    {
         // Substitute parameters into the body and execute each statement
         var body = proc.Body;
         foreach (var param in proc.Parameters)

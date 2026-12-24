@@ -101,8 +101,37 @@ public sealed class NpgsqlDeckSchemaObjectsTests
             ("schema", "public"));
 
         Assert.Equal(["public|bump|PROCEDURE", "sales|reset_notes|PROCEDURE"], tree);
-        Assert.Equal(["reset_notes()|CREATE PROCEDURE \"sales\".\"reset_notes\"() AS BEGIN UPDATE sales.orders SET note = 'none' END"], sales);
+        // Issue #901: pg_get_functiondef prints PostgreSQL's shape, not the engine's CREATE PROCEDURE … AS BEGIN … END.
+        Assert.Equal(
+            ["reset_notes()|CREATE OR REPLACE PROCEDURE \"sales\".\"reset_notes\"() LANGUAGE sql AS $procedure$ UPDATE sales.orders SET note = 'none' $procedure$"],
+            sales);
         Assert.Equal(["bump"], publicRoutines);
+    }
+
+    [Theory]
+    [InlineData(Directory)]
+    [InlineData(SingleFile)]
+    public async Task CallRunsAProcedure_AndAMaterializedViewsColumnsKeepTheirTypes(string mode)
+    {
+        await using var server = await DeckServer.StartAsync(mode);
+        await using var connection = await server.OpenAsync();
+        await ExecuteAsync(connection, "CREATE TABLE mv_base (id INTEGER, name TEXT, amount DECIMAL)");
+        await ExecuteAsync(connection, "INSERT INTO mv_base VALUES (1, 'one', 105), (2, 'two', 205)");
+        await ExecuteAsync(connection, "CREATE MATERIALIZED VIEW mv_totals AS SELECT id, name, amount FROM mv_base WHERE id > 0");
+        await ExecuteAsync(connection, "CREATE PROCEDURE rename_base @name TEXT BEGIN UPDATE mv_base SET name = 'x' END");
+
+        // Issue #901 (1): CALL is PostgreSQL's spelling for invoking a procedure over the wire; the positional
+        // argument maps onto the declared parameter.
+        await ExecuteAsync(connection, "CALL rename_base('gone')");
+        Assert.Equal(["1|x", "2|x"], await RowsAsync(connection, "SELECT id, name FROM mv_base ORDER BY id"));
+
+        // Issue #901 (3): a materialized view's columns keep the types of the columns they project.
+        var mv = await RowsAsync(connection,
+            "SELECT a.attname, format_type(a.atttypid, a.atttypmod) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE c.relname = 'mv_totals' ORDER BY a.attnum");
+        var baseTable = await RowsAsync(connection,
+            "SELECT a.attname, format_type(a.atttypid, a.atttypmod) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE c.relname = 'mv_base' ORDER BY a.attnum");
+        Assert.NotEmpty(mv);
+        Assert.Equal(baseTable, mv);
     }
 
     [Theory]

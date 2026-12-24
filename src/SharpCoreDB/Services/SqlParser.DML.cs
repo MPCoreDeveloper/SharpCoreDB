@@ -459,6 +459,11 @@ public partial class SqlParser
                 ExecuteExecProcedure(sql, parts);
                 break;
 
+            // Issue #901: PostgreSQL's CALL spelling for a procedure invocation — positional arguments in parentheses.
+            case ("CALL", _) when parts.Length > 1:
+                ExecuteCallProcedure(sql, parts);
+                break;
+
             // Phase 1.3: Views
             case (SqlConstants.CREATE, "VIEW") when parts.Length > 2:
                 ExecuteCreateView(sql, parts, wal);

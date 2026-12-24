@@ -27,6 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`CREATE INDEX … (col) USING <method>` after the column list went through an old substring check** (issue #900):
   the directory parser now reads the clause through `CreateIndexMethod` like the before-list spelling, so an
   unsupported method is refused with its name in either position.
+- **PostgreSQL wire: `CALL name(args)` was unsupported** (issue #901): the parser now runs a procedure through
+  PostgreSQL's spelling — the positional arguments map onto the declared parameters in declaration order — and
+  `pg_get_functiondef` prints PostgreSQL's `CREATE OR REPLACE PROCEDURE … LANGUAGE sql AS $procedure$ … $procedure$`
+  shape instead of the engine's own `CREATE PROCEDURE … AS BEGIN … END`. A materialized view's columns were verified
+  to keep their projected types in `pg_attribute`/`format_type` and are now pinned by a wire test.
+- **PostgreSQL wire: result-column schema typing now extends to joins and the known aggregates** (issue #902):
+  `SqlProjection.ResolveSchemaTypes` resolves `col`/`t.col` across every FROM source (INNER/LEFT/RIGHT/FULL/CROSS
+  JOIN and comma-joined tables, with or without aliases), expands `*`/`t.*` over them, leaves an ambiguous
+  unqualified column to the row values, and types `COUNT` as `Long` and `MIN`/`MAX` as their argument column's type.
 - **PostgreSQL wire: a result column's type came from its first row, not from the schema.** A `DECIMAL`, `DATETIME`
   or `ULID` column arrived as `text`; a `GUID` or `BLOB` column arrived as `text` when its first value was NULL; and
   there was no `numeric` encoder, so Npgsql could not read a `DECIMAL` as `decimal`. A column that is a plain column of
