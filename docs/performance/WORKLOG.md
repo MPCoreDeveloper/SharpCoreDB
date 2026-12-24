@@ -8114,4 +8114,12 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   earlier today.
 - Commit: release commit on `master`, pushed to `origin/master`; `ci.yml` packs on the push and `publish.yml`
   publishes the new versions to NuGet.org and the server image to GHCR.
+- Also produced for the owner (not part of the release content): a Christmas-themed LinkedIn promo for 2.3.17 —
+  the cover image `docs/performance/sharpcoredb-2.3.17-christmas-gift-2026-12-24.png` (1200x627, 693 KB; the
+  2400x1254 render sits beside its source). The cover was built as HTML/CSS in the SharpCoreDB palette (navy, the
+  logo's blue and green, gold ribbon) and rendered with headless Chrome: gift box + "Release gift v2.3.17 /
+  24 Dec 2026" tag, a tree behind it, snow, the five 2.3.17 highlights and the install command. The English post
+  text (main post 2,749 characters, a short variant and a first comment) is in the owner's workspace:
+  `C:\Users\Posse\AppData\Local\Cline\SharpCoreDB-2.3.17-christmas-linkedin.txt`; the HTML source is
+  `C:\Users\Posse\AppData\Local\Cline\render\sharpcoredb-2.3.17-christmas.html`.
 
