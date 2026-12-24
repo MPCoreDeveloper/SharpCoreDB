@@ -4,7 +4,7 @@ This package is part of SharpCoreDB, a high-performance embedded database for .N
 
 ## What's New in v2.3.17
 
-- **FluentMigrator alignment**: `AddSharpCoreDBFluentMigrator()` now defaults both generator and processor to SQLite-compatible mode.
+- **FluentMigrator**: `AddSharpCoreDBFluentMigrator()` keeps its SQLite-compatible generator/processor defaults and Dapper/health-check wiring (unchanged in 2.3.17).
 - Inherits the 2.3.17 engine improvements (schema-qualified names, sequences and identity/computed-column metadata, single-file storage durability fixes).
 - Zero breaking changes.
 
@@ -23,7 +23,7 @@ Dapper ORM integration and ASP.NET Core health check extensions for SharpCoreDB.
 
 ##  What's New in v2.3.17
 
--  **FluentMigrator alignment**: `AddSharpCoreDBFluentMigrator()` defaults generator and processor to SQLite-compatible mode
+-  **FluentMigrator**: `AddSharpCoreDBFluentMigrator()` keeps its SQLite-compatible generator/processor defaults (unchanged in 2.3.17)
 -  Inherits the v2.3.17 engine improvements (schema-qualified names, sequences, identity and computed-column metadata, single-file storage durability fixes)
 -  `Microsoft.Extensions.Logging.Abstractions` updated to 10.0.7
 -  Zero breaking changes
