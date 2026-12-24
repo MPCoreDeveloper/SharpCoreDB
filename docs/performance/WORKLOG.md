@@ -7995,3 +7995,10 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   TOOL_AUTHORS, the `docs/server`, `distributed` and `sync` README version lines, 9 `--version` snippets);
   ADMIN_TOOLING_GUIDE / CONFIGURATION_SCHEMA / SCDMS / CHANGELOG (Removed) updated for the WebAdmin removal;
   `quality/SONAR_AND_COVERAGE.md` gains the 2026-12-24 state; WORKLOG (this entry).
+- **CI Build-and-Test (ubuntu/macos) red → fixed** (`92c2bb76`): the third `S6667` logging site of the clean-up —
+  `BinaryProtocolHandler`'s startup-disconnect `LogInformation(ex, "… disconnected during startup")` — was still
+  attaching the exception, and `BinaryProtocolDisconnectTests` pins that no log entry carries a
+  `SocketException`/`IOException` (ubuntu/macos take the startup catch on a client abort; Windows took the other
+  path, which is why only those two jobs were red). Reverted like the other two sites. All checks on `92c2bb76`
+  are green again: Build and Test (ubuntu, windows, macos), Coverage, Server Compatibility Smoke, SonarCloud
+  Code Analysis (gate **OK**, 248 new-code findings, 0 bug/vuln).

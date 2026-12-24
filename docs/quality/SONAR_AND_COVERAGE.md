@@ -386,3 +386,10 @@ where the "parameter name" is a property name, PowerShell function complexity, t
 server integration 720/720, `Tests.Schema` 246/246, `Tests.Storage` 316/316, `DocumentationConsistencyTests`
 9/9.
 
+CI earlier that day: Build and Test on ubuntu and macos was red from `e6db8a14` on — a **third** `S6667` site
+(`BinaryProtocolHandler`'s startup-disconnect `LogInformation(ex, …)`) still attached the exception, and
+`BinaryProtocolDisconnectTests` pins that no log entry carries a `SocketException`/`IOException`; the Linux/macOS
+abort path takes that startup catch, Windows took the other path. Reverted in `92c2bb76`; all checks are green
+again on it (Build and Test ubuntu/windows/macos, Coverage, Server Compatibility Smoke, SonarCloud Code Analysis
+— gate **OK**, 248 open new-code findings, 0 bug/vuln).
+
