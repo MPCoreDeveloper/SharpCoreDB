@@ -517,6 +517,23 @@ public partial class Table
         return FixedWidthCodec.SerializeRow(row, ColumnTypes, layout, GetOverflowArena());
     }
 
+    /// <summary>
+    /// Serializes one dictionary row with the fixed-width codec using a layout and overflow arena the caller
+    /// hoisted to batch level. The batch encode loop calls this per row instead of
+    /// <see cref="SerializeRowFixedWidth(Dictionary{string, object})"/>, so <c>GetFixedWidthLayout</c> (with its
+    /// per-row profiler stamp) and the arena lookup run once per batch — the dictionary overload's per-row
+    /// overhead on the direct <c>InsertBatch</c> API (hefboom #4).
+    /// </summary>
+    private static byte[] SerializeRowFixedWidthHoisted(
+        Dictionary<string, object> row,
+        IReadOnlyList<string> columns,
+        IReadOnlyList<DataType> columnTypes,
+        FixedWidthRecordLayout layout,
+        IOverflowArena arena)
+    {
+        return FixedWidthCodec.SerializeRow(row, columns, columnTypes, layout, arena);
+    }
+
     /// <summary>Deserializes a fixed-width record into a row dictionary (variable values read from the overflow arena).</summary>
     private Dictionary<string, object> DeserializeRowFixedWidth(ReadOnlySpan<byte> data)
         => FixedWidthCodec.DeserializeRow(data, Columns, ColumnTypes, GetFixedWidthLayout(), GetOverflowArena());

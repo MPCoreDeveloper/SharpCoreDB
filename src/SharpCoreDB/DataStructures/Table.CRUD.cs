@@ -638,6 +638,36 @@ public partial class Table
         // and an extra copy per row. SerializeRowExact allocates the final array once.)
         long encodeStart = Diagnostics.WritePathProfiler.Stamp();
         var serializedRows = new List<byte[]>(rows.Count);
+
+        // Hefboom #4: fixed-width tables hoist the layout and overflow arena to batch level, so the per-row
+        // GetFixedWidthLayout stamp/lookup and the arena lookup of SerializeRowExact run once per batch.
+        if (_fixedWidthRecords)
+        {
+            var layout = GetFixedWidthLayout();
+            var arena = GetOverflowArena();
+
+            if (rows.Count > 10000)
+            {
+                // Parallel serialization for massive batches (WP13: exact-size allocation)
+                var parallelResults = new byte[rows.Count][];
+                System.Threading.Tasks.Parallel.For(0, rows.Count, i =>
+                {
+                    parallelResults[i] = SerializeRowFixedWidthHoisted(rows[i], this.Columns, this.ColumnTypes, layout, arena);
+                });
+
+                Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.Encode, encodeStart);
+                return (parallelResults.ToList(), rows);
+            }
+
+            // Sequential serialization for normal batches (<10k rows)
+            for (int i = 0; i < rows.Count; i++)
+            {
+                serializedRows.Add(SerializeRowFixedWidthHoisted(rows[i], this.Columns, this.ColumnTypes, layout, arena));
+            }
+
+            Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.Encode, encodeStart);
+            return (serializedRows, rows);
+        }
         
         if (rows.Count > 10000)
         {
