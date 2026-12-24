@@ -24,6 +24,44 @@
 
 ---
 
+## Server Mode: Scope and Direction
+
+**Server mode targets (A):** `SharpCoreDB.Server` hosts one or more databases for .NET applications that have
+outgrown a single process — a few services, modest write concurrency — with the security and operations story
+around them (TLS, RBAC, tenants, backups, metrics). It is **not** a drop-in for concurrent-write PostgreSQL
+workloads (B); the concurrency paragraph below says why.
+
+The shape is a deliberately **optional RDBMS**, Firebird-style: the same engine, the same database file and the
+same SQL, embedded in your process or served over the network — with SQL Server's operating furniture
+(`master`, `model`, `msdb`, `tempdb`, logins, roles, grants, backups). `Server:Databases` is a list: each hosted
+database is its own `DatabaseInstance` with its own engine and its own transaction gate, next to the system
+databases and the per-tenant databases a tenant gets provisioned with.
+
+**What that means for concurrency (read before choosing server mode):**
+
+- Writes serialize **per database**, not per server: two databases on one server write in parallel; two sessions
+  writing the same database do not.
+- Within one database there is one open storage transaction: the first write of a transaction takes
+  `DatabaseTransactionGate` and every other statement — reads included, transactional or not — waits for it to
+  commit or roll back (slice 1 of #564, `docs/server/PER_SESSION_TRANSACTION_ISOLATION.md`).
+- A per-session buffered overlay (#613, slice 2) shortens that window but still serializes commit. Truly parallel
+  write transactions (goal B) need a concurrent / MVCC storage engine and are a research item, not a release
+  target.
+- If your workload needs parallel writers inside one database today — an outbox, a job queue, shared-table
+  multi-tenancy — PostgreSQL is the right choice.
+
+**Tracked follow-ups from discussion [#907](https://github.com/MPCoreDeveloper/SharpCoreDB/discussions/907):**
+
+| Issue | Priority | What |
+|---|---|---|
+| [#912](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/912) | p2 | `NoticeResponse` when a row-locking clause (`FOR UPDATE`, `SKIP LOCKED`, …) is dropped |
+| [#913](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/913) | p2 | Published kill -9 / restart durability suite under concurrent writes |
+| [#914](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/914) | p3 | Advisory locks: `pg_advisory_xact_lock` / `pg_try_advisory_xact_lock` first, session-scoped later |
+| [#915](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/915) | p3 | `LISTEN` / `NOTIFY` — scoped design (same-server sessions, transactional delivery) |
+| [#916](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/916) | p3 | RLS policies through SQL (`CREATE POLICY`) — design: model, scope and migration story |
+
+---
+
 ## ✅ Already Shipped (≤ v1.9.6)
 
 
@@ -44,7 +82,8 @@
 ### Network Server
 - ✅ **gRPC over HTTPS** (HTTP/2 + HTTP/3) — primary protocol
 - ✅ **Binary TCP handler, REST API, WebSocket streaming** — secondary protocols
-- ✅ **Multi-database hosting + system databases** (`master`, `msdb`, `tempdb`)
+- ✅ **Multi-database hosting + system databases** (`master`, `model`, `msdb`, `tempdb`) — one `DatabaseInstance` and one transaction gate per hosted database
+- ✅ **PostgreSQL wire endpoint** — PostgreSQL-shaped catalog (`pg_class`, `pg_attribute`, `pg_index`, `pg_sequences`, `pg_get_functiondef`) and PostgreSQL dialect profile; `FOR UPDATE` / `SKIP LOCKED` are handled as a write (2.3.16–2.3.17)
 - ✅ **TLS 1.2+ enforced** — no plain HTTP endpoints
 - ✅ **JWT authentication + optional mTLS**
 - ✅ **RBAC** (Admin / Writer / Reader roles)
