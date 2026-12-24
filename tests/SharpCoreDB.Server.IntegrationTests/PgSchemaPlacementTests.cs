@@ -74,7 +74,7 @@ public sealed class PgSchemaPlacementTests : IDisposable
         var index = Assert.Single(Query(db, "SELECT schemaname, tablename, indexname, indexdef FROM pg_indexes WHERE indexname = 'idx_orders_amount'"));
         Assert.Equal("sales", index["schemaname"]);
         Assert.Equal("orders", index["tablename"]);
-        Assert.Contains("ON \"sales\".\"orders\"", Convert.ToString(index["indexdef"], CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.Contains("ON sales.orders USING btree (amount)", Convert.ToString(index["indexdef"], CultureInfo.InvariantCulture), StringComparison.Ordinal);
     }
 
     [Theory]

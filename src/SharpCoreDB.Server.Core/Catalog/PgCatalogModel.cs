@@ -126,6 +126,7 @@ internal sealed class PgCatalogModel
         foreach (var idx in indexes)
         {
             var indexRow = ClassRow(indexOids[idx.Table + "." + idx.Name], idx.Name, "i", idx.Columns.Count, false, false, false);
+            indexRow["relam"] = BtreeAmOid;
             indexRow[RelNamespaceColumn] = NamespaceOf(idx.Table, namespaceOids);
             classRows.Add(indexRow);
         }
@@ -188,7 +189,7 @@ internal sealed class PgCatalogModel
         foreach (var idx in indexes)
         {
             string oid = indexOids[idx.Table + "." + idx.Name];
-            string def = $"CREATE {(idx.Unique ? "UNIQUE " : "")}INDEX {Q(idx.Name)} ON {QName(idx.Table)} ({string.Join(", ", idx.Columns.Select(Q))})";
+            string def = IndexDef(idx);
             m._defs["idx:" + oid] = def;
             indexRows.Add(R(("indexrelid", oid), ("indrelid", tableOids[idx.Table]), ("indnatts", idx.Columns.Count),
                 ("indnkeyatts", idx.Columns.Count), ("indisunique", idx.Unique), ("indnullsnotdistinct", false),
@@ -518,6 +519,40 @@ internal sealed class PgCatalogModel
         "TIMESTAMPTZ" => 1184, "DATE" => 1082, "TIME" => 1083, "UUID" or "GUID" => 2950,
         "JSON" => 114, "JSONB" => 3802, _ => 25,
     };
+
+    /// <summary>The <c>pg_am</c> OID of btree, the access method every index is reported with.</summary>
+    private const string BtreeAmOid = "403";
+
+    /// <summary>
+    /// An index as <c>pg_get_indexdef</c> prints it: <c>CREATE [UNIQUE] INDEX name ON schema.table USING btree (cols)</c>,
+    /// the table always schema-qualified and each name quoted only when PostgreSQL would quote it. Every index is
+    /// reported as btree: the engine keeps its secondary indexes ordered, and a client that rebuilds the statement
+    /// reads the part from <c>USING</c> on.
+    /// </summary>
+    private static string IndexDef(Idx idx)
+    {
+        var (schema, table) = QualifiedName.Split(idx.Table);
+        return $"CREATE {(idx.Unique ? "UNIQUE " : "")}INDEX {QuoteIfNeeded(idx.Name)} ON {QuoteIfNeeded(schema)}.{QuoteIfNeeded(table)} USING btree ({string.Join(", ", idx.Columns.Select(QuoteIfNeeded))})";
+    }
+
+    private static readonly HashSet<string> ReservedWords = new(StringComparer.Ordinal)
+    {
+        "all", "analyse", "analyze", "and", "any", "array", "as", "asc", "both", "case", "cast", "check", "collate", "column",
+        "constraint", "create", "current_date", "current_time", "current_timestamp", "current_user", "default", "desc",
+        "distinct", "do", "else", "end", "except", "false", "fetch", "for", "foreign", "from", "grant", "group", "having",
+        "in", "initially", "intersect", "into", "leading", "limit", "localtime", "localtimestamp", "not", "null", "offset",
+        "on", "only", "or", "order", "placing", "primary", "references", "returning", "select", "session_user", "some",
+        "symmetric", "table", "then", "to", "trailing", "true", "union", "unique", "user", "using", "variadic", "when",
+        "where", "window", "with",
+    };
+
+    /// <summary>Quotes an identifier as PostgreSQL's <c>quote_ident</c> does: only when it is not a plain lower-case word or is reserved.</summary>
+    private static string QuoteIfNeeded(string name)
+    {
+        bool plain = name.Length > 0 && (name[0] is (>= 'a' and <= 'z') or '_')
+            && name.All(static c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_' or '$');
+        return plain && !ReservedWords.Contains(name) ? name : Q(name);
+    }
 
     private static string Q(string name) => "\"" + name.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
 

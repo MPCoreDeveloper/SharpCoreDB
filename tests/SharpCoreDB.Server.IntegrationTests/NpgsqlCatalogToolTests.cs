@@ -113,7 +113,7 @@ public sealed class NpgsqlCatalogToolTests : IAsyncLifetime
             "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname=@schema AND tablename=@table ORDER BY indexname",
             ("schema", "public"), ("table", "orders"));
 
-        Assert.Contains("ix_orders_customer|CREATE INDEX \"ix_orders_customer\" ON \"orders\" (\"customer_id\")", rows);
+        Assert.Contains("ix_orders_customer|CREATE INDEX ix_orders_customer ON public.orders USING btree (customer_id)", rows);
     }
 
     [Fact]

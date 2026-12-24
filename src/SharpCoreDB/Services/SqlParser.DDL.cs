@@ -964,6 +964,9 @@ public partial class SqlParser
             throw new InvalidOperationException($"Table {tableName} does not exist");
         }
 
+        // PostgreSQL's spelling puts the method before the column list: ON t USING btree (col).
+        CreateIndexMethod.TryRead(text, cursor, out var methodBeforeColumns, out cursor);
+
         // The column list in parentheses after the table name: the identifier of every top-level item, unquoted. A
         // quoted identifier (which may contain a ')' of its own) is skipped as one token while looking for the matching
         // closing parenthesis.
@@ -1021,10 +1024,15 @@ public partial class SqlParser
         // ✅ Determine index type (BTREE or HASH)
         // Default to HASH for backward compatibility, use BTREE if specified
         var indexType = IndexType.Hash; // Default
-        
+
+        if (methodBeforeColumns is not null)
+        {
+            indexType = CreateIndexMethod.ToKind(methodBeforeColumns) == PersistedIndexDto.BTreeKind ? IndexType.BTree : IndexType.Hash;
+        }
+
         // Check for USING clause after closing parenthesis
         var afterParenIndex = columnEnd + 1;
-        if (afterParenIndex < sql.Length)
+        if (methodBeforeColumns is null && afterParenIndex < sql.Length)
         {
             var remainingSQL = sql.Substring(afterParenIndex).Trim().ToUpperInvariant();
             if (remainingSQL.StartsWith("USING"))
