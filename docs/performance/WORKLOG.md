@@ -8002,3 +8002,17 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   path, which is why only those two jobs were red). Reverted like the other two sites. All checks on `92c2bb76`
   are green again: Build and Test (ubuntu, windows, macos), Coverage, Server Compatibility Smoke, SonarCloud
   Code Analysis (gate **OK**, 248 new-code findings, 0 bug/vuln).
+- **All local test suites run (~12.5k tests) and their 5 failures analysed and fixed**: the 17 xUnit suites plus
+  `Examples/EventSourcing/OrderManagement.Tests` (10/10) — Analytics 393, CQRS 99, EF Core 124, EventSourcing 90,
+  Functional.Dapper 3, Functional.EF 3, Functional.Linq2DB 99, Functional 98, Graph.Advanced 69, HybridSearch 20,
+  Identity 53, Projections 44, Provider.Sync 137, Search 272, VectorSearch 372, Server.Integration 720, engine
+  9964 (17 skipped) — green except 5. The 2 EF Core `GeneratedColumnSaveChangesTests` failures were a real
+  provider bug: `FormatSqlValue` formatted with the current culture, so `nl-NL` sent `2,5` into the VALUES tuple
+  (`Column count mismatch ... produced 4 values but 3 can be consumed`); both `FormatSqlValue`s now format
+  `IFormattable` values invariantly → EF Core 124/124, Functional.EF 3/3. The 3 engine failures
+  (`Database_Index_Lookup_FasterThanScan`, `HashIndex_MultipleQueries_ConsistentPerformance` x2) were Debug-only
+  timing guards: in Release the whole `HashIndexPerformanceTests` class passes in 7.6 s and the lookup test in
+  2.7 s, and CI runs Release with `Category!=Performance`. Fixes: warm-up before the two timed 100-query loops
+  (cold first loop 2862 ms vs 506 ms warm tripped the 5x ratio guard) and a Debug-scaled budget (12 000 ms) in
+  `HashIndex_MultipleQueries_ConsistentPerformance`, keeping 1200 ms in Release (Debug per-row diagnostics:
+  50 queries ~7-8 s). Both classes re-verified in Debug and Release; engine suite re-run confirms the result.

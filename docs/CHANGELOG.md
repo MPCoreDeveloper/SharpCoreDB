@@ -21,6 +21,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **EF Core provider: a query built on a decimal-comma machine sent `2,5` where SQL wanted `2.5`.** Both
+  `SharpCoreDBDatabaseProvider.FormatSqlValue` and `SharpCoreDBRelationalDatabase.FormatSqlValue` formatted a
+  value with the current culture's `ToString()`, so on an `nl-NL` machine `GeneratedColumnSaveChangesTests`
+  (`SaveChanges_OnATableWithComputedColumns_LeavesThemToTheDatabase`) failed with `Column count mismatch in
+  INSERT INTO 'GenItems': VALUES tuple 0 produced 4 values but 3 can be consumed` (the comma split the VALUES
+  tuple). They now format `IFormattable` values with `CultureInfo.InvariantCulture`; the EF Core suite is
+  124/124 on `nl-NL` (was 122/124).
+- **Two timing tests were made stable in Debug builds** (both passed in Release, like CI):
+  `DatabaseTests.Database_Index_Lookup_FasterThanScan` now warms up before it times its two 100-query loops
+  (the cold first loop measured 2862 ms against 506 ms for the warm second loop and tripped the 5x ratio guard),
+  and `HashIndexPerformanceTests.HashIndex_MultipleQueries_ConsistentPerformance` keeps its 1200 ms budget in
+  Release and uses a 12 000 ms budget in Debug, where the engine's per-row diagnostics dominate the wall clock
+  (50 queries ~7-8 s in Debug versus the whole class 7.6 s in Release). Both pass in Debug and Release.
 - **The new-code SonarCloud backlog was burnt down 660 → 248 findings and the quality gate is green again.**
   The mechanical clean-up across 122 files (`S1192` string constants, `S3267` LINQ loops, `S127` loop
   rewrites, `S3358` nested ternaries and the small rules — `e6db8a14`) and the 11 `S1751` findings its

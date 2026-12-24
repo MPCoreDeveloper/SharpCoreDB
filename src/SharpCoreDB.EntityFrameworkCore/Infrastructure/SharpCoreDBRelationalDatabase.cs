@@ -200,6 +200,8 @@ public class SharpCoreDBRelationalDatabase : RelationalDatabase
         string s => $"'{s.Replace("'", "''")}'",
         DateTime dt => $"'{dt:O}'",
         Guid g => $"'{g}'",
-        _ => value.ToString()
+        _ => value is IFormattable formattable
+            ? formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture)
+            : value.ToString()
     };
 }

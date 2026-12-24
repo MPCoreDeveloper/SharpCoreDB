@@ -142,6 +142,15 @@ public class DatabaseTests : IDisposable
             db.ExecuteSQL("INSERT INTO indexed_table VALUES (@0, @1, @2)", new Dictionary<string, object?> { { "0", i }, { "1", $"cat_{i % 10}" }, { "2", i * 10 } });
         }
 
+        // Warm-up: the first executions of a SQL shape pay tier-0 JIT and the first page reads, so the
+        // first timed loop measured 2862 ms against 506 ms for the already-warm second loop in a Debug
+        // run and tripped the ratio guard (measured 2026-12-24). Discarded before either side is timed,
+        // the same way HashIndexPerformanceTests warms up before its timed rounds.
+        for (int i = 0; i < 20; i++)
+        {
+            db.ExecuteSQL("SELECT * FROM indexed_table WHERE category = 'cat_5'");
+        }
+
         // Act - Measure indexed query performance (multiple queries for better timing)
         var sw = Stopwatch.StartNew();
         for (int i = 0; i < 100; i++)
