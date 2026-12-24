@@ -395,26 +395,38 @@ internal static class SqlForeignKeyEnforcement
                 continue;
             }
 
-            var parent = FindTable(tables, foreignKey.ReferencedTable);
-            if (parent is null)
+            if (FindTable(tables, foreignKey.ReferencedTable) is { } parent)
+            {
+                ValidateUpdatedRows(table, parent, foreignKey, whereClause, assignments, defaultOf);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Refuses the update when a row it changes would reference a parent key that does not exist: the row's key after
+    /// the update is the assigned columns' new values and the others' current ones; a key with a NULL part is not
+    /// checked.
+    /// </summary>
+    private static void ValidateUpdatedRows(
+        ITable table,
+        ITable parent,
+        ForeignKeyConstraint foreignKey,
+        string? whereClause,
+        List<(string Column, string Expression)> assignments,
+        Func<string, Dictionary<string, object>, object>? defaultOf)
+    {
+        foreach (var row in SelectRows(table, whereClause))
+        {
+            var values = NewKey(foreignKey.KeyColumns, assignments, row, defaultOf);
+            if (Array.Exists(values, value => value is null or DBNull))
             {
                 continue;
             }
 
-            foreach (var row in SelectRows(table, whereClause))
+            var referenced = ReferencedColumns(table, parent, foreignKey);
+            if (parent.Select(KeyWhere(referenced, values)).Count == 0)
             {
-                // The row's key after the update: the assigned columns' new values and the others' current ones.
-                var values = NewKey(foreignKey.KeyColumns, assignments, row, defaultOf);
-                if (Array.Exists(values, value => value is null or DBNull))
-                {
-                    continue;
-                }
-
-                var referenced = ReferencedColumns(table, parent, foreignKey);
-                if (parent.Select(KeyWhere(referenced, values)).Count == 0)
-                {
-                    throw Violation(table, foreignKey, referenced, values);
-                }
+                throw Violation(table, foreignKey, referenced, values);
             }
         }
     }
