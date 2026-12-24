@@ -1024,8 +1024,9 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             return data is null ? null : new MemoryStream(data);
         }
 
-        // Create a sub-stream view of the block
-        return new BlockStream(_fileStream, entry.Offset, entry.Length, FileAccess.Read);
+        // Create a sub-stream view of the block. Issue #905: the stream moves the shared FileStream's position on
+        // every read, so it takes the same lock as every other file-stream user.
+        return new BlockStream(_fileStream, entry.Offset, entry.Length, FileAccess.Read, onClosed: null, _writeBatchLock);
     }
 
     /// <inheritdoc/>
@@ -1153,11 +1154,14 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 Length = length,
                 Flags = (uint)BlockFlags.Dirty
             };
-            _blockRegistry.AddOrUpdateBlock(blockName, newEntry);
+            // Register as pending (issue #906): the raw stream writes its bytes next, and the close callback
+            // commits the entry (RecordStoredChecksum → AddOrUpdateBlock) before any snapshot may persist it.
+            _blockRegistry.AddPendingBlock(blockName, newEntry);
         }
 
         // The stream writes raw bytes, so the block's checksum is recorded when the stream is closed.
-        return new BlockStream(_fileStream, offset, length, FileAccess.Write, () => RecordStoredChecksum(blockName));
+        // Issue #905: the stream takes the same write lock as every other file-stream user.
+        return new BlockStream(_fileStream, offset, length, FileAccess.Write, () => RecordStoredChecksum(blockName), _writeBatchLock);
     }
 
     /// <summary>
@@ -1375,8 +1379,10 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             // ✅ Phase 3.2: Update metadata cache for fast reads
             _metadataCache.Add(blockName, writeOp.Entry);
             
-            // ✅ Update registry immediately (for visibility, actual flush is batched)
-            _blockRegistry.AddOrUpdateBlock(blockName, writeOp.Entry);
+            // Issue #906: visible to readers immediately, but only as a PENDING entry — a registry snapshot keeps
+            // serializing the block's last committed entry until the write worker has put the bytes on disk
+            // (WriteBatchToDiskCoreLocked commits the entry after the physical write).
+            _blockRegistry.AddPendingBlock(blockName, writeOp.Entry);
         }
         finally
         {
@@ -1452,9 +1458,11 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 _fileStream.Position = (long)absoluteOffset;
                 _fileStream.Write(data.Span);
 
+                // Issue #899: the delta is written as raw bytes, so the Compressed flag must go with it — left set,
+                // the next read would try to decompress plain bytes.
                 RecordStoredChecksumLocked(blockName, entry with
                 {
-                    Flags = entry.Flags | (uint)BlockFlags.Dirty
+                    Flags = (entry.Flags & ~(uint)BlockFlags.Compressed) | (uint)BlockFlags.Dirty
                 });
             }
             
@@ -1572,12 +1580,13 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             // ✅ Flush file stream to ensure data is written (Phase 1 fix for encryption)
             await _fileStream.FlushAsync(cancellationToken).ConfigureAwait(false);
             
-            // ✅ Mark block as dirty and record the checksum of the block as it now stands
+            // ✅ Mark block as dirty and record the checksum of the block as it now stands. Issue #899: the raw
+            // dirty ranges replace stored bytes, so the Compressed flag is cleared with them.
             lock (_writeBatchLock)
             {
                 RecordStoredChecksumLocked(blockName, entry with
                 {
-                    Flags = entry.Flags | (uint)BlockFlags.Dirty
+                    Flags = (entry.Flags & ~(uint)BlockFlags.Compressed) | (uint)BlockFlags.Dirty
                 });
             }
 
@@ -3035,7 +3044,8 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 if (_blockRegistry.TryGetBlock(blockName, out var entry))
                 {
                     // Check if block is fragmented (not at optimal position)
-                    var optimalPage = _freeSpaceManager.AllocatePages((int)((entry.Length + (ulong)_header.PageSize - 1) / (ulong)_header.PageSize));
+                    var pageCount = (int)((entry.Length + (ulong)_header.PageSize - 1) / (ulong)_header.PageSize);
+                    var optimalPage = _freeSpaceManager.AllocatePages(pageCount);
                     
                     if (optimalPage < entry.Offset && optimalPage != entry.Offset)
                     {
@@ -3052,8 +3062,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                         }
                         
                         // Free old location
-                        var oldPages = (int)((entry.Length + (ulong)_header.PageSize - 1) / (ulong)_header.PageSize);
-                        _freeSpaceManager.FreePages(entry.Offset, oldPages);
+                        _freeSpaceManager.FreePages(entry.Offset, pageCount);
                         
                         // Update registry
                         var newEntry = entry with { Offset = optimalPage, Flags = entry.Flags & ~(uint)BlockFlags.Dirty };
@@ -3062,6 +3071,12 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                         
                         blocksMoved++;
                         bytesReclaimed += (long)entry.Length;
+                    }
+                    else if (optimalPage != entry.Offset)
+                    {
+                        // Issue #904: nothing moved, so hand the allocation straight back — an incremental vacuum
+                        // that moves nothing used to leak one allocation per run.
+                        _freeSpaceManager.FreePages(optimalPage, pageCount);
                     }
                 }
 
@@ -3352,10 +3367,60 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         {
             if (_blockRegistry.TryGetBlock(blockName, out var entry))
             {
-                RecordStoredChecksumLocked(blockName, entry);
+                // Issue #899: the stream wrote raw bytes over the block, so the Compressed flag goes with the
+                // recorded checksum — left set, the next read would try to decompress plain bytes.
+                RecordStoredChecksumLocked(blockName, entry with
+                {
+                    Flags = (entry.Flags & ~(uint)BlockFlags.Compressed) | (uint)BlockFlags.Dirty
+                });
                 Volatile.Write(ref _hasPendingWrites, 1);
             }
         }
+    }
+
+    /// <summary>
+    /// Gets the lock that serializes the write queue's data writes and registry commits; the block registry's
+    /// snapshot takes it too, so a persisted snapshot can never contain an entry whose bytes are still queued
+    /// (issue #906).
+    /// </summary>
+    internal Lock WriteBatchLock => _writeBatchLock;
+
+    /// <summary>
+    /// Reads a block's bytes exactly as they are stored — encrypted and/or compressed, which is what the block
+    /// registry's SHA-256 checksum describes (issue #903). Unlike <see cref="ReadBlockAsync"/> this does not decrypt
+    /// or decompress, so a checksum validation compares the checksum with the bytes it was defined over.
+    /// </summary>
+    /// <param name="blockName">The block name.</param>
+    /// <returns>The stored bytes, or <see langword="null"/> when the block does not exist.</returns>
+    internal byte[]? ReadStoredBlockBytes(string blockName)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        // A queued write of this block has its entry in the registry but not its bytes on disk yet; drain first so
+        // the checksum is computed over the bytes that were written, not over the previous version or zeros.
+        if (Volatile.Read(ref _hasPendingWrites) != 0)
+        {
+            FlushPendingWritesAsync(CancellationToken.None, flushToDisk: false).GetAwaiter().GetResult();
+        }
+
+        if (!_blockRegistry.TryGetBlock(blockName, out var entry))
+        {
+            return null;
+        }
+
+        var buffer = new byte[checked((int)entry.Length)];
+        if (buffer.Length == 0)
+        {
+            return buffer;
+        }
+
+        lock (_writeBatchLock)
+        {
+            _fileStream.Position = (long)entry.Offset;
+            _fileStream.ReadExactly(buffer);
+        }
+
+        return buffer;
     }
 
     /// <summary>
@@ -3858,16 +3923,24 @@ internal sealed class BlockStream : Stream
     private readonly long _length;
     private readonly FileAccess _access;
     private readonly Action? _onClosed;
+    private readonly Lock? _sync;
     private long _position;
     private bool _closed;
 
-    public BlockStream(FileStream baseStream, ulong startOffset, ulong length, FileAccess access, Action? onClosed = null)
+    public BlockStream(
+        FileStream baseStream,
+        ulong startOffset,
+        ulong length,
+        FileAccess access,
+        Action? onClosed = null,
+        Lock? sync = null)
     {
         _baseStream = baseStream;
         _startOffset = (long)startOffset;
         _length = (long)length;
         _access = access;
         _onClosed = onClosed;
+        _sync = sync;
         _position = 0;
     }
 
@@ -3893,15 +3966,43 @@ internal sealed class BlockStream : Stream
         set => _position = Math.Max(0, Math.Min(value, _length));
     }
 
-    public override void Flush() => _baseStream.Flush();
+    public override void Flush()
+    {
+        if (_sync is not null)
+        {
+            lock (_sync)
+            {
+                _baseStream.Flush();
+            }
+
+            return;
+        }
+
+        _baseStream.Flush();
+    }
 
     public override int Read(byte[] buffer, int offset, int count)
     {
         var remaining = _length - _position;
         var toRead = (int)Math.Min(count, remaining);
 
-        _baseStream.Position = _startOffset + _position;
-        var bytesRead = _baseStream.Read(buffer, offset, toRead);
+        // Issue #905: the base stream's position is shared, so the move + read takes the same lock every other
+        // file-stream user takes; a concurrent write can no longer interleave into this read's range.
+        int bytesRead;
+        if (_sync is not null)
+        {
+            lock (_sync)
+            {
+                _baseStream.Position = _startOffset + _position;
+                bytesRead = _baseStream.Read(buffer, offset, toRead);
+            }
+        }
+        else
+        {
+            _baseStream.Position = _startOffset + _position;
+            bytesRead = _baseStream.Read(buffer, offset, toRead);
+        }
+
         _position += bytesRead;
 
         return bytesRead;
@@ -3914,8 +4015,22 @@ internal sealed class BlockStream : Stream
             throw new InvalidOperationException("Write exceeds block boundary");
         }
 
-        _baseStream.Position = _startOffset + _position;
-        _baseStream.Write(buffer, offset, count);
+        // Issue #905: the stream's writes take the write-batch lock, so a concurrent writer can no longer
+        // interleave into — or move the stream position across — this stream's byte range.
+        if (_sync is not null)
+        {
+            lock (_sync)
+            {
+                _baseStream.Position = _startOffset + _position;
+                _baseStream.Write(buffer, offset, count);
+            }
+        }
+        else
+        {
+            _baseStream.Position = _startOffset + _position;
+            _baseStream.Write(buffer, offset, count);
+        }
+
         _position += count;
     }
 

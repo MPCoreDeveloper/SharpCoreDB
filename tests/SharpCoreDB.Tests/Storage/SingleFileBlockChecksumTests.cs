@@ -326,6 +326,242 @@ public sealed class SingleFileBlockChecksumTests : IDisposable
     }
 
     // ========================================
+    // Issue #899: raw writes clear the Compressed flag
+    // ========================================
+
+    [Fact]
+    public async Task UpdateBlockAsync_OnCompressedBlock_ClearsCompressedFlag_AndReadDoesNotDecompressRawBytes()
+    {
+        var path = NewPath("delta-compressed");
+        var options = CreateOptions(false, BlockCompressionMode.Brotli);
+        var data = RepeatablePayload(9000);
+
+        using (var provider = SingleFileStorageProvider.Open(path, options))
+        {
+            await provider.WriteBlockAsync("cmp", data);
+            await provider.ForceFlushAsync();
+            var stored = provider.GetBlockMetadata("cmp")!;
+            Assert.True(stored.Size < data.Length, $"payload should compress (stored {stored.Size} of {data.Length})");
+            Assert.Equal(data, await provider.ReadBlockAsync("cmp"));
+
+            // A delta write stores raw bytes; before the fix the Compressed flag stayed set and the next read tried
+            // to Brotli-decompress them.
+            var patch = Encoding.UTF8.GetBytes("PATCH");
+            await provider.UpdateBlockAsync("cmp", 8, patch);
+
+            var read = await provider.ReadBlockAsync("cmp");
+            Assert.NotNull(read);
+            Assert.Equal(patch, read!.AsSpan(8, patch.Length).ToArray());
+
+            await provider.ForceFlushAsync();
+        }
+
+        using (var provider = SingleFileStorageProvider.Open(path, options))
+        {
+            var read = await provider.ReadBlockAsync("cmp");
+            Assert.NotNull(read);
+            Assert.Equal(Encoding.UTF8.GetBytes("PATCH"), read!.AsSpan(8, 5).ToArray());
+        }
+    }
+
+    [Fact]
+    public async Task GetWriteStream_RawOverwrite_OnCompressedBlock_ClearsCompressedFlag_AndReadsRawBytes()
+    {
+        var path = NewPath("stream-compressed");
+        var options = CreateOptions(false, BlockCompressionMode.Brotli);
+        var data = RepeatablePayload(9000);
+
+        using (var provider = SingleFileStorageProvider.Open(path, options))
+        {
+            await provider.WriteBlockAsync("cmp", data);
+            await provider.ForceFlushAsync();
+            var stored = provider.GetBlockMetadata("cmp")!;
+            Assert.True(stored.Size < data.Length, "payload should compress");
+
+            // The stream overwrites the stored (compressed) bytes with raw bytes of exactly the stored length.
+            var replacement = Payload("RAW-STREAM", (int)stored.Size);
+            using (var stream = provider.GetWriteStream("cmp"))
+            {
+                stream.Write(replacement, 0, replacement.Length);
+            }
+
+            Assert.Equal(replacement, await provider.ReadBlockAsync("cmp"));
+            await provider.ForceFlushAsync();
+        }
+
+        using (var provider = SingleFileStorageProvider.Open(path, options))
+        {
+            var stored = provider.GetBlockMetadata("cmp")!;
+            Assert.Equal(stored.Size, (long)stored.Size);
+            var read = await provider.ReadBlockAsync("cmp");
+            Assert.NotNull(read);
+            Assert.Equal("RAW-STREAM", Encoding.UTF8.GetString(read!, 0, 10));
+        }
+    }
+
+    // ========================================
+    // Issue #903: checksum validation hashes the stored bytes
+    // ========================================
+
+    [Theory]
+    [InlineData(true, BlockCompressionMode.None)]
+    [InlineData(true, BlockCompressionMode.Brotli)]
+    [InlineData(false, BlockCompressionMode.Brotli)]
+    public async Task CorruptionDetector_EncryptedOrCompressedBlocks_ReportsNoChecksumMismatch(
+        bool encrypted, BlockCompressionMode compression)
+    {
+        var path = NewPath("detector");
+        var options = CreateOptions(encrypted, compression);
+        using var provider = SingleFileStorageProvider.Open(path, options);
+        await provider.WriteBlockAsync("secret", RepeatablePayload(6000));
+        await provider.ForceFlushAsync();
+
+        using var detector = new CorruptionDetector(provider, ValidationMode.Standard);
+        var report = await detector.ValidateAsync();
+
+        // The registry checksum covers the stored (encrypted/compressed) bytes; the detector used to hash the
+        // decrypted block instead and reported a healthy encrypted block as corrupt.
+        Assert.False(report.IsCorrupted);
+        Assert.DoesNotContain(report.Issues, static i => i.Type == IssueType.ChecksumMismatch);
+    }
+
+    // ========================================
+    // Issue #904: a no-op incremental vacuum returns its allocation
+    // ========================================
+
+    [Fact]
+    public async Task VacuumIncremental_RepeatedNoOpRuns_DoNotLeakFreePages()
+    {
+        var path = NewPath("vacuum-noop");
+        using var provider = SingleFileStorageProvider.Open(path, CreateOptions(false, BlockCompressionMode.None));
+        await provider.WriteBlockAsync("b", Payload("b", 3000));
+        await provider.ForceFlushAsync();
+
+        var warmup = await provider.VacuumAsync(VacuumMode.Incremental);
+        Assert.True(warmup.Success, warmup.ErrorMessage);
+        var before = provider.GetStatistics();
+
+        for (var round = 0; round < 5; round++)
+        {
+            // Dirty the block again (the incremental vacuum only inspects dirty blocks); it already sits at the
+            // earliest free position, so no run can move it — each one used to leak the page it allocated.
+            await provider.UpdateBlockAsync("b", 0, new byte[] { (byte)('A' + round) });
+            var result = await provider.VacuumAsync(VacuumMode.Incremental);
+            Assert.True(result.Success, result.ErrorMessage);
+        }
+
+        var after = provider.GetStatistics();
+        Assert.Equal(before.FreePages, after.FreePages);
+        Assert.Equal(before.PageCount, after.PageCount);
+    }
+
+    // ========================================
+    // Issue #905: a read stream takes the write-batch lock
+    // ========================================
+
+    [Fact]
+    public async Task GetReadStream_WhileDeltaWritesRun_ReadsExactlyItsBlock()
+    {
+        var path = NewPath("stream-lock");
+        using var provider = SingleFileStorageProvider.Open(path, CreateOptions(false, BlockCompressionMode.None));
+        var content = Payload("read-target", 2000);
+        await provider.WriteBlockAsync("target", content);
+        await provider.WriteBlockAsync("noise", Payload("noise", 4000));
+        await provider.ForceFlushAsync();
+
+        using var done = new CancellationTokenSource();
+        var writer = Task.Run(async () =>
+        {
+            try
+            {
+                for (var i = 0; i < 400; i++)
+                {
+                    await provider.UpdateBlockAsync("noise", i % 3000, new byte[] { (byte)i });
+                }
+            }
+            finally
+            {
+                done.Cancel();
+            }
+        });
+
+        var reads = 0;
+        using (var stream = provider.GetReadStream("target")!)
+        {
+            while (true)
+            {
+                stream.Position = 0;
+                var buffer = new byte[content.Length];
+                var offset = 0;
+                while (offset < buffer.Length)
+                {
+                    var n = stream.Read(buffer, offset, buffer.Length - offset);
+                    if (n == 0)
+                    {
+                        break;
+                    }
+
+                    offset += n;
+                }
+
+                // The stream moves the shared FileStream position and reads its range; without the lock a delta
+                // write can interleave into that range and the read returns foreign bytes.
+                Assert.Equal(content, buffer);
+                reads++;
+                if (done.IsCancellationRequested)
+                {
+                    break;
+                }
+            }
+        }
+
+        await writer;
+        Assert.True(reads > 0);
+    }
+
+    // ========================================
+    // Issue #906: a registry snapshot never persists a block whose bytes are still queued
+    // ========================================
+
+    [Fact]
+    public async Task RegistrySnapshot_SkipsQueuedBlocksUntilTheWorkerCommitsThem()
+    {
+        var path = NewPath("registry-pending");
+        using var provider = SingleFileStorageProvider.Open(path, CreateOptions(false, BlockCompressionMode.None));
+        using var registry = new BlockRegistry(provider);
+
+        var committed = BlockEntry.WithName("committed", new BlockEntry
+        {
+            BlockType = (uint)SharpCoreDB.Storage.Scdb.BlockType.TableData,
+            Offset = 16384,
+            Length = 128
+        });
+        var pending = BlockEntry.WithName("pending", new BlockEntry
+        {
+            BlockType = (uint)SharpCoreDB.Storage.Scdb.BlockType.TableData,
+            Offset = 32768,
+            Length = 256
+        });
+
+        registry.AddOrUpdateBlock("committed", committed);
+        registry.AddPendingBlock("pending", pending);
+        Assert.True(registry.TryGetBlock("pending", out _)); // visible in memory at once
+
+        await registry.FlushAsync();
+        registry.Reload(provider.RootRegistryOffset, provider.RootRegistryLength);
+
+        Assert.True(registry.TryGetBlock("committed", out _));
+        Assert.False(registry.TryGetBlock("pending", out _)); // queued bytes are not persisted
+
+        // The worker's commit (bytes on disk) makes the entry snapshot-able.
+        registry.AddOrUpdateBlock("pending", pending);
+        await registry.FlushAsync();
+        registry.Reload(provider.RootRegistryOffset, provider.RootRegistryLength);
+
+        Assert.True(registry.TryGetBlock("pending", out _));
+    }
+
+    // ========================================
     // Helpers
     // ========================================
 
@@ -363,6 +599,21 @@ public sealed class SingleFileBlockChecksumTests : IDisposable
         for (var i = 0; i < length; i++)
         {
             bytes[i] = i < seed.Length ? seed[i] : (byte)('a' + ((i * 31 + label.Length) % 26));
+        }
+
+        return bytes;
+    }
+
+    /// <summary>A payload of one repeated 64-byte pseudo-random block: compressible, yet large enough compressed to
+    /// take a small raw delta.</summary>
+    private static byte[] RepeatablePayload(int length)
+    {
+        var seed = new byte[64];
+        new Random(42).NextBytes(seed);
+        var bytes = new byte[length];
+        for (var i = 0; i < length; i++)
+        {
+            bytes[i] = seed[i % seed.Length];
         }
 
         return bytes;

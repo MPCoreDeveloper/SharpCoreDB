@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Single-file storage: a crash could leave the block registry pointing at bytes that were never written** (issue
+  #906). `WriteBlockAsync` registered the block in the registry when it queued the write, while the write-behind
+  worker persisted the bytes later — the registry's timer flush could snapshot the entry first. A queued write now
+  registers as *pending* (visible to readers immediately) and only the worker's commit — after the bytes reached the
+  file — makes it snapshot-able; the registry snapshot also shares the write-batch lock with the commit path.
+- **`GetWriteStream`'s raw stream wrote without the storage lock** (issue #905): `BlockStream` now takes the same
+  write-batch lock as every other user of the shared file stream, so a concurrent write can no longer interleave
+  into the stream's range.
+- **An incremental VACUUM that moved nothing leaked the page it allocated** (issue #904): the unused allocation is
+  returned to the free space map, so repeated no-op vacuums no longer shrink the free-page count.
+- **`CorruptionDetector` reported healthy encrypted or compressed blocks as corrupt** (issue #903): it hashed the
+  decrypted/decompressed block and compared that to the registry checksum, which covers the stored bytes. It now
+  hashes the stored bytes, as the checksum was defined.
+- **A delta or raw stream write on a compressed block kept the Compressed flag** (issue #899): the next read then
+  tried to decompress the raw bytes. Both paths now clear the flag when they record the stored checksum.
+- **`CREATE INDEX … (col) USING <method>` after the column list went through an old substring check** (issue #900):
+  the directory parser now reads the clause through `CreateIndexMethod` like the before-list spelling, so an
+  unsupported method is refused with its name in either position.
 - **PostgreSQL wire: a result column's type came from its first row, not from the schema.** A `DECIMAL`, `DATETIME`
   or `ULID` column arrived as `text`; a `GUID` or `BLOB` column arrived as `text` when its first value was NULL; and
   there was no `numeric` encoder, so Npgsql could not read a `DECIMAL` as `decimal`. A column that is a plain column of

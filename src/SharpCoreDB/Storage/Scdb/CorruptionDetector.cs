@@ -269,7 +269,7 @@ public sealed class CorruptionDetector : IDisposable
         };
     }
 
-    private async Task<ChecksumValidationResult> ValidateChecksumsAsync(CancellationToken cancellationToken)
+    private Task<ChecksumValidationResult> ValidateChecksumsAsync(CancellationToken cancellationToken)
     {
         var issues = new List<CorruptionIssue>();
 
@@ -288,7 +288,10 @@ public sealed class CorruptionDetector : IDisposable
             {
                 try
                 {
-                    var data = await _provider.ReadBlockAsync(blockName, cancellationToken);
+                    // Issue #903: the registry checksum covers the STORED bytes (encrypted and/or compressed).
+                    // ReadBlockAsync decrypts and decompresses, so hashing its result compared a plaintext hash
+                    // with a ciphertext checksum — a healthy encrypted block was reported corrupt.
+                    var data = _provider.ReadStoredBlockBytes(blockName);
                     if (data != null)
                     {
                         var computedChecksum = SHA256.HashData(data);
@@ -317,7 +320,7 @@ public sealed class CorruptionDetector : IDisposable
             }
         }
 
-        return new ChecksumValidationResult { Issues = issues };
+        return Task.FromResult(new ChecksumValidationResult { Issues = issues });
     }
 
     private async Task<VerificationResult> ReVerifyAllDataAsync(CancellationToken cancellationToken)

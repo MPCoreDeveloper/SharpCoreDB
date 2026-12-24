@@ -31,6 +31,10 @@ internal sealed class BlockRegistry : IDisposable
     private ulong _registryOffset;
     private ulong _registryLength;
     private readonly ConcurrentDictionary<string, BlockEntry> _blocks;
+    // Issue #906: the last committed (bytes-on-disk) state per block. The live map above also carries pending
+    // entries — a block write is visible to readers the moment it is queued — while a registry snapshot must only
+    // ever persist entries whose bytes have reached the file.
+    private readonly ConcurrentDictionary<string, BlockEntry> _committed;
     private readonly Lock _registryLock = new();
 
     // ✅ Issue #345: serializes the whole registry flush (snapshot + write) so a stale snapshot
@@ -63,6 +67,7 @@ internal sealed class BlockRegistry : IDisposable
         _registryOffset = provider.RootRegistryOffset;
         _registryLength = provider.RootRegistryLength;
         _blocks = new ConcurrentDictionary<string, BlockEntry>(StringComparer.Ordinal);
+        _committed = new ConcurrentDictionary<string, BlockEntry>(StringComparer.Ordinal);
         
         // ✅ C# 15: Start periodic flush task
         _flushTimer = new PeriodicTimer(TimeSpan.FromMilliseconds(FLUSH_INTERVAL_MS));
@@ -111,12 +116,26 @@ internal sealed class BlockRegistry : IDisposable
     }
 
     /// <summary>
+    /// Registers a block whose bytes are queued for the write-behind worker but not yet on disk (issue #906).
+    /// The entry is visible to every reader immediately (<see cref="TryGetBlock"/>, enumeration, count), while a
+    /// registry snapshot keeps serializing the block's last committed entry (or omits it when the block was never
+    /// committed) — so a crash can never reopen with a registry that points at unwritten bytes.
+    /// </summary>
+    /// <param name="blockName">The block name.</param>
+    /// <param name="entry">The entry the queued write will install once its bytes are written.</param>
+    public void AddPendingBlock(string blockName, BlockEntry entry)
+    {
+        _blocks[blockName] = entry;
+    }
+
+    /// <summary>
     /// ✅ OPTIMIZED: Batched update that defers flush.
     /// Phase 1: Reduces registry flushes from 500 to ~10 per batch.
     /// </summary>
     public void AddOrUpdateBlock(string blockName, BlockEntry entry)
     {
         _blocks[blockName] = entry;
+        _committed[blockName] = entry;
         
         var dirtyCount = Interlocked.Increment(ref _dirtyCount);
         
@@ -161,6 +180,7 @@ internal sealed class BlockRegistry : IDisposable
         var removed = _blocks.TryRemove(blockName, out _);
         if (removed)
         {
+            _committed.TryRemove(blockName, out _);
             Interlocked.Increment(ref _dirtyCount);
         }
         return removed;
@@ -277,6 +297,9 @@ internal sealed class BlockRegistry : IDisposable
     {
         var metadataEncrypted = _provider.IsMetadataEncrypted;
 
+        // Issue #906: the snapshot shares _writeBatchLock with the write queue's commit path, so it can never
+        // observe a queued (unwritten) entry as committed; a pending block serializes its last committed entry.
+        lock (_provider.WriteBatchLock)
         lock (_registryLock)
         {
             if (Interlocked.Exchange(ref _dirtyCount, 0) == 0)
@@ -288,7 +311,7 @@ internal sealed class BlockRegistry : IDisposable
                 return false;
             }
 
-            entriesSnapshot = _blocks.ToArray();
+            entriesSnapshot = _committed.ToArray();
 
             var entrySize = Unsafe.SizeOf<BlockEntry>();
             totalSize = RegistryChunkHeader.SIZE + (entriesSnapshot.Length * entrySize);
@@ -469,6 +492,7 @@ internal sealed class BlockRegistry : IDisposable
                     if (!string.IsNullOrEmpty(blockName))
                     {
                         _blocks[blockName] = entry;
+                        _committed[blockName] = entry;
                     }
                 }
 
@@ -486,12 +510,14 @@ internal sealed class BlockRegistry : IDisposable
         {
             // Wrong key or tampered region — fail loudly rather than silently opening empty.
             _blocks.Clear();
+            _committed.Clear();
             throw;
         }
         catch (Exception ex)
         {
             // If loading fails, start with empty registry
             _blocks.Clear();
+            _committed.Clear();
             System.Diagnostics.Debug.WriteLine(
                 $"[BlockRegistry] Failed to load registry: {ex.Message}");
         }
@@ -503,6 +529,7 @@ internal sealed class BlockRegistry : IDisposable
     internal void Reload(ulong registryOffset, ulong registryLength)
     {
         _blocks.Clear();
+        _committed.Clear();
         _registryOffset = registryOffset;
         _registryLength = registryLength > 0 ? registryLength : _registryLength;
         LoadRegistry();

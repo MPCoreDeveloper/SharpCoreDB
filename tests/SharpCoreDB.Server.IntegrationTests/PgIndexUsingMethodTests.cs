@@ -134,6 +134,32 @@ public sealed class PgIndexUsingMethodTests : IDisposable
         Assert.Single(Query(db, "SELECT indexname FROM pg_indexes WHERE indexname = 'ix_s'"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UsingAfterTheColumnList_ReadsThroughCreateIndexMethod(bool singleFile)
+    {
+        await using var db = Open(singleFile);
+        db.ExecuteSQL("CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER)");
+
+        db.ExecuteSQL("CREATE INDEX ix_b ON t (a) USING btree");
+        db.ExecuteSQL("CREATE INDEX ix_h ON t (a) USING HASH");
+
+        var defs = Query(db,
+            "SELECT c.relname, pg_get_indexdef(i.indexrelid) AS def FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname IN ('ix_b', 'ix_h') ORDER BY c.relname")
+            .ToDictionary(
+                static r => Convert.ToString(r["relname"], CultureInfo.InvariantCulture)!,
+                static r => Convert.ToString(r["def"], CultureInfo.InvariantCulture)!);
+        Assert.Equal("CREATE INDEX ix_b ON public.t USING btree (a)", defs["ix_b"]);
+        Assert.Equal("CREATE INDEX ix_h ON public.t USING hash (a)", defs["ix_h"]);
+
+        // Issue #900: the after-list spelling reads through CreateIndexMethod like the before-list one, so an
+        // unsupported method is refused with its name instead of silently falling back to the default kind.
+        var ex = Assert.ThrowsAny<Exception>(() => db.ExecuteSQL("CREATE INDEX ix_g ON t (a) USING gist"));
+        Assert.Contains("gist", ex.ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(Query(db, "SELECT indexname FROM pg_indexes WHERE indexname = 'ix_g'"));
+    }
+
     private void AssertDefinitions(IDatabase db)
     {
         var rows = Query(db,

@@ -1021,36 +1021,25 @@ public partial class SqlParser
             return; // Silently skip - index already exists
         }
 
+        // Issue #900: both USING spellings read through CreateIndexMethod. PostgreSQL writes the method before the
+        // column list; the engine has always accepted it after the list too — a method after the list is now read by
+        // the same reader, so both positions accept and refuse the same spellings (an unsupported method is refused
+        // with its name instead of silently falling back to the default).
+        string? methodAfterColumns = null;
+        var afterParenIndex = columnEnd + 1;
+        if (methodBeforeColumns is null && afterParenIndex < text.Length)
+        {
+            CreateIndexMethod.TryRead(text, afterParenIndex, out methodAfterColumns, out _);
+        }
+
         // ✅ Determine index type (BTREE or HASH)
         // Default to HASH for backward compatibility, use BTREE if specified
         var indexType = IndexType.Hash; // Default
 
-        if (methodBeforeColumns is not null)
+        var method = methodBeforeColumns ?? methodAfterColumns;
+        if (method is not null)
         {
-            indexType = CreateIndexMethod.ToKind(methodBeforeColumns) == PersistedIndexDto.BTreeKind ? IndexType.BTree : IndexType.Hash;
-        }
-
-        // Check for USING clause after closing parenthesis
-        var afterParenIndex = columnEnd + 1;
-        if (methodBeforeColumns is null && afterParenIndex < sql.Length)
-        {
-            var remainingSQL = sql.Substring(afterParenIndex).Trim().ToUpperInvariant();
-            if (remainingSQL.StartsWith("USING"))
-            {
-                if (remainingSQL.Contains("BTREE"))
-                {
-                    indexType = IndexType.BTree;
-                }
-                else if (remainingSQL.Contains("HASH"))
-                {
-                    indexType = IndexType.Hash;
-                }
-            }
-            // Also support shorthand: CREATE INDEX ... BTREE ON ...
-            else if (sql.Contains("BTREE", StringComparison.OrdinalIgnoreCase))
-            {
-                indexType = IndexType.BTree;
-            }
+            indexType = CreateIndexMethod.ToKind(method) == PersistedIndexDto.BTreeKind ? IndexType.BTree : IndexType.Hash;
         }
 
         // Create the appropriate index type with uniqueness constraint
