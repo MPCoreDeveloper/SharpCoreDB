@@ -7969,3 +7969,29 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   path delegates to the same body with the cache off). Pushed to `origin/master`.
 - Also produced for the owner: an English LinkedIn promo post with the corrected chart
   (`docs/performance/sharpcoredb-pk-default-prev-vs-curr-2026-12-18.png`) to celebrate the milestone.
+
+### 2026-12-24 — issues #899–#906 closed; new-code Sonar backlog burnt down (660 → 248); WebAdmin removed; docs refreshed
+
+- **Issues #899–#906 (all 8 open tracking issues) fixed, tested, pushed and closed** (commits `9f9de1a7`
+  and `6dc6c379`, each with `Fixes #N` and a closing comment): single-file storage — the registry snapshot no
+  longer persists queued writes before their bytes (`#906`), `BlockStream` takes the write-batch lock (`#905`),
+  an incremental VACUUM returns its allocation (`#904`), `CorruptionDetector` hashes the stored bytes (`#903`),
+  the compressed flag is cleared on delta/raw writes (`#899`); `CREATE INDEX … (col) USING <m>` reads through
+  `CreateIndexMethod` (`#900`); wire: `CALL` support, PostgreSQL-shaped `pg_get_functiondef`, join/aggregate
+  result-column typing (`#901`, `#902`). Tests: `SingleFileBlockChecksumTests` 23/23 (8 new),
+  `PgIndexUsingMethodTests` 14/14, `SqlProjectionTests` 20/20 (5 new), `NpgsqlDeckSchemaObjectsTests` 18/18;
+  full integration 720/720; engine suite 9964 (3 pre-existing timing-perf flakes, 17 skipped); CI green.
+- **Sonar new-code backlog** (660 → 248 in the leak window): `f095dd1c` fixed the gate-failing `S2583` and the
+  new-code smells of the recent work; `e6db8a14` burnt down ~418 mechanical findings across 122 files (a team
+  of subagents per subsystem: S1192, S3267, S127, S3358 and the small rules); `60a5f30d` fixed the 11 `S1751`
+  bugs the loop-to-LINQ conversions introduced (FirstOrDefault/Any) — the gate reads OK again on the fix
+  commit. Remaining: 183 `S3776` (cognitive complexity, follow-up), 13 `S107`, 2 `S6932` and ~40 deliberately
+  kept findings.
+- **WebAdmin removed** (`b7f11df5`): the embedded `/admin` Razor Pages portal, its cookie scheme, the
+  `EnableWebAdmin`/`WebAdminPath` configuration keys and the Razor wiring are gone from `SharpCoreDB.Server`;
+  the folder keeps `WebAdmin/README.md` pointing at SCDMS. Integration 720/720 and CompatibilitySmoke 8/8 after.
+- **Docs refreshed to the current state**: current-version mentions 2.3.15 → 2.3.16 (ROADMAP header + new
+  v2.3.16 section, AGENTS, INDEX, PROJECT_STATUS current-release paragraph, FEATURE_MATRIX header/paragraph,
+  TOOL_AUTHORS, the `docs/server`, `distributed` and `sync` README version lines, 9 `--version` snippets);
+  ADMIN_TOOLING_GUIDE / CONFIGURATION_SCHEMA / SCDMS / CHANGELOG (Removed) updated for the WebAdmin removal;
+  `quality/SONAR_AND_COVERAGE.md` gains the 2026-12-24 state; WORKLOG (this entry).

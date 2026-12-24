@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The new-code SonarCloud backlog was burnt down 660 → 248 findings and the quality gate is green again.**
+  The mechanical clean-up across 122 files (`S1192` string constants, `S3267` LINQ loops, `S127` loop
+  rewrites, `S3358` nested ternaries and the small rules — `e6db8a14`) and the 11 `S1751` findings its
+  loop-to-LINQ conversions introduced (rewritten to `FirstOrDefault`/`Any` — `60a5f30d`) also cleared the one
+  new-code bug that had turned the gate red on `6dc6c379` (`S2583` in `SingleFileStorageProvider.ReadStoredBlockBytes`).
+  Remaining in the leak window: 183 `S3776` cognitive-complexity refactors (follow-up), 13 `S107` and 2 `S6932`.
 - **Single-file storage: a crash could leave the block registry pointing at bytes that were never written** (issue
   #906). `WriteBlockAsync` registered the block in the registry when it queued the write, while the write-behind
   worker persisted the bytes later — the registry's timer flush could snapshot the entry first. A queued write now

@@ -2,7 +2,7 @@
 
 SharpCoreDB Server turns SharpCoreDB into a **real network database server** for .NET 11.
 
-**Version line:** `v2.1.0`
+**Version line:** `v2.3.16` (`master`, net11.0 / C# 15)
 
 ## Highlights
 

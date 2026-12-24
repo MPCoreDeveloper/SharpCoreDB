@@ -1,8 +1,8 @@
 # SharpCoreDB Project Status
 
-**Version:** 2.3.15 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
-**Status:** ✅ v2.3.15 release on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
-**Last Updated:** December 18, 2026
+**Version:** 2.3.16 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
+**Status:** ✅ v2.3.16 release on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
+**Last Updated:** December 24, 2026
 
 **Definition of done:** this project — like every project in this repository — is finished only when **Sonar is green**:
 the SonarCloud quality gate `OK` on every condition, `security` / `reliability` / `maintainability` all at **A**, **0
@@ -24,7 +24,21 @@ all four are fixed at the sink (the metadata path oracle in `Database.ResolveDat
 see the *Definition of done* block above and [`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md) ›
 *State 2026-12-12*.
 
-The **current release is `2.3.15` (2026-12-18)** — **milestone: ahead of SQLite on all four CRUD axes of the
+The **current release is `2.3.16` (2026-12-22)** — **the SQLite/PostgreSQL/T-SQL compatibility release**. A live
+**SQLite syntax oracle** checks every corpus case against real SQLite 3.55 on both storage layouts, the
+**PostgreSQL wire** answers its catalog queries (`pg_class`, `pg_attribute`, `pg_constraint`, `pg_proc`, `pg_index`,
+…) from the real catalog rows, and the **dialect-profile** foundation ships with the **PostgreSQL** (Phase 3a) and
+**T-SQL** (Phase 4) profiles next to Native/Sqlite (spec 010), including dialect and SQLite-rowid selection through
+ADO.NET, EF Core and server configuration. Also in 2.3.16: `sqlite_master` as a real table and the schema pragmas,
+composite foreign keys and SQLite's `ALTER TABLE … ADD` forms, views read anywhere a table is read, `t.*` and
+`ON CONFLICT` targets, the ANSI SQL phases (schemas, foreign-key enforcement and referential actions, `MERGE`,
+savepoints, computed generated columns and the declared conformance profile in `CONFORMANCE.md`), **cryptographic
+agility** (#767 — closed suite registry, agile v3 format, suite migration, hybrid wrap/signatures), EF Core
+temporal period mappings (#802), the `BindAddress` binding fix for gRPC and the HTTPS API, and the single-file
+storage-class fix (`150.0` stays `real` across a reopen). No public signature removed. Notes:
+[`CHANGELOG.md`](CHANGELOG.md) › `[2.3.16]`.
+
+The **previous release was `2.3.15` (2026-12-18)** — **milestone: ahead of SQLite on all four CRUD axes of the
 fair-PK `--pk-default` chart arm for the first time**. On the quiet box (2×24-rep, 48 pooled reps) every cell
 reads above parity: INSERT **1.090x** (42/48, p < 0.0001), READ **1.495x** (43/48, p < 0.0001), UPDATE **1.451x**
 (38/48, p = 0.0001) and DELETE 1.197x (25/48, p = 0.89 — ahead on the point estimate, not yet significant). The
@@ -295,7 +309,7 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
   `SharpCoreDB.HybridSearch` and `SharpCoreDB.Aspire.Hosting` ship on this line for the first time
 - ✅ **2.1.0 was published from `master`, and `2.1.1` followed as a patch (2026-10-25)** — the publish
   trigger is the `push: branches: [master]` job in `.github/workflows/ci.yml`, which packs and pushes the
-  28 packages; `2.3.15` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
+  28 packages; `2.3.16` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
 - ✅ **Linux/macOS data-integrity defect fixed** — the AES-GCM cipher caches were shared across threads,
   which is only safe on Windows (dotnet/runtime#53320); they are thread-affine now, so concurrent
   encryption cannot corrupt a cipher's native state or repeat a nonce off Windows

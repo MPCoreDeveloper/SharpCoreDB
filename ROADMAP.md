@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**Last updated: 2.3.15 · 2026-12-18 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
+**Last updated: 2.3.16 · 2026-12-24 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
 
 </div>
 
@@ -73,7 +73,7 @@
 ### Tooling
 > **Note:** the graphical UI (formerly `SharpCoreDB.Viewer` / `SharpCoreDB.WebViewer`) has moved to
 > the standalone repo **[MPCoreDeveloper/SCDMS](https://github.com/MPCoreDeveloper/SCDMS)**.
-- ✅ **SCDMS** — management UI (Razor Pages web admin portal: table browser, query runner, live connection status)
+- ✅ **SCDMS** — the management UI (table browser, query runner, live connection status) lives in its own repository, [MPCoreDeveloper/SCDMS](https://github.com/MPCoreDeveloper/SCDMS); the server no longer ships a web admin
 - ✅ **.NET client SDK** (`SharpCoreDB.Client`, ADO.NET-style)
 - ✅ **JavaScript/TypeScript SDK** (npm)
 - ✅ **Python client** (`PySharpDB`)
@@ -171,6 +171,21 @@
 - ✅ **2.3.5 (2026-12-05)** — the **#563** fix: an abandoned session no longer leaves the storage transaction
   open — every session-removal path rolls it back, and a reaper now runs the expiry sweep that nothing
   scheduled before.
+
+### v2.3.16 — SQLite / PostgreSQL / T-SQL compatibility and dialect profiles (2026-12-22)
+
+**The compatibility release.** A live **SQLite syntax oracle** checks every corpus case against real SQLite
+(3.55) on both storage layouts, the **PostgreSQL wire** answers its catalog queries (`pg_class`, `pg_attribute`,
+`pg_constraint`, `pg_proc`, `pg_index`, …) from real catalog rows, and the **dialect-profile** foundation lands
+with the **PostgreSQL** (Phase 3a) and **T-SQL** (Phase 4) profiles next to Native/Sqlite (spec 010) — including
+dialect and SQLite-rowid selection through ADO.NET, EF Core and server configuration. Also in 2.3.16:
+`sqlite_master` as a real table and the schema pragmas, composite foreign keys and SQLite's `ALTER TABLE … ADD`
+forms, views read anywhere a table is read, `t.*` and `ON CONFLICT` targets, the ANSI SQL phases (schemas,
+foreign-key enforcement and referential actions, `MERGE`, savepoints, computed generated columns and the declared
+conformance profile in `CONFORMANCE.md`), **cryptographic agility** (#767 — closed suite registry, agile v3
+format, suite migration, hybrid wrap/signatures), EF Core temporal period mappings (#802), the `BindAddress`
+binding fix for gRPC and the HTTPS API, and the single-file storage-class fix (`150.0` stays `real` across
+reopen). No public signature removed. Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.16]`.
 
 ### v2.3.15 — milestone: ahead of SQLite on all four CRUD axes (2026-12-18)
 
@@ -379,9 +394,9 @@ chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule
   `ShardRoundTripTests`, `ShardLexicalTests`, `ShardGraphTests` and `ShardProbeTests`; VectorSearch suite 372/0.
   Not included (separate follow-ups): catalog/GC, tenant-scope prefixing beyond the store root, remote stores.
 
-### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.15)
+### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.16)
 >> **Branch model:** **`master` is the net11.0 / C# 15 line** (promoted 2026-10-10 —
->> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.15**. The v2.0 stable packages stay on
+>> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.16**. The v2.0 stable packages stay on
 >> **net10.0 / C# 14**, parked on `release/v2.0` and built by `ci-net10.yml`.
 
 - ✅ Runtime Async enabled on **every** net11.0 project (one definition in `Directory.Build.targets`)

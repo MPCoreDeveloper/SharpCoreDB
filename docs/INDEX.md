@@ -1,6 +1,6 @@
 # SharpCoreDB Documentation Index
 
-**Status:** Active documentation set (`2.3.15` published — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
+**Status:** Active documentation set (`2.3.16` published — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
 
 ## 0. Manual (start here)
 
@@ -23,7 +23,9 @@ guide explaining when SharpCoreDB is fastest.
 
 ## 0b. Release notes
 
-- `CHANGELOG.md` — **authoritative release history**; `[2.3.15]` (milestone: ahead of SQLite on all four CRUD
+- `CHANGELOG.md` — **authoritative release history**; `[2.3.16]` (the SQLite/PostgreSQL/T-SQL compatibility
+release: the live SQLite syntax oracle, the PostgreSQL wire catalog, the dialect profiles, cryptographic agility
+and the ANSI SQL phases), `[2.3.15]` (milestone: ahead of SQLite on all four CRUD
 axes of the fair-PK `--pk-default` chart arm — the append-only record read cache, generation-invalidated
 table-file pages, the `ConcurrentDictionary.IsEmpty` INSERT regression root-caused and fixed with one volatile
 `bool` guard; INSERT 1.090x, READ 1.495x, UPDATE 1.451x, DELETE 1.197x), `[2.3.14]` (fair-PK CRUD parity: DELETE without a payload
@@ -44,14 +46,14 @@ and password change, single-file parity, the dependency policy and the projectio
   the v2.1 line below
 - `SCDMS.md` — **what the official studio consumes**, verified contract by contract (gRPC surface, capability ids,
   standing limits)
-- `../ROADMAP.md` — **what shipped** (v1.x → 2.3.15) and what is planned (v2.4 / v2.5)
+- `../ROADMAP.md` — **what shipped** (v1.x → 2.3.16) and what is planned (v2.4 / v2.5)
 - Per-release reports: the `CHANGELOG.md` sections are the canonical history (`[2.3.x]`, `[2.1.0]`, `[2.0.0.x]`); the
   four superseded `*_WHAT_CHANGED.md` reports were removed on 2026-12-15
 
 ## 1. Project Entry Points
 
 - `../README.md`
-- `../ROADMAP.md` — shipped vs planned (current line 2.3.15)
+- `../ROADMAP.md` — shipped vs planned (current line 2.3.16)
 - `../Examples/README.md` — runnable end-to-end samples (CQRS, EventSourcing, EF Core, FluentMigrator, multi-tenant server, OrchardCore/CRUD web, GraphRAG AI assistant)
 - `README.md`
 - `FEATURE_MATRIX.md`

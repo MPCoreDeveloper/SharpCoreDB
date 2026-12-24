@@ -97,7 +97,7 @@ engine internals (issue #569). `EXPLAIN` of a table that does not exist fails, e
 
 ## Supported-version policy
 
-- `ServerVersion` and `SharpCoreDBConnection.ServerVersion` report the **assembly** version (`2.3.15` today; 2.3.16 next), not a constant.
+- `ServerVersion` and `SharpCoreDBConnection.ServerVersion` report the **assembly** version (`2.3.16` today; 2.3.17 next), not a constant.
 - The single-file **format version** is `2` (`1` is the legacy fixed-region layout; a read-write open migrates it and keeps
   a copy, a read-only open refuses it). `DatabaseProbe.Identify` reports it before you open anything.
 - Security advisories are published as GitHub Security Advisories with `patched_versions`. If you are below the listed

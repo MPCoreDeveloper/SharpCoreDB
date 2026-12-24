@@ -1,4 +1,4 @@
-# Quality: SonarCloud gate and coverage (state 2026-12-16)
+# Quality: SonarCloud gate and coverage (state 2026-12-24)
 
 This file records how the SonarCloud **quality gate** and **coverage** for
 `MPCoreDeveloper_SharpCoreDB` are configured, what each red condition meant when it was fixed, and what is still an
@@ -352,4 +352,37 @@ comment as `DatabaseOptions.cs:157`, which has no `S1133` finding open or triage
 workflow change was needed. Re-analysis of the PR head (`597451c5`): gate **`OK`**, every condition `OK`,
 `new_maintainability_rating = 1`, 0 open issues; the PR's checks were green (3-OS Build and Test, Coverage,
 CodeQL, smoke) and the merge commit is `8c78da34`.
+
+## State 2026-12-24 — new-code backlog burnt down 660 → 248; the 11 `S1751` bugs from the loop-to-LINQ clean-up fixed, gate OK
+
+In this order:
+
+- `f095dd1c` — the single new-code BUG that had failed the gate on `6dc6c379` (`csharpsquid:S2583` in
+  `SingleFileStorageProvider.ReadStoredBlockBytes`: a zero-length branch Sonar's symbolic execution proves
+  always false) plus the new-code smells of the recent work (`S3776` ×2 in `SqlProjection`, `S3267`, `S3358`,
+  `S127`, `S1172`, `S3241`). Gate **OK** again on `fc66c040` (ratings A/A/A, duplication 0.6 %).
+- `e6db8a14` — the mechanical clean-up across 122 files (~418 findings): `S1192` literals → consts, `S3267`
+  loops → LINQ, `S127` loop-variable rewrites, `S3358` nested ternaries, `S1066`, `S1117`/`S3218`, `S1905`,
+  `S8969`, `S1125`, `S1481`, `S2325`, `S2933`, `S2589`, `S3928`, `S4136`, `S6588`, `S108`, `S2094`, `S1696`,
+  `S6667`, the PowerShell `S8677` rules and the workflow rule. Its analysis reported **259** open new-code
+  findings (from 660) but flipped the gate to `ERROR` on `new_reliability_rating = 3` (C): **11 new BUGs, all
+  `S1751`** ("refactor the containing loop to do more than one iteration"), created by the loop-to-LINQ
+  conversions — `foreach (var x in seq.Where(cond)) { throw/return …; }` is semantically the same guard as the
+  loop it replaced, but Sonar classifies an unconditional throw/return in a loop as a bug.
+- `b7f11df5` — the embedded WebAdmin portal removed from `SharpCoreDB.Server` (the management UI lives in
+  [MPCoreDeveloper/SCDMS](https://github.com/MPCoreDeveloper/SCDMS); `src/SharpCoreDB.Server/WebAdmin/README.md`
+  points there). −931 lines, no new findings.
+- `60a5f30d` — all 11 `S1751` sites rewritten from `foreach … Where(cond) { throw/return }` to
+  `FirstOrDefault`/`Any` + `if`, same messages and behaviour (`DatabaseExtensions`, `SqlParser.DDL`,
+  `TableConstraintAlterations`, `SingleFileTable`, `SqlParser.Postgres.Grammar`, `SqlPragma`,
+  `SqlScalarExpression`, `SqlParser.InformationSchema`, `Table.CRUD` ×2, `ArtifactVerifier`).
+
+State read from SonarCloud after `60a5f30d` (analysis 12:23:58 UTC): gate **`OK`**, `new_reliability_rating = 1`,
+`new_security_rating = 1`, `new_maintainability_rating = 1`, duplication 0.5 %, hotspots 100 %. **248** open
+new-code findings, **0** BUG/VULNERABILITY: 183 `S3776` (cognitive complexity — the remaining follow-up),
+13 `S107` (parameter count), 2 `S6932`, and the deliberately kept findings (public-interface `S2368`, `S3928`
+where the "parameter name" is a property name, PowerShell function complexity, the two `S6667` log lines
+`BinaryProtocolDisconnectTests` pins, complex `S3267` loops). Tests on the fix commit: VectorSearch 372/372,
+server integration 720/720, `Tests.Schema` 246/246, `Tests.Storage` 316/316, `DocumentationConsistencyTests`
+9/9.
 

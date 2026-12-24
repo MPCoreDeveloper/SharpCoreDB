@@ -43,7 +43,7 @@ The SharpCoreDB Analytics Engine provides high-performance data aggregation, win
 ### Installation
 
 ```bash
-dotnet add package SharpCoreDB.Analytics --version 2.3.15
+dotnet add package SharpCoreDB.Analytics --version 2.3.16
 ```
 
 ### Basic Aggregation
