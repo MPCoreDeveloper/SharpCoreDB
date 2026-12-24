@@ -131,8 +131,7 @@ public partial class SqlParser
     /// same path as <c>EXEC</c>.
     /// </summary>
     /// <param name="sql">The statement text.</param>
-    /// <param name="parts">The statement split on whitespace.</param>
-    private void ExecuteCallProcedure(string sql, string[] parts)
+    private void ExecuteCallProcedure(string sql)
     {
         var text = sql.AsSpan();
         if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, "CALL", out int cursor)

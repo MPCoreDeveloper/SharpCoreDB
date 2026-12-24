@@ -137,65 +137,74 @@ public static class SqlProjection
         foreach (var item in SplitTopLevel(selectList, ','))
         {
             var text = item.Trim();
-            if (text.Length == 0)
+            if (text.Length > 0)
             {
-                continue;
-            }
-
-            if (text == "*")
-            {
-                foreach (var source in sources)
-                {
-                    foreach (var column in source.Visible)
-                    {
-                        types[column.Name] = column.DataType;
-                    }
-                }
-
-                continue;
-            }
-
-            if (text.EndsWith(".*", StringComparison.Ordinal))
-            {
-                var starSource = FindSource(sources, text[..^2].Trim().Trim('"', '`', '[', ']'));
-                if (starSource is null)
-                {
-                    continue;
-                }
-
-                foreach (var column in starSource.Visible)
-                {
-                    types[column.Name] = column.DataType;
-                }
-
-                continue;
-            }
-
-            var expression = text;
-            var output = ParseOutputName(text);
-            var asIndex = text.LastIndexOf(" AS ", StringComparison.OrdinalIgnoreCase);
-            if (asIndex >= 0)
-            {
-                expression = text[..asIndex].Trim();
-            }
-
-            if (IsSimpleIdentifier(expression))
-            {
-                if (ResolveColumn(expression, sources) is { } dataType)
-                {
-                    types[output] = dataType;
-                }
-
-                continue;
-            }
-
-            if (TryResolveAggregate(expression, sources) is { } aggregateType)
-            {
-                types[output] = aggregateType;
+                AddItemTypes(types, text, sources);
             }
         }
 
         return types;
+    }
+
+    /// <summary>Adds the schema types of one projection item: a star, a column reference or a known aggregate.</summary>
+    /// <param name="types">The type map being built.</param>
+    /// <param name="text">The projection item.</param>
+    /// <param name="sources">The FROM sources.</param>
+    private static void AddItemTypes(Dictionary<string, string> types, string text, IReadOnlyList<FromSource> sources)
+    {
+        if (text == "*")
+        {
+            foreach (var source in sources)
+            {
+                AddVisibleColumns(types, source);
+            }
+
+            return;
+        }
+
+        if (text.EndsWith(".*", StringComparison.Ordinal))
+        {
+            if (FindSource(sources, text[..^2].Trim().Trim('"', '`', '[', ']')) is { } starSource)
+            {
+                AddVisibleColumns(types, starSource);
+            }
+
+            return;
+        }
+
+        var expression = text;
+        var output = ParseOutputName(text);
+        var asIndex = text.LastIndexOf(" AS ", StringComparison.OrdinalIgnoreCase);
+        if (asIndex >= 0)
+        {
+            expression = text[..asIndex].Trim();
+        }
+
+        if (IsSimpleIdentifier(expression))
+        {
+            if (ResolveColumn(expression, sources) is { } dataType)
+            {
+                types[output] = dataType;
+            }
+
+            return;
+        }
+
+        if (TryResolveAggregate(expression, sources) is { } aggregateType)
+        {
+            types[output] = aggregateType;
+        }
+    }
+
+    /// <summary>Adds a source's non-hidden columns to the type map, by column name.</summary>
+    /// <param name="types">The type map being built.</param>
+    /// <param name="source">The FROM source.</param>
+    private static void AddVisibleColumns(Dictionary<string, string> types, FromSource source)
+    {
+        foreach (var column in source.Visible)
+        {
+            types[column.Name] = column.DataType;
+        }
     }
 
     /// <summary>The FROM clause up to its WHERE, GROUP BY, ORDER BY, LIMIT or similar tail.</summary>
@@ -529,20 +538,11 @@ public static class SqlProjection
     /// <param name="sources">The FROM sources.</param>
     /// <param name="qualifier">The written qualifier.</param>
     /// <returns>The source, or <see langword="null"/>.</returns>
-    private static FromSource? FindSource(IReadOnlyList<FromSource> sources, string qualifier)
-    {
-        foreach (var source in sources)
-        {
-            if (source.Alias.Equals(qualifier, StringComparison.OrdinalIgnoreCase) ||
-                source.Table.Equals(qualifier, StringComparison.OrdinalIgnoreCase) ||
-                SharpCoreDB.DataStructures.QualifiedName.Split(source.Table).LocalName.Equals(qualifier, StringComparison.OrdinalIgnoreCase))
-            {
-                return source;
-            }
-        }
-
-        return null;
-    }
+    private static FromSource? FindSource(IReadOnlyList<FromSource> sources, string qualifier) =>
+        sources.FirstOrDefault(source =>
+            source.Alias.Equals(qualifier, StringComparison.OrdinalIgnoreCase) ||
+            source.Table.Equals(qualifier, StringComparison.OrdinalIgnoreCase) ||
+            SharpCoreDB.DataStructures.QualifiedName.Split(source.Table).LocalName.Equals(qualifier, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Resolves every FROM source of the table clause — the first table and the tables of <c>JOIN</c>s (left, right,
@@ -557,70 +557,88 @@ public static class SqlProjection
         var sources = new List<FromSource>();
         foreach (var piece in SplitJoinSources(TableClause(fromPart)))
         {
-            var text = piece.Trim();
-            if (text.Length == 0 || text[0] == '(')
+            if (TryResolveSource(piece, database) is { } source)
             {
-                continue;
-            }
-
-            // The ON/USING condition follows the table (and its alias); cut it before reading the name.
-            var onAt = FindTopLevelKeyword(text, "ON");
-            var usingAt = FindTopLevelKeyword(text, "USING");
-            var cut = onAt < 0 ? usingAt : usingAt < 0 ? onAt : Math.Min(onAt, usingAt);
-            if (cut >= 0)
-            {
-                text = text[..cut].Trim();
-            }
-
-            if (text.Length == 0)
-            {
-                continue;
-            }
-
-            var parts = new List<SharpCoreDB.DataStructures.QualifiedName.NamePart>(2);
-            var end = SharpCoreDB.DataStructures.QualifiedName.ReadParts(text.AsSpan(), 0, parts);
-            if (end == 0)
-            {
-                continue;
-            }
-
-            var table = SharpCoreDB.DataStructures.QualifiedName.Join(parts, parts.Count);
-            var alias = table;
-            var rest = text[end..].Trim();
-            if (rest.StartsWith("AS ", StringComparison.OrdinalIgnoreCase))
-            {
-                rest = rest[3..].Trim();
-            }
-
-            // The JOIN keyword split leaves the modifier that precedes it on the previous piece ("u LEFT"), so the
-            // trailing modifiers are dropped before the alias is read.
-            rest = StripTrailingJoinModifier(rest).Trim();
-            if (rest.Length > 0 && IsSimpleIdentifier(rest))
-            {
-                alias = rest.Trim('"', '`', '[', ']');
-            }
-
-            try
-            {
-                var columns = database.GetColumns(table);
-                if (columns.Count == 0)
-                {
-                    continue;
-                }
-
-                sources.Add(new FromSource(
-                    table,
-                    alias,
-                    [.. columns.Where(static c => !c.IsHidden)],
-                    columns.ToDictionary(static c => c.Name, static c => c.DataType, StringComparer.OrdinalIgnoreCase)));
-            }
-            catch
-            {
-                // Unknown table for this source: leave it out; its columns fall back to the value typing.
+                sources.Add(source);
             }
         }
 
         return sources;
+    }
+
+    /// <summary>Resolves one table piece of the table clause to its source, or <see langword="null"/> when it is a
+    /// derived table (a parenthesised subquery) or an unknown table.</summary>
+    /// <param name="piece">The table piece, with its optional alias and ON/USING condition.</param>
+    /// <param name="database">The live database.</param>
+    /// <returns>The source, or <see langword="null"/>.</returns>
+    private static FromSource? TryResolveSource(string piece, IDatabase database)
+    {
+        // The ON/USING condition follows the table (and its alias); cut it before reading the name.
+        var text = CutJoinCondition(piece.Trim());
+        if (text.Length == 0 || text[0] == '(')
+        {
+            return null;
+        }
+
+        var parts = new List<SharpCoreDB.DataStructures.QualifiedName.NamePart>(2);
+        var end = SharpCoreDB.DataStructures.QualifiedName.ReadParts(text.AsSpan(), 0, parts);
+        if (end == 0)
+        {
+            return null;
+        }
+
+        var table = SharpCoreDB.DataStructures.QualifiedName.Join(parts, parts.Count);
+        var alias = ReadAlias(text[end..], table);
+        try
+        {
+            var columns = database.GetColumns(table);
+            return columns.Count == 0
+                ? null
+                : new FromSource(
+                    table,
+                    alias,
+                    [.. columns.Where(static c => !c.IsHidden)],
+                    columns.ToDictionary(static c => c.Name, static c => c.DataType, StringComparer.OrdinalIgnoreCase));
+        }
+        catch
+        {
+            // Unknown table for this source: leave it out; its columns fall back to the value typing.
+            return null;
+        }
+    }
+
+    /// <summary>Cuts the <c>ON</c>/<c>USING</c> condition that follows a table piece off it.</summary>
+    /// <param name="text">The trimmed table piece.</param>
+    /// <returns>The piece without its join condition.</returns>
+    private static string CutJoinCondition(string text)
+    {
+        var cut = FindTopLevelKeyword(text, "ON");
+        var usingAt = FindTopLevelKeyword(text, "USING");
+        if (usingAt >= 0 && (cut < 0 || usingAt < cut))
+        {
+            cut = usingAt;
+        }
+
+        return cut < 0 ? text : text[..cut].Trim();
+    }
+
+    /// <summary>Reads the alias of a table piece — <c>t</c>, <c>t LEFT</c> or <c>AS t</c> — falling back to the table's
+    /// name when none is written.</summary>
+    /// <param name="remainder">The piece's text after the table name.</param>
+    /// <param name="table">The table name.</param>
+    /// <returns>The alias.</returns>
+    private static string ReadAlias(string remainder, string table)
+    {
+        var rest = remainder.Trim();
+        if (rest.StartsWith("AS ", StringComparison.OrdinalIgnoreCase))
+        {
+            rest = rest[3..].Trim();
+        }
+
+        // The JOIN keyword split leaves the modifier that precedes it on the previous piece ("u LEFT"), so the
+        // trailing modifiers are dropped before the alias is read.
+        rest = StripTrailingJoinModifier(rest).Trim();
+        return rest.Length > 0 && IsSimpleIdentifier(rest) ? rest.Trim('"', '`', '[', ']') : table;
     }
 
     /// <summary>Splits a table clause at the top-level commas and JOIN keywords, so each returned piece is one table reference.</summary>
@@ -631,8 +649,9 @@ public static class SqlProjection
         var depth = 0;
         char quote = '\0';
         var start = 0;
+        var i = 0;
 
-        for (var i = 0; i < clause.Length; i++)
+        while (i < clause.Length)
         {
             var c = clause[i];
             if (quote != '\0')
@@ -642,39 +661,59 @@ public static class SqlProjection
                     quote = '\0';
                 }
 
+                i++;
                 continue;
             }
 
-            switch (c)
+            if (c is '\'' or '"' or '`')
             {
-                case '\'' or '"' or '`':
-                    quote = c;
-                    continue;
-                case '[':
-                    quote = ']';
-                    continue;
-                case '(':
-                    depth++;
-                    continue;
-                case ')':
-                    if (depth > 0)
-                    {
-                        depth--;
-                    }
+                quote = c;
+                i++;
+                continue;
+            }
 
-                    continue;
-                case ',' when depth == 0:
-                    yield return clause[start..i];
-                    start = i + 1;
-                    continue;
+            if (c == '[')
+            {
+                quote = ']';
+                i++;
+                continue;
+            }
+
+            if (c == '(')
+            {
+                depth++;
+                i++;
+                continue;
+            }
+
+            if (c == ')')
+            {
+                if (depth > 0)
+                {
+                    depth--;
+                }
+
+                i++;
+                continue;
+            }
+
+            if (c == ',' && depth == 0)
+            {
+                yield return clause[start..i];
+                i++;
+                start = i;
+                continue;
             }
 
             if (depth == 0 && IsJoinKeywordAt(clause, i))
             {
                 yield return clause[start..i];
-                i += 3;
-                start = i + 1;
+                i += 4;
+                start = i;
+                continue;
             }
+
+            i++;
         }
 
         yield return clause[start..];

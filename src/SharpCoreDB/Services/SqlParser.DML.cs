@@ -461,7 +461,7 @@ public partial class SqlParser
 
             // Issue #901: PostgreSQL's CALL spelling for a procedure invocation — positional arguments in parentheses.
             case ("CALL", _) when parts.Length > 1:
-                ExecuteCallProcedure(sql, parts);
+                ExecuteCallProcedure(sql);
                 break;
 
             // Phase 1.3: Views

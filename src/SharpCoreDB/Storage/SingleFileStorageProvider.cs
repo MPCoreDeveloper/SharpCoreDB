@@ -3320,7 +3320,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
     /// the queue (<see cref="UpdateBlockAsync(string, long, ReadOnlyMemory{byte}, CancellationToken)"/>,
     /// <see cref="GetWriteStream"/>). MUST be called while holding <see cref="_writeBatchLock"/>.
     /// </summary>
-    private BlockEntry RecordStoredChecksumLocked(string blockName, BlockEntry entry)
+    private void RecordStoredChecksumLocked(string blockName, BlockEntry entry)
     {
         var length = checked((int)entry.Length);
         var pooledBuffer = ArrayPool<byte>.Shared.Rent(length);
@@ -3351,8 +3351,6 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             IsDirty = (updatedEntry.Flags & (uint)BlockFlags.Dirty) != 0,
             LastModified = DateTime.UtcNow
         };
-
-        return updatedEntry;
     }
 
     /// <summary>Records the checksum of a block a raw <see cref="GetWriteStream"/> stream has just written.</summary>
@@ -3408,12 +3406,9 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             return null;
         }
 
+        // A zero-length block (the single-file overflow block of a table whose values all fit inline) hashes to an
+        // empty array; ReadExactly on the empty span is a no-op, so there is no separate branch for it.
         var buffer = new byte[checked((int)entry.Length)];
-        if (buffer.Length == 0)
-        {
-            return buffer;
-        }
-
         lock (_writeBatchLock)
         {
             _fileStream.Position = (long)entry.Offset;
