@@ -60,7 +60,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a column that ended its definition was not an auto column on a single-file database and stayed NULL after every
   INSERT, while directory storage generated it. A column the INSERT left out was also appended after the supplied
   ones, so `SELECT *` listed the generated column last instead of where the table declares it. Both layouts now
-  generate the value, keep it across a reopen and list columns in declared order (`AutoValueSingleFileTests`).
+- **A corrupt single-file block is reported instead of "self-healed".** When a block's bytes no longer matched the
+  SHA-256 in its registry entry, `SingleFileStorageProvider.ReadBlockAsync` printed "Checksum mismatch ... attempting
+  self-heal" to the console, recomputed the checksum from the bytes it had just read, persisted that in the registry
+  and returned the bytes: a flipped bit on disk became the new truth and was never seen again. The read now throws
+  `ScdbCorruptionException` naming the block and its offset, and leaves the registry as it was. The paths that used to
+  rely on the repair now keep the checksum right at the source: a read writes any write still queued before it reads
+  (one enqueued between the read's drain and its I/O gate was read as unwritten pages); `UpdateBlockAsync` and
+  `GetWriteStream` drain the queue first, so a queued full write no longer lands on top of the delta, and record the
+  checksum of what they wrote; `DeleteBlockAsync` writes a queued write of the block before freeing its pages (written
+  later, it put the deleted block back in the registry and overwrote whichever block got those pages) and drops the
+  cached entry (a read after a delete returned the old bytes instead of `null`); and an incremental `VACUUM` drains
+  the queue and updates the cached offset of a block it moves (a later read followed the old, freed pages and returned
+  whatever block was written there next). A file copied or left behind while a process was still writing can now
+  report such a block where it used to return wrong bytes silently (`SingleFileBlockChecksumTests`).
 - **Dotmim.Sync change tracking records changes again.** Every insert, update or delete on a tracked table failed with
   `Invalid value 'SYNC_TIMESTAMP()' for data type Long`: `SYNC_TIMESTAMP()` inside `INSERT … VALUES` or `UPDATE … SET`
   was stored as its own text, and the tracking triggers write exactly that. It is now evaluated wherever an expression
