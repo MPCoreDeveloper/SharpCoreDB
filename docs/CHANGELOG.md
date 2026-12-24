@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UPDATE t SET`) is refused. The unreachable `DatabaseExtensions.ExecuteDeleteInternal` copy reads through the same
   reader. Pinned by `DeleteAliasTests` and `UpdateAliasTests` on both layouts (the reporter's three statements, the
   quoted EF spellings, the AST subquery route, and every leftover-text refusal asserting the table is untouched).
+  Red on the previous sources (only `src/` reverted, tests kept): **19 of the 26** `DeleteAliasTests` +
+  `UpdateAliasTests` cases fail there.
 - **`UPDATE t AS a SET …` — EF Core's `ExecuteUpdate()` — was refused with `Invalid UPDATE syntax` (issue #911,
   item 2).** The same reader, the same alias: `UpdateRegex` read `UPDATE <one identifier token> SET …` and EF writes
   `UPDATE Items AS i SET … WHERE i.Id = 1`. The alias support above fixes it; the failure was an error rather than a
@@ -37,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   another one keeps one critical section) — the statement-level serialisation `docs/manual/database.md` §3.5 already
   promised for both layouts. Pinned by `SingleFileConcurrentWriteTests`: the reporter's 20-connection upsert on five
   fresh databases per layout, plus 20 concurrent `INSERT`s of distinct keys, on single-file and directory.
+  Red on the previous sources: **1 of the 4** cases fails there — the single-file upsert; the distinct-key INSERT
+  race is intermittent and passed on that run, the directory cases already serialised.
 - **A composite `CREATE UNIQUE INDEX ux ON t (a, b)` was not enforced on the directory layout (issue #910).** A
   second row with the same `(a, b)` was accepted, and `INSERT … ON CONFLICT (a, b) DO UPDATE` never found its
   conflict — single-file enforced it, `UNIQUE (a, b)` in `CREATE TABLE` was enforced on both, and
@@ -48,7 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the `ON CONFLICT` lookup) and registers a non-unique hash index on its leading column for the candidate list,
   exactly as `EnsureUniqueConstraintIndexes` does for a composite constraint. Pinned by `CompositeUniqueIndexTests`:
   duplicate refused on INSERT and on UPDATE, a shared leading column accepted, enforcement restored after a reopen,
-  the upsert on `(a, b)` updating the row, and `DROP INDEX` releasing it — on both layouts.
+  the upsert on `(a, b)` updating the row, and `DROP INDEX` releasing it — on both layouts. Red on the previous
+  sources: **4 of the 11** cases fail there (the directory ones; single-file already enforced the index).
 - **EF Core `Any()` / `AnyAsync()` with a predicate threw `InvalidOperationException: Cannot read the Value property
   of a Nullable object that has no value` (issue #911, item 1).** EF translates `Any(predicate)` into
   `SELECT EXISTS (SELECT 1 FROM "Items" AS "i" WHERE "i"."Id" = 1)`, the engine answered it correctly
@@ -58,13 +63,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   null boolean. It now ends the select list at the first `FROM` at the query's own parenthesis depth, and skips column
   projection for select items the engine evaluates and names itself (aggregates, function calls, scalar subqueries,
   `CASE`, `EXISTS`). Pinned by `EfCoreCommonCallTests.Any_WithAPredicate_AnswersTrueForAMatchAndFalseForNone` on both
-  layouts, sync and async.
+  layouts, sync and async. Red on the previous sources: **8 of the 8** `EfCoreCommonCallTests` cases fail there.
 - **EF Core `Database.BeginTransaction()` / `BeginTransactionAsync()` on a fresh context threw `Connection not
   initialized` (issue #911, item 3).** `SharpCoreDBRelationalConnection` tested `_connection == null` and then opened
   the connection — and `_connection` is what the open creates — so the check was always one line too early and the
   call only worked after `Database.OpenConnectionAsync()`. Both overloads now open first and check the connection
   afterwards. Pinned by `EfCoreCommonCallTests.BeginTransactionAsync_OnAFreshContext_BeginsWithoutOpenConnection` (and
   the synchronous twin): commit is visible, rollback is discarded, no `OpenConnectionAsync()` first.
+
+Suites on the build that carries these six (Windows, Release, `net11.0`): core **9 899 / 0 failed / 1 skipped**
+(the skip is the long-standing single-file `UNIQUE` one), EF Core **152 / 0 / 0**, server integration
+**720 / 0 / 0**.
 
 ## [2.3.17] - 2026-12-24
 
