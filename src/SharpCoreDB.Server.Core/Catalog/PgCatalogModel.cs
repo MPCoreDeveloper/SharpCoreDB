@@ -64,7 +64,7 @@ internal sealed class PgCatalogModel
                     .GroupBy(static i => i.Name, StringComparer.OrdinalIgnoreCase))
                 {
                     var f = g.First();
-                    indexes.Add(new Idx(t.Name, f.Name, f.IsUnique, f.IsPrimaryKey, [.. g.Select(static i => i.Column)]));
+                    indexes.Add(new Idx(t.Name, f.IsPrimaryKey ? PrimaryKeyIndexName(meta, t.Name) : f.Name, f.IsUnique, f.IsPrimaryKey, [.. g.Select(static i => i.Column)]));
                 }
             }
         }
@@ -424,6 +424,14 @@ internal sealed class PgCatalogModel
         [.. names.Select(name => cols.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { } column
             ? (column.Ordinal + 1).ToString(CultureInfo.InvariantCulture)
             : "0")];
+
+    /// <summary>
+    /// The name of a table's key index, as PostgreSQL names it: the key constraint's declared name, else
+    /// <c>&lt;table&gt;_pkey</c>. The engine reports a single-column key's index under its column's name.
+    /// </summary>
+    private static string PrimaryKeyIndexName(IMetadataProvider meta, string table) =>
+        meta.GetConstraints(table).FirstOrDefault(static c => c.Kind == ConstraintKind.PrimaryKey && c.IsDeclaredName)?.Name
+            ?? QualifiedName.Split(table).LocalName + "_pkey";
 
     private static string? FindIndex(List<Idx> indexes, Dictionary<string, string> oids, string table, IReadOnlyList<string> cols) =>
         indexes.FirstOrDefault(i => i.Table.Equals(table, StringComparison.OrdinalIgnoreCase) && i.Columns.Count == cols.Count &&

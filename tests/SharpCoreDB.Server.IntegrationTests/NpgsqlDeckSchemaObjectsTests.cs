@@ -133,6 +133,53 @@ public sealed class NpgsqlDeckSchemaObjectsTests
     [Theory]
     [InlineData(Directory)]
     [InlineData(SingleFile)]
+    public async Task ShowDdlKeys_CompositePrimaryKey_IsThePrimaryKeyAndItsIndexOverBothColumns(string mode)
+    {
+        await using var server = await DeckServer.StartAsync(mode);
+        await using var connection = await server.OpenAsync();
+        await ExecuteAsync(connection, "CREATE SCHEMA sales");
+        await ExecuteAsync(connection,
+            "CREATE TABLE sales.order_lines (order_id INTEGER, line_no INTEGER, sku TEXT, CONSTRAINT pk_lines PRIMARY KEY (order_id, line_no))");
+        await ExecuteAsync(connection, "CREATE TABLE cells (x INTEGER, y INTEGER, v TEXT, PRIMARY KEY (x, y))");
+
+        var keys = await RowsAsync(connection,
+            "SELECT tc.constraint_type, kcu.column_name, tc.constraint_name FROM information_schema.table_constraints tc "
+            + "JOIN information_schema.key_column_usage kcu ON tc.constraint_name=kcu.constraint_name AND tc.table_schema=kcu.table_schema AND tc.table_name=kcu.table_name "
+            + "WHERE tc.table_schema=@schema AND tc.table_name=@table ORDER BY tc.constraint_name,kcu.ordinal_position",
+            ("schema", "sales"), ("table", "order_lines"));
+        var nullable = await RowsAsync(connection,
+            "SELECT c.column_name, c.is_nullable, a.attnotnull FROM information_schema.columns c JOIN pg_attribute a ON a.attname=c.column_name "
+            + "JOIN pg_class t ON t.oid=a.attrelid AND t.relname=c.table_name WHERE c.table_schema=@schema AND c.table_name=@table ORDER BY c.ordinal_position",
+            ("schema", "sales"), ("table", "order_lines"));
+        var constraints = await RowsAsync(connection,
+            "SELECT c.relname, con.conname, CAST(con.contype AS text), array_to_string(ARRAY(SELECT a.attname FROM unnest(con.conkey) WITH ORDINALITY "
+            + "k(n, o) JOIN pg_attribute a ON a.attrelid=con.conrelid AND a.attnum=k.n ORDER BY k.o), ','), pg_get_constraintdef(con.oid), i.relname "
+            + "FROM pg_constraint con JOIN pg_class c ON c.oid=con.conrelid LEFT JOIN pg_class i ON i.oid=con.conindid "
+            + "WHERE con.contype IN ('p','u') ORDER BY 1");
+        var indexes = await RowsAsync(connection,
+            "SELECT t.relname, i.relname, ix.indisprimary, ix.indisunique, array_to_string(ARRAY(SELECT a.attname FROM unnest(ix.indkey) WITH ORDINALITY k(n, o) "
+            + "JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.n ORDER BY k.o), ','), pg_get_indexdef(ix.indexrelid) "
+            + "FROM pg_index ix JOIN pg_class i ON i.oid=ix.indexrelid JOIN pg_class t ON t.oid=ix.indrelid ORDER BY 1, 2");
+        var listed = await RowsAsync(connection, "SELECT schemaname, tablename, indexname FROM pg_indexes ORDER BY 1, 2, 3");
+
+        Assert.Equal(["PRIMARY KEY|order_id|pk_lines", "PRIMARY KEY|line_no|pk_lines"], keys);
+        Assert.Equal(["order_id|NO|True", "line_no|NO|True", "sku|YES|False"], nullable);
+        Assert.Equal(
+        [
+            "cells|PRIMARY_KEY:cells|p|x,y|PRIMARY KEY (\"x\", \"y\")|cells_pkey",
+            "order_lines|pk_lines|p|order_id,line_no|PRIMARY KEY (\"order_id\", \"line_no\")|pk_lines",
+        ], constraints);
+        Assert.Equal(
+        [
+            "cells|cells_pkey|True|True|x,y|CREATE UNIQUE INDEX \"cells_pkey\" ON \"cells\" (\"x\", \"y\")",
+            "order_lines|pk_lines|True|True|order_id,line_no|CREATE UNIQUE INDEX \"pk_lines\" ON \"sales\".\"order_lines\" (\"order_id\", \"line_no\")",
+        ], indexes);
+        Assert.Equal(["public|cells|cells_pkey", "sales|order_lines|pk_lines"], listed);
+    }
+
+    [Theory]
+    [InlineData(Directory)]
+    [InlineData(SingleFile)]
     public async Task Rows_ViewInASchema_AreReadByItsQuotedQualifiedName(string mode)
     {
         await using var server = await DeckServer.StartAsync(mode);
