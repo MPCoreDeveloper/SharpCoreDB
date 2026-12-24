@@ -665,44 +665,33 @@ public static class SqlProjection
                 continue;
             }
 
-            if (c is '\'' or '"' or '`')
+            switch (c)
             {
-                quote = c;
-                i++;
-                continue;
-            }
+                case '\'' or '"' or '`':
+                    quote = c;
+                    i++;
+                    continue;
+                case '[':
+                    quote = ']';
+                    i++;
+                    continue;
+                case '(':
+                    depth++;
+                    i++;
+                    continue;
+                case ')':
+                    if (depth > 0)
+                    {
+                        depth--;
+                    }
 
-            if (c == '[')
-            {
-                quote = ']';
-                i++;
-                continue;
-            }
-
-            if (c == '(')
-            {
-                depth++;
-                i++;
-                continue;
-            }
-
-            if (c == ')')
-            {
-                if (depth > 0)
-                {
-                    depth--;
-                }
-
-                i++;
-                continue;
-            }
-
-            if (c == ',' && depth == 0)
-            {
-                yield return clause[start..i];
-                i++;
-                start = i;
-                continue;
+                    i++;
+                    continue;
+                case ',' when depth == 0:
+                    yield return clause[start..i];
+                    i++;
+                    start = i;
+                    continue;
             }
 
             if (depth == 0 && IsJoinKeywordAt(clause, i))
