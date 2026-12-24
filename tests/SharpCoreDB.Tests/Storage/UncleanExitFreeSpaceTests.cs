@@ -174,6 +174,11 @@ public sealed class UncleanExitFreeSpaceTests : IDisposable
         {
             return -1;
         }
+        catch (SharpCoreDB.Storage.Scdb.ScdbCorruptionException)
+        {
+            // A torn copy: the registry in it already points at a block version whose bytes were not copied.
+            return -1;
+        }
         finally
         {
             DeleteCopy(probe);

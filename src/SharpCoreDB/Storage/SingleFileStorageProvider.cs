@@ -1118,6 +1118,12 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         ulong offset;
         ulong length;
 
+        // A queued write of this block would land on top of the stream's bytes; write it first.
+        lock (_writeBatchLock)
+        {
+            DrainWriteQueueLocked();
+        }
+
         if (_blockRegistry.TryGetBlock(blockName, out var existingEntry))
         {
             if (append)
@@ -1150,7 +1156,8 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             _blockRegistry.AddOrUpdateBlock(blockName, newEntry);
         }
 
-        return new BlockStream(_fileStream, offset, length, FileAccess.Write);
+        // The stream writes raw bytes, so the block's checksum is recorded when the stream is closed.
+        return new BlockStream(_fileStream, offset, length, FileAccess.Write, () => RecordStoredChecksum(blockName));
     }
 
     /// <summary>
@@ -1397,7 +1404,14 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(blockName);
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
-        
+
+        // A queued full write of this block would land on top of the delta (and replace its registry entry);
+        // drain it first, as ReadBlockAsync does.
+        if (Volatile.Read(ref _hasPendingWrites) != 0)
+        {
+            await FlushPendingWritesAsync(cancellationToken, flushToDisk: false).ConfigureAwait(false);
+        }
+
         await _ioGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -1429,22 +1443,20 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             // ✅ Track dirty pages for this modification
             _dirtyTracker.MarkDirty(blockName, offset, data.Length);
             
-            // ✅ Write only the modified region (delta write - NOT the entire block!)
+            // ✅ Write only the modified region (delta write - NOT the entire block!), then record the checksum of
+            // the block as it now stands, so the next read validates instead of reporting corruption.
             lock (_writeBatchLock)
             {
+                DrainWriteQueueLocked();
+
                 _fileStream.Position = (long)absoluteOffset;
                 _fileStream.Write(data.Span);
+
+                RecordStoredChecksumLocked(blockName, entry with
+                {
+                    Flags = entry.Flags | (uint)BlockFlags.Dirty
+                });
             }
-            
-            // ✅ Mark block as dirty (checksum needs recalculation on next full flush)
-            var updatedEntry = entry with 
-            { 
-                Flags = entry.Flags | (uint)BlockFlags.Dirty 
-            };
-            _blockRegistry.AddOrUpdateBlock(blockName, updatedEntry);
-            
-            // ✅ Update metadata cache
-            _metadataCache.Add(blockName, updatedEntry);
             
             Volatile.Write(ref _hasPendingWrites, 1);
             
@@ -1487,7 +1499,13 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         {
             return 0;
         }
-        
+
+        // A queued full write of this block would land on top of the dirty ranges; drain it first.
+        if (Volatile.Read(ref _hasPendingWrites) != 0)
+        {
+            await FlushPendingWritesAsync(cancellationToken, flushToDisk: false).ConfigureAwait(false);
+        }
+
         await _ioGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -1507,7 +1525,12 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             }
 
             long totalBytesWritten = 0;
-            
+
+            lock (_writeBatchLock)
+            {
+                DrainWriteQueueLocked();
+            }
+
             // ✅ Write each dirty range sequentially
             foreach (var (offset, length) in dirtyRanges)
             {
@@ -1549,16 +1572,15 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             // ✅ Flush file stream to ensure data is written (Phase 1 fix for encryption)
             await _fileStream.FlushAsync(cancellationToken).ConfigureAwait(false);
             
-            // ✅ Mark block as dirty (checksum needs recalculation on next full flush)
-            var updatedEntry = entry with 
-            { 
-                Flags = entry.Flags | (uint)BlockFlags.Dirty 
-            };
-            _blockRegistry.AddOrUpdateBlock(blockName, updatedEntry);
-            
-            // ✅ Update metadata cache
-            _metadataCache.Add(blockName, updatedEntry);
-            
+            // ✅ Mark block as dirty and record the checksum of the block as it now stands
+            lock (_writeBatchLock)
+            {
+                RecordStoredChecksumLocked(blockName, entry with
+                {
+                    Flags = entry.Flags | (uint)BlockFlags.Dirty
+                });
+            }
+
             Volatile.Write(ref _hasPendingWrites, 1);
             
             return totalBytesWritten;
@@ -1614,32 +1636,24 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 var buffer = pooledBuffer.AsMemory(0, (int)entry.Length);
                 lock (_writeBatchLock)
                 {
+                    // A write enqueued between the drain above and _ioGate has already put its entry in the
+                    // registry while its bytes are still queued. Writes enqueue under _ioGate, which this read
+                    // holds, so writing what is queued now makes the bytes read below match the entry.
+                    DrainWriteQueueLocked();
+
                     _fileStream.Position = (long)entry.Offset;
                     _fileStream.ReadExactly(buffer.Span);
                 }
 
-                // Validate checksum; if mismatch, attempt self-heal
+                // A mismatch is corruption: every path that writes or moves a block's bytes records their checksum,
+                // so the registry is never "repaired" from bytes that may be the damaged ones.
                 if (!ValidateChecksum(entry, buffer.Span))
                 {
-                    Console.WriteLine($"[SingleFileStorageProvider] Checksum mismatch for block '{blockName}', attempting self-heal");
-                    var repairedEntry = SetChecksum(entry, SHA256.HashData(buffer.Span));
-                    _blockRegistry.AddOrUpdateBlock(blockName, repairedEntry);
-                    await _blockRegistry.FlushAsync(cancellationToken).ConfigureAwait(false);
-                    
-                    // ✅ Phase 3.2: Update cache with repaired entry
-                    _metadataCache.Add(blockName, repairedEntry);
-
-                    _blockCache[blockName] = new BlockMetadata
-                    {
-                        Name = blockName,
-                        BlockType = repairedEntry.BlockType,
-                        Size = (long)repairedEntry.Length,
-                        Offset = (long)repairedEntry.Offset,
-                        Checksum = GetChecksum(repairedEntry),
-                        IsEncrypted = _options.EnableEncryption,
-                        IsDirty = (repairedEntry.Flags & (uint)BlockFlags.Dirty) != 0,
-                        LastModified = DateTime.UtcNow
-                    };
+                    throw new ScdbCorruptionException(
+                        $"Checksum mismatch for block '{blockName}': the {entry.Length} bytes stored at offset {entry.Offset} do not match the SHA-256 recorded in the block registry.",
+                        CorruptionSeverity.Severe,
+                        (long)entry.Offset,
+                        blockName);
                 }
 
                 // ✅ Phase 3.3: Copy to result array (caller owns this memory)
@@ -1925,6 +1939,13 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             await _walManager.LogDeleteAsync(blockName, cancellationToken);
         }
 
+        // A write of this block that is still queued must reach the file before its pages are freed: written later,
+        // it would put the deleted block back in the registry and overwrite whichever block is given those pages next.
+        lock (_writeBatchLock)
+        {
+            DrainWriteQueueLocked();
+        }
+
         // Free pages
         var pages = (entry.Length + (ulong)_header.PageSize - 1) / (ulong)_header.PageSize;
         _freeSpaceManager.FreePages(entry.Offset, (int)pages);
@@ -1934,8 +1955,9 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         // Remove from registry
         _blockRegistry.RemoveBlock(blockName);
 
-        // Remove from cache
+        // Remove from cache (the metadata cache too: a read would otherwise follow the freed pages)
         _blockCache.TryRemove(blockName, out _);
+        _metadataCache.Remove(blockName);
     }
 
     /// <summary>
@@ -2998,7 +3020,10 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
 
     private async Task<VacuumResult> VacuumIncrementalAsync(StorageStatistics stats, Stopwatch sw, CancellationToken cancellationToken)
     {
-        // Incremental: Compact dirty blocks by moving them to free space
+        // Incremental: Compact dirty blocks by moving them to free space. Queued writes go to the file first: a block
+        // is moved by copying its bytes, and a write still queued for the old offset would land on freed pages.
+        await FlushPendingWritesAsync(cancellationToken, flushToDisk: false).ConfigureAwait(false);
+
         var dirtyBlocks = _blockCache.Values.Where(b => b.IsDirty).ToList();
         var blocksMoved = 0;
         var bytesReclaimed = 0L;
@@ -3033,6 +3058,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                         // Update registry
                         var newEntry = entry with { Offset = optimalPage, Flags = entry.Flags & ~(uint)BlockFlags.Dirty };
                         _blockRegistry.AddOrUpdateBlock(blockName, newEntry);
+                        _metadataCache.Add(blockName, newEntry);
                         
                         blocksMoved++;
                         bytesReclaimed += (long)entry.Length;
@@ -3251,6 +3277,85 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         // ✅ Fix: Use Span instead of fixed
         var storedHash = new ReadOnlySpan<byte>(entry.Checksum, 32);
         return storedHash.SequenceEqual(computedHash);
+    }
+
+    /// <summary>
+    /// Writes every queued block write to the file and the in-memory registry.
+    /// MUST be called while holding <see cref="_writeBatchLock"/>, like <see cref="WriteBatchToDiskCoreLocked"/>.
+    /// </summary>
+    private void DrainWriteQueueLocked()
+    {
+        if (_writeQueue.Reader.Count == 0)
+        {
+            return;
+        }
+
+        List<WriteOperation> pendingOps = [];
+        while (_writeQueue.Reader.TryRead(out var op))
+        {
+            pendingOps.Add(op);
+        }
+
+        WriteBatchToDiskCoreLocked(pendingOps);
+    }
+
+    /// <summary>
+    /// Records, in the registry and both caches, the SHA-256 of the bytes <paramref name="entry"/> describes as they
+    /// are now stored. For the paths that change a block's bytes in place instead of writing the whole block through
+    /// the queue (<see cref="UpdateBlockAsync(string, long, ReadOnlyMemory{byte}, CancellationToken)"/>,
+    /// <see cref="GetWriteStream"/>). MUST be called while holding <see cref="_writeBatchLock"/>.
+    /// </summary>
+    private BlockEntry RecordStoredChecksumLocked(string blockName, BlockEntry entry)
+    {
+        var length = checked((int)entry.Length);
+        var pooledBuffer = ArrayPool<byte>.Shared.Rent(length);
+        byte[] checksum;
+        try
+        {
+            var stored = pooledBuffer.AsSpan(0, length);
+            _fileStream.Position = (long)entry.Offset;
+            _fileStream.ReadExactly(stored);
+            checksum = SHA256.HashData(stored);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(pooledBuffer);
+        }
+
+        var updatedEntry = SetChecksum(entry, checksum);
+        _blockRegistry.AddOrUpdateBlock(blockName, updatedEntry);
+        _metadataCache.Add(blockName, updatedEntry);
+        _blockCache[blockName] = new BlockMetadata
+        {
+            Name = blockName,
+            BlockType = updatedEntry.BlockType,
+            Size = (long)updatedEntry.Length,
+            Offset = (long)updatedEntry.Offset,
+            Checksum = checksum,
+            IsEncrypted = _options.EnableEncryption,
+            IsDirty = (updatedEntry.Flags & (uint)BlockFlags.Dirty) != 0,
+            LastModified = DateTime.UtcNow
+        };
+
+        return updatedEntry;
+    }
+
+    /// <summary>Records the checksum of a block a raw <see cref="GetWriteStream"/> stream has just written.</summary>
+    private void RecordStoredChecksum(string blockName)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        lock (_writeBatchLock)
+        {
+            if (_blockRegistry.TryGetBlock(blockName, out var entry))
+            {
+                RecordStoredChecksumLocked(blockName, entry);
+                Volatile.Write(ref _hasPendingWrites, 1);
+            }
+        }
     }
 
     /// <summary>
@@ -3752,15 +3857,29 @@ internal sealed class BlockStream : Stream
     private readonly long _startOffset;
     private readonly long _length;
     private readonly FileAccess _access;
+    private readonly Action? _onClosed;
     private long _position;
+    private bool _closed;
 
-    public BlockStream(FileStream baseStream, ulong startOffset, ulong length, FileAccess access)
+    public BlockStream(FileStream baseStream, ulong startOffset, ulong length, FileAccess access, Action? onClosed = null)
     {
         _baseStream = baseStream;
         _startOffset = (long)startOffset;
         _length = (long)length;
         _access = access;
+        _onClosed = onClosed;
         _position = 0;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && !_closed)
+        {
+            _closed = true;
+            _onClosed?.Invoke();
+        }
+
+        base.Dispose(disposing);
     }
 
     public override bool CanRead => _access.HasFlag(FileAccess.Read);
