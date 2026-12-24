@@ -1657,8 +1657,18 @@ public sealed class BinaryProtocolHandler(
             return [];
         }
 
+        // The table as written, with its schema (INSERT INTO "inv"."items" …): its first part alone named no table, so
+        // Describe answered NoData and the client stopped at the row Execute then sent.
+        var nameEnd = nameAt;
+        while (nameEnd + 2 < returning && tokens[nameEnd + 1].Text(sql) == "." &&
+               tokens[nameEnd + 2].Kind is PgTokenKind.Word or PgTokenKind.QuotedName)
+        {
+            nameEnd += 2;
+        }
+
         var list = sql[tokens[returning + 1].Start..].Trim().TrimEnd(';');
-        var select = $"SELECT {list} FROM {tokens[nameAt].Text(sql)}";
+        var table = sql[tokens[nameAt].Start..(tokens[nameEnd].Start + tokens[nameEnd].Length)];
+        var select = $"SELECT {list} FROM {table}";
         return [.. QueryResultColumns.Resolve(select, database, []).Select((column, idx) =>
             Field(column.Name, idx, GetPostgreSqlTypeId(Type.GetType("System." + column.ClrType) ?? typeof(string)), formats))];
     }

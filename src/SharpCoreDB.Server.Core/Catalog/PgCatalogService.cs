@@ -4,7 +4,6 @@
 // </copyright>
 
 using Microsoft.Extensions.Logging;
-using SharpCoreDB.DataStructures;
 using SharpCoreDB.Interfaces;
 using System.Text.RegularExpressions;
 
@@ -20,6 +19,36 @@ namespace SharpCoreDB.Server.Core.Catalog;
 public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
 {
     private const string PublicSchema = "public";
+    private const string ColumnsView = "columns";
+    private const string SchemataView = "schemata";
+    private const string TypNameColumn = "typname";
+    private const string TypNotNullColumn = "typnotnull";
+
+    /// <summary>The columns of PostgreSQL's <c>information_schema.columns</c>, in its order.</summary>
+    private static readonly string[] PostgresColumnsColumns =
+    [
+        "table_catalog", "table_schema", "table_name", "column_name",
+        "ordinal_position", "column_default", "is_nullable", "data_type",
+        "character_maximum_length", "character_octet_length",
+        "numeric_precision", "numeric_precision_radix", "numeric_scale",
+        "datetime_precision", "interval_type", "interval_precision",
+        "character_set_catalog", "character_set_schema", "character_set_name",
+        "collation_catalog", "collation_schema", "collation_name",
+        "domain_catalog", "domain_schema", "domain_name",
+        "udt_catalog", "udt_schema", "udt_name",
+        "scope_catalog", "scope_schema", "scope_name",
+        "maximum_cardinality", "dtd_identifier", "is_self_referencing",
+        "is_identity", "identity_generation", "identity_start", "identity_increment",
+        "identity_maximum", "identity_minimum", "identity_cycle",
+        "is_generated", "generation_expression", "is_updatable",
+    ];
+
+    /// <summary>The columns of PostgreSQL's <c>information_schema.schemata</c>, in its order.</summary>
+    private static readonly string[] SchemataColumns =
+    [
+        "catalog_name", "schema_name", "schema_owner", "default_character_set_catalog",
+        "default_character_set_schema", "default_character_set_name", "sql_path",
+    ];
 
     // Server version advertised to clients (pg_catalog `version()`). Derived through ProductVersion — the
     // single resolver the REST root document, the detailed health payload and the gRPC ConnectResponse use
@@ -108,19 +137,9 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
     private static readonly Regex PgPostmasterStartTimePattern =
         new(@"\bpg_postmaster_start_time\s*\(\s*\)", RegexOptions.IgnoreCase | RegexOptions.Compiled, System.TimeSpan.FromSeconds(1));
 
-    // WHERE clause extraction helpers
-    private static readonly Regex DatabaseNameWherePattern =
-        new(@"datname\s*=\s*'([^']+)'", RegexOptions.IgnoreCase | RegexOptions.Compiled, System.TimeSpan.FromSeconds(1));
-
-    private static readonly Regex SelectListPattern =
-        new(@"^\s*select\s+(?!distinct\b)(.+?)\s+from\s", RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.Singleline, System.TimeSpan.FromSeconds(1));
-
     /// <summary>An information_schema view a query names: <c>information_schema.columns</c>, <c>"information_schema"."tables"</c>.</summary>
     private static readonly Regex InformationSchemaViewPattern =
         new(@"\binformation_schema""?\s*\.\s*""?([a-z_][a-z0-9_]*)", RegexOptions.IgnoreCase | RegexOptions.Compiled, System.TimeSpan.FromSeconds(1));
-
-    private static readonly Regex SchemaNameWherePattern =
-        new(@"schemaname\s*=\s*'([^']+)'", RegexOptions.IgnoreCase | RegexOptions.Compiled, System.TimeSpan.FromSeconds(1));
 
     /// <summary>
     /// Tries to intercept a SQL query and produce catalog result rows.
@@ -244,8 +263,10 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
     /// <summary>
     /// Adds each <c>information_schema</c> view <paramref name="sql"/> names to <paramref name="model"/> as rows, so the
     /// client's query runs over them as a pg_catalog query does: its select list, a parameterised WHERE, joins to
-    /// pg_catalog, aggregates and ORDER BY all behave like ordinary SQL. <c>columns</c> and <c>schemata</c> are this
-    /// endpoint's own PostgreSQL-shaped rows (<c>integer</c>, <c>int4</c>); every other view is the engine's.
+    /// pg_catalog, aggregates and ORDER BY all behave like ordinary SQL. The rows are the engine's own, so each object
+    /// is in its schema under its local name (<c>sales.orders</c> is <c>orders</c> in <c>sales</c>), as the engine and
+    /// the pg_catalog tables report it; <c>schemata</c> lists the schemas <c>pg_namespace</c> does. Every catalog column
+    /// names the session's database, as <c>current_database()</c> does.
     /// </summary>
     private static void AddInformationSchemaViews(string sql, IDatabase database, string databaseName, PgCatalogModel model)
     {
@@ -257,31 +278,59 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
                 continue;
             }
 
-            List<Dictionary<string, object?>> rows;
-            List<string> columns;
-            switch (view)
+            if (view == SchemataView)
             {
-                case "columns":
-                    InformationSchemaColumnsRows(database.GetTables(), database, databaseName, out rows, out columns);
-                    break;
-                case "schemata":
-                    InformationSchemaSchemataRows(databaseName, out rows, out columns);
-                    break;
-                default:
-                    if (SharpCoreDB.Services.SqlParser.InformationSchemaViewColumns(view) is not { } declared)
-                    {
-                        continue;
-                    }
-
-                    columns = [.. declared];
-                    rows = [.. database.ExecuteQuery($"SELECT * FROM information_schema.{view}")
-                        .Select(static row => new Dictionary<string, object?>(row, StringComparer.OrdinalIgnoreCase))];
-                    break;
+                model.AddInformationSchemaView(view, SchemataColumns, SchemataRows(model, databaseName));
+                continue;
             }
 
+            if (SharpCoreDB.Services.SqlParser.InformationSchemaViewColumns(view) is not { } declared)
+            {
+                continue;
+            }
+
+            // information_schema.columns keeps PostgreSQL's columns: the engine's generation_storage extension is left out.
+            IReadOnlyList<string> columns = view == ColumnsView ? PostgresColumnsColumns : declared;
+            List<Dictionary<string, object?>> rows = [.. database.ExecuteQuery($"SELECT * FROM information_schema.{view}")
+                .Select(row => InSessionCatalog(row, databaseName))];
             model.AddInformationSchemaView(view, columns, rows);
         }
     }
+
+    /// <summary>
+    /// A copy of an engine <c>information_schema</c> row whose catalog columns (<c>table_catalog</c>,
+    /// <c>udt_catalog</c> …) name <paramref name="databaseName"/>: the engine names its catalog after the database
+    /// file, the wire after the database the session opened.
+    /// </summary>
+    private static Dictionary<string, object?> InSessionCatalog(Dictionary<string, object> row, string databaseName)
+    {
+        var copy = new Dictionary<string, object?>(row.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var (column, value) in row)
+        {
+            copy[column] = value is not null and not DBNull && column.EndsWith("_catalog", StringComparison.OrdinalIgnoreCase)
+                ? databaseName
+                : value;
+        }
+
+        return copy;
+    }
+
+    /// <summary>
+    /// <c>information_schema.schemata</c>: one row per <c>pg_namespace</c> schema, so the two list the same schemas —
+    /// <c>public</c>, <c>pg_catalog</c>, <c>information_schema</c>, every created or implied schema
+    /// (<see cref="IMetadataProvider.GetSchemas"/>) and every schema a sequence names.
+    /// </summary>
+    private static List<Dictionary<string, object?>> SchemataRows(PgCatalogModel model, string databaseName) =>
+        [.. model.Tables["pg_namespace"].Rows.Select(ns => new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["catalog_name"] = databaseName,
+            ["schema_name"] = ns["nspname"],
+            ["schema_owner"] = "admin",
+            ["default_character_set_catalog"] = null,
+            ["default_character_set_schema"] = null,
+            ["default_character_set_name"] = null,
+            ["sql_path"] = null,
+        })];
 
     // --------------- scalar query handlers ---------------
 
@@ -369,386 +418,6 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         answer.Row[column] = value;
     }
 
-    // --------------- information_schema handlers ---------------
-
-    /// <summary>Every column of every table and view, in PostgreSQL's types (<c>integer</c>, <c>int4</c>).</summary>
-    private static void InformationSchemaColumnsRows(
-        IReadOnlyList<TableInfo> tables,
-        IDatabase database,
-        string databaseName,
-        out List<Dictionary<string, object?>> rows,
-        out List<string> columns)
-    {
-        columns =
-        [
-            "table_catalog", "table_schema", "table_name", "column_name",
-            "ordinal_position", "column_default", "is_nullable", "data_type",
-            "character_maximum_length", "character_octet_length",
-            "numeric_precision", "numeric_precision_radix", "numeric_scale",
-            "datetime_precision", "interval_type", "interval_precision",
-            "character_set_catalog", "character_set_schema", "character_set_name",
-            "collation_catalog", "collation_schema", "collation_name",
-            "domain_catalog", "domain_schema", "domain_name",
-            "udt_catalog", "udt_schema", "udt_name",
-            "scope_catalog", "scope_schema", "scope_name",
-            "maximum_cardinality", "dtd_identifier", "is_self_referencing",
-            "is_identity", "identity_generation", "identity_start", "identity_increment",
-            "identity_maximum", "identity_minimum", "identity_cycle",
-            "is_generated", "generation_expression", "is_updatable"
-        ];
-
-        rows = [];
-        foreach (var tableInfo in tables)
-        {
-            rows.AddRange(database.GetColumns(tableInfo.Name).Select(col => ColumnRow(tableInfo.Name, col, databaseName)));
-        }
-    }
-
-    /// <summary>One <c>information_schema.columns</c> row.</summary>
-    private static Dictionary<string, object?> ColumnRow(string tableName, ColumnInfo col, string databaseName) => new()
-    {
-        ["table_catalog"] = databaseName,
-        ["table_schema"] = PublicSchema,
-        ["table_name"] = tableName,
-        ["column_name"] = col.Name,
-        ["ordinal_position"] = col.Ordinal + 1,
-        ["column_default"] = null,
-        ["is_nullable"] = col.IsNullable ? "YES" : "NO",
-        ["data_type"] = MapToSqlType(col.DataType),
-        ["character_maximum_length"] = null,
-        ["character_octet_length"] = null,
-        ["numeric_precision"] = null,
-        ["numeric_precision_radix"] = null,
-        ["numeric_scale"] = null,
-        ["datetime_precision"] = null,
-        ["interval_type"] = null,
-        ["interval_precision"] = null,
-        ["character_set_catalog"] = null,
-        ["character_set_schema"] = null,
-        ["character_set_name"] = null,
-        ["collation_catalog"] = col.Collation is not null ? databaseName : null,
-        ["collation_schema"] = col.Collation is not null ? "pg_catalog" : null,
-        ["collation_name"] = col.Collation,
-        ["domain_catalog"] = null,
-        ["domain_schema"] = null,
-        ["domain_name"] = null,
-        ["udt_catalog"] = databaseName,
-        ["udt_schema"] = "pg_catalog",
-        ["udt_name"] = MapToUdtName(col.DataType),
-        ["scope_catalog"] = null,
-        ["scope_schema"] = null,
-        ["scope_name"] = null,
-        ["maximum_cardinality"] = null,
-        ["dtd_identifier"] = (col.Ordinal + 1).ToString(System.Globalization.CultureInfo.InvariantCulture),
-        ["is_self_referencing"] = "NO",
-        ["is_identity"] = "NO",
-        ["identity_generation"] = null,
-        ["identity_start"] = null,
-        ["identity_increment"] = null,
-        ["identity_maximum"] = null,
-        ["identity_minimum"] = null,
-        ["identity_cycle"] = "NO",
-        ["is_generated"] = "NEVER",
-        ["generation_expression"] = null,
-        ["is_updatable"] = "YES",
-    };
-
-    private static void InformationSchemaSchemataRows(
-        string databaseName,
-        out List<Dictionary<string, object?>> rows,
-        out List<string> columns)
-    {
-        columns = ["catalog_name", "schema_name", "schema_owner", "default_character_set_catalog",
-                   "default_character_set_schema", "default_character_set_name", "sql_path"];
-
-        rows =
-        [
-            new()
-            {
-                ["catalog_name"] = databaseName,
-                ["schema_name"] = PublicSchema,
-                ["schema_owner"] = "admin",
-                ["default_character_set_catalog"] = null,
-                ["default_character_set_schema"] = null,
-                ["default_character_set_name"] = null,
-                ["sql_path"] = null,
-            },
-            new()
-            {
-                ["catalog_name"] = databaseName,
-                ["schema_name"] = "pg_catalog",
-                ["schema_owner"] = "admin",
-                ["default_character_set_catalog"] = null,
-                ["default_character_set_schema"] = null,
-                ["default_character_set_name"] = null,
-                ["sql_path"] = null,
-            },
-            new()
-            {
-                ["catalog_name"] = databaseName,
-                ["schema_name"] = "information_schema",
-                ["schema_owner"] = "admin",
-                ["default_character_set_catalog"] = null,
-                ["default_character_set_schema"] = null,
-                ["default_character_set_name"] = null,
-                ["sql_path"] = null,
-            },
-        ];
-    }
-
-    // --------------- pg_catalog handlers ---------------
-
-    private static bool HandlePgTables(
-        string sql,
-        IReadOnlyList<TableInfo> tables,
-        out List<Dictionary<string, object?>> rows,
-        out List<string> columns)
-    {
-        columns = ["schemaname", "tablename", "tableowner", "tablespace", "hasindexes", "hasrules", "hastriggers", "rowsecurity"];
-
-        var schemaFilter = ExtractSchemaNameFilter(sql);
-        if (schemaFilter is not null && !string.Equals(schemaFilter, PublicSchema, StringComparison.OrdinalIgnoreCase))
-        {
-            rows = [];
-            return true;
-        }
-
-        rows = tables.Select(t => new Dictionary<string, object?>
-        {
-            ["schemaname"] = PublicSchema,
-            ["tablename"] = t.Name,
-            ["tableowner"] = "admin",
-            ["tablespace"] = null,
-            ["hasindexes"] = "f",
-            ["hasrules"] = "f",
-            ["hastriggers"] = "f",
-            ["rowsecurity"] = "f",
-        }).ToList();
-
-        return true;
-    }
-
-    private static bool HandlePgClass(
-        IReadOnlyList<TableInfo> tables,
-        out List<Dictionary<string, object?>> rows,
-        out List<string> columns)
-    {
-        columns =
-        [
-            "oid", "relname", "relnamespace", "reltype", "reloftype", "relowner",
-            "relam", "relfilenode", "reltablespace", "relpages", "reltuples",
-            "relallvisible", "reltoastrelid", "relhasindex", "relisshared",
-            "relpersistence", "relkind", "relnatts", "relchecks", "relhasrules",
-            "relhastriggers", "relhassubclass", "relrowsecurity", "relforcerowsecurity",
-            "relispopulated", "relreplident", "relispartition", "relrewrite",
-            "relfrozenxid", "relminmxid", "relacl", "reloptions", "relpartbound"
-        ];
-
-        rows = tables.Select((t, idx) => new Dictionary<string, object?>
-        {
-            ["oid"] = (idx + 16384).ToString(),
-            ["relname"] = t.Name,
-            ["relnamespace"] = "2200",  // public namespace OID
-            ["reltype"] = (idx + 16385).ToString(),
-            ["reloftype"] = "0",
-            ["relowner"] = "10",
-            ["relam"] = "0",
-            ["relfilenode"] = (idx + 16384).ToString(),
-            ["reltablespace"] = "0",
-            ["relpages"] = "1",
-            ["reltuples"] = "-1",
-            ["relallvisible"] = "0",
-            ["reltoastrelid"] = "0",
-            ["relhasindex"] = "f",
-            ["relisshared"] = "f",
-            ["relpersistence"] = "p",
-            ["relkind"] = "r",  // ordinary table
-            ["relnatts"] = "0",
-            ["relchecks"] = "0",
-            ["relhasrules"] = "f",
-            ["relhastriggers"] = "f",
-            ["relhassubclass"] = "f",
-            ["relrowsecurity"] = "f",
-            ["relforcerowsecurity"] = "f",
-            ["relispopulated"] = "t",
-            ["relreplident"] = "d",
-            ["relispartition"] = "f",
-            ["relrewrite"] = "0",
-            ["relfrozenxid"] = "0",
-            ["relminmxid"] = "1",
-            ["relacl"] = null,
-            ["reloptions"] = null,
-            ["relpartbound"] = null,
-        }).ToList();
-
-        return true;
-    }
-
-    private static bool HandlePgAttribute(
-        IReadOnlyList<TableInfo> tables,
-        IDatabase database,
-        out List<Dictionary<string, object?>> rows,
-        out List<string> columns)
-    {
-        columns =
-        [
-            "attrelid", "attname", "atttypid", "attstattarget", "attlen",
-            "attnum", "attndims", "attcacheoff", "atttypmod", "attbyval",
-            "attalign", "attstorage", "attcompression", "attnotnull", "atthasdef",
-            "atthasmissing", "attidentity", "attgenerated", "attisdropped",
-            "attislocal", "attinhcount", "attcollation", "attacl", "attoptions", "attfdwoptions"
-        ];
-
-        rows = [];
-        foreach (var (tableInfo, tableIdx) in tables.Select((t, i) => (t, i)))
-        {
-            var cols = database.GetColumns(tableInfo.Name);
-            foreach (var col in cols)
-            {
-                rows.Add(new Dictionary<string, object?>
-                {
-                    ["attrelid"] = (tableIdx + 16384).ToString(),
-                    ["attname"] = col.Name,
-                    ["atttypid"] = MapToTypeOid(col.DataType).ToString(),
-                    ["attstattarget"] = "-1",
-                    ["attlen"] = "-1",
-                    ["attnum"] = (col.Ordinal + 1).ToString(),
-                    ["attndims"] = "0",
-                    ["attcacheoff"] = "-1",
-                    ["atttypmod"] = "-1",
-                    ["attbyval"] = "f",
-                    ["attalign"] = "i",
-                    ["attstorage"] = "x",
-                    ["attcompression"] = "",
-                    ["attnotnull"] = col.IsNullable ? "f" : "t",
-                    ["atthasdef"] = "f",
-                    ["atthasmissing"] = "f",
-                    ["attidentity"] = "",
-                    ["attgenerated"] = "",
-                    ["attisdropped"] = "f",
-                    ["attislocal"] = "t",
-                    ["attinhcount"] = "0",
-                    ["attcollation"] = col.Collation is not null ? "100" : "0",
-                    ["attacl"] = null,
-                    ["attoptions"] = null,
-                    ["attfdwoptions"] = null,
-                });
-            }
-        }
-
-        return true;
-    }
-
-    /// <summary>
-    /// <c>pg_database</c>: the session's own database, the only one a connection reaches (a tenant sees no other), in
-    /// the columns the query selects when it selects plain columns, as DB Deck's and pgAdmin's database lists do
-    /// (<c>SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn</c>). The query was refused as a
-    /// missing table, so DB Deck could not open the connection at all.
-    /// </summary>
-    private static bool HandlePgDatabase(
-        string normalized,
-        string databaseName,
-        out List<Dictionary<string, object?>> rows,
-        out List<string> columns)
-    {
-        columns = ["oid", "datname", "datdba", "encoding", "datlocprovider", "datistemplate", "datallowconn",
-                   "datconnlimit", "datfrozenxid", "datminmxid", "dattablespace", "datcollate", "datctype",
-                   "daticulocale", "daticurules", "datcollversion", "datacl"];
-        var row = new Dictionary<string, object?>
-        {
-            ["oid"] = "16384",
-            ["datname"] = databaseName,
-            ["datdba"] = "10",
-            ["encoding"] = "6",
-            ["datlocprovider"] = "c",
-            ["datistemplate"] = "f",
-            ["datallowconn"] = "t",
-            ["datconnlimit"] = "-1",
-            ["datfrozenxid"] = "0",
-            ["datminmxid"] = "1",
-            ["dattablespace"] = "1663",
-            ["datcollate"] = "C",
-            ["datctype"] = "C",
-            ["daticulocale"] = null,
-            ["daticurules"] = null,
-            ["datcollversion"] = null,
-            ["datacl"] = null,
-        };
-
-        var named = DatabaseNameWherePattern.Match(normalized);
-        rows = named.Success && !string.Equals(named.Groups[1].Value, databaseName, StringComparison.OrdinalIgnoreCase) ? [] : [row];
-        if (SelectedColumns(normalized, columns) is { } selected)
-        {
-            columns = selected;
-        }
-
-        return true;
-    }
-
-    /// <summary>
-    /// The plain columns a single-catalog SELECT names (<c>SELECT datname, oid FROM …</c>), each one of
-    /// <paramref name="available"/>, optionally qualified; <see langword="null"/> for <c>*</c> or any expression.
-    /// </summary>
-    private static List<string>? SelectedColumns(string normalized, List<string> available)
-    {
-        var match = SelectListPattern.Match(normalized);
-        if (!match.Success)
-        {
-            return null;
-        }
-
-        var selected = new List<string>();
-        foreach (var item in match.Groups[1].Value.Split(','))
-        {
-            var name = item.Trim();
-            var dot = name.LastIndexOf('.');
-            name = (dot >= 0 ? name[(dot + 1)..] : name).Trim('"');
-            var column = available.FirstOrDefault(c => c.Equals(name, StringComparison.OrdinalIgnoreCase));
-            if (column is null)
-            {
-                return null;
-            }
-
-            selected.Add(column);
-        }
-
-        return selected;
-    }
-
-    private static bool HandlePgNamespace(
-        out List<Dictionary<string, object?>> rows,
-        out List<string> columns)
-    {
-        columns = ["oid", "nspname", "nspowner", "nspacl"];
-
-        rows =
-        [
-            new() { ["oid"] = "2200",  ["nspname"] = PublicSchema,             ["nspowner"] = "10", ["nspacl"] = null },
-            new() { ["oid"] = "11",    ["nspname"] = "pg_catalog",          ["nspowner"] = "10", ["nspacl"] = null },
-            new() { ["oid"] = "12387", ["nspname"] = "information_schema",  ["nspowner"] = "10", ["nspacl"] = null },
-        ];
-
-        return true;
-    }
-
-    private static bool HandlePgType(
-        out List<Dictionary<string, object?>> rows,
-        out List<string> columns)
-    {
-        columns = ["oid", "typname", "typnamespace", "typowner", "typlen", "typbyval",
-                   "typtype", "typcategory", "typispreferred", "typisdefined",
-                   "typdelim", "typrelid", "typsubscript", "typelem", "typarray",
-                   "typinput", "typoutput", "typreceive", "typsend", "typmodin",
-                   "typmodout", "typanalyze", "typalign", "typstorage",
-                   "typnotnull", "typbasetype", "typtypmod", "typndims", "typcollation",
-                   "typdefaultbin", "typdefault", "typacl"];
-
-        // Return the most common base types
-        rows = [.. BaseTypes.Select(static t => PgTypeRow(t.Oid, t.Name, TypType(t.Name), t.Category, t.Elem))];
-
-        return true;
-    }
-
     /// <summary>
     /// The base types the catalog reports: every type a RowDescription names (int4, int8, float8, text, bytea, bool,
     /// timestamp, uuid) and the other common ones. Each is a base type, <c>typtype = 'b'</c>.
@@ -824,7 +493,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
     {
         if (NpgsqlTypesPattern.IsMatch(normalized))
         {
-            columns = ["nspname", "oid", "typname", "typtype", "typnotnull", "elemtypoid"];
+            columns = ["nspname", "oid", TypNameColumn, "typtype", TypNotNullColumn, "elemtypoid"];
             types = [PgCatalogTypes.Name, PgCatalogTypes.Oid, PgCatalogTypes.Name, PgCatalogTypes.Char, PgCatalogTypes.Bool, PgCatalogTypes.Oid];
             // Npgsql's own statement reports an array (typreceive array_recv) as typtype 'a' with its element type;
             // int2vector and oidvector, which have their own receive functions, are base types it maps by name.
@@ -832,9 +501,9 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
             {
                 ["nspname"] = "pg_catalog",
                 ["oid"] = t.Oid,
-                ["typname"] = t.Name,
+                [TypNameColumn] = t.Name,
                 ["typtype"] = IsArrayType(t.Name) ? "a" : TypType(t.Name),
-                ["typnotnull"] = "f",
+                [TypNotNullColumn] = "f",
                 ["elemtypoid"] = IsArrayType(t.Name) ? t.Elem : null,
             })];
             return true;
@@ -862,63 +531,6 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         return false;
     }
 
-    private static bool HandlePgRoles(
-        string userName,
-        out List<Dictionary<string, object?>> rows,
-        out List<string> columns)
-    {
-        columns = ["oid", "rolname", "rolsuper", "rolinherit", "rolcreaterole", "rolcreatedb",
-                   "rolcanlogin", "rolreplication", "rolconnlimit", "rolpassword", "rolvaliduntil",
-                   "rolbypassrls", "rolconfig", "oid"];
-
-        rows =
-        [
-            new()
-            {
-                ["oid"] = "10",
-                ["rolname"] = userName,
-                ["rolsuper"] = "t",
-                ["rolinherit"] = "t",
-                ["rolcreaterole"] = "t",
-                ["rolcreatedb"] = "t",
-                ["rolcanlogin"] = "t",
-                ["rolreplication"] = "f",
-                ["rolconnlimit"] = "-1",
-                ["rolpassword"] = "********",
-                ["rolvaliduntil"] = null,
-                ["rolbypassrls"] = "f",
-                ["rolconfig"] = null,
-            }
-        ];
-
-        return true;
-    }
-
-    private static bool HandlePgAm(
-        out List<Dictionary<string, object?>> rows,
-        out List<string> columns)
-    {
-        columns = ["oid", "amname", "amhandler", "amtype"];
-
-        rows =
-        [
-            new() { ["oid"] = "403", ["amname"] = "btree",  ["amhandler"] = "bthandler",  ["amtype"] = "i" },
-            new() { ["oid"] = "405", ["amname"] = "hash",   ["amhandler"] = "hashhandler", ["amtype"] = "i" },
-        ];
-
-        return true;
-    }
-
-    private static bool HandleEmptyCatalog(
-        IReadOnlyList<string> columnNames,
-        out List<Dictionary<string, object?>> rows,
-        out List<string> columns)
-    {
-        columns = columnNames.ToList();
-        rows = [];
-        return true;
-    }
-
     // --------------- helpers ---------------
 
     private static string NormalizeSql(string sql)
@@ -937,78 +549,11 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         return matched;
     }
 
-    private static string? ExtractSchemaNameFilter(string sql)
-    {
-        var m = SchemaNameWherePattern.Match(sql);
-        return m.Success ? m.Groups[1].Value : null;
-    }
-
-    private static string MapToSqlType(string? dataType) => (dataType?.ToUpperInvariant()) switch
-    {
-        "INTEGER" or "INT" or "INT4" or "INT32" => "integer",
-        "BIGINT" or "INT8" or "INT64" => "bigint",
-        "SMALLINT" or "INT2" or "INT16" => "smallint",
-        "FLOAT" or "REAL" or "FLOAT4" => "real",
-        "DOUBLE" or "FLOAT8" or "DOUBLE PRECISION" => "double precision",
-        "DECIMAL" or "NUMERIC" => "numeric",
-        "BOOLEAN" or "BOOL" => "boolean",
-        "TEXT" or "STRING" or "VARCHAR" or "NVARCHAR" or "CHAR" => "text",
-        "BLOB" or "BYTEA" or "BINARY" => "bytea",
-        "TIMESTAMP" or "DATETIME" => "timestamp without time zone",
-        "TIMESTAMPTZ" => "timestamp with time zone",
-        "DATE" => "date",
-        "TIME" => "time without time zone",
-        "UUID" or "GUID" => "uuid",
-        "JSON" => "json",
-        "JSONB" => "jsonb",
-        _ => "text",
-    };
-
-    private static string MapToUdtName(string? dataType) => (dataType?.ToUpperInvariant()) switch
-    {
-        "INTEGER" or "INT" or "INT4" or "INT32" => "int4",
-        "BIGINT" or "INT8" or "INT64" => "int8",
-        "SMALLINT" or "INT2" or "INT16" => "int2",
-        "FLOAT" or "REAL" or "FLOAT4" => "float4",
-        "DOUBLE" or "FLOAT8" or "DOUBLE PRECISION" => "float8",
-        "DECIMAL" or "NUMERIC" => "numeric",
-        "BOOLEAN" or "BOOL" => "bool",
-        "BLOB" or "BYTEA" or "BINARY" => "bytea",
-        "TIMESTAMP" or "DATETIME" => "timestamp",
-        "TIMESTAMPTZ" => "timestamptz",
-        "DATE" => "date",
-        "TIME" => "time",
-        "UUID" or "GUID" => "uuid",
-        "JSON" => "json",
-        "JSONB" => "jsonb",
-        _ => "text",
-    };
-
-    private static int MapToTypeOid(string? dataType) => (dataType?.ToUpperInvariant()) switch
-    {
-        "INTEGER" or "INT" or "INT4" or "INT32" => 23,
-        "BIGINT" or "INT8" or "INT64" => 20,
-        "SMALLINT" or "INT2" or "INT16" => 21,
-        "FLOAT" or "REAL" or "FLOAT4" => 700,
-        "DOUBLE" or "FLOAT8" or "DOUBLE PRECISION" => 701,
-        "DECIMAL" or "NUMERIC" => 1700,
-        "BOOLEAN" or "BOOL" => 16,
-        "BLOB" or "BYTEA" or "BINARY" => 17,
-        "TIMESTAMP" or "DATETIME" => 1114,
-        "TIMESTAMPTZ" => 1184,
-        "DATE" => 1082,
-        "TIME" => 1083,
-        "UUID" or "GUID" => 2950,
-        "JSON" => 114,
-        "JSONB" => 3802,
-        _ => 25, // text
-    };
-
     internal static Dictionary<string, object?> PgTypeRow(string oid, string name, string typtype, string typcat, string typelem = "0")
         => new()
         {
             ["oid"] = oid,
-            ["typname"] = name,
+            [TypNameColumn] = name,
             ["typnamespace"] = "11",
             ["typowner"] = "10",
             ["typlen"] = "-1",
@@ -1031,7 +576,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
             ["typanalyze"] = "-",
             ["typalign"] = "i",
             ["typstorage"] = "x",
-            ["typnotnull"] = "f",
+            [TypNotNullColumn] = "f",
             ["typbasetype"] = "0",
             ["typtypmod"] = "-1",
             ["typndims"] = "0",
@@ -1044,7 +589,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
     internal static readonly string[] PgClassColumns = ["oid", "relname", "relnamespace", "reltype", "reloftype", "relowner", "relam", "relfilenode", "reltablespace", "relpages", "reltuples", "relallvisible", "reltoastrelid", "relhasindex", "relisshared", "relpersistence", "relkind", "relnatts", "relchecks", "relhasrules", "relhastriggers", "relhassubclass", "relrowsecurity", "relforcerowsecurity", "relispopulated", "relreplident", "relispartition", "relrewrite", "relfrozenxid", "relminmxid", "relacl", "reloptions", "relpartbound"];
     internal static readonly string[] PgAttributeColumns = ["attrelid", "attname", "atttypid", "attstattarget", "attlen", "attnum", "attndims", "attcacheoff", "atttypmod", "attbyval", "attalign", "attstorage", "attcompression", "attnotnull", "atthasdef", "atthasmissing", "attidentity", "attgenerated", "attisdropped", "attislocal", "attinhcount", "attcollation", "attacl", "attoptions", "attfdwoptions"];
     internal static readonly string[] PgDatabaseColumns = ["oid", "datname", "datdba", "encoding", "datlocprovider", "datistemplate", "datallowconn", "datconnlimit", "datfrozenxid", "datminmxid", "dattablespace", "datcollate", "datctype", "daticulocale", "daticurules", "datcollversion", "datacl"];
-    internal static readonly string[] PgTypeColumns = ["oid", "typname", "typnamespace", "typowner", "typlen", "typbyval", "typtype", "typcategory", "typispreferred", "typisdefined", "typdelim", "typrelid", "typsubscript", "typelem", "typarray", "typinput", "typoutput", "typreceive", "typsend", "typmodin", "typmodout", "typanalyze", "typalign", "typstorage", "typnotnull", "typbasetype", "typtypmod", "typndims", "typcollation", "typdefaultbin", "typdefault", "typacl"];
+    internal static readonly string[] PgTypeColumns = ["oid", TypNameColumn, "typnamespace", "typowner", "typlen", "typbyval", "typtype", "typcategory", "typispreferred", "typisdefined", "typdelim", "typrelid", "typsubscript", "typelem", "typarray", "typinput", "typoutput", "typreceive", "typsend", "typmodin", "typmodout", "typanalyze", "typalign", "typstorage", TypNotNullColumn, "typbasetype", "typtypmod", "typndims", "typcollation", "typdefaultbin", "typdefault", "typacl"];
     internal static readonly string[] PgRolesColumns = ["oid", "rolname", "rolsuper", "rolinherit", "rolcreaterole", "rolcreatedb", "rolcanlogin", "rolreplication", "rolconnlimit", "rolpassword", "rolvaliduntil", "rolbypassrls", "rolconfig"];
     internal static readonly string[] PgUserColumns = ["usename", "usesysid", "usecreatedb", "usesuper", "userepl", "usebypassrls", "passwd", "valuntil", "useconfig"];
     internal static readonly string[] PgAmColumns = ["oid", "amname", "amhandler", "amtype"];
@@ -1114,7 +659,6 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         "classid", "objid", "objsubid", "refclassid", "refobjid", "refobjsubid", "deptype"
     ];
 
-    private static readonly string[] GenericCatalogColumns = ["oid"];
 }
 
 

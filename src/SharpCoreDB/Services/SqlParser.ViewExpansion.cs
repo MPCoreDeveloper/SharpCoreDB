@@ -84,12 +84,13 @@ public partial class SqlParser
         StringBuilder? rewritten = null;
         int copied = 0;
         IdentifierToken? previous = null;
-        foreach (var token in IdentifierTokens(sql))
+        var tokens = IdentifierTokens(sql).ToList();
+        int k = 0;
+        while (k < tokens.Count)
         {
-            var name = token.Quote == '\0' ? sql[token.Start..token.End] : Unquote(sql, token);
-            var view = IsViewReference(sql, token, previous, clauseByDepth)
-                ? ReadableView(name, ref commonTables, sql)
-                : null;
+            var token = tokens[k];
+            var name = NameOf(sql, token);
+            var reference = ViewReferenceAt(sql, tokens, k, previous, clauseByDepth, ref commonTables);
 
             if (token.Quote == '\0' && ViewClauseWords.Contains(name))
             {
@@ -97,27 +98,94 @@ public partial class SqlParser
             }
 
             previous = token;
-            if (view is null)
+            k++;
+            if (reference is not { } found)
             {
                 continue;
             }
 
             if (depth >= MaxViewDepth)
             {
-                throw new InvalidOperationException($"view {name} is circularly defined");
+                throw new InvalidOperationException($"view {found.Alias} is circularly defined");
             }
 
             rewritten ??= new StringBuilder(sql.Length + 64);
-            rewritten.Append(sql, copied, token.Start - copied).Append('(').Append(ViewSelect(view, depth)).Append(')');
-            if (!HasFromItemAlias(sql, token.End))
+            rewritten.Append(sql, copied, token.Start - copied).Append('(').Append(ViewSelect(found.View, depth)).Append(')');
+            if (!HasFromItemAlias(sql, found.End))
             {
-                rewritten.Append(" AS ").Append(Spell(name, token.Quote == '\0' ? '\0' : '"'));
+                rewritten.Append(" AS ").Append(Spell(found.Alias, found.AliasQuote));
             }
 
-            copied = token.End;
+            copied = found.End;
+            if (found.Qualified)
+            {
+                // The view's own name, after the schema and the dot, is part of the reference just written.
+                previous = tokens[k];
+                k++;
+            }
         }
 
         return rewritten is null ? sql : rewritten.Append(sql, copied, sql.Length - copied).ToString();
+    }
+
+    /// <summary>A view a FROM item names: the view, where the name ends, the alias it reads as, and whether it was
+    /// written with its schema (<c>sales.v</c>, <c>"sales"."v"</c>).</summary>
+    private readonly record struct ViewReference(ViewDefinition View, int End, string Alias, char AliasQuote, bool Qualified);
+
+    private static string NameOf(string sql, IdentifierToken token) =>
+        token.Quote == '\0' ? sql[token.Start..token.End] : Unquote(sql, token);
+
+    /// <summary>
+    /// The view the FROM item at token <paramref name="k"/> names, or <see langword="null"/>. A schema-qualified name
+    /// (<c>sales.big_orders</c>, <c>"sales"."big_orders"</c>) is the view registered under the whole name and reads as
+    /// its own name, as PostgreSQL names a qualified FROM item by its last part; before this the two parts were never
+    /// matched, so a view in a schema could be created but not read.
+    /// </summary>
+    private ViewReference? ViewReferenceAt(
+        string sql,
+        List<IdentifierToken> tokens,
+        int k,
+        IdentifierToken? previous,
+        Dictionary<int, string> clauseByDepth,
+        ref HashSet<string>? commonTables)
+    {
+        var token = tokens[k];
+        var name = NameOf(sql, token);
+        if (QualifiedPartAfter(sql, tokens, k) is { } local)
+        {
+            var localName = NameOf(sql, local);
+            if (!IsViewReference(sql, token with { End = local.End }, previous, clauseByDepth) ||
+                ReadableView(name + "." + localName, ref commonTables, sql) is not { } qualifiedView)
+            {
+                return null;
+            }
+
+            return new ViewReference(qualifiedView, local.End, localName, ReferenceQuote(local), Qualified: true);
+        }
+
+        if (!IsViewReference(sql, token, previous, clauseByDepth) || ReadableView(name, ref commonTables, sql) is not { } view)
+        {
+            return null;
+        }
+
+        return new ViewReference(view, token.End, name, ReferenceQuote(token), Qualified: false);
+    }
+
+    /// <summary>The quote a rewritten reference keeps: none for a bare name, a double quote for any quoted one.</summary>
+    private static char ReferenceQuote(IdentifierToken token) => token.Quote == '\0' ? '\0' : '"';
+
+    /// <summary>The name after <c>.</c> when token <paramref name="k"/> is followed by a dot and another name.</summary>
+    private static IdentifierToken? QualifiedPartAfter(string sql, List<IdentifierToken> tokens, int k)
+    {
+        if (k + 1 >= tokens.Count)
+        {
+            return null;
+        }
+
+        int dot = NextSignificant(sql, tokens[k].End);
+        return dot < sql.Length && sql[dot] == '.' && NextSignificant(sql, dot + 1) == tokens[k + 1].Start
+            ? tokens[k + 1]
+            : null;
     }
 
     /// <summary>

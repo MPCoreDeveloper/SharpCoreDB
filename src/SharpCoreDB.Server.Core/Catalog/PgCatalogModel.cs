@@ -81,7 +81,7 @@ internal sealed class PgCatalogModel
         var hasTrigger = triggers.Select(static r => r["table"]?.ToString() ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var sequences = meta?.GetSequences() ?? [];
-        var namespaceOids = m.AddNamespaces(meta, sequences);
+        var namespaceOids = m.AddNamespaces(meta, sequences, procs);
         m.Add("pg_roles", PgCatalogService.PgRolesColumns,
         [
             R(("oid", OwnerOid), ("rolname", userName), ("rolsuper", true), ("rolinherit", true), ("rolcreaterole", true),
@@ -138,12 +138,12 @@ internal sealed class PgCatalogModel
         {
             foreach (var c in columns[name])
             {
-                bool hasDef = c.DefaultExpression is not null || c.DefaultValue is not null;
+                bool hasDef = HasDefault(c);
                 attrs.Add(R(("attrelid", oid), ("attname", c.Name), ("atttypid", TypeOid(c.DataType)), ("attstattarget", -1),
                     ("attlen", -1), ("attnum", c.Ordinal + 1), ("attndims", 0), ("attcacheoff", -1), ("atttypmod", -1),
                     ("attbyval", false), ("attalign", "i"), ("attstorage", "x"), ("attcompression", ""),
                     ("attnotnull", !c.IsNullable || c.IsPrimaryKey), ("atthasdef", hasDef), ("atthasmissing", false),
-                    ("attidentity", ""), ("attgenerated", ""), ("attisdropped", false), ("attislocal", true),
+                    ("attidentity", IdentityKind(c)), ("attgenerated", GeneratedKind(c)), ("attisdropped", false), ("attislocal", true),
                     ("attinhcount", 0), ("attcollation", "0"), ("attacl", null), ("attoptions", null), ("attfdwoptions", null)));
                 if (hasDef)
                 {
@@ -238,9 +238,10 @@ internal sealed class PgCatalogModel
             string oid = Oid("proc", p.Name);
             string args = string.Join(", ", p.Parameters.Select(static x => $"{x.Name} {x.TypeName}"));
             string types = string.Join(" ", p.Parameters.Select(static x => TypeOid(x.TypeName).ToString(CultureInfo.InvariantCulture)));
-            m._defs["proc:" + oid] = $"CREATE PROCEDURE {Q(p.Name)}({args}) AS BEGIN {p.Body} END";
+            m._defs["proc:" + oid] = $"CREATE PROCEDURE {QName(p.Name)}({args}) AS BEGIN {p.Body} END";
             m._defs["procargs:" + oid] = args;
-            procRows.Add(R(("oid", oid), ("proname", p.Name), ("pronamespace", PublicNamespace), ("proowner", OwnerOid),
+            // A procedure created in a schema is listed there under its bare name, as a table is (Place).
+            procRows.Add(R(("oid", oid), ("proname", QualifiedName.Split(p.Name).LocalName), ("pronamespace", NamespaceOf(p.Name, namespaceOids)), ("proowner", OwnerOid),
                 ("prolang", "12"), ("procost", 1), ("prorows", 0), ("provariadic", "0"), ("prosupport", "0"),
                 ("prokind", "p"), ("prosecdef", false), ("proleakproof", false), ("proisstrict", false), ("proretset", false),
                 ("provolatile", "v"), ("proparallel", "u"), ("pronargs", p.Parameters.Count), ("pronargdefaults", 0),
@@ -298,10 +299,10 @@ internal sealed class PgCatalogModel
     /// <summary>
     /// Adds <c>pg_namespace</c>: the three built-in schemas with PostgreSQL's own OIDs, then every schema the database
     /// reports (<see cref="IMetadataProvider.GetSchemas"/>: created, or implied by a table or view name) and every schema
-    /// a sequence names, with a stable OID derived from the name, so a sequence in a created schema joins to its row.
+    /// a sequence or a procedure names, with a stable OID derived from the name, so a sequence in a created schema joins to its row.
     /// </summary>
     /// <returns>The namespace OID of each schema, by name.</returns>
-    private Dictionary<string, string> AddNamespaces(IMetadataProvider? meta, IReadOnlyList<SequenceInfo> sequences)
+    private Dictionary<string, string> AddNamespaces(IMetadataProvider? meta, IReadOnlyList<SequenceInfo> sequences, IReadOnlyList<ProcedureInfo> procedures)
     {
         var oids = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -310,7 +311,8 @@ internal sealed class PgCatalogModel
             ["information_schema"] = "12387",
         };
 
-        var declared = (meta?.GetSchemas() ?? []).Concat(sequences.Select(static s => s.Schema));
+        var declared = (meta?.GetSchemas() ?? []).Concat(sequences.Select(static s => s.Schema))
+            .Concat(procedures.Select(static p => QualifiedName.Split(p.Name).Schema));
         foreach (var schema in declared.Where(static s => s.Length > 0))
         {
             oids.TryAdd(schema, Oid("namespace", schema));
@@ -374,8 +376,33 @@ internal sealed class PgCatalogModel
             ("relispopulated", populated), ("relreplident", "d"), ("relispartition", false), ("relrewrite", "0"),
             ("relfrozenxid", "0"), ("relminmxid", "1"), ("relacl", null), ("reloptions", null), ("relpartbound", null));
 
+    /// <summary>
+    /// Whether the column has a <c>pg_attrdef</c> row: a declared default, or a computed column's expression. An identity
+    /// column has no default of its own in PostgreSQL.
+    /// </summary>
+    private static bool HasDefault(ColumnInfo c) =>
+        c.IsGenerated || (!c.IsIdentity && (c.DefaultExpression is not null || c.DefaultValue is not null));
+
+    /// <summary><c>attidentity</c>: <c>a</c> for GENERATED ALWAYS AS IDENTITY, <c>d</c> for BY DEFAULT, empty otherwise.</summary>
+    private static string IdentityKind(ColumnInfo c)
+    {
+        if (!c.IsIdentity) return "";
+        return string.Equals(c.IdentityGeneration, "ALWAYS", StringComparison.OrdinalIgnoreCase) ? "a" : "d";
+    }
+
+    /// <summary>
+    /// <c>attgenerated</c>: <c>s</c> for a STORED computed column, <c>v</c> for a VIRTUAL one (PostgreSQL 18's code; a
+    /// computed column declared without either keyword is virtual, as in SQLite), empty otherwise.
+    /// </summary>
+    private static string GeneratedKind(ColumnInfo c)
+    {
+        if (!c.IsGenerated) return "";
+        return string.Equals(c.GeneratedStorage, "STORED", StringComparison.OrdinalIgnoreCase) ? "s" : "v";
+    }
+
     private static string DefaultText(ColumnInfo c)
     {
+        if (c.IsGenerated && c.GenerationExpression is { Length: > 0 } generated) return generated;
         if (c.DefaultExpression is { Length: > 0 } e) return e;
         return c.DefaultValue switch
         {
@@ -387,18 +414,16 @@ internal sealed class PgCatalogModel
         };
     }
 
-    private static string[] Key(IReadOnlyList<ColumnInfo> cols, IReadOnlyList<string> names)
-    {
-        var key = new string[names.Count];
-        for (int i = 0; i < names.Count; i++)
-        {
-            int at = -1;
-            for (int j = 0; j < cols.Count; j++) if (cols[j].Name.Equals(names[i], StringComparison.OrdinalIgnoreCase)) { at = j; break; }
-            key[i] = at >= 0 ? (at + 1).ToString(CultureInfo.InvariantCulture) : "0";
-        }
-
-        return key;
-    }
+    /// <summary>
+    /// The <c>attnum</c> of each named column, as <c>pg_attribute</c> numbers it (<c>Ordinal + 1</c>), or 0 for a name
+    /// the table does not have. It used to be the column's place in the visible list, which differs from its ordinal
+    /// when the table keeps a hidden row-id column first (a composite key on directory storage), so <c>conkey</c>
+    /// and <c>indkey</c> named the wrong column, or none.
+    /// </summary>
+    private static string[] Key(IReadOnlyList<ColumnInfo> cols, IReadOnlyList<string> names) =>
+        [.. names.Select(name => cols.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { } column
+            ? (column.Ordinal + 1).ToString(CultureInfo.InvariantCulture)
+            : "0")];
 
     private static string? FindIndex(List<Idx> indexes, Dictionary<string, string> oids, string table, IReadOnlyList<string> cols) =>
         indexes.FirstOrDefault(i => i.Table.Equals(table, StringComparison.OrdinalIgnoreCase) && i.Columns.Count == cols.Count &&
@@ -421,8 +446,42 @@ internal sealed class PgCatalogModel
                    (c.ReferencedColumns.Count > 0 ? $" ({string.Join(", ", c.ReferencedColumns.Select(Q))})" : "") +
                    (c.OnUpdate == "NO ACTION" ? "" : $" ON UPDATE {c.OnUpdate}") +
                    (c.OnDelete == "NO ACTION" ? "" : $" ON DELETE {c.OnDelete}"),
-            _ => $"CHECK ({c.Expression})",
+            _ => $"CHECK ({CheckBody(c.Expression)})",
         };
+    }
+
+    /// <summary>
+    /// A CHECK constraint's condition alone. The engine keeps a table-level CHECK as written (<c>CHECK (credit &gt;= 0)</c>)
+    /// and a column-level one as its condition, so the keyword and the parentheses around the whole condition are
+    /// dropped before <c>pg_get_constraintdef</c> wraps it; it used to answer <c>CHECK (CHECK (credit &gt;= 0))</c>.
+    /// </summary>
+    private static string CheckBody(string? expression)
+    {
+        var text = expression?.Trim() ?? string.Empty;
+        if (text.StartsWith("CHECK", StringComparison.OrdinalIgnoreCase) && text.Length > 5 && !IsNameChar(text[5]))
+        {
+            text = text[5..].Trim();
+        }
+
+        return text.Length >= 2 && text[0] == '(' && ClosesAtEnd(text) ? text[1..^1].Trim() : text;
+    }
+
+    private static bool IsNameChar(char c) => char.IsLetterOrDigit(c) || c == '_';
+
+    /// <summary>Whether the parenthesis that opens <paramref name="text"/> is the one that closes it.</summary>
+    private static bool ClosesAtEnd(string text)
+    {
+        int depth = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            depth += text[i] switch { '(' => 1, ')' => -1, _ => 0 };
+            if (depth == 0)
+            {
+                return i == text.Length - 1;
+            }
+        }
+
+        return false;
     }
 
     private static List<Dictionary<string, object?>> ReadTriggers(IDatabase db, Dictionary<string, string> tableOids)
@@ -445,11 +504,16 @@ internal sealed class PgCatalogModel
         return list;
     }
 
+    /// <summary>
+    /// The type OID of a column's engine type (<see cref="ColumnInfo.DataType"/>, the <see cref="DataType"/> name) or a
+    /// declared parameter type. The engine's <c>Real</c> is a double and <c>Long</c> a 64-bit integer, so they are
+    /// <c>float8</c> and <c>int8</c>, as the wire sends their values and <c>information_schema.columns</c> names them.
+    /// </summary>
     private static int TypeOid(string? type) => (type?.ToUpperInvariant()) switch
     {
-        "INTEGER" or "INT" or "INT4" or "INT32" => 23, "BIGINT" or "INT8" or "INT64" => 20,
-        "SMALLINT" or "INT2" or "INT16" => 21, "FLOAT" or "REAL" or "FLOAT4" => 700,
-        "DOUBLE" or "FLOAT8" or "DOUBLE PRECISION" => 701, "DECIMAL" or "NUMERIC" => 1700,
+        "INTEGER" or "INT" or "INT4" or "INT32" => 23, "BIGINT" or "LONG" or "INT8" or "INT64" => 20,
+        "SMALLINT" or "INT2" or "INT16" => 21, "FLOAT4" => 700,
+        "FLOAT" or "REAL" or "DOUBLE" or "FLOAT8" or "DOUBLE PRECISION" => 701, "DECIMAL" or "NUMERIC" => 1700,
         "BOOLEAN" or "BOOL" => 16, "BLOB" or "BYTEA" or "BINARY" => 17, "TIMESTAMP" or "DATETIME" => 1114,
         "TIMESTAMPTZ" => 1184, "DATE" => 1082, "TIME" => 1083, "UUID" or "GUID" => 2950,
         "JSON" => 114, "JSONB" => 3802, _ => 25,
