@@ -199,7 +199,7 @@ public partial class Database
                 {
                     try
                     {
-                        storage.TombstoneRecords(dataFile!, [.. offsets]);
+                        storage.TombstoneRecords(dataFile, [.. offsets]);
                     }
                     catch
                     {

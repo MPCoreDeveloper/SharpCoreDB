@@ -25,6 +25,7 @@ internal static class SqlViewColumns
 {
     /// <summary>Upper bound on derived columns, so a pathological projection cannot exhaust memory.</summary>
     private const int MaxColumns = 4096;
+    private const string SelectKeyword = "SELECT";
 
     /// <summary>
     /// Describes a view's columns.
@@ -43,13 +44,13 @@ internal static class SqlViewColumns
         ArgumentNullException.ThrowIfNull(resolveTableColumns);
 
         var query = (selectQuery ?? string.Empty).Trim().TrimEnd(';');
-        if (!query.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase))
+        if (!query.StartsWith(SelectKeyword, StringComparison.OrdinalIgnoreCase))
         {
             return [];
         }
 
-        int fromIndex = FindTopLevelKeyword(query, "FROM", "SELECT".Length);
-        var projection = fromIndex < 0 ? query["SELECT".Length..] : query["SELECT".Length..fromIndex];
+        int fromIndex = FindTopLevelKeyword(query, "FROM", SelectKeyword.Length);
+        var projection = fromIndex < 0 ? query[SelectKeyword.Length..] : query[SelectKeyword.Length..fromIndex];
         projection = StripSetQuantifier(projection.Trim());
         if (projection.Length == 0)
         {
@@ -197,7 +198,7 @@ internal static class SqlViewColumns
             start--;
         }
 
-        if (start < 0 || end < 0)
+        if (start < 0)
         {
             return (item, null);
         }
@@ -301,27 +302,20 @@ internal static class SqlViewColumns
             return false;
         }
 
-        foreach (char c in text)
-        {
-            if (!char.IsLetterOrDigit(c) && c != '_' && c != '$')
-            {
-                return false;
-            }
-        }
-
-        return true;
+        return text.All(c => char.IsLetterOrDigit(c) || c == '_' || c == '$');
     }
 
     private static int LastTopLevelDot(string text)
     {
         int depth = 0;
         int found = -1;
-        for (int i = 0; i < text.Length; i++)
+        int i = 0;
+        while (i < text.Length)
         {
             char c = text[i];
             if (c is '\'' or '"' or '`' or '[')
             {
-                i = SkipQuoted(text, i);
+                i = SkipQuoted(text, i) + 1;
                 continue;
             }
 
@@ -337,6 +331,8 @@ internal static class SqlViewColumns
             {
                 found = i;
             }
+
+            i++;
         }
 
         return found;
@@ -344,18 +340,19 @@ internal static class SqlViewColumns
 
     private static int FindTopLevelKeyword(string text, string keyword, int start)
     {
-        for (int i = start; i < text.Length; i++)
+        int i = start;
+        while (i < text.Length)
         {
             char c = text[i];
             if (c is '\'' or '"' or '`' or '[')
             {
-                i = SkipQuoted(text, i);
+                i = SkipQuoted(text, i) + 1;
                 continue;
             }
 
             if (c == '(')
             {
-                i = SkipParenthesised(text, i);
+                i = SkipParenthesised(text, i) + 1;
                 continue;
             }
 
@@ -363,6 +360,8 @@ internal static class SqlViewColumns
             {
                 return i;
             }
+
+            i++;
         }
 
         return -1;
@@ -401,17 +400,19 @@ internal static class SqlViewColumns
     {
         char open = text[start];
         char close = open == '[' ? ']' : open;
-        for (int i = start + 1; i < text.Length; i++)
+        int i = start + 1;
+        while (i < text.Length)
         {
             if (text[i] != close)
             {
+                i++;
                 continue;
             }
 
             // A doubled quote is an escaped quote, not the end of the literal.
             if (i + 1 < text.Length && text[i + 1] == close)
             {
-                i++;
+                i += 2;
                 continue;
             }
 
@@ -424,12 +425,13 @@ internal static class SqlViewColumns
     private static int SkipParenthesised(string text, int start)
     {
         int depth = 0;
-        for (int i = start; i < text.Length; i++)
+        int i = start;
+        while (i < text.Length)
         {
             char c = text[i];
             if (c is '\'' or '"' or '`' or '[')
             {
-                i = SkipQuoted(text, i);
+                i = SkipQuoted(text, i) + 1;
                 continue;
             }
 
@@ -445,6 +447,8 @@ internal static class SqlViewColumns
                     return i;
                 }
             }
+
+            i++;
         }
 
         return text.Length - 1;
@@ -456,24 +460,27 @@ internal static class SqlViewColumns
         int start = 0;
         int depth = 0;
 
-        for (int i = 0; i < text.Length; i++)
+        int i = 0;
+        while (i < text.Length)
         {
             char c = text[i];
             if (c is '\'' or '"' or '`' or '[')
             {
-                i = SkipQuoted(text, i);
+                i = SkipQuoted(text, i) + 1;
                 continue;
             }
 
             if (c == '(')
             {
                 depth++;
+                i++;
                 continue;
             }
 
             if (c == ')')
             {
                 depth--;
+                i++;
                 continue;
             }
 
@@ -482,6 +489,8 @@ internal static class SqlViewColumns
                 parts.Add(text[start..i]);
                 start = i + 1;
             }
+
+            i++;
         }
 
         parts.Add(text[start..]);

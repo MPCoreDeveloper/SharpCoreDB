@@ -1125,11 +1125,11 @@ public partial class Storage
 
         lock (appendLock)
         {
-            var key = (path, slotSize);
-            if (!bufferedUniformTombstones.TryGetValue(key, out var list))
+            var tombstoneKey = (path, slotSize);
+            if (!bufferedUniformTombstones.TryGetValue(tombstoneKey, out var list))
             {
                 list = new List<long>(offsets.Length);
-                bufferedUniformTombstones[key] = list;
+                bufferedUniformTombstones[tombstoneKey] = list;
             }
 
             for (int i = 0; i < offsets.Length; i++)

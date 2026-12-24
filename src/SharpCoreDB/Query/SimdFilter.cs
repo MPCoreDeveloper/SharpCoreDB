@@ -84,6 +84,13 @@ public static class SimdFilter
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static int[] FilterGreaterThan(int[] values, int threshold) => FilterInt32(values, threshold, 0, MaskOp.GreaterThan);
 
+    /// <summary>Filters doubles where value &gt; threshold (SIMD accelerated).</summary>
+    /// <param name="values">Source values.</param>
+    /// <param name="threshold">Exclusive lower bound.</param>
+    /// <returns>Indices of matching elements, ascending.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public static int[] FilterGreaterThan(double[] values, double threshold) => FilterDouble(values, threshold, 0, MaskOp.GreaterThan);
+
     /// <summary>Filters integers in the half-open range [min, max) (SIMD accelerated).</summary>
     /// <param name="values">Source values.</param>
     /// <param name="min">Inclusive lower bound.</param>
@@ -91,17 +98,6 @@ public static class SimdFilter
     /// <returns>Indices of matching elements, ascending.</returns>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static int[] FilterRange(int[] values, int min, int max) => FilterInt32(values, min, max, MaskOp.Range);
-
-    // ========================================
-    // Double Filters
-    // ========================================
-
-    /// <summary>Filters doubles where value &gt; threshold (SIMD accelerated).</summary>
-    /// <param name="values">Source values.</param>
-    /// <param name="threshold">Exclusive lower bound.</param>
-    /// <returns>Indices of matching elements, ascending.</returns>
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public static int[] FilterGreaterThan(double[] values, double threshold) => FilterDouble(values, threshold, 0, MaskOp.GreaterThan);
 
     /// <summary>Filters doubles in the half-open range [min, max) (SIMD accelerated).</summary>
     /// <param name="values">Source values.</param>
@@ -250,6 +246,42 @@ public static class SimdFilter
         _ => Vector512.BitwiseAnd(Vector512.GreaterThanOrEqual(value, lo), Vector512.LessThan(value, hi)),
     };
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
+    private static Vector128<double> Compare(Vector128<double> value, Vector128<double> lo, Vector128<double> hi, MaskOp op) => op switch
+    {
+        MaskOp.Equal => Vector128.Equals(value, lo),
+        MaskOp.GreaterThan => Vector128.GreaterThan(value, lo),
+        _ => Vector128.BitwiseAnd(Vector128.GreaterThanOrEqual(value, lo), Vector128.LessThan(value, hi)),
+    };
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
+    private static Vector256<double> Compare(Vector256<double> value, Vector256<double> lo, Vector256<double> hi, MaskOp op) => op switch
+    {
+        MaskOp.Equal => Vector256.Equals(value, lo),
+        MaskOp.GreaterThan => Vector256.GreaterThan(value, lo),
+        _ => Vector256.BitwiseAnd(Vector256.GreaterThanOrEqual(value, lo), Vector256.LessThan(value, hi)),
+    };
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
+    private static Vector512<double> Compare(Vector512<double> value, Vector512<double> lo, Vector512<double> hi, MaskOp op) => op switch
+    {
+        MaskOp.Equal => Vector512.Equals(value, lo),
+        MaskOp.GreaterThan => Vector512.GreaterThan(value, lo),
+        _ => Vector512.BitwiseAnd(Vector512.GreaterThanOrEqual(value, lo), Vector512.LessThan(value, hi)),
+    };
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool Matches(double value, double lo, double hi, MaskOp op) => op switch
+    {
+        // Exact equality on purpose: the vector bodies above compare with Vector128/256/512.Equals, which is
+        // a per-lane IEEE `==`. An epsilon here would make the scalar tail report a different match set than
+        // the SIMD body for the same input — a results bug, not a fix.
+        MaskOp.Equal => value == lo, // NOSONAR:S1244 - must agree with the vector lanes' exact per-lane `==`.
+        MaskOp.GreaterThan => value > lo,
+        _ => value >= lo && value < hi,
+    };
+
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool Matches(int value, int lo, int hi, MaskOp op) => op switch
     {
@@ -342,41 +374,6 @@ public static class SimdFilter
 
         return count;
     }
-
-    [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
-    private static Vector128<double> Compare(Vector128<double> value, Vector128<double> lo, Vector128<double> hi, MaskOp op) => op switch
-    {
-        MaskOp.Equal => Vector128.Equals(value, lo),
-        MaskOp.GreaterThan => Vector128.GreaterThan(value, lo),
-        _ => Vector128.BitwiseAnd(Vector128.GreaterThanOrEqual(value, lo), Vector128.LessThan(value, hi)),
-    };
-
-    [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
-    private static Vector256<double> Compare(Vector256<double> value, Vector256<double> lo, Vector256<double> hi, MaskOp op) => op switch
-    {
-        MaskOp.Equal => Vector256.Equals(value, lo),
-        MaskOp.GreaterThan => Vector256.GreaterThan(value, lo),
-        _ => Vector256.BitwiseAnd(Vector256.GreaterThanOrEqual(value, lo), Vector256.LessThan(value, hi)),
-    };
-
-    [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.AggressiveInlining)]
-    private static Vector512<double> Compare(Vector512<double> value, Vector512<double> lo, Vector512<double> hi, MaskOp op) => op switch
-    {
-        MaskOp.Equal => Vector512.Equals(value, lo),
-        MaskOp.GreaterThan => Vector512.GreaterThan(value, lo),
-        _ => Vector512.BitwiseAnd(Vector512.GreaterThanOrEqual(value, lo), Vector512.LessThan(value, hi)),
-    };
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool Matches(double value, double lo, double hi, MaskOp op) => op switch
-    {
-        // Exact equality on purpose: the vector bodies above compare with Vector128/256/512.Equals, which is
-        // a per-lane IEEE `==`. An epsilon here would make the scalar tail report a different match set than
-        // the SIMD body for the same input — a results bug, not a fix.
-        MaskOp.Equal => value == lo, // NOSONAR:S1244 - must agree with the vector lanes' exact per-lane `==`.
-        MaskOp.GreaterThan => value > lo,
-        _ => value >= lo && value < hi,
-    };
 
     // ========================================
     // Mask accumulation

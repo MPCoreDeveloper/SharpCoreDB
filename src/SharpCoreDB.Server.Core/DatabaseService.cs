@@ -51,6 +51,8 @@ public sealed class DatabaseService(
     private const string TransactionBusyMessage =
         "Another transaction is active on this database. Retry after it commits or rolls back.";
 
+    private const string UnknownIdentity = "unknown";
+
     private static RpcException TransactionBusy() =>
         new(new Status(StatusCode.FailedPrecondition, TransactionBusyMessage));
 
@@ -219,7 +221,7 @@ public sealed class DatabaseService(
             {
                 EmitConnectEvent(
                     requestedUser,
-                    tenantId: "unknown",
+                    tenantId: UnknownIdentity,
                     databaseName,
                     isAllowed: false,
                     code: "CONNECT_DATABASE_NOT_FOUND",
@@ -246,7 +248,7 @@ public sealed class DatabaseService(
 
                 EmitConnectEvent(
                     requestedUser,
-                    tenantId: "unknown",
+                    tenantId: UnknownIdentity,
                     databaseName,
                     isAllowed: false,
                     code: "CONNECT_MISSING_CREDENTIALS",
@@ -269,7 +271,7 @@ public sealed class DatabaseService(
                 _logger.LogWarning("Connect failed: invalid credentials for user '{User}'", request.UserName);
                 EmitConnectEvent(
                     requestedUser,
-                    tenantId: "unknown",
+                    tenantId: UnknownIdentity,
                     databaseName,
                     isAllowed: false,
                     code: "CONNECT_INVALID_CREDENTIALS",
@@ -371,7 +373,7 @@ public sealed class DatabaseService(
             _logger.LogError(ex, "Connect request failed");
             EmitConnectEvent(
                 requestedUser,
-                tenantId: _authService.GetUserTenantId(request.UserName ?? string.Empty) ?? "unknown",
+                tenantId: _authService.GetUserTenantId(request.UserName ?? string.Empty) ?? UnknownIdentity,
                 databaseName,
                 isAllowed: false,
                 code: "CONNECT_SERVER_UNAVAILABLE",
@@ -1643,7 +1645,7 @@ public sealed class DatabaseService(
             EventType: TenantSecurityEventType.RowLevelPolicy,
             TenantId: string.IsNullOrWhiteSpace(session.TenantId) ? "default" : session.TenantId,
             DatabaseName: session.DatabaseInstance.Configuration.Name,
-            Principal: string.IsNullOrWhiteSpace(session.UserName) ? "unknown" : session.UserName,
+            Principal: string.IsNullOrWhiteSpace(session.UserName) ? UnknownIdentity : session.UserName,
             Protocol: "gRPC",
             IsAllowed: isAllowed,
             DecisionCode: code,

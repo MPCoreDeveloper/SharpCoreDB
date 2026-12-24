@@ -43,13 +43,9 @@ public static class RoutingEvidenceBuilder
             int present = 0;
             foreach (string term in contentTerms)
             {
-                foreach (HashSet<string> terms in perTextTerms)
+                if (perTextTerms.Any(terms => terms.Contains(term)))
                 {
-                    if (terms.Contains(term))
-                    {
-                        present++;
-                        break;
-                    }
+                    present++;
                 }
             }
 
@@ -62,15 +58,7 @@ public static class RoutingEvidenceBuilder
             int multiCount = 0;
             foreach (HashSet<string> terms in perTextTerms)
             {
-                int matched = 0;
-                foreach (string term in contentTerms)
-                {
-                    if (terms.Contains(term))
-                    {
-                        matched++;
-                    }
-                }
-
+                int matched = contentTerms.Count(term => terms.Contains(term));
                 if (matched >= 2)
                 {
                     multiCount++;
@@ -83,14 +71,7 @@ public static class RoutingEvidenceBuilder
         double phraseFraction = 0.0;
         if (hits > 0 && phrases.Count > 0)
         {
-            int phraseCount = 0;
-            foreach (List<string> tokens in perTextTokens)
-            {
-                if (ContainsAnyPhrase(tokens, phrases))
-                {
-                    phraseCount++;
-                }
-            }
+            int phraseCount = perTextTokens.Count(tokens => ContainsAnyPhrase(tokens, phrases));
 
             phraseFraction = (double)phraseCount / hits;
         }

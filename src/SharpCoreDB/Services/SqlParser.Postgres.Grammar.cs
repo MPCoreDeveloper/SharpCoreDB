@@ -47,20 +47,23 @@ public partial class SqlParser
     private static bool IsInsideSingleQuotedText(string sql, int position)
     {
         bool inside = false;
-        for (int i = 0; i < position && i < sql.Length; i++)
+        int i = 0;
+        while (i < position && i < sql.Length)
         {
             if (sql[i] != '\'')
-            {
-                continue;
-            }
-
-            if (inside && i + 1 < sql.Length && sql[i + 1] == '\'')
             {
                 i++;
                 continue;
             }
 
+            if (inside && i + 1 < sql.Length && sql[i + 1] == '\'')
+            {
+                i += 2;
+                continue;
+            }
+
             inside = !inside;
+            i++;
         }
 
         return inside;
@@ -280,24 +283,26 @@ public partial class SqlParser
     private static int FindOrderClauseEnd(string sql, int start)
     {
         int depth = 0;
-        for (int i = start; i < sql.Length; i++)
+        int i = start;
+        while (i < sql.Length)
         {
             char c = sql[i];
             if (c is '\'' or '"' or '`')
             {
-                i = SkipPgQuoted(sql, i, c) - 1;
+                i = SkipPgQuoted(sql, i, c);
                 continue;
             }
 
             if (c == '[')
             {
-                i = SkipPgQuoted(sql, i, ']') - 1;
+                i = SkipPgQuoted(sql, i, ']');
                 continue;
             }
 
             if (c == '(')
             {
                 depth++;
+                i++;
                 continue;
             }
 
@@ -309,6 +314,7 @@ public partial class SqlParser
                 }
 
                 depth--;
+                i++;
                 continue;
             }
 
@@ -316,6 +322,8 @@ public partial class SqlParser
             {
                 return i;
             }
+
+            i++;
         }
 
         return sql.Length;
@@ -447,12 +455,10 @@ public partial class SqlParser
         string[] candidates = ["$" + number, number, "p" + number, "__pg" + number];
         foreach (var candidate in candidates)
         {
-            foreach (var pair in parameters)
+            foreach (var pair in parameters.Where(pair =>
+                         pair.Key.TrimStart('@', ':').Equals(candidate, StringComparison.OrdinalIgnoreCase)))
             {
-                if (pair.Key.TrimStart('@', ':').Equals(candidate, StringComparison.OrdinalIgnoreCase))
-                {
-                    return pair.Value;
-                }
+                return pair.Value;
             }
         }
 

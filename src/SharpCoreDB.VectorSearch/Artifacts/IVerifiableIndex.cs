@@ -26,11 +26,6 @@ public interface IVerifiableIndex : IVectorIndex
     BuildResult Verify(ArtifactManifest expectedManifest);
 
     /// <summary>
-    /// Serializes the current manifest to bytes for storage/persistence.
-    /// </summary>
-    byte[] SerializeManifest();
-
-    /// <summary>
     /// Verifies this index against manifest bytes that were <b>fetched</b>: the bytes must hash to
     /// <paramref name="expectedArtifactId"/>, parse back into a document that reproduces it, satisfy the
     /// default limits/capabilities, and describe this index. A re-serialization of a parsed manifest is
@@ -87,4 +82,9 @@ public interface IVerifiableIndex : IVectorIndex
             return new BuildResult.VerificationFailed($"{e.Kind}: {e.Message}", Manifest.ArtifactId);
         }
     }
+
+    /// <summary>
+    /// Serializes the current manifest to bytes for storage/persistence.
+    /// </summary>
+    byte[] SerializeManifest();
 }

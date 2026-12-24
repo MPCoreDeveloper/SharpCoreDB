@@ -166,19 +166,6 @@ public partial class Table
         }
     }
 
-    private void ValidateUniqueValuesCore(Dictionary<string, object> row) =>
-        ValidateUniqueValues(1, (_, column) => row.TryGetValue(column, out var value) ? value : null);
-
-    private void ValidateUniqueValuesCore(IReadOnlyList<Dictionary<string, object>> rows) =>
-        ValidateUniqueValues(rows.Count, (r, column) => rows[r].TryGetValue(column, out var value) ? value : null);
-
-    private void ValidateUniqueValuesCore(object[][] rows) =>
-        ValidateUniqueValues(rows.Length, (r, column) =>
-        {
-            int index = this.Columns.IndexOf(column);
-            return index >= 0 && index < rows[r].Length ? rows[r][index] : null;
-        });
-
     private void ValidateUniqueValues(int rowCount, Func<int, string, object?> valueAt)
     {
         foreach (var column in UniqueIndexedColumns())
@@ -226,6 +213,19 @@ public partial class Table
             }
         }
     }
+
+    private void ValidateUniqueValuesCore(Dictionary<string, object> row) =>
+        ValidateUniqueValues(1, (_, column) => row.TryGetValue(column, out var value) ? value : null);
+
+    private void ValidateUniqueValuesCore(IReadOnlyList<Dictionary<string, object>> rows) =>
+        ValidateUniqueValues(rows.Count, (r, column) => rows[r].TryGetValue(column, out var value) ? value : null);
+
+    private void ValidateUniqueValuesCore(object[][] rows) =>
+        ValidateUniqueValues(rows.Length, (r, column) =>
+        {
+            int index = this.Columns.IndexOf(column);
+            return index >= 0 && index < rows[r].Length ? rows[r][index] : null;
+        });
 
     /// <summary>
     /// Validates a statement's (or a batch's) key changes before any row is written: a primary key or a uniquely indexed
@@ -336,7 +336,7 @@ public partial class Table
         }
     }
 
-    private void ValidateKeyColumnChanges(
+    private static void ValidateKeyColumnChanges(
         IReadOnlyList<(IReadOnlyList<Dictionary<string, object>> Rows, Dictionary<string, object> Updates)> changes,
         string column,
         StringComparer comparer,

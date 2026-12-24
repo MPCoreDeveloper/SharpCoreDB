@@ -28,7 +28,7 @@ public sealed class OpenShard : IDisposable
     private readonly Dictionary<string, ChunkRecord> _recordsById;
     private readonly IReadOnlyList<ChunkRecord> _records;
     private IVectorIndex? _vectors;
-    private ILexicalComponentReader? _lexical;
+    private readonly ILexicalComponentReader? _lexical;
 
     private OpenShard(
         IReadOnlyList<ChunkRecord> records,
@@ -545,15 +545,8 @@ public sealed class OpenShard : IDisposable
 
     private static void RequireComponentHash(ArtifactManifest manifest, string path, string expected)
     {
-        ArtifactComponent? component = null;
-        foreach (ArtifactComponent candidate in manifest.Components)
-        {
-            if (string.Equals(candidate.Path, path, StringComparison.Ordinal))
-            {
-                component = candidate;
-                break;
-            }
-        }
+        ArtifactComponent? component = manifest.Components.FirstOrDefault(
+            candidate => string.Equals(candidate.Path, path, StringComparison.Ordinal));
 
         if (component is null)
         {

@@ -39,13 +39,13 @@ foreach (var (label, path) in new[]
         : factory.Create(path, "pw");
 
     var first = Open();
-    first.ExecuteSQL("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT UNIQUE CHECK (length(body) > 0), lo INTEGER, hi INTEGER, CHECK (lo <= hi))");
-    first.ExecuteSQL("INSERT INTO notes (id, body, lo, hi) VALUES (1, 'hello', 1, 2)");
-    first.ExecuteSQL("CREATE VIEW notes_view AS SELECT id, body, lo, hi FROM notes");
-    first.ExecuteSQL("CREATE PROCEDURE bump @id INTEGER BEGIN UPDATE notes SET lo = lo + 1 WHERE id = @id END");
-    first.ExecuteSQL("CREATE PROCEDURE bump_all BEGIN UPDATE notes SET hi = hi + 10 END");
-    first.ExecuteSQL("CREATE INDEX idx_notes_body ON notes(body)");
-    first.ExecuteSQL("CREATE UNIQUE INDEX ux_notes_lo ON notes(lo)");
+    await first.ExecuteSQLAsync("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT UNIQUE CHECK (length(body) > 0), lo INTEGER, hi INTEGER, CHECK (lo <= hi))");
+    await first.ExecuteSQLAsync("INSERT INTO notes (id, body, lo, hi) VALUES (1, 'hello', 1, 2)");
+    await first.ExecuteSQLAsync("CREATE VIEW notes_view AS SELECT id, body, lo, hi FROM notes");
+    await first.ExecuteSQLAsync("CREATE PROCEDURE bump @id INTEGER BEGIN UPDATE notes SET lo = lo + 1 WHERE id = @id END");
+    await first.ExecuteSQLAsync("CREATE PROCEDURE bump_all BEGIN UPDATE notes SET hi = hi + 10 END");
+    await first.ExecuteSQLAsync("CREATE INDEX idx_notes_body ON notes(body)");
+    await first.ExecuteSQLAsync("CREATE UNIQUE INDEX ux_notes_lo ON notes(lo)");
     first.CreateUser("aot", "secret");
     first.Flush();
     (first as IDisposable)?.Dispose();
@@ -61,22 +61,22 @@ foreach (var (label, path) in new[]
     var insertRejected = false;
     try
     {
-        second.ExecuteSQL("INSERT INTO notes (id, body, lo, hi) VALUES (2, '', 1, 2)");
+        await second.ExecuteSQLAsync("INSERT INTO notes (id, body, lo, hi) VALUES (2, '', 1, 2)");
     }
     catch (Exception)
     {
         insertRejected = true;
     }
 
-    second.ExecuteSQL("EXEC bump @id=1");
-    second.ExecuteSQL("EXEC bump_all");
+    await second.ExecuteSQLAsync("EXEC bump @id=1");
+    await second.ExecuteSQLAsync("EXEC bump_all");
 
     // The user store (users.json / sys:users) and the two unique constraints are new to 2.3.8 and both go through the
     // source-generated JSON and the unique-key sets, so the AOT probe has to walk them too.
     var duplicateBodyRejected = false;
     try
     {
-        second.ExecuteSQL("INSERT INTO notes (id, body, lo, hi) VALUES (3, 'hello', 9, 9)");
+        await second.ExecuteSQLAsync("INSERT INTO notes (id, body, lo, hi) VALUES (3, 'hello', 9, 9)");
     }
     catch (Exception)
     {
@@ -86,7 +86,7 @@ foreach (var (label, path) in new[]
     var duplicateUniqueIndexRejected = false;
     try
     {
-        second.ExecuteSQL("INSERT INTO notes (id, body, lo, hi) VALUES (4, 'other', 2, 9)");
+        await second.ExecuteSQLAsync("INSERT INTO notes (id, body, lo, hi) VALUES (4, 'other', 2, 9)");
     }
     catch (Exception)
     {

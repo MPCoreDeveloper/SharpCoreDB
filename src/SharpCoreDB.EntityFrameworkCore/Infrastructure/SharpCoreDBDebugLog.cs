@@ -7,7 +7,7 @@ namespace SharpCoreDB.EntityFrameworkCore;
 /// </summary>
 internal static class SharpCoreDBDebugLog
 {
-    private static readonly object Gate = new();
+    private static readonly System.Threading.Lock Gate = new();
 
     /// <summary>Appends <paramref name="contents"/> to <paramref name="path"/>, ignoring I/O failures.</summary>
     /// <param name="path">The diagnostic log file path.</param>

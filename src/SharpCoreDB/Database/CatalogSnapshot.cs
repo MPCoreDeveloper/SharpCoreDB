@@ -130,12 +130,9 @@ internal static class CatalogSnapshot
             }
 
             List<ProcedureParameter> parameters = [];
-            foreach (var parameter in procedure.Parameters ?? [])
+            foreach (var parameter in (procedure.Parameters ?? []).Where(parameter => !string.IsNullOrWhiteSpace(parameter?.Name)))
             {
-                if (!string.IsNullOrWhiteSpace(parameter?.Name))
-                {
-                    parameters.Add(new ProcedureParameter(parameter.Name, parameter.TypeName ?? "TEXT", parameter.Mode));
-                }
+                parameters.Add(new ProcedureParameter(parameter.Name!, parameter.TypeName ?? "TEXT", parameter.Mode));
             }
 
             parser.RegisterPersistedProcedure(procedure.Name, parameters, procedure.Body);
@@ -165,12 +162,9 @@ internal static class CatalogSnapshot
             parser.RegisterPersistedSequence(sequence.Name, sequence.StartWith, sequence.IncrementBy, sequence.CurrentValue);
         }
 
-        foreach (var schema in catalog.Schemas ?? [])
+        foreach (var schema in (catalog.Schemas ?? []).Where(schema => !string.IsNullOrWhiteSpace(schema)))
         {
-            if (!string.IsNullOrWhiteSpace(schema))
-            {
-                parser.RegisterPersistedSchema(schema);
-            }
+            parser.RegisterPersistedSchema(schema);
         }
     }
 }

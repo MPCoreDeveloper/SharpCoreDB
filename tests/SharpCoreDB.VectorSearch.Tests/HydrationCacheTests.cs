@@ -95,7 +95,8 @@ public class HydrationCacheTests
                 results[i] = cache.Hydrate(key, () =>
                 {
                     Interlocked.Increment(ref calls);
-                    Thread.Sleep(50);
+                    var fetchStarted = Environment.TickCount64;
+                    SpinWait.SpinUntil(() => Environment.TickCount64 - fetchStarted >= 50);
                     return [new ComponentBytes(component, bytes)];
                 });
             });

@@ -37,13 +37,15 @@ internal static class SqlLikePattern
         var regex = new StringBuilder(pattern.Length * 2 + 2);
         regex.Append('^');
 
-        for (int i = 0; i < pattern.Length; i++)
+        int i = 0;
+        while (i < pattern.Length)
         {
             char c = pattern[i];
 
             if (escape is { } escapeChar && c == escapeChar && i + 1 < pattern.Length)
             {
-                regex.Append(Regex.Escape(pattern[++i].ToString()));
+                regex.Append(Regex.Escape(pattern[i + 1].ToString()));
+                i += 2;
                 continue;
             }
 
@@ -53,6 +55,7 @@ internal static class SqlLikePattern
                 '_' => ".",
                 _ => Regex.Escape(c.ToString()),
             });
+            i++;
         }
 
         regex.Append('$');

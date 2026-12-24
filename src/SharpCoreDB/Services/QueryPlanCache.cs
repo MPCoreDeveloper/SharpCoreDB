@@ -217,7 +217,8 @@ public sealed class QueryPlanCache
         // return it unchanged (avoids an allocation on every cached-query call).
         bool needsNormalization = false;
         bool previousWasSpace = false;
-        for (int i = 0; i < sql.Length; i++)
+        int i = 0;
+        while (i < sql.Length)
         {
             char c = sql[i];
             if (c == '\'')
@@ -229,7 +230,7 @@ public sealed class QueryPlanCache
                     break;
                 }
 
-                i = end - 1;
+                i = end;
                 previousWasSpace = false;
                 continue;
             }
@@ -248,6 +249,8 @@ public sealed class QueryPlanCache
             {
                 previousWasSpace = false;
             }
+
+            i++;
         }
 
         return needsNormalization ? CollapseWhitespace(sql.Trim()) : sql;
@@ -267,7 +270,8 @@ public sealed class QueryPlanCache
         int write = 0;
         bool previousWasSpace = false;
 
-        for (int i = 0; i < value.Length; i++)
+        int i = 0;
+        while (i < value.Length)
         {
             char c = value[i];
             if (c == '\'')
@@ -276,7 +280,7 @@ public sealed class QueryPlanCache
                 end = end < 0 ? value.Length : end;
                 value.CopyTo(i, buffer, write, end - i);
                 write += end - i;
-                i = end - 1;
+                i = end;
                 previousWasSpace = false;
                 continue;
             }
@@ -294,6 +298,8 @@ public sealed class QueryPlanCache
                 buffer[write++] = c;
                 previousWasSpace = false;
             }
+
+            i++;
         }
 
         return new string(buffer, 0, write);

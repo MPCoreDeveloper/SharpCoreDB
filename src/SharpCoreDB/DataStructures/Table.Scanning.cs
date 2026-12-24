@@ -332,7 +332,7 @@ public partial class Table
     {
         var predicate = this._compiledWherePredicates.GetOrAdd(
             where,
-            static (w, table) => CompiledWherePredicate.TryCompile(w, (Table)table) ?? CompiledPredicateFallback,
+            static (w, table) => CompiledWherePredicate.TryCompile(w, table) ?? CompiledPredicateFallback,
             this);
 
         return ReferenceEquals(predicate, CompiledPredicateFallback) ? null : predicate;

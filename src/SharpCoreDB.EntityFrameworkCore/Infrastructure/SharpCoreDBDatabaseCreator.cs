@@ -17,6 +17,8 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
     private readonly IModel _model;
     private readonly IModel? _designTimeModel;
 
+    private const string CreateTableLogPath = @"D:\create_table.log";
+
     /// <summary>
     /// Initializes a new instance of the SharpCoreDBDatabaseCreator class.
     /// </summary>
@@ -175,7 +177,7 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
                     // DEBUG: Log CREATE TABLE
                     try
                     {
-                        SharpCoreDBDebugLog.TryAppend("D:\\create_table.log",
+                        SharpCoreDBDebugLog.TryAppend(CreateTableLogPath,
                             $"[{DateTime.Now:HH:mm:ss.fff}] {sql}\n");
                     }
                     catch { /* Intentionally empty */ }
@@ -204,7 +206,7 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
         try
         {
             var path = _connection.DbConnection is SharpCoreDBConnection sc ? sc.DataSource : "unknown";
-            SharpCoreDBDebugLog.TryAppend("D:\\create_table.log",
+            SharpCoreDBDebugLog.TryAppend(CreateTableLogPath,
                 $"[{DateTime.Now:HH:mm:ss.fff}] Creating tables for: {path}\n");
         }
         catch { /* Intentionally empty */ }
@@ -224,7 +226,7 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
                     // DEBUG: Log CREATE TABLE
                     try
                     {
-                        SharpCoreDBDebugLog.TryAppend("D:\\create_table.log",
+                        SharpCoreDBDebugLog.TryAppend(CreateTableLogPath,
                             $"[{DateTime.Now:HH:mm:ss.fff}] {sql}\n");
                     }
                     catch { /* Intentionally empty */ }

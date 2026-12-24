@@ -1181,7 +1181,18 @@ public class HashIndex : IDisposable
             _more = positions;
         }
 
-        public int Count => _more is not null ? _more.Count : (_hasSingle ? 1 : 0);
+        public int Count
+        {
+            get
+            {
+                if (_more is not null)
+                {
+                    return _more.Count;
+                }
+
+                return _hasSingle ? 1 : 0;
+            }
+        }
 
         public long this[int index]
         {
@@ -1208,8 +1219,15 @@ public class HashIndex : IDisposable
             _ => new PostingList(positions),
         };
 
-        public List<long> ToList() =>
-            _more is not null ? new List<long>(_more) : (_hasSingle ? new List<long>(1) { _first } : []);
+        public List<long> ToList()
+        {
+            if (_more is not null)
+            {
+                return new List<long>(_more);
+            }
+
+            return _hasSingle ? new List<long>(1) { _first } : [];
+        }
 
         public Enumerator GetEnumerator() => new(this);
 

@@ -293,12 +293,12 @@ function Invoke-SelfTest {
         if ($actual -eq $case.Expect) { $passed++; continue }
 
         $failed++
-        Write-Host ("SELFTEST FAIL  expected '{0}', detected '{1}' — {2}" -f $case.Expect, $actual, $case.Why)
-        Write-Host ("               {0}" -f ($case.Lines -join ' / '))
+        Write-Output ("SELFTEST FAIL  expected '{0}', detected '{1}' — {2}" -f $case.Expect, $actual, $case.Why)
+        Write-Output ("               {0}" -f ($case.Lines -join ' / '))
     }
 
     $verdict = if ($failed -gt 0) { 'FAIL' } else { 'OK' }
-    Write-Host ("SELFTEST {0} — {1} passed, {2} failed ({3} sample(s))" -f $verdict, $passed, $failed, $cases.Count)
+    Write-Output ("SELFTEST {0} — {1} passed, {2} failed ({3} sample(s))" -f $verdict, $passed, $failed, $cases.Count)
 
     if ($failed -gt 0) { exit 1 }
 }
@@ -339,24 +339,24 @@ function Invoke-Scan {
         foreach ($finding in $findings) {
             if ($finding.IsNote) {
                 $notes++
-                Write-Host ("note: {0}:{1}  '{2}' — {3} (not a violation)" -f $rel, $finding.Number, $finding.Match, $finding.Reason)
+                Write-Output ("note: {0}:{1}  '{2}' — {3} (not a violation)" -f $rel, $finding.Number, $finding.Match, $finding.Reason)
                 continue
             }
 
             $violations++
-            Write-Host ("{0}:{1}  [{2}]  {3}" -f $rel, $finding.Number, $finding.Rule, $finding.Text)
+            Write-Output ("{0}:{1}  [{2}]  {3}" -f $rel, $finding.Number, $finding.Rule, $finding.Text)
         }
     }
 
-    Write-Host ''
+    Write-Output ''
 
     if ($violations -gt 0) {
-        Write-Host ("FAIL — {0} banned portable-SIMD usage(s) in {1} scanned file(s)." -f $violations, $files.Count)
-        Write-Host '       Migrate to System.Runtime.Intrinsics with the tiered chain required by .github/SIMD_STANDARDS.md.'
+        Write-Output ("FAIL — {0} banned portable-SIMD usage(s) in {1} scanned file(s)." -f $violations, $files.Count)
+        Write-Output '       Migrate to System.Runtime.Intrinsics with the tiered chain required by .github/SIMD_STANDARDS.md.'
         exit 1
     }
 
-    Write-Host ("OK — no System.Numerics.Vector<T> usage in {0} scanned file(s); {1} comment/string mention(s), listed above." -f $files.Count, $notes)
+    Write-Output ("OK — no System.Numerics.Vector<T> usage in {0} scanned file(s); {1} comment/string mention(s), listed above." -f $files.Count, $notes)
     exit 0
 }
 

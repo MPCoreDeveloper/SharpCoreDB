@@ -57,18 +57,8 @@ internal static class PgCatalogQuery
         return RewriteSources(text, model);
     }
 
-    private static bool ContainsSource(string sql, PgCatalogModel model)
-    {
-        foreach (var source in model.Tables.Keys)
-        {
-            if (sql.Contains(source, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    private static bool ContainsSource(string sql, PgCatalogModel model) =>
+        model.Tables.Keys.Any(source => sql.Contains(source, StringComparison.OrdinalIgnoreCase));
 
     private static string RewriteSources(string sql, PgCatalogModel model)
     {
@@ -203,10 +193,21 @@ internal static class PgCatalogQuery
     {
         char quote = sql[start];
         char close = quote == '[' ? ']' : quote;
-        for (int i = start + 1; i < sql.Length; i++)
+        int i = start + 1;
+        while (i < sql.Length)
         {
-            if (sql[i] != close) continue;
-            if (close != ']' && i + 1 < sql.Length && sql[i + 1] == close) { i++; continue; }
+            if (sql[i] != close)
+            {
+                i++;
+                continue;
+            }
+
+            if (close != ']' && i + 1 < sql.Length && sql[i + 1] == close)
+            {
+                i += 2;
+                continue;
+            }
+
             return i + 1;
         }
 
@@ -611,12 +612,8 @@ internal static class PgCatalogQuery
         return match.Success ? match.Index : -1;
     }
 
-    private static bool IsPlainName(string text)
-    {
-        if (text.Length == 0) return false;
-        foreach (char c in text) if (!IsWordChar(c)) return false;
-        return true;
-    }
+    private static bool IsPlainName(string text) =>
+        text.Length > 0 && text.All(IsWordChar);
 
     private static bool startsWord(string sql, int at, string word)
     {
@@ -630,17 +627,19 @@ internal static class PgCatalogQuery
     private static int MatchingClose(string sql, int open)
     {
         int depth = 0;
-        for (int i = open; i < sql.Length; i++)
+        int i = open;
+        while (i < sql.Length)
         {
             char c = sql[i];
             if (c is '\'' or '"' or '`')
             {
-                i = QuotedEnd(sql, i) - 1;
+                i = QuotedEnd(sql, i);
                 continue;
             }
 
             if (c == '(') depth++;
             else if (c == ')' && --depth == 0) return i;
+            i++;
         }
 
         return -1;
@@ -651,12 +650,13 @@ internal static class PgCatalogQuery
         var list = new List<string>();
         int depth = 0;
         int start = 0;
-        for (int i = 0; i < text.Length; i++)
+        int i = 0;
+        while (i < text.Length)
         {
             char c = text[i];
             if (c is '\'' or '"' or '`')
             {
-                i = QuotedEnd(text, i) - 1;
+                i = QuotedEnd(text, i);
                 continue;
             }
 
@@ -667,6 +667,8 @@ internal static class PgCatalogQuery
                 list.Add(text[start..i]);
                 start = i + 1;
             }
+
+            i++;
         }
 
         list.Add(text[start..]);
@@ -675,11 +677,18 @@ internal static class PgCatalogQuery
 
     private static int IndexOfWord(string sql, string word, int from)
     {
-        for (int i = from; i < sql.Length; i++)
+        int i = from;
+        while (i < sql.Length)
         {
             char c = sql[i];
-            if (c is '\'' or '"' or '`') { i = QuotedEnd(sql, i) - 1; continue; }
+            if (c is '\'' or '"' or '`')
+            {
+                i = QuotedEnd(sql, i);
+                continue;
+            }
+
             if (startsWord(sql, i, word)) return i;
+            i++;
         }
 
         return -1;
@@ -688,13 +697,20 @@ internal static class PgCatalogQuery
     private static int TopLevelComma(string text)
     {
         int depth = 0;
-        for (int i = 0; i < text.Length; i++)
+        int i = 0;
+        while (i < text.Length)
         {
             char c = text[i];
-            if (c is '\'' or '"' or '`') { i = QuotedEnd(text, i) - 1; continue; }
+            if (c is '\'' or '"' or '`')
+            {
+                i = QuotedEnd(text, i);
+                continue;
+            }
+
             if (c == '(') depth++;
             else if (c == ')') depth--;
             else if (c == ',' && depth == 0) return i;
+            i++;
         }
 
         return -1;

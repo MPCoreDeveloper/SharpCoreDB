@@ -28,7 +28,7 @@ internal static class SqlDateTimeFunctions
 {
     private const double UnixEpochJulianDay = 2440587.5;
 
-    private static readonly DateTime UnixEpoch = new(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTime UnixEpoch = DateTime.UnixEpoch;
 
     private static readonly Regex TimeStringPattern = new(
         @"^(?:(?<y>\d{4})-(?<mo>\d{2})-(?<d>\d{2}))?(?:(?:^|[ T])(?<h>\d{2}):(?<mi>\d{2})(?::(?<s>\d{2})(?:\.(?<f>\d+))?)?)?\s*(?<z>[Zz]|[+-]\d{2}:\d{2})?$",
@@ -292,16 +292,19 @@ internal static class SqlDateTimeFunctions
     {
         var sb = new StringBuilder(format.Length + 8);
         var inv = CultureInfo.InvariantCulture;
-        for (int i = 0; i < format.Length; i++)
+        int i = 0;
+        while (i < format.Length)
         {
             char c = format[i];
             if (c != '%')
             {
                 sb.Append(c);
+                i++;
                 continue;
             }
 
-            if (++i >= format.Length)
+            i++;
+            if (i >= format.Length)
             {
                 return null;
             }
@@ -338,6 +341,8 @@ internal static class SqlDateTimeFunctions
                 case '%': sb.Append('%'); break;
                 default: return null;
             }
+
+            i++;
         }
 
         return sb.ToString();

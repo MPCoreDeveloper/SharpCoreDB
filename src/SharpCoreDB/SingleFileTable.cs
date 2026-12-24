@@ -276,10 +276,18 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// the single storage key. This is the metadata contract of issue #546, so a client can discover a composite
     /// key in single-file mode instead of only seeing the last key column.
     /// </summary>
-    public IReadOnlyList<int> PrimaryKeyOrdinals =>
-        PrimaryKeyColumnIndexes.Count > 0
-            ? PrimaryKeyColumnIndexes
-            : PrimaryKeyIndex >= 0 ? [PrimaryKeyIndex] : [];
+    public IReadOnlyList<int> PrimaryKeyOrdinals
+    {
+        get
+        {
+            if (PrimaryKeyColumnIndexes.Count > 0)
+            {
+                return PrimaryKeyColumnIndexes;
+            }
+
+            return PrimaryKeyIndex >= 0 ? [PrimaryKeyIndex] : [];
+        }
+    }
 
     /// <inheritdoc />
     public bool HasInternalRowId { get; set; }
@@ -673,9 +681,14 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     {
         bool aNull = a is null or DBNull;
         bool bNull = b is null or DBNull;
+        if (aNull && bNull)
+        {
+            return 0;
+        }
+
         if (aNull || bNull)
         {
-            return aNull == bNull ? 0 : (aNull ? -1 : 1);
+            return aNull ? -1 : 1;
         }
 
         if (a is string first && b is string second)
@@ -780,17 +793,14 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             // Two phases, as SQLite's statement atomicity requires: every NOT NULL and key-move check runs
             // before the first row is written, so a rejected UPDATE leaves the table exactly as it was.
             var matched = new List<(Dictionary<string, object> Row, Dictionary<string, object> Values)>();
-            foreach (var row in _rowCache)
+            foreach (var row in _rowCache.Where(row => rowPredicate(row)))
             {
-                if (rowPredicate(row))
+                if (notNullViolation is not null)
                 {
-                    if (notNullViolation is not null)
-                    {
-                        throw new InvalidOperationException($"Column '{notNullViolation}' cannot be NULL");
-                    }
-
-                    matched.Add((row, updates));
+                    throw new InvalidOperationException($"Column '{notNullViolation}' cannot be NULL");
                 }
+
+                matched.Add((row, updates));
             }
 
             affected = ApplyMatchedUpdates(matched, updatesTouchPk);
@@ -1866,12 +1876,9 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             foreach (var (row, values) in matched)
             {
                 var prospective = new Dictionary<string, object>(row);
-                foreach (var update in values)
+                foreach (var update in values.Where(update => prospective.ContainsKey(update.Key)))
                 {
-                    if (prospective.ContainsKey(update.Key))
-                    {
-                        prospective[update.Key] = update.Value;
-                    }
+                    prospective[update.Key] = update.Value;
                 }
 
                 // Add returns false when the key already belongs to an untouched row or an earlier move.
@@ -2153,12 +2160,9 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             if (KeysModelled && PrimaryKeyColumnIndexes.Count > 0 &&
                 GetTupleKey(row) is { } tupleKey && _pkTupleKeys.Contains(tupleKey))
             {
-                foreach (var existing in _rowCache)
+                foreach (var existing in _rowCache.Where(existing => string.Equals(GetTupleKey(existing), tupleKey, StringComparison.Ordinal)))
                 {
-                    if (string.Equals(GetTupleKey(existing), tupleKey, StringComparison.Ordinal))
-                    {
-                        conflicts.Add(existing);
-                    }
+                    conflicts.Add(existing);
                 }
             }
 
@@ -2171,12 +2175,9 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                     continue;
                 }
 
-                foreach (var existing in _rowCache)
+                foreach (var existing in _rowCache.Where(existing => string.Equals(GetTupleKey(existing, set.Columns), key, StringComparison.Ordinal)))
                 {
-                    if (string.Equals(GetTupleKey(existing, set.Columns), key, StringComparison.Ordinal))
-                    {
-                        conflicts.Add(existing);
-                    }
+                    conflicts.Add(existing);
                 }
             }
 
@@ -2258,15 +2259,10 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             return null;
         }
 
-        foreach (var existing in _rowCache)
-        {
-            if (string.Equals(GetTupleKey(existing), tupleKey, StringComparison.Ordinal))
-            {
-                return GetPkKey(existing);
-            }
-        }
-
-        return null;
+        return _rowCache
+            .Where(existing => string.Equals(GetTupleKey(existing), tupleKey, StringComparison.Ordinal))
+            .Select(existing => GetPkKey(existing))
+            .FirstOrDefault();
     }
 
     /// <summary>The <c>GetPkKey</c> of the row whose declared UNIQUE key set <paramref name="row"/> repeats, or null.</summary>
@@ -2293,13 +2289,10 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 continue;
             }
 
-            foreach (var existing in _rowCache)
-            {
-                if (string.Equals(GetTupleKey(existing, set.Columns), key, StringComparison.Ordinal))
-                {
-                    return GetPkKey(existing);
-                }
-            }
+            return _rowCache
+                .Where(existing => string.Equals(GetTupleKey(existing, set.Columns), key, StringComparison.Ordinal))
+                .Select(existing => GetPkKey(existing))
+                .FirstOrDefault();
         }
 
         return null;
@@ -2676,12 +2669,9 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             }
         }
 
-        foreach (var expression in TableCheckConstraints)
+        foreach (var expression in TableCheckConstraints.Where(expression => !TypeConverter.EvaluateCheckConstraint(expression, row, ColumnTypes)))
         {
-            if (!TypeConverter.EvaluateCheckConstraint(expression, row, ColumnTypes))
-            {
-                throw new InvalidOperationException($"Table CHECK constraint violation: {expression}");
-            }
+            throw new InvalidOperationException($"Table CHECK constraint violation: {expression}");
         }
     }
 
@@ -2830,12 +2820,9 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             }
         }
 
-        foreach (var pair in row)
+        foreach (var pair in row.Where(pair => !Columns.Contains(pair.Key, row.Comparer ?? StringComparer.Ordinal)))
         {
-            if (!Columns.Contains(pair.Key, row.Comparer as IEqualityComparer<string> ?? StringComparer.Ordinal))
-            {
-                ordered.Add(pair);
-            }
+            ordered.Add(pair);
         }
 
         row.Clear();
@@ -2956,12 +2943,9 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                     return true;
                 }
 
-                foreach (var column in definition.Columns ?? [])
+                if ((definition.Columns ?? []).Any(column => column.Equals(nameOrColumn, StringComparison.OrdinalIgnoreCase)))
                 {
-                    if (column.Equals(nameOrColumn, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return true;
-                    }
+                    return true;
                 }
             }
         }
@@ -3004,11 +2988,11 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         if (definition.Kind == PersistedIndexDto.VectorKind && definition.Columns is { Count: > 0 } columns)
         {
             var column = columns[0];
-            this.SetMetadata($"vector_index:{column}:name", definition.Name!);
+            this.SetMetadata($"vector_index:{column}:name", definition.Name);
             this.SetMetadata($"vector_index:{column}:type", definition.Algorithm ?? "FLAT");
             if (!string.IsNullOrWhiteSpace(definition.Sql))
             {
-                this.SetMetadata($"vector_index:{column}:sql", definition.Sql!);
+                this.SetMetadata($"vector_index:{column}:sql", definition.Sql);
             }
         }
     }

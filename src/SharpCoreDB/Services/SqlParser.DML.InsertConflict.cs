@@ -748,7 +748,8 @@ public partial class SqlParser
     private static int FindTopLevelOnConflict(string sql)
     {
         int depth = 0;
-        for (int i = 0; i < sql.Length; i++)
+        int i = 0;
+        while (i < sql.Length)
         {
             char c = sql[i];
             if (c is '\'' or '"' or '`' or '[')
@@ -759,19 +760,21 @@ public partial class SqlParser
                     return -1;
                 }
 
-                i = end - 1;
+                i = end;
                 continue;
             }
 
             if (c == '(')
             {
                 depth++;
+                i++;
                 continue;
             }
 
             if (c == ')')
             {
                 depth--;
+                i++;
                 continue;
             }
 
@@ -784,6 +787,8 @@ public partial class SqlParser
                     return i;
                 }
             }
+
+            i++;
         }
 
         return -1;
@@ -793,7 +798,8 @@ public partial class SqlParser
     private static int FindClosingParen(string sql, int open)
     {
         int depth = 0;
-        for (int i = open; i < sql.Length; i++)
+        int i = open;
+        while (i < sql.Length)
         {
             char c = sql[i];
             if (c is '\'' or '"' or '`' or '[')
@@ -804,7 +810,7 @@ public partial class SqlParser
                     return -1;
                 }
 
-                i = end - 1;
+                i = end;
                 continue;
             }
 
@@ -816,6 +822,8 @@ public partial class SqlParser
             {
                 return i;
             }
+
+            i++;
         }
 
         return -1;
@@ -825,7 +833,8 @@ public partial class SqlParser
     private static int FindTopLevelKeyword(string sql, int start, params string[] words)
     {
         int depth = 0;
-        for (int i = start; i < sql.Length; i++)
+        int i = start;
+        while (i < sql.Length)
         {
             char c = sql[i];
             if (c is '\'' or '"' or '`' or '[')
@@ -836,34 +845,36 @@ public partial class SqlParser
                     return -1;
                 }
 
-                i = end - 1;
+                i = end;
                 continue;
             }
 
             if (c == '(')
             {
                 depth++;
+                i++;
                 continue;
             }
 
             if (c == ')')
             {
                 depth--;
+                i++;
                 continue;
             }
 
             if (depth != 0 || (i > 0 && (char.IsLetterOrDigit(sql[i - 1]) || sql[i - 1] == '_')))
             {
+                i++;
                 continue;
             }
 
-            foreach (var word in words)
+            if (words.Any(word => StartsWithWord(sql, i, word)))
             {
-                if (StartsWithWord(sql, i, word))
-                {
-                    return i;
-                }
+                return i;
             }
+
+            i++;
         }
 
         return -1;
@@ -875,7 +886,8 @@ public partial class SqlParser
         var parts = new List<string>();
         int depth = 0;
         int start = 0;
-        for (int i = 0; i < text.Length; i++)
+        int i = 0;
+        while (i < text.Length)
         {
             char c = text[i];
             if (c is '\'' or '"' or '`' or '[')
@@ -886,7 +898,7 @@ public partial class SqlParser
                     break;
                 }
 
-                i = end - 1;
+                i = end;
                 continue;
             }
 
@@ -903,6 +915,8 @@ public partial class SqlParser
                 parts.Add(text[start..i]);
                 start = i + 1;
             }
+
+            i++;
         }
 
         parts.Add(text[start..]);
@@ -912,7 +926,8 @@ public partial class SqlParser
     private static int FindTopLevelChar(string text, char target)
     {
         int depth = 0;
-        for (int i = 0; i < text.Length; i++)
+        int i = 0;
+        while (i < text.Length)
         {
             char c = text[i];
             if (c is '\'' or '"' or '`' or '[')
@@ -923,7 +938,7 @@ public partial class SqlParser
                     return -1;
                 }
 
-                i = end - 1;
+                i = end;
                 continue;
             }
 
@@ -939,6 +954,8 @@ public partial class SqlParser
             {
                 return i;
             }
+
+            i++;
         }
 
         return -1;

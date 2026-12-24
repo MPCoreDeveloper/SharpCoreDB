@@ -44,14 +44,7 @@ public static class RoutingSignals
     {
         var terms = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (string token in Tokenize(query))
-        {
-            if (!EnglishStopWords.IsStopTerm(token) && seen.Add(token))
-            {
-                terms.Add(token);
-            }
-        }
-
+        terms.AddRange(Tokenize(query).Where(token => !EnglishStopWords.IsStopTerm(token) && seen.Add(token)));
         return terms;
     }
 

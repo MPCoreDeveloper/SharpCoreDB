@@ -249,8 +249,8 @@ function Resolve-CoverageCommand {
     $onPath = Get-Command dotnet-coverage -ErrorAction SilentlyContinue
     if ($null -ne $onPath) { return , @($onPath.Source) }
 
-    Write-Host 'ERROR no coverage collector available.'
-    Write-Host '      Fix: dotnet tool restore   (pins dotnet-coverage in .config/dotnet-tools.json)'
+    Write-Information -MessageData 'ERROR no coverage collector available.' -InformationAction Continue
+    Write-Information -MessageData '      Fix: dotnet tool restore   (pins dotnet-coverage in .config/dotnet-tools.json)' -InformationAction Continue
     exit $ExitNoMeasurement
 }
 
@@ -276,7 +276,7 @@ function Resolve-TestHost {
     param([string]$BinDirectory, [string]$Suite)
 
     if (-not (Test-Path -LiteralPath $BinDirectory)) {
-        Write-Host ("FAIL  {0}: no build output in {1}" -f $Suite, $BinDirectory)
+        Write-Information -MessageData ("FAIL  {0}: no build output in {1}" -f $Suite, $BinDirectory) -InformationAction Continue
         return $null
     }
 
@@ -288,7 +288,7 @@ function Resolve-TestHost {
         Where-Object { Test-TestHostName -Name $_.Name } |
         Select-Object -First 1
     if ($null -eq $testHost) {
-        Write-Host ("FAIL  {0}: no test host (*.Tests / *.Tests.exe) in {1}" -f $Suite, $BinDirectory)
+        Write-Information -MessageData ("FAIL  {0}: no test host (*.Tests / *.Tests.exe) in {1}" -f $Suite, $BinDirectory) -InformationAction Continue
     }
     return $testHost
 }
@@ -410,11 +410,11 @@ function Invoke-SelfTest {
         $actual = Test-CoverageFloor -Summary (Get-CoverageSummary -Lines $merged) -Minimum 0.18
         if ($actual -eq $case.Expect) {
             $passed++
-            Write-Host ('SELFTEST ok    {0} -> exit {1}' -f $case.Name, $actual)
+            Write-Information -MessageData ('SELFTEST ok    {0} -> exit {1}' -f $case.Name, $actual) -InformationAction Continue
         }
         else {
             $failed++
-            Write-Host ('SELFTEST FAIL  {0} -> expected exit {1}, got {2}' -f $case.Name, $case.Expect, $actual)
+            Write-Information -MessageData ('SELFTEST FAIL  {0} -> expected exit {1}, got {2}' -f $case.Name, $case.Expect, $actual) -InformationAction Continue
         }
     }
 
@@ -457,18 +457,18 @@ function Invoke-SelfTest {
 
         if ($ok) {
             $passed++
-            Write-Host ('SELFTEST ok    {0} -> {1}' -f $hostCase.Name, $actualLabel)
+            Write-Information -MessageData ('SELFTEST ok    {0} -> {1}' -f $hostCase.Name, $actualLabel) -InformationAction Continue
         }
         else {
             $failed++
-            Write-Host ('SELFTEST FAIL  {0} -> expected {1}, resolved {2}' -f $hostCase.Name, $expectedLabel, $actualLabel)
+            Write-Information -MessageData ('SELFTEST FAIL  {0} -> expected {1}, resolved {2}' -f $hostCase.Name, $expectedLabel, $actualLabel) -InformationAction Continue
         }
     }
 
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
 
     $verdict = if ($failed -eq 0) { 'PASS' } else { 'FAIL' }
-    Write-Host ('SELFTEST {0} — {1} passed, {2} failed ({3} case(s))' -f $verdict, $passed, $failed, ($cases.Count + $hostCases.Count))
+    Write-Information -MessageData ('SELFTEST {0} — {1} passed, {2} failed ({3} case(s))' -f $verdict, $passed, $failed, ($cases.Count + $hostCases.Count)) -InformationAction Continue
     return $failed
 }
 

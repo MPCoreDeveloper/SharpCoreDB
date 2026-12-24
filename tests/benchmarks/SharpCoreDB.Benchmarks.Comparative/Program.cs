@@ -45,6 +45,21 @@ class Program
     const string NameParam = "@name";
     const string CreateDocsIndexSql = "CREATE INDEX idx_docs_name ON docs(name)";
     const string SelectDocsByNameSql = "SELECT * FROM docs WHERE name = @name";
+    const string SqliteArmLabel = "SQLite";
+    const string ScoreParam = "@score";
+    const string PairedRatiosKey = "Paired ratios";
+    const string SqliteReferenceLabel = "SQLite (reference)";
+    const string StructRowLabel = "SharpCoreDB (StructRow)";
+    const string InsertPhaseLabel = "INSERT";
+    const string UpdatePhaseLabel = "UPDATE";
+    const string DeletePhaseLabel = "DELETE";
+    const string WarmUpCompleteMessage = "  warm-up complete; the measured reps follow.";
+    const string PageBasedLabel = "PageBased";
+    const string AppendOnlyLabel = "AppendOnly";
+    const string DefaultArmLabel = "default";
+    const string BenchRepsEnvVar = "SHARPCOREDB_BENCH_REPS";
+    const string CreateDocsTableSql = "CREATE TABLE docs (name TEXT NOT NULL, email TEXT, age INTEGER, score REAL, data TEXT)";
+
 
     // ── S1 (plan §4): the SQLite arm's pragma set is HALF the regime banner ──────────────────────
     // The SQLite side of every ratio was always tuned (WAL + NORMAL) and that tuning was printed
@@ -430,8 +445,8 @@ class Program
         {
             var structArm = new Dictionary<string, BenchmarkResult>
             {
-                ["SharpCoreDB (StructRow)"] = RunLadderMedianOf(
-                    "SharpCoreDB (StructRow)",
+                [StructRowLabel] = RunLadderMedianOf(
+                    StructRowLabel,
                     LadderReps(),
                     () => RunSharpCoreDBStruct(ParseEngineType(args))),
             };
@@ -472,7 +487,7 @@ class Program
         // Optional: --engine=appendonly (default) | --engine=pagebased
         // PageBased is the v2.0 in-place-update engine (WP10-WP13 storage engine roadmap).
         var engineType = ParseEngineType(args);
-        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? "PageBased" : "AppendOnly";
+        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? PageBasedLabel : AppendOnlyLabel;
 
         Console.WriteLine(BannerTop);
         Console.WriteLine("║  SharpCoreDB vs BLite vs LiteDB vs SQLite               ║");
@@ -508,12 +523,12 @@ class Program
 
         // ── SharpCoreDB StructRow (zero-alloc read path) ──
         Console.WriteLine("━━━ SharpCoreDB (StructRow) ━━━");
-        results["SharpCoreDB (StructRow)"] = RunLadderMedianOf("SharpCoreDB (StructRow)", ladderReps, () => RunSharpCoreDBStruct(engineType));
+        results[StructRowLabel] = RunLadderMedianOf(StructRowLabel, ladderReps, () => RunSharpCoreDBStruct(engineType));
         Console.WriteLine();
 
         // ── SQLite ──
         Console.WriteLine("━━━ SQLite ━━━");
-        results["SQLite"] = RunLadderMedianOf("SQLite", ladderReps, () => RunSQLite());
+        results[SqliteArmLabel] = RunLadderMedianOf(SqliteArmLabel, ladderReps, () => RunSQLite());
         Console.WriteLine();
 
         // ── LiteDB ──
@@ -588,7 +603,7 @@ class Program
 
         try
         {
-            db.ExecuteSQL("CREATE TABLE docs (name TEXT NOT NULL, email TEXT, age INTEGER, score REAL, data TEXT)");
+            db.ExecuteSQL(CreateDocsTableSql);
             db.ExecuteSQL(CreateDocsIndexSql);
 
             for (int batch = 0; batch < rows; batch += 10_000)
@@ -1270,7 +1285,7 @@ class Program
             var sqlPath = Path.Combine(BenchTempDirectory(), $"scdb-insert-sql-{Guid.NewGuid()}");
             using (var db = (SharpCoreDB.Database)factory.Create(sqlPath, "pw", isReadOnly: false, config: config))
             {
-                db.ExecuteSQL("CREATE TABLE docs (name TEXT NOT NULL, email TEXT, age INTEGER, score REAL, data TEXT)");
+                db.ExecuteSQL(CreateDocsTableSql);
                 db.ExecuteSQL(CreateDocsIndexSql);
 
                 // Build the statements once (outside the timed region — this is caller work,
@@ -1292,7 +1307,7 @@ class Program
             var directPath = Path.Combine(BenchTempDirectory(), $"scdb-insert-direct-{Guid.NewGuid()}");
             using (var db = (SharpCoreDB.Database)factory.Create(directPath, "pw", isReadOnly: false, config: config))
             {
-                db.ExecuteSQL("CREATE TABLE docs (name TEXT NOT NULL, email TEXT, age INTEGER, score REAL, data TEXT)");
+                db.ExecuteSQL(CreateDocsTableSql);
                 db.ExecuteSQL(CreateDocsIndexSql);
 
                 var rowBatches = BuildRowBatches(inserts, batch);
@@ -1413,10 +1428,10 @@ class Program
         var median = MedianOf(samples);
         Console.WriteLine();
         Console.WriteLine($"  [ladder] {label}: median of {reps} runs, with each cell's min–max so stability is visible");
-        PrintLadderMetric("INSERT", samples, static s => s.InsertOpsPerSec, median.InsertOpsPerSec, measured: true);
+        PrintLadderMetric(InsertPhaseLabel, samples, static s => s.InsertOpsPerSec, median.InsertOpsPerSec, measured: true);
         PrintLadderMetric("READ", samples, static s => s.ReadOpsPerSec, median.ReadOpsPerSec, measured: true);
-        PrintLadderMetric("UPDATE", samples, static s => s.UpdateOpsPerSec, median.UpdateOpsPerSec, samples[0].UpdateMeasured);
-        PrintLadderMetric("DELETE", samples, static s => s.DeleteOpsPerSec, median.DeleteOpsPerSec, samples[0].DeleteMeasured);
+        PrintLadderMetric(UpdatePhaseLabel, samples, static s => s.UpdateOpsPerSec, median.UpdateOpsPerSec, samples[0].UpdateMeasured);
+        PrintLadderMetric(DeletePhaseLabel, samples, static s => s.DeleteOpsPerSec, median.DeleteOpsPerSec, samples[0].DeleteMeasured);
         return median;
     }
 
@@ -1517,7 +1532,7 @@ class Program
             // 562,562 UPDATE against the fixed-width arm's 230,591 / 582,384 (2026-10-11, ~3 % apart) while
             // its label promises the layout the plan last measured 2,3x apart on UPDATE. `fixedWidth` forces
             // the layout instead; every other caller keeps the product's auto resolver untouched.
-            AutoFixedWidthRecords = legacyVariableLength ? false : !fixedWidth,
+            AutoFixedWidthRecords = !legacyVariableLength && !fixedWidth,
             FixedWidthRecordLayout = fixedWidth,
             // §4b inline capacity — SHARPCOREDB_INLINE_BYTES. Unset keeps the PRODUCT default (24 since the
             // 2026-09-22 owner decision; it was 16 from §4b's landing on 2026-09-16), so the arms track it;
@@ -1759,9 +1774,9 @@ class Program
         SharpCoreDB.Interfaces.StorageEngineType engineType, bool noEncrypt, bool? atRestRecords, bool? batchDml = null)
     {
         // Session 46: same SQL-free batch dial as arm B, for the no-PK `docs` shape (arm C).
-        bool useBatchUpdate = batchDml ?? BatchDmlDial("UPDATE");
-        bool useBatchDelete = batchDml ?? BatchDmlDial("DELETE");
-        bool useArrayInsert = batchDml ?? BatchDmlDial("INSERT");
+        bool useBatchUpdate = batchDml ?? BatchDmlDial(UpdatePhaseLabel);
+        bool useBatchDelete = batchDml ?? BatchDmlDial(DeletePhaseLabel);
+        bool useArrayInsert = batchDml ?? BatchDmlDial(InsertPhaseLabel);
         var dbPath = Path.Combine(BenchTempDirectory(), $"bench-sharpcoredb-{Guid.NewGuid()}");
         var result = new BenchmarkResult();
 
@@ -1849,7 +1864,7 @@ class Program
             result.InsertTime = sw.Elapsed.TotalSeconds;
             result.InsertOpsPerSec = (int)(InsertCount / result.InsertTime);
             Console.WriteLine($"  INSERT {InsertCount:N0}: {result.InsertTime:F2}s ({result.InsertOpsPerSec:N0} ops/sec)");
-            PrintPhaseDiag("INSERT", result.InsertTime, diagInsert);
+            PrintPhaseDiag(InsertPhaseLabel, result.InsertTime, diagInsert);
 
             if (MainProfileInsertOverride())
             {
@@ -1912,7 +1927,7 @@ class Program
             result.UpdateTime = sw.Elapsed.TotalSeconds;
             result.UpdateOpsPerSec = (int)(UpdateCount / result.UpdateTime);
             Console.WriteLine($"  UPDATE {UpdateCount:N0}: {result.UpdateTime:F2}s ({result.UpdateOpsPerSec:N0} ops/sec)");
-            PrintPhaseDiag("UPDATE", result.UpdateTime, diagUpdate);
+            PrintPhaseDiag(UpdatePhaseLabel, result.UpdateTime, diagUpdate);
 
             if (MainProfileUpdateOverride())
             {
@@ -2274,7 +2289,7 @@ class Program
             var pName = insertCmd.CreateParameter(); pName.ParameterName = NameParam; insertCmd.Parameters.Add(pName);
             var pEmail = insertCmd.CreateParameter(); pEmail.ParameterName = "@email"; insertCmd.Parameters.Add(pEmail);
             var pAge = insertCmd.CreateParameter(); pAge.ParameterName = "@age"; insertCmd.Parameters.Add(pAge);
-            var pInsScore = insertCmd.CreateParameter(); pInsScore.ParameterName = "@score"; insertCmd.Parameters.Add(pInsScore);
+            var pInsScore = insertCmd.CreateParameter(); pInsScore.ParameterName = ScoreParam; insertCmd.Parameters.Add(pInsScore);
             var pPayload = insertCmd.CreateParameter(); pPayload.ParameterName = "@payload"; insertCmd.Parameters.Add(pPayload);
             insertCmd.Prepare();
 
@@ -2353,7 +2368,7 @@ class Program
             {
                 using var updCmd = conn.CreateCommand();
                 updCmd.CommandText = "UPDATE docs SET score = @score WHERE id = @id";
-                var pScore = updCmd.CreateParameter(); pScore.ParameterName = "@score"; updCmd.Parameters.Add(pScore);
+                var pScore = updCmd.CreateParameter(); pScore.ParameterName = ScoreParam; updCmd.Parameters.Add(pScore);
                 var pId = updCmd.CreateParameter(); pId.ParameterName = "@id"; updCmd.Parameters.Add(pId);
                 updCmd.Prepare();
                 for (int i = 1; i <= UpdateCount; i++)
@@ -2454,17 +2469,17 @@ class Program
     /// internal <c>_rowid</c> column is deliberately absent — the engine re-maps this order onto the table's
     /// positions, which is exactly what the SQL batch parser's fast path does.
     /// </summary>
-    static readonly string[] DocsColumns = ["name", "email", "age", "score", "data"];
+    static readonly string[] DocsColumns = ["name", EmailColumn, "age", ScoreColumn, "data"];
 
     /// <inheritdoc cref="DocsColumns"/>
-    static readonly string[] PkColumns = ["id", "name", "email", "age", "score", "data"];
+    static readonly string[] PkColumns = ["id", "name", EmailColumn, "age", ScoreColumn, "data"];
 
     /// <summary>
     /// The columns the fair arm indexes on the SQLite side. SharpCoreDB's Columnar <c>CREATE TABLE</c>
     /// already registers a hash index per column (<c>SqlParser.DDL.cs:430-436</c>), so listing the same
     /// columns here is what MATCHES the index sets instead of assuming they match.
     /// </summary>
-    static readonly string[] FairNiAllColumns = ["name", "email", "age", "score", "data"];
+    static readonly string[] FairNiAllColumns = ["name", EmailColumn, "age", ScoreColumn, "data"];
 
     /// <summary>
     /// The index DDL the fair arm runs on the SQLite side: one statement per column of
@@ -2570,15 +2585,8 @@ class Program
             return true;
         }
 
-        foreach (var part in value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            if (part.Equals(phase, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Any(part => part.Equals(phase, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -2783,7 +2791,7 @@ class Program
     /// <summary>Measured reps per arm, from <c>SHARPCOREDB_BENCH_REPS</c> (default 3, minimum 1).</summary>
     static int ResolveReps()
     {
-        var value = Environment.GetEnvironmentVariable("SHARPCOREDB_BENCH_REPS");
+        var value = Environment.GetEnvironmentVariable(BenchRepsEnvVar);
         return int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed > 0
             ? parsed
             : 3;
@@ -2921,7 +2929,7 @@ class Program
         if (warmupReps > 0)
         {
             Console.WriteLine();
-            Console.WriteLine("  warm-up complete; the measured reps follow.");
+            Console.WriteLine(WarmUpCompleteMessage);
             Console.WriteLine();
         }
 
@@ -3017,7 +3025,7 @@ class Program
     /// </summary>
     static void RunFairNoPkIndexed(SharpCoreDB.Interfaces.StorageEngineType engineType)
     {
-        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? "PageBased" : "AppendOnly";
+        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? PageBasedLabel : AppendOnlyLabel;
         Console.WriteLine(BannerTop);
         Console.WriteLine("║  S5 fair arm: NO primary key on EITHER side         ║");
         Console.WriteLine("║  same predicate, same secondary index, same columns ║");
@@ -3047,7 +3055,7 @@ class Program
         if (warmupReps > 0)
         {
             Console.WriteLine();
-            Console.WriteLine("  warm-up complete; the measured reps follow.");
+            Console.WriteLine(WarmUpCompleteMessage);
             Console.WriteLine();
         }
 
@@ -3057,7 +3065,7 @@ class Program
         // of a pair, so the arm order alternates every rep. (2) A median without a spread cannot be told
         // from a lucky draw, and this campaign has already thrown away one reading that had no error bar.
         int reps = 3;
-        if (int.TryParse(Environment.GetEnvironmentVariable("SHARPCOREDB_BENCH_REPS"), out int envReps) && envReps > 0)
+        if (int.TryParse(Environment.GetEnvironmentVariable(BenchRepsEnvVar), out int envReps) && envReps > 0)
         {
             reps = envReps;
         }
@@ -3067,7 +3075,7 @@ class Program
         for (int r = 0; r < reps; r++)
         {
             bool scdbFirst = r % 2 == 0;
-            Console.WriteLine($"── rep {r + 1}/{reps} · {(scdbFirst ? "SharpCoreDB" : "SQLite")} first ──");
+            Console.WriteLine($"── rep {r + 1}/{reps} · {(scdbFirst ? "SharpCoreDB" : SqliteArmLabel)} first ──");
             if (scdbFirst)
             {
                 scdbRuns.Add(RunFairNoPkSharp(engineType));
@@ -3082,12 +3090,6 @@ class Program
         Console.WriteLine();
 
         static double Paired(int a, int b) => b > 0 ? a / (double)b : 0;
-
-        static (double Median, double Min, double Max) Spread(List<double> xs)
-        {
-            var sorted = xs.Where(x => x > 0).OrderBy(x => x).ToArray();
-            return sorted.Length == 0 ? (0, 0, 0) : (sorted[sorted.Length / 2], sorted[0], sorted[sorted.Length - 1]);
-        }
 
         // Both arms are collapsed through the shared MedianArm helper rather than inline: it is the aggregation
         // the rest of the harness reports through ("same aggregation everywhere", so no archive can describe a
@@ -3119,10 +3121,10 @@ class Program
         Console.WriteLine($"║ SQLite            │ {sqlite.InsertOpsPerSec,10:N0} │ {sqlite.ReadOpsPerSec,8:N0} │ {sqlite.UpdateOpsPerSec,8:N0} │ {sqlite.DeleteOpsPerSec,8:N0} ║");
         Console.WriteLine();
 
-        var (mI, iMin, iMax) = Spread(ratioInsert);
-        var (mR, rMin, rMax) = Spread(ratioRead);
-        var (mU, uMin, uMax) = Spread(ratioUpdate);
-        var (mD, dMin, dMax) = Spread(ratioDelete);
+        var (mI, iMin, iMax) = RatioSpread(ratioInsert);
+        var (mR, rMin, rMax) = RatioSpread(ratioRead);
+        var (mU, uMin, uMax) = RatioSpread(ratioUpdate);
+        var (mD, dMin, dMax) = RatioSpread(ratioDelete);
         Console.WriteLine("  SharpCoreDB / SQLite — median of the PAIRED per-rep ratios, with the range:");
         Console.WriteLine($"    INSERT: {mI:F2}x  ({iMin:F2}x - {iMax:F2}x)      (> 1,00x means SharpCoreDB is ahead)");
         Console.WriteLine($"    READ:   {mR:F2}x  ({rMin:F2}x - {rMax:F2}x)");
@@ -3137,7 +3139,7 @@ class Program
         {
             ["SharpCoreDB (SQL, no PK, indexed predicate)"] = scdb,
             ["SQLite (reference, no PK, indexed predicate)"] = sqlite,
-            ["Paired ratios"] = BuildPairedReport(
+            [PairedRatiosKey] = BuildPairedReport(
                 "SharpCoreDB (SQL, no PK, indexed predicate)",
                 "SQLite (reference, no PK, indexed predicate)",
                 scdbRuns,
@@ -3162,7 +3164,7 @@ class Program
     /// </summary>
     static void RunFairNoPkIndexedBatchComparison(SharpCoreDB.Interfaces.StorageEngineType engineType)
     {
-        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? "PageBased" : "AppendOnly";
+        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? PageBasedLabel : AppendOnlyLabel;
         Console.WriteLine(BannerTop);
         Console.WriteLine("║  S5 fair arm: SQL-free batch DML vs SQL batch      ║");
         Console.WriteLine("║  and vs SQLite — three arms, one process           ║");
@@ -3189,7 +3191,7 @@ class Program
         if (warmupReps > 0)
         {
             Console.WriteLine();
-            Console.WriteLine("  warm-up complete; the measured reps follow.");
+            Console.WriteLine(WarmUpCompleteMessage);
             Console.WriteLine();
         }
 
@@ -3228,10 +3230,10 @@ class Program
 
         var pairedByPhase = new Dictionary<string, Dictionary<string, PairedReport>>
         {
-            ["INSERT"] = ReportBatchComparisonCell("INSERT", sqlRuns, batchRuns, sqliteRuns, static x => x.InsertOpsPerSec),
+            [InsertPhaseLabel] = ReportBatchComparisonCell(InsertPhaseLabel, sqlRuns, batchRuns, sqliteRuns, static x => x.InsertOpsPerSec),
             ["READ"] = ReportBatchComparisonCell("READ", sqlRuns, batchRuns, sqliteRuns, static x => x.ReadOpsPerSec),
-            ["UPDATE"] = ReportBatchComparisonCell("UPDATE", sqlRuns, batchRuns, sqliteRuns, static x => x.UpdateOpsPerSec),
-            ["DELETE"] = ReportBatchComparisonCell("DELETE", sqlRuns, batchRuns, sqliteRuns, static x => x.DeleteOpsPerSec),
+            [UpdatePhaseLabel] = ReportBatchComparisonCell(UpdatePhaseLabel, sqlRuns, batchRuns, sqliteRuns, static x => x.UpdateOpsPerSec),
+            [DeletePhaseLabel] = ReportBatchComparisonCell(DeletePhaseLabel, sqlRuns, batchRuns, sqliteRuns, static x => x.DeleteOpsPerSec),
         };
 
         Console.WriteLine();
@@ -3248,7 +3250,7 @@ class Program
             ["SharpCoreDB (SQL batch, fair no-PK)"] = MedianArm(sqlRuns),
             ["SharpCoreDB (SQL-free batch, fair no-PK)"] = MedianArm(batchRuns),
             ["SQLite (reference, fair no-PK)"] = MedianArm(sqliteRuns, ArmRegime(sqliteRuns)),
-            ["Paired ratios"] = pairedByPhase,
+            [PairedRatiosKey] = pairedByPhase,
         };
         var path = Path.Combine(ResultsDirectory(), $"fair_ni_batch_{DateTime.UtcNow:yyyyMMdd_HHmmss}.json");
         File.WriteAllText(path, JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
@@ -3301,7 +3303,7 @@ class Program
         if (warmupReps > 0)
         {
             Console.WriteLine();
-            Console.WriteLine("  warm-up complete; the measured reps follow.");
+            Console.WriteLine(WarmUpCompleteMessage);
             Console.WriteLine();
         }
 
@@ -3338,10 +3340,10 @@ class Program
 
         var pairedByPhase = new Dictionary<string, Dictionary<string, PairedReport>>
         {
-            ["INSERT"] = ReportBatchComparisonCell("INSERT", sqlRuns, batchRuns, referenceRuns, static x => x.InsertOpsPerSec),
+            [InsertPhaseLabel] = ReportBatchComparisonCell(InsertPhaseLabel, sqlRuns, batchRuns, referenceRuns, static x => x.InsertOpsPerSec),
             ["READ"] = ReportBatchComparisonCell("READ", sqlRuns, batchRuns, referenceRuns, static x => x.ReadOpsPerSec),
-            ["UPDATE"] = ReportBatchComparisonCell("UPDATE", sqlRuns, batchRuns, referenceRuns, static x => x.UpdateOpsPerSec),
-            ["DELETE"] = ReportBatchComparisonCell("DELETE", sqlRuns, batchRuns, referenceRuns, static x => x.DeleteOpsPerSec),
+            [UpdatePhaseLabel] = ReportBatchComparisonCell(UpdatePhaseLabel, sqlRuns, batchRuns, referenceRuns, static x => x.UpdateOpsPerSec),
+            [DeletePhaseLabel] = ReportBatchComparisonCell(DeletePhaseLabel, sqlRuns, batchRuns, referenceRuns, static x => x.DeleteOpsPerSec),
         };
 
         Console.WriteLine();
@@ -3354,8 +3356,8 @@ class Program
         {
             ["SharpCoreDB (SQL batch)"] = MedianArm(sqlRuns),
             ["SharpCoreDB (SQL-free batch)"] = MedianArm(batchRuns),
-            ["SQLite (reference)"] = MedianArm(referenceRuns, ArmRegime(referenceRuns)),
-            ["Paired ratios"] = pairedByPhase,
+            [SqliteReferenceLabel] = MedianArm(referenceRuns, ArmRegime(referenceRuns)),
+            [PairedRatiosKey] = pairedByPhase,
         };
         var path = Path.Combine(ResultsDirectory(), $"{archivePrefix}_{DateTime.UtcNow:yyyyMMdd_HHmmss}.json");
         File.WriteAllText(path, JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
@@ -3370,7 +3372,7 @@ class Program
     /// </summary>
     static void RunPkDefaultBatchComparison(SharpCoreDB.Interfaces.StorageEngineType engineType)
     {
-        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? "PageBased" : "AppendOnly";
+        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? PageBasedLabel : AppendOnlyLabel;
         RunBatchDmlTriple(
             "Arm B - pure default posture (encrypted, at rest)",
             "Reference note: SQLite carries `id INTEGER PRIMARY KEY` here, so trap 4's rowid asymmetry is present.",
@@ -3389,7 +3391,7 @@ class Program
     /// </summary>
     static void RunDocsBatchComparison(SharpCoreDB.Interfaces.StorageEngineType engineType)
     {
-        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? "PageBased" : "AppendOnly";
+        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? PageBasedLabel : AppendOnlyLabel;
         RunBatchDmlTriple(
             "Arm C - default no-PK docs job (product default)",
             "Reference note: `docs` has no PK and matches on `name`; SQLite's reference resolves through its rowid,",
@@ -3427,8 +3429,8 @@ class Program
 
         return new Dictionary<string, PairedReport>
         {
-            ["batch/SQLite"] = BuildPairedReport("SharpCoreDB (SQL-free batch)", "SQLite (reference)", batchRuns, sqliteRuns),
-            ["SQL/SQLite"] = BuildPairedReport("SharpCoreDB (SQL batch)", "SQLite (reference)", sqlRuns, sqliteRuns),
+            ["batch/SQLite"] = BuildPairedReport("SharpCoreDB (SQL-free batch)", SqliteReferenceLabel, batchRuns, sqliteRuns),
+            ["SQL/SQLite"] = BuildPairedReport("SharpCoreDB (SQL batch)", SqliteReferenceLabel, sqlRuns, sqliteRuns),
             ["batch/SQL"] = BuildPairedReport("SharpCoreDB (SQL-free batch)", "SharpCoreDB (SQL batch)", batchRuns, sqlRuns),
         };
     }
@@ -3487,7 +3489,7 @@ class Program
                     var pName = cmd.CreateParameter(); pName.ParameterName = NameParam; pName.Value = $"User{i}"; cmd.Parameters.Add(pName);
                     var pEmail = cmd.CreateParameter(); pEmail.ParameterName = "@email"; pEmail.Value = $"user{i}@test.com"; cmd.Parameters.Add(pEmail);
                     var pAge = cmd.CreateParameter(); pAge.ParameterName = "@age"; pAge.Value = 20 + i % 60; cmd.Parameters.Add(pAge);
-                    var pScore = cmd.CreateParameter(); pScore.ParameterName = "@score"; pScore.Value = i * 0.1; cmd.Parameters.Add(pScore);
+                    var pScore = cmd.CreateParameter(); pScore.ParameterName = ScoreParam; pScore.Value = i * 0.1; cmd.Parameters.Add(pScore);
                     var pPayload = cmd.CreateParameter(); pPayload.ParameterName = "@payload"; pPayload.Value = $"payload-{i}"; cmd.Parameters.Add(pPayload);
                     cmd.ExecuteNonQuery();
                 }
@@ -3523,7 +3525,7 @@ class Program
             {
                 using var updCmd = conn.CreateCommand();
                 updCmd.CommandText = $"UPDATE {FairNiTable} SET score = @score WHERE name = @name";
-                var pScore = updCmd.CreateParameter(); pScore.ParameterName = "@score"; updCmd.Parameters.Add(pScore);
+                var pScore = updCmd.CreateParameter(); pScore.ParameterName = ScoreParam; updCmd.Parameters.Add(pScore);
                 var pName = updCmd.CreateParameter(); pName.ParameterName = NameParam; updCmd.Parameters.Add(pName);
                 updCmd.Prepare();
                 for (int i = 0; i < UpdateCount; i++)
@@ -3589,9 +3591,9 @@ class Program
         bool? batchUpdate = null,
         bool? batchDelete = null)
     {
-        bool useBatchUpdate = batchUpdate ?? FairBatchDml("UPDATE");
-        bool useBatchDelete = batchDelete ?? FairBatchDml("DELETE");
-        bool useArrayInsert = batchUpdate ?? FairBatchDml("INSERT");
+        bool useBatchUpdate = batchUpdate ?? FairBatchDml(UpdatePhaseLabel);
+        bool useBatchDelete = batchDelete ?? FairBatchDml(DeletePhaseLabel);
+        bool useArrayInsert = batchUpdate ?? FairBatchDml(InsertPhaseLabel);
         var dbPath = Path.Combine(BenchTempDirectory(), $"bench-fairni-{Guid.NewGuid()}");
         var result = new BenchmarkResult();
 
@@ -3725,7 +3727,7 @@ class Program
             // engine's share is separable from the flush.
             var updateStmts = useBatchUpdate ? null : new List<string>(FairNiUpdateStatements.Value);
             var gcBeforeUpdate = GcCheckpoint();
-            if (FairProfile("UPDATE"))
+            if (FairProfile(UpdatePhaseLabel))
             {
                 SharpCoreDB.Diagnostics.WritePathProfiler.Reset();
                 SharpCoreDB.Diagnostics.WritePathProfiler.Enable();
@@ -3756,7 +3758,7 @@ class Program
             Console.WriteLine($"    [diag] UPDATE split: exec={updateExecMs:F0}ms flush={updateFlushMs:F0}ms");
             ReportCompactions("after UPDATE");
             Console.WriteLine($"    [diag] UPDATE GC: {GcDelta(gcBeforeUpdate, GcCheckpoint())}");
-            if (FairProfile("UPDATE"))
+            if (FairProfile(UpdatePhaseLabel))
             {
                 SharpCoreDB.Diagnostics.WritePathProfiler.Disable();
                 Console.WriteLine(SharpCoreDB.Diagnostics.WritePathProfiler.Report());
@@ -3780,7 +3782,7 @@ class Program
             // alone cannot place a stall that sits in the batch dispatch or the flush, so those are timed
             // separately first and the stage profiler runs underneath them.
             var gcBeforeDelete = GcCheckpoint();
-            if (FairProfile("DELETE"))
+            if (FairProfile(DeletePhaseLabel))
             {
                 SharpCoreDB.Diagnostics.WritePathProfiler.Reset();
                 SharpCoreDB.Diagnostics.WritePathProfiler.Enable();
@@ -3812,7 +3814,7 @@ class Program
             Console.WriteLine($"    [diag] DELETE split: exec={deleteExecMs:F0}ms flush={deleteFlushMs:F0}ms (statements cached, not timed)");
             Console.WriteLine($"    [diag] DELETE GC: {GcDelta(gcBeforeDelete, GcCheckpoint())}");
             ReportCompactions("after DELETE");
-            if (FairProfile("DELETE"))
+            if (FairProfile(DeletePhaseLabel))
             {
                 SharpCoreDB.Diagnostics.WritePathProfiler.Disable();
                 Console.WriteLine(SharpCoreDB.Diagnostics.WritePathProfiler.Report());
@@ -3995,9 +3997,9 @@ class Program
         // Session 46: the SQL-free batch path for this arm, explicit when the three-arm comparison drives it
         // and dial-driven otherwise. One flag covers both phases here because the arm is the unit of the
         // claim; the fair arm's dial can split them (SHARPCOREDB_BATCH_DML=update).
-        bool useBatchUpdate = batchDml ?? BatchDmlDial("UPDATE");
-        bool useBatchDelete = batchDml ?? BatchDmlDial("DELETE");
-        bool useArrayInsert = batchDml ?? BatchDmlDial("INSERT");
+        bool useBatchUpdate = batchDml ?? BatchDmlDial(UpdatePhaseLabel);
+        bool useBatchDelete = batchDml ?? BatchDmlDial(DeletePhaseLabel);
+        bool useArrayInsert = batchDml ?? BatchDmlDial(InsertPhaseLabel);
         var dbPath = Path.Combine(BenchTempDirectory(), $"bench-sharpcoredb-pk-{Guid.NewGuid()}");
         var result = new BenchmarkResult();
 
@@ -4367,7 +4369,7 @@ class Program
     private static BenchmarkResult RunPkMedian(Func<BenchmarkResult> arm, int reps = 3)
     {
         // Allow quick single-shot profiling via SHARPCOREDB_BENCH_REPS (diagnostic only).
-        if (int.TryParse(Environment.GetEnvironmentVariable("SHARPCOREDB_BENCH_REPS"), out int envReps) && envReps > 0)
+        if (int.TryParse(Environment.GetEnvironmentVariable(BenchRepsEnvVar), out int envReps) && envReps > 0)
         {
             reps = envReps;
         }
@@ -4463,7 +4465,7 @@ class Program
     /// </summary>
     static void RunPkUpdateProfile(SharpCoreDB.Interfaces.StorageEngineType engineType, bool noEncrypt = true)
     {
-        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? "PageBased" : "AppendOnly";
+        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? PageBasedLabel : AppendOnlyLabel;
         var armLabel = noEncrypt ? "plaintext (the --pk parity arm)" : "at-rest encrypted (the --pk at-rest arm)";
         Console.WriteLine($"═══ UPDATE-arm stage profile: {engineLabel}, fixed-width {armLabel} ═══");
         Console.WriteLine($"    {UpdateCount:N0} UPDATE … WHERE id = ? statements in ONE ExecuteBatchSQL transaction, over {InsertCount:N0} rows");
@@ -4486,7 +4488,7 @@ class Program
     /// </summary>
     static void RunPkDeleteProfile(SharpCoreDB.Interfaces.StorageEngineType engineType, bool noEncrypt = true)
     {
-        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? "PageBased" : "AppendOnly";
+        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? PageBasedLabel : AppendOnlyLabel;
         var armLabel = noEncrypt ? "plaintext (the --pk parity arm)" : "at-rest encrypted (the --pk at-rest arm)";
         Console.WriteLine($"═══ DELETE-arm stage profile: {engineLabel}, fixed-width {armLabel} ═══");
         Console.WriteLine($"    {DeleteCount:N0} DELETE FROM docs WHERE id = ? statements in ONE ExecuteBatchSQL transaction, over {InsertCount:N0} rows");
@@ -4509,7 +4511,7 @@ class Program
     /// </summary>
     static void RunPkInsertProfile(SharpCoreDB.Interfaces.StorageEngineType engineType)
     {
-        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? "PageBased" : "AppendOnly";
+        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? PageBasedLabel : AppendOnlyLabel;
         Console.WriteLine($"═══ INSERT-arm stage profile: {engineLabel}, fixed-width plaintext (the --pk parity arm) ═══");
         Console.WriteLine($"    {InsertCount:N0} rows via db.InsertBatch in {InsertCount / BatchSize:N0} batches of {BatchSize:N0}, then Flush");
         Console.WriteLine();
@@ -4549,7 +4551,7 @@ class Program
                 var batch = new List<Dictionary<string, object>>(10_000);
                 for (int i = b; i < b + 10_000; i++)
                 {
-                    batch.Add(new Dictionary<string, object> { ["id"] = i, ["name"] = $"User{i}", ["score"] = i * 0.5 });
+                    batch.Add(new Dictionary<string, object> { ["id"] = i, ["name"] = $"User{i}", [ScoreColumn] = i * 0.5 });
                 }
 
                 db.InsertBatch("docs", batch);
@@ -4563,7 +4565,7 @@ class Program
             for (int i = 0; i < updates; i++)
             {
                 raw.Add(string.Format(CultureInfo.InvariantCulture, "UPDATE docs SET score = {0:F1} WHERE id = {1}", i * 99.9, i));
-                paramSets.Add(new Dictionary<string, object?> { ["@score"] = i * 99.9, ["@id"] = i });
+                paramSets.Add(new Dictionary<string, object?> { [ScoreParam] = i * 99.9, ["@id"] = i });
             }
 
             const string template = "UPDATE docs SET score = @score WHERE id = @id";
@@ -4583,7 +4585,7 @@ class Program
             Console.WriteLine($"  prepared / raw                 : {preparedOps / rawOps:F2}x  (>1 = prepared faster)");
 
             var chk = db.ExecuteQuery("SELECT score FROM docs WHERE id = @id", new Dictionary<string, object?> { ["@id"] = 500 });
-            Console.WriteLine($"  verify id=500 score={chk[0]["score"]} (expected {500 * 99.9})");
+            Console.WriteLine($"  verify id=500 score={chk[0][ScoreColumn]} (expected {500 * 99.9})");
         }
         finally
         {
@@ -4603,7 +4605,7 @@ class Program
 
     static void RunPkComparison(SharpCoreDB.Interfaces.StorageEngineType engineType)
     {
-        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? "PageBased" : "AppendOnly";
+        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? PageBasedLabel : AppendOnlyLabel;
         Console.WriteLine(BannerTop);
         Console.WriteLine("║  Fair PK comparison: SharpCoreDB vs SQLite              ║");
         Console.WriteLine("║  (id INTEGER PRIMARY KEY, UPDATE/DELETE by PK)           ║");
@@ -4664,7 +4666,7 @@ class Program
             ["SharpCoreDB (SQL, PK, legacy, plaintext)"] = scdb,
             ["SharpCoreDB (SQL, PK, fixed-width, plaintext)"] = scdbFw,
             ["SharpCoreDB (SQL, PK, fixed-width, at-rest default)"] = scdbFwAtRest,
-            ["SQLite"] = sqlite,
+            [SqliteArmLabel] = sqlite,
         };
 
         var dir = ResultsDirectory();
@@ -4681,7 +4683,7 @@ class Program
     /// </summary>
     static void RunPkDefaultComparison(SharpCoreDB.Interfaces.StorageEngineType engineType)
     {
-        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? "PageBased" : "AppendOnly";
+        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? PageBasedLabel : AppendOnlyLabel;
         Console.WriteLine(BannerTop);
         Console.WriteLine("║  Fair PK with DEFAULT DatabaseConfig vs SQLite           ║");
         Console.WriteLine("║  (NoEncryptMode=false; no harness-only performance flags)║");
@@ -4699,10 +4701,10 @@ class Program
             () => RunSharpCoreDBPk(engineType, useDefaultConfig: true),
             () => RunSQLite(),
             "SharpCoreDB",
-            "SQLite",
+            SqliteArmLabel,
             reps);
 
-        var paired = ReportPaired("SharpCoreDB (default cfg)", "SQLite (reference)", runsScDb, runsSqlite);
+        var paired = ReportPaired("SharpCoreDB (default cfg)", SqliteReferenceLabel, runsScDb, runsSqlite);
         Console.WriteLine();
 
         var scdb = MedianArm(runsScDb);
@@ -4714,8 +4716,8 @@ class Program
         var results = new Dictionary<string, object>
         {
             ["SharpCoreDB (SQL, PK, default config)"] = scdb,
-            ["SQLite"] = sqlite,
-            ["Paired ratios"] = paired,
+            [SqliteArmLabel] = sqlite,
+            [PairedRatiosKey] = paired,
         };
 
         var dir = ResultsDirectory();
@@ -4732,7 +4734,7 @@ class Program
     /// </summary>
     static void RunPkDefaultEncComparison(SharpCoreDB.Interfaces.StorageEngineType engineType)
     {
-        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? "PageBased" : "AppendOnly";
+        var engineLabel = engineType == SharpCoreDB.Interfaces.StorageEngineType.PageBased ? PageBasedLabel : AppendOnlyLabel;
         Console.WriteLine(BannerTop);
         Console.WriteLine("║  Fair PK: SharpCoreDB (default) vs SQLite (encrypted)      ║");
         Console.WriteLine("║  (both encrypted at rest; SQLite = sqlite3mc ChaCha20 AEAD)║");
@@ -4761,7 +4763,7 @@ class Program
         {
             ["SharpCoreDB (SQL, PK, default, encrypted)"] = scdb,
             ["SQLite (sqlite3mc, encrypted)"] = sqlite,
-            ["Paired ratios"] = paired,
+            [PairedRatiosKey] = paired,
         };
 
         var dir = ResultsDirectory();
@@ -4780,7 +4782,7 @@ class Program
         var armA = Environment.GetEnvironmentVariable("SHARPCOREDB_PK_AB_ARM_A")?.ToLowerInvariant() ?? string.Empty;
         var armB = Environment.GetEnvironmentVariable("SHARPCOREDB_PK_AB_ARM_B")?.ToLowerInvariant() ?? "plain";
         int reps = 3;
-        if (int.TryParse(Environment.GetEnvironmentVariable("SHARPCOREDB_BENCH_REPS"), out int envReps) && envReps > 0)
+        if (int.TryParse(Environment.GetEnvironmentVariable(BenchRepsEnvVar), out int envReps) && envReps > 0)
         {
             reps = envReps;
         }
@@ -5053,7 +5055,7 @@ class Program
         string s => s,
         bool b => b,
         char c => c.ToString(),
-        IConvertible => Convert.ToDecimal((IConvertible)value, CultureInfo.InvariantCulture),
+        IConvertible => Convert.ToDecimal(value, CultureInfo.InvariantCulture),
         _ => value.ToString(),
     };
 
@@ -5100,7 +5102,6 @@ class Program
             _ = d.Count;
         });
         var concat = Measure(N, () => { _ = "id" + " = " + whereLit; });
-        var bare = Measure(N, () => { _ = new object(); });
 
         Console.WriteLine($"  {"A  Dictionary<string,object>(1) + one entry (the `updates` arg)",-48}{dict.NsPerOp,11:F1}{dict.BytesPerOp,10:F0}");
         Console.WriteLine($"  {"B  WHERE rebuild: \"col\" + \" = \" + literal",-48}{concat.NsPerOp,11:F1}{concat.BytesPerOp,10:F0}");
@@ -5325,11 +5326,11 @@ class Program
                         EnableHashIndexes = hashIndexes,
                     });
 
-                db.ExecuteSQL("CREATE TABLE docs (name TEXT NOT NULL, email TEXT, age INTEGER, score REAL, data TEXT)");
+                db.ExecuteSQL(CreateDocsTableSql);
                 // The explicit index the real docs job creates: it survives the dial, so `name` is the control.
                 db.ExecuteSQL("CREATE INDEX idx_docs_name_benefit ON docs(name)");
 
-                var columnList = new List<string> { "name", "email", "age", "score", "data" };
+                var columnList = new List<string> { "name", EmailColumn, "age", ScoreColumn, "data" };
                 for (int batch = 0; batch < Rows; batch += BatchSize)
                 {
                     int end = Math.Min(batch + BatchSize, Rows);
@@ -5347,9 +5348,9 @@ class Program
                 var probes = new (string Label, string Column, Func<int, object> Value)[]
                 {
                     ("name  (explicit index, control)", "name", i => $"User{i}"),
-                    ("email (auto index only)", "email", i => $"user{i}@test.com"),
+                    ("email (auto index only)", EmailColumn, i => $"user{i}@test.com"),
                     ("age   (auto index only, INTEGER)", "age", i => 20 + i % 60),
-                    ("score (auto index only, REAL)", "score", i => i * 0.5),
+                    ("score (auto index only, REAL)", ScoreColumn, i => i * 0.5),
                 };
 
                 foreach (var (label, column, valueFor) in probes)
@@ -5399,7 +5400,7 @@ class Program
         _ = Measure(hashIndexes: false);
 
         var (withIndexes, countsWith, firstWith, firstCountsWith) = Measure(hashIndexes: true);
-        var (withoutIndexes, countsWithout, firstWithout, firstCountsWithout) = Measure(hashIndexes: false);
+        var (withoutIndexes, countsWithout, _, firstCountsWithout) = Measure(hashIndexes: false);
 
         Console.WriteLine($"  {"query on",-34}{"1st query",12}{"repeated on",14}{"repeated off",15}{"ratio",9}   rows 1st/repeated on / off");
         foreach (var label in withIndexes.Keys)
@@ -5452,15 +5453,15 @@ class Program
         // exposes and a median hides.
         var (raw, deflt) = RunInterleavedPairedReps(
             () => RunArm(engineType, noEncrypt: true, atRestRecords: null, "raw", Failed),
-            () => RunArm(engineType, noEncrypt: false, atRestRecords: null, "default", Failed),
-            "raw", "default", reps);
+            () => RunArm(engineType, noEncrypt: false, atRestRecords: null, DefaultArmLabel, Failed),
+            "raw", DefaultArmLabel, reps);
 
         Console.WriteLine();
-        Console.WriteLine($"  {"operation",-10}{"raw",13}{"default",13}{"raw/default",14}");
-        PrintModeRow("INSERT", raw, deflt, static r => r.InsertOpsPerSec, Failed);
+        Console.WriteLine($"  {"operation",-10}{"raw",13}{DefaultArmLabel,13}{"raw/default",14}");
+        PrintModeRow(InsertPhaseLabel, raw, deflt, static r => r.InsertOpsPerSec, Failed);
         PrintModeRow("READ", raw, deflt, static r => r.ReadOpsPerSec, Failed);
-        PrintModeRow("UPDATE", raw, deflt, static r => r.UpdateOpsPerSec, Failed);
-        PrintModeRow("DELETE", raw, deflt, static r => r.DeleteOpsPerSec, Failed);
+        PrintModeRow(UpdatePhaseLabel, raw, deflt, static r => r.UpdateOpsPerSec, Failed);
+        PrintModeRow(DeletePhaseLabel, raw, deflt, static r => r.DeleteOpsPerSec, Failed);
         Console.WriteLine();
         Console.WriteLine("  /default is the multiplier paid for the encrypted default versus the opt-out arm.");
         Console.WriteLine("  FAILED means that configuration could not complete the workload (message printed above).");
@@ -5571,7 +5572,7 @@ class Program
     {
         const int Failed = -1;
         const string RawArm = "raw";
-        const string DefaultArm = "default";
+        const string DefaultArm = DefaultArmLabel;
 
         string projectDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", ".."));
         string baselinePath = baselineArg is null
@@ -5637,7 +5638,7 @@ class Program
         if (warmupReps > 0)
         {
             Console.WriteLine();
-            Console.WriteLine("  warm-up complete; the measured reps follow.");
+            Console.WriteLine(WarmUpCompleteMessage);
             Console.WriteLine();
         }
 
@@ -5756,16 +5757,12 @@ class Program
             return GateExitRegression;
         }
 
-        List<BenchmarkResult> baselineRaw;
-        List<BenchmarkResult> baselineDefault;
         GateBaseline? payload;
         try
         {
             payload = JsonSerializer.Deserialize<GateBaseline>(
                 File.ReadAllText(baselinePath),
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-            baselineRaw = payload?.Raw ?? [];
-            baselineDefault = payload?.Default ?? [];
         }
         catch (Exception ex)
         {
@@ -5773,6 +5770,16 @@ class Program
             Console.WriteLine($"  GATE FAILED: could not read the baseline ({ex.GetType().Name}: {ex.Message}).");
             return GateExitRegression;
         }
+
+        if (payload is null)
+        {
+            Console.WriteLine();
+            Console.WriteLine($"  GATE FAILED: the baseline at {baselinePath} carries no raw/default measurements.");
+            return GateExitRegression;
+        }
+
+        var baselineRaw = payload.Raw;
+        var baselineDefault = payload.Default;
 
         if (baselineRaw.Count == 0 || baselineDefault.Count == 0)
         {
@@ -5805,8 +5812,8 @@ class Program
         // because the UPDATE cell's median measures how often a disturbance lands in its 22–35 ms window — its best
         // rep agrees across runs to 1 % where the medians differ by 11 %. Baselines recorded before that carry
         // medians only, and for those the median comparison above still decides, exactly as it always did.
-        var baselineBestRaw = payload?.RawBest ?? [];
-        var baselineBestDefault = payload?.DefaultBest ?? [];
+        var baselineBestRaw = payload.RawBest ?? [];
+        var baselineBestDefault = payload.DefaultBest ?? [];
         if (baselineBestRaw.Count > 0 && baselineBestDefault.Count > 0)
         {
             var baseCapRaw = BestOf(baselineBestRaw);
@@ -5851,7 +5858,7 @@ class Program
     /// Median of each operation's ops/sec across an arm's reps, as a single result. Uses the upper-middle
     /// element for an even rep count, matching the convention the PK harness already uses.
     /// </summary>
-    static BenchmarkResult MedianOf(IReadOnlyList<BenchmarkResult> runs)
+    static BenchmarkResult MedianOfBenchmarkRuns(IReadOnlyList<BenchmarkResult> runs)
     {
         static int Median(IReadOnlyList<BenchmarkResult> runs, Func<BenchmarkResult, int> pick)
         {
@@ -5882,7 +5889,23 @@ class Program
 
         // "watch" is the band below the tolerance: a 1.25×+ slowdown is worth a look even when it passes,
         // because two of those in a row is how a regression arrives without ever tripping the gate.
-        string verdict = current <= 0 ? "FAILED" : regressed ? "REGRESSED" : ratio > 1.25 ? "watch" : "ok";
+        string verdict;
+        if (current <= 0)
+        {
+            verdict = "FAILED";
+        }
+        else if (regressed)
+        {
+            verdict = "REGRESSED";
+        }
+        else if (ratio > 1.25)
+        {
+            verdict = "watch";
+        }
+        else
+        {
+            verdict = "ok";
+        }
         Console.WriteLine($"  {metric,-20} {baseline,10:N0} {current,11:N0} {best,10:N0} {ratio,7:F2}x   {verdict}");
         return regressed;
     }
@@ -5913,7 +5936,23 @@ class Program
     {
         double ratio = baselineBest > 0 && currentBest > 0 ? baselineBest / (double)currentBest : 0;
         bool regressed = ratio > factor;
-        string verdict = currentBest <= 0 ? "FAILED" : regressed ? "REGRESSED" : ratio > 1.25 ? "watch" : "ok";
+        string verdict;
+        if (currentBest <= 0)
+        {
+            verdict = "FAILED";
+        }
+        else if (regressed)
+        {
+            verdict = "REGRESSED";
+        }
+        else if (ratio > 1.25)
+        {
+            verdict = "watch";
+        }
+        else
+        {
+            verdict = "ok";
+        }
         Console.WriteLine($"  {metric,-20} {baselineBest,10:N0} {currentBest,11:N0} {ratio,7:F2}x   {verdict}");
         return regressed;
     }
@@ -6199,15 +6238,10 @@ class Program
     static string? ParseGateBaseline(string[] args)
     {
         const string prefix = "--gate-baseline=";
-        foreach (var arg in args)
-        {
-            if (arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            {
-                return arg[prefix.Length..];
-            }
-        }
-
-        return null;
+        return args
+            .Where(arg => arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            .Select(arg => arg[prefix.Length..])
+            .FirstOrDefault();
     }
 
     /// <summary>Runs one arm, turning a failure into a marked result instead of killing the run.</summary>
@@ -6242,12 +6276,12 @@ class Program
         Func<BenchmarkResult, int> select,
         int failed)
     {
-        int r = MedianOps(raw, select, failed);
-        int d = MedianOps(deflt, select, failed);
+        int r = MedianOpsOrDefault(raw, select, failed);
+        int d = MedianOpsOrDefault(deflt, select, failed);
         Console.WriteLine($"  {op,-10}{Cell(r),13}{Cell(d),13}{Ratio(r, d),14}");
     }
 
-    static int MedianOps(List<BenchmarkResult> xs, Func<BenchmarkResult, int> select, int failed)
+    static int MedianOpsOrDefault(List<BenchmarkResult> xs, Func<BenchmarkResult, int> select, int failed)
     {
         if (xs.Count == 0)
         {

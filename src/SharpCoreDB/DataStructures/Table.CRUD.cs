@@ -25,6 +25,9 @@ public partial class Table
     /// <summary>Error message used by every DELETE path when the table is opened read-only.</summary>
     private const string ReadOnlyDeleteError = "Cannot delete in readonly mode";
 
+    /// <summary>Error message used by every UPDATE path when the table is opened read-only.</summary>
+    private const string ReadOnlyUpdateError = "Cannot update in readonly mode";
+
     /// <summary>
     /// Inserts a row into the table.
     /// Routes to columnar or page-based storage ENGINE based on StorageMode.
@@ -76,16 +79,12 @@ public partial class Table
         for (int i = 0; i < this.Columns.Count; i++)
         {
             // Use TryGetValue to avoid KeyNotFoundException for missing columns
-            if (this.IsNotNull[i])
+            if (this.IsNotNull[i] &&
+                (!row.TryGetValue(this.Columns[i], out var value) || value == null || value == DBNull.Value) &&
+                !this.IsGeneratedColumn(i))
             {
-                if (!row.TryGetValue(this.Columns[i], out var value) || value == null || value == DBNull.Value)
-                {
-                    // Allow auto-increment columns to be missing (they'll be generated above)
-                    if (!this.IsGeneratedColumn(i))
-                    {
-                        throw new InvalidOperationException($"Column '{this.Columns[i]}' cannot be NULL");
-                    }
-                }
+                // Allow auto-increment columns to be missing (they'll be generated above)
+                throw new InvalidOperationException($"Column '{this.Columns[i]}' cannot be NULL");
             }
         }
 
@@ -733,7 +732,7 @@ public partial class Table
             var row = new Dictionary<string, object>(this.Columns.Count, System.StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < this.Columns.Count; i++)
             {
-                row[this.Columns[i]] = normalized[i]!;
+                row[this.Columns[i]] = normalized[i];
             }
 
             ApplyGeneratedColumns(row);
@@ -742,7 +741,7 @@ public partial class Table
             {
                 if (!string.IsNullOrEmpty(this.GeneratedColumnExpressions[i]))
                 {
-                    normalized[i] = row[this.Columns[i]]!;
+                    normalized[i] = row[this.Columns[i]];
                 }
             }
         }
@@ -835,46 +834,18 @@ public partial class Table
             }
         }
 
-        foreach (var pkString in incomingPks)
+        // Liveness-aware, like every other PK-uniqueness check in this class: with deferred DELETE
+        // maintenance the PK B-tree can hold an entry whose target is a tombstone, so a bare
+        // Index.Search().Found reports a false duplicate-key conflict. This surfaced as
+        // SharpCoreDB.CQRS.Tests.RequeueDeadLetterAsync throwing for a delete-then-reinsert of the
+        // same key. No reclaim is needed here — BTree.Insert overwrites the value of an existing key,
+        // so the stale entry is repointed at the new record — and the extra liveness read only happens
+        // for a key that is actually present, leaving the happy path unchanged.
+        foreach (var pkString in incomingPks.Where(IsPrimaryKeyTaken))
         {
-            // Liveness-aware, like every other PK-uniqueness check in this class: with deferred DELETE
-            // maintenance the PK B-tree can hold an entry whose target is a tombstone, so a bare
-            // Index.Search().Found reports a false duplicate-key conflict. This surfaced as
-            // SharpCoreDB.CQRS.Tests.RequeueDeadLetterAsync throwing for a delete-then-reinsert of the
-            // same key. No reclaim is needed here — BTree.Insert overwrites the value of an existing key,
-            // so the stale entry is repointed at the new record — and the extra liveness read only happens
-            // for a key that is actually present, leaving the happy path unchanged.
-            if (IsPrimaryKeyTaken(pkString))
-            {
-                throw new InvalidOperationException($"Duplicate key value '{pkString}' violates unique constraint on primary key");
-            }
+            throw new InvalidOperationException($"Duplicate key value '{pkString}' violates unique constraint on primary key");
         }
     }
-
-     /// <summary>
-     /// The primary key's string form for every row of a dictionary batch — the key the PK B-tree, the
-     /// duplicate check and the uniqueness probe all compare — built once per row so those three sites do
-     /// not call <c>ToString()</c> each (session 133). <see langword="null"/> when the table has no primary
-     /// key; an entry is <see langword="null"/> for a row whose key is NULL/DBNull (the callers skip those,
-     /// as they always have).
-     /// </summary>
-     /// <param name="rows">The batch rows.</param>
-     /// <returns>The key strings, or <see langword="null"/> without a primary key.</returns>
-     private string?[]? ExtractBatchPrimaryKeyStrings(List<Dictionary<string, object>> rows)
-     {
-         if (this.PrimaryKeyIndex < 0)
-             return null;
-
-         var pkColumn = this.Columns[this.PrimaryKeyIndex];
-         var keys = new string?[rows.Count];
-         for (int i = 0; i < rows.Count; i++)
-         {
-             var pkValue = rows[i][pkColumn];
-             keys[i] = pkValue is null || pkValue == DBNull.Value ? null : pkValue.ToString() ?? string.Empty;
-         }
-
-         return keys;
-     }
 
      /// <summary>
      /// ✅ PHASE 2A FRIDAY: Batch validates primary keys BEFORE critical section
@@ -906,9 +877,19 @@ public partial class Table
          {
              // Skip null PKs (null values don't participate in unique constraints); the key string is the
              // one ExtractBatchPrimaryKeyStrings already built when it was passed in (session 133).
-             var pkString = pkKeys is not null
-                 ? pkKeys[i]
-                 : rows[i][pkColumn] is { } pkValue && pkValue is not DBNull ? pkValue.ToString() ?? string.Empty : null;
+             string? pkString;
+             if (pkKeys is not null)
+             {
+                 pkString = pkKeys[i];
+             }
+             else if (rows[i][pkColumn] is { } pkValue && pkValue is not DBNull)
+             {
+                 pkString = pkValue.ToString() ?? string.Empty;
+             }
+             else
+             {
+                 pkString = null;
+             }
              if (pkString is null)
                  continue;
              
@@ -922,15 +903,36 @@ public partial class Table
          
          // Step 2: Check all incoming PKs against existing index (single pass)
          // This validates against existing data without per-row lookups
-         foreach (var pkString in incomingPks)
+         foreach (var pkString in incomingPks.Where(IsPrimaryKeyTaken))
          {
-             // Liveness-aware — see the object[][] overload above and Table.DeferredIndexUpdates.IsPrimaryKeyTaken.
-             if (IsPrimaryKeyTaken(pkString))
-             {
-                 throw new InvalidOperationException(
-                     $"Duplicate key value '{pkString}' violates unique constraint on primary key");
-             }
+             throw new InvalidOperationException(
+                 $"Duplicate key value '{pkString}' violates unique constraint on primary key");
          }
+     }
+
+     /// <summary>
+     /// The primary key's string form for every row of a dictionary batch — the key the PK B-tree, the
+     /// duplicate check and the uniqueness probe all compare — built once per row so those three sites do
+     /// not call <c>ToString()</c> each (session 133). <see langword="null"/> when the table has no primary
+     /// key; an entry is <see langword="null"/> for a row whose key is NULL/DBNull (the callers skip those,
+     /// as they always have).
+     /// </summary>
+     /// <param name="rows">The batch rows.</param>
+     /// <returns>The key strings, or <see langword="null"/> without a primary key.</returns>
+     private string?[]? ExtractBatchPrimaryKeyStrings(List<Dictionary<string, object>> rows)
+     {
+         if (this.PrimaryKeyIndex < 0)
+             return null;
+
+         var pkColumn = this.Columns[this.PrimaryKeyIndex];
+         var keys = new string?[rows.Count];
+         for (int i = 0; i < rows.Count; i++)
+         {
+             var pkValue = rows[i][pkColumn];
+             keys[i] = pkValue is null || pkValue == DBNull.Value ? null : pkValue.ToString() ?? string.Empty;
+         }
+
+         return keys;
      }
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -1908,7 +1910,7 @@ public partial class Table
     /// </summary>
     public int UpdateAffectedCount(string? where, Dictionary<string, object> updates)
     {
-        if (this.isReadOnly) throw new ReadOnlyDatabaseException("Cannot update in readonly mode");
+        if (this.isReadOnly) throw new ReadOnlyDatabaseException(ReadOnlyUpdateError);
 
         this.rwLock.EnterWriteLock();
         try
@@ -1943,7 +1945,7 @@ public partial class Table
         ArgumentNullException.ThrowIfNull(rowPredicate);
         ArgumentNullException.ThrowIfNull(updates);
 
-        if (this.isReadOnly) throw new ReadOnlyDatabaseException("Cannot update in readonly mode");
+        if (this.isReadOnly) throw new ReadOnlyDatabaseException(ReadOnlyUpdateError);
 
         this.rwLock.EnterWriteLock();
         try
@@ -2771,7 +2773,7 @@ public partial class Table
     private int UpdateMultipleCore(
         IReadOnlyList<(string Where, string? KeyColumn, object? KeyValue, string? KeyLiteral, UpdateSet Updates)> operations)
     {
-        if (this.isReadOnly) throw new ReadOnlyDatabaseException("Cannot update in readonly mode");
+        if (this.isReadOnly) throw new ReadOnlyDatabaseException(ReadOnlyUpdateError);
         if (operations.Count == 0) return 0;
 
         int updatedRows = 0;
@@ -3687,12 +3689,9 @@ public partial class Table
                 continue;
             }
 
-            foreach (var colIdx in repoints)
+            foreach (var colIdx in repoints.Where(colIdx => !indexedColumns.Contains(colIdx)))
             {
-                if (!indexedColumns.Contains(colIdx))
-                {
-                    indexedColumns.Add(colIdx);
-                }
+                indexedColumns.Add(colIdx);
             }
         }
 
@@ -4826,16 +4825,8 @@ public partial class Table
     private bool AllStructuredPkConditions(IReadOnlyList<Database.BatchDeleteOperation> ops)
     {
         var pkCol = this.Columns[this.PrimaryKeyIndex];
-        foreach (var op in ops)
-        {
-            if (op.Column is null ||
-                !string.Equals(op.Column, pkCol, StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-        }
-
-        return true;
+        return ops.All(op => op.Column is not null &&
+                             string.Equals(op.Column, pkCol, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -6203,15 +6194,8 @@ public partial class Table
         }
 
         var engine = GetOrCreateStorageEngine();
-        foreach (var position in hashIndex.LookupPositions(value))
-        {
-            if (position >= 0 && !IsPendingTombstone(position) && engine.Read(Name, position) != null)
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return hashIndex.LookupPositions(value).Any(position =>
+            position >= 0 && !IsPendingTombstone(position) && engine.Read(Name, position) != null);
     }
 
     /// <summary>
@@ -6224,12 +6208,10 @@ public partial class Table
     {
         var deadPositions = new List<long>();
         var engine = GetOrCreateStorageEngine();
-        foreach (var position in hashIndex.LookupPositions(value))
+        foreach (var position in hashIndex.LookupPositions(value).Where(position =>
+                     position < 0 || IsPendingTombstone(position) || engine.Read(Name, position) == null))
         {
-            if (position < 0 || IsPendingTombstone(position) || engine.Read(Name, position) == null)
-            {
-                deadPositions.Add(position);
-            }
+            deadPositions.Add(position);
         }
 
         if (deadPositions.Count == 0)
@@ -6622,7 +6604,7 @@ public partial class Table
         ArgumentNullException.ThrowIfNull(updates);
 
         if (this.isReadOnly)
-            throw new ReadOnlyDatabaseException("Cannot update in readonly mode");
+            throw new ReadOnlyDatabaseException(ReadOnlyUpdateError);
 
         if (this.PrimaryKeyIndex < 0)
             return false;

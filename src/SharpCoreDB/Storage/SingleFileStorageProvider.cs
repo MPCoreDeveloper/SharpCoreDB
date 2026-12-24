@@ -102,7 +102,7 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     // ✅ C# 15: Write-behind cache for batched disk writes (Task 1.3)
     private Channel<WriteOperation> _writeQueue = Channel.CreateBounded<WriteOperation>(
         new BoundedChannelOptions(1000) { FullMode = BoundedChannelFullMode.Wait });
-    private Task _writeWorkerTask;
+    private readonly Task _writeWorkerTask;
     private readonly CancellationTokenSource _writeCts = new();
     private readonly Lock _writeBatchLock = new();
     

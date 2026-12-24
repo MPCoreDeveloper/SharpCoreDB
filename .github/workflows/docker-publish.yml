@@ -222,8 +222,7 @@ jobs:
         PROBE_PASSWORD: ${{ secrets.SERVER_PROBE_PASSWORD }}
         PROBE_DATABASE: ${{ vars.SERVER_PROBE_DATABASE }}
       run: |
-        ./scripts/run-server-probe.ps1 -Image $env:IMAGE -Version $env:VERSION -CertDir $env:CERT_DIR `
-          -ProbeUser $env:PROBE_USER -ProbePassword $env:PROBE_PASSWORD -Database $env:PROBE_DATABASE
+        ./scripts/run-server-probe.ps1 -Image $env:IMAGE -Version $env:VERSION -CertDir $env:CERT_DIR -ProbeUser $env:PROBE_USER -ProbePassword $env:PROBE_PASSWORD -Database $env:PROBE_DATABASE
 
     - name: Create release summary
       if: always()

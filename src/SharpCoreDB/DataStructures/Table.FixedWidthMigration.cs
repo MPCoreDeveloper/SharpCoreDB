@@ -145,12 +145,9 @@ public partial class Table
             for (int columnIndex = 0; columnIndex < Columns.Count; columnIndex++)
             {
                 var column = Columns[columnIndex];
-                foreach (var row in rowsBeforeSchemaChange)
+                foreach (var row in rowsBeforeSchemaChange.Where(row => !row.ContainsKey(column)))
                 {
-                    if (!row.ContainsKey(column))
-                    {
-                        row[column] = ResolveAbsentColumnValue(columnIndex);
-                    }
+                    row[column] = ResolveAbsentColumnValue(columnIndex);
                 }
             }
 

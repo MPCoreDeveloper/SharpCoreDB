@@ -219,7 +219,9 @@ try {
     # as UTF-8 here, otherwise a legacy Windows code page turns the run into a
     # UnicodeEncodeError before the first test.
     $env:PYTHONIOENCODING = "utf-8"
-    try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
+    try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {
+        Write-Verbose "Unable to set console output encoding to UTF-8: $_"
+    }
 
     & $python -m pip install requests==2.34.2 --quiet --disable-pip-version-check --only-binary=:all: 2>&1 | Out-Null
 

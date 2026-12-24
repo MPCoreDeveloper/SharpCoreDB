@@ -20,7 +20,7 @@ using SharpCoreDB.VectorSearch.Artifacts;
 /// publish), so reads are lock-free and never observe a half-written row. Removals leave a
 /// tombstone so a concurrent scan never sees a shifted slot.
 /// </remarks>
-public sealed class FlatIndex : IVectorIndex, IVerifiableIndex, IVectorDiagnosable
+public sealed class FlatIndex : IVerifiableIndex, IVectorDiagnosable
 {
     /// <summary>Engine id recorded in an artifact manifest.</summary>
     public const string EngineId = "flat";

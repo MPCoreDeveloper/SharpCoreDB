@@ -31,6 +31,7 @@ internal static class SqliteSchemaText
     private const string PrimaryKeyword = "PRIMARY";
     private const string UniqueKeyword = "UNIQUE";
     private const string CheckKeyword = "CHECK";
+    private const string TableKeyword = "TABLE";
 
     /// <summary>The words that end a column's declared type: the first word of a column constraint.</summary>
     private static readonly FrozenSet<string> ColumnConstraintWords = new[]
@@ -48,7 +49,7 @@ internal static class SqliteSchemaText
     /// <summary>The kinds of object whose statement SQLite stores.</summary>
     private static readonly FrozenSet<string> ObjectKinds = new[]
     {
-        "TABLE", "INDEX", "VIEW", "TRIGGER",
+        TableKeyword, "INDEX", "VIEW", "TRIGGER",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -127,7 +128,7 @@ internal static class SqliteSchemaText
         }
 
         var tokens = Tokenize(createSql);
-        int name = NameTokenIndex(tokens, "TABLE");
+        int name = NameTokenIndex(tokens, TableKeyword);
         if (name < 0 || name + 1 >= tokens.Count || tokens[name + 1].Text != "(")
         {
             return null;
@@ -189,7 +190,7 @@ internal static class SqliteSchemaText
 
         // ALTER TABLE name …: the action starts after the (possibly schema-qualified) table name.
         int i = 2;
-        if (!IsWord(tokens, 0, "ALTER") || !IsWord(tokens, 1, "TABLE") || i >= tokens.Count)
+        if (!IsWord(tokens, 0, "ALTER") || !IsWord(tokens, 1, TableKeyword) || i >= tokens.Count)
         {
             return text;
         }
@@ -535,7 +536,7 @@ internal static class SqliteSchemaText
     internal static (string Before, string After)? AlteredTableNames(string alterSql)
     {
         var tokens = Tokenize(alterSql);
-        if (!IsWord(tokens, 0, "ALTER") || !IsWord(tokens, 1, "TABLE") || tokens.Count < 3)
+        if (!IsWord(tokens, 0, "ALTER") || !IsWord(tokens, 1, TableKeyword) || tokens.Count < 3)
         {
             return null;
         }
@@ -921,13 +922,14 @@ internal static class SqliteSchemaText
     private static string NormalizeType(string sql, List<Token> tokens, int start, int end)
     {
         var builder = new StringBuilder();
-        for (int i = start; i < end; i++)
+        int i = start;
+        while (i < end)
         {
             if (tokens[i].Text == "(")
             {
                 int close = MatchingParen(tokens, i);
                 builder.Append(sql, tokens[i].Start, tokens[close].End - tokens[i].Start);
-                i = close;
+                i = close + 1;
                 continue;
             }
 
@@ -937,6 +939,7 @@ internal static class SqliteSchemaText
             }
 
             builder.Append(tokens[i].Text);
+            i++;
         }
 
         return builder.ToString();
@@ -979,7 +982,8 @@ internal static class SqliteSchemaText
     private static IEnumerable<(int Start, int End)> SplitTopLevel(List<Token> tokens, int start, int end)
     {
         int itemStart = start;
-        for (int i = start; i < end; i++)
+        int i = start;
+        while (i < end)
         {
             if (tokens[i].Text == "(")
             {
@@ -994,6 +998,8 @@ internal static class SqliteSchemaText
                 yield return (itemStart, i);
                 itemStart = i + 1;
             }
+
+            i++;
         }
 
         yield return (itemStart, end);

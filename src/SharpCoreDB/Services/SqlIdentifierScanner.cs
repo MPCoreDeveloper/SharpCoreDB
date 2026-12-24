@@ -103,17 +103,19 @@ internal static class SqlIdentifierScanner
         if (open is '"' or '[' or '`')
         {
             char close = open == '[' ? ']' : open;
-            for (int i = start + 1; i < text.Length; i++)
+            int i = start + 1;
+            while (i < text.Length)
             {
                 if (text[i] != close)
                 {
+                    i++;
                     continue;
                 }
 
                 // A doubled closing quote is one character of data: it does not close the identifier.
                 if (i + 1 < text.Length && text[i + 1] == close)
                 {
-                    i++;
+                    i += 2;
                     continue;
                 }
 

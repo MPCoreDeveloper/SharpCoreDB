@@ -69,7 +69,18 @@ internal sealed class PgWireTransaction(ClientSession session)
     public bool DiscardUntilSync { get; set; }
 
     /// <summary>Gets the status ReadyForQuery reports: I idle, T in a transaction, E in a failed transaction.</summary>
-    public char Status => !session.HasActiveTransaction ? 'I' : Failed ? 'E' : 'T';
+    public char Status
+    {
+        get
+        {
+            if (!session.HasActiveTransaction)
+            {
+                return 'I';
+            }
+
+            return Failed ? 'E' : 'T';
+        }
+    }
 
     /// <summary>
     /// Classifies a statement as transaction control, by its leading keywords.

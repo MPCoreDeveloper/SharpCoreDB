@@ -29,13 +29,11 @@ internal static class ForeignKeyRenames
         foreach (var table in tables)
         {
             bool tableChanged = false;
-            foreach (var foreignKey in table.ForeignKeys)
+            foreach (var foreignKey in table.ForeignKeys.Where(
+                fk => fk.ReferencedTable.Equals(oldName, StringComparison.OrdinalIgnoreCase)))
             {
-                if (foreignKey.ReferencedTable.Equals(oldName, StringComparison.OrdinalIgnoreCase))
-                {
-                    foreignKey.ReferencedTable = newName;
-                    tableChanged = true;
-                }
+                foreignKey.ReferencedTable = newName;
+                tableChanged = true;
             }
 
             if (tableChanged)
@@ -61,13 +59,10 @@ internal static class ForeignKeyRenames
         IEnumerable<ITable> tables, ITable table, string tableName, string oldColumn, string newColumn)
     {
         List<ITable> changed = [];
-        foreach (var foreignKey in table.ForeignKeys)
+        foreach (var foreignKey in table.ForeignKeys.Where(fk => fk.HasKeyColumn(oldColumn)))
         {
-            if (foreignKey.HasKeyColumn(oldColumn))
-            {
-                foreignKey.RenameKeyColumn(oldColumn, newColumn);
-                AddOnce(changed, table);
-            }
+            foreignKey.RenameKeyColumn(oldColumn, newColumn);
+            AddOnce(changed, table);
         }
 
         foreach (var candidate in tables)
@@ -87,18 +82,8 @@ internal static class ForeignKeyRenames
         return changed;
     }
 
-    private static bool ContainsIgnoreCase(IReadOnlyList<string> values, string value)
-    {
-        foreach (var candidate in values)
-        {
-            if (candidate.Equals(value, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    private static bool ContainsIgnoreCase(IReadOnlyList<string> values, string value) =>
+        values.Any(candidate => candidate.Equals(value, StringComparison.OrdinalIgnoreCase));
 
     private static void AddOnce(List<ITable> tables, ITable table)
     {

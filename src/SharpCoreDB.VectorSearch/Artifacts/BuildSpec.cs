@@ -262,16 +262,16 @@ public sealed record BuildSpec
         }
 
         var sourceIds = new HashSet<string>(StringComparer.Ordinal);
-        foreach (SourceRef source in Sources)
+        foreach (string sourceId in Sources.Select(source => source.SourceId))
         {
-            if (string.IsNullOrWhiteSpace(source.SourceId))
+            if (string.IsNullOrWhiteSpace(sourceId))
             {
                 throw ArtifactException.Invalid("build spec holds a source with an empty id");
             }
 
-            if (!sourceIds.Add(source.SourceId))
+            if (!sourceIds.Add(sourceId))
             {
-                throw ArtifactException.Invalid($"build spec holds duplicate source id {source.SourceId}");
+                throw ArtifactException.Invalid($"build spec holds duplicate source id {sourceId}");
             }
         }
 

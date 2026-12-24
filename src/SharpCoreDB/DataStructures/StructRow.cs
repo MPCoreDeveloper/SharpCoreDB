@@ -25,6 +25,8 @@ public readonly struct StructRow
     // Optional cache for deserialized values (improves performance for repeated access)
     private readonly Dictionary<int, object>? _cache;
 
+    private const string NoSchemaDefinedMessage = "No schema defined for this StructRow";
+
     /// <summary>
     /// Initializes a new instance of StructRow with fixed-length schema.
     /// </summary>
@@ -270,7 +272,7 @@ public readonly struct StructRow
         }
         else
         {
-            throw new InvalidOperationException("No schema defined for this StructRow");
+            throw new InvalidOperationException(NoSchemaDefinedMessage);
         }
 
         // Cache result (optional)
@@ -331,7 +333,7 @@ public readonly struct StructRow
         }
         else
         {
-            throw new InvalidOperationException("No schema defined for this StructRow");
+            throw new InvalidOperationException(NoSchemaDefinedMessage);
         }
 
         object value = DeserializeValueBoxed(span, type);
@@ -383,7 +385,7 @@ public readonly struct StructRow
             return;
         }
 
-        throw new InvalidOperationException("No schema defined for this StructRow");
+        throw new InvalidOperationException(NoSchemaDefinedMessage);
     }
 
     /// <summary>
@@ -411,7 +413,7 @@ public readonly struct StructRow
         }
         else
         {
-            throw new InvalidOperationException("No schema defined for this StructRow");
+            throw new InvalidOperationException(NoSchemaDefinedMessage);
         }
 
         return span.Length == 0 || span[0] == 0; // Null flag

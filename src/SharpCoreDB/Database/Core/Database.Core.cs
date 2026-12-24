@@ -515,12 +515,10 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
                 else if (!isReadOnly &&
                          table.IsFixedWidthRecords &&
                          config is { } fixedWidthConfig &&
-                         table.FixedWidthInlineValueBytes < fixedWidthConfig.FixedWidthInlineValueBytes)
+                         table.FixedWidthInlineValueBytes < fixedWidthConfig.FixedWidthInlineValueBytes &&
+                         table.MigrateToInlineCapacity(fixedWidthConfig.FixedWidthInlineValueBytes) > 0)
                 {
-                    if (table.MigrateToInlineCapacity(fixedWidthConfig.FixedWidthInlineValueBytes) > 0)
-                    {
-                        migratedAnyTable = true;
-                    }
+                    migratedAnyTable = true;
                 }
 
                 

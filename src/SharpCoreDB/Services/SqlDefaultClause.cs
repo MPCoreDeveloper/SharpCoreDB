@@ -97,7 +97,8 @@ internal static class SqlDefaultClause
     private static int FindDefaultKeyword(string definition)
     {
         bool firstTokenSeen = false;
-        for (int i = 0; i < definition.Length; i++)
+        int i = 0;
+        while (i < definition.Length)
         {
             char c = definition[i];
 
@@ -117,12 +118,14 @@ internal static class SqlDefaultClause
                 }
 
                 firstTokenSeen = true;
+                i++;
                 continue;
             }
 
             if (c is '\'' or '"' or '`' or '[')
             {
                 i = SkipQuoted(definition, i);
+                i++;
                 continue;
             }
 
@@ -139,6 +142,8 @@ internal static class SqlDefaultClause
                     return start;
                 }
             }
+
+            i++;
         }
 
         return -1;
@@ -151,19 +156,21 @@ internal static class SqlDefaultClause
         int end = text.Length;
         int depth = 0;
 
-        for (int i = 0; i < text.Length; i++)
+        int i = 0;
+        while (i < text.Length)
         {
             char c = text[i];
 
             if (c is '\'' or '"' or '`')
             {
-                i = SkipQuoted(text, i);
+                i = SkipQuoted(text, i) + 1;
                 continue;
             }
 
             if (c == '(')
             {
                 depth++;
+                i++;
                 continue;
             }
 
@@ -176,6 +183,7 @@ internal static class SqlDefaultClause
                 }
 
                 depth--;
+                i++;
                 continue;
             }
 
@@ -200,6 +208,8 @@ internal static class SqlDefaultClause
                     break;
                 }
             }
+
+            i++;
         }
 
         return text[..end].Trim().ToString();
@@ -217,17 +227,19 @@ internal static class SqlDefaultClause
             _ => open,
         };
 
-        for (int i = start + 1; i < text.Length; i++)
+        int i = start + 1;
+        while (i < text.Length)
         {
             if (text[i] != close)
             {
+                i++;
                 continue;
             }
 
             // A doubled quote is an escaped quote, not the end of the literal.
             if (i + 1 < text.Length && text[i + 1] == close)
             {
-                i++;
+                i += 2;
                 continue;
             }
 
@@ -344,15 +356,11 @@ internal static class SqlDefaultClause
 
         object? value = null;
         string? expression = null;
-        if (valueText is not null && !valueText.Equals("NULL", StringComparison.OrdinalIgnoreCase))
+        if (valueText is not null && !valueText.Equals("NULL", StringComparison.OrdinalIgnoreCase) &&
+            !TryRead($"c DEFAULT {valueText}", out value, out expression))
         {
-            // Reuse the column-definition reader: the text after SET DEFAULT is the same grammar as the value after a
-            // DEFAULT keyword in CREATE TABLE (quoted constants, numbers, parenthesised constants, known expressions).
-            if (!TryRead($"c DEFAULT {valueText}", out value, out expression))
-            {
-                throw new InvalidOperationException(
-                    $"Unsupported DEFAULT value for column '{columnName}' in table '{tableName}': {valueText}");
-            }
+            throw new InvalidOperationException(
+                $"Unsupported DEFAULT value for column '{columnName}' in table '{tableName}': {valueText}");
         }
 
         while (table.DefaultValues.Count <= columnIndex)

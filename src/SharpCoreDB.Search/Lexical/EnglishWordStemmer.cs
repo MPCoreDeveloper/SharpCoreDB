@@ -23,15 +23,7 @@ public static class EnglishWordStemmer
     public static bool IsWord(string token)
     {
         ArgumentNullException.ThrowIfNull(token);
-        foreach (char c in token)
-        {
-            if (c >= '0' && c <= '9')
-            {
-                return false;
-            }
-        }
-
-        return true;
+        return token.All(c => c < '0' || c > '9');
     }
 
     /// <summary>Stem a token when it is a word; otherwise return it unchanged.</summary>

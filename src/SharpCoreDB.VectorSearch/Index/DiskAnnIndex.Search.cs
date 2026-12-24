@@ -31,6 +31,17 @@ public sealed partial class DiskAnnIndex
         => Search(query, k, _config.QuerySearchListSize);
 
     /// <summary>
+    /// Searches with an explicit search-list (beam) size, overriding the configured floor. Raising
+    /// the beam trades latency for recall without touching the graph; lowering it buys latency.
+    /// </summary>
+    /// <param name="query">The query vector. Length must equal <see cref="Dimensions"/>.</param>
+    /// <param name="k">Maximum number of results to return.</param>
+    /// <param name="searchListSize">Beam width for this query (must be positive).</param>
+    /// <returns>Results ordered by ascending distance (closest first).</returns>
+    public IReadOnlyList<VectorSearchResult> Search(ReadOnlySpan<float> query, int k, int searchListSize)
+        => SearchCore(query, k, searchListSize, counters: null, out _, out _);
+
+    /// <summary>
     /// The beam search, with the diagnostics that explain its answer: how many distance computations it
     /// performed, how many nodes it marked visited, the beam width it used, and whether it ran out of
     /// graph (<see cref="CandidateDiagnostics.Exhausted"/> = true) or was cut by the beam (false).
@@ -73,17 +84,6 @@ public sealed partial class DiskAnnIndex
                 Exhausted = counters.FrontierDrained,
             });
     }
-
-    /// <summary>
-    /// Searches with an explicit search-list (beam) size, overriding the configured floor. Raising
-    /// the beam trades latency for recall without touching the graph; lowering it buys latency.
-    /// </summary>
-    /// <param name="query">The query vector. Length must equal <see cref="Dimensions"/>.</param>
-    /// <param name="k">Maximum number of results to return.</param>
-    /// <param name="searchListSize">Beam width for this query (must be positive).</param>
-    /// <returns>Results ordered by ascending distance (closest first).</returns>
-    public IReadOnlyList<VectorSearchResult> Search(ReadOnlySpan<float> query, int k, int searchListSize)
-        => SearchCore(query, k, searchListSize, counters: null, out _, out _);
 
     /// <summary>
     /// The beam search itself. <paramref name="counters"/> is null on the plain path, so a normal query

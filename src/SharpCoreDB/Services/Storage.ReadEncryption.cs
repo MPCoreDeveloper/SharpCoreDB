@@ -47,10 +47,8 @@ public partial class Storage
     /// True when the legacy whole-file decrypt should still be attempted for <paramref name="path"/>.
     /// False once the path is known to be plaintext.
     /// </summary>
-    private bool ShouldAttemptLegacyDecrypt(string path)
-        => _readEncryption.TryGetValue(path, out ReadEncryption known) && known == ReadEncryption.Plaintext
-            ? false
-            : true;
+    private bool ShouldAttemptLegacyDecrypt(string path) =>
+        !_readEncryption.TryGetValue(path, out ReadEncryption known) || known != ReadEncryption.Plaintext;
 
     private void RememberLegacyEncryption(string path, bool encrypted)
         => _readEncryption[path] = encrypted ? ReadEncryption.LegacyEncrypted : ReadEncryption.Plaintext;

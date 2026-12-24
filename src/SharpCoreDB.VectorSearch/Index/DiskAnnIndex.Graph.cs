@@ -96,12 +96,9 @@ public sealed partial class DiskAnnIndex
                 // and the dominance loop then computes the same pair twice: measured at ~13% of the
                 // working set, worth ~14% of the prune's runtime (PERFORMANCE_NOTES.md, section 4).
                 HashSet<int> hits = t_hitSetScratch ?? [];
-                foreach (int existing in neighborSlots[s])
+                foreach (int existing in neighborSlots[s].Where(existing => existing != s && !hits.Contains(existing)))
                 {
-                    if (existing != s && !hits.Contains(existing))
-                    {
-                        candidates.Add((existing, DistanceSlotToSlot(s, existing)));
-                    }
+                    candidates.Add((existing, DistanceSlotToSlot(s, existing)));
                 }
 
                 List<int> pruned = RobustPrune(s, candidates, alpha, r);
@@ -136,12 +133,9 @@ public sealed partial class DiskAnnIndex
                     }
 
                     List<int> list = neighborSlots[t];
-                    foreach (int source in sources)
+                    foreach (int source in sources.Where(source => source != t && !list.Contains(source)))
                     {
-                        if (source != t && !list.Contains(source))
-                        {
-                            list.Add(source);
-                        }
+                        list.Add(source);
                     }
 
                     if (list.Count <= r)

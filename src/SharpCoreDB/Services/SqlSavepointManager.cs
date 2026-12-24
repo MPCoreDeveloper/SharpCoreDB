@@ -155,9 +155,9 @@ internal static class SqlSavepointManager
     {
         Flush(database);
         List<(string TableName, List<Dictionary<string, object>> Rows)> snapshot = [];
-        foreach (var info in database.GetTables())
+        foreach (var tableName in database.GetTables().Select(info => info.Name))
         {
-            if (!database.TryGetTable(info.Name, out var table))
+            if (!database.TryGetTable(tableName, out var table))
             {
                 continue;
             }
@@ -169,7 +169,7 @@ internal static class SqlSavepointManager
                 copies.Add(new Dictionary<string, object>(row, row.Comparer));
             }
 
-            snapshot.Add((info.Name, copies));
+            snapshot.Add((tableName, copies));
         }
 
         return snapshot;

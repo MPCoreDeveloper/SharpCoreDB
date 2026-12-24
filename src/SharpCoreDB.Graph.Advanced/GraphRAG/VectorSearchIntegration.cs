@@ -262,16 +262,9 @@ public static class VectorSearchIntegration
         var weights = new FusionWeights(options.FusionAlpha, 1.0 - options.FusionAlpha, options.RrfK);
         IReadOnlyList<FusedHit> fused = ReciprocalRankFusion.Fuse(lexicalLeg, vectorLeg, weights);
 
-        var results = new List<(ulong nodeId, double score)>(Math.Min(topK, fused.Count));
-        foreach (FusedHit hit in fused)
-        {
-            if (results.Count == topK)
-            {
-                break;
-            }
-
-            results.Add((ulong.Parse(hit.ChunkId, CultureInfo.InvariantCulture), hit.Score));
-        }
+        var results = fused.Take(topK)
+            .Select(hit => (ulong.Parse(hit.ChunkId, CultureInfo.InvariantCulture), hit.Score))
+            .ToList();
 
         return Task.FromResult(results);
     }
@@ -320,14 +313,7 @@ public static class VectorSearchIntegration
     {
         var terms = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (string token in Tokenize(query))
-        {
-            if (seen.Add(token) && !EnglishStopWords.IsStopTerm(token))
-            {
-                terms.Add(token);
-            }
-        }
-
+        terms.AddRange(Tokenize(query).Where(token => seen.Add(token) && !EnglishStopWords.IsStopTerm(token)));
         return terms;
     }
 
@@ -340,15 +326,7 @@ public static class VectorSearchIntegration
         }
 
         var contentTerms = new HashSet<string>(Tokenize(content), StringComparer.Ordinal);
-        int present = 0;
-        foreach (string term in queryTerms)
-        {
-            if (contentTerms.Contains(term))
-            {
-                present++;
-            }
-        }
-
+        int present = queryTerms.Count(term => contentTerms.Contains(term));
         return (double)present / queryTerms.Count;
     }
 

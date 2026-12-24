@@ -34,30 +34,32 @@ public partial class SqlParser
     private static int? FindPostgresCastOperator(string sql)
     {
         char quote = '\0';
-        for (int i = 0; i < sql.Length - 1; i++)
+        int i = 0;
+        while (i < sql.Length - 1)
         {
             char c = sql[i];
             if (quote != '\0')
             {
-                if (c != quote)
+                if (c == quote)
                 {
-                    continue;
+                    // A doubled quote is an escaped quote, not the end of the literal.
+                    if (i + 1 < sql.Length && sql[i + 1] == quote)
+                    {
+                        i += 2;
+                        continue;
+                    }
+
+                    quote = '\0';
                 }
 
-                // A doubled quote is an escaped quote, not the end of the literal.
-                if (i + 1 < sql.Length && sql[i + 1] == quote)
-                {
-                    i++;
-                    continue;
-                }
-
-                quote = '\0';
+                i++;
                 continue;
             }
 
             if (c is '\'' or '"' or '`' or '[')
             {
                 quote = c == '[' ? ']' : c;
+                i++;
                 continue;
             }
 
@@ -65,6 +67,8 @@ public partial class SqlParser
             {
                 return i;
             }
+
+            i++;
         }
 
         return null;
@@ -173,7 +177,8 @@ public partial class SqlParser
         int depth = 0;
         char quote = '\0';
 
-        for (int i = 0; i < sql.Length; i++)
+        int i = 0;
+        while (i < sql.Length)
         {
             char c = sql[i];
 
@@ -184,42 +189,48 @@ public partial class SqlParser
                     // A doubled quote inside a literal/identifier is an escaped quote, not its end.
                     if (i + 1 < sql.Length && sql[i + 1] == quote)
                     {
-                        i++;
+                        i += 2;
                         continue;
                     }
 
                     quote = '\0';
                 }
 
+                i++;
                 continue;
             }
 
             if (c == '\'' || c == '"' || c == '`' || c == '[')
             {
                 quote = c == '[' ? ']' : c;
+                i++;
                 continue;
             }
 
             if (c == '(')
             {
                 depth++;
+                i++;
                 continue;
             }
 
             if (c == ')')
             {
                 depth = Math.Max(0, depth - 1);
+                i++;
                 continue;
             }
 
             if (depth != 0 || !char.IsLetter(c))
             {
+                i++;
                 continue;
             }
 
             // Keyword start: the previous character must not be part of an identifier.
             if (i > 0 && (char.IsLetterOrDigit(sql[i - 1]) || sql[i - 1] == '_'))
             {
+                i++;
                 continue;
             }
 
@@ -227,6 +238,8 @@ public partial class SqlParser
             {
                 return true;
             }
+
+            i++;
         }
 
         return false;
@@ -250,7 +263,8 @@ public partial class SqlParser
         
         // Find the FROM keyword at parenthesis depth 0 (main query level). A string literal is skipped, so a parenthesis
         // inside one (`SELECT 'sum(' || name FROM t`) does not hide the FROM after it.
-        for (int i = fromKeywordIndex; i < sql.Length - 4; i++)
+        int i = fromKeywordIndex;
+        while (i < sql.Length - 4)
         {
             char c = sql[i];
 
@@ -262,19 +276,25 @@ public partial class SqlParser
                     return null;
                 }
 
-                i = literalEnd - 1;
+                i = literalEnd;
                 continue;
             }
 
             if (c == '(')
             {
                 parenthesisDepth++;
+                i++;
+                continue;
             }
-            else if (c == ')')
+
+            if (c == ')')
             {
                 parenthesisDepth--;
+                i++;
+                continue;
             }
-            else if (parenthesisDepth == 0 && i + 4 <= sql.Length &&
+
+            if (parenthesisDepth == 0 && i + 4 <= sql.Length &&
                 sql.AsSpan(i, 4).Equals(SqlConstants.FROM, StringComparison.OrdinalIgnoreCase) &&
                 (i == 0 || char.IsWhiteSpace(sql[i - 1])) &&
                 (i + 4 >= sql.Length || char.IsWhiteSpace(sql[i + 4])))
@@ -282,6 +302,8 @@ public partial class SqlParser
                 fromPosition = i + 4;
                 break;
             }
+
+            i++;
         }
         
         if (fromPosition < 0)

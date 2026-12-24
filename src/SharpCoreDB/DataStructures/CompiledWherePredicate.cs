@@ -78,26 +78,10 @@ internal static class CompiledWherePredicate
 
         if (any)
         {
-            return row =>
-            {
-                foreach (var child in children)
-                {
-                    if (child(row)) return true;
-                }
-
-                return false;
-            };
+            return row => children.Any(child => child(row));
         }
 
-        return row =>
-        {
-            foreach (var child in children)
-            {
-                if (!child(row)) return false;
-            }
-
-            return true;
-        };
+        return row => children.All(child => child(row));
     }
 
     private static Func<StructRow, bool>? TryCompileLeaf(List<string> parts, Table table)

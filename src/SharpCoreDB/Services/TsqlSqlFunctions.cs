@@ -10,6 +10,12 @@ using System.Globalization;
 /// <summary>T-SQL profile scalar functions (spec 010 Phase 4): GETDATE, ISNULL, SCOPE_IDENTITY, DATEADD and DATEDIFF.</summary>
 internal static class TsqlSqlFunctions
 {
+    private const string MonthUnit = "month";
+    private const string QuarterUnit = "quarter";
+    private const string MinuteUnit = "minute";
+    private const string SecondUnit = "second";
+    private const string MillisecondUnit = "millisecond";
+
     /// <summary>Whether <paramref name="upperName"/> is a T-SQL profile function.</summary>
     internal static bool IsTsqlFunction(string upperName) => upperName is
         "ISNULL" or "GETDATE" or "GETUTCDATE" or "SYSDATETIME" or "SCOPE_IDENTITY" or "DATEADD" or "DATEDIFF"
@@ -112,13 +118,13 @@ internal static class TsqlSqlFunctions
         {
             "day" => dateTime.AddDays(amount),
             "week" => dateTime.AddDays(amount * 7),
-            "month" => dateTime.AddMonths(checked((int)amount)),
+            MonthUnit => dateTime.AddMonths(checked((int)amount)),
             "year" => dateTime.AddYears(checked((int)amount)),
-            "quarter" => dateTime.AddMonths(checked((int)(amount * 3))),
+            QuarterUnit => dateTime.AddMonths(checked((int)(amount * 3))),
             "hour" => dateTime.AddHours(amount),
-            "minute" => dateTime.AddMinutes(amount),
-            "second" => dateTime.AddSeconds(amount),
-            "millisecond" => dateTime.AddMilliseconds(amount),
+            MinuteUnit => dateTime.AddMinutes(amount),
+            SecondUnit => dateTime.AddSeconds(amount),
+            MillisecondUnit => dateTime.AddMilliseconds(amount),
             "microsecond" => dateTime.AddTicks(amount * 10),
             _ => throw new InvalidOperationException($"Unknown T-SQL DATEADD unit: {unitValue}"),
         };
@@ -135,14 +141,14 @@ internal static class TsqlSqlFunctions
         return NormalizeUnit(unitValue) switch
         {
             "year" => end.Year - start.Year,
-            "quarter" => (end.Year * 4 + (end.Month - 1) / 3) - (start.Year * 4 + (start.Month - 1) / 3),
-            "month" => (end.Year * 12 + end.Month) - (start.Year * 12 + start.Month),
+            QuarterUnit => (end.Year * 4 + (end.Month - 1) / 3) - (start.Year * 4 + (start.Month - 1) / 3),
+            MonthUnit => (end.Year * 12 + end.Month) - (start.Year * 12 + start.Month),
             "day" => (long)(end.Date - start.Date).TotalDays,
             "week" => (long)((end.Date - start.Date).TotalDays / 7),
             "hour" => (long)(end - start).TotalHours,
-            "minute" => (long)(end - start).TotalMinutes,
-            "second" => (long)(end - start).TotalSeconds,
-            "millisecond" => (long)(end - start).TotalMilliseconds,
+            MinuteUnit => (long)(end - start).TotalMinutes,
+            SecondUnit => (long)(end - start).TotalSeconds,
+            MillisecondUnit => (long)(end - start).TotalMilliseconds,
             _ => throw new InvalidOperationException($"Unknown T-SQL DATEDIFF unit: {unitValue}"),
         };
     }
@@ -153,14 +159,14 @@ internal static class TsqlSqlFunctions
         return unit switch
         {
             "yy" or "yyyy" or "year" or "years" => "year",
-            "qq" or "q" or "quarter" or "quarters" => "quarter",
-            "mm" or "m" or "month" or "months" => "month",
+            "qq" or "q" or QuarterUnit or "quarters" => QuarterUnit,
+            "mm" or "m" or MonthUnit or "months" => MonthUnit,
             "dd" or "d" or "day" or "dayofyear" or "days" => "day",
             "wk" or "ww" or "week" or "weeks" => "week",
             "hh" or "hour" or "hours" => "hour",
-            "mi" or "n" or "minute" or "minutes" => "minute",
-            "ss" or "s" or "second" or "seconds" => "second",
-            "ms" or "millisecond" or "milliseconds" => "millisecond",
+            "mi" or "n" or MinuteUnit or "minutes" => MinuteUnit,
+            "ss" or "s" or SecondUnit or "seconds" => SecondUnit,
+            "ms" or MillisecondUnit or "milliseconds" => MillisecondUnit,
             "mcs" or "microsecond" or "microseconds" => "microsecond",
             _ => unit,
         };

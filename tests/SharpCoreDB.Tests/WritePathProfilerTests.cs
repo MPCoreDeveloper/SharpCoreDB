@@ -153,7 +153,8 @@ public sealed class WritePathProfilerTests : IDisposable
         WritePathProfiler.Enable();
 
         long slow = WritePathProfiler.Stamp();
-        Thread.Sleep(2);
+        var slowStarted = Environment.TickCount64;
+        SpinWait.SpinUntil(() => Environment.TickCount64 - slowStarted >= 2);
         WritePathProfiler.Add(WritePathProfiler.Stage.EngineWrite, slow);
 
         long fast = WritePathProfiler.Stamp();

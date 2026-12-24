@@ -103,7 +103,8 @@ internal sealed class PreparedStatement : IPreparedStatement
     {
         var parameters = new Dictionary<string, int>();
 
-        for (int i = 0; i < sql.Length; i++)
+        int i = 0;
+        while (i < sql.Length)
         {
             char c = sql[i];
 
@@ -116,7 +117,7 @@ internal sealed class PreparedStatement : IPreparedStatement
                     break;
                 }
 
-                i = closing;
+                i = closing + 1;
                 continue;
             }
 
@@ -138,8 +139,11 @@ internal sealed class PreparedStatement : IPreparedStatement
                 }
 
                 // Skip past the parameter name (nameEnd is already one past the last character)
-                i = nameEnd - 1;
+                i = nameEnd;
+                continue;
             }
+
+            i++;
         }
 
         return parameters.Count > 0 ? parameters : null;
@@ -357,7 +361,8 @@ internal static class ParameterBinder
     {
         var occurrences = new List<(string name, int pos)>();
 
-        for (int i = 0; i < sql.Length; i++)
+        int i = 0;
+        while (i < sql.Length)
         {
             char c = sql[i];
 
@@ -371,12 +376,13 @@ internal static class ParameterBinder
                     break;
                 }
 
-                i = closing;
+                i = closing + 1;
                 continue;
             }
 
             if (c != '@' || i + 1 >= sql.Length || !char.IsLetterOrDigit(sql[i + 1]))
             {
+                i++;
                 continue;
             }
 
@@ -388,7 +394,7 @@ internal static class ParameterBinder
             }
 
             occurrences.Add((sql[nameStart..nameEnd], i));
-            i = nameEnd - 1;  // Skip past the parameter token
+            i = nameEnd;  // Skip past the parameter token
         }
 
         return occurrences;

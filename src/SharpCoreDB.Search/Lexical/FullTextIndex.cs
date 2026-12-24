@@ -119,15 +119,15 @@ public sealed partial class FullTextIndex
         var matchedTerms = new Dictionary<long, int>();
         var scoredTerms = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (PlanTerm planTerm in plan.Terms)
+        foreach (string text in plan.Terms.Select(planTerm => planTerm.Text))
         {
             // A plan may repeat a term; scoring it twice would double-weight the query by accident.
-            if (!scoredTerms.Add(planTerm.Text))
+            if (!scoredTerms.Add(text))
             {
                 continue;
             }
 
-            if (!_postings.TryGetValue(planTerm.Text, out List<Posting>? postings) || postings.Count == 0)
+            if (!_postings.TryGetValue(text, out List<Posting>? postings) || postings.Count == 0)
             {
                 continue;
             }
@@ -168,12 +168,11 @@ public sealed partial class FullTextIndex
 
         if (phrasePairs.Count > 0)
         {
-            foreach (long id in scores.Keys.ToList())
+            foreach (long id in scores.Keys
+                         .Where(id => ContainsEveryPhrase(id, phrasePairs))
+                         .ToList())
             {
-                if (ContainsEveryPhrase(id, phrasePairs))
-                {
-                    scores[id] *= PhraseBoost;
-                }
+                scores[id] *= PhraseBoost;
             }
         }
 
@@ -186,11 +185,11 @@ public sealed partial class FullTextIndex
                 continue;
             }
 
-            foreach (Posting posting in postings)
+            foreach (long id in postings.Select(posting => posting.Id))
             {
-                if (scores.TryGetValue(posting.Id, out double score))
+                if (scores.TryGetValue(id, out double score))
                 {
-                    scores[posting.Id] = score * demotion.Multiplier;
+                    scores[id] = score * demotion.Multiplier;
                 }
             }
         }
@@ -222,9 +221,19 @@ public sealed partial class FullTextIndex
         });
 
         List<LexicalHit> page = hits.Take(k).ToList();
-        string? reason = minimumShouldMatchRemoved ? "below_minimum_should_match"
-            : hits.Count > page.Count ? "rank_cutoff"
-            : null;
+        string? reason;
+        if (minimumShouldMatchRemoved)
+        {
+            reason = "below_minimum_should_match";
+        }
+        else if (hits.Count > page.Count)
+        {
+            reason = "rank_cutoff";
+        }
+        else
+        {
+            reason = null;
+        }
 
         return new CandidateBatch<LexicalHit>(
             page,
@@ -276,15 +285,7 @@ public sealed partial class FullTextIndex
             return false;
         }
 
-        foreach (int position in firstPositions)
-        {
-            if (secondPositions.Contains(position + 1))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return firstPositions.Any(position => secondPositions.Contains(position + 1));
     }
 
     private List<int>? PositionsOf(string term, long id)

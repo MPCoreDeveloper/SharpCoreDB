@@ -110,7 +110,7 @@ public sealed class FailedLoginThrottle(TimeProvider? timeProvider = null)
         _windows.TryRemove(Normalize(principal), out _);
     }
 
-    private FailedLoginDecision EvaluateCore(AttemptWindow window, long now)
+    private static FailedLoginDecision EvaluateCore(AttemptWindow window, long now)
     {
         if (window.LockedUntilTicks > now)
         {

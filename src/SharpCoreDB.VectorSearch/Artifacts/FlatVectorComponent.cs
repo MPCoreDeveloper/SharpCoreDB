@@ -29,6 +29,8 @@ public static class FlatVectorComponent
     /// <summary>Header size: 8 (magic) + 4 (version) + 4 (dimensions) + 8 (count).</summary>
     public const int HeaderSize = 8 + sizeof(uint) + sizeof(int) + sizeof(long);
 
+    private const string ValuesLabel = "flat vector component values";
+
     /// <summary>Serialize rows in the given order (order is content and is preserved).</summary>
     /// <param name="dimensions">Row dimensionality (must be positive).</param>
     /// <param name="ids">Row ids, one per row.</param>
@@ -52,7 +54,7 @@ public static class FlatVectorComponent
         }
 
         long idBytes = CheckedBytes.CheckedSize(ids.Count, sizeof(long), "flat vector component ids");
-        long floatBytes = CheckedBytes.CheckedSize(expectedValues, sizeof(float), "flat vector component values");
+        long floatBytes = CheckedBytes.CheckedSize(expectedValues, sizeof(float), ValuesLabel);
         long total = CheckedBytes.CheckedSize(HeaderSize + idBytes + floatBytes, 1, "flat vector component");
 
         var buffer = new byte[total];
@@ -144,8 +146,8 @@ public static class FlatVectorComponent
         }
 
         long idBytes = CheckedBytes.CheckedSize(count, sizeof(long), "flat vector component ids");
-        long floatCount = CheckedBytes.CheckedSize(count, dimensions, "flat vector component values");
-        long floatBytes = CheckedBytes.CheckedSize(floatCount, sizeof(float), "flat vector component values");
+        long floatCount = CheckedBytes.CheckedSize(count, dimensions, ValuesLabel);
+        long floatBytes = CheckedBytes.CheckedSize(floatCount, sizeof(float), ValuesLabel);
         long expected = CheckedBytes.CheckedSize(HeaderSize + idBytes + floatBytes, 1, "flat vector component");
 
         if (bytes.Length != expected)
@@ -160,7 +162,7 @@ public static class FlatVectorComponent
             ids[i] = CheckedBytes.LeI64At(bytes, HeaderSize + ((long)i * sizeof(long)), $"flat vector component row {i} id");
         }
 
-        float[] values = CheckedBytes.FloatsAt(bytes, HeaderSize + idBytes, (int)floatCount, "flat vector component values");
+        float[] values = CheckedBytes.FloatsAt(bytes, HeaderSize + idBytes, (int)floatCount, ValuesLabel);
 
         return new FlatVectorComponentData(dimensions, ids, values);
     }

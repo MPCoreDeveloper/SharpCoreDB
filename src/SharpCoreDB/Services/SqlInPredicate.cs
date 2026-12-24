@@ -151,6 +151,12 @@ internal static class SqlInPredicate
     }
 
     /// <summary>
+    /// Legacy scalar matcher: compares a single row value against an already-parsed list.
+    /// </summary>
+    public static bool IsMatch(object? rowValue, IEnumerable<string> items)
+        => items.Contains(rowValue?.ToString() ?? string.Empty);
+
+    /// <summary>
     /// Evaluates IN / NOT IN for a WHERE clause with SQL's three-valued logic, keeping the row only when the
     /// predicate is true. See <see cref="Evaluate"/>.
     /// </summary>
@@ -353,12 +359,6 @@ internal static class SqlInPredicate
 
         return false;
     }
-
-    /// <summary>
-    /// Legacy scalar matcher: compares a single row value against an already-parsed list.
-    /// </summary>
-    public static bool IsMatch(object? rowValue, IEnumerable<string> items)
-        => items.Contains(rowValue?.ToString() ?? string.Empty);
 
     /// <summary>
     /// Removes redundant outer parentheses from a logical condition so that
@@ -649,7 +649,8 @@ internal static class SqlInPredicate
         int bracketDepth = 0;
         int start = 0;
 
-        for (int i = 0; i < text.Length; i++)
+        int i = 0;
+        while (i < text.Length)
         {
             char c = text[i];
 
@@ -666,7 +667,7 @@ internal static class SqlInPredicate
                     break;  // unterminated literal: the rest is one part, exactly as before
                 }
 
-                i = closing;
+                i = closing + 1;
                 continue;
             }
 
@@ -691,6 +692,8 @@ internal static class SqlInPredicate
                 parts.Add(text[start..i]);
                 start = i + 1;
             }
+
+            i++;
         }
 
         parts.Add(text[start..]);

@@ -19,6 +19,13 @@ public partial class SqlParser
     /// <summary>The <c>EXISTS</c> keyword of DDL clauses, as one literal.</summary>
     private const string ExistsKeyword = "EXISTS";
 
+    private const string CheckKeyword = "CHECK";
+    private const string PrimaryKeyword = "PRIMARY";
+    private const string ColumnKeyword = "COLUMN";
+    private const string DefaultKeyword = "DEFAULT";
+    private const string ConstraintKeyword = "CONSTRAINT";
+    private const string IndexKeyword = "INDEX";
+
     /// <summary>
     /// Executes CREATE TABLE statement with optional IF NOT EXISTS and STORAGE clause.
     /// Syntax: CREATE TABLE [IF NOT EXISTS] name (columns...) [STORAGE = COLUMNAR|PAGE_BASED]
@@ -162,7 +169,7 @@ public partial class SqlParser
                 continue;
             }
 
-            if (defUpper.StartsWith("CHECK", StringComparison.OrdinalIgnoreCase))
+            if (defUpper.StartsWith(CheckKeyword, StringComparison.OrdinalIgnoreCase))
             {
                 tableCheckConstraints.Add(def);
                 tableCheckConstraintNames.Add(string.IsNullOrWhiteSpace(constraintName) ? null : constraintName);
@@ -196,7 +203,7 @@ public partial class SqlParser
                 declaredType = serialType;
             }
 
-            var isPrimary = defUpper.Contains("PRIMARY") && defUpper.Contains("KEY");
+            var isPrimary = defUpper.Contains(PrimaryKeyword) && defUpper.Contains("KEY");
             // AUTO / AUTOINCREMENT, or the standard identity clause `GENERATED {ALWAYS|BY DEFAULT} AS IDENTITY` (D3 of
             // the ANSI audit: the clause was ignored, so an omitted key was NULL and the directory path refused it),
             // or T-SQL IDENTITY(seed, step).
@@ -239,8 +246,8 @@ public partial class SqlParser
             var generatedExpression = SqlCheckClause.TryReadGeneratedExpression(def);
             columnTypes.Add(colType);
             isAuto.Add(isAutoGen);
-            autoIncrementSeeds.Add(isAutoGen ? (hasIdentity ? identitySeed : 1) : 1);
-            autoIncrementSteps.Add(isAutoGen ? (hasIdentity ? identityStep : 1) : 1);
+            autoIncrementSeeds.Add(isAutoGen && hasIdentity ? identitySeed : 1);
+            autoIncrementSteps.Add(isAutoGen && hasIdentity ? identityStep : 1);
             // An inline PRIMARY KEY is NOT NULL in this model, as single-file storage already records it. The
             // metadata contract (issue #546) reports nullability from these flags, so the two storage modes must
             // agree for the same DDL; directory storage does not enforce NOT NULL, so this is a metadata-only bit.
@@ -345,12 +352,10 @@ public partial class SqlParser
             .Where(fk => fk is not null));
 
         // A key column must be a column of the table, as SQLite answers "unknown column … in foreign key definition".
-        foreach (var keyColumn in foreignKeys.SelectMany(fk => fk.KeyColumns))
+        foreach (var keyColumn in foreignKeys.SelectMany(fk => fk.KeyColumns)
+                     .Where(keyColumn => !columns.Contains(keyColumn, StringComparer.OrdinalIgnoreCase)))
         {
-            if (!columns.Contains(keyColumn, StringComparer.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException($"unknown column \"{keyColumn}\" in foreign key definition");
-            }
+            throw new InvalidOperationException($"unknown column \"{keyColumn}\" in foreign key definition");
         }
 
         var rowRefColumns = columns
@@ -538,7 +543,8 @@ public partial class SqlParser
         // indexes at all. That is the one lever the measurements point at for the UPDATE and DELETE
         // deficits, and until this gate existed there was no way to measure it. `null`/`true` is the
         // product default, so no existing caller changes behaviour.
-        if (storageMode == StorageMode.Columnar && (this.config?.EnableHashIndexes ?? true))
+        if (storageMode == StorageMode.Columnar && (this.config?.EnableHashIndexes ?? true) &&
+            primaryKeyIndex >= 0 && !hasInternalRowId)
         {
             // ✅ §9 row 5 (owner-decided 2026-09-26, implemented 2026-09-26/session 71): registration is
             // ON DEMAND. Only a user-declared PRIMARY KEY is registered up front — it is the canonical
@@ -553,10 +559,7 @@ public partial class SqlParser
             // the PK B-tree already serves its point lookups (TrySelectIndexedPointLookup routes PK columns
             // there), and no user query filters on it — so registering it would be per-write cost with no
             // lookup benefit.
-            if (primaryKeyIndex >= 0 && !hasInternalRowId)
-            {
-                table.EnsureAutoHashIndexRegistered(table.Columns[primaryKeyIndex]);
-            }
+            table.EnsureAutoHashIndexRegistered(table.Columns[primaryKeyIndex]);
         }
     }
 
@@ -937,7 +940,7 @@ public partial class SqlParser
             cursor = afterUnique;
         }
 
-        if (!SqlIdentifierScanner.TrySkipKeyword(text, cursor, "INDEX", out cursor))
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, cursor, IndexKeyword, out cursor))
         {
             throw new InvalidOperationException("CREATE INDEX requires ON clause");
         }
@@ -1183,7 +1186,7 @@ public partial class SqlParser
     {
         // Read from the statement text, like DROP TABLE: "ix", [ix], `ix` and a quoted name with a space resolve the
         // same index the (bare) definition is keyed by (issue #778).
-        if (!TryReadDdlObjectName(sql, ["DROP", "INDEX"], ["IF", ExistsKeyword], out var indexName, out bool ifExists))
+        if (!TryReadDdlObjectName(sql, ["DROP", IndexKeyword], ["IF", ExistsKeyword], out var indexName, out bool ifExists))
         {
             throw new InvalidOperationException("DROP INDEX requires an index name");
         }
@@ -1378,7 +1381,7 @@ public partial class SqlParser
             wal?.Log(sql);
         }
         else if (SqlIdentifierScanner.TrySkipKeyword(alterText, alterCursor, "RENAME", out int afterRenameColumn)
-            && SqlIdentifierScanner.TrySkipKeyword(alterText, afterRenameColumn, "COLUMN", out afterRenameColumn)
+            && SqlIdentifierScanner.TrySkipKeyword(alterText, afterRenameColumn, ColumnKeyword, out afterRenameColumn)
             && TryReadDdlIdentifier(alterText, afterRenameColumn, out var oldCol, out afterRenameColumn)
             && SqlIdentifierScanner.TrySkipKeyword(alterText, afterRenameColumn, "TO", out int afterRenameOldTo)
             && TryReadDdlIdentifier(alterText, afterRenameOldTo, out var newCol, out _))
@@ -1393,7 +1396,7 @@ public partial class SqlParser
             wal?.Log(sql);
         }
         else if (SqlIdentifierScanner.TrySkipKeyword(alterText, alterCursor, "DROP", out int afterDrop)
-            && SqlIdentifierScanner.TrySkipKeyword(alterText, afterDrop, "COLUMN", out int afterDropColumn))
+            && SqlIdentifierScanner.TrySkipKeyword(alterText, afterDrop, ColumnKeyword, out int afterDropColumn))
         {
             // ALTER TABLE t DROP COLUMN [IF EXISTS] colName
             bool fromColumn = TrySkipKeywordSequence(alterText, afterDropColumn, ["IF", ExistsKeyword], out int afterDropIfExists);
@@ -1422,13 +1425,13 @@ public partial class SqlParser
         {
             // ALTER TABLE t ALTER [COLUMN] c SET DEFAULT <value> | DROP DEFAULT
             if (SqlIdentifierScanner.TrySkipKeyword(alterText, afterAlterColumn, "SET", out int afterSet)
-                && SqlIdentifierScanner.TrySkipKeyword(alterText, afterSet, "DEFAULT", out int afterSetDefault))
+                && SqlIdentifierScanner.TrySkipKeyword(alterText, afterSet, DefaultKeyword, out int afterSetDefault))
             {
                 SqlDefaultClause.ApplyColumnDefault(
                     table, tableName, alterColumnName, sql[afterSetDefault..].Trim().TrimEnd(';'));
             }
             else if (SqlIdentifierScanner.TrySkipKeyword(alterText, afterAlterColumn, "DROP", out int afterDropDefault)
-                && SqlIdentifierScanner.TrySkipKeyword(alterText, afterDropDefault, "DEFAULT", out _))
+                && SqlIdentifierScanner.TrySkipKeyword(alterText, afterDropDefault, DefaultKeyword, out _))
             {
                 SqlDefaultClause.ApplyColumnDefault(table, tableName, alterColumnName, null);
             }
@@ -1460,7 +1463,7 @@ public partial class SqlParser
             wal?.Log(sql);
         }
         else if (SqlIdentifierScanner.TrySkipKeyword(alterText, alterCursor, "DROP", out int afterDropConstraint)
-            && SqlIdentifierScanner.TrySkipKeyword(alterText, afterDropConstraint, "CONSTRAINT", out int afterConstraintKeyword)
+            && SqlIdentifierScanner.TrySkipKeyword(alterText, afterDropConstraint, ConstraintKeyword, out int afterConstraintKeyword)
             && TryReadDroppedConstraint(alterText, afterConstraintKeyword, out var droppedName, out bool dropIfExists, out bool dropCascade))
         {
             // ALTER TABLE t DROP CONSTRAINT [IF EXISTS] name [CASCADE | RESTRICT]
@@ -1489,7 +1492,7 @@ public partial class SqlParser
         var text = definition.AsSpan();
         int cursor = 0;
 
-        if (SqlIdentifierScanner.TrySkipKeyword(text, cursor, "CONSTRAINT", out int afterConstraint))
+        if (SqlIdentifierScanner.TrySkipKeyword(text, cursor, ConstraintKeyword, out int afterConstraint))
         {
             if (!TryReadDdlIdentifier(text, afterConstraint, out var declaredName, out int afterName))
             {
@@ -1500,7 +1503,7 @@ public partial class SqlParser
             cursor = afterName;
         }
 
-        if (!SqlIdentifierScanner.TrySkipKeyword(text, cursor, "CHECK", out _))
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, cursor, CheckKeyword, out _))
         {
             return false;
         }
@@ -1548,7 +1551,7 @@ public partial class SqlParser
     /// <returns><see langword="true"/> when an identifier was read.</returns>
     private static bool TryReadAlterColumnName(ReadOnlySpan<char> text, int index, out string columnName, out int next)
     {
-        int afterColumn = SqlIdentifierScanner.TrySkipKeyword(text, index, "COLUMN", out int skipped)
+        int afterColumn = SqlIdentifierScanner.TrySkipKeyword(text, index, ColumnKeyword, out int skipped)
             ? skipped
             : index;
 
@@ -1610,7 +1613,7 @@ public partial class SqlParser
             var constraint = parts[i].ToUpperInvariant();
             switch (constraint)
             {
-                case "PRIMARY":
+                case PrimaryKeyword:
                     if (i + 1 < parts.Length && parts[i + 1].ToUpperInvariant() == "KEY")
                     {
                         column.IsPrimaryKey = true;
@@ -1641,7 +1644,7 @@ public partial class SqlParser
                     column.IsUnique = true;
                     i++;
                     break;
-                case "DEFAULT":
+                case DefaultKeyword:
                     if (i + 1 < parts.Length)
                     {
                         column.DefaultValue = ParseDefaultValue(parts[i + 1]);
@@ -1726,10 +1729,10 @@ public partial class SqlParser
     private static readonly System.Collections.Frozen.FrozenSet<string> AddedColumnConstraintWords =
         System.Collections.Frozen.FrozenSet.Create(
             StringComparer.OrdinalIgnoreCase,
-            "PRIMARY", "NOT", "NULL", "DEFAULT", "UNIQUE", "CHECK", "REFERENCES", "COLLATE", "CONSTRAINT", "GENERATED", "AS");
+            PrimaryKeyword, "NOT", "NULL", DefaultKeyword, "UNIQUE", CheckKeyword, "REFERENCES", "COLLATE", ConstraintKeyword, "GENERATED", "AS");
 
     /// <summary>The words that open a table constraint after <c>ALTER TABLE t ADD</c>.</summary>
-    private static readonly string[] AddedConstraintKeywords = ["CONSTRAINT", "CHECK", "PRIMARY", "UNIQUE", "FOREIGN"];
+    private static readonly string[] AddedConstraintKeywords = [ConstraintKeyword, CheckKeyword, PrimaryKeyword, "UNIQUE", "FOREIGN"];
 
     /// <summary>
     /// Reads <c>ADD [COLUMN]</c> of an <c>ALTER TABLE</c> and reports where the column definition starts. COLUMN is
@@ -1748,7 +1751,7 @@ public partial class SqlParser
             return false;
         }
 
-        if (SqlIdentifierScanner.TrySkipKeyword(text, afterAdd, "COLUMN", out definitionStart))
+        if (SqlIdentifierScanner.TrySkipKeyword(text, afterAdd, ColumnKeyword, out definitionStart))
         {
             return true;
         }
@@ -1882,7 +1885,7 @@ public partial class SqlParser
         var text = sql.AsSpan();
         if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, SqlConstants.CREATE, out int cursor)
             || !SqlIdentifierScanner.TrySkipKeyword(text, cursor, "VECTOR", out cursor)
-            || !SqlIdentifierScanner.TrySkipKeyword(text, cursor, "INDEX", out cursor)
+            || !SqlIdentifierScanner.TrySkipKeyword(text, cursor, IndexKeyword, out cursor)
             || !TryReadDdlIdentifier(text, cursor, out var indexName, out cursor)
             || !SqlIdentifierScanner.TrySkipKeyword(text, cursor, "ON", out cursor)
             || !TryReadDdlIdentifier(text, cursor, out var tableName, out cursor))
@@ -1956,7 +1959,7 @@ public partial class SqlParser
             throw new ReadOnlyDatabaseException("Cannot drop vector index in readonly mode");
 
         // Expected: DROP VECTOR INDEX idx_name [ON table] — read like DROP INDEX, so a quoted name resolves.
-        if (!TryReadDdlObjectName(sql, ["DROP", "VECTOR", "INDEX"], null, out var indexName, out _))
+        if (!TryReadDdlObjectName(sql, ["DROP", "VECTOR", IndexKeyword], null, out var indexName, out _))
             throw new InvalidOperationException("DROP VECTOR INDEX requires an index name");
 
         // Find which table owns this vector index, through the declared definitions rather than the metadata mirror.

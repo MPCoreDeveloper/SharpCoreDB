@@ -1852,10 +1852,15 @@ public partial class Table
     /// counter (not an auto column, or one whose counter was never needed).
     /// </summary>
     /// <param name="columnIndex">The column's ordinal.</param>
-    internal long? GetAutoIncrementLastUsed(int columnIndex) =>
-        this.AutoIncrementCounters.TryGetValue(columnIndex, out var persisted)
-            ? persisted
-            : this._autoIncrementCounters.TryGetValue(columnIndex, out var live) ? live : null;
+    internal long? GetAutoIncrementLastUsed(int columnIndex)
+    {
+        if (this.AutoIncrementCounters.TryGetValue(columnIndex, out var persisted))
+        {
+            return persisted;
+        }
+
+        return this._autoIncrementCounters.TryGetValue(columnIndex, out var live) ? live : null;
+    }
 
     /// <summary>
     /// Sets a column's counter so the next generated value is above <paramref name="lastUsed"/> — how a logical copy

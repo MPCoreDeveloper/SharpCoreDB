@@ -84,6 +84,20 @@ public static class SealingPlan
         string engineId = vectorEngineId ?? FlatIndex.EngineId;
         string engineRevision = vectorEngineRevision ?? FlatIndex.EngineRevision;
         bool exact = string.Equals(engineId, FlatIndex.EngineId, StringComparison.Ordinal);
+        VectorKind vectorKind = exact ? VectorKind.Exact : VectorKind.Approximate;
+        string vectorEngineBecause;
+        if (!withVectors)
+        {
+            vectorEngineBecause = "the caller sealed records without embeddings.";
+        }
+        else if (exact)
+        {
+            vectorEngineBecause = "the exact oracle is the only engine that can answer without a graph.";
+        }
+        else
+        {
+            vectorEngineBecause = "the caller sealed a prebuilt graph, so the artifact carries its vectors and adjacency.";
+        }
 
         var features = new List<string> { ArtifactFeatures.Records };
         if (withVectors)
@@ -118,7 +132,7 @@ public static class SealingPlan
                 {
                     EngineId = engineId,
                     EngineRevision = engineRevision,
-                    Kind = exact ? VectorKind.Exact : VectorKind.Approximate,
+                    Kind = vectorKind,
                 }
                 : null,
             Records = new RecordsFormat { Format = Records.ChunkRecords.CurrentFormat },
@@ -137,11 +151,7 @@ public static class SealingPlan
                     {
                         Setting = "vector.engine",
                         Chosen = new CanonicalParam.Text(withVectors ? engineId : "none"),
-                        Because = withVectors
-                            ? (exact
-                                ? "the exact oracle is the only engine that can answer without a graph."
-                                : "the caller sealed a prebuilt graph, so the artifact carries its vectors and adjacency.")
-                            : "the caller sealed records without embeddings.",
+                        Because = vectorEngineBecause,
                     },
                     new ShaperDecision
                     {

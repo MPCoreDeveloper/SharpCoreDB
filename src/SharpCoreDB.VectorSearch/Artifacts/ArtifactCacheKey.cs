@@ -37,12 +37,9 @@ public sealed record ArtifactCacheKey(string IsolationDomain, string LogicalVers
                 throw ArtifactException.Path($"{label} is empty");
             }
 
-            foreach (char c in part)
+            if (part.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-' && c != '_'))
             {
-                if (!char.IsAsciiLetterOrDigit(c) && c != '-' && c != '_')
-                {
-                    throw ArtifactException.Path($"{label} {part} may hold only [A-Za-z0-9_-]; it becomes a path element");
-                }
+                throw ArtifactException.Path($"{label} {part} may hold only [A-Za-z0-9_-]; it becomes a path element");
             }
         }
 

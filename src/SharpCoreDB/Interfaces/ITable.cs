@@ -168,7 +168,7 @@ public interface ITable
     /// reports it, and <c>PRAGMA table_info</c> reads each column's declared type, NOT NULL, default text and key position
     /// from it. Null for a table created before it was recorded, or by <c>CREATE TABLE … AS SELECT</c>.
     /// </summary>
-    string? CreateSql { get => null; set { /* Intentionally ignored in this implementation. */ } }
+    string? CreateSql { get => null; set => _ = value; }
 
     /// <summary>
     /// Gets or sets per-column CHECK constraint expressions.

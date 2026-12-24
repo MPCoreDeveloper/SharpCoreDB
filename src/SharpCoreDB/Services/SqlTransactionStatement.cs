@@ -36,7 +36,10 @@ internal static class SqlTransactionStatement
     /// allocation canary (<c>WholeFileSnapshotTests</c>) fails a per-statement token list.
     /// </summary>
     private static readonly string[] LeadingKeywords =
-        ["BEGIN", "START", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE", "SET"];
+        ["BEGIN", "START", "COMMIT", "ROLLBACK", SavepointKeyword, "RELEASE", "SET"];
+
+    private const string SavepointKeyword = "SAVEPOINT";
+    private const string TransactionKeyword = "TRANSACTION";
 
     private enum Command
     {
@@ -147,7 +150,7 @@ internal static class SqlTransactionStatement
                 return TryReadBegin(tokens, ref command);
 
             case "START":
-                if (Upper(tokens, 1) != "TRANSACTION" || !TryValidateModes(tokens, 2))
+                if (Upper(tokens, 1) != TransactionKeyword || !TryValidateModes(tokens, 2))
                 {
                     return false;
                 }
@@ -167,7 +170,7 @@ internal static class SqlTransactionStatement
             case "ROLLBACK":
                 return TryReadRollback(tokens, out command, out savepointName);
 
-            case "SAVEPOINT":
+            case SavepointKeyword:
                 if (tokens.Count != 2)
                 {
                     return false;
@@ -181,7 +184,7 @@ internal static class SqlTransactionStatement
                 return TryReadRelease(tokens, out command, out savepointName);
 
             case "SET":
-                if (Upper(tokens, 1) != "TRANSACTION" || tokens.Count < 3 || !TryValidateModes(tokens, 2))
+                if (Upper(tokens, 1) != TransactionKeyword || tokens.Count < 3 || !TryValidateModes(tokens, 2))
                 {
                     return false;
                 }
@@ -202,7 +205,7 @@ internal static class SqlTransactionStatement
             index++;
         }
 
-        if (Upper(tokens, index) == "TRANSACTION")
+        if (Upper(tokens, index) == TransactionKeyword)
         {
             index++;
         }
@@ -223,7 +226,7 @@ internal static class SqlTransactionStatement
 
         if (Upper(tokens, 1) == "TO")
         {
-            int index = Upper(tokens, 2) == "SAVEPOINT" ? 3 : 2;
+            int index = Upper(tokens, 2) == SavepointKeyword ? 3 : 2;
             if (tokens.Count != index + 1)
             {
                 return false;
@@ -248,7 +251,7 @@ internal static class SqlTransactionStatement
         command = Command.None;
         savepointName = string.Empty;
 
-        int index = Upper(tokens, 1) == "SAVEPOINT" ? 2 : 1;
+        int index = Upper(tokens, 1) == SavepointKeyword ? 2 : 1;
         if (tokens.Count != index + 1)
         {
             return false;
@@ -267,7 +270,7 @@ internal static class SqlTransactionStatement
             return true;
         }
 
-        return tokens.Count == index + 1 && Upper(tokens, index) is "TRANSACTION" or "WORK";
+        return tokens.Count == index + 1 && Upper(tokens, index) is TransactionKeyword or "WORK";
     }
 
     /// <summary>

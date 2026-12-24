@@ -83,7 +83,7 @@ internal static class LogicalDatabaseCopy
 
             rows += CopyRows(source, target, sourceMetadata, tableName, progress);
 
-            if (((IDatabase)source).TryGetTable(tableName, out var sourceTable) &&
+            if (source.TryGetTable(tableName, out var sourceTable) &&
                 sourceTable.RegisteredIndexDefinitions.Count > 0)
             {
                 indexes += RecreateIndexes(target, tableName, sourceTable.RegisteredIndexDefinitions);

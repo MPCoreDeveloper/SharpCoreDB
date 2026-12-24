@@ -68,7 +68,7 @@ $runCommand = "dotnet run -c Release --project `"$benchmarkProject`" -- $($Bench
 Write-Host "Executing: $runCommand`n" -ForegroundColor White
 
 # Execute — let the harness print its own [diag] line, JSON output, min-median-max, etc.
-Invoke-Expression $runCommand
+& dotnet run -c Release --project $benchmarkProject -- @BenchmarkArgs
 
 Write-Host "`n=== Benchmark completed ===" -ForegroundColor Green
 Write-Host "Check the JSON in tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/results/" -ForegroundColor Gray

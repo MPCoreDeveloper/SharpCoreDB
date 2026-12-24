@@ -27,7 +27,17 @@ internal abstract class AeadCipherBase(ReadOnlySpan<byte> key) : IAeadCipher
 
     public void Dispose()
     {
-        DisposeCore();
+        Dispose(disposing: true);
+        GC.SuppressFinalize(this);
+    }
+
+    protected virtual void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            DisposeCore();
+        }
+
         CryptographicOperations.ZeroMemory(Key);
     }
 

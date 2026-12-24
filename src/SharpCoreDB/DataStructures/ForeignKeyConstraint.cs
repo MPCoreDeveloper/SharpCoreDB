@@ -147,15 +147,7 @@ public class ForeignKeyConstraint
     /// <returns><c>true</c> when the key includes the column.</returns>
     public bool HasKeyColumn(string column)
     {
-        foreach (var keyColumn in this.KeyColumns)
-        {
-            if (keyColumn.Equals(column, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return this.KeyColumns.Any(keyColumn => keyColumn.Equals(column, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>

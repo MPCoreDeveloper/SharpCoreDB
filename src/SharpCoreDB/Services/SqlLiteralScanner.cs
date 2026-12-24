@@ -43,10 +43,12 @@ internal static class SqlLiteralScanner
         hasDoubledQuote = false;
         char quote = text[start];
 
-        for (int i = start + 1; i < text.Length; i++)
+        int i = start + 1;
+        while (i < text.Length)
         {
             if (text[i] != quote)
             {
+                i++;
                 continue;
             }
 
@@ -54,7 +56,7 @@ internal static class SqlLiteralScanner
             if (i + 1 < text.Length && text[i + 1] == quote)
             {
                 hasDoubledQuote = true;
-                i++;
+                i += 2;
                 continue;
             }
 
@@ -98,7 +100,8 @@ internal static class SqlLiteralScanner
 
         var tokens = new List<string>();
         int start = -1;
-        for (int i = 0; i < text.Length; i++)
+        int i = 0;
+        while (i < text.Length)
         {
             char c = text[i];
             if (c == '\'')
@@ -114,7 +117,7 @@ internal static class SqlLiteralScanner
                     break;   // unterminated: the rest of the text is one word, as the caller's own parser will report
                 }
 
-                i = end - 1;
+                i = end;
                 continue;
             }
 
@@ -125,14 +128,13 @@ internal static class SqlLiteralScanner
                     tokens.Add(text[start..i].ToString());
                     start = -1;
                 }
-
-                continue;
             }
-
-            if (start < 0)
+            else if (start < 0)
             {
                 start = i;
             }
+
+            i++;
         }
 
         if (start >= 0)
@@ -161,7 +163,8 @@ internal static class SqlLiteralScanner
         int bracketDepth = 0;
         int start = -1;
 
-        for (int i = 0; i < text.Length; i++)
+        int i = 0;
+        while (i < text.Length)
         {
             char c = text[i];
 
@@ -175,11 +178,11 @@ internal static class SqlLiteralScanner
                 int closing = FindClosingQuote(text, i, out _);
                 if (closing < 0)
                 {
-                    i = text.Length - 1;   // unterminated literal: take the rest as one token
+                    i = text.Length;
                     continue;
                 }
 
-                i = closing;
+                i = closing + 1;
                 continue;
             }
 
@@ -191,6 +194,7 @@ internal static class SqlLiteralScanner
                     start = -1;
                 }
 
+                i++;
                 continue;
             }
 
@@ -215,6 +219,8 @@ internal static class SqlLiteralScanner
             {
                 start = i;
             }
+
+            i++;
         }
 
         if (start >= 0)

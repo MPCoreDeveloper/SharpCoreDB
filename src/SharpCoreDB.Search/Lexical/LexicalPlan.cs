@@ -112,12 +112,9 @@ public sealed record LexicalPlan
             throw new ArgumentException("a lexical plan needs an analyzer contract", nameof(AnalyzerContract));
         }
 
-        foreach (PlanTerm term in Terms)
+        if (Terms.Any(term => string.IsNullOrWhiteSpace(term.Text)))
         {
-            if (string.IsNullOrWhiteSpace(term.Text))
-            {
-                throw new ArgumentException("a lexical plan holds an empty term", nameof(Terms));
-            }
+            throw new ArgumentException("a lexical plan holds an empty term", nameof(Terms));
         }
 
         foreach (IReadOnlyList<PlanTerm> group in Phrases)
@@ -127,12 +124,9 @@ public sealed record LexicalPlan
                 throw new ArgumentException("a phrase group needs at least two terms", nameof(Phrases));
             }
 
-            foreach (PlanTerm term in group)
+            if (group.Any(term => string.IsNullOrWhiteSpace(term.Text)))
             {
-                if (string.IsNullOrWhiteSpace(term.Text))
-                {
-                    throw new ArgumentException("a phrase group holds an empty term", nameof(Phrases));
-                }
+                throw new ArgumentException("a phrase group holds an empty term", nameof(Phrases));
             }
         }
 

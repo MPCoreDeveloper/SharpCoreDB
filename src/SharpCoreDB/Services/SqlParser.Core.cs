@@ -415,18 +415,8 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     /// Returns <c>true</c> when any column of <paramref name="row"/> holds a <see cref="DateTime"/> or
     /// <see cref="DateTimeOffset"/> that the temporal normalization would rewrite. Allocation-free scan.
     /// </summary>
-    private static bool HasTemporalValue(Dictionary<string, object> row)
-    {
-        foreach (var value in row.Values)
-        {
-            if (value is DateTime or DateTimeOffset)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    private static bool HasTemporalValue(Dictionary<string, object> row) =>
+        row.Values.Any(value => value is DateTime or DateTimeOffset);
 
     private List<Dictionary<string, object>> ExecuteQueryPlan(CachedQueryPlan plan, Dictionary<string, object?>? parameters = null)
     {

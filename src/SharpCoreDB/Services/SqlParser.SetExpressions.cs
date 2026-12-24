@@ -141,16 +141,18 @@ public partial class SqlParser
         char first = span[0];
         if (first == '\'')
         {
-            for (int i = 1; i < span.Length; i++)
+            int i = 1;
+            while (i < span.Length)
             {
                 if (span[i] != '\'')
                 {
+                    i++;
                     continue;
                 }
 
                 if (i + 1 < span.Length && span[i + 1] == '\'')
                 {
-                    i++; // a doubled quote is one quote of data
+                    i += 2; // a doubled quote is one quote of data
                     continue;
                 }
 

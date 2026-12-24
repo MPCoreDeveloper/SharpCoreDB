@@ -33,13 +33,10 @@ public partial class Database : IMetadataProvider
     {
         List<TableInfo> list = new(tables.Count);
 
-        if (tables is not null)
+        // ✅ C# 15: collection expression
+        foreach (var kvp in tables)
         {
-            // ✅ C# 15: collection expression
-            foreach (var kvp in tables)
-            {
-                list.Add(MetadataProjection.DescribeTable(kvp.Key, kvp.Value));  // ✅ C# 15: target-typed new
-            }
+            list.Add(MetadataProjection.DescribeTable(kvp.Key, kvp.Value));  // ✅ C# 15: target-typed new
         }
 
         // Issue #570: a view is a catalog object too, so it is listed here with its type and its columns are
@@ -106,15 +103,10 @@ public partial class Database : IMetadataProvider
 
     private IReadOnlyList<ColumnInfo> ColumnsOfView(string tableName)
     {
-        foreach (var view in GetViews())
-        {
-            if (view.Name.Equals(tableName, StringComparison.OrdinalIgnoreCase))
-            {
-                return view.Columns;
-            }
-        }
-
-        return [];
+        return GetViews()
+            .Where(view => view.Name.Equals(tableName, StringComparison.OrdinalIgnoreCase))
+            .Select(view => view.Columns)
+            .FirstOrDefault() ?? [];
     }
 
     /// <summary>

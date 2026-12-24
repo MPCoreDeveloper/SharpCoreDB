@@ -36,6 +36,8 @@ public sealed class WebSocketHandler(
     private readonly ServerConfiguration _config = configuration.Value;
     private readonly ILogger<WebSocketHandler> _logger = logger;
 
+    private const string AuthFailed = "AUTH_FAILED";
+
     private ClaimsPrincipal? _authenticatedPrincipal;
     private ClientSession? _session;
     private bool _disposed;
@@ -178,7 +180,7 @@ public sealed class WebSocketHandler(
     {
         if (string.IsNullOrWhiteSpace(request.Token))
         {
-            await SendErrorAsync(webSocket, request.Id, "AUTH_FAILED",
+            await SendErrorAsync(webSocket, request.Id, AuthFailed,
                 "Token is required", cancellationToken).ConfigureAwait(false);
             return;
         }
@@ -191,7 +193,7 @@ public sealed class WebSocketHandler(
 
             if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(sessionId))
             {
-                await SendErrorAsync(webSocket, request.Id, "AUTH_FAILED",
+                await SendErrorAsync(webSocket, request.Id, AuthFailed,
                     "Token missing required claims", cancellationToken).ConfigureAwait(false);
                 return;
             }
@@ -206,7 +208,7 @@ public sealed class WebSocketHandler(
             {
                 if (!SessionDialectSelection.TryParse(request.Dialect, out var parsedDialect))
                 {
-                    await SendErrorAsync(webSocket, request.Id, "AUTH_FAILED",
+                    await SendErrorAsync(webSocket, request.Id, AuthFailed,
                         $"Unknown SQL dialect '{request.Dialect}'.", cancellationToken).ConfigureAwait(false);
                     return;
                 }
@@ -239,7 +241,7 @@ public sealed class WebSocketHandler(
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "WebSocket auth failed");
-            await SendErrorAsync(webSocket, request.Id, "AUTH_FAILED",
+            await SendErrorAsync(webSocket, request.Id, AuthFailed,
                 "Token validation failed", cancellationToken).ConfigureAwait(false);
         }
     }

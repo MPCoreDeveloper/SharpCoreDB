@@ -29,12 +29,9 @@ public static class ArtifactVerifier
             throw ArtifactException.Path("empty component path");
         }
 
-        foreach (char c in raw)
+        if (raw.Any(c => c == '\0' || c < 0x20))
         {
-            if (c == '\0' || c < 0x20)
-            {
-                throw ArtifactException.Path($"control character in path: {raw}");
-            }
+            throw ArtifactException.Path($"control character in path: {raw}");
         }
 
         if (raw.Contains('\\', StringComparison.Ordinal))
@@ -167,46 +164,6 @@ public static class ArtifactVerifier
     }
 
     /// <summary>
-    /// Confirm that manifest bytes hash to the artifact id they are claimed under.
-    /// </summary>
-    /// <remarks>
-    /// Call this on the bytes that were FETCHED, never on a re-serialization of a parsed manifest:
-    /// re-serializing would verify this process's encoder against itself and prove nothing about
-    /// what was stored.
-    /// </remarks>
-    /// <exception cref="ArtifactException">The bytes do not hash to the claimed id.</exception>
-    public static void VerifyManifestBytes(ReadOnlySpan<byte> bytes, string expectedArtifactId)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(expectedArtifactId);
-        string got = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-        if (!string.Equals(got, expectedArtifactId, StringComparison.Ordinal))
-        {
-            throw ArtifactException.Integrity(
-                $"manifest bytes hash to {got}, not the expected artifact id {expectedArtifactId}");
-        }
-    }
-
-    /// <summary>Check one component's bytes against its declared length and hash.</summary>
-    /// <exception cref="ArtifactException">The length or hash does not match.</exception>
-    public static void VerifyComponent(ArtifactComponent component, ReadOnlySpan<byte> bytes)
-    {
-        ArgumentNullException.ThrowIfNull(component);
-
-        if (bytes.Length != component.BytesLen)
-        {
-            throw ArtifactException.Integrity(
-                $"component {component.Path} is {bytes.Length} bytes, manifest declares {component.BytesLen}");
-        }
-
-        string got = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-        if (!string.Equals(got, component.Sha256, StringComparison.Ordinal))
-        {
-            throw ArtifactException.Integrity(
-                $"component {component.Path} hashes to {got}, manifest declares {component.Sha256}");
-        }
-    }
-
-    /// <summary>
     /// Validate a full v2 manifest against the reader's limits and capabilities: the structural
     /// checks above, plus declared counts/dimensions and the required feature bits. An in-memory
     /// index manifest carries no components; it must instead advertise
@@ -281,13 +238,50 @@ public static class ArtifactVerifier
                 $"manifest declares {dimensions} dimensions, limit is {limits.MaxDimensions}");
         }
 
-        foreach (string feature in manifest.Reader.RequiredFeatures)
+        foreach (string feature in manifest.Reader.RequiredFeatures.Where(feature => !capabilities.Features.Contains(feature)))
         {
-            if (!capabilities.Features.Contains(feature))
-            {
-                throw ArtifactException.Unsupported(
-                    $"reader does not advertise required feature {feature}");
-            }
+            throw ArtifactException.Unsupported(
+                $"reader does not advertise required feature {feature}");
+        }
+    }
+
+    /// <summary>
+    /// Confirm that manifest bytes hash to the artifact id they are claimed under.
+    /// </summary>
+    /// <remarks>
+    /// Call this on the bytes that were FETCHED, never on a re-serialization of a parsed manifest:
+    /// re-serializing would verify this process's encoder against itself and prove nothing about
+    /// what was stored.
+    /// </remarks>
+    /// <exception cref="ArtifactException">The bytes do not hash to the claimed id.</exception>
+    public static void VerifyManifestBytes(ReadOnlySpan<byte> bytes, string expectedArtifactId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(expectedArtifactId);
+        string got = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        if (!string.Equals(got, expectedArtifactId, StringComparison.Ordinal))
+        {
+            throw ArtifactException.Integrity(
+                $"manifest bytes hash to {got}, not the expected artifact id {expectedArtifactId}");
+        }
+    }
+
+    /// <summary>Check one component's bytes against its declared length and hash.</summary>
+    /// <exception cref="ArtifactException">The length or hash does not match.</exception>
+    public static void VerifyComponent(ArtifactComponent component, ReadOnlySpan<byte> bytes)
+    {
+        ArgumentNullException.ThrowIfNull(component);
+
+        if (bytes.Length != component.BytesLen)
+        {
+            throw ArtifactException.Integrity(
+                $"component {component.Path} is {bytes.Length} bytes, manifest declares {component.BytesLen}");
+        }
+
+        string got = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        if (!string.Equals(got, component.Sha256, StringComparison.Ordinal))
+        {
+            throw ArtifactException.Integrity(
+                $"component {component.Path} hashes to {got}, manifest declares {component.Sha256}");
         }
     }
 

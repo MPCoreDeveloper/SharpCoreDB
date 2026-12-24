@@ -287,7 +287,8 @@ public static class TypeConverter
         var inString = false;
         var stringChar = '\0';
 
-        for (int i = 0; i < expression.Length; i++)
+        int i = 0;
+        while (i < expression.Length)
         {
             char c = expression[i];
 
@@ -301,7 +302,7 @@ public static class TypeConverter
                     if (i + 1 < expression.Length && expression[i + 1] == stringChar)
                     {
                         currentToken.Append(expression[i + 1]);
-                        i++;
+                        i += 2;
                         continue;
                     }
 
@@ -309,8 +310,12 @@ public static class TypeConverter
                     tokens.Add(currentToken.ToString());
                     currentToken.Clear();
                 }
+
+                i++;
+                continue;
             }
-            else if (c == '\'' || c == '"')
+
+            if (c == '\'' || c == '"')
             {
                 if (currentToken.Length > 0)
                 {
@@ -320,16 +325,23 @@ public static class TypeConverter
                 inString = true;
                 stringChar = c;
                 currentToken.Append(c);
+                i++;
+                continue;
             }
-            else if (char.IsWhiteSpace(c))
+
+            if (char.IsWhiteSpace(c))
             {
                 if (currentToken.Length > 0)
                 {
                     tokens.Add(currentToken.ToString());
                     currentToken.Clear();
                 }
+
+                i++;
+                continue;
             }
-            else if (c == '(' || c == ')' || c == '+' || c == '-' || c == '*' || c == '/')
+
+            if (c == '(' || c == ')' || c == '+' || c == '-' || c == '*' || c == '/')
             {
                 if (currentToken.Length > 0)
                 {
@@ -337,15 +349,18 @@ public static class TypeConverter
                     currentToken.Clear();
                 }
                 tokens.Add(c.ToString());
+                i++;
+                continue;
             }
-            else if (c == '=' || c == '!' || c == '<' || c == '>')
+
+            if (c == '=' || c == '!' || c == '<' || c == '>')
             {
                 if (currentToken.Length > 0)
                 {
                     tokens.Add(currentToken.ToString());
                     currentToken.Clear();
                 }
-                
+
                 // Handle multi-character operators
                 if (i + 1 < expression.Length)
                 {
@@ -353,32 +368,40 @@ public static class TypeConverter
                     if ((c == '!' && next == '=') || (c == '<' && next == '=') || (c == '>' && next == '='))
                     {
                         tokens.Add($"{c}{next}");
-                        i += 1; // Skip next character
+                        i += 2;
                         continue;
                     }
                 }
-                
+
                 tokens.Add(c.ToString());
+                i++;
+                continue;
             }
-            else if (c == '&' || c == '|')
+
+            if (c == '&' || c == '|')
             {
                 if (currentToken.Length > 0)
                 {
                     tokens.Add(currentToken.ToString());
                     currentToken.Clear();
                 }
-                
+
                 // Handle && and ||
                 if (i + 1 < expression.Length && expression[i + 1] == c)
                 {
                     tokens.Add($"{c}{c}");
-                    i += 1; // Skip next character
+                    i += 2;
                 }
+                else
+                {
+                    i++;
+                }
+
+                continue;
             }
-            else
-            {
-                currentToken.Append(c);
-            }
+
+            currentToken.Append(c);
+            i++;
         }
 
         if (currentToken.Length > 0)

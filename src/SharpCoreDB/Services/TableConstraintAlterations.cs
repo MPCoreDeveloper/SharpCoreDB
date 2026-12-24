@@ -46,13 +46,11 @@ internal static class TableConstraintAlterations
             }
         }
 
-        foreach (var row in table.Select(null, null, true, false))
+        foreach (var row in table.Select(null, null, true, false)
+                     .Where(row => !TypeConverter.EvaluateCheckConstraint(expression, row, table.ColumnTypes)))
         {
-            if (!TypeConverter.EvaluateCheckConstraint(expression, row, table.ColumnTypes))
-            {
-                throw new InvalidOperationException(
-                    $"Table CHECK constraint violation: {expression} (constraint '{name ?? "unnamed"}' on table '{tableName}')");
-            }
+            throw new InvalidOperationException(
+                $"Table CHECK constraint violation: {expression} (constraint '{name ?? "unnamed"}' on table '{tableName}')");
         }
 
         table.TableCheckConstraints.Add(expression);

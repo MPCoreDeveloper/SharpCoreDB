@@ -220,7 +220,9 @@ function Invoke-Slice {
 
     $timedOut = -not $proc.WaitForExit([int]$SliceDef.'timeout-minutes' * 60 * 1000)
     if ($timedOut) {
-        try { $proc.Kill($true) } catch { }
+        try { $proc.Kill($true) } catch {
+            Write-Verbose "Failed to kill Stryker process after timeout: $_"
+        }
         Write-Host ("[{0}] TIMEOUT after {1} min" -f $SliceDef.name, $SliceDef.'timeout-minutes') -ForegroundColor Red
     }
     $sw.Stop()

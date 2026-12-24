@@ -41,6 +41,9 @@ public sealed record PackageCapability(string Package, string OverGrpc, string O
 /// </summary>
 public static class GrpcCapabilityContract
 {
+    /// <summary>The <c>OverGrpc</c> value that marks a package as not reachable over the network.</summary>
+    private const string LocalOnly = "local-only";
+
     /// <summary>Every RPC the service declares, with its state.</summary>
     public static IReadOnlyList<RpcCapability> Rpcs { get; } =
     [
@@ -89,19 +92,19 @@ public static class GrpcCapabilityContract
     /// </summary>
     public static IReadOnlyList<PackageCapability> Packages { get; } =
     [
-        new("SharpCoreDB.Analytics", "local-only", "SQL aggregates/window functions",
+        new("SharpCoreDB.Analytics", LocalOnly, "SQL aggregates/window functions",
             "ExecuteAnalytics answers UNIMPLEMENTED; the SQL surface covers the same functions."),
         new("SharpCoreDB.VectorSearch", "VectorSearch RPC", "CREATE VECTOR INDEX + SQL",
             "Single searches only: VectorSearchBatch answers UNIMPLEMENTED."),
-        new("SharpCoreDB.Graph", "local-only", "Graph tables are SELECT-able",
+        new("SharpCoreDB.Graph", LocalOnly, "Graph tables are SELECT-able",
             "GraphTraverse and GraphShortestPath answer UNIMPLEMENTED."),
-        new("SharpCoreDB.Graph.Advanced", "local-only", "Graph tables are SELECT-able",
+        new("SharpCoreDB.Graph.Advanced", LocalOnly, "Graph tables are SELECT-able",
             "No network surface; community detection and centrality run in-process."),
-        new("SharpCoreDB.Search", "local-only", "Full-text SQL (MATCH / full-text index)",
+        new("SharpCoreDB.Search", LocalOnly, "Full-text SQL (MATCH / full-text index)",
             "No dedicated RPC; the lexical leg is reachable through SQL."),
-        new("SharpCoreDB.HybridSearch", "local-only", "VectorSearch RPC for the vector leg",
+        new("SharpCoreDB.HybridSearch", LocalOnly, "VectorSearch RPC for the vector leg",
             "Fusion/routing options are not exposed over gRPC."),
-        new("Time-series", "local-only", "SQL (the time-series tables are ordinary tables)",
+        new("Time-series", LocalOnly, "SQL (the time-series tables are ordinary tables)",
             "Archival/tiering controls are in-process only."),
     ];
 

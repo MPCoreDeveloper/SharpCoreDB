@@ -199,7 +199,8 @@ internal sealed class AggregateSelectItem
     private static int ClosingParenthesis(string text, int open)
     {
         int depth = 0;
-        for (int i = open; i < text.Length; i++)
+        int i = open;
+        while (i < text.Length)
         {
             if (text[i] == '\'')
             {
@@ -208,8 +209,12 @@ internal sealed class AggregateSelectItem
                 {
                     return -1;
                 }
+
+                i++;
+                continue;
             }
-            else if (text[i] == '(')
+
+            if (text[i] == '(')
             {
                 depth++;
             }
@@ -217,6 +222,8 @@ internal sealed class AggregateSelectItem
             {
                 return i;
             }
+
+            i++;
         }
 
         return -1;
@@ -364,18 +371,23 @@ internal sealed class AggregateSelectItem
     {
         var text = reference.Trim();
         int dot = -1;
-        for (int i = 0; i < text.Length; i++)
+        int i = 0;
+        while (i < text.Length)
         {
             char c = text[i];
             if (c is '[' or '"' or '`')
             {
                 var close = text.IndexOf(c == '[' ? ']' : c, i + 1);
-                i = close < 0 ? text.Length : close;
+                i = (close < 0 ? text.Length : close) + 1;
+                continue;
             }
-            else if (c == '.')
+
+            if (c == '.')
             {
                 dot = i;
             }
+
+            i++;
         }
 
         return text[(dot + 1)..].Trim().Trim('`', '"', '[', ']');
@@ -397,7 +409,8 @@ internal sealed class AggregateSelectItem
 
         int open = match.Length - 1;
         int depth = 0;
-        for (int i = open; i < text.Length; i++)
+        int i = open;
+        while (i < text.Length)
         {
             char c = text[i];
             if (c == '\'')
@@ -408,6 +421,7 @@ internal sealed class AggregateSelectItem
                     return false;
                 }
 
+                i++;
                 continue;
             }
 
@@ -419,6 +433,8 @@ internal sealed class AggregateSelectItem
             {
                 return false;
             }
+
+            i++;
         }
 
         function = match.Groups["function"].Value.ToUpperInvariant();

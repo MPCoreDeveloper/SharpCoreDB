@@ -308,10 +308,15 @@ public static class DatabaseMigrator
     }
 
     /// <summary>Total size on disk of a database path, whichever layout it is.</summary>
-    private static long SizeOf(string path) =>
-        Directory.Exists(path)
-            ? Directory.GetFiles(path, "*", SearchOption.AllDirectories).Sum(file => new FileInfo(file).Length)
-            : File.Exists(path) ? new FileInfo(path).Length : 0;
+    private static long SizeOf(string path)
+    {
+        if (Directory.Exists(path))
+        {
+            return Directory.GetFiles(path, "*", SearchOption.AllDirectories).Sum(file => new FileInfo(file).Length);
+        }
+
+        return File.Exists(path) ? new FileInfo(path).Length : 0;
+    }
 }
 
 

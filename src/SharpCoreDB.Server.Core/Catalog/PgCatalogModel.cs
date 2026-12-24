@@ -29,6 +29,7 @@ internal sealed class PgCatalogModel
 
     private const string SchemaNameColumn = "schemaname";
     private const string RelNamespaceColumn = "relnamespace";
+    private const string TableWord = "table";
 
     private static readonly string[] PgSequencesColumns =
     [
@@ -78,7 +79,7 @@ internal sealed class PgCatalogModel
         var indexOids = indexes.ToDictionary(static i => i.Table + "." + i.Name, static i => Oid("index", i.Table + "." + i.Name), StringComparer.OrdinalIgnoreCase);
         var triggers = ReadTriggers(database, tableOids);
         var hasIndex = indexes.Select(static i => i.Table).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var hasTrigger = triggers.Select(static r => r["table"]?.ToString() ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var hasTrigger = triggers.Select(static r => r[TableWord]?.ToString() ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var sequences = meta?.GetSequences() ?? [];
         var namespaceOids = m.AddNamespaces(meta, sequences, procs);
@@ -112,11 +113,9 @@ internal sealed class PgCatalogModel
         ]);
         m.Add("pg_type", PgCatalogService.PgTypeColumns, [.. PgCatalogService.BaseTypes.Select(static t => PgCatalogService.PgTypeRow(t.Oid, t.Name, PgCatalogService.TypType(t.Name), t.Category, t.Elem))]);
 
-        var classRows = new List<Dictionary<string, object?>>();
-        foreach (var t in tables)
-        {
-            classRows.Add(Place(ClassRow(tableOids[t.Name], t.Name, "r", columns[t.Name].Count, hasIndex.Contains(t.Name), hasTrigger.Contains(t.Name), true), t.Name, namespaceOids));
-        }
+        var classRows = tables
+            .Select(t => Place(ClassRow(tableOids[t.Name], t.Name, "r", columns[t.Name].Count, hasIndex.Contains(t.Name), hasTrigger.Contains(t.Name), true), t.Name, namespaceOids))
+            .ToList();
 
         foreach (var v in views)
         {
@@ -222,7 +221,7 @@ internal sealed class PgCatalogModel
         foreach (var tr in triggers)
         {
             string name = tr["name"]?.ToString() ?? "";
-            string table = tr["table"]?.ToString() ?? "";
+            string table = tr[TableWord]?.ToString() ?? "";
             if (!tableOids.TryGetValue(table, out var tableOid)) continue;
             string oid = Oid("trigger", table + ":" + name);
             m._defs["trg:" + oid] = tr["sql"]?.ToString() ?? $"CREATE TRIGGER {Q(name)} ON {QName(table)}";
@@ -505,7 +504,7 @@ internal sealed class PgCatalogModel
             {
                 string table = row.GetValueOrDefault("tbl_name")?.ToString() ?? "";
                 if (tableOids.ContainsKey(table))
-                    list.Add(R(("name", row.GetValueOrDefault("name")), ("table", table), ("sql", row.GetValueOrDefault("sql"))));
+                    list.Add(R(("name", row.GetValueOrDefault("name")), (TableWord, table), ("sql", row.GetValueOrDefault("sql"))));
             }
         }
         catch (Exception)
@@ -571,7 +570,7 @@ internal sealed class PgCatalogModel
         "distinct", "do", "else", "end", "except", "false", "fetch", "for", "foreign", "from", "grant", "group", "having",
         "in", "initially", "intersect", "into", "leading", "limit", "localtime", "localtimestamp", "not", "null", "offset",
         "on", "only", "or", "order", "placing", "primary", "references", "returning", "select", "session_user", "some",
-        "symmetric", "table", "then", "to", "trailing", "true", "union", "unique", "user", "using", "variadic", "when",
+        "symmetric", TableWord, "then", "to", "trailing", "true", "union", "unique", "user", "using", "variadic", "when",
         "where", "window", "with",
     };
 

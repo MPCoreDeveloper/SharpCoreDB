@@ -30,7 +30,7 @@ internal sealed class SingleFileCatalog
     internal const string BlockName = "sys:catalog";
 
     private readonly IStorageProvider _provider;
-    private DatabaseCatalogDto _document;
+    private readonly DatabaseCatalogDto _document;
 
     private SingleFileCatalog(IStorageProvider provider, DatabaseCatalogDto document)
     {

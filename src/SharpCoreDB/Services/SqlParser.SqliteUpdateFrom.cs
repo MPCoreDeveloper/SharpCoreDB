@@ -111,7 +111,7 @@ public partial class SqlParser
 
         return Regex.Replace(
             text,
-            @"(?<![\w])" + Regex.Escape(alias!) + @"\s*\.",
+            @"(?<![\w])" + Regex.Escape(alias) + @"\s*\.",
             target + ".",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
             TimeSpan.FromSeconds(1));

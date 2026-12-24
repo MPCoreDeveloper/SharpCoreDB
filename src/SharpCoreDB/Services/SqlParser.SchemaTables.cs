@@ -26,9 +26,11 @@ public partial class SqlParser
 {
     private static readonly string[] SchemaColumns = ["type", "name", "tbl_name", "rootpage", "sql"];
 
+    private const string TableInfoKeyword = "table_info";
+
     private static readonly Dictionary<string, string[]> PragmaColumns = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["table_info"] = ["cid", "name", "type", "notnull", "dflt_value", "pk"],
+        [TableInfoKeyword] = ["cid", "name", "type", "notnull", "dflt_value", "pk"],
         ["index_list"] = ["seq", "name", "unique", "origin", "partial"],
         ["index_info"] = ["seqno", "cid", "name"],
         ["foreign_key_list"] = ["id", "seq", "table", "from", "to", "on_update", "on_delete", "match"],
@@ -185,12 +187,12 @@ public partial class SqlParser
 
         if (!SqlPragma.TryResolveTable(this.tables, objectName, out var table))
         {
-            return pragma.Equals("table_info", StringComparison.OrdinalIgnoreCase) ? ViewTableInfo(objectName) : [];
+            return pragma.Equals(TableInfoKeyword, StringComparison.OrdinalIgnoreCase) ? ViewTableInfo(objectName) : [];
         }
 
         return pragma.ToLowerInvariant() switch
         {
-            "table_info" => SqlPragma.BuildTableInfo(table, objectName),
+            TableInfoKeyword => SqlPragma.BuildTableInfo(table, objectName),
             "index_list" => SqlPragma.BuildIndexList(table, TableNameOf(table, objectName)),
             _ => SqlPragma.BuildForeignKeyList(table),
         };
@@ -205,7 +207,7 @@ public partial class SqlParser
         }
 
         var names = this.tables.Keys.ToList();
-        if (pragma.Equals("table_info", StringComparison.OrdinalIgnoreCase))
+        if (pragma.Equals(TableInfoKeyword, StringComparison.OrdinalIgnoreCase))
         {
             names.AddRange(GetRegisteredViews().Select(static v => v.Name));
         }

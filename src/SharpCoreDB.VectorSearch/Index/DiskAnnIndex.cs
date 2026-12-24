@@ -26,7 +26,7 @@ using SharpCoreDB.VectorSearch.Artifacts;
 /// </list>
 /// Storage is a contiguous struct-of-arrays, so traversal touches one linear buffer.
 /// </remarks>
-public sealed partial class DiskAnnIndex : IVectorIndex, IVerifiableIndex, IVectorDiagnosable
+public sealed partial class DiskAnnIndex : IVerifiableIndex, IVectorDiagnosable
 {
     /// <summary>Engine id recorded in an artifact manifest.</summary>
     public const string EngineId = "diskann";

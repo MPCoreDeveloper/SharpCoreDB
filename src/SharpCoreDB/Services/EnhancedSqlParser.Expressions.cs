@@ -16,6 +16,8 @@ using System.Text.RegularExpressions;
 /// </summary>
 public partial class EnhancedSqlParser
 {
+    private const string ExpectedCloseAfterFunctionArguments = "Expected ) after function arguments";
+
     private ExpressionNode ParseExpression()
     {
         return ParseOrExpression();
@@ -829,9 +831,10 @@ public partial class EnhancedSqlParser
                 return new LiteralNode { Position = _position, Value = typedValue };
             }
 
+            string literalKind = kind == "N" ? "national character" : kind;
             RecordError(kind == "X"
                 ? $"unrecognized token: \"{typedMatch.Value.Trim()}\""
-                : $"Invalid {(kind == "N" ? "national character" : kind)} literal");
+                : $"Invalid {literalKind} literal");
             return new LiteralNode { Position = _position, Value = null };
         }
 
@@ -955,7 +958,7 @@ public partial class EnhancedSqlParser
             {
                 node.Arguments.Add(new ColumnReferenceNode { ColumnName = "*" });
                 if (!MatchToken(")"))
-                    RecordError("Expected ) after function arguments");
+                    RecordError(ExpectedCloseAfterFunctionArguments);
             }
             else if (!MatchToken(")"))
             {
@@ -966,7 +969,7 @@ public partial class EnhancedSqlParser
                 } while (MatchToken(","));
 
                 if (!MatchToken(")"))
-                    RecordError("Expected ) after function arguments");
+                    RecordError(ExpectedCloseAfterFunctionArguments);
             }
         }
         catch (Exception ex)
@@ -1049,7 +1052,7 @@ public partial class EnhancedSqlParser
 
                 if (!MatchToken(")"))
                 {
-                    RecordError("Expected ) after function arguments");
+                    RecordError(ExpectedCloseAfterFunctionArguments);
                 }
 
                 return true;
@@ -1092,7 +1095,7 @@ public partial class EnhancedSqlParser
 
                     if (!MatchToken(")"))
                     {
-                        RecordError("Expected ) after function arguments");
+                        RecordError(ExpectedCloseAfterFunctionArguments);
                     }
 
                     return true;
@@ -1110,7 +1113,7 @@ public partial class EnhancedSqlParser
                 node.Arguments.Add(first);
                 if (!MatchToken(")"))
                 {
-                    RecordError("Expected ) after function arguments");
+                    RecordError(ExpectedCloseAfterFunctionArguments);
                 }
 
                 return true;
@@ -1132,7 +1135,7 @@ public partial class EnhancedSqlParser
                 node.Arguments.Add(needle);
                 if (!MatchToken(")"))
                 {
-                    RecordError("Expected ) after function arguments");
+                    RecordError(ExpectedCloseAfterFunctionArguments);
                 }
 
                 return true;
@@ -1158,7 +1161,7 @@ public partial class EnhancedSqlParser
                 node.Arguments.Add(source);
                 if (!MatchToken(")"))
                 {
-                    RecordError("Expected ) after function arguments");
+                    RecordError(ExpectedCloseAfterFunctionArguments);
                 }
 
                 return true;

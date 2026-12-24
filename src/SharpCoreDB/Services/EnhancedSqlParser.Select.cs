@@ -115,25 +115,27 @@ public partial class EnhancedSqlParser
         offset = null;
         withTies = false;
 
-        if (MatchKeyword("LIMIT"))
+        if (MatchKeyword("LIMIT") && TryParsePagingExpression(out long rawLimit))
         {
-            if (TryParsePagingExpression(out long rawLimit))
+            limit = rawLimit < 0 ? null : (int)Math.Min(rawLimit, int.MaxValue);
+            if (MatchToken(","))
             {
-                limit = rawLimit < 0 ? null : (int)Math.Min(rawLimit, int.MaxValue);
-                if (MatchToken(","))
+                // SQLite's LIMIT offset, count form.
+                offset = (int)Math.Clamp(rawLimit, 0, int.MaxValue);
+                if (TryParsePagingExpression(out long rawCount))
                 {
-                    // SQLite's LIMIT offset, count form.
-                    offset = (int)Math.Clamp(rawLimit, 0, int.MaxValue);
-                    limit = TryParsePagingExpression(out long rawCount)
-                        ? (rawCount < 0 ? null : (int)Math.Min(rawCount, int.MaxValue))
-                        : null;
+                    limit = rawCount < 0 ? null : (int)Math.Min(rawCount, int.MaxValue);
                 }
-                else if (MatchKeyword("OFFSET"))
+                else
                 {
-                    offset = TryParsePagingExpression(out long rawOffset)
-                        ? (int)Math.Clamp(rawOffset, 0, int.MaxValue)
-                        : null;
+                    limit = null;
                 }
+            }
+            else if (MatchKeyword("OFFSET"))
+            {
+                offset = TryParsePagingExpression(out long rawOffset)
+                    ? (int)Math.Clamp(rawOffset, 0, int.MaxValue)
+                    : null;
             }
         }
 
@@ -1075,11 +1077,13 @@ public partial class EnhancedSqlParser
     {
         int depth = 0;
         bool atStart = true;
-        for (int i = _position; i < _sql.Length; i++)
+        int i = _position;
+        while (i < _sql.Length)
         {
             char c = _sql[i];
             if (char.IsWhiteSpace(c))
             {
+                i++;
                 continue;
             }
 
@@ -1093,6 +1097,7 @@ public partial class EnhancedSqlParser
                 }
 
                 atStart = false;
+                i++;
                 continue;
             }
 
@@ -1150,6 +1155,7 @@ public partial class EnhancedSqlParser
             }
 
             atStart = false;
+            i++;
         }
 
         return false;
@@ -1824,16 +1830,15 @@ public partial class EnhancedSqlParser
     private int FindOrderItemEnd(int start)
     {
         int depth = 0;
-        for (int i = start; i < _sql.Length; i++)
+        int i = start;
+        while (i < _sql.Length)
         {
             char c = _sql[i];
             if (c is '\'' or '"' or '`' or '[')
             {
                 char close = c == '[' ? ']' : c;
-                for (i++; i < _sql.Length && _sql[i] != close; i++)
-                {
-                }
-
+                int closeIndex = _sql.IndexOf(close, i + 1);
+                i = closeIndex < 0 ? _sql.Length : closeIndex + 1;
                 continue;
             }
 
@@ -1859,6 +1864,8 @@ public partial class EnhancedSqlParser
             {
                 return i;
             }
+
+            i++;
         }
 
         return _sql.Length;

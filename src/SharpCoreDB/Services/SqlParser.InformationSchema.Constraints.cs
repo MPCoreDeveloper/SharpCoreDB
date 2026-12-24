@@ -50,25 +50,25 @@ public partial class SqlParser
     /// <summary>Reads every table's metadata, columns and constraints — the common source of the five views.</summary>
     private ConstraintCatalog ReadConstraintCatalog()
     {
-        List<TableInfo> tables = new(this.tables.Count);
+        List<TableInfo> tableInfos = new(this.tables.Count);
         Dictionary<string, TableInfo> byName = new(StringComparer.OrdinalIgnoreCase);
         foreach (var pair in this.tables)
         {
             var info = MetadataProjection.DescribeTable(pair.Key, pair.Value);
-            tables.Add(info);
+            tableInfos.Add(info);
             byName[info.Name] = info;
         }
 
-        List<TableConstraintMaterial> material = new(tables.Count);
-        foreach (var info in tables)
+        List<TableConstraintMaterial> material = new(tableInfos.Count);
+        foreach (var info in tableInfos)
         {
             var table = this.tables[info.Name];
             var columns = MetadataProjection.DescribeColumns(info.Name, table, includeHidden: false);
             material.Add(new TableConstraintMaterial(
-                info, columns, table, TableConstraints.Read(info, columns, table, tables, name => this.tables.GetValueOrDefault(name))));
+                info, columns, table, TableConstraints.Read(info, columns, table, tableInfos, name => this.tables.GetValueOrDefault(name))));
         }
 
-        return new ConstraintCatalog(tables, byName, material);
+        return new ConstraintCatalog(tableInfos, byName, material);
     }
 
     /// <summary>
@@ -88,10 +88,10 @@ public partial class SqlParser
                 }
 
                 var row = NewInformationSchemaRow(InformationSchemaTableConstraintsColumns);
-                row["constraint_catalog"] = catalog;
-                row["constraint_schema"] = InformationSchemaSchemaOf(table.Info.Name);
-                row["constraint_name"] = constraint.Name;
-                row["table_catalog"] = catalog;
+                row[ConstraintCatalogColumn] = catalog;
+                row[ConstraintSchemaColumn] = InformationSchemaSchemaOf(table.Info.Name);
+                row[ConstraintNameColumn] = constraint.Name;
+                row[TableCatalogColumn] = catalog;
                 SetInformationSchemaObjectName(row, table.Info.Name);
                 row["constraint_type"] = constraint.SqlName;
                 row["is_deferrable"] = "NO";
@@ -126,10 +126,10 @@ public partial class SqlParser
                 for (int i = 0; i < constraint.Columns.Count; i++)
                 {
                     var row = NewInformationSchemaRow(InformationSchemaKeyColumnUsageColumns);
-                    row["constraint_catalog"] = catalog;
-                    row["constraint_schema"] = InformationSchemaSchemaOf(table.Info.Name);
-                    row["constraint_name"] = constraint.Name;
-                    row["table_catalog"] = catalog;
+                    row[ConstraintCatalogColumn] = catalog;
+                    row[ConstraintSchemaColumn] = InformationSchemaSchemaOf(table.Info.Name);
+                    row[ConstraintNameColumn] = constraint.Name;
+                    row[TableCatalogColumn] = catalog;
                     SetInformationSchemaObjectName(row, table.Info.Name);
                     row["column_name"] = constraint.Columns[i];
                     row["ordinal_position"] = i + 1;
@@ -161,9 +161,9 @@ public partial class SqlParser
                 }
 
                 var row = NewInformationSchemaRow(InformationSchemaReferentialConstraintsColumns);
-                row["constraint_catalog"] = catalog;
-                row["constraint_schema"] = InformationSchemaSchemaOf(table.Info.Name);
-                row["constraint_name"] = constraint.Name;
+                row[ConstraintCatalogColumn] = catalog;
+                row[ConstraintSchemaColumn] = InformationSchemaSchemaOf(table.Info.Name);
+                row[ConstraintNameColumn] = constraint.Name;
                 row["unique_constraint_catalog"] = constraint.ReferencedConstraint is null ? null! : catalog;
                 row["unique_constraint_schema"] = constraint.ReferencedConstraint is null || constraint.ReferencedTable is null
                     ? null!
@@ -196,9 +196,9 @@ public partial class SqlParser
                     row["table_catalog"] = catalog;
                     SetInformationSchemaObjectName(row, table.Info.Name);
                     row["column_name"] = column;
-                    row["constraint_catalog"] = catalog;
-                    row["constraint_schema"] = InformationSchemaSchemaOf(table.Info.Name);
-                    row["constraint_name"] = constraint.Name;
+                    row[ConstraintCatalogColumn] = catalog;
+                    row[ConstraintSchemaColumn] = InformationSchemaSchemaOf(table.Info.Name);
+                    row[ConstraintNameColumn] = constraint.Name;
                     rows.Add(row);
                 }
             }
@@ -224,9 +224,9 @@ public partial class SqlParser
                 }
 
                 var row = NewInformationSchemaRow(InformationSchemaCheckConstraintsColumns);
-                row["constraint_catalog"] = catalog;
-                row["constraint_schema"] = InformationSchemaSchemaOf(table.Info.Name);
-                row["constraint_name"] = constraint.Name;
+                row[ConstraintCatalogColumn] = catalog;
+                row[ConstraintSchemaColumn] = InformationSchemaSchemaOf(table.Info.Name);
+                row[ConstraintNameColumn] = constraint.Name;
                 row["check_clause"] = constraint.Expression;
                 rows.Add(row);
             }

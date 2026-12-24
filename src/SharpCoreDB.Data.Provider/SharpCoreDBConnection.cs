@@ -98,6 +98,11 @@ public sealed class SharpCoreDBConnection : DbConnection
             ? version.ToString(3)
             : "0.0.0";
 
+    private const string ColumnsCollectionName = "COLUMNS";
+    private const string ColumnNameColumn = "COLUMN_NAME";
+    private const string TableNameColumn = "TABLE_NAME";
+    private const string StringProviderType = "String";
+
     /// <summary>
     /// Gets the current state of the connection.
     /// </summary>
@@ -379,7 +384,7 @@ public sealed class SharpCoreDBConnection : DbConnection
         {
             "METADATACOLLECTIONS" => GetMetaDataCollectionsSchema(),
             "TABLES" => GetTablesSchema(),
-            "COLUMNS" => GetColumnsSchema(),
+            ColumnsCollectionName => GetColumnsSchema(),
             // Issue #574: the provider exposed tables and columns only, so a schema tool could not see a foreign key
             // or a CHECK constraint and had to mark its generated DDL "approximate".
             "CONSTRAINTS" => GetConstraintsSchema(null),
@@ -406,7 +411,7 @@ public sealed class SharpCoreDBConnection : DbConnection
             throw new InvalidOperationException("Connection must be open to retrieve schema information.");
 
         var upper = collectionName.ToUpperInvariant();
-        if (upper == "COLUMNS")
+        if (upper == ColumnsCollectionName)
         {
             // Issue #676: no restriction means every column in the database, not zero rows.
             var tableName = restrictionValues.Length > 0 ? restrictionValues[0] : null;
@@ -461,7 +466,7 @@ public sealed class SharpCoreDBConnection : DbConnection
     private DataTable GetTablesSchema()
     {
         var table = new DataTable("Tables");
-        table.Columns.Add("TABLE_NAME", typeof(string));
+        table.Columns.Add(TableNameColumn, typeof(string));
         table.Columns.Add("TABLE_TYPE", typeof(string));
 
         if (_database is IMetadataProvider metadata)
@@ -485,8 +490,8 @@ public sealed class SharpCoreDBConnection : DbConnection
     private static DataTable CreateColumnsTable()
     {
         var table = new DataTable("Columns");
-        table.Columns.Add("TABLE_NAME", typeof(string));
-        table.Columns.Add("COLUMN_NAME", typeof(string));
+        table.Columns.Add(TableNameColumn, typeof(string));
+        table.Columns.Add(ColumnNameColumn, typeof(string));
         table.Columns.Add("DATA_TYPE", typeof(string));
         table.Columns.Add("ORDINAL_POSITION", typeof(int));
         table.Columns.Add("IS_NULLABLE", typeof(bool));
@@ -547,9 +552,9 @@ public sealed class SharpCoreDBConnection : DbConnection
     private static DataTable CreateIndexesTable()
     {
         var table = new DataTable("Indexes");
-        table.Columns.Add("TABLE_NAME", typeof(string));
+        table.Columns.Add(TableNameColumn, typeof(string));
         table.Columns.Add("INDEX_NAME", typeof(string));
-        table.Columns.Add("COLUMN_NAME", typeof(string));
+        table.Columns.Add(ColumnNameColumn, typeof(string));
         table.Columns.Add("INDEX_TYPE", typeof(string));
         table.Columns.Add("IS_UNIQUE", typeof(bool));
         table.Columns.Add("IS_PRIMARY_KEY", typeof(bool));
@@ -615,13 +620,13 @@ public sealed class SharpCoreDBConnection : DbConnection
         Add("REAL", "Double", "System.Double", "REAL", false, false, false, false, false, null);
         Add("DECIMAL", "Decimal", "System.Decimal", "DECIMAL", false, false, false, true, false, null);
         Add("BOOLEAN", "Boolean", "System.Boolean", "BOOLEAN", false, false, true, false, false, null);
-        Add("TEXT", "String", "System.String", "TEXT", false, true, false, true, false, "'");
-        Add("VARCHAR", "String", "System.String", "VARCHAR({0})", false, true, false, false, false, "'");
+        Add("TEXT", StringProviderType, "System.String", "TEXT", false, true, false, true, false, "'");
+        Add("VARCHAR", StringProviderType, "System.String", "VARCHAR({0})", false, true, false, false, false, "'");
         Add("BLOB", "Blob", "System.Byte[]", "BLOB", false, false, false, true, false, "X'");
         Add("TIMESTAMP", "DateTime", "System.DateTime", "TIMESTAMP", false, false, false, false, false, "'");
         Add("UUID", "Guid", "System.Guid", "UUID", false, false, true, false, false, "'");
-        Add("ULID", "String", "System.String", "ULID", false, true, true, false, false, "'");
-        Add("VECTOR", "String", "System.Single[]", "VECTOR({0})", false, false, false, true, false, null);
+        Add("ULID", StringProviderType, "System.String", "ULID", false, true, true, false, false, "'");
+        Add("VECTOR", StringProviderType, "System.Single[]", "VECTOR({0})", false, false, false, true, false, null);
 
         return table;
 
@@ -640,10 +645,10 @@ public sealed class SharpCoreDBConnection : DbConnection
     private static DataTable CreateConstraintsTable()
     {
         var table = new DataTable("Constraints");
-        table.Columns.Add("TABLE_NAME", typeof(string));
+        table.Columns.Add(TableNameColumn, typeof(string));
         table.Columns.Add("CONSTRAINT_NAME", typeof(string));
         table.Columns.Add("CONSTRAINT_TYPE", typeof(string));
-        table.Columns.Add("COLUMNS", typeof(string));
+        table.Columns.Add(ColumnsCollectionName, typeof(string));
         table.Columns.Add("EXPRESSION", typeof(string));
         table.Columns.Add("REFERENCED_TABLE_NAME", typeof(string));
         table.Columns.Add("REFERENCED_COLUMN_NAME", typeof(string));
@@ -686,8 +691,8 @@ public sealed class SharpCoreDBConnection : DbConnection
     {
         var table = new DataTable("ForeignKeys");
         table.Columns.Add("CONSTRAINT_NAME", typeof(string));
-        table.Columns.Add("TABLE_NAME", typeof(string));
-        table.Columns.Add("COLUMN_NAME", typeof(string));
+        table.Columns.Add(TableNameColumn, typeof(string));
+        table.Columns.Add(ColumnNameColumn, typeof(string));
         table.Columns.Add("REFERENCED_TABLE_NAME", typeof(string));
         table.Columns.Add("REFERENCED_COLUMN_NAME", typeof(string));
         table.Columns.Add("REFERENCED_CONSTRAINT_NAME", typeof(string));
@@ -735,8 +740,8 @@ public sealed class SharpCoreDBConnection : DbConnection
     {
         var table = new DataTable("CheckConstraints");
         table.Columns.Add("CONSTRAINT_NAME", typeof(string));
-        table.Columns.Add("TABLE_NAME", typeof(string));
-        table.Columns.Add("COLUMN_NAME", typeof(string));
+        table.Columns.Add(TableNameColumn, typeof(string));
+        table.Columns.Add(ColumnNameColumn, typeof(string));
         table.Columns.Add("CHECK_EXPRESSION", typeof(string));
         return table;
     }
@@ -773,7 +778,7 @@ public sealed class SharpCoreDBConnection : DbConnection
     private static DataTable CreateTableScriptsTable()
     {
         var table = new DataTable("TableScripts");
-        table.Columns.Add("TABLE_NAME", typeof(string));
+        table.Columns.Add(TableNameColumn, typeof(string));
         table.Columns.Add("CREATE_TABLE_SCRIPT", typeof(string));
         return table;
     }
@@ -808,7 +813,7 @@ public sealed class SharpCoreDBConnection : DbConnection
         table.Columns.Add("VIEW_NAME", typeof(string));
         table.Columns.Add("IS_MATERIALIZED", typeof(bool));
         table.Columns.Add("DEFINITION", typeof(string));
-        table.Columns.Add("COLUMNS", typeof(string));
+        table.Columns.Add(ColumnsCollectionName, typeof(string));
         return table;
     }
 

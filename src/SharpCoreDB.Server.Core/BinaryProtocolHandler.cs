@@ -52,6 +52,8 @@ public sealed class BinaryProtocolHandler(
     private const int ProtocolVersion3 = 196608; // 3.0
     private const int CancelRequestCode = 80877102;
     private const int SslRequestCode = 80877103;
+    private const string AnonymousUser = "anonymous";
+    private const string RollbackCommand = "ROLLBACK";
 
     // Prepared statement store: processId → { statementName → (sql, parameters) }
     private readonly ConcurrentDictionary<int, Dictionary<string, PreparedPortal>> _preparedStatements = new();
@@ -125,6 +127,8 @@ public sealed class BinaryProtocolHandler(
             // vanished mid-message, or the socket closed under an in-flight write — is not a server
             // fault. There is nobody left to answer, so report it without a stack trace and do not
             // count it as a failed request (session 60's finding (b)).
+            // The exception is deliberately not attached: a client abort is reported as a disconnect, not as an
+            // error, and BinaryProtocolDisconnectTests pins that no log entry carries a SocketException/IOException.
             _logger.LogInformation("Binary protocol client {ClientAddress} disconnected", clientAddress);
         }
         catch (Exception ex)
@@ -287,7 +291,7 @@ public sealed class BinaryProtocolHandler(
                 ProtocolVersion = protocolVersion,
                 Parameters = parameters,
                 Database = parameters.GetValueOrDefault("database", "master"),
-                User = parameters.GetValueOrDefault("user", "anonymous")
+                User = parameters.GetValueOrDefault("user", AnonymousUser)
             };
         }
 
@@ -415,6 +419,7 @@ public sealed class BinaryProtocolHandler(
             // authentication failure — the peer is gone, so log an information line without a stack
             // trace instead of the misleading "Authentication failed for user …" error.
             _logger.LogInformation(
+                ex,
                 "Binary protocol client for user '{User}' disconnected during startup",
                 startup.User);
             return null;
@@ -597,12 +602,12 @@ public sealed class BinaryProtocolHandler(
                 // A failed transaction is rolled back, and says so.
                 var failed = transaction.Failed;
                 _ = await transaction.EndAsync(commit: true, cancellationToken);
-                await writer.WriteCommandCompleteAsync(failed ? "ROLLBACK" : "COMMIT", cancellationToken);
+                await writer.WriteCommandCompleteAsync(failed ? RollbackCommand : "COMMIT", cancellationToken);
                 return true;
 
             case PgTransactionCommand.Rollback:
                 _ = await transaction.EndAsync(commit: false, cancellationToken);
-                await writer.WriteCommandCompleteAsync("ROLLBACK", cancellationToken);
+                await writer.WriteCommandCompleteAsync(RollbackCommand, cancellationToken);
                 return true;
 
             default:
@@ -736,7 +741,7 @@ public sealed class BinaryProtocolHandler(
                 statement,
                 session.DatabaseInstance.Database,
                 session.DatabaseInstance.Configuration.Name,
-                session.UserName ?? "anonymous",
+                session.UserName ?? AnonymousUser,
                 null,
                 out var catalog))
         {
@@ -883,7 +888,7 @@ public sealed class BinaryProtocolHandler(
         var parameterFormats = new short[Math.Max((int)formatCodeCount, 0)];
         for (var i = 0; i < parameterFormats.Length; i++)
         {
-            parameterFormats[i] = (short)ReadInt16(reader);
+            parameterFormats[i] = ReadInt16(reader);
         }
 
         var processId = session.SessionId.GetHashCode();
@@ -946,7 +951,7 @@ public sealed class BinaryProtocolHandler(
         var resultFormats = new short[resultFormatCodeCount];
         for (var i = 0; i < resultFormatCodeCount; i++)
         {
-            resultFormats[i] = (short)ReadInt16(reader);
+            resultFormats[i] = ReadInt16(reader);
         }
 
         if (portal is not null)
@@ -1051,7 +1056,7 @@ public sealed class BinaryProtocolHandler(
                 portal.Sql,
                 session.DatabaseInstance.Database,
                 session.DatabaseInstance.Configuration.Name,
-                session.UserName ?? "anonymous",
+                session.UserName ?? AnonymousUser,
                 portal.Parameters,
                 out var catalog))
         {
@@ -1201,7 +1206,7 @@ public sealed class BinaryProtocolHandler(
                 portal.Sql,
                 session.DatabaseInstance.Database,
                 session.DatabaseInstance.Configuration.Name,
-                session.UserName ?? "anonymous",
+                session.UserName ?? AnonymousUser,
                 portal.Parameters ?? UnboundParameters(portal.ParameterCount),
                 out var catalog))
         {
@@ -1757,9 +1762,9 @@ public sealed class BinaryProtocolHandler(
             return "COMMIT";
         }
 
-        if (sql.StartsWith("ROLLBACK", StringComparison.OrdinalIgnoreCase))
+        if (sql.StartsWith(RollbackCommand, StringComparison.OrdinalIgnoreCase))
         {
-            return "ROLLBACK";
+            return RollbackCommand;
         }
 
         if (sql.StartsWith("SET", StringComparison.OrdinalIgnoreCase))
@@ -1856,7 +1861,8 @@ public sealed class BinaryProtocolHandler(
 
         var sb = new StringBuilder(sql.Length);
 
-        for (int i = 0; i < sql.Length; i++)
+        int i = 0;
+        while (i < sql.Length)
         {
             char c = sql[i];
 
@@ -1874,7 +1880,7 @@ public sealed class BinaryProtocolHandler(
                 }
 
                 sb.Append(sql, i, closing - i + 1);
-                i = closing;
+                i = closing + 1;
                 continue;
             }
 
@@ -1891,13 +1897,12 @@ public sealed class BinaryProtocolHandler(
 
                 parameterCount = Math.Max(parameterCount, number);
 
-                i--;  // The for-loop increment will advance past the last digit.
                 sb.Append('?');
+                continue;
             }
-            else
-            {
-                sb.Append(c);
-            }
+
+            sb.Append(c);
+            i++;
         }
 
         return sb.ToString();

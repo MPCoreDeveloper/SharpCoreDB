@@ -84,12 +84,14 @@ public static class SessionDialectSelection
         }
 
         string[] tokens = options.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
-        for (int i = 0; i < tokens.Length; i++)
+        int i = 0;
+        while (i < tokens.Length)
         {
             string token = tokens[i].Trim();
             if (token is "-c" or "--command" && i + 1 < tokens.Length)
             {
-                token = tokens[++i];
+                i++;
+                token = tokens[i];
             }
 
             if (token.StartsWith("--dialect=", StringComparison.OrdinalIgnoreCase))
@@ -101,6 +103,8 @@ public static class SessionDialectSelection
             {
                 return Parse(token["dialect=".Length..]);
             }
+
+            i++;
         }
 
         return null;

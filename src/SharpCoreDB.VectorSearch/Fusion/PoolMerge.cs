@@ -130,14 +130,7 @@ public static class PoolMerge
         Func<Measure, double> value,
         bool descending)
     {
-        var ordered = new List<PoolCandidate>();
-        foreach (PoolCandidate candidate in candidates)
-        {
-            if (selector(candidate) is not null)
-            {
-                ordered.Add(candidate);
-            }
-        }
+        var ordered = candidates.Where(candidate => selector(candidate) is not null).ToList();
 
         ordered.Sort((a, b) =>
         {
@@ -161,14 +154,11 @@ public static class PoolMerge
         int limit,
         PoolMergeWeights weights)
     {
-        var poolIndex = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (PoolCandidate candidate in candidates)
-        {
-            if (!poolIndex.ContainsKey(candidate.Pool))
-            {
-                poolIndex[candidate.Pool] = poolIndex.Count;
-            }
-        }
+        var poolIndex = candidates
+            .Select(static candidate => candidate.Pool)
+            .Distinct(StringComparer.Ordinal)
+            .Select(static (pool, index) => (pool, index))
+            .ToDictionary(static pair => pair.Item1, static pair => pair.Item2, StringComparer.Ordinal);
 
         var entries = new List<(int Ordinal, int Rank, int Pool, double Score)>(candidates.Count);
         foreach (IGrouping<string, PoolCandidate> group in candidates.GroupBy(static c => c.Pool, StringComparer.Ordinal))

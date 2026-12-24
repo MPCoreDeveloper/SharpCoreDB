@@ -109,7 +109,7 @@ public sealed class FunctionalLinq2DbContext(SharpCoreDBDataConnection connectio
         {
             return !memberType.IsValueType || targetType != memberType
                 ? null
-                : throw new ArgumentException($"Key value for {memberName} cannot be null.", "keyValues");
+                : throw new ArgumentException($"Key value for {memberName} cannot be null.", nameof(value));
         }
 
         if (targetType.IsInstanceOfType(value))
@@ -128,7 +128,7 @@ public sealed class FunctionalLinq2DbContext(SharpCoreDBDataConnection connectio
         {
             throw new ArgumentException(
                 $"Key value '{value}' ({value.GetType().Name}) cannot be converted to {targetType.Name} for {memberName}.",
-                "keyValues",
+                nameof(value),
                 ex);
         }
     }

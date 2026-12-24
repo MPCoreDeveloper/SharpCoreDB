@@ -71,13 +71,23 @@ public sealed partial class SqlToStringVisitor
     /// <inheritdoc/>
     protected override string VisitFromCore(FromNode node)
     {
-        var from = node.WithSubquery is not null
-            ? $"({RenderWith(node.WithSubquery)})"
-            : node.CompoundSubquery is not null
-            ? $"({node.CompoundSubquery.Accept(this)})"
-            : node.Subquery is not null // ✅ C# 15: is not null pattern
-            ? $"({node.Subquery.Accept(this)})"
-            : _dialect.QuoteIdentifier(node.TableName);
+        string from;
+        if (node.WithSubquery is not null)
+        {
+            from = $"({RenderWith(node.WithSubquery)})";
+        }
+        else if (node.CompoundSubquery is not null)
+        {
+            from = $"({node.CompoundSubquery.Accept(this)})";
+        }
+        else if (node.Subquery is not null)
+        {
+            from = $"({node.Subquery.Accept(this)})";
+        }
+        else
+        {
+            from = _dialect.QuoteIdentifier(node.TableName);
+        }
 
         if (!string.IsNullOrEmpty(node.Alias))
             from += $" AS {_dialect.QuoteIdentifier(node.Alias)}";

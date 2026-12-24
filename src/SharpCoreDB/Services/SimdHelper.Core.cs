@@ -50,10 +50,23 @@ public static partial class SimdHelper
     /// ARM NEON is 128-bit like SSE2, so it answers 16 — up to 2.2.1 the property ignored <c>AdvSimd</c> and
     /// reported 4 on ARM, under-sizing any caller that allocated by it.
     /// </summary>
-    public static int GetOptimalVectorSizeBytes =>
-        IsVector512Supported ? 64 :
-        IsAvx2Supported ? 32 :
-        (IsSse2Supported || IsAdvSimdSupported) ? 16 : 4;
+    public static int GetOptimalVectorSizeBytes
+    {
+        get
+        {
+            if (IsVector512Supported)
+            {
+                return 64;
+            }
+
+            if (IsAvx2Supported)
+            {
+                return 32;
+            }
+
+            return (IsSse2Supported || IsAdvSimdSupported) ? 16 : 4;
+        }
+    }
 
     /// <summary>
     /// Gets a human-readable description of SIMD capabilities on this hardware.

@@ -21,7 +21,7 @@ using SharpCoreDB.VectorSearch.Artifacts;
 /// and volatile neighbor arrays. Writes (Insert/Remove) are serialized via <see cref="Lock"/>.
 /// </para>
 /// </summary>
-public sealed class HnswIndex : IVectorIndex, IVerifiableIndex, IVectorDiagnosable
+public sealed class HnswIndex : IVerifiableIndex, IVectorDiagnosable
 {
     /// <summary>Engine id recorded in an artifact manifest.</summary>
     public const string EngineId = "hnsw";

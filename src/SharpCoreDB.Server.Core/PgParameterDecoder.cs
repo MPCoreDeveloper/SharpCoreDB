@@ -27,6 +27,9 @@ internal static class PgParameterDecoder
 {
     private const long MicrosecondsPerTick = 10;
 
+    /// <summary>SQLSTATE for a binary parameter whose bytes are not a valid value of its type.</summary>
+    private const string InvalidBinaryRepresentation = "22P03";
+
     /// <summary>The PostgreSQL epoch, which binary dates and timestamps count from.</summary>
     private static readonly DateTime PostgresEpoch = new(2000, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
 
@@ -84,7 +87,7 @@ internal static class PgParameterDecoder
     /// <summary>The value, when it has the type's fixed binary length.</summary>
     private static ReadOnlySpan<byte> Fixed(ReadOnlySpan<byte> value, int length, int typeOid) => value.Length == length
         ? value
-        : throw new PgParameterException("22P03", $"a binary value of type {typeOid} must be {length} bytes, not {value.Length}");
+        : throw new PgParameterException(InvalidBinaryRepresentation, $"a binary value of type {typeOid} must be {length} bytes, not {value.Length}");
 
     private static DateTime DecodeTimestamp(ReadOnlySpan<byte> value, DateTimeKind kind)
     {
@@ -100,7 +103,7 @@ internal static class PgParameterDecoder
     {
         if (value.Length < 8)
         {
-            throw new PgParameterException("22P03", "a binary numeric is at least 8 bytes");
+            throw new PgParameterException(InvalidBinaryRepresentation, "a binary numeric is at least 8 bytes");
         }
 
         var digitCount = BinaryPrimitives.ReadInt16BigEndian(value);
@@ -109,17 +112,17 @@ internal static class PgParameterDecoder
         var scale = BinaryPrimitives.ReadInt16BigEndian(value[6..]);
         if (digitCount < 0 || value.Length != 8 + (digitCount * 2) || scale < 0)
         {
-            throw new PgParameterException("22P03", "a binary numeric's length does not match its digit count");
+            throw new PgParameterException(InvalidBinaryRepresentation, "a binary numeric's length does not match its digit count");
         }
 
         if (sign == 0xC000)
         {
-            throw new PgParameterException("22P03", "NaN is not a supported numeric value");
+            throw new PgParameterException(InvalidBinaryRepresentation, "NaN is not a supported numeric value");
         }
 
         if (sign is not (0x0000 or 0x4000))
         {
-            throw new PgParameterException("22P03", $"a binary numeric's sign {sign:X4} is not valid");
+            throw new PgParameterException(InvalidBinaryRepresentation, $"a binary numeric's sign {sign:X4} is not valid");
         }
 
         try

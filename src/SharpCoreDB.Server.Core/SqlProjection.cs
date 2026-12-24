@@ -435,23 +435,9 @@ public static class SqlProjection
         return SharpCoreDB.DataStructures.QualifiedName.Join(parts, parts.Count);
     }
 
-    private static bool IsSimpleIdentifier(string text)
-    {
-        if (text.Length == 0)
-        {
-            return false;
-        }
-
-        foreach (var c in text)
-        {
-            if (!char.IsLetterOrDigit(c) && c != '_' && c != '.' && c != '"' && c != '`' && c != '[' && c != ']')
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
+    private static bool IsSimpleIdentifier(string text) =>
+        text.Length > 0 && text.All(static c =>
+            char.IsLetterOrDigit(c) || c == '_' || c == '.' || c == '"' || c == '`' || c == '[' || c == ']');
 
     /// <summary>
     /// Resolves a column reference — <c>col</c> or <c>t.col</c> — against the FROM sources. An unqualified name found

@@ -103,15 +103,36 @@ public sealed class ServerServiceExtendedTests : IAsyncLifetime
         using var cts = new CancellationTokenSource();
         cts.Cancel();
 
-        // Slow operation so the cancellation is observed before the work completes.
-        var withTimeout = await Assert.ThrowsAsync<RpcException>(() =>
-            Core.DatabaseService.ExecuteWithTimeoutAsync(() => { Thread.Sleep(500); return 1; }, 1000, cts.Token));
-        Assert.Equal(StatusCode.Cancelled, withTimeout.StatusCode);
+        // Deterministic (no wall-clock race): the operation blocks until the test releases it, so the
+        // cancellation token is guaranteed to be observed before the work completes.
+        using (var withTimeoutGate = new ManualResetEventSlim(initialState: false))
+        {
+            try
+            {
+                var withTimeout = await Assert.ThrowsAsync<RpcException>(() =>
+                    Core.DatabaseService.ExecuteWithTimeoutAsync(() => { withTimeoutGate.Wait(); return 1; }, 1000, cts.Token));
+                Assert.Equal(StatusCode.Cancelled, withTimeout.StatusCode);
+            }
+            finally
+            {
+                withTimeoutGate.Set();
+            }
+        }
 
         // The no-timeout branch must also honour the cancellation token.
-        var withoutTimeout = await Assert.ThrowsAsync<RpcException>(() =>
-            Core.DatabaseService.ExecuteWithTimeoutAsync(() => { Thread.Sleep(500); return 1; }, 0, cts.Token));
-        Assert.Equal(StatusCode.Cancelled, withoutTimeout.StatusCode);
+        using (var withoutTimeoutGate = new ManualResetEventSlim(initialState: false))
+        {
+            try
+            {
+                var withoutTimeout = await Assert.ThrowsAsync<RpcException>(() =>
+                    Core.DatabaseService.ExecuteWithTimeoutAsync(() => { withoutTimeoutGate.Wait(); return 1; }, 0, cts.Token));
+                Assert.Equal(StatusCode.Cancelled, withoutTimeout.StatusCode);
+            }
+            finally
+            {
+                withoutTimeoutGate.Set();
+            }
+        }
     }
 
     private static void AssertUnimplemented(Action call)

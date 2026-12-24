@@ -215,15 +215,15 @@ public partial class Storage
 
         if (this.recordReadCaches.TryGetValue(path, out var cache))
         {
-            int pageSize = this.pageSize;
-            if (pageSize <= 0 || endOffsetExclusive <= startOffset)
+            int pageSizeBytes = this.pageSize;
+            if (pageSizeBytes <= 0 || endOffsetExclusive <= startOffset)
             {
                 cache.Invalidate();
                 return;
             }
 
-            long startPage = startOffset / pageSize;
-            long endPage = (endOffsetExclusive - 1) / pageSize;
+            long startPage = startOffset / pageSizeBytes;
+            long endPage = (endOffsetExclusive - 1) / pageSizeBytes;
             cache.InvalidateRange(startPage, endPage);
         }
     }
@@ -261,14 +261,14 @@ public partial class Storage
             return;
         }
 
-        foreach (var entry in this.recordReadCaches)
+        foreach (var cache in this.recordReadCaches.Values)
         {
-            foreach (var page in entry.Value.Pages)
+            foreach (var page in cache.Pages)
             {
                 System.Buffers.ArrayPool<byte>.Shared.Return(page.Value.Buffer, clearArray: true);
             }
 
-            entry.Value.Pages.Clear();
+            cache.Pages.Clear();
         }
 
         this.recordReadCaches.Clear();
@@ -292,23 +292,21 @@ public partial class Storage
     {
         result = null;
 
-        int pageSize = this.pageSize;
-        if (pageSize <= 0 || offset < 0)
+        int pageSizeBytes = this.pageSize;
+        if (pageSizeBytes <= 0 || offset < 0)
         {
             return false;
         }
 
         var cache = this.recordReadCaches.GetOrAdd(path, static _ => new ReadCacheForPath());
         long generation = cache.Generation;
-        long pageIndex = offset / pageSize;
-        int inPage = (int)(offset - (pageIndex * pageSize));
+        long pageIndex = offset / pageSizeBytes;
+        int inPage = (int)(offset - (pageIndex * pageSizeBytes));
 
-        if (!cache.Pages.TryGetValue(pageIndex, out var page) || cache.IsStale(pageIndex, page.Generation))
+        if ((!cache.Pages.TryGetValue(pageIndex, out var page) || cache.IsStale(pageIndex, page.Generation)) &&
+            !this.TryLoadRecordPage(cache, path, pageIndex, generation, out page))
         {
-            if (!this.TryLoadRecordPage(cache, path, pageIndex, generation, out page))
-            {
-                return false;
-            }
+            return false;
         }
 
         var buffer = page.Buffer;
@@ -370,16 +368,16 @@ public partial class Storage
         ReadCacheForPath cache, string path, long pageIndex, long generation, out CachedRecordPage page)
     {
         page = default;
-        int pageSize = this.pageSize;
-        long pageStart = pageIndex * pageSize;
+        int pageSizeBytes = this.pageSize;
+        long pageStart = pageIndex * pageSizeBytes;
         // Rented, not allocated: the buffer belongs to the cache until CloseReadHandles returns it to the
         // shared pool, so a process that opens and closes databases reuses the same page buffers instead of
         // promoting a fresh 4 KiB array per page into the older generations every time.
-        var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(pageSize);
+        var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(pageSizeBytes);
         int read;
         try
         {
-            read = RandomAccess.Read(GetOrOpenReadHandle(path), buffer.AsSpan(0, pageSize), pageStart);
+            read = RandomAccess.Read(GetOrOpenReadHandle(path), buffer.AsSpan(0, pageSizeBytes), pageStart);
         }
         catch
         {
@@ -387,7 +385,7 @@ public partial class Storage
             _readHandleCache.TryRemove(path, out _);
             try
             {
-                read = RandomAccess.Read(GetOrOpenReadHandle(path), buffer.AsSpan(0, pageSize), pageStart);
+                read = RandomAccess.Read(GetOrOpenReadHandle(path), buffer.AsSpan(0, pageSizeBytes), pageStart);
             }
             catch
             {

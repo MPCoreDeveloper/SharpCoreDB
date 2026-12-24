@@ -63,9 +63,9 @@ public partial class Storage
             }
 
             var uniformTombstones = new Dictionary<(string Path, int SlotSize), List<long>>();
-            foreach (var (key, list) in bufferedUniformTombstones)
+            foreach (var (tombstoneKey, list) in bufferedUniformTombstones)
             {
-                uniformTombstones[key] = new List<long>(list);
+                uniformTombstones[tombstoneKey] = new List<long>(list);
             }
 
             return new TransactionSavepointState
@@ -117,9 +117,9 @@ public partial class Storage
             }
 
             bufferedUniformTombstones.Clear();
-            foreach (var (key, list) in state.UniformTombstones)
+            foreach (var (tombstoneKey, list) in state.UniformTombstones)
             {
-                bufferedUniformTombstones[key] = new List<long>(list);
+                bufferedUniformTombstones[tombstoneKey] = new List<long>(list);
             }
 
             bufferedFileBaseLengths.Clear();

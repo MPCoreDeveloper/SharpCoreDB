@@ -487,7 +487,7 @@ public sealed class DatabaseInstance(
         var serviceProvider = services.BuildServiceProvider();
 
         SharpCoreDB.Services.DialectProfile.EnsureImplemented(_config.Dialect);
-        var config = new DatabaseConfig
+        var databaseConfig = new DatabaseConfig
         {
             SqlDialect = _config.Dialect,
             SqliteRowIdMode = _config.SqliteRowIdMode,
@@ -509,12 +509,12 @@ public sealed class DatabaseInstance(
             _logger.LogInformation(
                 "Provisioning read-only database '{Name}' once, because it does not exist yet", _nameForLog);
 
-            await BuildDatabase(serviceProvider, config, masterPassword, isReadOnly: false)
+            await BuildDatabase(serviceProvider, databaseConfig, masterPassword, isReadOnly: false)
                 .DisposeAsync()
                 .ConfigureAwait(false);
         }
 
-        _database = BuildDatabase(serviceProvider, config, masterPassword, isReadOnly: _config.IsReadOnly);
+        _database = BuildDatabase(serviceProvider, databaseConfig, masterPassword, isReadOnly: _config.IsReadOnly);
 
         // Issue #612: warn only on a genuine misconfiguration — a `.scdb` path configured with the Directory mode,
         // which hosts it as a directory anyway. With SingleFile mode the path is a real single file, so no warning.

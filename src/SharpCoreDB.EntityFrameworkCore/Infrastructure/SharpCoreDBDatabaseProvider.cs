@@ -16,6 +16,8 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
 {
     private readonly IRelationalConnection _connection;
 
+    private const string DmlProviderLogPath = @"D:\ef_dml_provider.log";
+
     public SharpCoreDBDatabaseProvider(
         DatabaseDependencies databaseDependencies,
         RelationalDatabaseDependencies relationalDatabaseDependencies,
@@ -137,7 +139,7 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
             // DEBUG: Log INSERT SQL
             try
             {
-                SharpCoreDBDebugLog.TryAppend("D:\\ef_dml_provider.log",
+                SharpCoreDBDebugLog.TryAppend(DmlProviderLogPath,
                     $"[{DateTime.Now:HH:mm:ss.fff}] INSERT: {sql}\n");
             }
             catch { /* Intentionally empty */ }
@@ -197,7 +199,7 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
             // DEBUG: Log UPDATE SQL
             try
             {
-                SharpCoreDBDebugLog.TryAppend("D:\\ef_dml_provider.log",
+                SharpCoreDBDebugLog.TryAppend(DmlProviderLogPath,
                     $"[{DateTime.Now:HH:mm:ss.fff}] UPDATE: {sql}\n");
             }
             catch { /* Intentionally empty */ }
@@ -225,7 +227,7 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
             // DEBUG: Log DELETE SQL
             try
             {
-                SharpCoreDBDebugLog.TryAppend("D:\\ef_dml_provider.log",
+                SharpCoreDBDebugLog.TryAppend(DmlProviderLogPath,
                     $"[{DateTime.Now:HH:mm:ss.fff}] DELETE: {sql}\n");
             }
             catch { /* Intentionally empty */ }

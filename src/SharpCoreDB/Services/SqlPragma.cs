@@ -36,12 +36,9 @@ internal static class SqlPragma
             return string.Empty;
         }
 
-        if (value is "?" or "$1" && parameters is not null)
+        if ((value is "?" or "$1") && parameters is not null && parameters.Count == 1)
         {
-            if (parameters.Count == 1)
-            {
-                return parameters.Values.FirstOrDefault()?.ToString() ?? string.Empty;
-            }
+            return parameters.Values.FirstOrDefault()?.ToString() ?? string.Empty;
         }
 
         if (value.StartsWith('$') && int.TryParse(value[1..], System.Globalization.NumberStyles.None,
@@ -271,7 +268,7 @@ internal static class SqlPragma
 
             var sql = SqliteSchemaText.Normalize(definition.Sql) ?? definition.Sql;
             bool partial = sql is not null && sql.Contains(" WHERE ", StringComparison.OrdinalIgnoreCase);
-            indexes.Add(new SchemaIndex(name, definition.Columns!, definition.IsUnique, "c", partial, sql));
+            indexes.Add(new SchemaIndex(name, definition.Columns, definition.IsUnique, "c", partial, sql));
         }
 
         return indexes;
@@ -396,13 +393,10 @@ internal static class SqlPragma
             return true;
         }
 
-        foreach (var pair in tables)
+        foreach (var pair in tables.Where(pair => string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase)))
         {
-            if (string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase))
-            {
-                table = pair.Value;
-                return true;
-            }
+            table = pair.Value;
+            return true;
         }
 
         table = null!;

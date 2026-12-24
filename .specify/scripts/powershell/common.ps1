@@ -143,6 +143,7 @@ function Save-FeatureJson {
             }
         } catch {
             # File is corrupt or unreadable - overwrite it
+            Write-Verbose "Feature file is corrupt or unreadable; overwriting: $fjPath"
         }
     }
 

@@ -28,6 +28,24 @@ public partial class SqlParser
     /// <summary>The <c>USING</c> join keyword.</summary>
     private const string UsingKeyword = "USING";
 
+    private const string UpdateKeyword = "UPDATE";
+    private const string DeleteKeyword = "DELETE";
+    private const string SelectKeyword = "SELECT";
+    private const string RightKeyword = "RIGHT";
+    private const string InnerKeyword = "INNER";
+    private const string CrossKeyword = "CROSS";
+    private const string DistinctKeyword = "DISTINCT";
+    private const string HavingKeyword = "HAVING";
+    private const string GroupKeyword = "GROUP";
+    private const string WhereKeyword = "WHERE";
+    private const string OrderKeyword = "ORDER";
+    private const string IsTrueKeyword = "IS TRUE";
+    private const string IsNotTrueKeyword = "IS NOT TRUE";
+    private const string IsFalseKeyword = "IS FALSE";
+    private const string IsNotFalseKeyword = "IS NOT FALSE";
+    private const string IsUnknownKeyword = "IS UNKNOWN";
+    private const string IsNotUnknownKeyword = "IS NOT UNKNOWN";
+
     // The WHERE clause is OPTIONAL, as for DELETE: SQLite's `UPDATE t SET n = 0` changes every row, and this regex
     // required a WHERE, so the statement threw "Invalid UPDATE syntax". The SET list and the WHERE clause are split by
     // SplitUpdateSetAndWhere, at the first WHERE outside a quoted literal or parentheses — the regex split at the first
@@ -175,10 +193,10 @@ public partial class SqlParser
 
         if (parsed is WithNode { OuterQuery: InsertNode or UpdateNode or DeleteNode } withDml)
         {
-            int dmlStart = FirstTopLevelKeyword(sql, withDml.OuterQuery.Position, "INSERT", "UPDATE", "DELETE");
+            int dmlStart = FirstTopLevelKeyword(sql, withDml.OuterQuery.Position, "INSERT", UpdateKeyword, DeleteKeyword);
             if (dmlStart < 0)
             {
-                throw parseError ?? new SqlSyntaxException(
+                throw new SqlSyntaxException(
                     $"Cannot parse SQL statement: expected the statement after WITH: {sql}", sql);
             }
 
@@ -198,7 +216,7 @@ public partial class SqlParser
         // An INSERT, UPDATE or DELETE after the WITH clause whose full statement the parser could not read (an INSERT
         // whose source is itself a WITH, for one): the CTE prefix is parsed on its own and the DML runs through its usual
         // handler with the CTEs in the executor's scope.
-        int dmlKeyword = FirstTopLevelKeyword(sql, 0, "INSERT", "UPDATE", "DELETE");
+        int dmlKeyword = FirstTopLevelKeyword(sql, 0, "INSERT", UpdateKeyword, DeleteKeyword);
         if (dmlKeyword < 0 ||
             ParseStrictWithEnhancedParser(sql[..dmlKeyword].TrimEnd() + " SELECT 1") is not WithNode withPrefix)
         {
@@ -243,11 +261,11 @@ public partial class SqlParser
         {
             ExecuteInsert(dmlSql, wal, executor);
         }
-        else if (first.Equals("UPDATE", StringComparison.OrdinalIgnoreCase))
+        else if (first.Equals(UpdateKeyword, StringComparison.OrdinalIgnoreCase))
         {
             ExecuteUpdate(dmlSql, wal, executor);
         }
-        else if (first.Equals("DELETE", StringComparison.OrdinalIgnoreCase))
+        else if (first.Equals(DeleteKeyword, StringComparison.OrdinalIgnoreCase))
         {
             ExecuteDelete(dmlSql, wal, executor);
         }
@@ -348,13 +366,13 @@ public partial class SqlParser
             return;
         }
 
-        if (first.Equals("UPDATE", StringComparison.OrdinalIgnoreCase))
+        if (first.Equals(UpdateKeyword, StringComparison.OrdinalIgnoreCase))
         {
             ExecuteUpdate(sql, wal);
             return;
         }
 
-        if (first.Equals("DELETE", StringComparison.OrdinalIgnoreCase))
+        if (first.Equals(DeleteKeyword, StringComparison.OrdinalIgnoreCase))
         {
             ExecuteDelete(sql, wal);
             return;
@@ -403,11 +421,11 @@ public partial class SqlParser
                 ExecuteInsert(sql, wal);
                 break;
 
-            case ("UPDATE", _):
+            case (UpdateKeyword, _):
                 ExecuteUpdate(sql, wal);
                 break;
 
-            case ("DELETE", _):
+            case (DeleteKeyword, _):
                 ExecuteDelete(sql, wal);
                 break;
 
@@ -1333,8 +1351,8 @@ public partial class SqlParser
     private static int FindMatchingCloseParen(string str, int openParenIdx)
     {
         int depth = 0;
-
-        for (int i = openParenIdx; i < str.Length; i++)
+        int i = openParenIdx;
+        while (i < str.Length)
         {
             char c = str[i];
 
@@ -1347,7 +1365,7 @@ public partial class SqlParser
                     return -1; // unterminated literal — the tuple cannot be closed
                 }
 
-                i = closing;
+                i = closing + 1;
                 continue;
             }
 
@@ -1364,6 +1382,8 @@ public partial class SqlParser
                     return i;
                 }
             }
+
+            i++;
         }
 
         return -1; // Unmatched
@@ -1484,7 +1504,7 @@ public partial class SqlParser
     /// </summary>
     private void ExecuteExplain(string[] parts)
     {
-        if (parts.Length < 2 || !string.Equals(parts[1], "SELECT", StringComparison.OrdinalIgnoreCase))
+        if (parts.Length < 2 || !string.Equals(parts[1], SelectKeyword, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("EXPLAIN only supports SELECT queries");
 
         var selectParts = parts.Skip(1).ToArray();
@@ -1606,10 +1626,10 @@ public partial class SqlParser
                 part.StartsWith("STRING_AGG", StringComparison.OrdinalIgnoreCase) ||
                 part.Equals("JOIN", StringComparison.OrdinalIgnoreCase) ||
                 part.Equals("LEFT", StringComparison.OrdinalIgnoreCase) ||
-                part.Equals("RIGHT", StringComparison.OrdinalIgnoreCase) ||
-                part.Equals("INNER", StringComparison.OrdinalIgnoreCase) ||
+                part.Equals(RightKeyword, StringComparison.OrdinalIgnoreCase) ||
+                part.Equals(InnerKeyword, StringComparison.OrdinalIgnoreCase) ||
                 part.Equals("FULL", StringComparison.OrdinalIgnoreCase) ||
-                part.Equals("CROSS", StringComparison.OrdinalIgnoreCase)))
+                part.Equals(CrossKeyword, StringComparison.OrdinalIgnoreCase)))
         {
             return false;
         }
@@ -1815,10 +1835,10 @@ public partial class SqlParser
         var hasJoin = parts.Any(p =>
             p.Equals("JOIN", StringComparison.OrdinalIgnoreCase) ||
             p.Equals("LEFT", StringComparison.OrdinalIgnoreCase) ||
-            p.Equals("RIGHT", StringComparison.OrdinalIgnoreCase) ||
-            p.Equals("INNER", StringComparison.OrdinalIgnoreCase) ||
+            p.Equals(RightKeyword, StringComparison.OrdinalIgnoreCase) ||
+            p.Equals(InnerKeyword, StringComparison.OrdinalIgnoreCase) ||
             p.Equals("FULL", StringComparison.OrdinalIgnoreCase) ||
-            p.Equals("CROSS", StringComparison.OrdinalIgnoreCase));
+            p.Equals(CrossKeyword, StringComparison.OrdinalIgnoreCase));
 
         // A comma join (`FROM a, b`) is a join without a condition. It carries no JOIN word for the check above, so the
         // legacy single-table path read only the first table and silently answered its rows.
@@ -1828,7 +1848,7 @@ public partial class SqlParser
         // join executor has no aggregation: SELECT COUNT(*) FROM a JOIN b ON ... answered one NULL per joined row, and
         // GROUP BY and HAVING were ignored.
         bool hasJoinAggregation = hasJoin &&
-            (IndexOfKeyword(parts, "GROUP") >= 0 || IndexOfKeyword(parts, "HAVING") >= 0 || HasAggregateCall(sql));
+            (IndexOfKeyword(parts, GroupKeyword) >= 0 || IndexOfKeyword(parts, HavingKeyword) >= 0 || HasAggregateCall(sql));
 
         // total() is an aggregate only the AST path knows: the legacy aggregate path reads five names, so a select list
         // holding total(x) came back as the scanned rows. Without a FROM there is no table for that path to read.
@@ -1955,7 +1975,7 @@ public partial class SqlParser
         // The COUNT(*) shortcut counts the whole table: with GROUP BY (or HAVING) it answered one total where SQLite
         // answers one count per group.
         if (IsSingleCountStarProjection(selectClause) &&
-            IndexOfKeyword(parts, "GROUP") < 0 && IndexOfKeyword(parts, "HAVING") < 0)
+            IndexOfKeyword(parts, GroupKeyword) < 0 && IndexOfKeyword(parts, HavingKeyword) < 0)
             return ExecuteCountStar(selectClause, parts);
         else if (selectCode.Contains("COUNT(", StringComparison.OrdinalIgnoreCase) ||
                  selectCode.Contains("SUM(", StringComparison.OrdinalIgnoreCase) ||
@@ -2207,12 +2227,12 @@ public partial class SqlParser
         rows = [];
 
         var text = sql.AsSpan().TrimStart();
-        if (!text.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase))
+        if (!text.StartsWith(SelectKeyword, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
-        var rest = text["SELECT".Length..].TrimStart();
+        var rest = text[SelectKeyword.Length..].TrimStart();
 
         bool negated = false;
         if (rest.StartsWith("NOT", StringComparison.OrdinalIgnoreCase) &&
@@ -2313,9 +2333,9 @@ public partial class SqlParser
         }
 
         var clause = selectClause.Trim();
-        if (clause.StartsWith("DISTINCT", StringComparison.OrdinalIgnoreCase))
+        if (clause.StartsWith(DistinctKeyword, StringComparison.OrdinalIgnoreCase))
         {
-            clause = clause["DISTINCT".Length..].Trim();
+            clause = clause[DistinctKeyword.Length..].Trim();
         }
 
         // SELECT * is the whole row already — skip the split and the per-item expression scan
@@ -3276,15 +3296,15 @@ public partial class SqlParser
         // search found them inside a literal, so WHERE b.v = 'ORDER' ended the WHERE at the quote and matched no row,
         // WHERE b.v = 'LIMIT 1' failed with "Invalid LIMIT clause", and ON ... = 'LIMIT 1' cut the ON clause short. A
         // subquery's own ORDER BY or LIMIT is inside parentheses, so it no longer ends the outer clause either.
-        var wherePos = IndexOfTopLevelKeyword(sql, "WHERE", 0);
-        var orderPos = IndexOfTopLevelKeyword(sql, "ORDER", 0);
+        var wherePos = IndexOfTopLevelKeyword(sql, WhereKeyword, 0);
+        var orderPos = IndexOfTopLevelKeyword(sql, OrderKeyword, 0);
         var limitPos = IndexOfTopLevelKeyword(sql, SqlConstants.LIMIT, 0);
 
         // 1. Parse the FROM clause: its first table and every join — `JOIN … ON`, `JOIN … USING (…)`,
         // `NATURAL [LEFT/RIGHT/FULL] JOIN`, comma joins `FROM a, b` and bare/CROSS joins without a condition — up to
         // the first clause that follows them. A regex read the joins before, so NATURAL was taken for the first
         // table's alias (a cross join), USING did not match at all, and a comma join was never seen.
-        var joinsEnd = FirstTopLevelKeyword(sql, 0, "WHERE", "GROUP", "HAVING", "ORDER", SqlConstants.LIMIT);
+        var joinsEnd = FirstTopLevelKeyword(sql, 0, WhereKeyword, GroupKeyword, HavingKeyword, OrderKeyword, SqlConstants.LIMIT);
         var (firstSource, joinSources) = ParseLegacyFromSources(
             sql, fromPos + SqlConstants.FROM.Length, joinsEnd >= 0 ? joinsEnd : sql.Length);
 
@@ -3383,7 +3403,7 @@ public partial class SqlParser
         // WHERE a.id > 1 GROUP BY a.id reached the evaluator with its GROUP BY attached.
         if (wherePos >= 0)
         {
-            var end = FirstTopLevelKeyword(sql, wherePos + 5, "GROUP", "HAVING", "ORDER", SqlConstants.LIMIT);
+            var end = FirstTopLevelKeyword(sql, wherePos + 5, GroupKeyword, HavingKeyword, OrderKeyword, SqlConstants.LIMIT);
             if (end < 0)
                 end = sql.Length;
             var whereClause = sql.Substring(wherePos + 5, end - wherePos - 5).Trim();
@@ -3473,7 +3493,7 @@ public partial class SqlParser
         // was ignored and LIMIT 0 returned every row.
         if (limitPos >= 0)
         {
-            string[] limitParts = ["SELECT", .. sql[limitPos..].Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries)];
+            string[] limitParts = [SelectKeyword, .. sql[limitPos..].Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries)];
             var (joinLimit, joinOffset) = ParseLimitClause(limitParts, 1);
             if (joinOffset is > 0)
                 currentRows = [.. currentRows.Skip(joinOffset.Value)];
@@ -3648,10 +3668,10 @@ public partial class SqlParser
     private static LegacyJoinKind? LegacyJoinKindOf(string word) => word.ToUpperInvariant() switch
     {
         "LEFT" => LegacyJoinKind.Left,
-        "RIGHT" => LegacyJoinKind.Right,
+        RightKeyword => LegacyJoinKind.Right,
         "FULL" => LegacyJoinKind.Full,
-        "INNER" => LegacyJoinKind.Inner,
-        "CROSS" => LegacyJoinKind.Cross,
+        InnerKeyword => LegacyJoinKind.Inner,
+        CrossKeyword => LegacyJoinKind.Cross,
         _ => null,
     };
 
@@ -4069,7 +4089,7 @@ public partial class SqlParser
 
         int start = from + SqlConstants.FROM.Length;
         int end = FirstTopLevelKeyword(
-            sql, start, "WHERE", "GROUP", "HAVING", "ORDER", SqlConstants.LIMIT, SqlConstants.OFFSET, "UNION", "INTERSECT", "EXCEPT");
+            sql, start, WhereKeyword, GroupKeyword, HavingKeyword, OrderKeyword, SqlConstants.LIMIT, SqlConstants.OFFSET, "UNION", "INTERSECT", "EXCEPT");
         if (end < 0)
         {
             end = sql.Length;
@@ -4118,9 +4138,9 @@ public partial class SqlParser
     /// </summary>
     private static readonly FrozenSet<string> JoinClauseKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        "SELECT", "FROM", "WHERE", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "OUTER", "ON", "AS",
+        SelectKeyword, "FROM", WhereKeyword, "JOIN", InnerKeyword, "LEFT", RightKeyword, "FULL", CrossKeyword, "OUTER", "ON", "AS",
         NaturalKeyword, UsingKeyword,
-        "AND", "OR", "NOT", "ORDER", "BY", "GROUP", "HAVING", "LIMIT", SqlConstants.OFFSET, "UNION", "DISTINCT",
+        "AND", "OR", "NOT", OrderKeyword, "BY", GroupKeyword, HavingKeyword, "LIMIT", SqlConstants.OFFSET, "UNION", DistinctKeyword,
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -4232,7 +4252,7 @@ public partial class SqlParser
 
     /// <summary>Whether a select list starts with the word DISTINCT.</summary>
     internal static bool StartsWithDistinct(string selectClause) =>
-        selectClause.Length > 8 && selectClause.StartsWith("DISTINCT", StringComparison.OrdinalIgnoreCase) && char.IsWhiteSpace(selectClause[8]);
+        selectClause.Length > 8 && selectClause.StartsWith(DistinctKeyword, StringComparison.OrdinalIgnoreCase) && char.IsWhiteSpace(selectClause[8]);
 
     /// <summary>A key equal for two projected rows that SELECT DISTINCT counts as the same: NULLs equal, 1 and '1' not.</summary>
     internal static string DistinctRowKey(Dictionary<string, object> row) =>
@@ -4405,15 +4425,7 @@ public partial class SqlParser
             return false;
         }
 
-        foreach (var c in text)
-        {
-            if (!char.IsLetterOrDigit(c) && c is not ('_' or '.' or '"' or '`' or '[' or ']'))
-            {
-                return false;
-            }
-        }
-
-        return true;
+        return text.All(c => char.IsLetterOrDigit(c) || c is ('_' or '.' or '"' or '`' or '[' or ']'));
     }
 
     /// <summary>
@@ -4631,18 +4643,18 @@ public partial class SqlParser
 
     private static bool IsJoinKeyword(string word) =>
         word.Equals("LEFT", StringComparison.OrdinalIgnoreCase) ||
-        word.Equals("RIGHT", StringComparison.OrdinalIgnoreCase) ||
-        word.Equals("INNER", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals(RightKeyword, StringComparison.OrdinalIgnoreCase) ||
+        word.Equals(InnerKeyword, StringComparison.OrdinalIgnoreCase) ||
         word.Equals("FULL", StringComparison.OrdinalIgnoreCase) ||
-        word.Equals("CROSS", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals(CrossKeyword, StringComparison.OrdinalIgnoreCase) ||
         word.Equals("JOIN", StringComparison.OrdinalIgnoreCase) ||
         word.Equals(NaturalKeyword, StringComparison.OrdinalIgnoreCase) ||
         word.Equals(UsingKeyword, StringComparison.OrdinalIgnoreCase) ||
         word.Equals("ON", StringComparison.OrdinalIgnoreCase) ||
-        word.Equals("WHERE", StringComparison.OrdinalIgnoreCase) ||
-        word.Equals("GROUP", StringComparison.OrdinalIgnoreCase) ||
-        word.Equals("HAVING", StringComparison.OrdinalIgnoreCase) ||
-        word.Equals("ORDER", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals(WhereKeyword, StringComparison.OrdinalIgnoreCase) ||
+        word.Equals(GroupKeyword, StringComparison.OrdinalIgnoreCase) ||
+        word.Equals(HavingKeyword, StringComparison.OrdinalIgnoreCase) ||
+        word.Equals(OrderKeyword, StringComparison.OrdinalIgnoreCase) ||
         word.Equals("LIMIT", StringComparison.OrdinalIgnoreCase) ||
         word.Equals(SqlConstants.OFFSET, StringComparison.OrdinalIgnoreCase);
 
@@ -4929,25 +4941,29 @@ public partial class SqlParser
     private static (string SetList, string Where) SplitUpdateSetAndWhere(string text)
     {
         int depth = 0;
-        for (int i = 0; i < text.Length; i++)
+        int i = 0;
+        while (i < text.Length)
         {
             char c = text[i];
             if (c is '\'' or '"' or '`' or '[')
             {
                 char close = c == '[' ? ']' : c;
-                for (i++; i < text.Length; i++)
+                i++;
+                while (i < text.Length)
                 {
                     if (text[i] != close)
                     {
+                        i++;
                         continue;
                     }
 
                     if (close != ']' && i + 1 < text.Length && text[i + 1] == close)
                     {
-                        i++; // a doubled quote is one quote of data
+                        i += 2; // a doubled quote is one quote of data
                         continue;
                     }
 
+                    i++;
                     break;
                 }
 
@@ -4963,11 +4979,13 @@ public partial class SqlParser
                 depth--;
             }
             else if (depth == 0 && (c is 'W' or 'w') && i > 0 && char.IsWhiteSpace(text[i - 1]) &&
-                     string.Compare(text, i, "WHERE", 0, 5, StringComparison.OrdinalIgnoreCase) == 0 &&
+                     string.Compare(text, i, WhereKeyword, 0, 5, StringComparison.OrdinalIgnoreCase) == 0 &&
                      (i + 5 == text.Length || char.IsWhiteSpace(text[i + 5]) || text[i + 5] == '('))
             {
                 return (text[..i].Trim(), text[(i + 5)..].Trim());
             }
+
+            i++;
         }
 
         return (text.Trim(), string.Empty);
@@ -5104,7 +5122,7 @@ public partial class SqlParser
         string? whereClause = null;
         if (whereIdx > 0)
         {
-            whereClause = string.Join(" ", parts, whereIdx + 1, ClauseEnd(parts, whereIdx, "GROUP", "HAVING", SqlConstants.ORDER, SqlConstants.LIMIT) - whereIdx - 1);
+            whereClause = string.Join(" ", parts, whereIdx + 1, ClauseEnd(parts, whereIdx, GroupKeyword, HavingKeyword, SqlConstants.ORDER, SqlConstants.LIMIT) - whereIdx - 1);
         }
 
         var table = tables[tableName];
@@ -5136,11 +5154,11 @@ public partial class SqlParser
 
         // GROUP BY: a list of expressions, positions or select-list aliases. It used to read the single token after BY, so
         // GROUP BY id % 2 grouped by id, and a NULL key became the text "NULL".
-        var groupIdx = IndexOfKeyword(parts, "GROUP");
+        var groupIdx = IndexOfKeyword(parts, GroupKeyword);
         List<(Func<Dictionary<string, object>, object?> Value, CollationType Collation)>? groupKeys = null;
         if (groupIdx > 0 && groupIdx + 1 < parts.Length && parts[groupIdx + 1].Equals(SqlConstants.BY, StringComparison.OrdinalIgnoreCase))
         {
-            var groupText = string.Join(" ", parts, groupIdx + 2, ClauseEnd(parts, groupIdx, "HAVING", SqlConstants.ORDER, SqlConstants.LIMIT) - groupIdx - 2);
+            var groupText = string.Join(" ", parts, groupIdx + 2, ClauseEnd(parts, groupIdx, HavingKeyword, SqlConstants.ORDER, SqlConstants.LIMIT) - groupIdx - 2);
             groupKeys = [.. SqlInPredicate.SplitTopLevelComma(groupText).Select(term => GroupKey(term.Trim(), items, table))];
         }
 
@@ -5194,9 +5212,18 @@ public partial class SqlParser
             foreach (var term in SqlInPredicate.SplitTopLevelComma(orderText))
             {
                 var (key, descending) = AggregateOrderKey(term.Trim(), items);
-                ordered = ordered is null
-                    ? descending ? grouped.OrderByDescending(key, AggregateValues.Comparer) : grouped.OrderBy(key, AggregateValues.Comparer)
-                    : descending ? ordered.ThenByDescending(key, AggregateValues.Comparer) : ordered.ThenBy(key, AggregateValues.Comparer);
+                if (ordered is null)
+                {
+                    ordered = descending
+                        ? grouped.OrderByDescending(key, AggregateValues.Comparer)
+                        : grouped.OrderBy(key, AggregateValues.Comparer);
+                }
+                else
+                {
+                    ordered = descending
+                        ? ordered.ThenByDescending(key, AggregateValues.Comparer)
+                        : ordered.ThenBy(key, AggregateValues.Comparer);
+                }
             }
 
             if (ordered is not null)
@@ -5227,11 +5254,8 @@ public partial class SqlParser
     {
         for (var i = start + 1; i < parts.Length; i++)
         {
-            foreach (var keyword in keywords)
-            {
-                if (parts[i].Equals(keyword, StringComparison.OrdinalIgnoreCase))
-                    return i;
-            }
+            if (keywords.Any(keyword => parts[i].Equals(keyword, StringComparison.OrdinalIgnoreCase)))
+                return i;
         }
 
         return parts.Length;
@@ -5358,13 +5382,13 @@ public partial class SqlParser
     /// their paths.
     /// </summary>
     private static bool GroupsWithoutAggregateItems(string[] parts, int fromIdx, string selectCode) =>
-        (IndexOfKeyword(parts, "GROUP") > fromIdx || IndexOfKeyword(parts, "HAVING") > fromIdx) &&
+        (IndexOfKeyword(parts, GroupKeyword) > fromIdx || IndexOfKeyword(parts, HavingKeyword) > fromIdx) &&
         fromIdx + 1 < parts.Length && !parts[fromIdx + 1].StartsWith('(') &&
         !SqlInPredicate.SplitTopLevelComma(selectCode).Exists(static item => item.Trim().EndsWith(".*", StringComparison.Ordinal));
 
     private static string? ReadHavingClause(string[] parts)
     {
-        var havingIdx = IndexOfKeyword(parts, "HAVING");
+        var havingIdx = IndexOfKeyword(parts, HavingKeyword);
         if (havingIdx < 0)
             return null;
 
@@ -5577,6 +5601,12 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     private const string IsNot = "IS NOT";
     private const string SimilarTo = "SIMILAR TO";
     private const string NotSimilarTo = "NOT SIMILAR TO";
+    private const string IsTrueKeyword = "IS TRUE";
+    private const string IsNotTrueKeyword = "IS NOT TRUE";
+    private const string IsFalseKeyword = "IS FALSE";
+    private const string IsNotFalseKeyword = "IS NOT FALSE";
+    private const string IsUnknownKeyword = "IS UNKNOWN";
+    private const string IsNotUnknownKeyword = "IS NOT UNKNOWN";
 
     public AstExecutor(Dictionary<string, ITable> tables, bool noEncrypt, Dictionary<string, object?>? parameters = null)
     {
@@ -6503,11 +6533,11 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     private List<Dictionary<string, object>> ExecuteWithSubquery(WithNode with, Dictionary<string, object>? outerRow)
     {
         List<(string Name, bool Existed, (List<Dictionary<string, object>> Rows, List<string> Columns) Binding)> shadowed = [];
-        foreach (var cte in with.CommonTableExpressions)
+        foreach (var cteName in with.CommonTableExpressions.Select(cte => cte.Name))
         {
-            bool existed = _commonTables.TryGetValue(cte.Name, out var previous);
-            shadowed.Add((cte.Name, existed, previous));
-            _commonTables.Remove(cte.Name);
+            bool existed = _commonTables.TryGetValue(cteName, out var previous);
+            shadowed.Add((cteName, existed, previous));
+            _commonTables.Remove(cteName);
         }
 
         try
@@ -8183,16 +8213,20 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     internal static bool TryReadAggregateCall(string text, out ColumnNode column)
     {
         var match = AggregateCallTextRegex.Match(text);
-        column = match.Success
-            ? new ColumnNode
-            {
-                AggregateFunction = match.Groups[1].Value.ToUpperInvariant(),
-                AggregateDistinct = match.Groups[2].Success,
-                TableAlias = match.Groups[4].Success ? match.Groups[4].Value : null,
-                Name = match.Groups[3].Success ? "*" : match.Groups[5].Value,
-            }
-            : new ColumnNode();
-        return match.Success;
+        if (!match.Success)
+        {
+            column = new ColumnNode();
+            return false;
+        }
+
+        column = new ColumnNode
+        {
+            AggregateFunction = match.Groups[1].Value.ToUpperInvariant(),
+            AggregateDistinct = match.Groups[2].Success,
+            TableAlias = match.Groups[4].Success ? match.Groups[4].Value : null,
+            Name = match.Groups[3].Success ? "*" : match.Groups[5].Value,
+        };
+        return true;
     }
 
     /// <summary>
@@ -8212,9 +8246,20 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// <summary>An aggregate column as SQLite names it without an alias: <c>COUNT(c.id)</c>, <c>MAX(v)</c>.</summary>
     private static string AggregateText(ColumnNode column)
     {
-        var argument = column.Name.Length == 0 ? "*"
-            : string.IsNullOrWhiteSpace(column.TableAlias) ? column.Name
-            : $"{column.TableAlias}.{column.Name}";
+        string argument;
+        if (column.Name.Length == 0)
+        {
+            argument = "*";
+        }
+        else if (string.IsNullOrWhiteSpace(column.TableAlias))
+        {
+            argument = column.Name;
+        }
+        else
+        {
+            argument = $"{column.TableAlias}.{column.Name}";
+        }
+
         return $"{column.AggregateFunction}({argument})";
     }
 
@@ -8370,12 +8415,9 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         if (distinct)
         {
             var unique = new List<object?>(values.Count);
-            foreach (var value in values)
+            foreach (var value in values.Where(value => !unique.Exists(seen => CompareValues(seen, value) == 0)))
             {
-                if (!unique.Exists(seen => CompareValues(seen, value) == 0))
-                {
-                    unique.Add(value);
-                }
+                unique.Add(value);
             }
 
             values = unique;
@@ -8781,6 +8823,26 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         }
 
         var name = func.FunctionName.ToUpperInvariant();
+
+        object? EvalConditional()
+        {
+            if (args.Length != 3)
+                return null;
+
+            return IsTruthy(args[0]) ? args[1] : args[2];
+        }
+
+        object? EvalFallback()
+        {
+            if (SqlScalarExpression.TryInvokeScalarFunction(name, args, out var shared))
+                return shared;
+
+            if (SqlFunctionNames.IsKnown(name))
+                return null;
+
+            throw SqlFunctionNames.NoSuchFunction(func.FunctionName);
+        }
+
         return name switch
         {
             "CAST" => args.Length == 2 && args[1] is string typeName ? SqlScalarExpression.CastTo(args[0], typeName) : null,
@@ -8788,7 +8850,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             "IFNULL" => args.Length == 2 ? (args[0] is null or DBNull ? args[1] : args[0]) : null,
             "NULLIF" => args.Length == 2 ? EvalNullIf(args) : null,
             "MIN" or "MAX" when args.Length >= 2 => EvalScalarMinMax(name, args),
-            "IIF" or "IF" => args.Length == 3 ? (IsTruthy(args[0]) ? args[1] : args[2]) : null,
+            "IIF" or "IF" => EvalConditional(),
             "TYPEOF" => args.Length == 1 ? (object?)(args[0] switch
             {
                 null or DBNull => "null",
@@ -8829,9 +8891,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             // COLLATE NOCASE wraps an operand in the AST parser; its value is the operand's (the comparison reads it).
             "NOCASE" => args.Length == 1 ? args[0] : null,
             // NULL for a function another path answers (an aggregate here is the caller's); refused when none does.
-            _ => SqlScalarExpression.TryInvokeScalarFunction(name, args, out var shared) ? shared
-                : SqlFunctionNames.IsKnown(name) ? null
-                : throw SqlFunctionNames.NoSuchFunction(func.FunctionName),
+            _ => EvalFallback(),
         };
     }
 
@@ -8943,7 +9003,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// </summary>
     private object? EvaluateBinaryValueExpression(BinaryExpressionNode binary, Dictionary<string, object> row)
     {
-        if (binary.Operator is "IS TRUE" or "IS NOT TRUE" or "IS FALSE" or "IS NOT FALSE" or "IS UNKNOWN" or "IS NOT UNKNOWN")
+        if (binary.Operator is IsTrueKeyword or IsNotTrueKeyword or IsFalseKeyword or IsNotFalseKeyword or IsUnknownKeyword or IsNotUnknownKeyword)
         {
             var truthValue = binary.Left is null ? null : EvaluateExpression(binary.Left, row);
             return IsTruthPredicate(binary.Operator, truthValue) ? 1L : 0L;
@@ -9332,7 +9392,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 // The IS-predicates are never unknown: they are the way a statement tests for NULL.
                 if (op is "IS NULL" or "IS NOT NULL" or "IS SOME" or "IS NOT SOME" or "IS NONE" or "IS NOT NONE"
                     or IsDistinctFrom or IsNotDistinctFrom
-                    or "IS TRUE" or "IS NOT TRUE" or "IS FALSE" or "IS NOT FALSE" or "IS UNKNOWN" or "IS NOT UNKNOWN")
+                    or IsTrueKeyword or IsNotTrueKeyword or IsFalseKeyword or IsNotFalseKeyword or IsUnknownKeyword or IsNotUnknownKeyword)
                 {
                     return EvaluateBinaryExpression(binary, row);
                 }
@@ -9478,12 +9538,12 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             "IS NONE" => leftValue is null or DBNull,
             "IS NOT NONE" => leftValue is not null and not DBNull,
             // SQL standard / SQLite: x IS [NOT] TRUE | FALSE | UNKNOWN — never UNKNOWN.
-            "IS TRUE" => IsTruthPredicate("IS TRUE", leftValue),
-            "IS NOT TRUE" => IsTruthPredicate("IS NOT TRUE", leftValue),
-            "IS FALSE" => IsTruthPredicate("IS FALSE", leftValue),
-            "IS NOT FALSE" => IsTruthPredicate("IS NOT FALSE", leftValue),
-            "IS UNKNOWN" => IsTruthPredicate("IS UNKNOWN", leftValue),
-            "IS NOT UNKNOWN" => IsTruthPredicate("IS NOT UNKNOWN", leftValue),
+            IsTrueKeyword => IsTruthPredicate(IsTrueKeyword, leftValue),
+            IsNotTrueKeyword => IsTruthPredicate(IsNotTrueKeyword, leftValue),
+            IsFalseKeyword => IsTruthPredicate(IsFalseKeyword, leftValue),
+            IsNotFalseKeyword => IsTruthPredicate(IsNotFalseKeyword, leftValue),
+            IsUnknownKeyword => IsTruthPredicate(IsUnknownKeyword, leftValue),
+            IsNotUnknownKeyword => IsTruthPredicate(IsNotUnknownKeyword, leftValue),
             _ => throw new NotSupportedException($"Operator '{binary.Operator}' is not supported in AST WHERE evaluation.")
         };
     }
@@ -9693,12 +9753,12 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         bool truthy = !isNull && SqlScalarExpression.ToReal(value) != 0d;
         return op switch
         {
-            "IS TRUE" => truthy,
-            "IS NOT TRUE" => !truthy,
-            "IS FALSE" => !isNull && !truthy,
-            "IS NOT FALSE" => isNull || truthy,
-            "IS UNKNOWN" => isNull,
-            "IS NOT UNKNOWN" => !isNull,
+            IsTrueKeyword => truthy,
+            IsNotTrueKeyword => !truthy,
+            IsFalseKeyword => !isNull && !truthy,
+            IsNotFalseKeyword => isNull || truthy,
+            IsUnknownKeyword => isNull,
+            IsNotUnknownKeyword => !isNull,
             _ => false,
         };
     }
@@ -9883,7 +9943,10 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         right = right is DBNull ? null : right;
         if (left is null || right is null)
         {
-            return left is null ? (right is null ? 0 : -1) : 1;
+            if (left is null)
+                return right is null ? 0 : -1;
+
+            return 1;
         }
 
         bool leftNumber = SqlParser.IsNumericTypeForComparison(left);
@@ -9924,7 +9987,13 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             Convert.ToString(left, CultureInfo.InvariantCulture),
             Convert.ToString(right, CultureInfo.InvariantCulture));
 
-        static int ValueClass(object value, bool isNumber) => isNumber ? 1 : value is byte[] ? 3 : 2;
+        static int ValueClass(object value, bool isNumber)
+        {
+            if (isNumber)
+                return 1;
+
+            return value is byte[] ? 3 : 2;
+        }
 
         static bool TryReadNumber(string text, out double value) =>
             double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value);

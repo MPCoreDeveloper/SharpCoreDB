@@ -239,8 +239,22 @@ public sealed class DeclaredTypeAffinityTests : IDisposable
         {
             GC.Collect();
             GC.WaitForPendingFinalizers();
-            Thread.Sleep(100);
-            try { if (File.Exists(singleFilePath)) File.Delete(singleFilePath); } catch { }
+            SpinWait.SpinUntil(() =>
+            {
+                try
+                {
+                    if (File.Exists(singleFilePath))
+                    {
+                        File.Delete(singleFilePath);
+                    }
+
+                    return !File.Exists(singleFilePath);
+                }
+                catch
+                {
+                    return false;
+                }
+            }, TimeSpan.FromMilliseconds(1000));
         }
     }
 

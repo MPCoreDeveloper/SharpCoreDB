@@ -122,16 +122,14 @@ internal sealed class SharpCoreDBInstancePool
             // the hit above and shares the instance, which is why two writers in one process do see each other's data.)
             if (!readOnly)
             {
-                foreach (var existing in _pool)
+                if (_pool.Values.Any(existing =>
+                        !existing.ReadOnly &&
+                        string.Equals(existing.NormalizedPath, normalizedPath, PathComparison)))
                 {
-                    if (!existing.Value.ReadOnly &&
-                        string.Equals(existing.Value.NormalizedPath, normalizedPath, PathComparison))
-                    {
-                        throw new InvalidOperationException(
-                            $"The database '{dbPath}' is already open read-write in this process with a different " +
-                            "password. A database has one writer per process: close that connection first, or use the " +
-                            "same password.");
-                    }
+                    throw new InvalidOperationException(
+                        $"The database '{dbPath}' is already open read-write in this process with a different " +
+                        "password. A database has one writer per process: close that connection first, or use the " +
+                        "same password.");
                 }
             }
 

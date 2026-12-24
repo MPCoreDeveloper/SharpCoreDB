@@ -62,6 +62,27 @@ public partial class SqlParser
     private const string CollationSchemaColumn = "collation_schema";
     private const string CollationNameColumn = "collation_name";
 
+    private const string TableCatalogColumn = "table_catalog";
+    private const string TableSchemaColumn = "table_schema";
+    private const string TableNameColumn = "table_name";
+    private const string IsInsertableIntoColumn = "is_insertable_into";
+    private const string IsUpdatableColumn = "is_updatable";
+    private const string ColumnNameColumn = "column_name";
+    private const string OrdinalPositionColumn = "ordinal_position";
+    private const string DataTypeColumn = "data_type";
+    private const string UdtCatalogColumn = "udt_catalog";
+    private const string UdtSchemaColumn = "udt_schema";
+    private const string UdtNameColumn = "udt_name";
+    private const string DtdIdentifierColumn = "dtd_identifier";
+    private const string ConstraintCatalogColumn = "constraint_catalog";
+    private const string ConstraintSchemaColumn = "constraint_schema";
+    private const string ConstraintNameColumn = "constraint_name";
+    private const string SpecificCatalogColumn = "specific_catalog";
+    private const string SpecificSchemaColumn = "specific_schema";
+    private const string SpecificNameColumn = "specific_name";
+    private const string LimitKeyword = "LIMIT";
+    private const string OffsetKeyword = "OFFSET";
+
     /// <summary>
     /// Locates an <c>information_schema.&lt;view&gt;</c> source in the FROM clause. Matching the FROM
     /// clause (rather than the mere presence of the text) keeps a real table that is filtered on the
@@ -75,10 +96,10 @@ public partial class SqlParser
     /// <summary>Columns of <c>information_schema.tables</c> (PostgreSQL-compatible).</summary>
     private static readonly string[] InformationSchemaTablesColumns =
     [
-        "table_catalog", "table_schema", "table_name", "table_type",
+        TableCatalogColumn, TableSchemaColumn, TableNameColumn, "table_type",
         "self_referencing_column_name", "reference_generation",
         "user_defined_type_catalog", "user_defined_type_schema", "user_defined_type_name",
-        "is_insertable_into", "is_typed", "commit_action"
+        IsInsertableIntoColumn, "is_typed", "commit_action"
     ];
 
     /// <summary>Columns of <c>information_schema.schemata</c> (PostgreSQL-compatible).</summary>
@@ -92,8 +113,8 @@ public partial class SqlParser
     /// <summary>Columns of <c>information_schema.views</c> (PostgreSQL-compatible).</summary>
     private static readonly string[] InformationSchemaViewsColumns =
     [
-        "table_catalog", "table_schema", "table_name", "view_definition", "check_option",
-        "is_updatable", "is_insertable_into", "is_trigger_updatable",
+        TableCatalogColumn, TableSchemaColumn, TableNameColumn, "view_definition", "check_option",
+        IsUpdatableColumn, IsInsertableIntoColumn, "is_trigger_updatable",
         "is_trigger_deletable", "is_trigger_insertable_into"
     ];
 
@@ -104,20 +125,20 @@ public partial class SqlParser
 
     private static readonly string[] InformationSchemaColumnsColumns =
     [
-        "table_catalog", "table_schema", "table_name", "column_name",
-        "ordinal_position", "column_default", "is_nullable", "data_type",
+        TableCatalogColumn, TableSchemaColumn, TableNameColumn, ColumnNameColumn,
+        OrdinalPositionColumn, "column_default", "is_nullable", DataTypeColumn,
         "character_maximum_length", "character_octet_length",
         NumericPrecisionColumn, NumericPrecisionRadixColumn, NumericScaleColumn,
         "datetime_precision", "interval_type", "interval_precision",
         "character_set_catalog", "character_set_schema", "character_set_name",
         CollationCatalogColumn, CollationSchemaColumn, CollationNameColumn,
         "domain_catalog", "domain_schema", "domain_name",
-        "udt_catalog", "udt_schema", "udt_name",
+        UdtCatalogColumn, UdtSchemaColumn, UdtNameColumn,
         "scope_catalog", "scope_schema", "scope_name",
-        "maximum_cardinality", "dtd_identifier", "is_self_referencing",
+        "maximum_cardinality", DtdIdentifierColumn, "is_self_referencing",
         "is_identity", "identity_generation", "identity_start", "identity_increment",
         "identity_maximum", "identity_minimum", "identity_cycle",
-        "is_generated", "generation_expression", "is_updatable",
+        "is_generated", "generation_expression", IsUpdatableColumn,
         // SharpCoreDB extension (issue #874): a computed column's declared STORED/VIRTUAL keyword.
         "generation_storage"
     ];
@@ -139,8 +160,8 @@ public partial class SqlParser
     /// </summary>
     private static readonly string[] InformationSchemaIndexesColumns =
     [
-        "table_catalog", "table_schema", "table_name", "index_name",
-        "column_name", "index_type", "is_unique", "is_primary"
+        TableCatalogColumn, TableSchemaColumn, TableNameColumn, "index_name",
+        ColumnNameColumn, "index_type", "is_unique", "is_primary"
     ];
 
 
@@ -148,23 +169,23 @@ public partial class SqlParser
     /// <summary>Columns of <c>information_schema.table_constraints</c> (PostgreSQL-compatible).</summary>
     private static readonly string[] InformationSchemaTableConstraintsColumns =
     [
-        "constraint_catalog", "constraint_schema", "constraint_name",
-        "table_catalog", "table_schema", "table_name", "constraint_type",
+        ConstraintCatalogColumn, ConstraintSchemaColumn, ConstraintNameColumn,
+        TableCatalogColumn, TableSchemaColumn, TableNameColumn, "constraint_type",
         "is_deferrable", "initially_deferred", "enforced"
     ];
 
     /// <summary>Columns of <c>information_schema.key_column_usage</c>.</summary>
     private static readonly string[] InformationSchemaKeyColumnUsageColumns =
     [
-        "constraint_catalog", "constraint_schema", "constraint_name",
-        "table_catalog", "table_schema", "table_name", "column_name",
-        "ordinal_position", "position_in_unique_constraint"
+        ConstraintCatalogColumn, ConstraintSchemaColumn, ConstraintNameColumn,
+        TableCatalogColumn, TableSchemaColumn, TableNameColumn, ColumnNameColumn,
+        OrdinalPositionColumn, "position_in_unique_constraint"
     ];
 
     /// <summary>Columns of <c>information_schema.referential_constraints</c>.</summary>
     private static readonly string[] InformationSchemaReferentialConstraintsColumns =
     [
-        "constraint_catalog", "constraint_schema", "constraint_name",
+        ConstraintCatalogColumn, ConstraintSchemaColumn, ConstraintNameColumn,
         "unique_constraint_catalog", "unique_constraint_schema", "unique_constraint_name",
         "match_option", "update_rule", "delete_rule"
     ];
@@ -172,23 +193,23 @@ public partial class SqlParser
     /// <summary>Columns of <c>information_schema.constraint_column_usage</c>.</summary>
     private static readonly string[] InformationSchemaConstraintColumnUsageColumns =
     [
-        "table_catalog", "table_schema", "table_name", "column_name",
-        "constraint_catalog", "constraint_schema", "constraint_name"
+        TableCatalogColumn, TableSchemaColumn, TableNameColumn, ColumnNameColumn,
+        ConstraintCatalogColumn, ConstraintSchemaColumn, ConstraintNameColumn
     ];
 
     /// <summary>Columns of <c>information_schema.check_constraints</c>.</summary>
     private static readonly string[] InformationSchemaCheckConstraintsColumns =
     [
-        "constraint_catalog", "constraint_schema", "constraint_name", "check_clause"
+        ConstraintCatalogColumn, ConstraintSchemaColumn, ConstraintNameColumn, "check_clause"
     ];
 
     /// <summary>Columns of <c>information_schema.routines</c> (PostgreSQL-compatible).</summary>
     private static readonly string[] InformationSchemaRoutinesColumns =
     [
-        "specific_catalog", "specific_schema", "specific_name",
+        SpecificCatalogColumn, SpecificSchemaColumn, SpecificNameColumn,
         "routine_catalog", "routine_schema", "routine_name", "routine_type",
         "module_catalog", "module_schema", "module_name",
-        "udt_catalog", "udt_schema", "udt_name", "data_type",
+        UdtCatalogColumn, UdtSchemaColumn, UdtNameColumn, DataTypeColumn,
         "character_maximum_length", "character_octet_length",
         "character_set_catalog", "character_set_schema", "character_set_name",
         CollationCatalogColumn, CollationSchemaColumn, CollationNameColumn,
@@ -196,7 +217,7 @@ public partial class SqlParser
         "datetime_precision", "interval_type", "interval_precision",
         "type_udt_catalog", "type_udt_schema", "type_udt_name",
         "scope_catalog", "scope_schema", "scope_name", "maximum_cardinality",
-        "dtd_identifier", "routine_body", "routine_definition",
+        DtdIdentifierColumn, "routine_body", "routine_definition",
         "external_name", "external_language", "parameter_style",
         "is_deterministic", "sql_data_access", "is_null_call", "sql_path",
         "schema_level_routine", "max_dynamic_result_sets",
@@ -209,17 +230,17 @@ public partial class SqlParser
     /// <summary>Columns of <c>information_schema.parameters</c> (PostgreSQL-compatible).</summary>
     private static readonly string[] InformationSchemaParametersColumns =
     [
-        "specific_catalog", "specific_schema", "specific_name",
-        "ordinal_position", "parameter_mode", "is_result", "as_locator",
-        "parameter_name", "data_type",
+        SpecificCatalogColumn, SpecificSchemaColumn, SpecificNameColumn,
+        OrdinalPositionColumn, "parameter_mode", "is_result", "as_locator",
+        "parameter_name", DataTypeColumn,
         "character_maximum_length", "character_octet_length",
         "character_set_catalog", "character_set_schema", "character_set_name",
         CollationCatalogColumn, CollationSchemaColumn, CollationNameColumn,
         NumericPrecisionColumn, NumericPrecisionRadixColumn, NumericScaleColumn,
         "datetime_precision", "interval_type", "interval_precision",
-        "udt_catalog", "udt_schema", "udt_name",
+        UdtCatalogColumn, UdtSchemaColumn, UdtNameColumn,
         "scope_catalog", "scope_schema", "scope_name", "maximum_cardinality",
-        "dtd_identifier", "parameter_default"
+        DtdIdentifierColumn, "parameter_default"
     ];
 
     /// <summary>
@@ -228,7 +249,7 @@ public partial class SqlParser
     /// </summary>
     private static readonly string[] InformationSchemaSequencesColumns =
     [
-        "sequence_catalog", "sequence_schema", "sequence_name", "data_type",
+        "sequence_catalog", "sequence_schema", "sequence_name", DataTypeColumn,
         NumericPrecisionColumn, NumericPrecisionRadixColumn, NumericScaleColumn,
         "start_value", "minimum_value", "maximum_value", "increment", "cycle_option",
         "current_value"
@@ -249,8 +270,8 @@ public partial class SqlParser
 
         var groupPosition = IndexOfTopLevelKeyword(sql, "GROUP", 0);
         var orderPosition = IndexOfTopLevelKeyword(sql, "ORDER", 0);
-        var limitPosition = IndexOfTopLevelKeyword(sql, "LIMIT", 0);
-        var offsetPosition = IndexOfTopLevelKeyword(sql, "OFFSET", 0);
+        var limitPosition = IndexOfTopLevelKeyword(sql, LimitKeyword, 0);
+        var offsetPosition = IndexOfTopLevelKeyword(sql, OffsetKeyword, 0);
 
         // WHERE — evaluated against the source columns, before projection (SQL evaluation order).
         var wherePosition = IndexOfTopLevelKeyword(sql, "WHERE", 0);
@@ -354,17 +375,8 @@ public partial class SqlParser
     }
 
     /// <summary>The first clause keyword position at or after <paramref name="startIndex"/>, or the end of the SQL.</summary>
-    private static int FirstClauseStart(int startIndex, int sqlLength, int[] candidates)
-    {
-        var end = sqlLength;
-        foreach (var candidate in candidates)
-        {
-            if (candidate > startIndex && candidate < end)
-                end = candidate;
-        }
-
-        return end;
-    }
+    private static int FirstClauseStart(int startIndex, int sqlLength, int[] candidates) =>
+        candidates.Where(candidate => candidate > startIndex).DefaultIfEmpty(sqlLength).Min();
 
     /// <summary>The SELECT list text — everything between SELECT and the FROM clause.</summary>
     private static string ExtractInformationSchemaSelectClause(string sql)
@@ -388,45 +400,53 @@ public partial class SqlParser
 
         var depth = 0;
         var inLiteral = false;
-        for (var i = startIndex; i < sql.Length; i++)
+        var i = startIndex;
+        while (i < sql.Length)
         {
             var c = sql[i];
             if (inLiteral)
             {
-                if (c != '\'')
-                    continue;
-
-                // '' is an escaped quote inside a literal
-                if (i + 1 < sql.Length && sql[i + 1] == '\'')
+                if (c == '\'')
                 {
-                    i++;
-                    continue;
+                    // '' is an escaped quote inside a literal
+                    if (i + 1 < sql.Length && sql[i + 1] == '\'')
+                    {
+                        i += 2;
+                        continue;
+                    }
+
+                    inLiteral = false;
                 }
 
-                inLiteral = false;
+                i++;
                 continue;
             }
 
             if (c == '\'')
             {
                 inLiteral = true;
+                i++;
                 continue;
             }
 
             if (c == '(')
             {
                 depth++;
+                i++;
                 continue;
             }
 
             if (c == ')')
             {
                 depth--;
+                i++;
                 continue;
             }
 
             if (depth == 0 && IsKeywordAt(sql, keyword, i))
                 return i;
+
+            i++;
         }
 
         return -1;
@@ -480,33 +500,38 @@ public partial class SqlParser
 
         var depth = 0;
         var inLiteral = false;
-        for (var i = 0; i < atom.Length; i++)
+        var i = 0;
+        while (i < atom.Length)
         {
             var c = atom[i];
             if (inLiteral)
             {
-                if (c != '\'')
-                    continue;
-
-                if (i + 1 < atom.Length && atom[i + 1] == '\'')
+                if (c == '\'')
                 {
-                    i++;
-                    continue;
+                    if (i + 1 < atom.Length && atom[i + 1] == '\'')
+                    {
+                        i += 2;
+                        continue;
+                    }
+
+                    inLiteral = false;
                 }
 
-                inLiteral = false;
+                i++;
                 continue;
             }
 
             if (c == '\'')
             {
                 inLiteral = true;
+                i++;
                 continue;
             }
 
             if (c == '(')
             {
                 depth++;
+                i++;
                 continue;
             }
 
@@ -516,6 +541,8 @@ public partial class SqlParser
                 if (depth == 0 && i != atom.Length - 1)
                     return false;
             }
+
+            i++;
         }
 
         return depth == 0;
@@ -551,13 +578,13 @@ public partial class SqlParser
         string[] columns, string catalog, string objectName, string objectType)
     {
         var row = NewInformationSchemaRow(columns);
-        row["table_catalog"] = catalog;
+        row[TableCatalogColumn] = catalog;
         SetInformationSchemaObjectName(row, objectName);
         row["table_type"] = objectType;
 
         // Base tables are writable through the normal write path; a view is read-only.
         var isBaseTable = objectType.Equals("BASE TABLE", StringComparison.Ordinal);
-        row["is_insertable_into"] = isBaseTable ? "YES" : "NO";
+        row[IsInsertableIntoColumn] = isBaseTable ? "YES" : "NO";
         row["is_typed"] = "NO";
         return row;
     }
@@ -573,7 +600,7 @@ public partial class SqlParser
     /// <param name="schemaColumn">The schema column.</param>
     /// <param name="nameColumn">The name column.</param>
     private static void SetInformationSchemaObjectName(
-        Dictionary<string, object> row, string objectName, string schemaColumn = "table_schema", string nameColumn = "table_name")
+        Dictionary<string, object> row, string objectName, string schemaColumn = TableSchemaColumn, string nameColumn = TableNameColumn)
     {
         var (schema, localName) = QualifiedName.Split(objectName);
         row[schemaColumn] = schema;
@@ -593,12 +620,12 @@ public partial class SqlParser
         {
             var definition = TryGetView(viewName);
             var row = NewInformationSchemaRow(InformationSchemaViewsColumns);
-            row["table_catalog"] = catalog;
+            row[TableCatalogColumn] = catalog;
             SetInformationSchemaObjectName(row, viewName);
             row["view_definition"] = definition?.SelectQuery ?? null!;
             row["check_option"] = "NONE";
-            row["is_updatable"] = "NO";
-            row["is_insertable_into"] = "NO";
+            row[IsUpdatableColumn] = "NO";
+            row[IsInsertableIntoColumn] = "NO";
             row["is_trigger_updatable"] = "NO";
             row["is_trigger_deletable"] = "NO";
             row["is_trigger_insertable_into"] = "NO";
@@ -623,11 +650,11 @@ public partial class SqlParser
         foreach (var procedure in GetRegisteredProcedures())
         {
             var row = NewInformationSchemaRow(InformationSchemaRoutinesColumns);
-            row["specific_catalog"] = catalog;
+            row[SpecificCatalogColumn] = catalog;
             row["routine_catalog"] = catalog;
             // A procedure created in a schema (CREATE PROCEDURE sales.p) is in that schema under its bare name; it used
             // to be listed in public as "sales.p".
-            SetInformationSchemaObjectName(row, procedure.Name, "specific_schema", "specific_name");
+            SetInformationSchemaObjectName(row, procedure.Name, SpecificSchemaColumn, SpecificNameColumn);
             SetInformationSchemaObjectName(row, procedure.Name, "routine_schema", "routine_name");
             row["routine_type"] = "PROCEDURE";
             row["routine_body"] = "SQL";
@@ -658,9 +685,9 @@ public partial class SqlParser
             {
                 var parameter = procedure.Parameters[index];
                 var row = NewInformationSchemaRow(InformationSchemaParametersColumns);
-                row["specific_catalog"] = catalog;
-                SetInformationSchemaObjectName(row, procedure.Name, "specific_schema", "specific_name");
-                row["ordinal_position"] = index + 1;
+                row[SpecificCatalogColumn] = catalog;
+                SetInformationSchemaObjectName(row, procedure.Name, SpecificSchemaColumn, SpecificNameColumn);
+                row[OrdinalPositionColumn] = index + 1;
                 row["parameter_mode"] = parameter.Mode switch
                 {
                     ParameterMode.Out => "OUT",
@@ -669,11 +696,11 @@ public partial class SqlParser
                 };
                 row["is_result"] = "NO";
                 row["parameter_name"] = parameter.Name;
-                row["data_type"] = MapInformationSchemaProcedureDataType(parameter.TypeName);
-                row["udt_catalog"] = catalog;
-                row["udt_schema"] = PgCatalogSchemaName;
-                row["udt_name"] = parameter.TypeName.ToLowerInvariant();
-                row["dtd_identifier"] = (index + 1).ToString();
+                row[DataTypeColumn] = MapInformationSchemaProcedureDataType(parameter.TypeName);
+                row[UdtCatalogColumn] = catalog;
+                row[UdtSchemaColumn] = PgCatalogSchemaName;
+                row[UdtNameColumn] = parameter.TypeName.ToLowerInvariant();
+                row[DtdIdentifierColumn] = (index + 1).ToString();
                 rows.Add(row);
             }
         }
@@ -708,7 +735,7 @@ public partial class SqlParser
             row["sequence_catalog"] = catalog;
             row["sequence_schema"] = sequence.Schema;
             row["sequence_name"] = sequence.LocalName;
-            row["data_type"] = "bigint";
+            row[DataTypeColumn] = "bigint";
             row[NumericPrecisionColumn] = 64;
             row[NumericPrecisionRadixColumn] = 2;
             row[NumericScaleColumn] = 0;
@@ -784,22 +811,22 @@ public partial class SqlParser
                 var column = viewColumns[index];
                 var dataType = Enum.TryParse<DataType>(column.DataType, ignoreCase: true, out var parsed) ? parsed : DataType.String;
                 var row = NewInformationSchemaRow(InformationSchemaColumnsColumns);
-                row["table_catalog"] = catalog;
+                row[TableCatalogColumn] = catalog;
                 SetInformationSchemaObjectName(row, viewName);
-                row["column_name"] = column.Name;
-                row["ordinal_position"] = index + 1;
+                row[ColumnNameColumn] = column.Name;
+                row[OrdinalPositionColumn] = index + 1;
                 row["column_default"] = null!;
                 row["is_nullable"] = "YES";
-                row["data_type"] = MapInformationSchemaDataType(dataType);
-                row["udt_catalog"] = catalog;
-                row["udt_schema"] = PgCatalogSchemaName;
-                row["udt_name"] = MapInformationSchemaUdtName(dataType);
-                row["dtd_identifier"] = (index + 1).ToString();
+                row[DataTypeColumn] = MapInformationSchemaDataType(dataType);
+                row[UdtCatalogColumn] = catalog;
+                row[UdtSchemaColumn] = PgCatalogSchemaName;
+                row[UdtNameColumn] = MapInformationSchemaUdtName(dataType);
+                row[DtdIdentifierColumn] = (index + 1).ToString();
                 row["is_self_referencing"] = "NO";
                 row["is_identity"] = "NO";
                 row["identity_cycle"] = "NO";
                 row["is_generated"] = "NEVER";
-                row["is_updatable"] = "NO";
+                row[IsUpdatableColumn] = "NO";
                 rows.Add(row);
             }
         }
@@ -813,10 +840,10 @@ public partial class SqlParser
     {
         var dataType = index < table.ColumnTypes.Count ? table.ColumnTypes[index] : DataType.String;
         var row = NewInformationSchemaRow(InformationSchemaColumnsColumns);
-        row["table_catalog"] = catalog;
+        row[TableCatalogColumn] = catalog;
         SetInformationSchemaObjectName(row, tableName);
-        row["column_name"] = table.Columns[index];
-        row["ordinal_position"] = index + 1;
+        row[ColumnNameColumn] = table.Columns[index];
+        row[OrdinalPositionColumn] = index + 1;
         // Read through ITable, so single-file tables report their NOT NULL and DEFAULT too (they are not Table).
         row["column_default"] = index < table.DefaultValues.Count
             ? table.DefaultValues[index]?.ToString() ?? null!
@@ -825,14 +852,14 @@ public partial class SqlParser
         // flag is not set (a table-level PRIMARY KEY (a, b)).
         bool notNull = column is not null ? !column.IsNullable : index < table.IsNotNull.Count && table.IsNotNull[index];
         row["is_nullable"] = notNull ? "NO" : "YES";
-        row["data_type"] = MapInformationSchemaDataType(dataType);
-        row["udt_catalog"] = catalog;
-        row["udt_schema"] = PgCatalogSchemaName;
-        row["udt_name"] = MapInformationSchemaUdtName(dataType);
-        row["dtd_identifier"] = (index + 1).ToString();
+        row[DataTypeColumn] = MapInformationSchemaDataType(dataType);
+        row[UdtCatalogColumn] = catalog;
+        row[UdtSchemaColumn] = PgCatalogSchemaName;
+        row[UdtNameColumn] = MapInformationSchemaUdtName(dataType);
+        row[DtdIdentifierColumn] = (index + 1).ToString();
         row["is_self_referencing"] = "NO";
         row["identity_cycle"] = "NO";
-        row["is_updatable"] = "YES";
+        row[IsUpdatableColumn] = "YES";
         if (column?.Collation is { } collation)
         {
             row[CollationCatalogColumn] = catalog;
@@ -905,10 +932,10 @@ public partial class SqlParser
         string indexType, bool isUnique, bool isPrimary)
     {
         var row = NewInformationSchemaRow(InformationSchemaIndexesColumns);
-        row["table_catalog"] = catalog;
+        row[TableCatalogColumn] = catalog;
         SetInformationSchemaObjectName(row, tableName);
         row["index_name"] = indexName;
-        row["column_name"] = columnName;
+        row[ColumnNameColumn] = columnName;
         row["index_type"] = indexType;
         row["is_unique"] = isUnique ? "YES" : "NO";
         row["is_primary"] = isPrimary ? "YES" : "NO";
@@ -1048,7 +1075,7 @@ public partial class SqlParser
 
         var start = byPosition + "BY".Length;
         var end = FirstClauseStart(start, sql.Length,
-            [IndexOfTopLevelKeyword(sql, "LIMIT", start), IndexOfTopLevelKeyword(sql, "OFFSET", start)]);
+            [IndexOfTopLevelKeyword(sql, LimitKeyword, start), IndexOfTopLevelKeyword(sql, OffsetKeyword, start)]);
         var orderText = sql[start..end].Trim();
         if (orderText.Length == 0)
             return rows;
@@ -1109,10 +1136,10 @@ public partial class SqlParser
 
         // Ordering happens before projection, so a declared column that the SELECT list omits is
         // still a valid sort key.
-        foreach (var declared in declaredColumns)
+        foreach (var declared in declaredColumns.Where(declared =>
+                     declared.Equals(name, StringComparison.OrdinalIgnoreCase)))
         {
-            if (declared.Equals(name, StringComparison.OrdinalIgnoreCase))
-                return declared;
+            return declared;
         }
 
         throw new NotSupportedException($"information_schema: ORDER BY '{name}' is not part of this view");
@@ -1122,8 +1149,8 @@ public partial class SqlParser
     private static List<Dictionary<string, object>> ApplyInformationSchemaLimitOffset(
         string sql, List<Dictionary<string, object>> rows)
     {
-        var limitPosition = IndexOfTopLevelKeyword(sql, "LIMIT", 0);
-        var offsetPosition = IndexOfTopLevelKeyword(sql, "OFFSET", 0);
+        var limitPosition = IndexOfTopLevelKeyword(sql, LimitKeyword, 0);
+        var offsetPosition = IndexOfTopLevelKeyword(sql, OffsetKeyword, 0);
         if (limitPosition < 0 && offsetPosition < 0)
             return rows;
 
@@ -1132,29 +1159,29 @@ public partial class SqlParser
 
         if (limitPosition >= 0)
         {
-            var start = limitPosition + "LIMIT".Length;
+            var start = limitPosition + LimitKeyword.Length;
             var end = FirstClauseStart(start, sql.Length, [offsetPosition]);
             var text = sql[start..end].Trim().TrimEnd(';');
             var comma = text.IndexOf(',');
             if (comma >= 0)
             {
-                offset = ParseInformationSchemaInteger(text[..comma].Trim(), "LIMIT");
-                limit = ParseInformationSchemaInteger(text[(comma + 1)..].Trim(), "LIMIT");
+                offset = ParseInformationSchemaInteger(text[..comma].Trim(), LimitKeyword);
+                limit = ParseInformationSchemaInteger(text[(comma + 1)..].Trim(), LimitKeyword);
             }
             else
             {
-                limit = ParseInformationSchemaInteger(text, "LIMIT");
+                limit = ParseInformationSchemaInteger(text, LimitKeyword);
             }
         }
 
         if (offsetPosition >= 0)
         {
-            var text = sql[(offsetPosition + "OFFSET".Length)..].Trim().TrimEnd(';');
+            var text = sql[(offsetPosition + OffsetKeyword.Length)..].Trim().TrimEnd(';');
             var space = text.IndexOf(' ');
             if (space > 0)
                 text = text[..space];
 
-            offset = ParseInformationSchemaInteger(text, "OFFSET");
+            offset = ParseInformationSchemaInteger(text, OffsetKeyword);
         }
 
         if (offset is > 0)
@@ -1490,47 +1517,58 @@ public partial class SqlParser
     {
         var depth = 0;
         var inLiteral = false;
-        for (var i = 0; i + comparisonOperator.Length <= text.Length; i++)
+        var i = 0;
+        while (i + comparisonOperator.Length <= text.Length)
         {
             var c = text[i];
             if (inLiteral)
             {
-                if (c != '\'')
-                    continue;
-
-                if (i + 1 < text.Length && text[i + 1] == '\'')
+                if (c == '\'')
                 {
-                    i++;
-                    continue;
+                    if (i + 1 < text.Length && text[i + 1] == '\'')
+                    {
+                        i += 2;
+                        continue;
+                    }
+
+                    inLiteral = false;
                 }
 
-                inLiteral = false;
+                i++;
                 continue;
             }
 
             if (c == '\'')
             {
                 inLiteral = true;
+                i++;
                 continue;
             }
 
             if (c == '(')
             {
                 depth++;
+                i++;
                 continue;
             }
 
             if (c == ')')
             {
                 depth--;
+                i++;
                 continue;
             }
 
             if (depth != 0 || c != comparisonOperator[0])
+            {
+                i++;
                 continue;
+            }
 
             if (string.CompareOrdinal(text, i, comparisonOperator, 0, comparisonOperator.Length) == 0)
                 return i;
+
+            i++;
         }
 
         return -1;

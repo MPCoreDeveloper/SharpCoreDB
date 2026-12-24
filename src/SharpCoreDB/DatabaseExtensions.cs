@@ -195,7 +195,7 @@ public partial class DatabaseFactory(IServiceProvider services)
 /// the complete support matrix.
 /// </para>
 /// </summary>
-internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDisposable, IAsyncDisposable, IUserStoreHost
+internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDisposable, IUserStoreHost
 {
     private readonly IStorageProvider _storageProvider;
     private readonly string _dbPath;
@@ -597,15 +597,10 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     private IReadOnlyList<ColumnInfo> ColumnsOfView(string tableName)
     {
-        foreach (var view in GetViews())
-        {
-            if (view.Name.Equals(tableName, StringComparison.OrdinalIgnoreCase))
-            {
-                return view.Columns;
-            }
-        }
-
-        return [];
+        return GetViews()
+            .Where(view => view.Name.Equals(tableName, StringComparison.OrdinalIgnoreCase))
+            .Select(view => view.Columns)
+            .FirstOrDefault() ?? [];
     }
 
     private IReadOnlyList<ColumnInfo> ResolveBaseColumns(string tableName) =>
@@ -1555,14 +1550,14 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         foreignKey.OnDelete = FkAction.Restrict;
         foreignKey.OnUpdate = FkAction.Restrict;
 
-        foreach (Match match in ReferentialActionRegex.Matches(definition))
+        foreach (var groups in ReferentialActionRegex.Matches(definition).Select(static match => match.Groups))
         {
             // Collapse the whitespace the pattern allows (`SET   NULL`) without a second, untimed Regex call: the
             // static Regex.Replace overload has no timeout, which is what rule S6444 flags (and what a bounded
             // budget on attacker-shaped input is about). Split on any whitespace instead.
             var actionText = string.Join(
                 ' ',
-                match.Groups[2].Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+                groups[2].Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
             var action = actionText.ToUpperInvariant() switch
             {
@@ -1572,7 +1567,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 _ => FkAction.Restrict,
             };
 
-            if (match.Groups[1].Value.Equals("DELETE", StringComparison.OrdinalIgnoreCase))
+            if (groups[1].Value.Equals("DELETE", StringComparison.OrdinalIgnoreCase))
             {
                 foreignKey.OnDelete = action;
             }
@@ -1750,12 +1745,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 if (SqlForeignKeyClause.TryReadTableConstraint(
                         trimmed, out var keyColumns, out var referencedTable, out var referencedColumns, out _))
                 {
-                    foreach (var keyColumn in keyColumns)
+                    foreach (var keyColumn in keyColumns.Where(keyColumn => !columns.Contains(keyColumn, StringComparer.OrdinalIgnoreCase)))
                     {
-                        if (!columns.Contains(keyColumn, StringComparer.OrdinalIgnoreCase))
-                        {
-                            throw new InvalidOperationException($"unknown column \"{keyColumn}\" in foreign key definition");
-                        }
+                        throw new InvalidOperationException($"unknown column \"{keyColumn}\" in foreign key definition");
                     }
 
                     var tableForeignKey = new ForeignKeyConstraint { ReferencedTable = referencedTable };
@@ -1896,8 +1888,22 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             generationKinds.Add(SharpCoreDB.DataStructures.ColumnGenerationKind.Read(trimmed, allowTsqlIdentity));
 
             isAuto.Add(autoInc);
-            autoIncrementSeeds.Add(autoInc ? (hasIdentity ? identitySeed : 1) : 1);
-            autoIncrementSteps.Add(autoInc ? (hasIdentity ? identityStep : 1) : 1);
+
+            long autoIncrementSeed = 1;
+            if (autoInc && hasIdentity)
+            {
+                autoIncrementSeed = identitySeed;
+            }
+
+            autoIncrementSeeds.Add(autoIncrementSeed);
+
+            long autoIncrementStep = 1;
+            if (autoInc && hasIdentity)
+            {
+                autoIncrementStep = identityStep;
+            }
+
+            autoIncrementSteps.Add(autoIncrementStep);
             isNotNull.Add(notNull);
             isUnique.Add(unique);
 
@@ -2504,7 +2510,16 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         var indexName = UnquoteSingleFileIdentifier(m.Groups[1].Value);
         var tableName = UnquoteSingleFileTableName(m.Groups[2].Value);
-        var methodText = m.Groups[3].Success ? m.Groups[3].Value : m.Groups[5].Success ? m.Groups[5].Value : null;
+        string? methodText = null;
+        if (m.Groups[3].Success)
+        {
+            methodText = m.Groups[3].Value;
+        }
+        else if (m.Groups[5].Success)
+        {
+            methodText = m.Groups[5].Value;
+        }
+
         var kind = methodText is null ? PersistedIndexDto.HashKind : CreateIndexMethod.ToKind(UnquoteSingleFileIdentifier(methodText));
         var unique = Regex.IsMatch(sql, @"CREATE\s+UNIQUE\s+INDEX", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 

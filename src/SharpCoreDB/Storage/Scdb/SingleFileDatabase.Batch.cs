@@ -414,7 +414,8 @@ internal static class SingleFileDatabaseBatchExtension
         int inBrackets = 0; // bracketed literals ([0.5, 0.25] — a VECTOR value) never split
         
         // ✅ OPTIMIZATION: Use span-based iteration to avoid repeated string allocations
-        for (int i = 0; i < span.Length; i++)
+        int i = 0;
+        while (i < span.Length)
         {
             char c = span[i];
             
@@ -428,7 +429,7 @@ internal static class SingleFileDatabaseBatchExtension
                     break;
                 }
 
-                i = closing;
+                i = closing + 1;
                 continue;
             }
 
@@ -460,6 +461,8 @@ internal static class SingleFileDatabaseBatchExtension
                 }
                 start = i + 1;
             }
+
+            i++;
         }
         
         // Handle last value

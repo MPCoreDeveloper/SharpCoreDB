@@ -208,13 +208,7 @@ public static class SchemaCatalog
                     entry.Columns.Add(column);
                 }
 
-                foreach (var referencedColumn in constraint.ReferencedColumns)
-                {
-                    if (!string.IsNullOrWhiteSpace(referencedColumn))
-                    {
-                        entry.ReferencedColumns.Add(referencedColumn);
-                    }
-                }
+                entry.ReferencedColumns.AddRange(constraint.ReferencedColumns.Where(static c => !string.IsNullOrWhiteSpace(c)));
 
                 if (constraint.Expression is not null)
                 {

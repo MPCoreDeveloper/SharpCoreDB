@@ -31,6 +31,13 @@ internal static class SqlScalarExpression
 {
     private const int CacheCapacity = 4096;
 
+    private const string SubstringFunction = "SUBSTRING";
+    private const string LtrimFunction = "LTRIM";
+    private const string RtrimFunction = "RTRIM";
+    private const string ExtractFunction = "EXTRACT";
+    private const string FalseKeyword = "FALSE";
+    private const string BetweenKeyword = "BETWEEN";
+
     private static readonly ConcurrentDictionary<string, Node?> ExpressionCache = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, Condition?> ConditionCache = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, Condition?> CheckCache = new(StringComparer.Ordinal);
@@ -56,12 +63,12 @@ internal static class SqlScalarExpression
 
     private static readonly FrozenSet<string> ScalarFunctions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        "UPPER", "LOWER", "LENGTH", "SUBSTR", "SUBSTRING", "TRIM", "LTRIM", "RTRIM", "REPLACE", "INSTR",
+        "UPPER", "LOWER", "LENGTH", "SUBSTR", SubstringFunction, "TRIM", LtrimFunction, RtrimFunction, "REPLACE", "INSTR",
         "COALESCE", "IFNULL", "NULLIF", "IIF", "IF", "TYPEOF", "ABS", "ROUND", "SIGN", "MIN", "MAX", "QUOTE", "CONCAT",
         "DATE", "TIME", "DATETIME", "JULIANDAY", "UNIXEPOCH", "STRFTIME", "TIMEDIFF",
         "CEIL", "CEILING", "FLOOR", "MOD", "POW", "POWER", "SQRT", "CHAR", "UNICODE", "UNHEX", "GLOB", "LIKE",
         "CHANGES", "TOTAL_CHANGES", "LAST_INSERT_ROWID", "HEX", "ZEROBLOB", "PRINTF", "FORMAT",
-        "CHARACTER_LENGTH", "CHAR_LENGTH", "LEN", "OCTET_LENGTH", "BIT_LENGTH", "EXTRACT", "CONCAT_WS", "BITNOT",
+        "CHARACTER_LENGTH", "CHAR_LENGTH", "LEN", "OCTET_LENGTH", "BIT_LENGTH", ExtractFunction, "CONCAT_WS", "BITNOT",
         "ULID", "ULID_NEW", "NEWULID", "ULID_EPOCH", "ULID_TIMESTAMP",
         "NOW", "GEN_RANDOM_UUID", "LASTVAL", "TO_CHAR", "NEXTVAL", "CURRVAL", "SETVAL",
         "SYNC_TIMESTAMP",
@@ -276,18 +283,21 @@ internal static class SqlScalarExpression
         var kind = s[..quote].Trim().ToUpperInvariant();
         // Everything between the first and the last quote must be a well-formed SQL string literal.
         var raw = s[(quote + 1)..^1];
-        for (int i = 0; i < raw.Length; i++)
+        int i = 0;
+        while (i < raw.Length)
         {
             if (raw[i] == '\'')
             {
                 if (i + 1 < raw.Length && raw[i + 1] == '\'')
                 {
-                    i++;
+                    i += 2;
                     continue;
                 }
 
                 return false;
             }
+
+            i++;
         }
 
         raw = raw.Replace("''", "'", StringComparison.Ordinal);
@@ -424,7 +434,7 @@ internal static class SqlScalarExpression
 
         if (s.Equals("NULL", StringComparison.OrdinalIgnoreCase) ||
             s.Equals("TRUE", StringComparison.OrdinalIgnoreCase) ||
-            s.Equals("FALSE", StringComparison.OrdinalIgnoreCase))
+            s.Equals(FalseKeyword, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
@@ -437,18 +447,21 @@ internal static class SqlScalarExpression
                 return false;
             }
 
-            for (int i = 1; i < s.Length - 1; i++)
+            int i = 1;
+            while (i < s.Length - 1)
             {
                 if (s[i] == first)
                 {
                     if (i + 1 < s.Length - 1 && s[i + 1] == first)
                     {
-                        i++;
+                        i += 2;
                         continue;
                     }
 
                     return false;
                 }
+
+                i++;
             }
 
             return true;
@@ -508,7 +521,7 @@ internal static class SqlScalarExpression
                 : false;
         }
 
-        result = compiled.Evaluate(row) == true;
+        result = compiled.EvaluateRow(row) == true;
         return true;
     }
 
@@ -526,7 +539,7 @@ internal static class SqlScalarExpression
             return false;
         }
 
-        unknown = compiled.Evaluate(row) is null;
+        unknown = compiled.EvaluateRow(row) is null;
         return true;
     }
 
@@ -567,11 +580,13 @@ internal static class SqlScalarExpression
         }
 
         bool termStart = true;
-        for (int i = 0; i < condition.Length; i++)
+        int i = 0;
+        while (i < condition.Length)
         {
             char c = condition[i];
             if (char.IsWhiteSpace(c))
             {
+                i++;
                 continue;
             }
 
@@ -590,6 +605,7 @@ internal static class SqlScalarExpression
                     i++;
                 }
 
+                i++;
                 continue;
             }
 
@@ -602,20 +618,22 @@ internal static class SqlScalarExpression
                     return false;
                 }
 
-                i = end;   // a doubled '' closes and reopens: the next pass skips the second literal part
+                i = end + 1;   // a doubled '' closes and reopens: the next pass skips the second literal part
                 continue;
             }
 
             if (c is '(' or '+' or '-' or '*' or '/' or '%' or '|' or '&' or '~' ||
                 (c == '=' && i + 1 < condition.Length && condition[i + 1] == '=') ||
                 ((c is '<' or '>') && i + 1 < condition.Length && condition[i + 1] == c) ||
-                IsWordAt(condition, i, "BETWEEN") || IsWordAt(condition, i, "NULL") ||
+                IsWordAt(condition, i, BetweenKeyword) || IsWordAt(condition, i, "NULL") ||
                 IsWordAt(condition, i, "DISTINCT") || IsWordAt(condition, i, "SYMMETRIC") ||
                 IsWordAt(condition, i, "COLLATE") || IsWordAt(condition, i, "TRUE") ||
-                IsWordAt(condition, i, "FALSE") || IsWordAt(condition, i, "UNKNOWN"))
+                IsWordAt(condition, i, FalseKeyword) || IsWordAt(condition, i, "UNKNOWN"))
             {
                 return true;
             }
+
+            i++;
         }
 
         return false;
@@ -649,7 +667,7 @@ internal static class SqlScalarExpression
             CacheCapacity,
             expression,
             static c => ConditionCompiler.CompileAny(c));
-        passes = compiled is null || compiled.Evaluate(row) != false;
+        passes = compiled is null || compiled.EvaluateRow(row) != false;
         return compiled is not null;
     }
 
@@ -683,7 +701,7 @@ internal static class SqlScalarExpression
                 : false;
         }
 
-        result = compiled.Evaluate(row) == true;
+        result = compiled.EvaluateRow(row) == true;
         return true;
     }
 
@@ -939,7 +957,12 @@ internal static class SqlScalarExpression
     // â”€â”€ Expression nodes â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// <summary>A parsed scalar expression.</summary>
-    internal abstract class Node;
+    internal abstract class Node
+    {
+        protected Node()
+        {
+        }
+    }
 
     private sealed class Literal(object? value) : Node
     {
@@ -987,7 +1010,7 @@ internal static class SqlScalarExpression
         public Node Operand { get; } = operand;
         public string Name { get; } = name;
         public bool NoCase { get; } = name.Equals("NOCASE", StringComparison.OrdinalIgnoreCase);
-        public bool RTrim { get; } = name.Equals("RTRIM", StringComparison.OrdinalIgnoreCase);
+        public bool RTrim { get; } = name.Equals(RtrimFunction, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -1031,7 +1054,7 @@ internal static class SqlScalarExpression
         public Condition Condition { get; } = condition;
     }
 
-    private sealed class ParseFailure : Exception;
+    public sealed class ParseFailure : Exception;
 
     /// <summary>The texts being read as a condition value on this thread (see <c>Parser.ParsePredicate</c>).</summary>
     [ThreadStatic]
@@ -1075,7 +1098,7 @@ internal static class SqlScalarExpression
         {
             condition = condition.Trim();
             bool hasOperator = ConditionCompiler.StartsWithKeyword(condition, "NOT");
-            foreach (var keyword in (string[])["IS", "BETWEEN", "IN", "LIKE", "GLOB", "AND", "OR"])
+            foreach (var keyword in (string[])["IS", BetweenKeyword, "IN", "LIKE", "GLOB", "AND", "OR"])
             {
                 hasOperator |= ConditionCompiler.FindTopLevelKeyword(condition, keyword) >= 0;
             }
@@ -1338,7 +1361,7 @@ internal static class SqlScalarExpression
                         return new Literal(null);
                     case "TRUE":
                         return new Literal(1L);
-                    case "FALSE":
+                    case FalseKeyword:
                         return new Literal(0L);
                     case "CURRENT_TIMESTAMP":
                     case "LOCALTIMESTAMP":
@@ -1389,7 +1412,7 @@ internal static class SqlScalarExpression
                 return typeName.Length == 0 ? throw new ParseFailure() : new Cast(operand, typeName);
             }
 
-            if (name is "SUBSTRING" or "TRIM" or "POSITION" or "EXTRACT" && TryReadStandardCall(name, out var standardCall))
+            if (name is SubstringFunction or "TRIM" or "POSITION" or ExtractFunction && TryReadStandardCall(name, out var standardCall))
             {
                 return standardCall;
             }
@@ -1460,7 +1483,7 @@ internal static class SqlScalarExpression
                 SkipWhitespace();
                 switch (name)
                 {
-                    case "SUBSTRING":
+                    case SubstringFunction:
                     {
                         var value = ParseExpression(0);
                         SkipWhitespace();
@@ -1487,11 +1510,11 @@ internal static class SqlScalarExpression
                         string? mode = null;
                         if (ReadKeyword("LEADING"))
                         {
-                            mode = "LTRIM";
+                            mode = LtrimFunction;
                         }
                         else if (ReadKeyword("TRAILING"))
                         {
-                            mode = "RTRIM";
+                            mode = RtrimFunction;
                         }
                         else if (ReadKeyword("BOTH"))
                         {
@@ -1545,7 +1568,7 @@ internal static class SqlScalarExpression
                         return true;
                     }
 
-                    case "EXTRACT":
+                    case ExtractFunction:
                     {
                         SkipWhitespace();
                         if (_pos >= text.Length || !char.IsLetter(text[_pos]))
@@ -1562,7 +1585,7 @@ internal static class SqlScalarExpression
 
                         var source = ParseExpression(0);
                         Expect(')');
-                        call = new Call("EXTRACT", [new Literal(field), source]);
+                        call = new Call(ExtractFunction, [new Literal(field), source]);
                         return true;
                     }
 
@@ -1972,7 +1995,7 @@ internal static class SqlScalarExpression
         Collate collate => Eval(collate.Operand, row),
         Negate negate => EvalBinary("-", 0L, Eval(negate.Operand, row)),
         CaseExpression caseExpression => EvalCase(caseExpression, row),
-        Predicate predicate => predicate.Condition.Evaluate(row) switch
+        Predicate predicate => predicate.Condition.EvaluateRow(row) switch
         {
             true => 1L,
             false => 0L,
@@ -2367,7 +2390,7 @@ internal static class SqlScalarExpression
                     byte[] bytes => (long)bytes.Length * 8,
                     var v => (long)Encoding.UTF8.GetByteCount(ToText(v)) * 8,
                 };
-            case "EXTRACT":
+            case ExtractFunction:
             {
                 if (a.Length != 2 || Arg(0) is null || Arg(1) is null)
                 {
@@ -2429,14 +2452,14 @@ internal static class SqlScalarExpression
             }
             case "BITNOT":
                 return Arg(0) is null ? null : ~ToInteger(Arg(0));
-            case "SUBSTR" or "SUBSTRING":
+            case "SUBSTR" or SubstringFunction:
                 if (a.Length is < 2 or > 3 || Arg(0) is null || Arg(1) is null || (a.Length == 3 && Arg(2) is null))
                 {
                     return null;
                 }
 
                 return Substr(ToText(Arg(0)), ToInteger(Arg(1)), a.Length == 3 ? ToInteger(Arg(2)) : null);
-            case "TRIM" or "LTRIM" or "RTRIM":
+            case "TRIM" or LtrimFunction or RtrimFunction:
             {
                 if (Arg(0) is null || (a.Length > 1 && Arg(1) is null))
                 {
@@ -2447,8 +2470,8 @@ internal static class SqlScalarExpression
                 var s = ToText(Arg(0));
                 return name switch
                 {
-                    "LTRIM" => s.TrimStart(chars),
-                    "RTRIM" => s.TrimEnd(chars),
+                    LtrimFunction => s.TrimStart(chars),
+                    RtrimFunction => s.TrimEnd(chars),
                     _ => s.Trim(chars),
                 };
             }
@@ -2466,15 +2489,7 @@ internal static class SqlScalarExpression
                     ? null
                     : (long)(ToText(Arg(0)).IndexOf(ToText(Arg(1)), StringComparison.Ordinal) + 1);
             case "COALESCE":
-                foreach (var v in a)
-                {
-                    if (v is not null)
-                    {
-                        return v;
-                    }
-                }
-
-                return null;
+                return a.FirstOrDefault(static v => v is not null);
             case "IFNULL":
                 return a.Length == 2 ? Arg(0) ?? Arg(1) : null;
             case "NULLIF":
@@ -2583,16 +2598,27 @@ internal static class SqlScalarExpression
             }
 
             case "UNHEX":
-                return Arg(0) is null || (a.Length > 1 && Arg(1) is null)
-                    ? null
-                    : Unhex(ToText(Arg(0)), a.Length > 1 ? ToText(Arg(1)) : string.Empty);
+            {
+                if (Arg(0) is null || (a.Length > 1 && Arg(1) is null))
+                {
+                    return null;
+                }
+
+                string separator = a.Length > 1 ? ToText(Arg(1)) : string.Empty;
+                return Unhex(ToText(Arg(0)), separator);
+            }
             case "QUOTE":
                 return SqlFunctions.Quote(Arg(0));
             case "GLOB":
+            {
                 // glob(pattern, value) is value GLOB pattern: 1 or 0, NULL when either is NULL.
-                return a.Length != 2 || Arg(0) is null || Arg(1) is null
-                    ? null
-                    : SqlGlobPattern.IsMatch(ToText(Arg(1)), ToText(Arg(0))) ? 1L : 0L;
+                if (a.Length != 2 || Arg(0) is null || Arg(1) is null)
+                {
+                    return null;
+                }
+
+                return SqlGlobPattern.IsMatch(ToText(Arg(1)), ToText(Arg(0))) ? 1L : 0L;
+            }
             case "LIKE":
                 return Like(a);
             case "NEXT_VALUE_FOR":
@@ -2843,7 +2869,7 @@ internal static class SqlScalarExpression
     private static bool? ParseBooleanText(string text) => text.Trim().ToUpperInvariant() switch
     {
         "TRUE" or "T" or "YES" or "Y" or "1" => true,
-        "FALSE" or "F" or "NO" or "N" or "0" => false,
+        FalseKeyword or "F" or "NO" or "N" or "0" => false,
         _ => null,
     };
 
@@ -3114,7 +3140,12 @@ internal static class SqlScalarExpression
             return ShiftLeft(value, count == long.MinValue ? 64 : -count);
         }
 
-        return count >= 64 ? (value < 0 ? -1L : 0L) : value >> (int)count;
+        if (count >= 64)
+        {
+            return value < 0 ? -1L : 0L;
+        }
+
+        return value >> (int)count;
     }
 
     // â”€â”€ Values: numbers, truth, comparison â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -3608,7 +3639,7 @@ internal static class SqlScalarExpression
     private abstract class Condition
     {
         /// <summary>SQL three-valued result: <c>null</c> is unknown.</summary>
-        public abstract bool? Evaluate(Dictionary<string, object> row);
+        public abstract bool? EvaluateRow(Dictionary<string, object> row);
 
         /// <summary>The column references this condition reads, for the unknown-column check.</summary>
         public virtual IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() => [];
@@ -3630,12 +3661,12 @@ internal static class SqlScalarExpression
 
         public override IEnumerable<Condition> Parts() => parts;
 
-        public override bool? Evaluate(Dictionary<string, object> row)
+        public override bool? EvaluateRow(Dictionary<string, object> row)
         {
             bool unknown = false;
             foreach (var part in parts)
             {
-                var value = part.Evaluate(row);
+                var value = part.EvaluateRow(row);
                 if (value == false)
                 {
                     return false;
@@ -3655,12 +3686,12 @@ internal static class SqlScalarExpression
 
         public override IEnumerable<Condition> Parts() => parts;
 
-        public override bool? Evaluate(Dictionary<string, object> row)
+        public override bool? EvaluateRow(Dictionary<string, object> row)
         {
             bool unknown = false;
             foreach (var part in parts)
             {
-                var value = part.Evaluate(row);
+                var value = part.EvaluateRow(row);
                 if (value == true)
                 {
                     return true;
@@ -3679,7 +3710,7 @@ internal static class SqlScalarExpression
 
         public override IEnumerable<Condition> Parts() => [inner];
 
-        public override bool? Evaluate(Dictionary<string, object> row) => !inner.Evaluate(row);
+        public override bool? EvaluateRow(Dictionary<string, object> row) => !inner.EvaluateRow(row);
     }
 
     /// <summary>
@@ -3694,7 +3725,7 @@ internal static class SqlScalarExpression
 
         public override IEnumerable<Node> Operands() => [left, right];
 
-        public override bool? Evaluate(Dictionary<string, object> row)
+        public override bool? EvaluateRow(Dictionary<string, object> row)
         {
             var leftValue = Eval(left, row);
             var rightValue = Eval(right, row);
@@ -3734,7 +3765,7 @@ internal static class SqlScalarExpression
 
         public override IEnumerable<Node> Operands() => [left, right];
 
-        public override bool? Evaluate(Dictionary<string, object> row)
+        public override bool? EvaluateRow(Dictionary<string, object> row)
         {
             // IS / IS NOT never yield NULL: NULL IS NULL is true.
             var l = Eval(left, row);
@@ -3757,13 +3788,13 @@ internal static class SqlScalarExpression
 
         public override IEnumerable<Node> Operands() => [operand];
 
-        public override bool? Evaluate(Dictionary<string, object> row)
+        public override bool? EvaluateRow(Dictionary<string, object> row)
         {
             var value = Eval(operand, row);
             bool holds = kind switch
             {
                 "TRUE" => IsTrue(value) == true,
-                "FALSE" => IsTrue(value) == false,
+                FalseKeyword => IsTrue(value) == false,
                 _ => value is null,
             };
             return negated ? !holds : holds;
@@ -3781,7 +3812,7 @@ internal static class SqlScalarExpression
 
         public override IEnumerable<Node> Operands() => [left, right];
 
-        public override bool? Evaluate(Dictionary<string, object> row)
+        public override bool? EvaluateRow(Dictionary<string, object> row)
         {
             var l = Eval(left, row);
             var r = Eval(right, row);
@@ -3800,7 +3831,7 @@ internal static class SqlScalarExpression
 
         public override IEnumerable<Node> Operands() => escape is null ? [value, pattern] : [value, pattern, escape];
 
-        public override bool? Evaluate(Dictionary<string, object> row)
+        public override bool? EvaluateRow(Dictionary<string, object> row)
         {
             var v = Eval(value, row);
             var p = Eval(pattern, row);
@@ -3832,7 +3863,7 @@ internal static class SqlScalarExpression
 
         public override IEnumerable<Node> Operands() => [value, .. items];
 
-        public override bool? Evaluate(Dictionary<string, object> row)
+        public override bool? EvaluateRow(Dictionary<string, object> row)
         {
             var v = Eval(value, row);
             if (v is null)
@@ -3871,7 +3902,7 @@ internal static class SqlScalarExpression
 
         public override IEnumerable<Node> Operands() => [value, low, high];
 
-        public override bool? Evaluate(Dictionary<string, object> row)
+        public override bool? EvaluateRow(Dictionary<string, object> row)
         {
             var v = Eval(value, row);
             var a = Eval(low, row);
@@ -3906,10 +3937,34 @@ internal static class SqlScalarExpression
 
         // SQL three-valued AND / OR: a definite false / true decides, otherwise UNKNOWN propagates.
         private static bool? And3(bool? left, bool? right)
-            => left == false || right == false ? false : left is null || right is null ? null : true;
+        {
+            if (left == false || right == false)
+            {
+                return false;
+            }
+
+            if (left is null || right is null)
+            {
+                return null;
+            }
+
+            return true;
+        }
 
         private static bool? Or3(bool? left, bool? right)
-            => left == true || right == true ? true : left is null || right is null ? null : false;
+        {
+            if (left == true || right == true)
+            {
+                return true;
+            }
+
+            if (left is null || right is null)
+            {
+                return null;
+            }
+
+            return false;
+        }
     }
 
     private sealed class TruthCondition(Node expression) : Condition
@@ -3918,7 +3973,7 @@ internal static class SqlScalarExpression
 
         public override IEnumerable<Node> Operands() => [expression];
 
-        public override bool? Evaluate(Dictionary<string, object> row) => IsTrue(Eval(expression, row));
+        public override bool? EvaluateRow(Dictionary<string, object> row) => IsTrue(Eval(expression, row));
     }
 
     private sealed class ConditionCompiler
@@ -3997,12 +4052,18 @@ internal static class SqlScalarExpression
             }
 
             var joined = new List<string>(parts.Count);
-            for (int i = 0; i < parts.Count; i++)
+            int i = 0;
+            while (i < parts.Count)
             {
                 var part = parts[i];
-                if (i + 1 < parts.Count && FindTopLevelKeyword(part, "BETWEEN") >= 0)
+                if (i + 1 < parts.Count && FindTopLevelKeyword(part, BetweenKeyword) >= 0)
                 {
-                    part = $"{part} AND {parts[++i]}";
+                    part = $"{part} AND {parts[i + 1]}";
+                    i += 2;
+                }
+                else
+                {
+                    i++;
                 }
 
                 joined.Add(part);
@@ -4021,7 +4082,7 @@ internal static class SqlScalarExpression
                 return null;
             }
 
-            int betweenAt = FindTopLevelKeyword(text, "BETWEEN");
+            int betweenAt = FindTopLevelKeyword(text, BetweenKeyword);
             if (betweenAt >= 0)
             {
                 return CompileBetween(text, betweenAt);
@@ -4107,11 +4168,22 @@ internal static class SqlScalarExpression
 
                 // SQL standard / SQLite: x IS [NOT] TRUE | FALSE | UNKNOWN â€” never UNKNOWN. (StartsWithKeyword
                 // requires a trailing character, so a bare keyword needs the exact-length form.)
-                if (IsTruthKeyword(rest, "TRUE") || IsTruthKeyword(rest, "FALSE") || IsTruthKeyword(rest, "UNKNOWN"))
+                if (IsTruthKeyword(rest, "TRUE") || IsTruthKeyword(rest, FalseKeyword) || IsTruthKeyword(rest, "UNKNOWN"))
                 {
-                    var kind = IsTruthKeyword(rest, "TRUE") ? "TRUE"
-                        : IsTruthKeyword(rest, "FALSE") ? "FALSE"
-                        : "UNKNOWN";
+                    string kind;
+                    if (IsTruthKeyword(rest, "TRUE"))
+                    {
+                        kind = "TRUE";
+                    }
+                    else if (IsTruthKeyword(rest, FalseKeyword))
+                    {
+                        kind = FalseKeyword;
+                    }
+                    else
+                    {
+                        kind = "UNKNOWN";
+                    }
+
                     var truthOperand = ParseOperand(text[..isAt]);
                     _needsThisEvaluator = true;
                     return truthOperand is null ? null : new TruthValueCondition(truthOperand, kind, negated);
@@ -4148,7 +4220,7 @@ internal static class SqlScalarExpression
                 left = left[..^3].TrimEnd();
             }
 
-            var bounds = text[(betweenAt + "BETWEEN".Length)..].TrimStart();
+            var bounds = text[(betweenAt + BetweenKeyword.Length)..].TrimStart();
             bool symmetric = StartsWithKeyword(bounds, "SYMMETRIC");
             if (symmetric)
             {
@@ -4261,12 +4333,10 @@ internal static class SqlScalarExpression
                 }
                 else if (depth == 0 && c is '<' or '>' or '=' or '!')
                 {
-                    foreach (var op in SymbolOperators)
+                    foreach (var op in SymbolOperators.Where(
+                        op => text.AsSpan(i).StartsWith(op, StringComparison.Ordinal)))
                     {
-                        if (text.AsSpan(i).StartsWith(op, StringComparison.Ordinal))
-                        {
-                            return (op, i);
-                        }
+                        return (op, i);
                     }
                 }
             }

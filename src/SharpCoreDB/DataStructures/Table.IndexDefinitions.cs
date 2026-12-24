@@ -153,7 +153,7 @@ public partial class Table
                 this.SetMetadata($"vector_index:{column}:type", definition.Algorithm ?? "FLAT");
                 if (!string.IsNullOrWhiteSpace(definition.Sql))
                 {
-                    this.SetMetadata($"vector_index:{column}:sql", definition.Sql!);
+                    this.SetMetadata($"vector_index:{column}:sql", definition.Sql);
                 }
 
                 break;

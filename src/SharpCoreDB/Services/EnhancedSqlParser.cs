@@ -201,7 +201,7 @@ public partial class EnhancedSqlParser(ISqlDialect? dialect = null)
         int depth = 0;
         char quote = '\0';
         int i = start;
-        for (; i < _sql.Length; i++)
+        while (i < _sql.Length)
         {
             char c = _sql[i];
             if (quote != '\0')
@@ -210,31 +210,35 @@ public partial class EnhancedSqlParser(ISqlDialect? dialect = null)
                 {
                     if (quote is '\'' or '"' && i + 1 < _sql.Length && _sql[i + 1] == quote)
                     {
-                        i++;
+                        i += 2;
                         continue;
                     }
 
                     quote = '\0';
                 }
 
+                i++;
                 continue;
             }
 
             if (c is '\'' or '"' or '`')
             {
                 quote = c;
+                i++;
                 continue;
             }
 
             if (c == '[')
             {
                 quote = ']';
+                i++;
                 continue;
             }
 
             if (c == '(')
             {
                 depth++;
+                i++;
                 continue;
             }
 
@@ -246,6 +250,7 @@ public partial class EnhancedSqlParser(ISqlDialect? dialect = null)
                 }
 
                 depth--;
+                i++;
                 continue;
             }
 
@@ -261,6 +266,8 @@ public partial class EnhancedSqlParser(ISqlDialect? dialect = null)
             {
                 break;
             }
+
+            i++;
         }
 
         string text = _sql[start..i].Trim();

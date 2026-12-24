@@ -186,7 +186,8 @@ internal static class SqlCheckClause
     {
         int depth = 0;
         char quote = '\0';
-        for (int i = 0; i < definition.Length; i++)
+        int i = 0;
+        while (i < definition.Length)
         {
             char current = definition[i];
             if (quote != '\0')
@@ -195,37 +196,42 @@ internal static class SqlCheckClause
                 {
                     if (quote is '\'' or '"' && i + 1 < definition.Length && definition[i + 1] == quote)
                     {
-                        i++;
+                        i += 2;
                         continue;
                     }
 
                     quote = '\0';
                 }
 
+                i++;
                 continue;
             }
 
             if (current is '\'' or '"' or '`')
             {
                 quote = current;
+                i++;
                 continue;
             }
 
             if (current == '[')
             {
                 quote = ']';
+                i++;
                 continue;
             }
 
             if (current == '(')
             {
                 depth++;
+                i++;
                 continue;
             }
 
             if (current == ')')
             {
                 depth = Math.Max(0, depth - 1);
+                i++;
                 continue;
             }
 
@@ -236,6 +242,8 @@ internal static class SqlCheckClause
             {
                 return i;
             }
+
+            i++;
         }
 
         return -1;

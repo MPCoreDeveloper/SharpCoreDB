@@ -51,7 +51,7 @@ public sealed class OverflowArena : IDisposable, IOverflowArena
     /// (<see cref="IStorage.AppendBytes"/> returns the file offset, so two interleaved appends could
     /// otherwise resolve to the same position) and the cache record — so parallel serialization
     /// cannot corrupt or double-claim the shared state.</summary>
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
 
     private int _blockReuses;
     private volatile bool _loaded;

@@ -126,12 +126,9 @@ public static class TableConstraints
         // from the column list, so reporting it as a PRIMARY KEY would name a column a client cannot see. The stable
         // locator is reported instead through TableInfo.RowIdColumn.
         List<string> primaryKey = new(info.PrimaryKeyColumns.Count);
-        foreach (var column in info.PrimaryKeyColumns)
+        foreach (var column in info.PrimaryKeyColumns.Where(column => info.RowIdColumn is null || !column.Equals(info.RowIdColumn, StringComparison.OrdinalIgnoreCase)))
         {
-            if (info.RowIdColumn is null || !column.Equals(info.RowIdColumn, StringComparison.OrdinalIgnoreCase))
-            {
-                primaryKey.Add(column);
-            }
+            primaryKey.Add(column);
         }
 
         // A declared name (CONSTRAINT pk_t PRIMARY KEY …) wins over the deterministic scheme; an unnamed constraint keeps

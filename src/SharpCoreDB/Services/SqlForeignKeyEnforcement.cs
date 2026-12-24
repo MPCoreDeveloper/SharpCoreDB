@@ -145,21 +145,9 @@ internal static class SqlForeignKeyEnforcement
         }
     }
 
-    private static bool HasChildForeignKeys(Dictionary<string, ITable> tables, string tableName)
-    {
-        foreach (var (_, child) in tables)
-        {
-            foreach (var foreignKey in child.ForeignKeys)
-            {
-                if (foreignKey.ReferencedTable.Equals(tableName, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
+    private static bool HasChildForeignKeys(Dictionary<string, ITable> tables, string tableName) =>
+        tables.Values.Any(child => child.ForeignKeys.Any(
+            foreignKey => foreignKey.ReferencedTable.Equals(tableName, StringComparison.OrdinalIgnoreCase)));
 
     private static void BeforeDelete(
         Dictionary<string, ITable> tables, string tableName, ITable table, string? whereClause, int depth)
@@ -267,13 +255,11 @@ internal static class SqlForeignKeyEnforcement
         List<(ITable Child, IReadOnlyList<string> Columns, string Where, object?[] NewValues)> pending = [];
         foreach (var (_, child) in tables)
         {
-            foreach (var foreignKey in child.ForeignKeys)
+            foreach (var foreignKey in child.ForeignKeys.Where(
+                fk => fk.ReferencedTable.Equals(tableName, StringComparison.OrdinalIgnoreCase) &&
+                      AssignsAny(assignments, ReferencedColumns(child, table, fk))))
             {
-                if (foreignKey.ReferencedTable.Equals(tableName, StringComparison.OrdinalIgnoreCase) &&
-                    AssignsAny(assignments, ReferencedColumns(child, table, foreignKey)))
-                {
-                    CollectReferencedKeyUpdates(table, whereClause, assignments, child, foreignKey, pending, setDefaults);
-                }
+                CollectReferencedKeyUpdates(table, whereClause, assignments, child, foreignKey, pending, setDefaults);
             }
         }
 
@@ -358,18 +344,8 @@ internal static class SqlForeignKeyEnforcement
             return true;
         }
 
-        foreach (var (_, candidate) in tables)
-        {
-            foreach (var foreignKey in candidate.ForeignKeys)
-            {
-                if (foreignKey.ReferencedTable.Equals(tableName, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
+        return tables.Values.Any(candidate => candidate.ForeignKeys.Any(
+            foreignKey => foreignKey.ReferencedTable.Equals(tableName, StringComparison.OrdinalIgnoreCase)));
     }
 
     private static void ValidateOwnForeignKeys(
@@ -625,18 +601,8 @@ internal static class SqlForeignKeyEnforcement
     }
 
     /// <summary>Whether the SET list assigns any of <paramref name="columns"/>.</summary>
-    private static bool AssignsAny(List<(string Column, string Expression)> assignments, IReadOnlyList<string> columns)
-    {
-        foreach (var column in columns)
-        {
-            if (FindAssignment(assignments, column) is not null)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    private static bool AssignsAny(List<(string Column, string Expression)> assignments, IReadOnlyList<string> columns) =>
+        columns.Any(column => FindAssignment(assignments, column) is not null);
 
     /// <summary>
     /// A key's values after an update: each assigned column evaluated on the row (<c>DEFAULT</c> through

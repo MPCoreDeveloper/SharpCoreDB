@@ -382,15 +382,7 @@ public static class TableDdlGenerator
             return false;
         }
 
-        foreach (char c in identifier)
-        {
-            if (!char.IsLetterOrDigit(c) && c != '_')
-            {
-                return false;
-            }
-        }
-
-        return true;
+        return identifier.All(c => char.IsLetterOrDigit(c) || c == '_');
     }
 
     /// <summary>

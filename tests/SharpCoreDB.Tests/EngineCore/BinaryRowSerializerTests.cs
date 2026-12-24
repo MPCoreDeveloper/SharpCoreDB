@@ -40,7 +40,7 @@ public sealed class BinaryRowSerializerTests
         Assert.Equal(42, result["i"]);
         Assert.Equal(9_000_000_000L, result["l"]);
         Assert.Equal(3.5, result["d"]);
-        Assert.Equal(true, result["b"]);
+        Assert.True((bool)result["b"]);
         Assert.Equal(((DateTime)source["when"]).Ticks, ((DateTime)result["when"]).Ticks);
         Assert.Equal("héllo ✓", result["s"]);
         Assert.Equal(new byte[] { 1, 2, 3 }, (byte[])result["bytes"]);
