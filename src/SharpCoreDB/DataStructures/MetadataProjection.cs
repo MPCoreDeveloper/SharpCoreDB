@@ -28,7 +28,7 @@ internal static class MetadataProjection
 
         var columns = table.Columns;
         List<string> primaryKey = [];
-        foreach (var ordinal in table.PrimaryKeyOrdinals)
+        foreach (var ordinal in KeyOrdinals(table, out _))
         {
             if (ordinal >= 0 && ordinal < columns.Count)
             {
@@ -36,10 +36,15 @@ internal static class MetadataProjection
             }
         }
 
+        // The UNIQUE that holds a directory table's composite key is that key, not a constraint of its own.
+        int compositeKey = SharpCoreDB.Services.TableKeyAlterations.CompositeKeyUniqueIndex(table);
         List<IReadOnlyList<string>> uniqueConstraints = new(table.UniqueConstraints.Count);
-        foreach (var constraint in table.UniqueConstraints)
+        for (int i = 0; i < table.UniqueConstraints.Count; i++)
         {
-            uniqueConstraints.Add([.. constraint]);
+            if (i != compositeKey)
+            {
+                uniqueConstraints.Add([.. table.UniqueConstraints[i]]);
+            }
         }
 
         return new TableInfo
@@ -71,7 +76,12 @@ internal static class MetadataProjection
         var defaults = table.DefaultValues;
         var defaultExpressions = table.DefaultExpressions;
         var uniqueConstraints = table.UniqueConstraints;
-        var primaryKeyOrdinals = table.PrimaryKeyOrdinals;
+        var primaryKeyOrdinals = KeyOrdinals(table, out bool declaredKey);
+
+        // The columns of a composite key are NOT NULL, as PostgreSQL and the SQL standard define a PRIMARY KEY; neither
+        // layout records the flag for the table-level PRIMARY KEY (a, b) form, and directory storage keeps that key as a
+        // UNIQUE. A single-column table-level key keeps the nullability it has always reported.
+        bool compositeKey = declaredKey && primaryKeyOrdinals.Count > 1;
 
         List<ColumnInfo> list = new(columns.Count);
         for (int i = 0; i < columns.Count; i++)
@@ -95,7 +105,7 @@ internal static class MetadataProjection
                 Name = columns[i],
                 DataType = (i < types.Count ? types[i] : DataType.String).ToString(),
                 Ordinal = i,
-                IsNullable = !isHidden && !(i < isNotNull.Count && isNotNull[i]),
+                IsNullable = !isHidden && !(i < isNotNull.Count && isNotNull[i]) && !(compositeKey && primaryKeyOrdinals.Contains(i)),
                 Collation = collation == CollationType.Binary ? null : collation.ToString().ToUpperInvariant(),
                 IsHidden = isHidden,
                 IsPrimaryKey = primaryKeyOrdinals.Contains(i),
@@ -154,13 +164,9 @@ internal static class MetadataProjection
     /// <returns>One record per indexed column.</returns>
     internal static List<IndexDescriptor> DescribeIndexes(string tableName, ITable table)
     {
-        // The key is reported with IsPrimaryKey set: IndexCatalog already puts it first under its column's name, and a tool
-        // needs to tell the key apart from a UNIQUE index on the same column.
-        var primaryKeyColumn = table.PrimaryKeyIndex >= 0 && table.PrimaryKeyIndex < table.Columns.Count
-            ? table.Columns[table.PrimaryKeyIndex]
-            : null;
-
-        return IndexCatalog.Describe(table)
+        // The key is reported with IsPrimaryKey set: IndexCatalog puts it first, and a tool needs to tell the key apart
+        // from a UNIQUE index on the same columns.
+        return IndexCatalog.DescribeWithKey(table)
             .Select(index => new IndexDescriptor
             {
                 Table = tableName,
@@ -168,10 +174,33 @@ internal static class MetadataProjection
                 Column = index.ColumnName,
                 Kind = index.IndexType,
                 IsUnique = index.IsUnique,
-                IsPrimaryKey = string.Equals(index.IndexName, primaryKeyColumn, StringComparison.Ordinal) &&
-                               string.Equals(index.ColumnName, primaryKeyColumn, StringComparison.Ordinal),
+                IsPrimaryKey = index.IsPrimaryKey,
             })
             .ToList();
+    }
+
+    /// <summary>
+    /// The ordinals of a table's key columns as metadata reports them: the declared key — every column of a composite
+    /// key, also on directory storage, which stores one as a UNIQUE over its columns beside the hidden row id — or, for
+    /// a table without a declared key, the storage key (the hidden <c>_rowid</c>).
+    /// </summary>
+    /// <param name="table">The table.</param>
+    /// <param name="declared">Whether the ordinals are a declared key rather than the hidden row id.</param>
+    /// <returns>The key ordinals, in key order.</returns>
+    internal static IReadOnlyList<int> KeyOrdinals(ITable table, out bool declared)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+
+        int compositeKey = SharpCoreDB.Services.TableKeyAlterations.CompositeKeyUniqueIndex(table);
+        if (compositeKey >= 0)
+        {
+            var columns = table.Columns;
+            declared = true;
+            return [.. table.UniqueConstraints[compositeKey].Select(name => columns.FindIndex(c => c.Equals(name, StringComparison.OrdinalIgnoreCase)))];
+        }
+
+        declared = !table.HasInternalRowId && table.PrimaryKeyOrdinals.Count > 0;
+        return table.PrimaryKeyOrdinals;
     }
 
     /// <summary>

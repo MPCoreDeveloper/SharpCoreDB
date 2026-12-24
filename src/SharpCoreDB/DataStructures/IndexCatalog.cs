@@ -27,26 +27,58 @@ public static class IndexCatalog
     /// <returns>Index name, indexed column, index type (the vector algorithm for a vector index) and uniqueness.</returns>
     public static IReadOnlyList<(string IndexName, string ColumnName, string IndexType, bool IsUnique)> Describe(ITable? table)
     {
+        var described = DescribeWithKey(table);
+        var snapshot = new List<(string IndexName, string ColumnName, string IndexType, bool IsUnique)>(described.Count);
+        foreach (var index in described)
+        {
+            snapshot.Add((index.IndexName, index.ColumnName, index.IndexType, index.IsUnique));
+        }
+
+        return snapshot;
+    }
+
+    /// <summary>
+    /// Describes a table's indexes as <see cref="Describe"/> does, marking the rows of the key's index.
+    /// </summary>
+    /// <param name="table">The table to describe; <see langword="null"/> yields an empty list.</param>
+    /// <returns>Index name, indexed column, index type, uniqueness and whether the row belongs to the key's index.</returns>
+    internal static List<(string IndexName, string ColumnName, string IndexType, bool IsUnique, bool IsPrimaryKey)> DescribeWithKey(ITable? table)
+    {
         if (table is null)
         {
             return [];
         }
 
-        var snapshot = new List<(string IndexName, string ColumnName, string IndexType, bool IsUnique)>();
+        var snapshot = new List<(string IndexName, string ColumnName, string IndexType, bool IsUnique, bool IsPrimaryKey)>();
 
         // The key is an index the engine always maintains and the schema always persists, so it is reported under the
-        // key column's name — a row a reopened handle can reproduce. The automatic per-column hash indexes are not
-        // reported: they are created at CREATE TABLE time, never restored, and reporting them made the same table
-        // describe itself differently on every open.
-        if (table.PrimaryKeyIndex >= 0 && table.PrimaryKeyIndex < table.Columns.Count)
+        // key column's name — a row a reopened handle can reproduce. A composite key is one index over every key column,
+        // named as PostgreSQL names a key's index (`<table>_pkey`): single-file storage keeps its last column
+        // as the storage key and directory storage the hidden row id, and neither is the key a client declared. The
+        // automatic per-column hash indexes are not reported: they are created at CREATE TABLE time, never restored, and
+        // reporting them made the same table describe itself differently on every open.
+        var columns = table.Columns;
+        var keyOrdinals = MetadataProjection.KeyOrdinals(table, out bool declared);
+        if (declared && keyOrdinals.Count > 1)
         {
-            var keyColumn = table.Columns[table.PrimaryKeyIndex];
-            snapshot.Add((keyColumn, keyColumn, "BTREE", true));
+            var name = QualifiedName.Split(table.Name).LocalName + "_pkey";
+            foreach (var ordinal in keyOrdinals)
+            {
+                if (ordinal >= 0 && ordinal < columns.Count)
+                {
+                    snapshot.Add((name, columns[ordinal], "BTREE", true, true));
+                }
+            }
+        }
+        else if (table.PrimaryKeyIndex >= 0 && table.PrimaryKeyIndex < columns.Count)
+        {
+            var keyColumn = columns[table.PrimaryKeyIndex];
+            snapshot.Add((keyColumn, keyColumn, "BTREE", true, true));
         }
 
         foreach (var definition in table.RegisteredIndexDefinitions)
         {
-            if (string.IsNullOrWhiteSpace(definition.Name) || definition.Columns is not { Count: > 0 } columns)
+            if (string.IsNullOrWhiteSpace(definition.Name) || definition.Columns is not { Count: > 0 } indexed)
             {
                 continue;
             }
@@ -55,9 +87,9 @@ public static class IndexCatalog
                 ? definition.Algorithm ?? "FLAT"
                 : definition.Kind ?? PersistedIndexDto.HashKind;
 
-            foreach (var column in columns)
+            foreach (var column in indexed)
             {
-                snapshot.Add((definition.Name, column, indexType, definition.IsUnique));
+                snapshot.Add((definition.Name, column, indexType, definition.IsUnique, false));
             }
         }
 

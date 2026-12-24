@@ -212,13 +212,34 @@ internal static class TableKeyAlterations
             }
         }
 
-        if (table is Table && SqliteSchemaText.ParseTable(table.CreateSql) is { PrimaryKey.Count: > 1 } declared &&
-            table.UniqueConstraints.Find(unique => SameColumnSet(unique, declared.PrimaryKey)) is { } composite)
+        if (CompositeKeyUniqueIndex(table) is int composite and >= 0)
         {
-            return [.. composite];
+            return [.. table.UniqueConstraints[composite]];
         }
 
         return [];
+    }
+
+    /// <summary>
+    /// The position in <see cref="ITable.UniqueConstraints"/> of the UNIQUE that holds a directory table's composite
+    /// primary key — the one the recorded <c>CREATE TABLE</c> text declares as the PRIMARY KEY — or <c>-1</c>. The last
+    /// matching entry is the key's: CREATE TABLE and ADD PRIMARY KEY both append it after any UNIQUE declared over the
+    /// same columns.
+    /// </summary>
+    /// <param name="table">The table.</param>
+    /// <returns>The index, or <c>-1</c> when the table keeps no composite key that way.</returns>
+    internal static int CompositeKeyUniqueIndex(ITable table)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+
+        // The text is only read for a directory table that has a multi-column UNIQUE at all.
+        if (table is not Table || !table.UniqueConstraints.Exists(static unique => unique.Count > 1) ||
+            SqliteSchemaText.ParseTable(table.CreateSql) is not { PrimaryKey.Count: > 1 } declared)
+        {
+            return -1;
+        }
+
+        return table.UniqueConstraints.FindLastIndex(unique => SameColumnSet(unique, declared.PrimaryKey));
     }
 
     private static void AddUnique(ITable table, string tableName, string? name, List<string> columns)
