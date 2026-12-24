@@ -185,18 +185,6 @@ builder.Services.AddAuthentication(options =>
             return Task.CompletedTask;
         },
     };
-})
-.AddCookie("WebAdmin", options =>
-{
-    options.LoginPath = "/admin/login";
-    options.LogoutPath = "/admin/logout";
-    options.AccessDeniedPath = "/admin/login";
-    options.Cookie.Name = "SharpCoreDB.Admin";
-    options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
-    options.Cookie.HttpOnly = true;
-    options.Cookie.SameSite = SameSiteMode.Strict;
-    options.ExpireTimeSpan = TimeSpan.FromHours(serverConfig.Security.JwtExpirationHours);
-    options.SlidingExpiration = false;
 });
 
 // Configure rate limiting for gRPC (fixed-window per IP)
@@ -305,35 +293,6 @@ builder.Services.AddNetSecureHeaders(opts =>
         },
     });
 });
-
-// Add optional web admin Razor Pages
-if (serverConfig.EnableWebAdmin)
-{
-    builder.Services.AddRazorPages(options =>
-    {
-        options.Conventions.AuthorizeFolder("/Admin", "WebAdmin");
-        options.Conventions.AllowAnonymousToPage("/Admin/Login");
-    }).WithRazorPagesRoot("/WebAdmin/Pages");
-
-    builder.Services.AddRouting(options => options.LowercaseUrls = true);
-
-    builder.Services.AddAuthorization(options =>
-    {
-        options.AddPolicy("WebAdmin", policy =>
-        {
-            policy.AuthenticationSchemes = ["WebAdmin"];
-            policy.RequireAuthenticatedUser();
-            policy.RequireRole("admin");
-        });
-    });
-
-    builder.Services.AddAntiforgery(options =>
-    {
-        options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
-        options.Cookie.SameSite = SameSiteMode.Strict;
-        options.Cookie.HttpOnly = true;
-    });
-}
 
 // Add server configuration
 builder.Services.Configure<ServerConfiguration>(
@@ -463,14 +422,6 @@ app.MapControllers();
 // Map health check endpoint
 app.MapHealthChecks("/health");
 
-// Map optional web admin Razor Pages UI
-if (serverConfig.EnableWebAdmin)
-{
-    app.UseStaticFiles();
-    app.MapRazorPages();
-    Log.Information("🌐 Web Admin UI: Enabled (https://...:{Port}/admin)", serverConfig.HttpsApiPort);
-}
-
 // Map REST API endpoints (placeholder)
 app.MapGet("/", () => new
 {
@@ -514,7 +465,6 @@ app.MapGet("/api/v1/health/detailed", (HealthCheckService healthService, Startup
 Log.Information("Starting SharpCoreDB Server v{Version}", ProductVersion.Current);
 Log.Information("🔒 Security Features:");
 Log.Information("  • Security Headers (SafeWebCore): HSTS / X-Content-Type-Options / Referrer-Policy / Server removal");
-Log.Information("  • Web Admin CSP: Nonce-based (active at /admin when EnableWebAdmin = true)");
 Log.Information("  • TLS/HTTPS: {TlsVersion} (required, no plain HTTP)", serverConfig.Security.MinimumTlsVersion);
 Log.Information("  • JWT Authentication: Enabled (via Bearer token)");
 Log.Information("  • Mutual TLS (mTLS): {MtlsEnabled}", serverConfig.Security.EnableMutualTls);

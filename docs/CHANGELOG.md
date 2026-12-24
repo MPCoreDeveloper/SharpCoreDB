@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **The embedded WebAdmin portal is gone from `SharpCoreDB.Server`** — the Razor Pages admin UI that lived in
+  `src/SharpCoreDB.Server/WebAdmin/Pages` (`/admin`: dashboard, databases, query, metrics, login/logout), its
+  `WebAdmin` cookie authentication scheme, the `AddRazorPages` / `MapRazorPages` / antiforgery wiring, the
+  `EnableWebAdmin` and `WebAdminPath` configuration keys (also dropped from `appsettings.json` and the
+  compatibility-smoke settings) and the startup log line. The management UI now lives in its own repository,
+  [MPCoreDeveloper/SCDMS](https://github.com/MPCoreDeveloper/SCDMS); `src/SharpCoreDB.Server/WebAdmin/README.md`
+  points there, and `docs/SCDMS.md` / `docs/server/ADMIN_TOOLING_GUIDE.md` describe the remaining admin surface
+  (gRPC, REST API, wire protocols, metrics, health, backups). `SharpCoreDB.Server` is an API-only host — there is
+  no UI code left in this repository.
+
 ### Fixed
 
 - **Single-file storage: a crash could leave the block registry pointing at bytes that were never written** (issue

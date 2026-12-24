@@ -16,7 +16,7 @@ SharpCoreDB exposes three connectivity endpoints:
 |---|---|---|---|
 | **Binary protocol** | PostgreSQL wire (TLS) | 5433 | All PostgreSQL-compatible tools |
 | **gRPC API** | gRPC / HTTP2 (TLS) | 5001 | Native .NET clients, high-throughput apps |
-| **HTTPS REST API** | HTTP/2 + JSON (TLS) | 8443 | Scripting, CI/CD, monitoring, web admin |
+| **HTTPS REST API** | HTTP/2 + JSON (TLS) | 8443 | Scripting, CI/CD, monitoring, management UI (SCDMS) |
 
 ---
 
@@ -164,24 +164,23 @@ conn.close()
 
 ---
 
-### Flow 6 — Web Admin UI
+### Flow 6 — Management UI (SCDMS)
 
-The optional web admin is served on the HTTPS API port (8443) at the `/admin` path when `EnableWebAdmin: true` is set in `appsettings.json`.
+The built-in Razor Pages web admin (`/admin`, `EnableWebAdmin` / `WebAdminPath`) has been **removed** from
+`SharpCoreDB.Server` — the server is an API-only host now. The management UI lives in its own repository:
 
-1. Enable in configuration:
-   ```json
-   "EnableWebAdmin": true,
-   "WebAdminPath": "/admin"
-   ```
-2. Open `https://your-server:8443/admin` in a browser.
-3. Log in with admin credentials.
-4. Available pages:
-   - **Dashboard** — server health, uptime, database status.
-   - **Databases** — configured databases, storage modes, encryption status.
-   - **Query** — ad-hoc SQL runner (500-row cap; all queries logged).
-   - **Metrics** — connection counts, latency percentiles, protocol breakdown.
+**→ [github.com/MPCoreDeveloper/SCDMS](https://github.com/MPCoreDeveloper/SCDMS)**
 
-> The web admin is disabled by default. Enable only in environments where you control network access.
+1. Install / run SCDMS (see its README) and point it at the server's gRPC endpoint (`https://your-server:5001`)
+   or the PostgreSQL wire port (5433).
+2. The former pages — **Dashboard** (health, uptime), **Databases**, **Query** (500-row cap) and **Metrics** —
+   are all part of SCDMS; it talks to the server over gRPC (`DatabaseService`), the REST API and the wire
+   protocols.
+3. Scripted administration that used the web admin can call the REST API (`/api/v1/...`) or the gRPC surface
+   directly; both stay in this repository.
+
+> There is no UI code left in this repository. `src/SharpCoreDB.Server/WebAdmin/README.md` points to SCDMS;
+> `docs/SCDMS.md` documents the contract SCDMS consumes.
 
 ---
 
@@ -245,6 +244,11 @@ Key metrics available:
 The graphical management UI (formerly **SharpCoreDB.Viewer** / **SharpCoreDB.WebViewer**) has moved
 to the standalone repo **[MPCoreDeveloper/SCDMS](https://github.com/MPCoreDeveloper/SCDMS)**.
 Diagnostics, database optimization (Optimize / Checkpoint WAL) and snapshot export live there.
+
+The embedded Razor Pages web admin (`src/SharpCoreDB.Server/WebAdmin`, `/admin` on the HTTPS API port) was
+removed from the server as well — `SharpCoreDB.Server` is API-only (gRPC, REST, wire protocols). The folder
+keeps a pointer in [`src/SharpCoreDB.Server/WebAdmin/README.md`](../../src/SharpCoreDB.Server/WebAdmin/README.md);
+the `EnableWebAdmin` / `WebAdminPath` configuration keys no longer exist.
 
 ---
 
@@ -329,7 +333,7 @@ Driver={PostgreSQL Unicode(x64)};Server=localhost;Port=5433;Database=appdb;Uid=a
 
 ## Support Matrix by Version
 
-| SharpCoreDB Version | Binary Protocol | REST API | Web Admin | Min psqlODBC | Min pgjdbc |
+| SharpCoreDB Version | Binary Protocol | REST API | Web Admin (removed — use SCDMS) | Min psqlODBC | Min pgjdbc |
 |---|---|---|---|---|---|
 | v1.7.0 | ✅ v3 full | ✅ v1 | ✅ optional | 13.02 | 42.7 |
 | v1.5.x | ✅ v3 partial | ✅ v1 | ❌ | 13.02 | 42.7 |

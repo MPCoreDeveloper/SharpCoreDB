@@ -13,6 +13,7 @@ They have been migrated to their own standalone repository:
 |---|---|
 | `tools/SharpCoreDB.Viewer` — Avalonia desktop viewer | SCDMS desktop / web management environment |
 | `tools/SharpCoreDB.WebViewer` — Razor Pages web admin portal | SCDMS (web installation, self-contained binaries, update mechanism) |
+| `src/SharpCoreDB.Server/WebAdmin` — embedded `/admin` Razor Pages (server-side) | removed from the server (2026-12-24); the folder keeps a [README pointer](../src/SharpCoreDB.Server/WebAdmin/README.md) — SCDMS is the management UI |
 | `tests/SharpCoreDB.Viewer.Tests` | moved to SCDMS |
 | `docs/viewer/*` — viewer documentation | moved/rewritten in SCDMS |
 

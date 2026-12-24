@@ -53,8 +53,6 @@ reduced to one database:
     "EnableGrpc": true,
     "EnableHttpsApi": true,
     "HttpsApiPort": 8443,
-    "EnableWebAdmin": false,
-    "WebAdminPath": "/admin",
     "EnableWebSocket": true,
     "WebSocketPath": "/ws",
     "WebSocketMaxMessageSize": 4194304,
@@ -125,8 +123,6 @@ reduced to one database:
 | `WebSocketPath` | string | `/ws` | WebSocket path |
 | `WebSocketMaxMessageSize` | int | `4194304` (4 MB) | Max WebSocket frame |
 | `WebSocketKeepAliveSeconds` | int | `30` | Keep-alive interval |
-| `EnableWebAdmin` | bool | `false` | Admin UI |
-| `WebAdminPath` | string | `/admin` | Admin UI path (longest-prefix match wins over the global route prefix) |
 | `MaxConnections` | int | `10000` | Maximum concurrent connections |
 | `ConnectionTimeoutSeconds` | int | `300` | Connection timeout |
 | `DefaultDatabase` | string | **required** | Database used when a client does not name one |

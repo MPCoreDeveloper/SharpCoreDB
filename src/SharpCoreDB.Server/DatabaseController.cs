@@ -620,11 +620,9 @@ public sealed class DatabaseController(
     /// <returns>The created backup.</returns>
     /// <remarks>
     /// No <c>[ValidateAntiForgeryToken]</c>, by design: this API authenticates with the JWT bearer scheme only, which
-    /// is now pinned on the action, so a request carrying the WebAdmin cookie cannot reach it and there is no ambient
-    /// credential to forge (CSRF). The attribute cannot be used here either: it asks MVC for a filter this API-only
-    /// pipeline never registers, so every call failed with <c>500</c> before reaching the action. CodeQL's
-    /// <c>cs/web/missing-token-validation</c> flags the action anyway, because the project also hosts a cookie
-    /// scheme for the admin UI.
+    /// is now pinned on the action, so there is no ambient credential to forge (CSRF). The attribute cannot be used
+    /// here either: it asks MVC for a filter this API-only pipeline never registers, so every call failed with
+    /// <c>500</c> before reaching the action. CodeQL's <c>cs/web/missing-token-validation</c> flags the action anyway.
     /// </remarks>
     [HttpPost("backup/start")]
     [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme, Roles = "admin")]
@@ -700,8 +698,7 @@ public sealed class DatabaseController(
     /// <para>
     /// No <c>[ValidateAntiForgeryToken]</c>: this API authenticates with the JWT bearer scheme only (there is no
     /// ambient cookie to forge), and the attribute asked MVC for a filter type this API-only pipeline never
-    /// registers, so every call failed with <c>500</c> before reaching the action. The WebAdmin Razor pages keep
-    /// their own <c>@Html.AntiForgeryToken()</c> protection.
+    /// registers, so every call failed with <c>500</c> before reaching the action.
     /// </para>
     /// </summary>
     /// <param name="database">The hosted database name.</param>
