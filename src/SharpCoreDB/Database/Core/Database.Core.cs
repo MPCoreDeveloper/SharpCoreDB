@@ -470,6 +470,9 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
 
                 table.SetStorage(storage);
                 table.SetReadOnly(isReadOnly);
+                // The deserialized table carries no DatabaseConfig; without it the dialect profile (spec 010) and other
+                // config-driven table behaviour would silently fall back to their defaults after a reopen.
+                table.SetConfig(config);
 
                 // ✅ Phase 2: Set storage provider for delta-update optimization
                 table.SetStorageProvider(_storageProvider);

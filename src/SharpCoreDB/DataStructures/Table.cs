@@ -311,7 +311,7 @@ public partial class Table : ITable, IDisposable
     private readonly Lock _engineLock = new();
 
     // ✅ NEW: DatabaseConfig for passing optimizations through to storage engines
-    private readonly DatabaseConfig? _config;
+    private DatabaseConfig? _config;
 
     // Fixed-width record layout (out-of-line overflow, SQLite-model) — opt-in via
     // DatabaseConfig.FixedWidthRecordLayout. Only takes effect for columnar/append-only tables.
@@ -402,6 +402,15 @@ public partial class Table : ITable, IDisposable
     /// <param name="storageProvider">The storage provider instance (nullable for directory-based storage).</param>
     public void SetStorageProvider(IStorageProvider? storageProvider) => _storageProvider = storageProvider;
     
+    /// <summary>
+    /// Sets the configuration for this table. A table reopened from directory metadata is deserialized without the
+    /// <see cref="DatabaseConfig"/> it was created with, so the load loop hands it over here — the dialect profile
+    /// (spec 010) and the other config-driven table behaviour would otherwise fall back to their defaults after a
+    /// reopen.
+    /// </summary>
+    /// <param name="config">The database configuration.</param>
+    public void SetConfig(DatabaseConfig? config) => _config = config;
+
     /// <summary>
     /// Sets the readonly flag for this table.
     /// </summary>

@@ -50,7 +50,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that compares or drops by name sees the dialect's own name, while the SQLite profiles keep `PRIMARY_KEY:<table>`
   unchanged. The name follows the table everywhere — `GetConstraints`, `information_schema.table_constraints`, the
   wire's `pg_constraint`, `ALTER TABLE … ADD PRIMARY KEY` and `DROP CONSTRAINT` on both storage layouts — and a declared
-  `CONSTRAINT name` still wins (`DialectConstraintNamingTests`).
+  `CONSTRAINT name` still wins. A reopened table keeps the name too: the directory load path now hands the deserialized
+  table its `DatabaseConfig` again (the single-file path falls back to the storage provider's options), so the dialect
+  profile survives opening an existing database (`DialectConstraintNamingTests`).
 - **PostgreSQL wire: `information_schema.columns` and `information_schema.schemata` reported every object in
   `public`.** The wire built both views itself: a column of `sales.orders` was `table_schema = 'public'`,
   `table_name = 'sales.orders'`, so `WHERE table_schema = 'sales'` and `WHERE table_name = 'orders'` found nothing,

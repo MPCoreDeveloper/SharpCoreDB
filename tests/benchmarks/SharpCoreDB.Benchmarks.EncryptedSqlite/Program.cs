@@ -9,6 +9,8 @@ using SharpCoreDB;
 using SharpCoreDB.Interfaces;
 using System.Diagnostics;
 
+namespace SharpCoreDB.Benchmarks.EncryptedSqlite;
+
 // Encrypted-at-rest benchmark: SharpCoreDB (AES-256-GCM by default) vs SQLite plain and SQLite3
 // Multiple Ciphers (sqlite3mc, MIT). sqlite3mc is the open-source replacement for the deprecated
 // SQLitePCLRaw.bundle_e_sqlcipher and exposes ChaCha20-Poly1305, AES-256-GCM and SQLCipher-compat
@@ -53,9 +55,9 @@ internal static class Program
             ("SharpCoreDB  AES-256-GCM", () => RunSharpCore(factory, "SharpCoreDB  AES-256-GCM", encrypt: true)),
             ("SharpCoreDB  plain", () => RunSharpCore(factory, "SharpCoreDB  plain", encrypt: false)),
             ("SQLite  plain", () => RunSqlite("SQLite  plain", path => $"Data Source={path}")),
-            ("SQLite 3MC  ChaCha20-Poly1305", () => RunSqlite("SQLite 3MC  ChaCha20-Poly1305", path => $"Data Source={path};Password={Password}")),
-            ("SQLite 3MC  AES-256-GCM", () => RunSqlite("SQLite 3MC  AES-256-GCM", path => $"Data Source=file:{Forward(path)}?cipher=aes256gcm;Password={Password}")),
-            ("SQLite 3MC  SQLCipher (CBC)", () => RunSqlite("SQLite 3MC  SQLCipher (CBC)", path => $"Data Source=file:{Forward(path)}?cipher=sqlcipher&legacy=4;Password={Password}")),
+            ("SQLite 3MC  ChaCha20-Poly1305", () => RunSqlite("SQLite 3MC  ChaCha20-Poly1305", path => Sqlite3Mc(path))),
+            ("SQLite 3MC  AES-256-GCM", () => RunSqlite("SQLite 3MC  AES-256-GCM", path => Sqlite3Mc($"file:{Forward(path)}?cipher=aes256gcm"))),
+            ("SQLite 3MC  SQLCipher (CBC)", () => RunSqlite("SQLite 3MC  SQLCipher (CBC)", path => Sqlite3Mc($"file:{Forward(path)}?cipher=sqlcipher&legacy=4"))),
         };
 
         var samples = arms.ToDictionary(
@@ -115,9 +117,9 @@ internal static class Program
             var file = Path.Combine(Path.GetTempPath(), $"sqlite_warm_{Guid.NewGuid():N}.db");
             var cs = cipher switch
             {
-                "chacha20" => $"Data Source={file};Password={Password}",
-                "aes256gcm" => $"Data Source=file:{Forward(file)}?cipher=aes256gcm;Password={Password}",
-                "sqlcipher" => $"Data Source=file:{Forward(file)}?cipher=sqlcipher&legacy=4;Password={Password}",
+                "chacha20" => Sqlite3Mc(file),
+                "aes256gcm" => Sqlite3Mc($"file:{Forward(file)}?cipher=aes256gcm"),
+                "sqlcipher" => Sqlite3Mc($"file:{Forward(file)}?cipher=sqlcipher&legacy=4"),
                 _ => $"Data Source={file}",
             };
 
@@ -318,6 +320,16 @@ internal static class Program
 
     private static string Forward(string path) => path.Replace('\\', '/');
 
+    /// <summary>
+    /// Builds an SQLite3 Multiple Ciphers connection string for <paramref name="dataSource"/> through the connection
+    /// string builder, so the throwaway benchmark credential is set through the typed <c>Password</c> property
+    /// instead of being spelled into an interpolated connection string.
+    /// </summary>
+    /// <param name="dataSource">The data source (file path, or a <c>file:</c> URI with cipher parameters).</param>
+    /// <returns>The connection string.</returns>
+    private static string Sqlite3Mc(string dataSource) =>
+        new SqliteConnectionStringBuilder { DataSource = dataSource, Password = Password }.ToString();
+
     private static void PrintTable(Dictionary<string, (List<double> Ins, List<double> Read, List<double> Upd)> samples, int rounds)
     {
         Console.WriteLine();
@@ -334,9 +346,12 @@ internal static class Program
             var ins = Median(kv.Value.Ins);
             var read = Median(kv.Value.Read);
             var upd = Median(kv.Value.Upd);
-            var markIns = ins == bestIns ? " *" : "";
-            var markRead = read == bestRead ? " *" : "";
-            var markUpd = upd == bestUpd ? " *" : "";
+            // Exact equality is intended here (both values come from the same sampled list), but an epsilon states the
+            // intent and satisfies the floating-point comparison rule: rates are in the thousands, so 1e-6 is exact.
+            const double SameRate = 1e-6;
+            var markIns = Math.Abs(ins - bestIns) <= SameRate ? " *" : "";
+            var markRead = Math.Abs(read - bestRead) <= SameRate ? " *" : "";
+            var markUpd = Math.Abs(upd - bestUpd) <= SameRate ? " *" : "";
             Console.WriteLine($"{kv.Key,-34} {ins,12:N0}{markIns} {read,12:N0}{markRead} {upd,12:N0}{markUpd}");
         }
 
@@ -348,7 +363,12 @@ internal static class Program
     {
         var sorted = values.OrderBy(v => v).ToArray();
         int n = sorted.Length;
-        return n == 0 ? 0 : n % 2 == 1 ? sorted[n / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0;
+        if (n == 0)
+        {
+            return 0;
+        }
+
+        return n % 2 == 1 ? sorted[n / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0;
     }
 
     private sealed record ArmResult(string Label, bool Encrypted, double InsertPerSec, double ReadPerSec, double UpdatePerSec);

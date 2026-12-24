@@ -2238,11 +2238,15 @@ class Program
         try
         {
             // encrypt=true opens the database with a key through sqlite3mc's default AEAD cipher
-            // (ChaCha20-Poly1305). The password is applied at Open() before any pragma or DDL.
-            var connString = encrypt
-                ? $"Data Source={dbFile};Password={BenchDbPassword}"
-                : $"Data Source={dbFile}";
-            using var conn = new SqliteConnection(connString);
+            // (ChaCha20-Poly1305). The credential goes in through the typed Password property before any pragma or DDL
+            // (the builder keeps it out of an interpolated connection string).
+            var connectionString = new SqliteConnectionStringBuilder { DataSource = dbFile };
+            if (encrypt)
+            {
+                connectionString.Password = BenchDbPassword;
+            }
+
+            using var conn = new SqliteConnection(connectionString.ToString());
             conn.Open();
 
             using (var cmd = conn.CreateCommand())
