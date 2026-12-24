@@ -1136,10 +1136,11 @@ public partial class SqlParser
 
         // Ordering happens before projection, so a declared column that the SELECT list omits is
         // still a valid sort key.
-        foreach (var declared in declaredColumns.Where(declared =>
-                     declared.Equals(name, StringComparison.OrdinalIgnoreCase)))
+        var declaredMatch = declaredColumns.FirstOrDefault(declared =>
+            declared.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (declaredMatch is not null)
         {
-            return declared;
+            return declaredMatch;
         }
 
         throw new NotSupportedException($"information_schema: ORDER BY '{name}' is not part of this view");

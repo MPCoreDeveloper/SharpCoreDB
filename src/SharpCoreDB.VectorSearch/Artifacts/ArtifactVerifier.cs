@@ -238,10 +238,12 @@ public static class ArtifactVerifier
                 $"manifest declares {dimensions} dimensions, limit is {limits.MaxDimensions}");
         }
 
-        foreach (string feature in manifest.Reader.RequiredFeatures.Where(feature => !capabilities.Features.Contains(feature)))
+        var missingFeature = manifest.Reader.RequiredFeatures.FirstOrDefault(
+            feature => !capabilities.Features.Contains(feature));
+        if (missingFeature is not null)
         {
             throw ArtifactException.Unsupported(
-                $"reader does not advertise required feature {feature}");
+                $"reader does not advertise required feature {missingFeature}");
         }
     }
 

@@ -4333,10 +4333,11 @@ internal static class SqlScalarExpression
                 }
                 else if (depth == 0 && c is '<' or '>' or '=' or '!')
                 {
-                    foreach (var op in SymbolOperators.Where(
-                        op => text.AsSpan(i).StartsWith(op, StringComparison.Ordinal)))
+                    var matchedOperator = SymbolOperators.FirstOrDefault(
+                        op => text.AsSpan(i).StartsWith(op, StringComparison.Ordinal));
+                    if (matchedOperator is not null)
                     {
-                        return (op, i);
+                        return (matchedOperator, i);
                     }
                 }
             }

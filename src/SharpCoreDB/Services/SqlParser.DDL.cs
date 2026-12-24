@@ -352,10 +352,11 @@ public partial class SqlParser
             .Where(fk => fk is not null));
 
         // A key column must be a column of the table, as SQLite answers "unknown column … in foreign key definition".
-        foreach (var keyColumn in foreignKeys.SelectMany(fk => fk.KeyColumns)
-                     .Where(keyColumn => !columns.Contains(keyColumn, StringComparer.OrdinalIgnoreCase)))
+        var unknownKeyColumn = foreignKeys.SelectMany(fk => fk.KeyColumns)
+            .FirstOrDefault(keyColumn => !columns.Contains(keyColumn, StringComparer.OrdinalIgnoreCase));
+        if (unknownKeyColumn is not null)
         {
-            throw new InvalidOperationException($"unknown column \"{keyColumn}\" in foreign key definition");
+            throw new InvalidOperationException($"unknown column \"{unknownKeyColumn}\" in foreign key definition");
         }
 
         var rowRefColumns = columns

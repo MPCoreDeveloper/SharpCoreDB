@@ -2669,9 +2669,11 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             }
         }
 
-        foreach (var expression in TableCheckConstraints.Where(expression => !TypeConverter.EvaluateCheckConstraint(expression, row, ColumnTypes)))
+        var violatedExpression = TableCheckConstraints.FirstOrDefault(
+            expression => !TypeConverter.EvaluateCheckConstraint(expression, row, ColumnTypes));
+        if (violatedExpression is not null)
         {
-            throw new InvalidOperationException($"Table CHECK constraint violation: {expression}");
+            throw new InvalidOperationException($"Table CHECK constraint violation: {violatedExpression}");
         }
     }
 

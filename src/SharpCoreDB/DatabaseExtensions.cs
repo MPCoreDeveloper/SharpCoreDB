@@ -1745,9 +1745,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 if (SqlForeignKeyClause.TryReadTableConstraint(
                         trimmed, out var keyColumns, out var referencedTable, out var referencedColumns, out _))
                 {
-                    foreach (var keyColumn in keyColumns.Where(keyColumn => !columns.Contains(keyColumn, StringComparer.OrdinalIgnoreCase)))
+                    var unknownKeyColumn = keyColumns.FirstOrDefault(
+                        keyColumn => !columns.Contains(keyColumn, StringComparer.OrdinalIgnoreCase));
+                    if (unknownKeyColumn is not null)
                     {
-                        throw new InvalidOperationException($"unknown column \"{keyColumn}\" in foreign key definition");
+                        throw new InvalidOperationException($"unknown column \"{unknownKeyColumn}\" in foreign key definition");
                     }
 
                     var tableForeignKey = new ForeignKeyConstraint { ReferencedTable = referencedTable };

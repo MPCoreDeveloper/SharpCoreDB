@@ -841,9 +841,10 @@ public partial class Table
         // same key. No reclaim is needed here — BTree.Insert overwrites the value of an existing key,
         // so the stale entry is repointed at the new record — and the extra liveness read only happens
         // for a key that is actually present, leaving the happy path unchanged.
-        foreach (var pkString in incomingPks.Where(IsPrimaryKeyTaken))
+        var takenPk = incomingPks.FirstOrDefault(IsPrimaryKeyTaken);
+        if (takenPk is not null)
         {
-            throw new InvalidOperationException($"Duplicate key value '{pkString}' violates unique constraint on primary key");
+            throw new InvalidOperationException($"Duplicate key value '{takenPk}' violates unique constraint on primary key");
         }
     }
 
@@ -903,10 +904,11 @@ public partial class Table
          
          // Step 2: Check all incoming PKs against existing index (single pass)
          // This validates against existing data without per-row lookups
-         foreach (var pkString in incomingPks.Where(IsPrimaryKeyTaken))
+         var takenPk = incomingPks.FirstOrDefault(IsPrimaryKeyTaken);
+         if (takenPk is not null)
          {
              throw new InvalidOperationException(
-                 $"Duplicate key value '{pkString}' violates unique constraint on primary key");
+                 $"Duplicate key value '{takenPk}' violates unique constraint on primary key");
          }
      }
 

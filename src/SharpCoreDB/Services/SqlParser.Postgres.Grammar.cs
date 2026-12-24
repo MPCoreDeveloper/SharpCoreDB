@@ -455,10 +455,11 @@ public partial class SqlParser
         string[] candidates = ["$" + number, number, "p" + number, "__pg" + number];
         foreach (var candidate in candidates)
         {
-            foreach (var pair in parameters.Where(pair =>
-                         pair.Key.TrimStart('@', ':').Equals(candidate, StringComparison.OrdinalIgnoreCase)))
+            var match = parameters.FirstOrDefault(pair =>
+                pair.Key.TrimStart('@', ':').Equals(candidate, StringComparison.OrdinalIgnoreCase));
+            if (match.Key is not null)
             {
-                return pair.Value;
+                return match.Value;
             }
         }
 

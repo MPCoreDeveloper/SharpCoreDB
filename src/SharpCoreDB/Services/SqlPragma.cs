@@ -393,9 +393,10 @@ internal static class SqlPragma
             return true;
         }
 
-        foreach (var pair in tables.Where(pair => string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase)))
+        var match = tables.FirstOrDefault(pair => string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase));
+        if (match.Key is not null)
         {
-            table = pair.Value;
+            table = match.Value;
             return true;
         }
 
