@@ -821,9 +821,10 @@ public partial class SqlParser
         row["column_default"] = index < table.DefaultValues.Count
             ? table.DefaultValues[index]?.ToString() ?? null!
             : null!;
-        row["is_nullable"] = index < table.IsNotNull.Count && table.IsNotNull[index]
-            ? "NO"
-            : "YES";
+        // The described column decides, as for GetColumns: a composite key's columns are NOT NULL even where the stored
+        // flag is not set (a table-level PRIMARY KEY (a, b)).
+        bool notNull = column is not null ? !column.IsNullable : index < table.IsNotNull.Count && table.IsNotNull[index];
+        row["is_nullable"] = notNull ? "NO" : "YES";
         row["data_type"] = MapInformationSchemaDataType(dataType);
         row["udt_catalog"] = catalog;
         row["udt_schema"] = PgCatalogSchemaName;

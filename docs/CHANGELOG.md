@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A composite `PRIMARY KEY (a, b)` on directory storage was described as a UNIQUE over the hidden `_rowid`.** Directory
+  storage keeps such a key as a UNIQUE over its columns beside the row id, and every metadata surface reported that
+  UNIQUE: `GetConstraints`, `information_schema.table_constraints` and `key_column_usage`, and over the PostgreSQL wire
+  `pg_constraint` and `pg_get_constraintdef`, listed no PRIMARY KEY, lost its declared name (`CONSTRAINT pk_lines …`),
+  and `GetTables`, `GetIndexes` and `pg_index` named `_rowid` as the key. The key is now reported as the PRIMARY KEY over
+  `(a, b)` under its declared name, or the deterministic `PRIMARY_KEY:<table>`, on both layouts, after a reopen, after
+  `ALTER TABLE … ADD PRIMARY KEY (a, b)`, and on a database written before this change: it is read from the metadata
+  directory storage already persists (the recorded `CREATE TABLE` text and the UNIQUE), so `meta.dat` is written byte for
+  byte as before and an older version reads it as it always did. A composite key's columns are reported NOT NULL in
+  `GetColumns`, `information_schema.columns.is_nullable` and `pg_attribute` (enforcement and `PRIMARY KEY` in `PRAGMA
+  table_info` are unchanged, as in SQLite). On both layouts a composite key's index is one unique index over every key
+  column, `<table>_pkey`; single-file storage reported a one-column index on the last key column. Over the PostgreSQL
+  wire a key's index is named as PostgreSQL names it — the key's declared name, else `<table>_pkey` — in `pg_index`,
+  `pg_class`, `pg_indexes` and `pg_get_indexdef` (`CompositePrimaryKeyMetadataTests`, `NpgsqlDeckSchemaObjectsTests`).
 - **PostgreSQL wire: `information_schema.columns` and `information_schema.schemata` reported every object in
   `public`.** The wire built both views itself: a column of `sales.orders` was `table_schema = 'public'`,
   `table_name = 'sales.orders'`, so `WHERE table_schema = 'sales'` and `WHERE table_name = 'orders'` found nothing,
