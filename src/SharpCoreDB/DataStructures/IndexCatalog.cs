@@ -50,14 +50,27 @@ public static class IndexCatalog
         }
 
         var snapshot = new List<(string IndexName, string ColumnName, string IndexType, bool IsUnique, bool IsPrimaryKey)>();
+        var columns = table.Columns;
+        AddPrimaryKeyRows(snapshot, table, columns);
+        AddRegisteredIndexRows(snapshot, table);
+        return snapshot;
+    }
 
+    /// <summary>Reports the primary key's index rows: the composite key's one index, or the single key column's.</summary>
+    /// <param name="snapshot">The rows collected so far.</param>
+    /// <param name="table">The table.</param>
+    /// <param name="columns">The table's columns.</param>
+    private static void AddPrimaryKeyRows(
+        List<(string IndexName, string ColumnName, string IndexType, bool IsUnique, bool IsPrimaryKey)> snapshot,
+        ITable table,
+        List<string> columns)
+    {
         // The key is an index the engine always maintains and the schema always persists, so it is reported under the
         // key column's name — a row a reopened handle can reproduce. A composite key is one index over every key column,
         // named as PostgreSQL names a key's index (`<table>_pkey`): single-file storage keeps its last column
         // as the storage key and directory storage the hidden row id, and neither is the key a client declared. The
         // automatic per-column hash indexes are not reported: they are created at CREATE TABLE time, never restored, and
         // reporting them made the same table describe itself differently on every open.
-        var columns = table.Columns;
         var keyOrdinals = MetadataProjection.KeyOrdinals(table, out bool declared);
         if (declared && keyOrdinals.Count > 1)
         {
@@ -69,13 +82,24 @@ public static class IndexCatalog
                     snapshot.Add((name, columns[ordinal], "BTREE", true, true));
                 }
             }
+
+            return;
         }
-        else if (table.PrimaryKeyIndex >= 0 && table.PrimaryKeyIndex < columns.Count)
+
+        if (table.PrimaryKeyIndex >= 0 && table.PrimaryKeyIndex < columns.Count)
         {
             var keyColumn = columns[table.PrimaryKeyIndex];
             snapshot.Add((keyColumn, keyColumn, "BTREE", true, true));
         }
+    }
 
+    /// <summary>Reports one row per column for every registered index definition.</summary>
+    /// <param name="snapshot">The rows collected so far.</param>
+    /// <param name="table">The table.</param>
+    private static void AddRegisteredIndexRows(
+        List<(string IndexName, string ColumnName, string IndexType, bool IsUnique, bool IsPrimaryKey)> snapshot,
+        ITable table)
+    {
         foreach (var definition in table.RegisteredIndexDefinitions)
         {
             if (string.IsNullOrWhiteSpace(definition.Name) || definition.Columns is not { Count: > 0 } indexed)
@@ -92,7 +116,5 @@ public static class IndexCatalog
                 snapshot.Add((definition.Name, column, indexType, definition.IsUnique, false));
             }
         }
-
-        return snapshot;
     }
 }

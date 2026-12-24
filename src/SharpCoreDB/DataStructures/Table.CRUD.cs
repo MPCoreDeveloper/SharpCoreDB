@@ -4790,7 +4790,9 @@ public partial class Table
         this.rwLock.EnterWriteLock();
         try
         {
-            var engine = GetOrCreateStorageEngine();
+            // The engine must exist before the registered indexes load; the instance itself is fetched per call
+            // through GetOrCreateStorageEngine.
+            _ = GetOrCreateStorageEngine();
             EnsureAllRegisteredIndexesLoaded();
 
             if (this.PrimaryKeyIndex >= 0 && AllStructuredPkConditions(ops))
