@@ -2498,12 +2498,14 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     {
         // CREATE [UNIQUE] INDEX [IF NOT EXISTS] indexName ON tableName (columns); names may be quoted, spaces included.
         var m = Regex.Match(sql,
-            @"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(" + SingleFileIdentifierPattern + @")\s+ON\s+(" + SingleFileQualifiedIdentifierPattern + @")\s*\(([^)]+)\)",
+            @"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(" + SingleFileIdentifierPattern + @")\s+ON\s+(" + SingleFileQualifiedIdentifierPattern + @")(?:\s+USING\s+(" + SingleFileIdentifierPattern + @"))?\s*\(([^)]+)\)(?:\s*USING\s+(" + SingleFileIdentifierPattern + @"))?",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (!m.Success) return;
 
         var indexName = UnquoteSingleFileIdentifier(m.Groups[1].Value);
         var tableName = UnquoteSingleFileTableName(m.Groups[2].Value);
+        var methodText = m.Groups[3].Success ? m.Groups[3].Value : m.Groups[5].Success ? m.Groups[5].Value : null;
+        var kind = methodText is null ? PersistedIndexDto.HashKind : CreateIndexMethod.ToKind(UnquoteSingleFileIdentifier(methodText));
         var unique = Regex.IsMatch(sql, @"CREATE\s+UNIQUE\s+INDEX", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
         if (!_tables.TryGetValue(tableName, out var table))
@@ -2515,7 +2517,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // Every column of the index, not just the first: a composite index is what makes a composite UNIQUE index
         // enforceable, and recording only `a` for `ON t(a, b)` described a different index than the one declared.
-        var columns = m.Groups[3].Value
+        var columns = m.Groups[4].Value
             .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
             .Select(static column => SqlIdentifierScanner.IdentifierText(column.Trim().AsSpan().Trim('\'')))
             .Where(static column => column.Length > 0)
@@ -2538,7 +2540,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         {
             Name = indexName,
             Columns = columns,
-            Kind = PersistedIndexDto.HashKind,
+            Kind = kind,
             IsUnique = unique,
             Sql = sql,
         });

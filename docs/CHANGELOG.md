@@ -17,6 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `text`), and only an expression is typed by its first value that is not NULL. Describe, Execute and a `RETURNING`
   list resolve the types alike, an empty result included, and `numeric` is written in both text and binary format
   (`NpgsqlResultColumnTypesTests`).
+- **PostgreSQL wire: `pg_get_indexdef` left out `USING btree`, and directory storage refused `CREATE INDEX … USING btree`.**
+  `pg_get_indexdef` and `pg_indexes.indexdef` printed `CREATE INDEX "ix" ON "t" ("a")`, so a client that rebuilds an
+  index from the part after `USING` got a statement with no columns. They now print what PostgreSQL does,
+  `CREATE [UNIQUE] INDEX ix ON public.t USING btree (a, b)`: the table always schema-qualified (`sales.orders` for a
+  table in `sales`) and a name quoted only when it needs it. Every index row in `pg_class` now has `relam` 403, the btree
+  row of `pg_am`. `CREATE INDEX ix ON t USING btree (a)` is read by both storage layouts, with the method before or after
+  the column list: single-file storage skipped the statement without creating the index, directory storage refused it
+  as an invalid statement. `USING hash` is accepted, any other method is refused with an error naming it, and a
+  statement without `USING` is unchanged (`PgIndexUsingMethodTests`).
 - **PostgreSQL wire: `information_schema.columns` and `information_schema.schemata` reported every object in
   `public`.** The wire built both views itself: a column of `sales.orders` was `table_schema = 'public'`,
   `table_name = 'sales.orders'`, so `WHERE table_schema = 'sales'` and `WHERE table_name = 'orders'` found nothing,
