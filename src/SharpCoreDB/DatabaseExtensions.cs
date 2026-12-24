@@ -245,6 +245,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     private readonly Dictionary<string, CachedQueryPlan> _preparedPlans = new(StringComparer.Ordinal);
     private readonly Lock _batchUpdateLock = new();
+
+    /// <summary>
+    /// Serialises statements of this database — the single-file layout's counterpart of the directory layout's
+    /// per-database WAL lock. Held for a whole statement in <see cref="ExecuteSQL(string, Dictionary{string, object?})"/>
+    /// (issue #909); reentrant, so a statement that runs another one keeps one critical section.
+    /// </summary>
+    private readonly Lock _statementLock = new();
     private static readonly Lock _batchLogLock = new();
     private bool _isBatchUpdateActive;
 
@@ -1438,6 +1445,22 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     }
 
     public void ExecuteSQL(string sql, Dictionary<string, object?> parameters)
+    {
+        // One statement is one critical section per database (issue #909). The single-file layout had no statement-level
+        // lock at all: the only lock was SingleFileTable._tableLock, taken per call, so `INSERT … ON CONFLICT DO UPDATE`
+        // — which finds the conflicting row, computes `SET n = n + EXCLUDED.n` and writes it back in three calls into
+        // the table — let two connections read the same row and both write n + 1: twenty acknowledged upserts left
+        // SUM(n) between 2 and 16. The directory layout has had this from the start (Database.Execution locks its
+        // per-database WAL lock around the whole statement), and docs/manual/database.md §3.5 states it for both.
+        // The lock is reentrant, so a statement that runs another one (a T-SQL batch, a catalog DDL that runs its DML)
+        // keeps the same critical section.
+        lock (_statementLock)
+        {
+            ExecuteSQLCore(sql, parameters);
+        }
+    }
+
+    private void ExecuteSQLCore(string sql, Dictionary<string, object?> parameters)
     {
         if (Services.DialectContext.Effective(_options.DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql &&
             TsqlBatchSplitter.TrySplit(sql, out var batches))
@@ -2981,27 +3004,18 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     private void ExecuteDeleteInternal(string sql)
     {
-        // WHERE is optional here too (2026-09-27, session 73), matching the live parser DeleteRegex. This
-        // method has no caller anywhere in the repository at that date, so it is fixed for consistency.
-        var regex = new Regex(
-            @"DELETE\s+FROM\s+[""'`\[]?(\w+)[""'`\]]?(?:\s+WHERE\s+(.*))?",
-            RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
-        
-        var match = regex.Match(sql);
-        if (!match.Success)
-        {
-            throw new InvalidOperationException($"Invalid DELETE syntax: {sql}");
-        }
+        // The target is read by the same reader the live parser uses (SqlDmlTarget, issue #908): the WHERE is optional
+        // (2026-09-27, session 73), a row alias is read and normalised away, and anything left over after the statement
+        // is refused instead of being ignored. This method has no caller anywhere in the repository.
+        var target = Services.SqlDmlTarget.ParseDelete(sql);
 
-        var tableName = match.Groups[1].Value.Trim();
-        var whereClause = match.Groups[2].Success ? match.Groups[2].Value.Trim() : string.Empty;
-        
+        var tableName = Services.SqlIdentifierScanner.IdentifierText(target.TableToken.AsSpan()).Trim('\'');
         if (!_tables.TryGetValue(tableName, out var table))
         {
             throw new InvalidOperationException($"Table '{tableName}' not found");
         }
 
-        table.Delete(whereClause);
+        table.Delete(target.Tail);
     }
 
     private List<Dictionary<string, object>> ExecuteSelectInternal(string sql, Dictionary<string, object?>? parameters)

@@ -203,7 +203,7 @@ public class SharpCoreDBCommand : DbCommand
 
         if (requested.Count > 0 &&
             !requested.Any(c => c == "*" || c.Equals("ALL", StringComparison.OrdinalIgnoreCase)) &&
-            !requested.Any(c => IsAggregateExpression(c)) &&
+            !requested.Any(c => IsEngineComputedExpression(c)) &&
             !looksLikeRelationshipMaterializationQuery)
         {
             try
@@ -335,8 +335,13 @@ public class SharpCoreDBCommand : DbCommand
     {
         var upper = sql.ToUpperInvariant();
         var selectIdx = upper.IndexOf("SELECT", StringComparison.Ordinal);
-        var fromIdx = upper.IndexOf("FROM", StringComparison.Ordinal);
-        if (selectIdx < 0 || fromIdx <= selectIdx) return [];
+        if (selectIdx < 0) return [];
+
+        // The FROM that ends the select list is the first one at this query's own level: a FROM inside a subquery or a
+        // function call (`SELECT EXISTS (SELECT 1 FROM t WHERE …)`, issue #911) is not the end of the select list, and
+        // reading it as one cut the item to `EXISTS (SELECT 1`.
+        var fromIdx = IndexOfTopLevelKeyword(sql, selectIdx + 6, "FROM");
+        if (fromIdx <= selectIdx) return [];
 
         var selectPart = sql.Substring(selectIdx + 6, fromIdx - selectIdx - 6).Trim();
         if (string.IsNullOrWhiteSpace(selectPart)) return [];
@@ -377,6 +382,85 @@ public class SharpCoreDBCommand : DbCommand
             columns.Add(last.Trim('"', '[', ']', '`', ' '));
 
         return columns;
+    }
+
+    /// <summary>
+    /// The index of the first <paramref name="keyword"/> at the query's own parenthesis depth, outside quoted literals
+    /// and identifiers; <c>-1</c> when there is none.
+    /// </summary>
+    private static int IndexOfTopLevelKeyword(string sql, int start, string keyword)
+    {
+        int depth = 0;
+        char quote = '\0';
+        for (int i = start; i < sql.Length; i++)
+        {
+            char c = sql[i];
+            if (quote != '\0')
+            {
+                if (c == quote)
+                {
+                    if (quote != ']' && i + 1 < sql.Length && sql[i + 1] == quote)
+                    {
+                        i++; // a doubled quote is one character of data
+                    }
+                    else
+                    {
+                        quote = '\0';
+                    }
+                }
+
+                continue;
+            }
+
+            if (c is '\'' or '"' or '[' or '`')
+            {
+                quote = c == '[' ? ']' : c;
+                continue;
+            }
+
+            if (c == '(')
+            {
+                depth++;
+                continue;
+            }
+
+            if (c == ')')
+            {
+                depth--;
+                continue;
+            }
+
+            if (depth == 0 && i + keyword.Length <= sql.Length &&
+                string.Compare(sql, i, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase) == 0 &&
+                (i == 0 || !IsWordChar(sql[i - 1])) &&
+                (i + keyword.Length == sql.Length || !IsWordChar(sql[i + keyword.Length])))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
+
+    /// <summary>
+    /// True when the select item is not a plain column reference but an expression the engine evaluates and names
+    /// itself — an aggregate, a function call, a scalar subquery, <c>CASE</c>, <c>EXISTS</c>. The engine returns such a
+    /// column under its own key (<c>cnt</c>, <c>exists</c>, …), so projecting it onto the requested text dropped the
+    /// value and left the reader with no columns at all (issue #911: EF Core's <c>Any()</c>).
+    /// </summary>
+    private static bool IsEngineComputedExpression(string col)
+    {
+        if (IsAggregateExpression(col))
+        {
+            return true;
+        }
+
+        var trimmed = col.Trim();
+        return trimmed.Contains('(') ||
+               trimmed.StartsWith("CASE", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.Contains("EXISTS", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

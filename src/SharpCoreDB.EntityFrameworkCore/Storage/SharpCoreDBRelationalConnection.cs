@@ -111,12 +111,15 @@ public class SharpCoreDBRelationalConnection : IRelationalConnection
     /// <inheritdoc />
     public IDbContextTransaction BeginTransaction(IsolationLevel isolationLevel)
     {
+        // EF Core opens the connection itself before it begins a transaction, and `_connection` is what that open
+        // creates — so the "initialized?" check belongs after the open, not before it (issue #911): a fresh context
+        // called `Database.BeginTransaction()` and got "Connection not initialized" for a database it could open.
+        Open();
         if (_connection == null)
         {
             throw new InvalidOperationException("Connection not initialized");
         }
 
-        Open();
         var dbTransaction = _connection.BeginTransaction(isolationLevel);
         _currentTransaction = new SharpCoreDBTransaction(this, dbTransaction, _logger);
         return _currentTransaction;
@@ -131,12 +134,14 @@ public class SharpCoreDBRelationalConnection : IRelationalConnection
     /// <inheritdoc />
     public async Task<IDbContextTransaction> BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken = default)
     {
+        // The open creates `_connection`; checking for it first refused a fresh context (issue #911) — see
+        // BeginTransaction above.
+        await OpenAsync(cancellationToken).ConfigureAwait(false);
         if (_connection == null)
         {
             throw new InvalidOperationException("Connection not initialized");
         }
 
-        await OpenAsync(cancellationToken).ConfigureAwait(false);
         var dbTransaction = await _connection.BeginTransactionAsync(isolationLevel, cancellationToken).ConfigureAwait(false);
         _currentTransaction = new SharpCoreDBTransaction(this, dbTransaction, _logger);
         return _currentTransaction;

@@ -7,6 +7,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A `DELETE` that gives the table a row alias ignored its `WHERE` and deleted every row (issue #908).**
+  `DELETE FROM t AS a WHERE a.id = 1` — the statement EF Core's `ExecuteDelete` writes — matched the table in
+  `DeleteRegex` (`src/SharpCoreDB/Services/SqlParser.DML.cs`), did not match the optional `WHERE` group (the regex had
+  no end anchor and nothing checked what was left over), and ran as "delete every row": the table layer reads a null
+  predicate as every row. `DELETE FROM t WHERE t.id = 1` answered correctly, so this was silent, complete data loss
+  introduced when `WHERE` became optional (session 73) — before that the same statement was refused. The target of a
+  `DELETE` and of an `UPDATE` is now read by `Services/SqlDmlTarget`: the table, an optional `[AS] alias`, then the
+  clause, with the alias's qualifier rewritten to the bare column (`a.id` → `id`); any text left over after the
+  statement is `Invalid DELETE syntax` / `Invalid UPDATE syntax` instead of being ignored. `DELETE FROM t` and
+  `UPDATE t SET …` without a `WHERE` stay the one deliberate form, and an empty predicate (`DELETE FROM t WHERE`,
+  `UPDATE t SET`) is refused. The unreachable `DatabaseExtensions.ExecuteDeleteInternal` copy reads through the same
+  reader. Pinned by `DeleteAliasTests` and `UpdateAliasTests` on both layouts (the reporter's three statements, the
+  quoted EF spellings, the AST subquery route, and every leftover-text refusal asserting the table is untouched).
+- **`UPDATE t AS a SET …` — EF Core's `ExecuteUpdate()` — was refused with `Invalid UPDATE syntax` (issue #911,
+  item 2).** The same reader, the same alias: `UpdateRegex` read `UPDATE <one identifier token> SET …` and EF writes
+  `UPDATE Items AS i SET … WHERE i.Id = 1`. The alias support above fixes it; the failure was an error rather than a
+  wrong answer, which is why #908 carried the data-loss severity.
+- **Single-file: concurrent `INSERT … ON CONFLICT DO UPDATE` lost updates without an error (issue #909).** Twenty
+  connections upserting the same row left `SELECT SUM(n)` between 2 and 16 of 20 — "most calls succeed", the word of
+  the reporter. The directory layout runs the whole statement inside its per-database WAL lock
+  (`Database.Execution.cs`); the single-file layout had no statement-level lock at all, and the only lock was
+  `SingleFileTable._tableLock`, taken per call. `HandleDoUpdateConflict` is check-then-act across three of those calls
+  (`FindByPrimaryKey` → compute `SET n = u.n + EXCLUDED.n` → `UpdateByPrimaryKey`), so two connections read the same
+  row and both wrote `n + 1`; plain `INSERT`s of distinct keys lost rows the same way (14 and 19 of 20 observed).
+  `SingleFileDatabase` now holds `_statementLock` for the whole of `ExecuteSQL` (reentrant, so a statement that runs
+  another one keeps one critical section) — the statement-level serialisation `docs/manual/database.md` §3.5 already
+  promised for both layouts. Pinned by `SingleFileConcurrentWriteTests`: the reporter's 20-connection upsert on five
+  fresh databases per layout, plus 20 concurrent `INSERT`s of distinct keys, on single-file and directory.
+- **A composite `CREATE UNIQUE INDEX ux ON t (a, b)` was not enforced on the directory layout (issue #910).** A
+  second row with the same `(a, b)` was accepted, and `INSERT … ON CONFLICT (a, b) DO UPDATE` never found its
+  conflict — single-file enforced it, `UNIQUE (a, b)` in `CREATE TABLE` was enforced on both, and
+  `docs/storage/SINGLE_FILE_SQL_LIMITATIONS.md` listed `CREATE UNIQUE INDEX` as enforced on both. `ApplyIndexDefinition`
+  (`Table.IndexDefinitions.cs`) registered a definition only when it named one column, so a composite one was
+  catalogued and then enforced by nothing: the hash/B-tree registries are per column, and registering the leading
+  column as unique would refuse rows SQLite allows. The definition now feeds the tuple check the composite `UNIQUE`
+  constraints already run (`Table.UniqueKeys.CompositeUniqueConstraints`, used by the INSERT check, the UPDATE check
+  and the `ON CONFLICT` lookup) and registers a non-unique hash index on its leading column for the candidate list,
+  exactly as `EnsureUniqueConstraintIndexes` does for a composite constraint. Pinned by `CompositeUniqueIndexTests`:
+  duplicate refused on INSERT and on UPDATE, a shared leading column accepted, enforcement restored after a reopen,
+  the upsert on `(a, b)` updating the row, and `DROP INDEX` releasing it — on both layouts.
+- **EF Core `Any()` / `AnyAsync()` with a predicate threw `InvalidOperationException: Cannot read the Value property
+  of a Nullable object that has no value` (issue #911, item 1).** EF translates `Any(predicate)` into
+  `SELECT EXISTS (SELECT 1 FROM "Items" AS "i" WHERE "i"."Id" = 1)`, the engine answered it correctly
+  (`TryExecuteExistsProjection` → `exists = 1`), and the EF provider's own command threw the answer away:
+  `ExtractRequestedColumns` took the first `FROM` in the text — the one *inside* the subquery — read the select item
+  as `EXISTS (SELECT 1`, found no such column in the row, and built a reader with zero columns, so the shaper read a
+  null boolean. It now ends the select list at the first `FROM` at the query's own parenthesis depth, and skips column
+  projection for select items the engine evaluates and names itself (aggregates, function calls, scalar subqueries,
+  `CASE`, `EXISTS`). Pinned by `EfCoreCommonCallTests.Any_WithAPredicate_AnswersTrueForAMatchAndFalseForNone` on both
+  layouts, sync and async.
+- **EF Core `Database.BeginTransaction()` / `BeginTransactionAsync()` on a fresh context threw `Connection not
+  initialized` (issue #911, item 3).** `SharpCoreDBRelationalConnection` tested `_connection == null` and then opened
+  the connection — and `_connection` is what the open creates — so the check was always one line too early and the
+  call only worked after `Database.OpenConnectionAsync()`. Both overloads now open first and check the connection
+  afterwards. Pinned by `EfCoreCommonCallTests.BeginTransactionAsync_OnAFreshContext_BeginsWithoutOpenConnection` (and
+  the synchronous twin): commit is visible, rollback is discarded, no `OpenConnectionAsync()` first.
+
 ## [2.3.17] - 2026-12-24
 
 ### Removed

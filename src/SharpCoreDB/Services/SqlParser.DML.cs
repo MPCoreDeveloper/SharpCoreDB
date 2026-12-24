@@ -46,21 +46,12 @@ public partial class SqlParser
     private const string IsUnknownKeyword = "IS UNKNOWN";
     private const string IsNotUnknownKeyword = "IS NOT UNKNOWN";
 
-    // The WHERE clause is OPTIONAL, as for DELETE: SQLite's `UPDATE t SET n = 0` changes every row, and this regex
-    // required a WHERE, so the statement threw "Invalid UPDATE syntax". The SET list and the WHERE clause are split by
-    // SplitUpdateSetAndWhere, at the first WHERE outside a quoted literal or parentheses — the regex split at the first
-    // WHERE anywhere, so `SET note = 'see where' WHERE id = 1` lost the rest of the literal.
-    // The table name is one identifier token: a quoted name — "…", […], `…`, '…' — may hold spaces and punctuation
-    // (`UPDATE "my table" SET …`), which the old `["'`\[]?(\w+)["'`\]]?` pattern cut at the first space and answered
-    // with "Invalid UPDATE syntax" (issue #778). The token is unquoted through SqlIdentifierScanner afterwards.
-    private static readonly Regex UpdateRegex = new(@"UPDATE\s+(""[^""]*""|\[[^\]]*\]|`[^`]*`|'[^']*'|\w+(?:\.\w+)?)\s+SET\s+(.*)", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled, TimeSpan.FromSeconds(1));
-
-    // The WHERE clause is OPTIONAL (2026-09-27, session 73): SQLite accepts `DELETE FROM t` and removes every
-    // row, and the table layer already reads a null/empty WHERE that way (Table.CRUD.cs — the full-scan filter
-    // is `string.IsNullOrEmpty(where) || EvaluateSimpleWhere(...)`). This regex required a WHERE, so the
-    // statement threw "Invalid DELETE syntax" instead of deleting all rows.
-    // The table name is one identifier token, quoted or bare, like UpdateRegex (issue #778).
-    private static readonly Regex DeleteRegex = new(@"DELETE\s+FROM\s+(""[^""]*""|\[[^\]]*\]|`[^`]*`|'[^']*'|\w+(?:\.\w+)?)(?:\s+WHERE\s+(.*))?", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled, TimeSpan.FromSeconds(1));
+    // The target of an UPDATE and of a DELETE — the table, an optional row alias and the clause that follows — is read
+    // by SqlDmlTarget (issue #908). The two regexes that used to live here read the table name and then an optional
+    // clause with no end anchor, so `DELETE FROM t AS a WHERE a.id = 1` matched the table, did not match the optional
+    // WHERE, and ran as "delete every row"; `UPDATE t AS a SET …` was refused. The WHERE clause is OPTIONAL in both
+    // statements, as SQLite reads it (2026-09-27, session 73), and the SET list and the WHERE clause are split by
+    // SplitUpdateSetAndWhere at the first WHERE outside a quoted literal or parentheses.
 
     /// <summary>
     /// v2: Pre-compiled regex used to detect subqueries in SELECT routing.
@@ -4792,13 +4783,10 @@ public partial class SqlParser
         _lastChanges = 0;
         var returningColumns = TryExtractReturningColumns(sql, out var sqlWithoutReturning);
 
-        // Parse UPDATE SQL: UPDATE table SET col=val WHERE condition
-        var updateMatch = UpdateRegex.Match(sqlWithoutReturning);
+        // Parse UPDATE SQL: UPDATE table [[AS] alias] SET col=val WHERE condition
+        var updateTarget = SqlDmlTarget.ParseUpdate(sqlWithoutReturning);
 
-        if (!updateMatch.Success)
-            throw new InvalidOperationException($"Invalid UPDATE syntax: {sql}");
-
-        var tableName = SqlIdentifierScanner.IdentifierText(updateMatch.Groups[1].Value.AsSpan()).Trim('\'');
+        var tableName = SqlIdentifierScanner.IdentifierText(updateTarget.TableToken.AsSpan()).Trim('\'');
         if (!tables.TryGetValue(tableName, out var table))
             throw new InvalidOperationException(NoSuchWritableTable(tableName));
 
@@ -4807,7 +4795,7 @@ public partial class SqlParser
             ThrowIfUnknownReturningColumn(returningColumns, table);
         }
 
-        var (setList, whereClause) = SplitUpdateSetAndWhere(updateMatch.Groups[2].Value);
+        var (setList, whereClause) = SplitUpdateSetAndWhere(updateTarget.Tail);
 
         // SQLite: `cannot UPDATE generated column "total"` — before any route below writes (SqlParser.GeneratedColumns).
         GeneratedColumnWrites.ThrowIfUpdateSetsGenerated(table, setList, EffectiveDialect);
@@ -4823,7 +4811,7 @@ public partial class SqlParser
         // A subquery in the WHERE or a SET value is answered by the AST evaluator (SqlParser.DML.Subqueries).
         if (ContainsSubquery(setList) || ContainsSubquery(whereClause))
         {
-            ExecuteUpdateThroughAst(sqlWithoutReturning, tableName, table, wal, withExecutor, returningColumns, setDefaults);
+            ExecuteUpdateThroughAst(updateTarget.NormalizedSql, tableName, table, wal, withExecutor, returningColumns, setDefaults);
             return;
         }
 
@@ -5002,13 +4990,10 @@ public partial class SqlParser
         _lastChanges = 0;
         var returningColumns = TryExtractReturningColumns(sql, out var sqlWithoutReturning);
 
-        // Parse DELETE SQL: DELETE FROM table WHERE condition
-        var deleteMatch = DeleteRegex.Match(sqlWithoutReturning);
+        // Parse DELETE SQL: DELETE FROM table [[AS] alias] [WHERE condition]
+        var deleteTarget = SqlDmlTarget.ParseDelete(sqlWithoutReturning);
 
-        if (!deleteMatch.Success)
-            throw new InvalidOperationException($"Invalid DELETE syntax: {sql}");
-
-        var tableName = SqlIdentifierScanner.IdentifierText(deleteMatch.Groups[1].Value.AsSpan()).Trim('\'');
+        var tableName = SqlIdentifierScanner.IdentifierText(deleteTarget.TableToken.AsSpan()).Trim('\'');
         if (!tables.TryGetValue(tableName, out var table))
             throw new InvalidOperationException(NoSuchWritableTable(tableName));
 
@@ -5019,8 +5004,7 @@ public partial class SqlParser
 
         // A hexadecimal literal in the WHERE (id = 0x2) is read in decimal, as SQLite reads it: the table's evaluators
         // take a value as text and matched nothing.
-        var whereClause = SqlScalarExpression.ReplaceHexIntegerLiterals(
-            deleteMatch.Groups[2].Success ? deleteMatch.Groups[2].Value.Trim() : string.Empty);
+        var whereClause = SqlScalarExpression.ReplaceHexIntegerLiterals(deleteTarget.Tail);
 
         // A double-quoted name that is not a column is SQLite's string literal (SqlParser.DoubleQuotedNames).
         whereClause = QuoteWhereStringLiterals(whereClause, tableName, table);
@@ -5040,7 +5024,7 @@ public partial class SqlParser
         SqlForeignKeyEnforcement.BeforeDelete(tables, tableName, table, whereClause);
 
         var affectedRows = ContainsSubquery(whereClause)
-            ? DeleteThroughAst(sqlWithoutReturning, tableName, table, withExecutor)
+            ? DeleteThroughAst(deleteTarget.NormalizedSql, tableName, table, withExecutor)
             : table.DeleteAffectedRows(whereClause);
         var affectedCount = affectedRows.Count;
 

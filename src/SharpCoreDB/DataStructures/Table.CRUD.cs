@@ -6502,11 +6502,9 @@ public partial class Table
             }
         }
 
-        foreach (var uniqueConstraint in this.UniqueConstraints)
+        // A composite UNIQUE constraint and a composite UNIQUE index are the same key to ON CONFLICT (issue #910).
+        foreach (var uniqueConstraint in CompositeUniqueConstraints())
         {
-            if (uniqueConstraint.Count <= 1)
-                continue;
-
             // The same columns in any order, as SQLite matches a target: ON CONFLICT (b, a) names UNIQUE (a, b).
             if (restrictToTarget &&
                 (uniqueConstraint.Count != targetedColumns.Count ||

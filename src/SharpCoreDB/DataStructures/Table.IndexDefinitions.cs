@@ -29,6 +29,13 @@ public partial class Table
     private readonly List<PersistedIndexDto> registeredIndexDefinitions = [];
     private readonly Lock _indexDefinitionLock = new();
 
+    /// <summary>
+    /// The column lists of the composite <c>UNIQUE</c> index definitions, refreshed whenever a definition is registered
+    /// or removed. The uniqueness check reads this view instead of the definition list, so its per-statement gate
+    /// allocates nothing and takes no lock (issue #910).
+    /// </summary>
+    private readonly List<List<string>> compositeUniqueDefinitionColumns = [];
+
     /// <inheritdoc />
     public IReadOnlyList<PersistedIndexDto> RegisteredIndexDefinitions
     {
@@ -54,6 +61,7 @@ public partial class Table
             this.registeredIndexDefinitions.RemoveAll(existing =>
                 string.Equals(existing.Name, definition.Name, StringComparison.OrdinalIgnoreCase));
             this.registeredIndexDefinitions.Add(definition);
+            this.RebuildCompositeUniqueDefinitionColumns();
         }
 
         this.ApplyIndexDefinition(definition);
@@ -76,6 +84,7 @@ public partial class Table
             }
 
             this.registeredIndexDefinitions.Remove(removed);
+            this.RebuildCompositeUniqueDefinitionColumns();
         }
 
         if (removed.Kind == PersistedIndexDto.VectorKind)
@@ -107,6 +116,22 @@ public partial class Table
     }
 
     /// <summary>
+    /// Recomputes the composite UNIQUE definition view the uniqueness check reads. The caller holds
+    /// <c>_indexDefinitionLock</c>.
+    /// </summary>
+    private void RebuildCompositeUniqueDefinitionColumns()
+    {
+        this.compositeUniqueDefinitionColumns.Clear();
+        foreach (var definition in this.registeredIndexDefinitions)
+        {
+            if (definition.IsUnique && definition.Columns is { Count: > 1 } columns)
+            {
+                this.compositeUniqueDefinitionColumns.Add([.. columns]);
+            }
+        }
+    }
+
+    /// <summary>
     /// Registers a definition with the storage engine, tolerating a definition whose column no longer exists.
     /// </summary>
     /// <param name="definition">The definition to apply.</param>
@@ -128,6 +153,18 @@ public partial class Table
         // in the catalogue.
         if (definition.Kind != PersistedIndexDto.VectorKind && definition.Columns is not { Count: 1 })
         {
+            // A composite UNIQUE index (issue #910): the uniqueness itself is a tuple comparison over the candidate
+            // rows, which CompositeUniqueConstraints reads from this definition (Table.UniqueKeys). What it needs from
+            // here is the candidate list — a non-unique hash index on the leading column, exactly what a composite
+            // UNIQUE constraint gets from EnsureUniqueConstraintIndexes.
+            if (definition.IsUnique &&
+                definition.Columns is { Count: > 1 } compositeColumns &&
+                this.Columns.Contains(compositeColumns[0]) &&
+                !this.HasIndex(definition.Name!))
+            {
+                this.CreateHashIndex(definition.Name!, compositeColumns[0], isUnique: false);
+            }
+
             return;
         }
 

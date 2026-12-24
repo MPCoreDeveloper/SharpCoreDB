@@ -118,10 +118,26 @@ public partial class Table
             }
         }
 
+        // A composite UNIQUE index is the same check declared as an index (issue #910): its columns are as much key
+        // columns of the row as a UNIQUE (a, b) constraint's are.
+        foreach (var columns in this.compositeUniqueDefinitionColumns)
+        {
+            foreach (var column in columns)
+            {
+                if (TryGetUpdateValue(updates, column, out _))
+                {
+                    return true;
+                }
+            }
+        }
+
         return false;
     }
 
-    /// <summary>Returns <c>true</c> when the table has a multi-column UNIQUE constraint. Allocates nothing.</summary>
+    /// <summary>
+    /// Returns <c>true</c> when the table has a multi-column UNIQUE constraint or a composite UNIQUE index. Allocates
+    /// nothing.
+    /// </summary>
     private bool HasCompositeUniqueConstraint()
     {
         foreach (var constraint in this.UniqueConstraints) // NOSONAR:S3267 - write hot path: LINQ would allocate
@@ -132,7 +148,7 @@ public partial class Table
             }
         }
 
-        return false;
+        return this.compositeUniqueDefinitionColumns.Count > 0;
     }
 
     // The three entry points below take the no-unique-index exit before anything is captured: a lambda that captures a
@@ -448,8 +464,9 @@ public partial class Table
     }
 
     /// <summary>
-    /// The multi-column UNIQUE constraints, with their columns resolved to the table's own names. A constraint that
-    /// names a missing column, or includes the primary key (and so can never be violated), is left out.
+    /// The multi-column UNIQUE constraints and composite UNIQUE index definitions, with their columns resolved to the
+    /// table's own names. A constraint or definition that names a missing column, or includes the primary key (and so
+    /// can never be violated), is left out.
     /// </summary>
     private List<List<string>> CompositeUniqueConstraints()
     {
@@ -457,6 +474,16 @@ public partial class Table
         foreach (var constraint in this.UniqueConstraints)
         {
             if (constraint.Count > 1 && ResolveCompositeConstraint(constraint) is { } columns)
+            {
+                result.Add(columns);
+            }
+        }
+
+        // A composite UNIQUE index is enforced by the same tuple check (issue #910): `CREATE UNIQUE INDEX ux ON t (a, b)`
+        // and a repeated `(a, b)` row are as much a duplicate as one under `UNIQUE (a, b)` in CREATE TABLE.
+        foreach (var definitionColumns in this.compositeUniqueDefinitionColumns)
+        {
+            if (ResolveCompositeConstraint(definitionColumns) is { } columns)
             {
                 result.Add(columns);
             }
