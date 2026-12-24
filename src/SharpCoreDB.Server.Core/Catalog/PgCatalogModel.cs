@@ -509,7 +509,7 @@ internal sealed class PgCatalogModel
     /// declared parameter type. The engine's <c>Real</c> is a double and <c>Long</c> a 64-bit integer, so they are
     /// <c>float8</c> and <c>int8</c>, as the wire sends their values and <c>information_schema.columns</c> names them.
     /// </summary>
-    private static int TypeOid(string? type) => (type?.ToUpperInvariant()) switch
+    internal static int TypeOid(string? type) => (type?.ToUpperInvariant()) switch
     {
         "INTEGER" or "INT" or "INT4" or "INT32" => 23, "BIGINT" or "LONG" or "INT8" or "INT64" => 20,
         "SMALLINT" or "INT2" or "INT16" => 21, "FLOAT4" => 700,

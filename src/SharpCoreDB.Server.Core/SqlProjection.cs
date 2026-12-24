@@ -106,6 +106,94 @@ public static class SqlProjection
         return SharpCoreDB.DataType.String;
     }
 
+    /// <summary>
+    /// The engine data type names, from the schema, of the output columns that are plain references to a column of the
+    /// one FROM table (<c>*</c>, <c>col</c>, <c>t.col</c>, <c>col AS alias</c>), keyed by output name. An expression, an
+    /// aggregate or a join has no schema type and is left out, so a caller types it from its values.
+    /// </summary>
+    /// <param name="sql">The SQL statement.</param>
+    /// <param name="database">The live database.</param>
+    /// <returns>The data type name (<see cref="SharpCoreDB.DataType"/>) by output column name.</returns>
+    public static Dictionary<string, string> ResolveSchemaTypes(string sql, IDatabase database)
+    {
+        ArgumentNullException.ThrowIfNull(sql);
+        ArgumentNullException.ThrowIfNull(database);
+
+        var types = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!TryGetSelectList(sql, out var selectList, out var fromPart))
+        {
+            return types;
+        }
+
+        var table = ParseFirstTable(fromPart);
+        if (string.IsNullOrWhiteSpace(table) || FindTopLevelKeyword(fromPart, "JOIN") >= 0 || SplitTopLevel(TableClause(fromPart), ',').Skip(1).Any())
+        {
+            return types;
+        }
+
+        Dictionary<string, string> schema;
+        try
+        {
+            schema = database.GetColumns(table).ToDictionary(static c => c.Name, static c => c.DataType, StringComparer.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return types;
+        }
+
+        foreach (var item in SplitTopLevel(selectList, ','))
+        {
+            var text = item.Trim();
+            if (text == "*" || text.EndsWith(".*", StringComparison.Ordinal))
+            {
+                foreach (var column in database.GetColumns(table).Where(static c => !c.IsHidden))
+                {
+                    types[column.Name] = column.DataType;
+                }
+
+                continue;
+            }
+
+            var source = text;
+            var output = ParseOutputName(text);
+            var asIndex = text.LastIndexOf(" AS ", StringComparison.OrdinalIgnoreCase);
+            if (asIndex >= 0)
+            {
+                source = text[..asIndex].Trim();
+            }
+
+            if (!IsSimpleIdentifier(source))
+            {
+                continue;
+            }
+
+            var dot = source.LastIndexOf('.');
+            var name = (dot >= 0 ? source[(dot + 1)..] : source).Trim('"', '`', '[', ']');
+            if (schema.TryGetValue(name, out var dataType))
+            {
+                types[output] = dataType;
+            }
+        }
+
+        return types;
+    }
+
+    /// <summary>The FROM clause up to its WHERE, GROUP BY, ORDER BY, LIMIT or similar tail.</summary>
+    private static string TableClause(string fromPart)
+    {
+        var end = fromPart.Length;
+        foreach (var keyword in new[] { "WHERE", "GROUP", "ORDER", "LIMIT", "HAVING", "OFFSET", "UNION", "FOR" })
+        {
+            var at = FindTopLevelKeyword(fromPart, keyword);
+            if (at >= 0 && at < end)
+            {
+                end = at;
+            }
+        }
+
+        return fromPart[..end];
+    }
+
     /// <summary>Maps a CLR value to an engine data type.</summary>
     /// <param name="value">The CLR value.</param>
     /// <returns>The engine data type.</returns>
