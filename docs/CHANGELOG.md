@@ -55,7 +55,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **PostgreSQL wire: `INSERT INTO "inv"."items" … RETURNING *` failed in Npgsql** with `Received unexpected backend
   message DataRow`. Describe resolved only the first part of a quoted schema-qualified table, so it answered NoData
   before Execute sent the row; it now reads the whole name (`NpgsqlDeckSchemaObjectsTests`).
-
+- **A `ULID AUTO` or `GUID AUTO` column is generated on single-file storage, and an identity column keeps its declared
+  position.** `CREATE TABLE t (id INTEGER PRIMARY KEY, token ULID AUTO)` read `AUTO` only when a space followed it, so
+  a column that ended its definition was not an auto column on a single-file database and stayed NULL after every
+  INSERT, while directory storage generated it. A column the INSERT left out was also appended after the supplied
+  ones, so `SELECT *` listed the generated column last instead of where the table declares it. Both layouts now
+  generate the value, keep it across a reopen and list columns in declared order (`AutoValueSingleFileTests`).
 - **Dotmim.Sync change tracking records changes again.** Every insert, update or delete on a tracked table failed with
   `Invalid value 'SYNC_TIMESTAMP()' for data type Long`: `SYNC_TIMESTAMP()` inside `INSERT … VALUES` or `UPDATE … SET`
   was stored as its own text, and the tracking triggers write exactly that. It is now evaluated wherever an expression

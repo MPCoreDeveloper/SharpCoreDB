@@ -1855,7 +1855,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 out long identitySeed,
                 out long identityStep);
             var autoInc = upper.Contains("AUTOINCREMENT") || upper.Contains("AUTO_INCREMENT") || upper.Contains("AUTO ") ||
-                          hasIdentity;
+                          upper.TrimEnd().EndsWith("AUTO", StringComparison.Ordinal) || hasIdentity;
             var notNull = upper.Contains("NOT NULL") || isPrimary; // PRIMARY KEY implies NOT NULL
             var unique = upper.Contains(UniqueKeyword) || isPrimary; // PRIMARY KEY implies UNIQUE
 

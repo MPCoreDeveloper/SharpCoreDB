@@ -2761,6 +2761,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
     private void ApplyDefaults(Dictionary<string, object> row)
     {
+        bool columnAdded = false;
         for (int i = 0; i < Columns.Count; i++)
         {
             var col = Columns[i];
@@ -2768,6 +2769,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             {
                 if (!row.TryGetValue(col, out var existingVirtual) || existingVirtual is null or DBNull)
                 {
+                    columnAdded |= !row.ContainsKey(col);
                     row[col] = NextVirtualRowId();
                 }
 
@@ -2779,6 +2781,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                               (i == PrimaryKeyIndex && PrimaryKeyIndex >= 0);
             if (!row.TryGetValue(col, out var existing))
             {
+                columnAdded = true;
                 row[col] = shouldAuto ? GenerateAutoValue(ColumnTypes[i], i) : DeclaredDefault(i);
             }
             else if (shouldAuto && existing is null or DBNull)
@@ -2789,11 +2792,44 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             }
         }
 
+        // A column the statement omitted was appended after the supplied ones; SELECT * lists a row's keys in
+        // insertion order, so put the row back in declared column order (directory storage already answers so).
+        if (columnAdded)
+        {
+            RestoreDeclaredColumnOrder(row);
+        }
+
         // Computed columns (`GENERATED ALWAYS AS (expr)`) are evaluated over the row the statement leaves — after
         // defaults and auto keys — so an expression can read them.
         if (GeneratedColumnEvaluator.AnyGenerated(GeneratedColumnExpressions))
         {
             GeneratedColumnEvaluator.Apply(Columns, GeneratedColumnExpressions, ColumnTypes, row);
+        }
+    }
+
+    private void RestoreDeclaredColumnOrder(Dictionary<string, object> row)
+    {
+        var ordered = new List<KeyValuePair<string, object>>(row.Count);
+        foreach (var column in Columns)
+        {
+            if (row.TryGetValue(column, out var value))
+            {
+                ordered.Add(new(column, value));
+            }
+        }
+
+        foreach (var pair in row)
+        {
+            if (!Columns.Contains(pair.Key, row.Comparer as IEqualityComparer<string> ?? StringComparer.Ordinal))
+            {
+                ordered.Add(pair);
+            }
+        }
+
+        row.Clear();
+        foreach (var pair in ordered)
+        {
+            row[pair.Key] = pair.Value;
         }
     }
 
