@@ -1084,7 +1084,7 @@ public sealed class BinaryProtocolHandler(
                 if (result.Count > 0)
                 {
                     // The same types and formats Describe reported for the portal.
-                    var fields = WithStatementTypes(ResultFields(result, portal.ResultFormats), portal);
+                    var fields = WithStatementTypes(ResultFields(sql, connection.Database, result, portal.ResultFormats), portal);
                     foreach (var row in result)
                     {
                         await writer.WriteDataRowAsync(RowCells(row, fields), cancellationToken);
@@ -1429,16 +1429,12 @@ public sealed class BinaryProtocolHandler(
             (short)f.FormatCode))];
 
     /// <summary>
-    /// The fields of a result: each column typed by its first value that is not NULL (text when every value is), in
-    /// the formats Bind asked for. Describe and Execute derive them alike, so rows are sent as they were described.
-    /// </summary>
-    private static FieldDescription[] ResultFields(List<Dictionary<string, object>> result, IReadOnlyList<short> formats)
-        => [.. result[0].Keys.Select((column, idx) => Field(column, idx, ColumnTypeOid(result, column), formats))];
-
-    /// <summary>
-    /// The fields of a SELECT's result, an empty one included: a result with no rows carries no column names, so they
-    /// are resolved from the statement's projection and the live schema (<see cref="QueryResultColumns"/>, as the gRPC
-    /// and REST surfaces do) and typed as rows of those columns would type them. No fields when none can be resolved.
+    /// The fields of a SELECT's result, an empty one included, each column typed by the schema when it is a plain
+    /// column of the table (the same type map the catalog reports: DECIMAL is numeric, DATETIME timestamp, GUID uuid,
+    /// BLOB bytea) and, for an expression, by its first value that is not NULL (text when every value is). A result
+    /// with no rows carries no column names, so they are resolved from the statement's projection and the live schema
+    /// (<see cref="QueryResultColumns"/>, as the gRPC and REST surfaces do). Describe and Execute derive them alike, so
+    /// rows are sent as they were described. No fields when none can be resolved.
     /// </summary>
     private static FieldDescription[] ResultFields(
         string sql,
@@ -1446,13 +1442,15 @@ public sealed class BinaryProtocolHandler(
         List<Dictionary<string, object>> result,
         IReadOnlyList<short> formats)
     {
+        var schemaTypes = SqlProjection.ResolveSchemaTypes(sql, database);
         if (result.Count > 0)
         {
-            return ResultFields(result, formats);
+            return [.. result[0].Keys.Select((column, idx) =>
+                Field(column, idx, schemaTypes.TryGetValue(column, out var type) ? PgCatalogModel.TypeOid(type) : ColumnTypeOid(result, column), formats))];
         }
 
         return [.. QueryResultColumns.Resolve(sql, database, result).Select((column, idx) =>
-            Field(column.Name, idx, GetPostgreSqlTypeId(Type.GetType("System." + column.ClrType) ?? typeof(string)), formats))];
+            Field(column.Name, idx, schemaTypes.TryGetValue(column.Name, out var type) ? PgCatalogModel.TypeOid(type) : GetPostgreSqlTypeId(Type.GetType("System." + column.ClrType) ?? typeof(string)), formats))];
     }
 
     private static int ColumnTypeOid(List<Dictionary<string, object>> result, string column)
@@ -1669,8 +1667,7 @@ public sealed class BinaryProtocolHandler(
         var list = sql[tokens[returning + 1].Start..].Trim().TrimEnd(';');
         var table = sql[tokens[nameAt].Start..(tokens[nameEnd].Start + tokens[nameEnd].Length)];
         var select = $"SELECT {list} FROM {table}";
-        return [.. QueryResultColumns.Resolve(select, database, []).Select((column, idx) =>
-            Field(column.Name, idx, GetPostgreSqlTypeId(Type.GetType("System." + column.ClrType) ?? typeof(string)), formats))];
+        return ResultFields(select, database, [], formats);
     }
 
     /// <summary>
@@ -1914,7 +1911,8 @@ public sealed class BinaryProtocolHandler(
     {
         if (type == typeof(int)) return 23;      // int4
         if (type == typeof(long)) return 20;     // int8
-        if (type == typeof(double)) return 701;  // float8
+        if (type == typeof(double) || type == typeof(float)) return 701;  // float8
+        if (type == typeof(decimal)) return 1700; // numeric
         if (type == typeof(string)) return 25;   // text
         if (type == typeof(byte[])) return 17;   // bytea
         if (type == typeof(bool)) return 16;     // bool

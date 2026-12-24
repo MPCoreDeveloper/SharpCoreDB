@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **PostgreSQL wire: a result column's type came from its first row, not from the schema.** A `DECIMAL`, `DATETIME`
+  or `ULID` column arrived as `text`; a `GUID` or `BLOB` column arrived as `text` when its first value was NULL; and
+  there was no `numeric` encoder, so Npgsql could not read a `DECIMAL` as `decimal`. A column that is a plain column of
+  the table is now typed by the schema, as `information_schema.columns` and `pg_attribute` type it (`DECIMAL` is
+  `numeric`, `DATETIME` `timestamp`, `GUID` `uuid`, `BLOB` `bytea`, `LONG` `bigint`, `REAL` `double precision`, `ULID`
+  `text`), and only an expression is typed by its first value that is not NULL. Describe, Execute and a `RETURNING`
+  list resolve the types alike, an empty result included, and `numeric` is written in both text and binary format
+  (`NpgsqlResultColumnTypesTests`).
 - **PostgreSQL wire: `information_schema.columns` and `information_schema.schemata` reported every object in
   `public`.** The wire built both views itself: a column of `sales.orders` was `table_schema = 'public'`,
   `table_name = 'sales.orders'`, so `WHERE table_schema = 'sales'` and `WHERE table_name = 'orders'` found nothing,

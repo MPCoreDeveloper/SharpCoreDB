@@ -31,6 +31,7 @@ internal static class PgValueEncoder
     private const int Float4 = 700;
     private const int Float8 = 701;
     private const int Timestamp = 1114;
+    private const int Numeric = 1700;
     private const int Uuid = 2950;
 
     // PostgreSQL's epoch for timestamps: microseconds since 2000-01-01 00:00:00.
@@ -126,19 +127,99 @@ internal static class PgValueEncoder
             case Bytea when value is byte[] bytes:
                 return bytes;
 
-            case Timestamp when value is DateTime dateTime:
+            case Timestamp when AsDateTime(value) is { } dateTime:
             {
                 var bytes = new byte[8];
                 BinaryPrimitives.WriteInt64BigEndian(bytes, (dateTime - PostgresEpoch).Ticks / 10);
                 return bytes;
             }
 
-            case Uuid when value is Guid guid:
+            case Numeric:
+                return EncodeNumeric(Convert.ToDecimal(value, CultureInfo.InvariantCulture));
+
+            case Uuid when AsGuid(value) is { } guid:
                 return guid.ToByteArray(bigEndian: true);
 
             default:
                 // text, and anything described as text: its binary form is its UTF-8 text.
                 return Encoding.UTF8.GetBytes(EncodeText(value));
         }
+    }
+
+    // A DATETIME or GUID column's value reaches the wire as the engine stored it: a DateTime or Guid, or its text.
+    private static DateTime? AsDateTime(object value) => value switch
+    {
+        DateTime dt => dt,
+        DateTimeOffset dto => dto.UtcDateTime,
+        string text when DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed) => parsed,
+        _ => null,
+    };
+
+    private static Guid? AsGuid(object value) => value switch
+    {
+        Guid g => g,
+        string text when Guid.TryParse(text, out var parsed) => parsed,
+        _ => null,
+    };
+
+    /// <summary>
+    /// A decimal in PostgreSQL's binary numeric form: the digit count, the weight of the first digit, the sign, the
+    /// display scale, then the digits in base 10000, without leading or trailing zero groups.
+    /// </summary>
+    private static byte[] EncodeNumeric(decimal value)
+    {
+        var scale = (value.ToString(CultureInfo.InvariantCulture).Split('.') is { Length: 2 } parts) ? parts[1].Length : 0;
+        var negative = value < 0;
+        var text = Math.Abs(value).ToString(CultureInfo.InvariantCulture);
+        var dot = text.IndexOf('.', StringComparison.Ordinal);
+        var integral = dot < 0 ? text : text[..dot];
+        var fraction = dot < 0 ? string.Empty : text[(dot + 1)..];
+
+        // Groups of four digits, aligned on the decimal point.
+        integral = integral == "0" ? string.Empty : integral.PadLeft((integral.Length + 3) / 4 * 4, '0');
+        fraction = fraction.PadRight((fraction.Length + 3) / 4 * 4, '0');
+        var groups = new List<short>();
+        for (var i = 0; i < integral.Length; i += 4)
+        {
+            groups.Add(short.Parse(integral.AsSpan(i, 4), CultureInfo.InvariantCulture));
+        }
+
+        var weight = integral.Length / 4 - 1;
+        for (var i = 0; i < fraction.Length; i += 4)
+        {
+            groups.Add(short.Parse(fraction.AsSpan(i, 4), CultureInfo.InvariantCulture));
+        }
+
+        // Leading zero groups of a pure fraction lower the weight; trailing zero groups are not sent.
+        var lead = 0;
+        while (lead < groups.Count && groups[lead] == 0)
+        {
+            lead++;
+        }
+
+        groups.RemoveRange(0, lead);
+        weight -= lead;
+        while (groups.Count > 0 && groups[^1] == 0)
+        {
+            groups.RemoveAt(groups.Count - 1);
+        }
+
+        if (groups.Count == 0)
+        {
+            weight = 0;
+            negative = false;
+        }
+
+        var bytes = new byte[8 + groups.Count * 2];
+        BinaryPrimitives.WriteInt16BigEndian(bytes.AsSpan(0), (short)groups.Count);
+        BinaryPrimitives.WriteInt16BigEndian(bytes.AsSpan(2), (short)weight);
+        BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(4), negative ? (ushort)0x4000 : (ushort)0);
+        BinaryPrimitives.WriteInt16BigEndian(bytes.AsSpan(6), (short)scale);
+        for (var i = 0; i < groups.Count; i++)
+        {
+            BinaryPrimitives.WriteInt16BigEndian(bytes.AsSpan(8 + i * 2), groups[i]);
+        }
+
+        return bytes;
     }
 }
