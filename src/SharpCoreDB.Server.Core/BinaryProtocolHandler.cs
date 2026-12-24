@@ -417,9 +417,10 @@ public sealed class BinaryProtocolHandler(
             // The client left while the server was authenticating or writing the startup response
             // (the reported case: TCP error 10053 during the parameter-status burst). That is not an
             // authentication failure — the peer is gone, so log an information line without a stack
-            // trace instead of the misleading "Authentication failed for user …" error.
+            // trace instead of the misleading "Authentication failed for user …" error. The exception
+            // is deliberately not attached: BinaryProtocolDisconnectTests pins that no log entry
+            // carries a SocketException/IOException.
             _logger.LogInformation(
-                ex,
                 "Binary protocol client for user '{User}' disconnected during startup",
                 startup.User);
             return null;
