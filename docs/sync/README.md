@@ -2,7 +2,7 @@
 
 `SharpCoreDB.Provider.Sync` is the Dotmim.Sync provider for SharpCoreDB.
 
-**Version line:** `v2.3.16` (`master`, net11.0 / C# 15)
+**Version line:** `v2.3.17` (`master`, net11.0 / C# 15)
 
 ## v1.9.5 changes (historical)
 

@@ -1,13 +1,22 @@
-# SharpCoreDB Feature Matrix (2.3.16)
+# SharpCoreDB Feature Matrix (2.3.17)
 
-> Consolidated feature coverage by package. The **published** release is **2.3.16** (`master`, net11.0 / C# 15); the
+> Consolidated feature coverage by package. The **published** release is **2.3.17** (`master`, net11.0 / C# 15); the
 > v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
 > Status measured 2026-12-15 on `master` (core suite re-measured 2026-12-20): core suite **6 916 / 0 failed / 1 skipped**, server integration
 > **467 / 0 / 0**, VectorSearch **372 / 0**, EF Core **116 / 0**, linq2db **99 / 0**, plus 12 further test projects
 > (Analytics, CQRS, EventSourcing, Functional.*, Graph.Advanced, HybridSearch, Identity, Projections, Provider.Sync,
 > Search — **1 264 / 0**): **6 101 tests, 0 failed**; `SharpCoreDB.CI.slnf` **0 errors** ·
 > Native AOT smoke verified (exit 0) · no deprecated, vulnerable or outdated package in `SharpCoreDB.sln`.
-> **2.3.16** is the SQLite/PostgreSQL/T-SQL compatibility release: the live SQLite syntax oracle (every corpus case
+> **2.3.17** is the schema and metadata contract release (issue #874) plus a PostgreSQL-wire catalog pass: schemas
+> end to end (`TableInfo.Schema`/`LocalName`, `CREATE SCHEMA`/`DROP SCHEMA`, schema-qualified tables, views, indexes,
+> sequences and procedures on both layouts, in `information_schema`, `pg_catalog` and gRPC), sequences over the wire
+> (`pg_sequences`/`pg_sequence`), computed and identity column metadata, declared constraint names and
+> `ALTER TABLE … ADD [CONSTRAINT name] UNIQUE | PRIMARY KEY | FOREIGN KEY` / `DROP CONSTRAINT`, catalog columns in
+> their PostgreSQL types, `CALL name(args)` with a PostgreSQL-shaped `pg_get_functiondef`, honest index access methods,
+> hex `bytea` literals and `RETURNING *` on schema-qualified INSERTs, the single-file durability fixes (#899,
+> #903–#906), culture-invariant EF Core SQL literals and the WebAdmin removal from `SharpCoreDB.Server` — see
+> [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.17]`.
+> **2.3.16** was the SQLite/PostgreSQL/T-SQL compatibility release: the live SQLite syntax oracle (every corpus case
 > checked against real SQLite 3.55 on both layouts), the PostgreSQL wire catalog (`pg_class`, `pg_attribute`,
 > `pg_constraint`, `pg_proc`, `pg_index` from real catalog rows), the dialect-profile foundation with the PostgreSQL
 > (Phase 3a) and T-SQL (Phase 4) profiles next to Native/Sqlite, `sqlite_master` and the schema pragmas, composite
@@ -193,7 +202,7 @@
 - **Native AOT smoke test** publishes and runs successfully (CREATE/INSERT/query/StructRow/reopen, exit 0)
 - 2.x is **drop-in backward compatible** with 1.9.x — no public API breaking changes; 2.3.x add
   members and proto fields, they remove none
-- **.NET 11 / C# 15 is the `master` line (2.3.16)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
+- **.NET 11 / C# 15 is the `master` line (2.3.17)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
 - **A studio consumes it end to end:** SCDMS pins the 2.3.x packages and every contract it advertises is verified —
   see [`SCDMS.md`](SCDMS.md)
 

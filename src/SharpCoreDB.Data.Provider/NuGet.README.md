@@ -1,6 +1,6 @@
-# SharpCoreDB.Data.Provider 2.3.16
+# SharpCoreDB.Data.Provider 2.3.17
 
-> Current package version **2.3.16**; the release notes below describe the version they name.
+> Current package version **2.3.17**; the release notes below describe the version they name.
 **ADO.NET Data Provider for SharpCoreDB**
 
 Complete ADO.NET provider enabling standard database connectivity patterns with SharpCoreDB's encryption and performance.
@@ -54,12 +54,12 @@ while (reader.Read())
 ##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.Data.Provider --version 2.3.16
+dotnet add package SharpCoreDB.Data.Provider --version 2.3.17
 ```
 
-**Requires:** SharpCoreDB v2.3.16+
+**Requires:** SharpCoreDB v2.3.17+
 
 ---
 
-**Version:** 2.3.16 | **Status:**  Production Ready
+**Version:** 2.3.17 | **Status:**  Production Ready
 

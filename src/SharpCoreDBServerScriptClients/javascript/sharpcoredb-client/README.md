@@ -2,14 +2,10 @@
 
 TypeScript/JavaScript client SDK for SharpCoreDB Server.
 
-## Patch updates in v2.3.16
+## Patch updates in v2.3.17
 
--  **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
--  **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
--  **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
--  **NuGet dependencies updated** to their latest stable versions.
--  Aligned package metadata and version references to the synchronized 2.3.16 release line.
--  Client version synchronized to 2.3.16.
+-  **Aligned docs and examples to the SharpCoreDB 2.3.17 server release line** (the client package keeps its own version line).
+-  The server side of this release needs no client change: the PostgreSQL-wire catalog and `CALL`/`pg_get_functiondef` parity fixes and the #874 metadata contract travel over the existing endpoints.
 
 ## Features
 
@@ -18,9 +14,9 @@ TypeScript/JavaScript client SDK for SharpCoreDB Server.
 - Connection pooling and runtime metrics helpers
 - TypeScript definitions for typed integration
 
-## Changes in v2.3.16
+## Changes in v2.3.17
 
-- SDK documentation aligned to the SharpCoreDB `v2.3.16` server line
+- SDK documentation aligned to the SharpCoreDB `v2.3.17` server line
 - Protocol and connection guidance refreshed
 - Example references updated for current server endpoints
 

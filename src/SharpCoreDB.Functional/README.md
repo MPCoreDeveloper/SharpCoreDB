@@ -2,31 +2,31 @@
 
 Functional facade for `SharpCoreDB`.
 
-**Version:** `v2.3.16`
+**Version:** `v2.3.17`
 **Package:** `SharpCoreDB.Functional`
 
-## Patch updates in v2.3.16
+## Patch updates in v2.3.17
 
--  **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
--  **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
--  **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
--  **NuGet dependencies updated** to their latest stable versions.
--  Aligned package metadata and version references to the synchronized 2.3.16 release line.
--  Release automation now publishes all packable SharpCoreDB packages in CI/CD.
+-  **Aligned package metadata and version references to the synchronized 2.3.17 release line.**
+-  Inherits the core 2.3.17 engine changes: schema-qualified names, sequences and identity/computed-column metadata, the PostgreSQL-wire catalog parity fixes, and the single-file storage durability fixes (#899, #903-#906).
+-  No public API removed and no breaking change from 2.3.16.
+
+## Features
+
 - Core types: `Option<T>`, `Fin<T>`, `Seq<T>`, and `Unit`
 - Functional query/command style extensions over `Database` and `IDatabase`
 - Works as base module for Dapper and EF Core functional adapters
 
-## Changes in v2.3.16
+## Changes in v2.3.17
 
-- Functional package introduced and aligned to `v2.3.16`
+- Functional package introduced and aligned to `v2.3.17`
 - Documentation aligned with modular adapter ecosystem
 - Maintains optional architecture with transitive dependency flow
 
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Functional --version 2.3.16
+dotnet add package SharpCoreDB.Functional --version 2.3.17
 ```
 
 ## Related packages
@@ -49,7 +49,7 @@ dotnet add package SharpCoreDB.Functional --version 2.3.16
 - `DeleteAsync(...) -> Task<Fin<Unit>>`
 - `CountAsync(...) -> Task<long>`
 
-## Functional SQL Syntax (v2.3.16)
+## Functional SQL Syntax (v2.3.17)
 
 The functional facade supports SQL extensions that map directly to `Option<T>` behavior.
 

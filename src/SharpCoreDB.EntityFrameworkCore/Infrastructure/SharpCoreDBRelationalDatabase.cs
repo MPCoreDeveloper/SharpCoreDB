@@ -92,14 +92,6 @@ public class SharpCoreDBRelationalDatabase : RelationalDatabase
             // ✅ FIX: Remove quotes from table name - SharpCoreDB parser doesn't handle them
             var sql = $"INSERT INTO {tableName} ({string.Join(", ", cols)}) VALUES ({string.Join(", ", vals)})";
 
-            // DEBUG: Log INSERT SQL
-            try
-            {
-                SharpCoreDBDebugLog.TryAppend("D:\\ef_insert.log",
-                    $"[{DateTime.Now:HH:mm:ss.fff}] INSERT SQL: {sql}\n");
-            }
-            catch { /* Intentionally empty */ }
-
             conn.DbInstance.ExecuteSQL(sql);
 
             if (skippedAutoKeyProp != null)
@@ -148,14 +140,6 @@ public class SharpCoreDBRelationalDatabase : RelationalDatabase
             // ✅ FIX: Remove quotes from table name - SharpCoreDB parser doesn't handle them
             var sql = $"UPDATE {tableName} SET {string.Join(", ", setClauses)} WHERE {string.Join(" AND ", whereClauses)}";
 
-            // DEBUG: Log UPDATE SQL
-            try
-            {
-                SharpCoreDBDebugLog.TryAppend("D:\\ef_update.log",
-                    $"[{DateTime.Now:HH:mm:ss.fff}] UPDATE SQL: {sql}\n");
-            }
-            catch { /* Intentionally empty */ }
-
             conn.DbInstance.ExecuteSQL(sql);
         }
         else if (state == EntityState.Deleted)
@@ -171,14 +155,6 @@ public class SharpCoreDBRelationalDatabase : RelationalDatabase
 
             // ✅ FIX: Remove quotes from table name - SharpCoreDB parser doesn't handle them
             var sql = $"DELETE FROM {tableName} WHERE {string.Join(" AND ", whereClauses)}";
-
-            // DEBUG: Log DELETE SQL
-            try
-            {
-                SharpCoreDBDebugLog.TryAppend("D:\\ef_delete.log",
-                    $"[{DateTime.Now:HH:mm:ss.fff}] DELETE SQL: {sql}\n");
-            }
-            catch { /* Intentionally empty */ }
 
             conn.DbInstance.ExecuteSQL(sql);
         }

@@ -1,7 +1,7 @@
 # SharpCoreDB Project Status
 
-**Version:** 2.3.16 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
-**Status:** ✅ v2.3.16 release on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
+**Version:** 2.3.17 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
+**Status:** ✅ v2.3.17 release on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
 **Last Updated:** December 24, 2026
 
 **Definition of done:** this project — like every project in this repository — is finished only when **Sonar is green**:
@@ -24,7 +24,29 @@ all four are fixed at the sink (the metadata path oracle in `Database.ResolveDat
 see the *Definition of done* block above and [`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md) ›
 *State 2026-12-12*.
 
-The **current release is `2.3.16` (2026-12-22)** — **the SQLite/PostgreSQL/T-SQL compatibility release**. A live
+The **current release is `2.3.17` (2026-12-24)** — **the schema and metadata contract release (issue #874) plus a
+PostgreSQL-wire catalog pass**. Issue #874 lands end to end: `TableInfo.Schema`/`LocalName` split a schema-qualified
+name, `CREATE SCHEMA`/`DROP SCHEMA` and `IMetadataProvider.GetSchemas()` report the schemas, and tables, views,
+indexes, sequences and procedures carry their schema on both storage layouts — in `information_schema`, in the
+`pg_catalog` views and over gRPC. Sequences join the contract (`CREATE SEQUENCE`, `NEXT VALUE FOR`,
+`information_schema.sequences`, `IMetadataProvider.GetSequences()`), `GENERATED … AS IDENTITY` honours
+`START WITH`/`INCREMENT BY` and refuses an explicit value, `ColumnInfo` gains the computed/identity metadata, and
+`ALTER TABLE … ADD [CONSTRAINT name] UNIQUE | PRIMARY KEY | FOREIGN KEY` plus `DROP CONSTRAINT` work on both
+layouts. Over the **PostgreSQL wire** the catalog answers in PostgreSQL's own shapes: catalog columns in their
+PostgreSQL types, `pg_sequences`/`pg_sequence`, `CALL name(args)` with a PostgreSQL-shaped `pg_get_functiondef`,
+honest index access methods (`relam` 403/405, `USING btree`/`USING hash`), schema-qualified objects in their schema,
+`pg_attrdef`/`pg_depend` with or without the `pg_catalog.` prefix, `'\x0102ff'::bytea` hex literals, `RETURNING *` on
+a schema-qualified INSERT, and result columns typed from the schema (joins and the known aggregates included).
+**Single-file storage** carries the durability fixes of #899 and #903–#906: a queued block write is pending until its
+bytes are committed, the raw write stream takes the storage lock, a no-op VACUUM returns its page, corruption is
+reported instead of self-healed, and a raw/delta write clears the Compressed flag. Also in 2.3.17: the EF Core
+provider writes SQL literals culture-invariantly (`2.5`, never `2,5`) and leaves generated columns to the database,
+`SharpCoreDB.Server` removes the embedded WebAdmin portal (management lives in SCDMS), `CAST` over a derived table or
+join and a correlated subquery's derived table/join condition/recursive CTE read the enclosing row correctly, and the
+new-code SonarCloud backlog dropped 660 → 248 with the gate green. No public signature removed. Notes:
+[`CHANGELOG.md`](CHANGELOG.md) › `[2.3.17]`.
+
+The **previous release was `2.3.16` (2026-12-22)** — **the SQLite/PostgreSQL/T-SQL compatibility release**. A live
 **SQLite syntax oracle** checks every corpus case against real SQLite 3.55 on both storage layouts, the
 **PostgreSQL wire** answers its catalog queries (`pg_class`, `pg_attribute`, `pg_constraint`, `pg_proc`, `pg_index`,
 …) from the real catalog rows, and the **dialect-profile** foundation ships with the **PostgreSQL** (Phase 3a) and
@@ -35,8 +57,7 @@ composite foreign keys and SQLite's `ALTER TABLE … ADD` forms, views read anyw
 savepoints, computed generated columns and the declared conformance profile in `CONFORMANCE.md`), **cryptographic
 agility** (#767 — closed suite registry, agile v3 format, suite migration, hybrid wrap/signatures), EF Core
 temporal period mappings (#802), the `BindAddress` binding fix for gRPC and the HTTPS API, and the single-file
-storage-class fix (`150.0` stays `real` across a reopen). No public signature removed. Notes:
-[`CHANGELOG.md`](CHANGELOG.md) › `[2.3.16]`.
+storage-class fix (`150.0` stays `real` across a reopen). Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.16]`.
 
 The **previous release was `2.3.15` (2026-12-18)** — **milestone: ahead of SQLite on all four CRUD axes of the
 fair-PK `--pk-default` chart arm for the first time**. On the quiet box (2×24-rep, 48 pooled reps) every cell
@@ -309,7 +330,7 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
   `SharpCoreDB.HybridSearch` and `SharpCoreDB.Aspire.Hosting` ship on this line for the first time
 - ✅ **2.1.0 was published from `master`, and `2.1.1` followed as a patch (2026-10-25)** — the publish
   trigger is the `push: branches: [master]` job in `.github/workflows/ci.yml`, which packs and pushes the
-  28 packages; `2.3.16` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
+  28 packages; `2.3.17` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
 - ✅ **Linux/macOS data-integrity defect fixed** — the AES-GCM cipher caches were shared across threads,
   which is only safe on Windows (dotnet/runtime#53320); they are thread-affine now, so concurrent
   encryption cannot corrupt a cipher's native state or repeat a nonce off Windows

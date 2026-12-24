@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**Last updated: 2.3.16 · 2026-12-24 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
+**Last updated: 2.3.17 · 2026-12-24 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
 
 </div>
 
@@ -172,6 +172,35 @@
   open — every session-removal path rolls it back, and a reaper now runs the expiry sweep that nothing
   scheduled before.
 
+### v2.3.17 — schema and metadata contract (#874), PostgreSQL-wire catalog parity, single-file durability fixes (2026-12-24)
+
+**The schema and metadata release.** Issue #874 lands end to end: `TableInfo.Schema`/`LocalName` split a
+schema-qualified name, `CREATE SCHEMA`/`DROP SCHEMA` and `IMetadataProvider.GetSchemas()` report the schemas, and
+tables, views, indexes, sequences and procedures carry their schema on both storage layouts — in
+`information_schema`, in the `pg_catalog` views and over gRPC. Sequences join the contract (`CREATE SEQUENCE`,
+`NEXT VALUE FOR`, `information_schema.sequences`, `IMetadataProvider.GetSequences()`), `GENERATED … AS IDENTITY`
+honours `START WITH`/`INCREMENT BY` and refuses an explicit value, `ColumnInfo` gains the computed/identity metadata,
+and `ALTER TABLE … ADD [CONSTRAINT name] UNIQUE | PRIMARY KEY | FOREIGN KEY` plus `DROP CONSTRAINT` work on both
+layouts.
+
+Over the **PostgreSQL wire** the catalog answers in PostgreSQL's own shapes: catalog columns in their PostgreSQL
+types, `pg_sequences`/`pg_sequence`, `CALL name(args)` with a PostgreSQL-shaped `pg_get_functiondef`, honest index
+access methods (`relam` 403/405, `USING btree`/`USING hash` in `pg_get_indexdef` and `pg_indexes`),
+schema-qualified objects listed in their schema, `pg_attrdef`/`pg_depend` with or without the `pg_catalog.` prefix,
+`'\x0102ff'::bytea` hex literals, `RETURNING *` on a schema-qualified INSERT, and result columns typed from the
+schema (joins and the known aggregates included), with a `numeric` encoder for Npgsql.
+
+**Single-file storage** carries the durability fixes of #899 and #903–#906: a queued block write is pending until its
+bytes are committed, the raw write stream takes the storage lock, a no-op VACUUM returns its page, the corruption
+detector hashes the stored bytes (a corrupt block is reported instead of self-healed), and a raw/delta write clears
+the Compressed flag.
+
+Also in 2.3.17: the EF Core provider formats SQL literals culture-invariantly (`2.5`, never `2,5`) and leaves
+generated columns to the database; `SharpCoreDB.Server` removes the embedded WebAdmin portal (management lives in
+SCDMS); `CAST` over a derived table or join and a correlated subquery's derived table, join condition and recursive
+CTE read the enclosing row correctly; and the new-code SonarCloud backlog burnt down 660 → 248 with the gate green.
+No public signature removed. Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.17]`.
+
 ### v2.3.16 — SQLite / PostgreSQL / T-SQL compatibility and dialect profiles (2026-12-22)
 
 **The compatibility release.** A live **SQLite syntax oracle** checks every corpus case against real SQLite
@@ -185,7 +214,7 @@ foreign-key enforcement and referential actions, `MERGE`, savepoints, computed g
 conformance profile in `CONFORMANCE.md`), **cryptographic agility** (#767 — closed suite registry, agile v3
 format, suite migration, hybrid wrap/signatures), EF Core temporal period mappings (#802), the `BindAddress`
 binding fix for gRPC and the HTTPS API, and the single-file storage-class fix (`150.0` stays `real` across
-reopen). No public signature removed. Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.16]`.
+reopen). Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.16]`.
 
 ### v2.3.15 — milestone: ahead of SQLite on all four CRUD axes (2026-12-18)
 
@@ -394,9 +423,9 @@ chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule
   `ShardRoundTripTests`, `ShardLexicalTests`, `ShardGraphTests` and `ShardProbeTests`; VectorSearch suite 372/0.
   Not included (separate follow-ups): catalog/GC, tenant-scope prefixing beyond the store root, remote stores.
 
-### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.16)
+### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.17)
 >> **Branch model:** **`master` is the net11.0 / C# 15 line** (promoted 2026-10-10 —
->> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.16**. The v2.0 stable packages stay on
+>> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.17**. The v2.0 stable packages stay on
 >> **net10.0 / C# 14**, parked on `release/v2.0` and built by `ci-net10.yml`.
 
 - ✅ Runtime Async enabled on **every** net11.0 project (one definition in `Directory.Build.targets`)

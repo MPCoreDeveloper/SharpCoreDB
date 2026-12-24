@@ -9,7 +9,7 @@
     
     <!-- Assembly info -->
     <AssemblyName>SharpCoreDB.Client.Protocol</AssemblyName>
-    <Version>2.3.16</Version>
+    <Version>2.3.17</Version>
     <Description>Client-side protocol implementation for SharpCoreDB (gRPC, binary)</Description>
 
     <!-- NuGet Package Properties -->
@@ -26,7 +26,7 @@
     <PackageIcon>SharpCoreDB.jpg</PackageIcon>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
-    <PackageReleaseNotes>v2.3.16 (2026-12-22): encrypted single-file SQL database for .NET 11 / C# 15. This release adds a live SQLite 3.55 syntax oracle and SQLite parity fixes, PostgreSQL-wire catalog query rows/functions, DB Deck compatibility settings and read-only sessions, and keeps REAL storage class across single-file reopen. Full notes: https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/CHANGELOG.md</PackageReleaseNotes>
+    <PackageReleaseNotes>v2.3.17 (2026-12-24): encrypted single-file SQL database for .NET 11 / C# 15. This release completes the schema and metadata contract (#874: schema-qualified names, sequences, identity and computed columns, declared constraint names, ALTER TABLE ADD/DROP CONSTRAINT), brings the PostgreSQL-wire catalog to PostgreSQL's types and shapes (pg_sequences, CALL and pg_get_functiondef, index access methods, hex bytea, RETURNING *), fixes single-file storage durability (#899, #903-#906) and the EF Core provider's culture-dependent SQL literals, and removes the embedded WebAdmin portal from SharpCoreDB.Server. Full notes: https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/CHANGELOG.md</PackageReleaseNotes>
   </PropertyGroup>
 
   <ItemGroup>

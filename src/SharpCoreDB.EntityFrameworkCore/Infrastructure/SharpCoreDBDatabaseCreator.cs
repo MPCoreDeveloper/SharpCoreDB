@@ -17,8 +17,6 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
     private readonly IModel _model;
     private readonly IModel? _designTimeModel;
 
-    private const string CreateTableLogPath = @"D:\create_table.log";
-
     /// <summary>
     /// Initializes a new instance of the SharpCoreDBDatabaseCreator class.
     /// </summary>
@@ -174,14 +172,6 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
                 // Build CREATE TABLE SQL (the history table follows when the entity is temporal)
                 foreach (var sql in BuildCreateTableSqls(entityType))
                 {
-                    // DEBUG: Log CREATE TABLE
-                    try
-                    {
-                        SharpCoreDBDebugLog.TryAppend(CreateTableLogPath,
-                            $"[{DateTime.Now:HH:mm:ss.fff}] {sql}\n");
-                    }
-                    catch { /* Intentionally empty */ }
-
                     // Execute via the connection
                     if (_connection.DbConnection is SharpCoreDBConnection sharpConnection &&
                         sharpConnection.DbInstance != null)
@@ -202,15 +192,6 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
     {
         await _connection.OpenAsync(cancellationToken);
 
-        // DEBUG: Log connection info
-        try
-        {
-            var path = _connection.DbConnection is SharpCoreDBConnection sc ? sc.DataSource : "unknown";
-            SharpCoreDBDebugLog.TryAppend(CreateTableLogPath,
-                $"[{DateTime.Now:HH:mm:ss.fff}] Creating tables for: {path}\n");
-        }
-        catch { /* Intentionally empty */ }
-
         try
         {
             // Create tables for each entity type in the model
@@ -223,14 +204,6 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
                 // Build CREATE TABLE SQL (the history table follows when the entity is temporal)
                 foreach (var sql in BuildCreateTableSqls(entityType))
                 {
-                    // DEBUG: Log CREATE TABLE
-                    try
-                    {
-                        SharpCoreDBDebugLog.TryAppend(CreateTableLogPath,
-                            $"[{DateTime.Now:HH:mm:ss.fff}] {sql}\n");
-                    }
-                    catch { /* Intentionally empty */ }
-
                     // Execute via the connection
                     if (_connection.DbConnection is SharpCoreDBConnection sharpConnection &&
                         sharpConnection.DbInstance != null)

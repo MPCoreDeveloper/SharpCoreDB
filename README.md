@@ -24,7 +24,7 @@ If you mainly need unencrypted SQLite on a single process, SQLite remains the sm
 ## Quick start
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.16
+dotnet add package SharpCoreDB --version 2.3.17
 ```
 
 ```csharp
@@ -101,9 +101,18 @@ Each package has its own `README.md` and `NuGet.README.md` under `src/`.
 
 ## Current release
 
-**v2.3.16 (2026-12-22)** — the .NET 11 / C# 15 line on `master`.
+**v2.3.17 (2026-12-24)** — the .NET 11 / C# 15 line on `master`.
 
-Recent work includes the live SQLite 3.55 syntax oracle, SQLite parity fixes, PostgreSQL-wire catalog queries and client-tool compatibility, DB Deck read-only/settings fixes, and single-file `REAL` reopen preservation. See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) for the full record and [`ROADMAP.md`](ROADMAP.md) for direction.
+The **schema and metadata contract** release (issue #874) plus a PostgreSQL-wire catalog pass:
+
+- **Schemas end to end** — `TableInfo.Schema`/`LocalName`, `CREATE SCHEMA`/`DROP SCHEMA`, and schema-qualified tables, views, indexes, sequences and procedures on both storage layouts, in `information_schema`, in `pg_catalog` and over gRPC.
+- **Sequences and identity columns** — `CREATE SEQUENCE`, `NEXT VALUE FOR`, `information_schema.sequences`, `GENERATED … AS IDENTITY` with `START WITH`/`INCREMENT BY`, and computed/identity column metadata (`ColumnInfo.IsGenerated`, …); `ALTER TABLE … ADD [CONSTRAINT name] UNIQUE | PRIMARY KEY | FOREIGN KEY` and `DROP CONSTRAINT` on both layouts.
+- **PostgreSQL wire** — catalog columns in their PostgreSQL types, `pg_sequences`/`pg_sequence`, `CALL name(args)` with a PostgreSQL-shaped `pg_get_functiondef`, honest index access methods, schema-qualified objects in their schema, hex `'\x0102ff'::bytea` literals, `RETURNING *` on a schema-qualified INSERT, and result columns typed from the schema (joins and aggregates included).
+- **Single-file storage durability** — a queued block write is pending until its bytes are committed, the raw write stream takes the storage lock, a no-op VACUUM returns its page, corruption is reported instead of self-healed, and a raw/delta write clears the Compressed flag (#899, #903–#906).
+- **EF Core provider** — culture-invariant SQL literals (`2.5`, never `2,5` on an `nl-NL` machine) and generated columns left to the database.
+- **`SharpCoreDB.Server`** — the embedded WebAdmin portal is removed; the management UI lives in [SCDMS](https://github.com/MPCoreDeveloper/SCDMS).
+
+See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) for the full record and [`ROADMAP.md`](ROADMAP.md) for direction.
 
 The v2.0 line remains parked on the `release/v2.0` branch for net10.0 consumers.
 

@@ -8061,3 +8061,57 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   registers — deleting it would be an ApiCompat break (`CP0002`), so it stays and is now covered by the test
   above.
 
+
+### 2026-12-24 — release 2.3.17: schema and metadata contract (#874), PostgreSQL-wire catalog parity, WebAdmin removed
+
+- Release bump on the owner's instruction: bump the version, refresh every README (the GitHub one and the NuGet
+  ones) and push everything to `master`.
+- Version metadata: the 28 packable `src/*` projects move `2.3.16` → `2.3.17` and their `PackageReleaseNotes` to
+  the 2.3.17 text; `Directory.Packages.props` `<SharpCoreDBVersion>` moves `2.3.15` → `2.3.17` (it had lagged a
+  release behind — the 2.3.16 bump never touched it); PackageValidation on the core package advances
+  `PackageValidationBaselineVersion` `2.3.15` → `2.3.16`, the published package. `SharpCoreDB.AppHost` is
+  `IsPackable=false` and carries no `<Version>`, so it is unchanged.
+- CHANGELOG gains `## [2.3.17] - 2026-12-24` directly under `[Unreleased]`, so the whole Unreleased block becomes
+  the release: Removed — the embedded WebAdmin portal from `SharpCoreDB.Server`; Fixed — culture-invariant EF Core
+  SQL literals, the two Debug timing tests, the new-code Sonar backlog (660 → 248, gate green), single-file storage
+  #899/#903–#906, `CREATE INDEX … USING`, #901/#902 (CALL, `pg_get_functiondef`, join/aggregate typing), composite
+  primary keys, schema-qualified reads/renames, hex `bytea`, `RETURNING *`, `CAST` over derived tables and
+  correlated subqueries; Added — sequences over the wire, `ALTER TABLE … ADD [CONSTRAINT] … / DROP CONSTRAINT`,
+  schemas / computed / identity metadata and declared constraint names (#874).
+- Front-door docs rewritten for the *actual* release content (a blanket version replace would otherwise have
+  relabelled the 2.3.16 prose as 2.3.17): `README.md`, `NuGet.README.md`, `src/SharpCoreDB/README.md` and
+  `src/SharpCoreDB/NuGet.README.md` (one identical compact front door) carry a six-bullet
+  "Current release — v2.3.17 (2026-12-24)" block and the 2.3.17 install snippet; `ROADMAP.md` (Last updated
+  2.3.17, a new v2.3.17 section above a restored v2.3.16 section), `docs/PROJECT_STATUS.md` (version + current
+  release paragraph, the 2.3.16 release restored as the previous-release paragraph), `docs/FEATURE_MATRIX.md`
+  (header, 2.3.17 paragraph, 2.3.16 kept as the previous release), `docs/INDEX.md` (status line, `[2.3.17]` then
+  `[2.3.16]` in the changelog pointer), `docs/README.md`, `AGENTS.md`, `docs/SCDMS.md`, `docs/TOOL_AUTHORS.md`
+  (the "(2.3.17 today; 2.3.17 next)" artefact of the replace fixed) and the package snippets in
+  `docs/{analytics,cqrs,distributed,graphrag,manual/quickstart,scdb/PRODUCTION_GUIDE,server,sync,Vectors}`.
+  `docs/manual/query.md`'s historical "a database written by 2.3.16 or earlier" stays as it is, on purpose.
+- Package READMEs (47 files under `src/`: the 28 packages plus the JS/Python clients): every current-version stamp
+  moved 2.3.16 → 2.3.17 (44 of them carried one; `Aspire.Hosting`'s example image tag 2.3.9 → 2.3.17), and the
+  stale `## Patch updates in v2.3.16` blocks — the same six boilerplate bullets about issues #336/#337/ULID in 34
+  files, several of them already mixed with 1.9.x text — were replaced by a 2.3.17 block: per-package notes for EF
+  Core (culture-invariant literals, generated columns), Provider.Sync (change tracking, Windows-path database
+  name), Server (WebAdmin removal, PostgreSQL-wire catalog, #874 metadata) and the JS/Python clients, and the
+  generic "inherits the core 2.3.17 changes" block for the rest. 17 of those files had lost their `## Features`
+  heading when the boilerplate was pasted over it in an earlier release; the heading is restored. The EF Core
+  README's leftover 1.9.1 "Root cause: Raw `Guid` objects …" bullets (duplicated by its own Guid-diagnostics
+  section) are removed, `SharpCoreDB.Server/NuGet.README.md` gains a 2.3.17 entry and
+  `SharpCoreDB.Extensions/NuGet.README.md`'s "Auto-ROWID, GRAPH_RAG, SIMD" bullet now names the real 2.3.17 engine
+  changes.
+- Also in this commit: the working tree's pending removal of the provider's diagnostic file logging
+  (`SharpCoreDBDebugLog` deleted, the `D:\ef_dml_provider.log` / `D:\sfd_batch.log` writes gone from the provider,
+  the relational-database copy, the data reader, the update SQL generator and the database creator). Internal type
+  only — no public surface — and the EF Core suite ran 144/144 with it in place in the commit before.
+- Verified: `dotnet build SharpCoreDB.CI.slnf -c Release` **0 errors** (117 warnings); a clean
+  `dotnet pack -c Release src/SharpCoreDB/SharpCoreDB.csproj` produced `SharpCoreDB.2.3.17.nupkg` with **no
+  ApiCompat errors against the 2.3.16 baseline**, nuspec `<version>2.3.17</version>` with the 2.3.17 release
+  notes, and the packed `NuGet.README.md` reads "v2.3.17 (2026-12-24)"; `DocumentationConsistencyTests` **9/9**
+  (link, index, package-id, release-label and hub checks). The engine and EF suites are unchanged by this commit
+  (metadata + docs): the EF Core suite ran 144/144 and Functional.EntityFrameworkCore 3/3 on the same source
+  earlier today.
+- Commit: release commit on `master`, pushed to `origin/master`; `ci.yml` packs on the push and `publish.yml`
+  publishes the new versions to NuGet.org and the server image to GHCR.
+

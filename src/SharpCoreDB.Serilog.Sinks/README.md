@@ -10,7 +10,7 @@
 
   [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
   [![.NET](https://img.shields.io/badge/.NET-10.0-blue.svg)](https://dotnet.microsoft.com/download)
-  [![NuGet](https://img.shields.io/badge/NuGet-2.3.16-blue.svg)](https://www.nuget.org/packages/SharpCoreDB.Serilog.Sinks)
+  [![NuGet](https://img.shields.io/badge/NuGet-2.3.17-blue.svg)](https://www.nuget.org/packages/SharpCoreDB.Serilog.Sinks)
   [![Serilog](https://img.shields.io/badge/Serilog-4.x-purple.svg)](https://serilog.net/)
 
 </div>
@@ -19,25 +19,25 @@
 
 Serilog sink package for `SharpCoreDB`.
 
-**Version:** `v2.3.16`
+**Version:** `v2.3.17`
 **Package:** `SharpCoreDB.Serilog.Sinks`
 
-## Patch updates in v2.3.16
+## Patch updates in v2.3.17
 
--  **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
--  **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
--  **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
--  **NuGet dependencies updated** to their latest stable versions.
--  Aligned package metadata and version references to the synchronized 2.3.16 release line.
--  Release automation now publishes all packable SharpCoreDB packages in CI/CD.
+-  **Aligned package metadata and version references to the synchronized 2.3.17 release line.**
+-  Inherits the core 2.3.17 engine changes: schema-qualified names, sequences and identity/computed-column metadata, the PostgreSQL-wire catalog parity fixes, and the single-file storage durability fixes (#899, #903-#906).
+-  No public API removed and no breaking change from 2.3.16.
+
+## Features
+
 - Batch-oriented sink design for efficient write throughput
 - Supports async logging pipelines
 - Can benefit from SharpCoreDB encryption at rest
 - Integrates with standard Serilog configuration flows
 
-## Changes in v2.3.16
+## Changes in v2.3.17
 
-- Package/docs aligned to `v2.3.16`
+- Package/docs aligned to `v2.3.17`
 - Documentation cleaned up for production sink usage
 - Inherits SharpCoreDB core metadata/parser reliability fixes
 - No intended breaking changes from v1.5.0
@@ -45,7 +45,7 @@ Serilog sink package for `SharpCoreDB`.
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.16
+dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.17
 ```
 
 ## Documentation

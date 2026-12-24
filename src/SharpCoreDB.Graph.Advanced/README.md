@@ -2,17 +2,17 @@
 
 Advanced graph analytics and GraphRAG package for `SharpCoreDB`.
 
-**Version:** `v2.3.16`
+**Version:** `v2.3.17`
 **Package:** `SharpCoreDB.Graph.Advanced`
 
-## Patch updates in v2.3.16
+## Patch updates in v2.3.17
 
--  **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
--  **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
--  **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
--  **NuGet dependencies updated** to their latest stable versions.
--  Aligned package metadata and version references to the synchronized 2.3.16 release line.
--  Release automation now publishes all packable SharpCoreDB packages in CI/CD.
+-  **Aligned package metadata and version references to the synchronized 2.3.17 release line.**
+-  Inherits the core 2.3.17 engine changes: schema-qualified names, sequences and identity/computed-column metadata, the PostgreSQL-wire catalog parity fixes, and the single-file storage durability fixes (#899, #903-#906).
+-  No public API removed and no breaking change from 2.3.16.
+
+## Features
+
 - Centrality metrics: Degree, Betweenness, Closeness, Eigenvector, Clustering
 - Subgraph analysis: K-core, clique, and triangle detection
 - Graph-aware ranking for GraphRAG workflows
@@ -20,14 +20,14 @@ Advanced graph analytics and GraphRAG package for `SharpCoreDB`.
 
 ## What's new in v1.9.1
 
-- Advanced graph analytics package aligned with the `v2.3.16` ecosystem release line
+- Advanced graph analytics package aligned with the `v2.3.17` ecosystem release line
 - Maintained GraphRAG SQL registration guidance for DI-based applications
 - Documentation consolidated around current graph, vector, and observability workflows
 
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.16
+dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.17
 ```
 
 ## Quick start

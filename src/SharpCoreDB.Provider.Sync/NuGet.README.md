@@ -1,18 +1,16 @@
-# SharpCoreDB.Provider.Sync 2.3.16
+# SharpCoreDB.Provider.Sync 2.3.17
 
-> Current package version **2.3.16**; the release notes below describe the version they name.
+> Current package version **2.3.17**; the release notes below describe the version they name.
 **Dotmim.Sync Provider for SharpCoreDB**
 
 Bidirectional synchronization with SQL Server, PostgreSQL, MySQL, and SQLite - Phase 10.1 complete with enterprise conflict resolution.
 
-## Patch updates in v2.3.16
+## Patch updates in v2.3.17
 
--  **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
--  **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
--  **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
--  **NuGet dependencies updated** to their latest stable versions.
--  Aligned package metadata and version references to the synchronized 2.3.16 release line.
--  Release automation now publishes all packable SharpCoreDB packages in CI/CD.
+-  **Dotmim.Sync change tracking records changes again** - every insert, update or delete on a tracked table failed.
+-  **A Sync database name given as a Windows path is read on Linux and macOS.**
+-  Inherits the core 2.3.17 engine changes: schema-qualified names, sequences and identity/computed-column metadata, single-file storage fixes.
+-  Aligned package metadata and version references to the synchronized 2.3.17 release line.
 
 ## Features
 
@@ -70,12 +68,12 @@ Console.WriteLine($"Synced {result.TotalChangesDownloaded} changes from cloud");
 ##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.Provider.Sync --version 2.3.16
+dotnet add package SharpCoreDB.Provider.Sync --version 2.3.17
 ```
 
-**Requires:** SharpCoreDB v2.3.16+, Dotmim.Sync.Core v1.3.0+
+**Requires:** SharpCoreDB v2.3.17+, Dotmim.Sync.Core v1.3.0+
 
 ---
 
-**Version:** 2.3.16 | **Status:**  Production Ready | **Phase:** 10.1 Complete
+**Version:** 2.3.17 | **Status:**  Production Ready | **Phase:** 10.1 Complete
 

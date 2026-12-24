@@ -2,30 +2,15 @@
 
 Entity Framework Core 10 provider for `SharpCoreDB`.
 
-**Version:** `v2.3.16`
+**Version:** `v2.3.17`
 **Target framework:** `.NET 11`
 **Status:** Production-ready provider package
 
-## Patch updates in v2.3.16
+## Patch updates in v2.3.17
 
--  Fixed EF Core materialization for aliased and quoted SELECT columns by normalizing DataReader column names and fallback value resolution.
--  Added targeted regression tests for aliased and qualified column lookup behavior.
--  **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
--  **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
--  **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
--  **NuGet dependencies updated** to their latest stable versions.
--  Aligned package metadata and version references to the synchronized 2.3.16 release line.
--  Release automation now publishes all packable SharpCoreDB packages in CI/CD.
-- Root cause: Raw `Guid` objects were not normalized to strings before being sent to the engine during INSERT (only `DateTime` had this protection).
-- Fix: Added `Guid` → canonical string normalization (`ToString("D")`) in `BuildParameterDictionary()` (both EF and raw ADO.NET command layers).
-- The recommended pattern now works reliably with `Guid` primary keys and foreign keys:
-  ```csharp
-  dbContext.Companies
-      .Include(x => x.Vacancies)
-      .Where(x => x.Vacancies.Any(v => v.IsActive))
-      .ToListAsync();
-  ```
-- Added regression test covering the ideal `Include` + navigation filter pattern with Guid keys.
+-  **Culture-invariant SQL literals**: `FormatSqlValue` writes `IFormattable` values with `CultureInfo.InvariantCulture`, so a machine with a decimal comma sends `2.5` instead of `2,5` in the VALUES tuple of an INSERT. `SqlValueFormattingTests` pins the contract for both formatter copies.
+-  **A generated (computed) column stays out of the statements SaveChanges writes** - the database computes it, as SQLite does, and a statement that assigns one is refused.
+-  Aligned package metadata and version references to the synchronized 2.3.17 release line.
 
 ## What this package covers
 
@@ -40,7 +25,7 @@ Entity Framework Core 10 provider for `SharpCoreDB`.
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.16
+dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.17
 ```
 
 ## DateTime Handling (Reliable Pattern)

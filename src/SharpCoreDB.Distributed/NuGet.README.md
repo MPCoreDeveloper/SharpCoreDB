@@ -2,15 +2,14 @@
 
 **Distributed Database Extension for SharpCoreDB**
 
-[![NuGet](https://img.shields.io/badge/NuGet-2.3.16-blue.svg)](https://www.nuget.org/packages/SharpCoreDB.Distributed)
+[![NuGet](https://img.shields.io/badge/NuGet-2.3.17-blue.svg)](https://www.nuget.org/packages/SharpCoreDB.Distributed)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-## Patch updates in v2.3.16
+## Patch updates in v2.3.17
 
--  **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
--  **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
--  **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
--  **NuGet dependencies updated** to their latest stable versions.
+-  **Aligned package metadata and version references to the synchronized 2.3.17 release line.**
+-  Inherits the core 2.3.17 engine changes: schema-qualified names, sequences and identity/computed-column metadata, the PostgreSQL-wire catalog parity fixes, and the single-file storage durability fixes (#899, #903-#906).
+-  No public API removed and no breaking change from 2.3.16.
 
 SharpCoreDB.Distributed extends SharpCoreDB with enterprise-scale distributed capabilities:
 
@@ -119,12 +118,12 @@ await distributedDb.ExecuteAsync(
 
 MIT License - see [LICENSE](https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/LICENSE) for details.
 
-# SharpCoreDB.Distributed 2.3.16
+# SharpCoreDB.Distributed 2.3.17
 **Enterprise Distributed Database Features**
 
 Multi-master replication, distributed transactions, and automatic sharding - Phase 10 complete with sub-100ms replication latency.
 
-##  What's New in v2.3.16
+##  What's New in v2.3.17
 
 -  Phase 10.2: Multi-master replication with vector clocks
 -  Phase 10.3: Distributed transactions with 2PC protocol
@@ -164,12 +163,12 @@ Multi-master replication, distributed transactions, and automatic sharding - Pha
 ##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.Distributed --version 2.3.16
+dotnet add package SharpCoreDB.Distributed --version 2.3.17
 ```
 
-**Requires:** SharpCoreDB v2.3.16+
+**Requires:** SharpCoreDB v2.3.17+
 
 ---
 
-**Version:** 2.3.16 | **Status:**  Production Ready | **Phase:** 10 Complete
+**Version:** 2.3.17 | **Status:**  Production Ready | **Phase:** 10 Complete
 

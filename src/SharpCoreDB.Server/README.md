@@ -2,24 +2,25 @@
 
 Network database server package for `SharpCoreDB`.
 
-**Version:** `v2.3.16`
+**Version:** `v2.3.17`
 **Package:** `SharpCoreDB.Server`
 
-## Patch updates in v2.3.16
+## Patch updates in v2.3.17
 
--  **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
--  **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
--  **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
--  **NuGet dependencies updated** to their latest stable versions.
--  Aligned package metadata and version references to the synchronized 2.3.16 release line.
--  Release automation now publishes all packable SharpCoreDB packages in CI/CD.
+-  **The embedded WebAdmin portal is removed from `SharpCoreDB.Server`** - `/admin`, the Razor Pages UI, the admin cookie scheme and the `EnableWebAdmin`/`WebAdminPath` keys are gone; the management UI lives in SCDMS. The host is API-only: gRPC, REST, the wire protocols, metrics, health and backups.
+-  **PostgreSQL-wire catalog parity**: catalog columns in their PostgreSQL types, `pg_sequences`/`pg_sequence`, `CALL name(args)` with a PostgreSQL-shaped `pg_get_functiondef`, honest index access methods (`USING btree`/`USING hash`, `relam`), schema-qualified tables/views/indexes listed in their schema, `\x0102ff` hex bytea literals and `RETURNING *` on a schema-qualified INSERT.
+-  gRPC and `information_schema` carry the #874 metadata contract: schemas, sequences, computed and identity columns, declared constraint names.
+-  Aligned package metadata and version references to the synchronized 2.3.17 release line.
+
+## Features
+
 - HTTPS REST API and WebSocket streaming support
 - JWT auth, RBAC, TLS 1.2+, optional mTLS
 - Multi-database hosting and production operations support
 
-## Changes in v2.3.16
+## Changes in v2.3.17
 
-- Package/docs synchronized to `v2.3.16`
+- Package/docs synchronized to `v2.3.17`
 - Documentation aligned to production server capabilities
 - Companion client/SDK guidance updated for current release line
 
@@ -37,8 +38,8 @@ docker run -p 5001:5001 -p 8443:8443 ghcr.io/mpcoredeveloper/sharpcoredb-server:
 The packable server-side libraries are:
 
 ```bash
-dotnet add package SharpCoreDB.Server.Core --version 2.3.16
-dotnet add package SharpCoreDB.Server.Protocol --version 2.3.16
+dotnet add package SharpCoreDB.Server.Core --version 2.3.17
+dotnet add package SharpCoreDB.Server.Protocol --version 2.3.17
 ```
 
 ## Documentation

@@ -1,6 +1,6 @@
-# SharpCoreDB.EntityFrameworkCore 2.3.16
+# SharpCoreDB.EntityFrameworkCore 2.3.17
 
-> Current package version **2.3.16**; the release notes below describe the version they name.
+> Current package version **2.3.17**; the release notes below describe the version they name.
 **Entity Framework Core Provider for SharpCoreDB**
 
 Full EF Core integration with SharpCoreDB's encryption and performance for modern .NET applications.
@@ -11,20 +11,15 @@ Full EF Core integration with SharpCoreDB's encryption and performance for moder
 - Root cause was missing Guid normalization during INSERT parameter binding (now aligned with DateTime handling).
 - The recommended pattern now works reliably with Guid primary keys and foreign keys.
 
-## Patch updates in v2.3.16
+## Patch updates in v2.3.17
 
--  Fixed EF Core materialization for aliased and quoted SELECT columns by normalizing DataReader column names and fallback value resolution.
--  Added targeted regression tests for aliased and qualified column lookup behavior.
--  **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
--  **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
--  **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
--  **NuGet dependencies updated** to their latest stable versions.
--  Aligned package metadata and version references to the synchronized 2.3.16 release line.
--  Release automation now publishes all packable SharpCoreDB packages in CI/CD.
+-  **Culture-invariant SQL literals**: `FormatSqlValue` writes `IFormattable` values with `CultureInfo.InvariantCulture`, so a machine with a decimal comma sends `2.5` instead of `2,5` in the VALUES tuple of an INSERT. `SqlValueFormattingTests` pins the contract for both formatter copies.
+-  **A generated (computed) column stays out of the statements SaveChanges writes** - the database computes it, as SQLite does, and a statement that assigns one is refused.
+-  Aligned package metadata and version references to the synchronized 2.3.17 release line.
 
 ## Features
 
--  Inherits metadata improvements from SharpCoreDB v2.3.16
+-  Inherits metadata improvements from SharpCoreDB v2.3.17
 -  Entity Framework Core integration
 -  Enterprise distributed features support
 -  Zero breaking changes
@@ -67,10 +62,10 @@ var users = await context.Users.Where(u => u.IsActive).ToListAsync();
 ##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.16
+dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.17
 ```
 
-**Requires:** SharpCoreDB v2.3.16+, EntityFrameworkCore v8.0+
+**Requires:** SharpCoreDB v2.3.17+, EntityFrameworkCore v8.0+
 
 ---
 

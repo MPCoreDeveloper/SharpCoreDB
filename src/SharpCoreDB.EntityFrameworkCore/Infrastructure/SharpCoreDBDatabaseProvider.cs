@@ -16,8 +16,6 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
 {
     private readonly IRelationalConnection _connection;
 
-    private const string DmlProviderLogPath = @"D:\ef_dml_provider.log";
-
     public SharpCoreDBDatabaseProvider(
         DatabaseDependencies databaseDependencies,
         RelationalDatabaseDependencies relationalDatabaseDependencies,
@@ -55,9 +53,6 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
         if (_connection.DbConnection.State != System.Data.ConnectionState.Open)
             await _connection.OpenAsync(cancellationToken);
 
-        SharpCoreDBDebugLog.TryAppend(@"D:\sfd_batch.log", 
-            $"[{DateTime.Now:HH:mm:ss.fff}] SaveChangesAsync: Processing {entries.Count} entries\n");
-
         foreach (var entry in entries)
             ExecuteUpdateEntry(entry);
 
@@ -67,8 +62,6 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
         if (_connection.DbConnection is SharpCoreDBConnection conn)
         {
             var isInTransaction = conn.DbInstance?.IsBatchUpdateActive ?? false;
-            SharpCoreDBDebugLog.TryAppend(@"D:\sfd_batch.log", 
-                $"[{DateTime.Now:HH:mm:ss.fff}] SaveChangesAsync: IsInTransaction = {isInTransaction}\n");
             if (!isInTransaction)
             {
                 conn.DbInstance?.Flush();
@@ -136,14 +129,6 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
             // ✅ FIX: Remove quotes from table name - SharpCoreDB parser doesn't handle them
             var sql = $"INSERT INTO {tableName} ({string.Join(", ", cols)}) VALUES ({string.Join(", ", vals)})";
 
-            // DEBUG: Log INSERT SQL
-            try
-            {
-                SharpCoreDBDebugLog.TryAppend(DmlProviderLogPath,
-                    $"[{DateTime.Now:HH:mm:ss.fff}] INSERT: {sql}\n");
-            }
-            catch { /* Intentionally empty */ }
-
             conn.DbInstance.ExecuteSQL(sql);
 
             if (skippedAutoKeyProp != null)
@@ -196,14 +181,6 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
             // ✅ FIX: Remove quotes from table name
             var sql = $"UPDATE {tableName} SET {string.Join(", ", setClauses)} WHERE {string.Join(" AND ", whereClauses)}";
 
-            // DEBUG: Log UPDATE SQL
-            try
-            {
-                SharpCoreDBDebugLog.TryAppend(DmlProviderLogPath,
-                    $"[{DateTime.Now:HH:mm:ss.fff}] UPDATE: {sql}\n");
-            }
-            catch { /* Intentionally empty */ }
-
             if (historySql is not null)
             {
                 conn.DbInstance.ExecuteSQL(historySql);
@@ -223,14 +200,6 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
 
             // ✅ FIX: Remove quotes from table name
             var sql = $"DELETE FROM {tableName} WHERE {string.Join(" AND ", whereClauses)}";
-
-            // DEBUG: Log DELETE SQL
-            try
-            {
-                SharpCoreDBDebugLog.TryAppend(DmlProviderLogPath,
-                    $"[{DateTime.Now:HH:mm:ss.fff}] DELETE: {sql}\n");
-            }
-            catch { /* Intentionally empty */ }
 
             if (isTemporal)
             {

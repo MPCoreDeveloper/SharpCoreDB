@@ -1,6 +1,6 @@
-# SharpCoreDB.Server.Core / SharpCoreDB.Server.Protocol 2.3.16
+# SharpCoreDB.Server.Core / SharpCoreDB.Server.Protocol 2.3.17
 
-> Current package version **2.3.16**; the release notes below describe the version they name.
+> Current package version **2.3.17**; the release notes below describe the version they name.
 Network database server libraries for `SharpCoreDB` — the gRPC-first server that a database studio (SCDMS), an
 application or a service connects to.
 
@@ -12,6 +12,14 @@ application or a service connects to.
 
 ## What's new in 2.3.x (server side)
 
+- **2.3.17 — the WebAdmin portal is gone and the PostgreSQL wire speaks PostgreSQL.** The embedded Razor Pages admin
+  UI, its cookie scheme and the `EnableWebAdmin`/`WebAdminPath` keys were removed from `SharpCoreDB.Server`
+  (management lives in SCDMS); the host is API-only. The PostgreSQL-wire catalog now answers in PostgreSQL's own
+  types and shapes — `pg_sequences`/`pg_sequence`, `CALL name(args)` with a PostgreSQL-shaped
+  `pg_get_functiondef`, honest index access methods (`relam` 403/405, `USING btree`/`USING hash`), schema-qualified
+  tables/views/indexes listed in their schema, hex `'\x0102ff'::bytea` literals and `RETURNING *` on a
+  schema-qualified INSERT. gRPC and `information_schema` carry the #874 metadata contract: schemas, sequences,
+  computed and identity columns and declared constraint names. See `docs/CHANGELOG.md` › `[2.3.17]`.
 - **Real gRPC transactions (2.3.3)** — `BeginTransaction`/`CommitTransaction`/`RollbackTransaction` enlist the
   session's engine transaction, so a client can stage several statements and commit them as one.
 - **`GetSchema` (2.3.0)** — the RPC that used to answer `UNIMPLEMENTED` now returns columns with ordinal, type,
@@ -42,8 +50,8 @@ application or a service connects to.
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Server.Core --version 2.3.16
-dotnet add package SharpCoreDB.Server.Protocol --version 2.3.16
+dotnet add package SharpCoreDB.Server.Core --version 2.3.17
+dotnet add package SharpCoreDB.Server.Protocol --version 2.3.17
 ```
 
 ## Documentation

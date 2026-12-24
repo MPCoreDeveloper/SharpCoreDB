@@ -5,7 +5,7 @@
 
   **ADO.NET Data Provider for SharpCoreDB**
 
-  **Version:** 2.3.16
+  **Version:** 2.3.17
   **Status:** Production Ready
 
   [![NuGet Version](https://img.shields.io/nuget/v/SharpCoreDB.Data.Provider)](https://www.nuget.org/packages/SharpCoreDB.Data.Provider)
@@ -18,14 +18,11 @@
 
 ---
 
-## Patch updates in v2.3.16
+## Patch updates in v2.3.17
 
--  **Parameterized query binding fixed** (Issue #336): named-parameter binding is token-aware, so parameter names that are prefixes of others (e.g. `@t` vs `@tid`) no longer corrupt the SQL.
--  **Server parameter pass-through fixed** (Issue #337): `request.Parameters` are forwarded on gRPC, the binary (PostgreSQL) protocol and WebSocket.
--  **ULID encoding is now standards-compliant**: ULIDs follow the official Crockford Base32 spec and are interchangeable with Python/Java/Go implementations.
--  **NuGet dependencies updated** to their latest stable versions.
--  Aligned package metadata and version references to the synchronized 2.3.16 release line.
--  Release automation now publishes all packable SharpCoreDB packages in CI/CD.
+-  **Aligned package metadata and version references to the synchronized 2.3.17 release line.**
+-  Inherits the core 2.3.17 engine changes: schema-qualified names, sequences and identity/computed-column metadata, the PostgreSQL-wire catalog parity fixes, and the single-file storage durability fixes (#899, #903-#906).
+-  No public API removed and no breaking change from 2.3.16.
 
 -  **Full ADO.NET Compliance** - Standard interfaces
 -  **Connection Pooling** - Efficient resource management
@@ -40,9 +37,9 @@
 
 ---
 
-## Changes in v2.3.16
+## Changes in v2.3.17
 
-- Package version standardized to `v2.3.16`
+- Package version standardized to `v2.3.17`
 - Documentation refreshed to align with current provider behavior
 - Inherits core metadata durability and parser reliability fixes
 
@@ -51,7 +48,7 @@
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Data.Provider --version 2.3.16
+dotnet add package SharpCoreDB.Data.Provider --version 2.3.17
 ```
 
 **Requirements:** .NET 11.0+
@@ -245,5 +242,5 @@ MIT License - See [LICENSE](../../LICENSE)
 
 ---
 
-**Last Updated:** April 26, 2026 | Version 2.3.16
+**Last Updated:** April 26, 2026 | Version 2.3.17
 

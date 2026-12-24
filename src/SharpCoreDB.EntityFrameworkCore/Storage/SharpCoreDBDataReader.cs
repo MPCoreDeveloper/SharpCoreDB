@@ -381,14 +381,6 @@ public class SharpCoreDBDataReader : DbDataReader
             // EF Core's shaper sometimes requests an ordinal that is slightly beyond
             // the columns we actually received after rewrite. Returning DBNull lets
             // EF treat missing child-side values as nulls (important for LEFT JOIN include).
-            try
-            {
-                SharpCoreDBDebugLog.TryAppend("D:\\ef_reader_ordinal.log",
-                    $"[{DateTime.Now:HH:mm:ss.fff}] Out-of-range ordinal requested: {ordinal}, " +
-                    $"we have {_columnNames.Count} columns. Keys: [{string.Join(", ", _columnNames)}]\n");
-            }
-            catch { /* Intentionally empty */ }
-
             return DBNull.Value;
         }
 

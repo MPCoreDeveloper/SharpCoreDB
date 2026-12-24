@@ -1,6 +1,6 @@
 # SharpCoreDB Documentation Index
 
-**Status:** Active documentation set (`2.3.16` published — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
+**Status:** Active documentation set (`2.3.17` published — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
 
 ## 0. Manual (start here)
 
@@ -23,7 +23,10 @@ guide explaining when SharpCoreDB is fastest.
 
 ## 0b. Release notes
 
-- `CHANGELOG.md` — **authoritative release history**; `[2.3.16]` (the SQLite/PostgreSQL/T-SQL compatibility
+- `CHANGELOG.md` — **authoritative release history**; `[2.3.17]` (the schema and metadata contract — issue #874:
+schemas, sequences, computed/identity columns, declared constraint names and `ALTER TABLE … ADD CONSTRAINT` — plus
+the PostgreSQL-wire catalog pass, the single-file durability fixes #899/#903–#906, culture-invariant EF Core SQL
+literals and the WebAdmin removal from `SharpCoreDB.Server`), `[2.3.16]` (the SQLite/PostgreSQL/T-SQL compatibility
 release: the live SQLite syntax oracle, the PostgreSQL wire catalog, the dialect profiles, cryptographic agility
 and the ANSI SQL phases), `[2.3.15]` (milestone: ahead of SQLite on all four CRUD
 axes of the fair-PK `--pk-default` chart arm — the append-only record read cache, generation-invalidated
@@ -46,14 +49,14 @@ and password change, single-file parity, the dependency policy and the projectio
   the v2.1 line below
 - `SCDMS.md` — **what the official studio consumes**, verified contract by contract (gRPC surface, capability ids,
   standing limits)
-- `../ROADMAP.md` — **what shipped** (v1.x → 2.3.16) and what is planned (v2.4 / v2.5)
+- `../ROADMAP.md` — **what shipped** (v1.x → 2.3.17) and what is planned (v2.4 / v2.5)
 - Per-release reports: the `CHANGELOG.md` sections are the canonical history (`[2.3.x]`, `[2.1.0]`, `[2.0.0.x]`); the
   four superseded `*_WHAT_CHANGED.md` reports were removed on 2026-12-15
 
 ## 1. Project Entry Points
 
 - `../README.md`
-- `../ROADMAP.md` — shipped vs planned (current line 2.3.16)
+- `../ROADMAP.md` — shipped vs planned (current line 2.3.17)
 - `../Examples/README.md` — runnable end-to-end samples (CQRS, EventSourcing, EF Core, FluentMigrator, multi-tenant server, OrchardCore/CRUD web, GraphRAG AI assistant)
 - `README.md`
 - `FEATURE_MATRIX.md`
