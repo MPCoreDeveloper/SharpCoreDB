@@ -58,6 +58,18 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     private readonly IStorageProvider _storageProvider = storageProvider ?? throw new ArgumentNullException(nameof(storageProvider));
     private readonly DatabaseConfig? _config;
     private readonly Lock _tableLock = new();
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Tables reopened from table-directory metadata (and renamed copies) are built without the
+    /// <see cref="DatabaseConfig"/>, so the dialect falls back to the storage provider's options; the provider is the
+    /// single place a single-file database's configuration survives a reopen.
+    /// </remarks>
+    public SqlDialectKind SqlDialect =>
+        Services.DialectContext.Effective(
+            _config?.SqlDialect
+            ?? (_storageProvider as SingleFileStorageProvider)?.Options.DatabaseConfig?.SqlDialect
+            ?? SqlDialectKind.Native);
     private readonly string _dataBlockName = BlockNames.Table(tableName, "data");
     private readonly string _overflowBlockName = BlockNames.Table(tableName, "overflow");
     private List<Dictionary<string, object>> _rowCache = [];

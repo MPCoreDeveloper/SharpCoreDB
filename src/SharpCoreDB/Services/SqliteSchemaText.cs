@@ -338,7 +338,15 @@ internal static class SqliteSchemaText
     {
         if (!DeclaredConstraintNames.TryParseGenerated(name, out var kind, out var columns))
         {
-            return null;
+            // The PostgreSQL-style profiles report an unnamed PRIMARY KEY as <table>_pkey; accept that spelling
+            // for a drop even though it does not follow the SQLite deterministic scheme.
+            if (!DeclaredConstraintNames.IsDefaultPrimaryKeyName(name, table.Name))
+            {
+                return null;
+            }
+
+            kind = DeclaredConstraintKind.PrimaryKey;
+            columns = [];
         }
 
         return table.Constraints.Find(c =>
@@ -364,6 +372,13 @@ internal static class SqliteSchemaText
         else if (DeclaredConstraintNames.TryParseGenerated(name, out kind, out var columns))
         {
             column = GeneratedKeyColumn(table, kind, columns);
+        }
+        else if (DeclaredConstraintNames.IsDefaultPrimaryKeyName(name, table.Name))
+        {
+            // The PostgreSQL-style profiles report an unnamed PRIMARY KEY as <table>_pkey; find its column-level
+            // clause the same way the PRIMARY_KEY marker is found.
+            kind = DeclaredConstraintKind.PrimaryKey;
+            column = GeneratedKeyColumn(table, kind, []);
         }
         else
         {

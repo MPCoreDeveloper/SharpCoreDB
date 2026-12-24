@@ -64,7 +64,7 @@ internal sealed class PgCatalogModel
                     .GroupBy(static i => i.Name, StringComparer.OrdinalIgnoreCase))
                 {
                     var f = g.First();
-                    indexes.Add(new Idx(t.Name, f.IsPrimaryKey ? PrimaryKeyIndexName(meta, t.Name) : f.Name, f.IsUnique, f.IsPrimaryKey, [.. g.Select(static i => i.Column)]));
+                    indexes.Add(new Idx(t.Name, f.IsPrimaryKey ? PrimaryKeyIndexName(meta, t.Name) : f.Name, f.IsUnique, f.IsPrimaryKey, [.. g.Select(static i => i.Column)], f.Kind));
                 }
             }
         }
@@ -126,7 +126,7 @@ internal sealed class PgCatalogModel
         foreach (var idx in indexes)
         {
             var indexRow = ClassRow(indexOids[idx.Table + "." + idx.Name], idx.Name, "i", idx.Columns.Count, false, false, false);
-            indexRow["relam"] = BtreeAmOid;
+            indexRow["relam"] = IndexMethodOid(idx);
             indexRow[RelNamespaceColumn] = NamespaceOf(idx.Table, namespaceOids);
             classRows.Add(indexRow);
         }
@@ -528,19 +528,37 @@ internal sealed class PgCatalogModel
         "JSON" => 114, "JSONB" => 3802, _ => 25,
     };
 
-    /// <summary>The <c>pg_am</c> OID of btree, the access method every index is reported with.</summary>
+    /// <summary>The <c>pg_am</c> OID of btree, the access method ordered indexes are reported with.</summary>
     private const string BtreeAmOid = "403";
 
+    /// <summary>The <c>pg_am</c> OID of hash, the access method hash indexes are honestly reported with.</summary>
+    private const string HashAmOid = "405";
+
     /// <summary>
-    /// An index as <c>pg_get_indexdef</c> prints it: <c>CREATE [UNIQUE] INDEX name ON schema.table USING btree (cols)</c>,
-    /// the table always schema-qualified and each name quoted only when PostgreSQL would quote it. Every index is
-    /// reported as btree: the engine keeps its secondary indexes ordered, and a client that rebuilds the statement
-    /// reads the part from <c>USING</c> on.
+    /// The access method name an index is reported with: hash indexes honestly as <c>hash</c>, every other index kind
+    /// as <c>btree</c> (the engine keeps its secondary indexes ordered, and a client that rebuilds the statement reads
+    /// the part from <c>USING</c> on).
+    /// </summary>
+    /// <param name="idx">The index.</param>
+    /// <returns><c>btree</c> or <c>hash</c>.</returns>
+    private static string IndexMethod(Idx idx) =>
+        idx.Method.Equals("HASH", StringComparison.OrdinalIgnoreCase) ? "hash" : "btree";
+
+    /// <summary>The <c>pg_am</c> OID of the access method <paramref name="idx"/> is reported with.</summary>
+    /// <param name="idx">The index.</param>
+    /// <returns><see cref="BtreeAmOid"/> or <see cref="HashAmOid"/>.</returns>
+    private static string IndexMethodOid(Idx idx) =>
+        idx.Method.Equals("HASH", StringComparison.OrdinalIgnoreCase) ? HashAmOid : BtreeAmOid;
+
+    /// <summary>
+    /// An index as <c>pg_get_indexdef</c> prints it: <c>CREATE [UNIQUE] INDEX name ON schema.table USING m (cols)</c>,
+    /// the table always schema-qualified and each name quoted only when PostgreSQL would quote it. The access method is
+    /// reported honestly: <c>btree</c> for ordered indexes, <c>hash</c> for hash indexes.
     /// </summary>
     private static string IndexDef(Idx idx)
     {
         var (schema, table) = QualifiedName.Split(idx.Table);
-        return $"CREATE {(idx.Unique ? "UNIQUE " : "")}INDEX {QuoteIfNeeded(idx.Name)} ON {QuoteIfNeeded(schema)}.{QuoteIfNeeded(table)} USING btree ({string.Join(", ", idx.Columns.Select(QuoteIfNeeded))})";
+        return $"CREATE {(idx.Unique ? "UNIQUE " : "")}INDEX {QuoteIfNeeded(idx.Name)} ON {QuoteIfNeeded(schema)}.{QuoteIfNeeded(table)} USING {IndexMethod(idx)} ({string.Join(", ", idx.Columns.Select(QuoteIfNeeded))})";
     }
 
     private static readonly HashSet<string> ReservedWords = new(StringComparer.Ordinal)
@@ -594,7 +612,7 @@ internal sealed class PgCatalogModel
         return (16384u + (hash % 900000000u)).ToString(CultureInfo.InvariantCulture);
     }
 
-    private sealed record Idx(string Table, string Name, bool Unique, bool Primary, List<string> Columns);
+    private sealed record Idx(string Table, string Name, bool Unique, bool Primary, List<string> Columns, string Method);
 }
 
 

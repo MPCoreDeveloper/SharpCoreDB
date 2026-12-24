@@ -263,7 +263,7 @@ internal static class TableKeyAlterations
             throw new InvalidOperationException($"multiple primary keys for table \"{tableName}\" are not allowed");
         }
 
-        EnsureUniqueRows(table, tableName, columns, name ?? $"PRIMARY_KEY:{tableName}", requireNotNull: true);
+        EnsureUniqueRows(table, tableName, columns, name ?? DeclaredConstraintNames.DefaultPrimaryKeyName(tableName, table.SqlDialect), requireNotNull: true);
         switch (table)
         {
             case Table directory when columns.Count == 1:
@@ -388,7 +388,7 @@ internal static class TableKeyAlterations
                 : generated.Equals(name, StringComparison.OrdinalIgnoreCase);
 
         var primaryKey = PrimaryKeyColumns(table);
-        if (primaryKey.Count > 0 && Matches(DeclaredConstraintNames.PrimaryKeyKey, $"PRIMARY_KEY:{tableName}"))
+        if (primaryKey.Count > 0 && Matches(DeclaredConstraintNames.PrimaryKeyKey, DeclaredConstraintNames.DefaultPrimaryKeyName(tableName, table.SqlDialect)))
         {
             return new KeyTarget(DeclaredConstraintKind.PrimaryKey, primaryKey, null, null);
         }

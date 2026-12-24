@@ -140,7 +140,8 @@ public static class TableConstraints
         {
             var declaredPrimaryKey = DeclaredConstraintNames.Find(table, DeclaredConstraintNames.PrimaryKeyKey);
             constraints.Add(new ConstraintDescriptor(
-                declaredPrimaryKey ?? $"PRIMARY_KEY:{info.Name}",
+                declaredPrimaryKey ?? DeclaredConstraintNames.DefaultPrimaryKeyName(
+                    info.Name, table?.SqlDialect ?? SqlDialectKind.Native),
                 ConstraintKind.PrimaryKey,
                 primaryKey)
             {
@@ -275,7 +276,8 @@ public static class TableConstraints
             {
                 // The referenced key under the name its own table reports it by, declared or deterministic.
                 return DeclaredConstraintNames.Find(tableLookup?.Invoke(candidate.Name), DeclaredConstraintNames.PrimaryKeyKey)
-                    ?? $"PRIMARY_KEY:{candidate.Name}";
+                    ?? DeclaredConstraintNames.DefaultPrimaryKeyName(
+                        candidate.Name, tableLookup?.Invoke(candidate.Name)?.SqlDialect ?? SqlDialectKind.Native);
             }
         }
 

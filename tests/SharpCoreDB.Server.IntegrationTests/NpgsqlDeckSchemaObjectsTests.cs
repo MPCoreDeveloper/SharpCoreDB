@@ -171,8 +171,8 @@ public sealed class NpgsqlDeckSchemaObjectsTests
         ], constraints);
         Assert.Equal(
         [
-            "cells|cells_pkey|True|True|x,y|CREATE UNIQUE INDEX \"cells_pkey\" ON \"cells\" (\"x\", \"y\")",
-            "order_lines|pk_lines|True|True|order_id,line_no|CREATE UNIQUE INDEX \"pk_lines\" ON \"sales\".\"order_lines\" (\"order_id\", \"line_no\")",
+            "cells|cells_pkey|True|True|x,y|CREATE UNIQUE INDEX cells_pkey ON public.cells USING btree (x, y)",
+            "order_lines|pk_lines|True|True|order_id,line_no|CREATE UNIQUE INDEX pk_lines ON sales.order_lines USING btree (order_id, line_no)",
         ], indexes);
         Assert.Equal(["public|cells|cells_pkey", "sales|order_lines|pk_lines"], listed);
     }

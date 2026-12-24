@@ -40,6 +40,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   column, `<table>_pkey`; single-file storage reported a one-column index on the last key column. Over the PostgreSQL
   wire a key's index is named as PostgreSQL names it — the key's declared name, else `<table>_pkey` — in `pg_index`,
   `pg_class`, `pg_indexes` and `pg_get_indexdef` (`CompositePrimaryKeyMetadataTests`, `NpgsqlDeckSchemaObjectsTests`).
+- **PostgreSQL wire: a hash index was reported as btree.** `pg_class.relam` was always 403 (btree) and
+  `pg_get_indexdef` / `pg_indexes.indexdef` always printed `USING btree`, so a client that rebuilds an index got a
+  different access method than the one stored. An index created with `USING hash` is now honestly reported: `relam` 405
+  (the `hash` row of `pg_am`) and `USING hash` in the index definitions; ordered indexes keep 403 / `USING btree`
+  (`PgIndexUsingMethodTests`).
+- **An unnamed PRIMARY KEY always reported the deterministic `PRIMARY_KEY:<table>` name, whatever the SQL dialect
+  profile.** PostgreSQL names such a key `<table>_pkey`; the PostgreSQL and T-SQL profiles now do the same, so a client
+  that compares or drops by name sees the dialect's own name, while the SQLite profiles keep `PRIMARY_KEY:<table>`
+  unchanged. The name follows the table everywhere — `GetConstraints`, `information_schema.table_constraints`, the
+  wire's `pg_constraint`, `ALTER TABLE … ADD PRIMARY KEY` and `DROP CONSTRAINT` on both storage layouts — and a declared
+  `CONSTRAINT name` still wins (`DialectConstraintNamingTests`).
 - **PostgreSQL wire: `information_schema.columns` and `information_schema.schemata` reported every object in
   `public`.** The wire built both views itself: a column of `sales.orders` was `table_schema = 'public'`,
   `table_name = 'sales.orders'`, so `WHERE table_schema = 'sales'` and `WHERE table_name = 'orders'` found nothing,

@@ -13,9 +13,10 @@ using SharpCoreDB.Server.Core.Catalog;
 
 /// <summary>
 /// <c>CREATE INDEX ... ON t USING btree (col)</c> is accepted on both storage layouts, and the PostgreSQL wire reports
-/// the index as PostgreSQL does: <c>pg_get_indexdef</c> and <c>pg_indexes.indexdef</c> read
-/// <c>CREATE [UNIQUE] INDEX name ON schema.table USING btree (cols)</c>, and <c>pg_class.relam</c> names btree.
-/// A client that compares indexes builds its CREATE INDEX from the part after <c>USING</c>.
+/// each index under its real access method: <c>pg_get_indexdef</c> and <c>pg_indexes.indexdef</c> read
+/// <c>CREATE [UNIQUE] INDEX name ON schema.table USING {btree|hash} (cols)</c>, and <c>pg_class.relam</c> names the
+/// method a <c>pg_am</c> row knows. A client that compares indexes builds its CREATE INDEX from the part after
+/// <c>USING</c>, so a hash index is reported honestly instead of as btree.
 /// </summary>
 public sealed class PgIndexUsingMethodTests : IDisposable
 {
@@ -95,6 +96,35 @@ public sealed class PgIndexUsingMethodTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task HashIndexes_AreHonestlyReportedAsHash_RelamJoinsPgAmHash(bool singleFile)
+    {
+        await using var db = Open(singleFile);
+        db.ExecuteSQL("CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER)");
+        db.ExecuteSQL("CREATE INDEX ix_hash ON t USING HASH (b)");
+        db.ExecuteSQL("CREATE UNIQUE INDEX ux_h ON t USING HASH (a)");
+        // A statement without USING keeps the engine's default kind, hash, and is reported honestly as hash too.
+        db.ExecuteSQL("CREATE INDEX ix_plain ON t (b)");
+
+        var def = Query(db, "SELECT pg_get_indexdef(i.indexrelid) AS def FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'ix_hash'");
+        Assert.Equal("CREATE INDEX ix_hash ON public.t USING hash (b)", Assert.Single(def)["def"]);
+
+        var uniqueDef = Query(db, "SELECT pg_get_indexdef(i.indexrelid) AS def FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'ux_h'");
+        Assert.Equal("CREATE UNIQUE INDEX ux_h ON public.t USING hash (a)", Assert.Single(uniqueDef)["def"]);
+
+        var plainDef = Query(db, "SELECT pg_get_indexdef(i.indexrelid) AS def FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'ix_plain'");
+        Assert.Equal("CREATE INDEX ix_plain ON public.t USING hash (b)", Assert.Single(plainDef)["def"]);
+
+        var view = Query(db, "SELECT indexdef FROM pg_indexes WHERE indexname = 'ix_hash'");
+        Assert.Equal("CREATE INDEX ix_hash ON public.t USING hash (b)", Assert.Single(view)["indexdef"]);
+
+        var methods = Query(db, "SELECT c.relname, a.amname FROM pg_class c JOIN pg_am a ON a.oid = c.relam WHERE c.relname IN ('ix_hash', 'ux_h', 'ix_plain') ORDER BY c.relname");
+        Assert.Equal(3, methods.Count);
+        Assert.All(methods, static r => Assert.Equal("hash", r["amname"]));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task SqliteStyleCreateIndex_WithoutUsing_StillWorks(bool singleFile)
     {
         await using var db = Open(singleFile);
@@ -126,10 +156,10 @@ public sealed class PgIndexUsingMethodTests : IDisposable
         db.ExecuteSQL("CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER)");
         db.ExecuteSQL("CREATE TABLE sales.orders (id INTEGER PRIMARY KEY, amount INTEGER)");
         db.ExecuteSQL("CREATE INDEX ix_single ON t USING btree (a)");
-        db.ExecuteSQL("CREATE INDEX ix_multi ON t (a, b)");
+        db.ExecuteSQL("CREATE INDEX ix_multi ON t USING btree (a, b)");
         db.ExecuteSQL("CREATE UNIQUE INDEX ux_b ON t USING btree (b)");
         db.ExecuteSQL("CREATE INDEX ix_sales ON sales.orders USING btree (amount)");
-        db.ExecuteSQL("CREATE INDEX \"Ix Mixed\" ON t (a)");
+        db.ExecuteSQL("CREATE INDEX \"Ix Mixed\" ON t USING btree (a)");
     }
 
     private IDatabase Open(bool singleFile)

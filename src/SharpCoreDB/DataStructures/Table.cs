@@ -93,6 +93,9 @@ public partial class Table : ITable, IDisposable
     /// </summary>
     public int PrimaryKeyIndex { get; set; } = -1;
 
+    /// <inheritdoc />
+    public SqlDialectKind SqlDialect => Services.DialectContext.Effective(_config?.SqlDialect ?? SqlDialectKind.Native);
+
     /// <summary>
     /// Gets or sets whether this table has an auto-generated internal <c>_rowid</c> column.
     /// When true, the first column is a ULID-based auto-generated primary key that is

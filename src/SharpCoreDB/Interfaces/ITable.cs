@@ -53,6 +53,14 @@ public interface ITable
     int PrimaryKeyIndex { get; }
 
     /// <summary>
+    /// Gets the active SQL dialect profile for the database/session this table belongs to (spec 010). The dialect
+    /// decides how an unnamed PRIMARY KEY constraint is named: the PostgreSQL and T-SQL profiles report
+    /// <c>&lt;table&gt;_pkey</c>, the SQLite profiles the deterministic <c>PRIMARY_KEY:&lt;table&gt;</c> marker the
+    /// engine always used. The default keeps the SQLite behaviour so a test double never has to declare a dialect.
+    /// </summary>
+    SqlDialectKind SqlDialect => SqlDialectKind.Native;
+
+    /// <summary>
     /// Gets the ordinals of the columns that make up the table's declared primary key, in key order.
     /// <para>
     /// Directory storage keeps one key column, so this is <c>[PrimaryKeyIndex]</c>; a composite

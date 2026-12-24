@@ -28,6 +28,28 @@ internal static class DeclaredConstraintNames
     /// <summary>The key of a table's PRIMARY KEY.</summary>
     internal const string PrimaryKeyKey = "PRIMARY_KEY";
 
+    /// <summary>
+    /// The deterministic name an unnamed PRIMARY KEY constraint is reported by (spec 010, dialect-aware naming):
+    /// the PostgreSQL and T-SQL profiles use PostgreSQL's <c>&lt;table&gt;_pkey</c>, the SQLite profiles keep the
+    /// <c>PRIMARY_KEY:&lt;table&gt;</c> marker the engine always used.
+    /// </summary>
+    /// <param name="tableName">The table's name.</param>
+    /// <param name="dialect">The table's active SQL dialect profile.</param>
+    /// <returns>The deterministic constraint name.</returns>
+    internal static string DefaultPrimaryKeyName(string tableName, SqlDialectKind dialect) =>
+        dialect is SqlDialectKind.Postgres or SqlDialectKind.TSql ? $"{tableName}_pkey" : $"PRIMARY_KEY:{tableName}";
+
+    /// <summary>
+    /// Whether <paramref name="name"/> is the deterministic unnamed-PRIMARY-KEY name of <paramref name="tableName"/>
+    /// under any dialect profile: the SQLite marker or PostgreSQL's <c>&lt;table&gt;_pkey</c>.
+    /// </summary>
+    /// <param name="name">The constraint name.</param>
+    /// <param name="tableName">The table's name.</param>
+    /// <returns><see langword="true"/> when the name denotes the table's unnamed PRIMARY KEY.</returns>
+    internal static bool IsDefaultPrimaryKeyName(string name, string tableName) =>
+        TryParseGenerated(name, out var kind, out _) && kind == DeclaredConstraintKind.PrimaryKey
+        || name.Equals($"{tableName}_pkey", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>The key of a UNIQUE constraint over <paramref name="columns"/>.</summary>
     /// <param name="columns">The key columns, in declaration order.</param>
     /// <returns>The key.</returns>
