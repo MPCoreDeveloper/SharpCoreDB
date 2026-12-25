@@ -234,6 +234,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`DatabaseTests.Database_Index_Lookup_FasterThanScan` flaked on a loaded runner: the guard compared two single timed
+  loops (12 ms against 91 ms, ratio 7.58x, on windows-latest in CI run 51765397506 — same code on both sides).** Each
+  side is now the fastest of three rounds (`FastestRound`) with the same `ratio < 5.0` bound, so a GC pause or a disk
+  flush landing in one sample can no longer fail the test while a shape that is really slower stays slower in every
+  round; the denominator is floored at 1 ms so a zero-millisecond loop cannot divide by zero.
+- **A multi-writer table no longer gets a 0-byte `<table>.dat` placeholder from `CREATE TABLE`, a `NULL` column no
+  longer comes back as the empty string, and `DROP TABLE` on one is refused instead of half-done.** `MvccTable` keeps
+  its rows in the database's MVCC log, so the DDL path asks the table factory first and creates the record file only for
+  a single-writer table. SQL's `NULL` arrives from the parser as `DBNull`, which the row serializer's type tags do not
+  know — `MvccTable.Encode` maps it to the null tag, so `''` and `NULL` stay different across a reopen (they both read
+  back as `""` before). `DROP TABLE` on an `MvccTable` now throws `NotSupportedException`: removing only the catalog
+  entry would let a new table of the same name read the old rows — it waits for a durable drop record in the store's
+  log. Pinned by `MvccDatabaseTests.CreateTable_LeavesNoRecordFile_AndDropIsRefused` and
+  `AReopenRoundTrip_KeepsTypesNullsAndEmptyValues` (10 `MvccDatabaseTests`, 46 MVCC tests).
 - **Single-file `DROP TABLE` left the table's blocks behind: rows came back and refused inserts after `CREATE TABLE`
   re-created the name (issue #919).** `DROP TABLE t` removed the directory entry and the catalog entry but not the
   table's name-keyed blocks (`table:t:data`, `…:overflow`, `…:columns`, `…:indexes`), so `CREATE TABLE t` read the

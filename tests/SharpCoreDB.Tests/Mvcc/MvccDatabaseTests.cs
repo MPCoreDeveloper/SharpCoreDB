@@ -200,4 +200,41 @@ public sealed class MvccDatabaseTests : IDisposable
         });
         Assert.Contains("directory layout", error.Message);
     }
+
+    [Fact]
+    public void CreateTable_LeavesNoRecordFile_AndDropIsRefused()
+    {
+        using var db = Open();
+        db.ExecuteSQL("CREATE TABLE items (id INTEGER PRIMARY KEY, v TEXT)");
+        db.ExecuteSQL("INSERT INTO items (id, v) VALUES (1, 'a')");
+
+        Assert.False(File.Exists(Path.Combine(_dbPath, "items.dat")));
+        Assert.True(File.Exists(Path.Combine(_dbPath, Database.MvccLogFileName)));
+
+        // Removing only the catalog entry would let a new table of the same name read the old rows, so the drop is
+        // refused until the store has a durable drop record.
+        var error = Assert.Throws<NotSupportedException>(() => db.ExecuteSQL("DROP TABLE items"));
+        Assert.Contains("multi-writer", error.Message);
+
+        Assert.Equal("a", Assert.Single(db.ExecuteQuery("SELECT v FROM items"))["v"]);
+    }
+
+    [Fact]
+    public void AReopenRoundTrip_KeepsTypesNullsAndEmptyValues()
+    {
+        using (var db = Open())
+        {
+            db.ExecuteSQL("CREATE TABLE mixed (id INTEGER PRIMARY KEY, s TEXT, n REAL, b BOOLEAN)");
+            db.ExecuteSQL("INSERT INTO mixed (id, s, n, b) VALUES (1, 'text', 1.5, 1)");
+            db.ExecuteSQL("INSERT INTO mixed (id, s, n, b) VALUES (2, '', NULL, 0)");
+        }
+
+        using var reopened = Open();
+        var rows = reopened.ExecuteQuery("SELECT id, s, n, b FROM mixed ORDER BY id");
+        Assert.Equal(2, rows.Count);
+        Assert.Equal("text", rows[0]["s"]);
+        Assert.Equal(1.5, Convert.ToDouble(rows[0]["n"]));
+        Assert.Equal(string.Empty, rows[1]["s"]);
+        Assert.True(rows[1]["n"] is null or DBNull, "a NULL column comes back as NULL, not as an empty string");
+    }
 }

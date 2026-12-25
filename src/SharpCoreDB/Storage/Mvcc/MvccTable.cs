@@ -222,7 +222,7 @@ internal sealed class MvccTable : ITable
     {
         ArgumentNullException.ThrowIfNull(row);
         var key = RowKey(row);
-        var encoded = BinaryRowSerializer.Serialize(row);
+        var encoded = Encode(row);
         RunWrite(transaction => transaction.Write(Name, key, encoded));
         _cachedRowCount = -1;
     }
@@ -235,7 +235,7 @@ internal sealed class MvccTable : ITable
         {
             foreach (var row in rows)
             {
-                transaction.Write(Name, RowKey(row), BinaryRowSerializer.Serialize(row));
+                transaction.Write(Name, RowKey(row), Encode(row));
             }
         });
         _cachedRowCount = -1;
@@ -288,7 +288,7 @@ internal sealed class MvccTable : ITable
 
                 var oldKey = RowKey(row);
                 var newKey = RowKey(updated);
-                transaction.Write(Name, newKey, BinaryRowSerializer.Serialize(updated));
+                transaction.Write(Name, newKey, Encode(updated));
                 if (!string.Equals(newKey, oldKey, StringComparison.Ordinal))
                 {
                     transaction.Write(Name, oldKey, null);
@@ -361,7 +361,7 @@ internal sealed class MvccTable : ITable
             }
 
             var newKey = RowKey(row);
-            transaction.Write(Name, newKey, BinaryRowSerializer.Serialize(row));
+            transaction.Write(Name, newKey, Encode(row));
             if (!string.Equals(newKey, keyText, StringComparison.Ordinal))
             {
                 transaction.Write(Name, keyText, null);
@@ -505,6 +505,37 @@ internal sealed class MvccTable : ITable
 
         using var snapshot = _store.AcquireSnapshot();
         return Decode(snapshot.Scan(Name));
+    }
+
+    /// <summary>
+    /// Encodes a row for the store. SQL's NULL arrives from the parser as <see cref="DBNull"/> and the serializer's
+    /// type tags know only <see langword="null"/>: without this mapping a NULL column came back as the empty string
+    /// (measured: an <c>INSERT</c> of <c>''</c> and <c>NULL</c> read back <c>""</c> for both after a reopen).
+    /// </summary>
+    private static byte[] Encode(Dictionary<string, object> row)
+    {
+        var hasDbNull = false;
+        foreach (var (_, value) in row)
+        {
+            if (value is DBNull)
+            {
+                hasDbNull = true;
+                break;
+            }
+        }
+
+        if (!hasDbNull)
+        {
+            return BinaryRowSerializer.Serialize(row);
+        }
+
+        var normalized = new Dictionary<string, object>(row.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var (column, value) in row)
+        {
+            normalized[column] = value is DBNull ? null! : value;
+        }
+
+        return BinaryRowSerializer.Serialize(normalized);
     }
 
     private static List<Dictionary<string, object>> Decode(IReadOnlyList<MvccRow> rows) =>

@@ -194,11 +194,20 @@ transactions on different rows both commit and the same row is the conflict** (R
 `MvccWriteConflictException` names `jobs.1`); a keyless table and a `UNIQUE` table are refused; a single-writer
 database has no store and still works as before; a single-file database refuses the mode.
 
-Known follow-ups (the rest of 2b-2, then phase 3): `CREATE TABLE` still writes a 0-byte `<table>.dat` placeholder for a
-multi-writer table (the DDL path creates the file before the factory is asked); no secondary indexes yet (a predicate
-is a scan); the WAL txid/LSN through `GroupCommitWAL`; the reopen round-trip matrix and the `#913` kill-9 harness on
-the new mode; and the server side — phase 3 — where `DatabaseTransactionGate` becomes a snapshot/lock manager in
-`SharpCoreDB.Server.Core` and R1–R3 of `ConcurrentWriterRequirementTests` flip green.
+Follow-up in the same slice: `CREATE TABLE` asks the factory first, so a multi-writer table gets **no** 0-byte
+`<table>.dat` placeholder (the record file is created for a single-writer table only), and `DROP TABLE` on a
+multi-writer table is **refused** (`NotSupportedException`) — removing only the catalog entry would let a new table of
+the same name read the old rows from the store's log, so the drop waits for a durable drop record there. SQL's `NULL`
+arrives from the parser as `DBNull`, which the serializer's type tags do not know: `MvccTable.Encode` maps it to the
+null tag, so `''` and `NULL` stay different across a reopen. Pinned by
+`MvccDatabaseTests.CreateTable_LeavesNoRecordFile_AndDropIsRefused` and `AReopenRoundTrip_KeepsTypesNullsAndEmptyValues`
+(10 `MvccDatabaseTests` in all, 46 MVCC tests).
+
+Known follow-ups (the rest of 2b-2, then phase 3): a durable `DROP TABLE` record in the store (and `ALTER TABLE`);
+no secondary indexes yet (a predicate is a scan); the WAL txid/LSN through `GroupCommitWAL`; the reopen round-trip
+matrix and the `#913` kill-9 harness on the new mode; and the server side — phase 3 — where `DatabaseTransactionGate`
+becomes a snapshot/lock manager in `SharpCoreDB.Server.Core` and R1–R3 of `ConcurrentWriterRequirementTests` flip
+green.
 
 What is **not** in the store yet (phase 2b-2, then phase 3):
 
@@ -277,7 +286,7 @@ public.
 | 1 — **done** (spike) | model + rules + crash recovery, proven in the test tree | 9 green spike tests; nothing in `src/` |
 | 2a — **done** | `MvccStore`: log-structured version records on disk, commit records + fsync, version-aware index, RW locks, length+checksum torn-tail recovery, checkpoint | 18 green `MvccStoreTests`; `internal` in `src/`, not wired |
 | 2b-1 — **done** | snapshots in sessions: `AcquireSnapshot`/`MvccSnapshotLease`, `OldestActiveSnapshot`, `Purge()`, a checkpoint with snapshots open (log record types 3/4) | 21 green `MvccStoreTests` (4 new) |
-| 2b-2 — in progress (slices 1–3 **done**) | slice 1: `MvccTable : ITable` on the store, ambient scope, `Scan`/`ScanAt`. Slice 2: the public engine contracts `IMvccStore`/`IMvccTransaction`/`IMvccSnapshot` (+ `MvccRow`, `MvccWriteConflictException`, `MvccContext`, `AddMvccStore` DI). Slice 3: the `Database` seam — `ConcurrencyMode.MultiWriter`, `IMultiWriterDatabase`, `MvccTableFactory`, `MvccTable.ApplySchema`, metadata persist/reopen on the store. Remaining: the engine's predicate evaluator shared with the table (a schema-only `Table` is the evaluator today), WAL with txid/LSN through `GroupCommitWAL`, versioned secondary indexes | slice 1: 12 `MvccTableTests`; slice 2: `MvccStoreTests` 23 + `MvccTableTests` 13; slice 3: 8 `MvccDatabaseTests` (44 MVCC tests); remaining: reopen round-trip matrix + the #913 harness on the new mode |
+| 2b-2 — in progress (slices 1–3 **done**) | slice 1: `MvccTable : ITable` on the store, ambient scope, `Scan`/`ScanAt`. Slice 2: the public engine contracts `IMvccStore`/`IMvccTransaction`/`IMvccSnapshot` (+ `MvccRow`, `MvccWriteConflictException`, `MvccContext`, `AddMvccStore` DI). Slice 3: the `Database` seam — `ConcurrencyMode.MultiWriter`, `IMultiWriterDatabase`, `MvccTableFactory`, `MvccTable.ApplySchema`, metadata persist/reopen on the store. Remaining: the engine's predicate evaluator shared with the table (a schema-only `Table` is the evaluator today), WAL with txid/LSN through `GroupCommitWAL`, versioned secondary indexes | slice 1: 12 `MvccTableTests`; slice 2: `MvccStoreTests` 23 + `MvccTableTests` 13; slice 3: 10 `MvccDatabaseTests` (46 MVCC tests); remaining: reopen round-trip matrix + the #913 harness on the new mode |
 | 3 — server | `DatabaseTransactionGate` → snapshot/lock manager; `session.HasActiveTransaction` reworked; pg-wire row locks (`FOR UPDATE`/`NOWAIT`/`SKIP LOCKED`) on top | `ConcurrentWriterRequirementTests` R1–R3 turn green, trait off |
 | 4 — default | opt-in `ConcurrencyMode = MultiWriter` per database, then default for new databases; single-writer stays a mode | write-path gate, format compatibility, docs |
 

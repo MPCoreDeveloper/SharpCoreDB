@@ -151,28 +151,36 @@ public class DatabaseTests : IDisposable
             db.ExecuteSQL("SELECT * FROM indexed_table WHERE category = 'cat_5'");
         }
 
-        // Act - Measure indexed query performance (multiple queries for better timing)
-        var sw = Stopwatch.StartNew();
-        for (int i = 0; i < 100; i++)
-        {
-            db.ExecuteSQL("SELECT * FROM indexed_table WHERE category = 'cat_5'");
-        }
-        sw.Stop();
-        var indexedTime = sw.ElapsedMilliseconds;
-
-        // Act - Measure scan performance (same WHERE query but on different value to avoid result caching)
-        sw.Restart();
-        for (int i = 0; i < 100; i++)
-        {
-            db.ExecuteSQL("SELECT * FROM indexed_table WHERE category = 'cat_7'");
-        }
-        sw.Stop();
-        var scanTime = sw.ElapsedMilliseconds;
+        // Act - Measure both shapes (same indexed query, two different key values so nothing is cached for both):
+        // three rounds each and the fastest round of each side. One timed loop per side compared two single
+        // samples, and a shared runner's spike (GC pause, disk flush) landed in one of them — measured
+        // 12 ms against 91 ms (7.58x) on windows-latest in CI run 51765397506, with the same code on both
+        // sides. Best-of-N is the noise-free comparison: a shape that is really slower is slower in every round.
+        var indexedTime = FastestRound(db, "cat_5");
+        var scanTime = FastestRound(db, "cat_7");
 
         // Assert - Index should provide reasonable performance (within 5x of itself for similar queries)
         // Note: Both use the same index, so performance should be similar
-        var ratio = Math.Max(indexedTime, scanTime) / (double)Math.Min(indexedTime, scanTime);
+        var ratio = Math.Max(indexedTime, scanTime) / (double)Math.Max(1, Math.Min(indexedTime, scanTime));
         Assert.True(ratio < 5.0, $"Query performance should be consistent. Time1: {indexedTime}ms, Time2: {scanTime}ms, Ratio: {ratio:F2}x");
+
+        static long FastestRound(SharpCoreDB.Interfaces.IDatabase db, string category)
+        {
+            var fastest = long.MaxValue;
+            for (int round = 0; round < 3; round++)
+            {
+                var sw = Stopwatch.StartNew();
+                for (int i = 0; i < 100; i++)
+                {
+                    db.ExecuteSQL($"SELECT * FROM indexed_table WHERE category = '{category}'");
+                }
+
+                sw.Stop();
+                fastest = Math.Min(fastest, sw.ElapsedMilliseconds);
+            }
+
+            return fastest;
+        }
     }
 
     [Fact]

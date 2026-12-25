@@ -444,24 +444,29 @@ public partial class SqlParser
             }
         }
         
-        // ✅ ALWAYS use FileMode.Create to guarantee 0-byte file
-        using (var fs = File.Create(dataFilePath))
-        {
-            fs.Flush(true); // Force flush to disk
-        }
-        
-        // ✅ VALIDATION: Verify file is truly empty
-        var fileInfo = new FileInfo(dataFilePath);
-        if (fileInfo.Length != 0)
-        {
-            throw new InvalidOperationException(
-                $"Failed to create empty data file for table '{tableName}'. " +
-                $"File '{dataFilePath}' has {fileInfo.Length} bytes instead of 0.");
-        }
-        
         // Create brand new table with clean state — use the factory so the storage coupling
         // is contained to the factory implementation rather than spread through DDL logic.
+        // The factory is asked first: a multi-writer table (MvccTable) keeps its rows in the database's MVCC log,
+        // so it has no record file to create.
         var table = _tableFactory.CreateTable(tableName, this.isReadOnly, this.config);
+
+        if (table is not SharpCoreDB.Storage.Mvcc.MvccTable)
+        {
+            // ✅ ALWAYS use FileMode.Create to guarantee 0-byte file
+            using (var fs = File.Create(dataFilePath))
+            {
+                fs.Flush(true); // Force flush to disk
+            }
+
+            // ✅ VALIDATION: Verify file is truly empty
+            var fileInfo = new FileInfo(dataFilePath);
+            if (fileInfo.Length != 0)
+            {
+                throw new InvalidOperationException(
+                    $"Failed to create empty data file for table '{tableName}'. " +
+                    $"File '{dataFilePath}' has {fileInfo.Length} bytes instead of 0.");
+            }
+        }
 
         // Populate all schema fields via a single ApplySchema call.
         // This works for both directory-mode (Table) and single-file (SingleFileTable) without
@@ -1103,6 +1108,14 @@ public partial class SqlParser
         }
         
         var table = this.tables[tableName];
+        if (table is SharpCoreDB.Storage.Mvcc.MvccTable)
+        {
+            throw new NotSupportedException(
+                $"DROP TABLE '{tableName}' on a multi-writer table arrives with a later phase: its rows live in the " +
+                "database's MVCC log, and removing them needs a durable drop record there (removing only the catalog " +
+                "entry would let a new table of the same name read the old rows).");
+        }
+
         var dataFile = table.DataFile;
 
         // ✅ Buffered append mode: the data file is deleted below, so any row still in the append buffer
