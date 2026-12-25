@@ -1,9 +1,10 @@
 # MVCC engine design — the model for requirement R-CW
 
-**Status:** design record; phase 1 (spike) and phase 2a (**`MvccStore`**, a disk-backed MVCC store) are done. The
-store lives in `src/SharpCoreDB/Storage/Mvcc/`, is `internal` and is **not called by SQL, the server or `Database`**
-— the existing single-writer engine is untouched; wiring it into the row store is phase 2b (§6). Requirement:
-[`CONCURRENT_WRITERS_REQUIREMENT.md`](CONCURRENT_WRITERS_REQUIREMENT.md) (issue `#917`).
+**Status:** design record; phase 1 (spike), phase 2a (**`MvccStore`**, a disk-backed MVCC store) and phase 2b-1
+(reader snapshot leases, the oldest-active-snapshot horizon, incremental `Purge()`, a checkpoint that runs with
+snapshots open) are done. The store lives in `src/SharpCoreDB/Storage/Mvcc/`, is `internal` and is **not called by
+SQL, the server or `Database`** — the existing single-writer engine is untouched; wiring it into the row store is
+phase 2b-2 (§6). Requirement: [`CONCURRENT_WRITERS_REQUIREMENT.md`](CONCURRENT_WRITERS_REQUIREMENT.md) (issue `#917`).
 
 ---
 
@@ -99,7 +100,22 @@ What the store adds over the spike:
 | `Checkpoint_WithAnOpenTransaction_IsRefused` | the one rule a checkpoint has |
 | `Checkpoint_OnAnEmptyStore_KeepsTheWatermarkAcrossReopen` | an empty checkpoint and a commit with no writes still advance the watermark, and a reopen finds it |
 
-What is **not** in the store yet (phase 2b):
+### Phase 2b-1 — snapshots in the sessions (done)
+
+The store now carries the §4 rules that need snapshots outside a transaction:
+
+| Piece | What it does |
+|---|---|
+| `AcquireSnapshot()` → `MvccSnapshotLease` | pins a read snapshot for an autocommit reader (R2): `lease.Read(table, key)` applies the visibility rule without a transaction, and the lease never waits for a writer |
+| `OldestActiveSnapshot` | the lowest snapshot of the open transactions and the leases, or the last commit LSN when there are none — the horizon |
+| `Purge()` | drops the versions no snapshot can see: superseded versions whose end LSN is at or below the horizon, and the chain of a tombstone every live snapshot is past |
+| `Checkpoint()` with snapshots open | allowed now (it threw before): per row it keeps the version the oldest active snapshot reads as well as the live one, with their own LSNs — checkpoint log records (types 3 and 4) instead of the LSN rewrite, so a reader's repeatable read survives the rewrite and a reopen lands on the live state |
+
+Pinned by `MvccStoreTests` (`SnapshotLease_ReadsTheCommittedStateAtItsMoment_AndPinsTheHorizon`,
+`Purge_DropsOnlyTheVersionsNoSnapshotCanSee`, `Checkpoint_WithAnOpenTransaction_RunsAndKeepsWhatItReads`,
+`Checkpoint_WithASnapshotLease_KeepsTheLeaseVersion_AndTheLogReopensToTheLiveState`) — 21 tests.
+
+What is **not** in the store yet (phase 2b-2, then phase 3):
 
 - **the row store itself**: `Database`/`Table` still write the directory layout; the store's log is its own format
   until the version record moves into the layout (`Table.IsCurrentRecordVersion` + `beginLsn`/`endLsn`) and the WAL
@@ -123,11 +139,11 @@ The rules to keep it out of PostgreSQL's trouble:
 - A bounded version store: a long-lived snapshot is the only thing that keeps versions alive, and that is a session's
   own transaction — end it and the next compaction reclaims.
 
-The store's first form of this is `Checkpoint()`: with no transaction open it rewrites the log to the live rows only
-(one version per row, tombstones dropped), writes the rewrite to `.compact`, flushes it and moves it over the log
-atomically — a kill during a checkpoint leaves either the old log or the new one. The "oldest active snapshot" rule
-arrives with phase 2b, when snapshots live in the server's sessions and a checkpoint can run while transactions are
-open.
+The store's form of this is `Checkpoint()`: with no snapshot open it rewrites the log to the live rows only (one
+version per row, tombstones dropped), writes the rewrite to `.compact`, flushes it and moves it over the log
+atomically — a kill during a checkpoint leaves either the old log or the new one. With snapshots open (phase 2b-1) it
+keeps what the oldest active snapshot reads as well, and `Purge()` drops what no snapshot can see any more, so version
+growth is bounded by the oldest open reader — a session's own transaction.
 
 ## 5. Decisions (the open questions, settled)
 
@@ -156,15 +172,17 @@ open.
 |---|---|---|
 | 1 — **done** (spike) | model + rules + crash recovery, proven in the test tree | 9 green spike tests; nothing in `src/` |
 | 2a — **done** | `MvccStore`: log-structured version records on disk, commit records + fsync, version-aware index, RW locks, length+checksum torn-tail recovery, checkpoint | 18 green `MvccStoreTests`; `internal` in `src/`, not wired |
-| 2b — remaining | the version record in the directory layout (`Table`, PK index), WAL with txid/LSN through `GroupCommitWAL`, indexes | reopen round-trip matrix on the directory layout + the #913 harness on the new mode |
+| 2b-1 — **done** | snapshots in sessions: `AcquireSnapshot`/`MvccSnapshotLease`, `OldestActiveSnapshot`, `Purge()`, a checkpoint with snapshots open (log record types 3/4) | 21 green `MvccStoreTests` (4 new) |
+| 2b-2 — remaining | the version record in the directory layout (`Table`, PK index), WAL with txid/LSN through `GroupCommitWAL`, indexes | reopen round-trip matrix on the directory layout + the #913 harness on the new mode |
 | 3 — server | `DatabaseTransactionGate` → snapshot/lock manager; `session.HasActiveTransaction` reworked; pg-wire row locks (`FOR UPDATE`/`NOWAIT`/`SKIP LOCKED`) on top | `ConcurrentWriterRequirementTests` R1–R3 turn green, trait off |
 | 4 — default | opt-in `ConcurrencyMode = MultiWriter` per database, then default for new databases; single-writer stays a mode | write-path gate, format compatibility, docs |
 
 ## 7. References
 
-- `src/SharpCoreDB/Storage/Mvcc/MvccStore.cs`, `MvccTransaction.cs` (transaction, version, conflict exception) — the
-  disk-backed store; `tests/SharpCoreDB.Tests/Mvcc/MvccStoreTests.cs` — its proof. The phase-1 spike files were
-  promoted into the store and removed.
+- `src/SharpCoreDB/Storage/Mvcc/MvccStore.cs`, `MvccTransaction.cs` (transaction, version, conflict exception),
+  `MvccSnapshotLease.cs` (a pinned reader snapshot, phase 2b-1) — the disk-backed store;
+  `tests/SharpCoreDB.Tests/Mvcc/MvccStoreTests.cs` — its proof. The phase-1 spike files were promoted into the store
+  and removed.
 - [`CONCURRENT_WRITERS_REQUIREMENT.md`](CONCURRENT_WRITERS_REQUIREMENT.md) — R-CW, the requirement and its red
   acceptance tests (`tests/SharpCoreDB.Server.IntegrationTests/ConcurrentWriterRequirementTests.cs`).
 - Engine pieces the production work builds on: `Table.IsCurrentRecordVersion`, `GroupCommitWAL.Batching`

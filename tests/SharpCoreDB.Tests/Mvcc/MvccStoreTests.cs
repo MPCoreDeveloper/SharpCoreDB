@@ -457,16 +457,63 @@ public sealed class MvccStoreTests : IDisposable
     }
 
     [Fact]
-    public void Checkpoint_WithAnOpenTransaction_IsRefused()
+    public void Checkpoint_WithAnOpenTransaction_RunsAndKeepsWhatItReads()
     {
         using var store = new MvccStore(_logPath);
-        var open = store.Begin();
-        store.Set(open, "jobs", "1", Utf8("x"));
+        var seed = store.Begin();
+        store.Set(seed, "jobs", "1", Utf8("v1"));
+        store.Commit(seed);
 
-        Assert.Throws<InvalidOperationException>(() => store.Checkpoint());
+        var open = store.Begin(); // snapshot 1: reads v1
+        var update = store.Begin();
+        store.Set(update, "jobs", "1", Utf8("v2"));
+        store.Commit(update);
+        store.Set(open, "jobs", "2", Utf8("x")); // the open transaction's own write
 
-        store.Rollback(open);
-        Assert.True(store.Checkpoint() > 0);
+        var checkpointLsn = store.Checkpoint(); // a checkpoint with a transaction open: phase 2b-1
+
+        Assert.Equal(3, checkpointLsn);
+        Assert.Equal("v1", Text(store.Read(open, "jobs", "1"))); // repeatable read across the checkpoint
+        Assert.Equal("x", Text(store.Read(open, "jobs", "2")));
+        store.Commit(open);
+
+        var after = store.Begin();
+        Assert.Equal("v2", Text(store.Read(after, "jobs", "1")));
+        Assert.Equal("x", Text(store.Read(after, "jobs", "2")));
+        store.Rollback(after);
+    }
+
+    [Fact]
+    public void Checkpoint_WithASnapshotLease_KeepsTheLeaseVersion_AndTheLogReopensToTheLiveState()
+    {
+        using (var store = new MvccStore(_logPath))
+        {
+            var seed = store.Begin();
+            store.Set(seed, "jobs", "1", Utf8("a"));
+            store.Commit(seed); // lsn 1
+
+            using (var lease = store.AcquireSnapshot())
+            {
+                var update = store.Begin();
+                store.Set(update, "jobs", "1", Utf8("b"));
+                store.Commit(update); // lsn 2
+
+                var checkpointLsn = store.Checkpoint();
+
+                Assert.Equal(3, checkpointLsn);
+                Assert.Equal(2, store.VersionCount); // the lease's version and the live one
+                Assert.Equal("a", Text(lease.Read("jobs", "1"))); // the lease still reads its snapshot
+                var reader = store.Begin();
+                Assert.Equal("b", Text(store.Read(reader, "jobs", "1")));
+                store.Rollback(reader);
+            }
+        }
+
+        using var reopened = new MvccStore(_logPath);
+        Assert.Equal(3, reopened.LastCommitLsn);
+        var after = reopened.Begin();
+        Assert.Equal("b", Text(reopened.Read(after, "jobs", "1")));
+        reopened.Rollback(after);
     }
 
     [Fact]
@@ -491,5 +538,65 @@ public sealed class MvccStoreTests : IDisposable
         using var third = new MvccStore(_logPath);
         Assert.Equal(2, third.LastCommitLsn);
         Assert.Equal(0, third.VersionCount);
+    }
+
+    [Fact]
+    public void SnapshotLease_ReadsTheCommittedStateAtItsMoment_AndPinsTheHorizon()
+    {
+        using var store = new MvccStore(_logPath);
+        var first = store.Begin();
+        store.Set(first, "jobs", "1", Utf8("a"));
+        store.Commit(first);
+
+        var lease = store.AcquireSnapshot();
+        var writer = store.Begin();
+        store.Set(writer, "jobs", "1", Utf8("b"));
+        Assert.Equal("a", Text(lease.Read("jobs", "1"))); // a writer's uncommitted version is never visible
+        store.Commit(writer);
+
+        Assert.Equal("a", Text(lease.Read("jobs", "1"))); // committed after the lease: the lease keeps its snapshot
+        Assert.Equal(1, store.OldestActiveSnapshot);      // the lease pins the horizon at its commit LSN
+
+        lease.Dispose();
+        Assert.Equal(2, store.OldestActiveSnapshot);
+        Assert.Equal("b", Text(store.ReadAt(store.LastCommitLsn, "jobs", "1")));
+    }
+
+    [Fact]
+    public void Purge_DropsOnlyTheVersionsNoSnapshotCanSee()
+    {
+        using var store = new MvccStore(_logPath);
+        var seed = store.Begin();
+        store.Set(seed, "jobs", "1", Utf8("v1"));
+        store.Set(seed, "jobs", "2", Utf8("x"));
+        store.Commit(seed); // lsn 1
+
+        var second = store.Begin();
+        store.Set(second, "jobs", "1", Utf8("v2"));
+        store.Commit(second); // lsn 2
+
+        var lease = store.AcquireSnapshot(); // pins snapshot 2
+        var third = store.Begin();
+        store.Set(third, "jobs", "1", Utf8("v3"));
+        store.Set(third, "jobs", "2", null); // a tombstone
+        store.Commit(third); // lsn 3
+
+        Assert.Equal(5, store.VersionCount);
+
+        // The lease still reads v2: v1 (superseded at LSN 2, at or below the horizon) is the only version no snapshot
+        // can see any more.
+        Assert.Equal(1, store.Purge());
+        Assert.Equal(4, store.VersionCount);
+        Assert.Equal("v2", Text(lease.Read("jobs", "1")));
+
+        lease.Dispose();
+
+        // No snapshot is older than the last commit now: v2, x and the whole tombstone chain can go.
+        Assert.Equal(3, store.Purge());
+        Assert.Equal(1, store.VersionCount);
+        var reader = store.Begin();
+        Assert.Equal("v3", Text(store.Read(reader, "jobs", "1")));
+        Assert.Null(store.Read(reader, "jobs", "2"));
+        store.Rollback(reader);
     }
 }

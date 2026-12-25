@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **MVCC phase 2b-1: snapshots in the sessions — reader leases, the oldest-active-snapshot horizon, `Purge()` and a
+  checkpoint that runs with snapshots open (requirement R-CW, issue #917).** `MvccStore` (`internal`, still not wired
+  into SQL or the server) gains what §4 of `docs/storage/MVCC_ENGINE_DESIGN.md` needs before concurrent transactions
+  can run: `AcquireSnapshot()` returns an `MvccSnapshotLease` — an autocommit reader's pinned snapshot (R2) that reads
+  with the visibility rule without opening a transaction and never waits for a writer; `OldestActiveSnapshot` is the
+  lowest snapshot of the open transactions and the leases (or the last commit LSN); `Purge()` drops the versions no
+  snapshot can see (superseded versions whose end LSN is at or below the horizon, and the chain of a tombstone every
+  live snapshot is past); and `Checkpoint()` no longer refuses while snapshots are open — it keeps, per row, the
+  version the oldest active snapshot reads as well as the live one with their own LSNs (two new checkpoint log record
+  types, 3 and 4), so a reader's repeatable read survives the rewrite and a reopen lands on the live state. Pinned by
+  `MvccStoreTests` (`SnapshotLease_ReadsTheCommittedStateAtItsMoment_AndPinsTheHorizon`,
+  `Purge_DropsOnlyTheVersionsNoSnapshotCanSee`, `Checkpoint_WithAnOpenTransaction_RunsAndKeepsWhatItReads`,
+  `Checkpoint_WithASnapshotLease_KeepsTheLeaseVersion_AndTheLogReopensToTheLiveState` — 21 in all). The remaining
+  phases 2b-2 (version record in the directory layout, WAL txid/LSN, indexes) and 3 (the server's gate becomes a
+  snapshot/lock manager) are still open in #917.
 - **PostgreSQL wire: shared advisory locks and `pg_advisory_unlock_all()` (issue #920, follow-up of #914).** The five
   `*_shared` functions — `pg_advisory_lock_shared`, `pg_try_advisory_lock_shared`, `pg_advisory_xact_lock_shared`,
   `pg_try_advisory_xact_lock_shared`, `pg_advisory_unlock_shared` — and `pg_advisory_unlock_all()` are recognised by
