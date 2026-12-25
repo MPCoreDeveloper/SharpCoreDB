@@ -158,13 +158,17 @@ internal sealed class DatabaseFileLock : IDisposable
     /// for that rule, while it does not report an open probe. A file that is there but held by another process still
     /// answers true — the caller then takes the lock and reports the contention.
     /// </summary>
-    /// <param name="lockPath">The lock file beside the database.</param>
-    /// <returns><c>true</c> when the lock file exists.</returns>
-    private static bool LockFileExists(string lockPath)
+    /// <para>
+    /// Shared with the multi-writer layout check (<c>Database.EnsureConcurrencyLayout</c>, which asks about the
+    /// layout marker and the store's log beside the database): one reviewed probe instead of a second copy.
+    /// </para>
+    /// <param name="path">The file beside the database (a lock file, the layout marker, the MVCC log).</param>
+    /// <returns><c>true</c> when the file exists.</returns>
+    internal static bool LockFileExists(string path)
     {
         try
         {
-            using var probe = new FileStream(lockPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1);
+            using var probe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1);
             return true;
         }
         catch (FileNotFoundException)

@@ -7,6 +7,7 @@ namespace SharpCoreDB;
 
 using SharpCoreDB.DataStructures;
 using SharpCoreDB.Interfaces;
+using SharpCoreDB.Storage;
 using SharpCoreDB.Storage.Mvcc;
 
 /// <summary>
@@ -53,7 +54,7 @@ public partial class Database
         var marker = Path.Combine(_dbPath, MvccLayoutMarkerFileName);
         if (ConcurrencyMode == ConcurrencyMode.MultiWriter)
         {
-            if (!isReadOnly && !File.Exists(marker))
+            if (!isReadOnly && !DatabaseFileLock.LockFileExists(marker))
             {
                 File.WriteAllText(marker, MvccLayoutMarkerText);
             }
@@ -61,7 +62,7 @@ public partial class Database
             return;
         }
 
-        if (File.Exists(marker) || File.Exists(Path.Combine(_dbPath, MvccLogFileName)))
+        if (DatabaseFileLock.LockFileExists(marker) || DatabaseFileLock.LockFileExists(Path.Combine(_dbPath, MvccLogFileName)))
         {
             throw new InvalidOperationException(
                 $"The database at '{_dbPath}' is a ConcurrencyMode.MultiWriter database — its rows live in the MVCC " +
