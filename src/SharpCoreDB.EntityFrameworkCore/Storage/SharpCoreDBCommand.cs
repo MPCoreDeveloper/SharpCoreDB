@@ -71,6 +71,10 @@ public class SharpCoreDBCommand : DbCommand
         if (_connection.DbInstance is null)
             throw new InvalidOperationException("Database instance is not initialized.");
 
+        // issue #923 (follow-up): SQLite's changes() belongs to the connection — this command's connection is the token
+        // the engine keeps the affected-row count under, so SELECT CHANGES() answers it on any thread.
+        using var connectionScope = SharpCoreDB.Services.SqlConnectionScope.Begin(_connection);
+
         var parameters = BuildParameterDictionary();
 
         var rewritten = RewriteAliasQualifiedSql(_commandText);
@@ -122,6 +126,9 @@ public class SharpCoreDBCommand : DbCommand
 
         if (_connection.DbInstance is null)
             throw new InvalidOperationException("Database instance is not initialized.");
+
+        // issue #923 (follow-up): the connection is the token the engine keeps the affected-row count under.
+        using var connectionScope = SharpCoreDB.Services.SqlConnectionScope.Begin(_connection);
 
         var parameters = BuildParameterDictionary();
 
@@ -604,6 +611,9 @@ public class SharpCoreDBCommand : DbCommand
 
         if (_connection.DbInstance is null)
             throw new InvalidOperationException("Database instance is not initialized.");
+
+        // issue #923 (follow-up): the connection is the token the engine keeps the affected-row count under.
+        using var connectionScope = SharpCoreDB.Services.SqlConnectionScope.Begin(_connection);
 
         var parameters = BuildParameterDictionary();
 

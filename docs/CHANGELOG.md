@@ -338,6 +338,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`SELECT CHANGES()` answers the connection's last statement again — and on whichever thread it ran (issue #923
+  follow-up).** The #923 fix made the affected-row count per thread, which restored the ADO.NET return value but broke
+  `CHANGES()` on one connection: after an `await` the next command often runs on another thread and read that thread's
+  own counter (the reporter measured the right answer in 4 of 20 runs on single-file storage and 5 of 20 on directory;
+  2.3.17: 20 of 20). SQLite's `changes()` belongs to the connection, so the count follows the connection now:
+  `SqlConnectionScope` carries the provider's connection object as an ambient token for the duration of a command (an
+  `AsyncLocal`, so it survives the awaits of an async command), and `SqlParser.LastChanges` keeps one counter per token
+  beside the per-thread fallback that direct `IDatabase` callers keep. The ADO.NET command and the EF Core command both
+  open the scope, so `SELECT CHANGES()` answers the DML that connection ran on any thread, and two connections on one
+  shared engine answer their own counts instead of each other's. Pinned by `ChangesAcrossThreadsTests` (twenty rounds
+  of `UPDATE` on one pooled thread and `SELECT CHANGES()` on another, both layouts; two connections on one engine
+  answering 2 and 1).
 - **On a multi-writer database a bound `LIMIT`, `SKIP LOCKED` inside a subquery, a computed `SET` and a `DELETE`
   through a subquery all work (issue #917, the reporter's second real-server pass).** Three gaps beside the fixed
   committed-write conflict: `SELECT … LIMIT $1 FOR UPDATE SKIP LOCKED` slipped past the detach (it only read a literal

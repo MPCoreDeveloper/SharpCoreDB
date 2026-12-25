@@ -130,6 +130,7 @@ public sealed class SharpCoreDBCommand : DbCommand
     public override int ExecuteNonQuery()
     {
         ValidateCommand();
+        using var connectionScope = Services.SqlConnectionScope.Begin(Connection);   // issue #923: CHANGES() is per connection
 
         try
         {
@@ -173,6 +174,7 @@ public sealed class SharpCoreDBCommand : DbCommand
     protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior)
     {
         ValidateCommand();
+        using var connectionScope = Services.SqlConnectionScope.Begin(Connection);   // issue #923: CHANGES() is per connection
 
         try
         {
@@ -233,6 +235,7 @@ public sealed class SharpCoreDBCommand : DbCommand
     public override object? ExecuteScalar()
     {
         ValidateCommand();
+        using var connectionScope = Services.SqlConnectionScope.Begin(Connection);   // issue #923: CHANGES() is per connection
 
         try
         {
@@ -266,6 +269,7 @@ public sealed class SharpCoreDBCommand : DbCommand
     public override async Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken)
     {
         ValidateCommand();
+        using var connectionScope = Services.SqlConnectionScope.Begin(Connection);   // issue #923: CHANGES() is per connection
 
         try
         {
@@ -300,6 +304,7 @@ public sealed class SharpCoreDBCommand : DbCommand
     public override async Task<object?> ExecuteScalarAsync(CancellationToken cancellationToken)
     {
         ValidateCommand();
+        using var connectionScope = Services.SqlConnectionScope.Begin(Connection);   // issue #923: CHANGES() is per connection
 
         try
         {
@@ -336,6 +341,7 @@ public sealed class SharpCoreDBCommand : DbCommand
     protected override async Task<DbDataReader> ExecuteDbDataReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken)
     {
         ValidateCommand();
+        using var connectionScope = Services.SqlConnectionScope.Begin(Connection);   // issue #923: CHANGES() is per connection
 
         try
         {
