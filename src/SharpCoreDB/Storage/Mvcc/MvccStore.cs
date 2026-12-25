@@ -48,6 +48,10 @@ public sealed class MvccStore : IMvccStore
     private const byte CheckpointVersionRecord = 3;
     private const byte CheckpointCommitRecord = 4;
 
+    // Phase 2b-2, slice 5: a durable DROP TABLE — the table name at its commit LSN. Recovery removes the table's chains
+    // so a reopen of the log never resurrects rows a dropped table left behind.
+    private const byte DropTableRecord = 5;
+
     private readonly string _logPath;
     private readonly ReaderWriterLockSlim _stateLock = new(LockRecursionPolicy.NoRecursion);
     private readonly Lock _logLock = new();
@@ -511,6 +515,115 @@ public sealed class MvccStore : IMvccStore
     }
 
     /// <summary>
+    /// Drops a table's rows, durably: a drop record — the table name at the next commit LSN — reaches the log and the
+    /// disk before the table's version chains and row claims are removed, so a reopen of the log never resurrects the
+    /// rows. DDL is exclusive (design §5 decision 4): the drop is refused while a transaction or a snapshot is open.
+    /// The log keeps the table's older records until the next checkpoint, which no longer writes them.
+    /// </summary>
+    /// <param name="table">The table to drop.</param>
+    /// <returns>The commit LSN the drop was written at.</returns>
+    /// <exception cref="InvalidOperationException">A transaction or a snapshot lease is still open.</exception>
+    public long DropTable(string table)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(table);
+
+        lock (_logLock)
+        {
+            _stateLock.EnterWriteLock();
+            try
+            {
+                if (_open.Count > 0 || _snapshots.Count > 0)
+                {
+                    throw new InvalidOperationException(
+                        "DROP TABLE on the MVCC store needs no open transaction or snapshot (DDL is exclusive).");
+                }
+
+                var dropLsn = _nextCommitLsn;
+                var record = EncodeDropTable(table, dropLsn);
+                var before = _log.Length;
+                try
+                {
+                    _log.Write(record, 0, record.Length);
+                    _log.Flush(flushToDisk: true);
+                }
+                catch
+                {
+                    // A failed append must not leave a partial record in front of later ones.
+                    try
+                    {
+                        _log.SetLength(before);
+                        _log.Seek(0, SeekOrigin.End);
+                    }
+                    catch (IOException)
+                    {
+                        // the original failure is the one to report
+                    }
+
+                    throw;
+                }
+
+                RemoveTableRowsLocked(table);
+                _lastCommitLsn = dropLsn;
+                _nextCommitLsn = dropLsn + 1;
+                return dropLsn;
+            }
+            finally
+            {
+                _stateLock.ExitWriteLock();
+            }
+        }
+    }
+
+    /// <summary>Removes a table's version chains and row claims (the in-memory half of a drop).</summary>
+    private void RemoveTableRowsLocked(string table)
+    {
+        List<(string Table, string Key)>? chains = null;
+        foreach (var row in _chains.Keys)
+        {
+            if (row.Table == table)
+            {
+                (chains ??= []).Add(row);
+            }
+        }
+
+        if (chains is not null)
+        {
+            foreach (var row in chains)
+            {
+                _versionCount -= _chains[row].Count;
+                _chains.Remove(row);
+            }
+        }
+
+        List<(string Table, string Key)>? owners = null;
+        foreach (var row in _rowOwners.Keys)
+        {
+            if (row.Table == table)
+            {
+                (owners ??= []).Add(row);
+            }
+        }
+
+        if (owners is not null)
+        {
+            foreach (var row in owners)
+            {
+                _rowOwners.Remove(row);
+            }
+        }
+    }
+
+    private static byte[] EncodeDropTable(string table, long commitLsn)
+    {
+        var payload = new List<byte> { DropTableRecord };
+        AppendInt64(payload, commitLsn);
+        AppendBytes(payload, Encoding.UTF8.GetBytes(table));
+        var buffer = new List<byte>();
+        AppendRecord(buffer, payload);
+        return [.. buffer];
+    }
+
+    /// <summary>
     /// Compacts the log to the store's state. With no snapshot open it keeps the live rows only (superseded versions
     /// and tombstones dropped) and re-stamps them at the checkpoint LSN, as it always did. With snapshots open (an
     /// open transaction or a snapshot lease — phase 2b-1) it keeps, per row, the version the oldest active snapshot
@@ -933,6 +1046,28 @@ public sealed class MvccStore : IMvccStore
             }
 
             _lastCommitLsn = Math.Max(_lastCommitLsn, checkpointLsn);
+            return true;
+        }
+
+        if (payload[0] == DropTableRecord)
+        {
+            int dropOffset = 1;
+            if (!TryReadInt64(payload, ref dropOffset, out var dropLsn) ||
+                !TryReadBytes(payload, ref dropOffset, out var droppedBytes))
+            {
+                return false;
+            }
+
+            // The drop removes the table's chains built so far, and any not-yet-committed write to it (a drop is only
+            // written with no open transaction, so that is defensive).
+            var dropped = Encoding.UTF8.GetString(droppedBytes);
+            foreach (var writes in pending.Values)
+            {
+                writes.RemoveAll(write => write.Table == dropped);
+            }
+
+            RemoveTableRowsLocked(dropped);
+            _lastCommitLsn = Math.Max(_lastCommitLsn, dropLsn);
             return true;
         }
 

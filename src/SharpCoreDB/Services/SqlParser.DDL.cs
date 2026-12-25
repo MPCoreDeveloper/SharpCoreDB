@@ -1110,10 +1110,16 @@ public partial class SqlParser
         var table = this.tables[tableName];
         if (table is SharpCoreDB.Storage.Mvcc.MvccTable)
         {
-            throw new NotSupportedException(
-                $"DROP TABLE '{tableName}' on a multi-writer table arrives with a later phase: its rows live in the " +
-                "database's MVCC log, and removing them needs a durable drop record there (removing only the catalog " +
-                "entry would let a new table of the same name read the old rows).");
+            // Requirement R-CW: a multi-writer table's rows live in the database's MVCC store — the drop writes a
+            // durable drop record there (refused while a transaction or a snapshot is open: DDL is exclusive), so a
+            // later table of the same name never reads the dropped rows.
+            if (this.Database is not SharpCoreDB.Interfaces.IMultiWriterDatabase { ConcurrencyMode: SharpCoreDB.ConcurrencyMode.MultiWriter } multiWriter)
+            {
+                throw new InvalidOperationException(
+                    $"DROP TABLE '{tableName}': the multi-writer store is not reachable from this parser (no database attached).");
+            }
+
+            multiWriter.MvccStore.DropTable(tableName);
         }
 
         var dataFile = table.DataFile;

@@ -202,7 +202,7 @@ public sealed class MvccDatabaseTests : IDisposable
     }
 
     [Fact]
-    public void CreateTable_LeavesNoRecordFile_AndDropIsRefused()
+    public void CreateTable_LeavesNoRecordFile_AndDropRemovesTheRows()
     {
         using var db = Open();
         db.ExecuteSQL("CREATE TABLE items (id INTEGER PRIMARY KEY, v TEXT)");
@@ -211,12 +211,29 @@ public sealed class MvccDatabaseTests : IDisposable
         Assert.False(File.Exists(Path.Combine(_dbPath, "items.dat")));
         Assert.True(File.Exists(Path.Combine(_dbPath, Database.MvccLogFileName)));
 
-        // Removing only the catalog entry would let a new table of the same name read the old rows, so the drop is
-        // refused until the store has a durable drop record.
-        var error = Assert.Throws<NotSupportedException>(() => db.ExecuteSQL("DROP TABLE items"));
-        Assert.Contains("multi-writer", error.Message);
+        // The drop writes a durable drop record to the store and removes the rows: a new table of the same name — in
+        // this session or after a reopen — never reads the dropped rows.
+        db.ExecuteSQL("DROP TABLE items");
+        db.ExecuteSQL("CREATE TABLE items (id INTEGER PRIMARY KEY, v TEXT)");
+        Assert.Empty(db.ExecuteQuery("SELECT v FROM items"));
+    }
 
-        Assert.Equal("a", Assert.Single(db.ExecuteQuery("SELECT v FROM items"))["v"]);
+    [Fact]
+    public void ADroppedMultiWriterTable_DoesNotComeBackAfterAReopen()
+    {
+        using (var db = Open())
+        {
+            db.ExecuteSQL("CREATE TABLE items (id INTEGER PRIMARY KEY, v TEXT)");
+            db.ExecuteSQL("INSERT INTO items (id, v) VALUES (1, 'a')");
+            db.ExecuteSQL("DROP TABLE items");
+        }
+
+        using var reopened = Open();
+        reopened.ExecuteSQL("CREATE TABLE items (id INTEGER PRIMARY KEY, v TEXT)");
+        Assert.Empty(reopened.ExecuteQuery("SELECT v FROM items"));
+
+        reopened.ExecuteSQL("INSERT INTO items (id, v) VALUES (2, 'b')");
+        Assert.Equal("b", Assert.Single(reopened.ExecuteQuery("SELECT v FROM items"))["v"]);
     }
 
     [Fact]

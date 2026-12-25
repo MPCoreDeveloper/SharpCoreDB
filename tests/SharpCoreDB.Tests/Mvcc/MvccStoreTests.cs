@@ -640,4 +640,54 @@ public sealed class MvccStoreTests : IDisposable
         Assert.Equal("through-di", ReadAtLatest(store, "jobs", "1"));
         Assert.Same(store, provider.GetRequiredService<IMvccStore>()); // one store per container
     }
+
+    [Fact]
+    public void DropTable_RemovesTheRowsDurably_AndAReopenNeverResurrectsThem()
+    {
+        using (var store = new MvccStore(_logPath))
+        {
+            using (var seed = store.Begin())
+            {
+                seed.Write("jobs", "1", Utf8("a"));
+                seed.Write("jobs", "2", Utf8("b"));
+                seed.Write("other", "1", Utf8("kept"));
+                seed.Commit();
+            }
+
+            var dropLsn = store.DropTable("jobs");
+            Assert.True(dropLsn > 0);
+            Assert.Equal("kept", ReadAtLatest(store, "other", "1"));
+
+            using var reader = store.Begin();
+            Assert.Null(reader.Read("jobs", "1"));
+            reader.Rollback();
+        }
+
+        using var reopened = new MvccStore(_logPath);
+        using var afterReopen = reopened.Begin();
+        Assert.Null(afterReopen.Read("jobs", "1"));
+        Assert.Null(afterReopen.Read("jobs", "2"));
+        Assert.Equal("kept", Text(afterReopen.Read("other", "1")));
+
+        // The name is free again: a new row of the same table is exactly what was written.
+        afterReopen.Write("jobs", "1", Utf8("fresh"));
+        afterReopen.Commit();
+        Assert.Equal("fresh", ReadAtLatest(reopened, "jobs", "1"));
+    }
+
+    [Fact]
+    public void DropTable_WithAnOpenTransactionOrLease_IsRefused()
+    {
+        using var store = new MvccStore(_logPath);
+        var transaction = store.Begin();
+        Assert.Throws<InvalidOperationException>(() => store.DropTable("jobs"));
+        transaction.Rollback();
+
+        var lease = store.AcquireSnapshot();
+        Assert.Throws<InvalidOperationException>(() => store.DropTable("jobs"));
+        lease.Dispose();
+
+        // With nothing open the drop is accepted (and an unknown table is simply empty afterwards).
+        Assert.True(store.DropTable("jobs") > 0);
+    }
 }

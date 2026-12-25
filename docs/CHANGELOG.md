@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **MVCC phase 2b-2, slice 5: durable `DROP TABLE` on the store and the reopen round-trip matrix on the multi-writer
+  layout (requirement R-CW, issue #917).** `IMvccStore.DropTable(table)` writes a drop record (log payload type 5:
+  commit LSN + table name) and flushes it to disk before the table's version chains and row claims are removed, so a
+  reopen of the log never resurrects the rows; the drop is refused while a transaction or a snapshot lease is open (DDL
+  is exclusive), and recovery replays the record (chains built so far + any pending write to the table go). `DROP TABLE`
+  in the DDL path drops an `MvccTable`'s rows through the database's `IMultiWriterDatabase.MvccStore` instead of
+  refusing — a new table of the same name starts empty, in the same session and after a reopen.
+  `ReopenRoundTripMatrixTests` gains the variant `directory-mvcc-multi-writer` (the same empty ↔ non-empty scenario the
+  four single-writer variants run, over the store's log + the schema descriptor). Pinned by `MvccStoreTests`
+  (`DropTable_RemovesTheRowsDurably_AndAReopenNeverResurrectsThem`, `DropTable_WithAnOpenTransactionOrLease_IsRefused`),
+  `MvccDatabaseTests` (`CreateTable_LeavesNoRecordFile_AndDropRemovesTheRows`,
+  `ADroppedMultiWriterTable_DoesNotComeBackAfterAReopen`) and the matrix — 49 MVCC tests, 6 matrix tests, all green.
 - **MVCC phase 3, slice 4 — R6: `SELECT … FOR UPDATE [NOWAIT | SKIP LOCKED]` locks rows, not the database, on a
   multi-writer database (requirement R-CW, issue #917).** The rows a locking statement selected are claimed for the
   session in the hosted database's `RowLockRegistry` (`DatabaseInstance.RowLocks`): `SKIP LOCKED` leaves the rows

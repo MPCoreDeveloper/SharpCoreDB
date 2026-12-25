@@ -48,4 +48,14 @@ public interface IMvccStore : IDisposable
     /// <summary>Compacts the log to the live state, keeping what an open snapshot reads (design §4).</summary>
     /// <returns>The commit LSN the checkpoint was written at — the new watermark.</returns>
     long Checkpoint();
+
+    /// <summary>
+    /// Drops a table's rows, durably: a drop record — the table name at the next commit LSN — reaches the log and the
+    /// disk before the table's version chains and row claims are removed, so a reopen of the log never resurrects the
+    /// rows. DDL is exclusive (design §5 decision 4): the drop is refused while a transaction or a snapshot is open.
+    /// </summary>
+    /// <param name="table">The table to drop.</param>
+    /// <returns>The commit LSN the drop was written at.</returns>
+    /// <exception cref="InvalidOperationException">A transaction or a snapshot lease is still open.</exception>
+    long DropTable(string table);
 }

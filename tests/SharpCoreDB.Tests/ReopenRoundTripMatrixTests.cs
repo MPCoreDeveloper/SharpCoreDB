@@ -47,6 +47,9 @@ public sealed class ReopenRoundTripMatrixTests : IDisposable
         { "directory-legacy-variable", new DatabaseConfig { AutoFixedWidthRecords = false } },
         { "singlefile-legacy-json", new DatabaseConfig() },
         { "singlefile-fixedwidth", new DatabaseConfig { FixedWidthRecordLayout = true } },
+        // Requirement R-CW: the same round-trip matrix on a multi-writer database — the MVCC store's log and the
+        // schema descriptor, with the values flipping empty <-> non-empty exactly as the other layouts' records do.
+        { "directory-mvcc-multi-writer", new DatabaseConfig { ConcurrencyMode = ConcurrencyMode.MultiWriter } },
     };
 
     [Theory]
