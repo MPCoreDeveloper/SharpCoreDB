@@ -97,9 +97,9 @@ public partial class Storage
             Add(path);
         }
 
-        foreach (var key in bufferedUniformTombstones.Keys)
+        foreach (var tombstoneSet in bufferedUniformTombstones.Keys)
         {
-            Add(key.Path);
+            Add(tombstoneSet.Path);
         }
 
         return files;
@@ -194,18 +194,24 @@ public partial class Storage
     /// <returns><see langword="true"/> when a committed transaction was replayed — its undo journal is then spent.</returns>
     internal static bool ReplayCommitLog(string commitLogPath, string databaseRoot)
     {
-        using var log = new FileStream(commitLogPath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 65536);
-        if (!CommitLogIsCommitted(log))
+        bool committed;
+        var log = new FileStream(commitLogPath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 65536);
+        try
+        {
+            committed = CommitLogIsCommitted(log);
+            if (committed)
+            {
+                ApplyCommitLog(log, databaseRoot);
+            }
+        }
+        finally
         {
             log.Dispose();
-            TryDeleteCommitLog(commitLogPath);
-            return false;
         }
 
-        ApplyCommitLog(log, databaseRoot);
-        log.Dispose();
+        // Only after the replay: a kill inside it leaves the log, and the next open repeats the (idempotent) replay.
         TryDeleteCommitLog(commitLogPath);
-        return true;
+        return committed;
     }
 
     /// <summary>True when the log at <paramref name="commitLogPath"/> carries the end marker of a committed transaction.</summary>
@@ -254,64 +260,82 @@ public partial class Storage
         log.Position = 0;
         log.ReadExactly(header);
 
-        Span<byte> buffer = stackalloc byte[12];
         FileStream? target = null;
         try
         {
-            while (true)
+            target = ApplyCommitLogRecords(log, databaseRoot, target);
+        }
+        catch
+        {
+            CloseCommitLogTarget(target);
+            throw;
+        }
+
+        CloseCommitLogTarget(target);
+    }
+
+    /// <summary>Applies the log's records, one record file at a time; returns the file that is still open.</summary>
+    /// <param name="log">The open, committed log.</param>
+    /// <param name="databaseRoot">The database directory.</param>
+    /// <param name="target">The file open from an earlier call, or <see langword="null"/>.</param>
+    /// <returns>The record file the replay ended on, still open for the caller to flush and close.</returns>
+    private static FileStream? ApplyCommitLogRecords(FileStream log, string databaseRoot, FileStream? target)
+    {
+        Span<byte> buffer = stackalloc byte[12];
+        while (true)
+        {
+            int kind = log.ReadByte();
+            if (kind == CommitFileRecord)
             {
-                int kind = log.ReadByte();
-                if (kind == CommitFileRecord)
-                {
-                    target?.Flush(flushToDisk: true);
-                    target?.Dispose();
-                    target = OpenCommitLogTarget(log, databaseRoot);
-                    continue;
-                }
-
-                if (target is null)
-                {
-                    break;
-                }
-
-                if (kind == CommitAppendRecord || kind == CommitOverwriteRecord)
-                {
-                    log.ReadExactly(buffer);
-                    long offset = BinaryPrimitives.ReadInt64LittleEndian(buffer);
-                    int length = BinaryPrimitives.ReadInt32LittleEndian(buffer[8..]);
-                    if (offset < 0 || length < 0 || length > MaxCommitRecordLength)
-                    {
-                        throw new InvalidDataException(
-                            $"The batch commit log entry at {log.Position} is not readable (offset {offset}, length {length}).");
-                    }
-
-                    byte[] payload = new byte[length];
-                    log.ReadExactly(payload);
-
-                    // Both kinds are the same on-disk shape — [length:4][payload] at the recorded offset: an append lands
-                    // past the old end, an in-place overwrite keeps the stored record's length.
-                    target.Position = offset;
-                    BinaryPrimitives.WriteInt32LittleEndian(buffer, payload.Length);
-                    target.Write(buffer[..4]);
-                    target.Write(payload);
-                }
-                else if (kind == CommitTombstoneRecord)
-                {
-                    log.ReadExactly(buffer[..8]);
-                    WriteTombstoneAt(target, BinaryPrimitives.ReadInt64LittleEndian(buffer));
-                }
-                else
-                {
-                    break;   // the end marker
-                }
+                CloseCommitLogTarget(target);
+                target = OpenCommitLogTarget(log, databaseRoot);
+                continue;
             }
 
-            target?.Flush(flushToDisk: true);
+            if (target is null || kind < CommitAppendRecord || kind > CommitTombstoneRecord)
+            {
+                return target;   // the end marker (or a damaged record): the replay is done
+            }
+
+            if (kind == CommitTombstoneRecord)
+            {
+                log.ReadExactly(buffer[..8]);
+                WriteTombstoneAt(target, BinaryPrimitives.ReadInt64LittleEndian(buffer));
+                continue;
+            }
+
+            log.ReadExactly(buffer);
+            long offset = BinaryPrimitives.ReadInt64LittleEndian(buffer);
+            int length = BinaryPrimitives.ReadInt32LittleEndian(buffer[8..]);
+            if (offset < 0 || length < 0 || length > MaxCommitRecordLength)
+            {
+                throw new InvalidDataException(
+                    $"The batch commit log entry at {log.Position} is not readable (offset {offset}, length {length}).");
+            }
+
+            byte[] payload = new byte[length];
+            log.ReadExactly(payload);
+
+            // Both kinds are the same on-disk shape — [length:4][payload] at the recorded offset: an append lands past
+            // the old end, an in-place overwrite keeps the stored record's length.
+            target.Position = offset;
+            BinaryPrimitives.WriteInt32LittleEndian(buffer, payload.Length);
+            target.Write(buffer[..4]);
+            target.Write(payload);
         }
-        finally
+    }
+
+    /// <summary>Flushes a record file the replay wrote to and closes it; a no-op when there is none.</summary>
+    /// <param name="target">The record file, or <see langword="null"/>.</param>
+    private static void CloseCommitLogTarget(FileStream? target)
+    {
+        if (target is null)
         {
-            target?.Dispose();
+            return;
         }
+
+        target.Flush(flushToDisk: true);
+        target.Dispose();
     }
 
     /// <summary>Opens the record file a <see cref="CommitFileRecord"/> names, under the database directory.</summary>

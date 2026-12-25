@@ -1179,7 +1179,16 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
 
         // The stream writes raw bytes, so the block's checksum is recorded when the stream is closed.
         // Issue #905: the stream takes the same write lock as every other file-stream user.
-        return new BlockStream(_fileStream, offset, length, FileAccess.Write, () => RecordStoredChecksum(blockName), _writeBatchLock);
+        // Issue #930: its writes go through WriteRangeLocked like every other write, so a transaction's undo log covers
+        // them too — a raw stream was the one path that could reach the file behind the log's back.
+        return new BlockStream(
+            _fileStream,
+            offset,
+            length,
+            FileAccess.Write,
+            () => RecordStoredChecksum(blockName),
+            _writeBatchLock,
+            WriteRangeLocked);
     }
 
     /// <summary>
@@ -4059,12 +4068,19 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
 /// </summary>
 internal sealed class BlockStream : Stream
 {
+    /// <summary>Writes a byte range of the database file — the provider's <c>WriteRangeLocked</c>, so a transaction's
+    /// undo log sees this stream's writes as well (issue #930).</summary>
+    /// <param name="position">The file offset to write at.</param>
+    /// <param name="data">The bytes to write.</param>
+    internal delegate void RangeWriter(long position, ReadOnlySpan<byte> data);
+
     private readonly FileStream _baseStream;
     private readonly long _startOffset;
     private readonly long _length;
     private readonly FileAccess _access;
     private readonly Action? _onClosed;
     private readonly Lock? _sync;
+    private readonly RangeWriter? _writeRange;
     private long _position;
     private bool _closed;
 
@@ -4074,7 +4090,8 @@ internal sealed class BlockStream : Stream
         ulong length,
         FileAccess access,
         Action? onClosed = null,
-        Lock? sync = null)
+        Lock? sync = null,
+        RangeWriter? writeRange = null)
     {
         _baseStream = baseStream;
         _startOffset = (long)startOffset;
@@ -4082,6 +4099,7 @@ internal sealed class BlockStream : Stream
         _access = access;
         _onClosed = onClosed;
         _sync = sync;
+        _writeRange = writeRange;
         _position = 0;
     }
 
@@ -4162,17 +4180,32 @@ internal sealed class BlockStream : Stream
         {
             lock (_sync)
             {
-                _baseStream.Position = _startOffset + _position;
-                _baseStream.Write(buffer, offset, count);
+                WriteRange(buffer, offset, count);
             }
         }
         else
         {
-            _baseStream.Position = _startOffset + _position;
-            _baseStream.Write(buffer, offset, count);
+            WriteRange(buffer, offset, count);
         }
 
         _position += count;
+    }
+
+    /// <summary>Writes one range of the stream's bytes, through the transaction's range writer when there is one.</summary>
+    /// <param name="buffer">The caller's buffer.</param>
+    /// <param name="offset">Offset into <paramref name="buffer"/>.</param>
+    /// <param name="count">Bytes to write.</param>
+    private void WriteRange(byte[] buffer, int offset, int count)
+    {
+        long position = _startOffset + _position;
+        if (_writeRange is not null)
+        {
+            _writeRange(position, buffer.AsSpan(offset, count));
+            return;
+        }
+
+        _baseStream.Position = position;
+        _baseStream.Write(buffer, offset, count);
     }
 
     public override void SetLength(long value)

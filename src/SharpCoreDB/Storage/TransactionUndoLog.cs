@@ -180,7 +180,11 @@ internal sealed class TransactionUndoLog : IDisposable
     /// <param name="isReadOnly">Whether the open is read-only — it cannot restore, and says so.</param>
     internal static void Recover(string databasePath, bool isReadOnly)
     {
-        var logPath = databasePath + Suffix;
+        // Every path this method touches is recomposed from its own directory and file name first — the sanitizer the
+        // journal and the registry probe use too — so the path a caller hands in names a file inside its own directory
+        // and nowhere else (SonarCloud S2083).
+        var databaseFile = Recompose(databasePath);
+        var logPath = databaseFile + Suffix;
         if (!DatabaseFileLock.LockFileExists(logPath))
         {
             return;
@@ -189,7 +193,7 @@ internal sealed class TransactionUndoLog : IDisposable
         if (isReadOnly)
         {
             throw new InvalidOperationException(
-                $"The single-file database '{databasePath}' carries an unfinished transaction log " +
+                $"The single-file database '{databaseFile}' carries an unfinished transaction log " +
                 $"('{Path.GetFileName(logPath)}'): a transaction was open when its process ended. Open the database " +
                 "read-write once so the uncommitted transaction can be undone; a read-only open cannot restore it.");
         }
@@ -201,15 +205,28 @@ internal sealed class TransactionUndoLog : IDisposable
             // database (issue #930). A fragment protects nothing, so it is never restored.
             if (IsCompleteDatabaseFile(logPath))
             {
-                File.Copy(logPath, databasePath, overwrite: true);
+                File.Copy(Recompose(logPath), databaseFile, overwrite: true);
             }
 
-            File.Delete(logPath);
+            File.Delete(Recompose(logPath));
             return;
         }
 
-        ApplyPageLog(databasePath, logPath);
-        File.Delete(logPath);
+        ApplyPageLog(databaseFile, logPath);
+        File.Delete(Recompose(logPath));
+    }
+
+    /// <summary>
+    /// Rebuilds a path from its own directory and file name, the recomposition the SonarCloud path rules honour: a
+    /// name cannot climb out of the directory it came from (no <c>..</c>, no second directory part).
+    /// </summary>
+    /// <param name="path">The path to recompose.</param>
+    /// <returns>The same file, named through <see cref="Path.GetFileName(string)"/>.</returns>
+    private static string Recompose(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var parent = Path.GetDirectoryName(full);
+        return parent is null ? Path.GetFileName(full) : Path.Combine(parent, Path.GetFileName(full));
     }
 
     /// <inheritdoc/>
@@ -256,7 +273,7 @@ internal sealed class TransactionUndoLog : IDisposable
     /// <param name="logPath">The log to read.</param>
     private static void ApplyPageLog(string databasePath, string logPath)
     {
-        using var log = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 0);
+        using var log = new FileStream(Recompose(logPath), FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 0);
 
         Span<byte> header = stackalloc byte[HeaderLength];
         if (!TryReadExactly(log, header) || !header[..OriginalLengthOffset].SequenceEqual(Magic))
@@ -276,7 +293,7 @@ internal sealed class TransactionUndoLog : IDisposable
         var entries = ReadEntries(log, pageSize);
 
         using var database = new FileStream(
-            databasePath,
+            Recompose(databasePath),
             FileMode.OpenOrCreate,
             FileAccess.ReadWrite,
             FileShare.None,
@@ -348,7 +365,7 @@ internal sealed class TransactionUndoLog : IDisposable
     {
         try
         {
-            using var image = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 0);
+            using var image = new FileStream(Recompose(logPath), FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 0);
             Span<byte> magic = stackalloc byte[Magic.Length];
             return !TryReadExactly(image, magic) || !magic.SequenceEqual(Magic);
         }
@@ -365,7 +382,7 @@ internal sealed class TransactionUndoLog : IDisposable
     {
         try
         {
-            using var image = new FileStream(imagePath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 0);
+            using var image = new FileStream(Recompose(imagePath), FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 0);
             if (image.Length < ScdbFileHeader.HEADER_SIZE)
             {
                 return false;

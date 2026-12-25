@@ -200,13 +200,16 @@ public sealed class TransactionCrashAtomicityTests : IDisposable
 
         var storage = NewStorage();
         long firstOffset = storage.AppendBytes(dataFile, first);
-        storage.AppendBytes(dataFile, second);
+        long secondOffset = storage.AppendBytes(dataFile, second);
         byte[] committed = File.ReadAllBytes(dataFile);
+        byte[] updated = [9, 9, 9, 9];
 
-        // A transaction: one append and one tombstone, then its commit log is written and the process is killed before
-        // the record file is flushed (issue #930: the commit had no single point, so half of it could land).
+        // A transaction: an append, an in-place overwrite and a tombstone, then its commit log is written and the
+        // process is killed before the record file is flushed (issue #930: the commit had no single point, so half of
+        // it could land).
         storage.BeginTransaction();
         storage.AppendBytes(dataFile, third);
+        Assert.True(storage.OverwriteRecordAtSameLength(dataFile, secondOffset, updated));
         storage.BufferTombstoneForCommit(dataFile, firstOffset);
         storage.WriteCommitLog(commitLog);
 
@@ -223,7 +226,7 @@ public sealed class TransactionCrashAtomicityTests : IDisposable
         var reader = NewStorage();
         var records = reader.ReadAllRecords(dataFile).Select(record => record.Data).ToList();
         Assert.Equal(2, records.Count);
-        Assert.Equal(second, records[0]);
+        Assert.Equal(updated, records[0]);
         Assert.Equal(third, records[1]);
     }
 
@@ -292,5 +295,165 @@ public sealed class TransactionCrashAtomicityTests : IDisposable
 
         Assert.Equal(0L, Scalar(reopened, "SELECT COUNT(*) FROM acc"));
         Assert.False(File.Exists(journalPath));
+    }
+
+    [Fact]
+    public void AnAbandonedTransactionThatGrewTheFile_LeavesTheFileAtItsOldLength()
+    {
+        using (var connection = Open(SingleFilePath))
+        {
+            Exec(connection, "CREATE TABLE big (id INTEGER PRIMARY KEY, payload TEXT)");
+        }
+
+        long lengthBefore = new FileInfo(SingleFilePath).Length;
+
+        using (var connection = Open(SingleFilePath))
+        {
+            var random = new Random(931);
+            Exec(connection, "BEGIN");
+            for (int i = 1; i <= 200; i++)
+            {
+                var payload = Convert.ToHexString(
+                    Enumerable.Range(0, 256).Select(_ => (byte)random.Next(256)).ToArray());
+                Exec(connection, $"INSERT INTO big (id, payload) VALUES ({i}, '{payload}')");
+            }
+
+            // No COMMIT, no ROLLBACK: the process dies with the transaction open.
+        }
+
+        Assert.True(File.Exists(SingleFilePath + ".txn.bak"), "the abandoned transaction left no log");
+
+        using var reopened = Open(SingleFilePath);
+
+        Assert.Equal(0L, Scalar(reopened, "SELECT COUNT(*) FROM big"));
+        Assert.False(File.Exists(SingleFilePath + ".txn.bak"));
+        Assert.Equal(lengthBefore, new FileInfo(SingleFilePath).Length);
+    }
+
+    [Fact]
+    public void TwoWritesToOnePageInATransaction_RestoreTheValueFromBeforeTheTransaction()
+    {
+        using (var connection = Open(SingleFilePath))
+        {
+            Seed(connection);
+        }
+
+        using (var connection = Open(SingleFilePath))
+        {
+            Exec(connection, "BEGIN");
+            Exec(connection, "UPDATE acc SET n = 111 WHERE id = 1");
+            Exec(connection, "UPDATE acc SET n = 222 WHERE id = 1");
+            Exec(connection, "UPDATE acc SET n = 333 WHERE id = 1");
+            // The process dies here: the page was written three times, the log holds the pre-image of the first write.
+        }
+
+        using var reopened = Open(SingleFilePath);
+
+        // 100 — not 111, 222 or 333: a page is logged once per transaction, with what it held before the transaction.
+        Assert.Equal(100L, Scalar(reopened, "SELECT n FROM acc WHERE id = 1"));
+    }
+
+    [Fact]
+    public void RestoringTheSameLogTwice_LeavesTheSameDatabase()
+    {
+        using (var connection = Open(SingleFilePath))
+        {
+            Seed(connection);
+        }
+
+        using (var connection = Open(SingleFilePath))
+        {
+            Exec(connection, "BEGIN");
+            Exec(connection, "UPDATE acc SET n = 0 WHERE id = 1");
+            Exec(connection, "INSERT INTO acc (id, n) VALUES (2, 200)");
+        }
+
+        byte[] log = File.ReadAllBytes(SingleFilePath + ".txn.bak");
+
+        using (var connection = Open(SingleFilePath))
+        {
+            Assert.Equal(1L, Scalar(connection, "SELECT COUNT(*) FROM acc"));
+        }
+
+        // A kill during the restore leaves the log behind, so the next open restores it again: the second pass must be
+        // harmless.
+        File.WriteAllBytes(SingleFilePath + ".txn.bak", log);
+
+        using var reopened = Open(SingleFilePath);
+
+        Assert.Equal(1L, Scalar(reopened, "SELECT COUNT(*) FROM acc"));
+        Assert.Equal(100L, Scalar(reopened, "SELECT n FROM acc WHERE id = 1"));
+        Assert.False(File.Exists(SingleFilePath + ".txn.bak"));
+    }
+
+    [Fact]
+    public void AReadOnlyOpenBesideAnUnfinishedLog_IsRefusedWithTheReason()
+    {
+        using (var connection = Open(SingleFilePath))
+        {
+            Seed(connection);
+        }
+
+        using (var connection = Open(SingleFilePath))
+        {
+            Exec(connection, "BEGIN");
+            Exec(connection, "UPDATE acc SET n = 0 WHERE id = 1");
+        }
+
+        var readOnly = new SharpCoreDBConnection($"Path={SingleFilePath};Password={Password};ReadOnly=true");
+        var error = Assert.ThrowsAny<Exception>(readOnly.Open);
+
+        Assert.Contains("read-only open cannot restore it", error.ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.True(
+            File.Exists(SingleFilePath + ".txn.bak"),
+            "the refused open must leave the log for the read-write open");
+    }
+
+    [Fact]
+    public void ARolledBackTransaction_LeavesNoJournalAndNoCommitLog()
+    {
+        using (var connection = Open(DirectoryPath))
+        {
+            Seed(connection);
+            Exec(connection, "BEGIN");
+            Exec(connection, "UPDATE acc SET n = 0 WHERE id = 1");
+            Exec(connection, "INSERT INTO acc (id, n) VALUES (2, 200)");
+            Exec(connection, "ROLLBACK");
+
+            Assert.False(File.Exists(Path.Combine(DirectoryPath, PersistenceConstants.BatchUndoFileName)));
+            Assert.False(File.Exists(Path.Combine(DirectoryPath, PersistenceConstants.BatchCommitFileName)));
+        }
+
+        using var reopened = Open(DirectoryPath);
+
+        Assert.Equal(1L, Scalar(reopened, "SELECT COUNT(*) FROM acc"));
+        Assert.Equal(100L, Scalar(reopened, "SELECT n FROM acc WHERE id = 1"));
+    }
+
+    [Fact]
+    public void AnUnterminatedCommitLogBesideTheUndoJournal_StillUndoesTheRows()
+    {
+        using (var connection = Open(DirectoryPath))
+        {
+            Seed(connection);
+        }
+
+        // A kill inside the commit log's end marker: the write set exists but the transaction never passed its commit
+        // point, so the journal below must still undo the row.
+        string journalPath = Path.Combine(DirectoryPath, PersistenceConstants.BatchUndoFileName);
+        string commitLogPath = Path.Combine(DirectoryPath, PersistenceConstants.BatchCommitFileName);
+        long rowOffset = FirstRecordOffset(Path.Combine(DirectoryPath, "acc.dat"));
+        File.WriteAllText(journalPath, $"SCDB-BATCH-UNDO-1\nacc.dat|{rowOffset}\n");
+        NewStorage().WriteCommitLog(commitLogPath);
+        using (var commitLog = new FileStream(commitLogPath, FileMode.Open, FileAccess.Write, FileShare.None))
+        {
+            commitLog.SetLength(commitLog.Length - 5);
+        }
+
+        using var reopened = Open(DirectoryPath);
+
+        Assert.Equal(0L, Scalar(reopened, "SELECT COUNT(*) FROM acc"));
+        Assert.False(File.Exists(journalPath));
+        Assert.False(File.Exists(commitLogPath));
     }
 }
