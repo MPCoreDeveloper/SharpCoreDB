@@ -338,6 +338,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`SKIP LOCKED` inside a CTE body skips the rows another session holds (issue #917, the reporter's third pass).**
+  The lift only knew the `IN (SELECT … FOR UPDATE SKIP LOCKED)` shape, so the CTE form a queue sends —
+  `WITH due AS (SELECT id FROM jobs WHERE state = 'p' ORDER BY id LIMIT 2 FOR UPDATE SKIP LOCKED) UPDATE jobs SET
+  state = 'r' FROM due WHERE jobs.id = due.id` — reached the engine with its locking clause dropped and no row claim:
+  the second worker collided with the first one's write (`40001`, *row jobs.1 is being written by open transaction*).
+  `TryFindSkipLockedCte` now finds the CTE whose body carries the clause (its single column, from a column list or
+  the select item) and the body is lifted like the subquery — run as its own locking SELECT, claimed, and replaced by
+  the literal keys it chose (`SELECT 1 AS id UNION ALL SELECT 2 AS id`, or `SELECT NULL AS id` when none is free).
+  Both forms share one implementation (`LiftSkipLockedSelect`), so the bound `LIMIT $1` and the parameter renumbering
+  apply to the CTE form as well. Pinned by
+  `PgWireMvccRowLockTests.SkipLockedInsideACte_SkipsTheRowsTheOtherSessionHolds` (A takes 1,2, B takes 3,4, a third
+  claim takes nothing — B got 40001 before).
 - **A `WITH … UPDATE … RETURNING` answers its rows instead of breaking the connection, and a `SKIP LOCKED` subquery
   with a bound `LIMIT` skips too (issue #917, the reporter's third real-server pass).** `PgWireSql.ReturnsRows` only
   counted a statement that *starts* with INSERT/UPDATE/DELETE, so for

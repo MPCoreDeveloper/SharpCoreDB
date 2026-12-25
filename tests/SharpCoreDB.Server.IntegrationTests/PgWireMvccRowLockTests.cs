@@ -227,6 +227,46 @@ public sealed class PgWireMvccRowLockTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SkipLockedInsideACte_SkipsTheRowsTheOtherSessionHolds()
+    {
+        // Issue #917, the reporter's third pass: the CTE form of the claim —
+        // `WITH due AS (SELECT id … LIMIT 2 FOR UPDATE SKIP LOCKED) UPDATE jobs … FROM due WHERE jobs.id = due.id`.
+        // The CTE body is lifted like the IN subquery: it runs as its own locking SELECT and the CTE becomes the
+        // literal keys it chose, so the second worker takes the next free rows instead of colliding (40001).
+        await _fixture.ExecuteSetupSqlAsync($"INSERT INTO {Table} VALUES (3, 'open')");
+        await _fixture.ExecuteSetupSqlAsync($"INSERT INTO {Table} VALUES (4, 'open')");
+
+        await using var workerOne = await OpenAsync();
+        await using var workerTwo = await OpenAsync();
+        await ExecAsync(workerOne, "BEGIN");
+        await ExecAsync(workerTwo, "BEGIN");
+
+        async Task ClaimAsync(NpgsqlConnection connection, int batch)
+        {
+            await using var command = new NpgsqlCommand(
+                $"WITH due AS (SELECT id FROM {Table} WHERE state = 'open' ORDER BY id LIMIT @n FOR UPDATE SKIP LOCKED) " +
+                $"UPDATE {Table} SET state = 'claimed' FROM due WHERE {Table}.id = due.id",
+                connection);
+            command.Parameters.Add(new NpgsqlParameter("n", batch));
+            await command.ExecuteNonQueryAsync(Token);
+        }
+
+        await ClaimAsync(workerOne, 2);
+        Assert.Equal(new long[] { 1, 2 }, await IdsAsync(workerOne, $"SELECT id FROM {Table} WHERE state = 'claimed' ORDER BY id"));
+
+        await ClaimAsync(workerTwo, 2);   // 40001 before the CTE body was lifted
+        Assert.Equal(new long[] { 3, 4 }, await IdsAsync(workerTwo, $"SELECT id FROM {Table} WHERE state = 'claimed' ORDER BY id"));
+
+        // Nothing is free any more: lifting an empty CTE body names no row, so this claim takes nothing.
+        await ClaimAsync(workerOne, 2);
+        Assert.Equal(new long[] { 1, 2 }, await IdsAsync(workerOne, $"SELECT id FROM {Table} WHERE state = 'claimed' ORDER BY id"));
+
+        await ExecAsync(workerOne, "COMMIT");
+        await ExecAsync(workerTwo, "COMMIT");
+        Assert.Equal(4L, await ScalarAsync(workerOne, $"SELECT COUNT(*) FROM {Table} WHERE state = 'claimed'"));
+    }
+
+    [Fact]
     public async Task ForUpdateNowait_OnARowAnotherSessionHolds_Answers55P03()
     {
         await using var holder = await OpenAsync();

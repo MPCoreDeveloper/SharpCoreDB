@@ -1005,16 +1005,26 @@ public sealed class BinaryProtocolHandler(
     private readonly record struct LiftedStatement(string Sql, Dictionary<string, object?>? Parameters);
 
     /// <summary>
-    /// Lifts a write statement's <c>IN (SELECT … FOR UPDATE SKIP LOCKED)</c> out of the statement and names the rows
-    /// it chose (issue #917, the reporter's follow-up 2). PostgreSQL runs that subquery with the row locks, so the rows
-    /// another session holds are skipped and the statement takes the next free ones; the engine's subquery does not
-    /// skip, so a worker collided with the other session's write (<c>40001</c>) instead of taking the next rows — the
-    /// result was safe (no job was claimed twice) but 60 jobs took 122 to 131 refused attempts on four workers.
+    /// Where a <c>SKIP LOCKED</c> SELECT sits in a statement and what replaces it (issue #917): an
+    /// <c>IN (SELECT …)</c> (replaced from the <c>IN</c> through its closing parenthesis) or the body of a CTE
+    /// (<paramref name="Column"/> named, replaced inside its parentheses).
+    /// </summary>
+    private readonly record struct SkipLockedSpan(int Open, int Close, int ReplaceStart, int ReplaceEnd, string? Column);
+
+    /// <summary>
+    /// Lifts a write statement's <c>IN (SELECT … FOR UPDATE SKIP LOCKED)</c> or a <c>WITH</c> CTE body carrying the
+    /// clause out of the statement and names the rows it chose (issue #917, the reporter's follow-up 2 and third
+    /// pass). PostgreSQL runs that SELECT with the row locks, so the rows another session holds are skipped and the
+    /// statement takes the next free ones; the engine's subquery does not skip, so a worker collided with the other
+    /// session's write (<c>40001</c>) instead of taking the next rows — the result was safe (no job was claimed
+    /// twice) but 60 jobs took 122 to 131 refused attempts on four workers.
     /// <para>
-    /// The subquery is run here, as its own locking SELECT — which claims the rows it returns and skips the ones
-    /// another session holds — and the statement then names them (<c>id IN (1, 2)</c>, or <c>id IN (NULL)</c> when
-    /// none is free). Only that shape is lifted: a subquery with parameters (the placeholders would shift), more than
-    /// one column, a <c>NOT IN</c>, or a locking clause somewhere else in the statement keeps today's behaviour.
+    /// The SELECT is run here, as its own locking SELECT — which claims the rows it returns and skips the ones another
+    /// session holds — and the statement then names them: <c>id IN (1, 2)</c> (or <c>IN (NULL)</c> when none is free)
+    /// for the subquery, and a CTE body of literal rows (<c>SELECT 1 AS id UNION ALL SELECT 2 AS id</c>) for the CTE
+    /// form the reporter's queue sends. Only those shapes are lifted: a SELECT of more than one column, a
+    /// <c>NOT IN</c>, a recursive CTE, a CTE body that is not a plain single-column SELECT, or a locking clause
+    /// somewhere else in the statement keeps today's behaviour.
     /// </para>
     /// </summary>
     /// <param name="session">The session running the statement.</param>
@@ -1034,21 +1044,54 @@ public sealed class BinaryProtocolHandler(
         Dictionary<string, object?>? parameters,
         CancellationToken cancellationToken)
     {
-        if (!session.DatabaseInstance.IsMultiWriter || !TryFindSkipLockedSubquery(clientSql, out var inStart, out var open, out var close))
+        if (!session.DatabaseInstance.IsMultiWriter)
         {
             return new LiftedStatement(rewrittenSql, parameters);
         }
 
-        // Issue #917, the reporter's third pass: the subquery's LIMIT is usually a parameter (`LIMIT $1`), and that
-        // form was left alone so the workers collided (40001). The subquery is run here with its *own* parameters —
-        // the placeholders inside it keep their text order, so they are '0'..'k-1' of its own statement — and the ones
+        if (TryFindSkipLockedSubquery(clientSql, out var inStart, out var open, out var close))
+        {
+            return LiftSkipLockedSelect(
+                session, transaction, database, clientSql, rewrittenSql, parameters,
+                new SkipLockedSpan(open, close, inStart, close + 1, Column: null), cancellationToken);
+        }
+
+        return TryFindSkipLockedCte(clientSql, out var bodyOpen, out var bodyClose, out var column)
+            ? LiftSkipLockedSelect(
+                session, transaction, database, clientSql, rewrittenSql, parameters,
+                new SkipLockedSpan(bodyOpen, bodyClose, bodyOpen + 1, bodyClose, column), cancellationToken)
+            : new LiftedStatement(rewrittenSql, parameters);
+    }
+
+    /// <summary>
+    /// Runs the <c>SKIP LOCKED</c> SELECT of a statement — the <c>IN (SELECT …)</c> or the CTE body — with the
+    /// parameters of its own placeholders, claims what it returns, and hands the chosen keys back to the statement in
+    /// place of the SELECT: <c>IN (1, 2)</c> for the subquery form, literal rows of the CTE's column for the CTE form
+    /// (issue #917). The placeholders the SELECT carried are gone from the lifted statement, so the rest are
+    /// renumbered for the engine.
+    /// </summary>
+    private LiftedStatement LiftSkipLockedSelect(
+        ClientSession session,
+        PgWireTransaction transaction,
+        SharpCoreDB.Interfaces.IDatabase database,
+        string clientSql,
+        string rewrittenSql,
+        Dictionary<string, object?>? parameters,
+        SkipLockedSpan span,
+        CancellationToken cancellationToken)
+    {
+        var unchanged = new LiftedStatement(rewrittenSql, parameters);
+
+        // Issue #917, the reporter's third pass: the SELECT's LIMIT is usually a parameter (`LIMIT $1`), and that
+        // form was left alone so the workers collided (40001). It is run here with its *own* parameters — the
+        // placeholders inside it keep their text order, so they are '0'..'k-1' of its own statement — and the ones
         // the outer statement keeps are renumbered to follow.
-        var inner = clientSql[(open + 1)..close];
+        var inner = clientSql[(span.Open + 1)..span.Close];
         var placeholders = PgWireSql.PlaceholderOffsets(clientSql);
         List<int> innerOrdinals = [];
         for (var i = 0; i < placeholders.Count; i++)
         {
-            if (placeholders[i] > open && placeholders[i] < close)
+            if (placeholders[i] > span.Open && placeholders[i] < span.Close)
             {
                 innerOrdinals.Add(i);
             }
@@ -1056,7 +1099,7 @@ public sealed class BinaryProtocolHandler(
 
         if (innerOrdinals.Count > 0 && parameters is null)
         {
-            return new LiftedStatement(rewrittenSql, parameters);   // nothing bound to resolve them with
+            return unchanged;   // nothing bound to resolve them with
         }
 
         Dictionary<string, object?>? innerParameters = null;
@@ -1067,7 +1110,7 @@ public sealed class BinaryProtocolHandler(
             {
                 if (!parameters!.TryGetValue(innerOrdinals[k].ToString(CultureInfo.InvariantCulture), out var bound))
                 {
-                    return new LiftedStatement(rewrittenSql, parameters);   // a placeholder with no parameter: leave it
+                    return unchanged;   // a placeholder with no parameter: leave the statement alone
                 }
 
                 innerParameters[k.ToString(CultureInfo.InvariantCulture)] = bound;
@@ -1089,15 +1132,29 @@ public sealed class BinaryProtocolHandler(
         {
             if (row.Count != 1 || LiteralOf(row.Values.First()) is not { } literal)
             {
-                return new LiftedStatement(rewrittenSql, parameters);   // not a single-column subquery of literal values: leave the statement alone
+                return unchanged;   // not a single-column SELECT of literal values: leave the statement alone
             }
 
             literals.Add(literal);
         }
 
-        var lifted = literals.Count == 0
-            ? clientSql[..inStart] + "IN (NULL)" + clientSql[(close + 1)..]   // no free row: the IN matches nothing
-            : clientSql[..open] + "(" + string.Join(", ", literals) + ")" + clientSql[(close + 1)..];
+        string lifted;
+        if (span.Column is { } column)
+        {
+            var body = literals.Count == 0
+                ? $"SELECT NULL AS {column}"   // no free row: a NULL key matches nothing
+                : string.Join(" UNION ALL ", literals.Select(literal => $"SELECT {literal} AS {column}"));
+            lifted = clientSql[..span.ReplaceStart] + body + clientSql[span.ReplaceEnd..];
+        }
+        else
+        {
+            // The IN keeps its keyword for the literal list; the empty case replaces `IN (…)` whole, since `IN (NULL)`
+            // matches nothing.
+            lifted = literals.Count == 0
+                ? clientSql[..span.ReplaceStart] + "IN (NULL)" + clientSql[span.ReplaceEnd..]
+                : clientSql[..span.Open] + "(" + string.Join(", ", literals) + ")" + clientSql[span.ReplaceEnd..];
+        }
+
         return new LiftedStatement(PgWireSql.RewriteWithOutcome(lifted, out _), RenumberParameters(placeholders, innerOrdinals, parameters));
     }
 
@@ -1204,6 +1261,206 @@ public sealed class BinaryProtocolHandler(
 
         return false;
     }
+
+    /// <summary>
+    /// Finds a CTE whose body carries a <c>SKIP LOCKED</c> locking clause — <c>WITH due AS (SELECT id FROM jobs …
+    /// FOR UPDATE SKIP LOCKED) UPDATE … FROM due</c> (issue #917, the reporter's third pass) — and the one column it
+    /// yields. Answers <see langword="false"/> for a recursive CTE, a body that is not a plain single-column
+    /// <c>SELECT</c>, or a <c>WITH</c> whose CTEs carry no locking clause.
+    /// </summary>
+    /// <param name="sql">The statement as the client wrote it.</param>
+    /// <param name="open">The offset of the parenthesis that opens the CTE's query.</param>
+    /// <param name="close">The offset of the parenthesis that closes it.</param>
+    /// <param name="column">The CTE's column, as its column list or its single select item names it.</param>
+    /// <returns><see langword="true"/> when such a CTE was found.</returns>
+    private static bool TryFindSkipLockedCte(string sql, out int open, out int close, out string column)
+    {
+        open = -1;
+        close = -1;
+        column = string.Empty;
+
+        var tokens = PgWireSql.Significant(sql);
+        if (tokens.Count < 4 || !tokens[0].Is(sql, "WITH") || tokens[1].Is(sql, "RECURSIVE"))
+        {
+            return false;
+        }
+
+        var i = 1;
+        while (i < tokens.Count)
+        {
+            if (tokens[i].Kind is not (PgTokenKind.Word or PgTokenKind.QuotedName))
+            {
+                return false;
+            }
+
+            i++;
+
+            // An explicit column list: WITH due(id) AS (…).
+            List<string>? cteColumns = null;
+            if (i < tokens.Count && IsSymbolChar(sql, tokens[i], '('))
+            {
+                cteColumns = [];
+                i++;
+                while (i < tokens.Count && !IsSymbolChar(sql, tokens[i], ')'))
+                {
+                    if (tokens[i].Kind is PgTokenKind.Word or PgTokenKind.QuotedName)
+                    {
+                        cteColumns.Add(tokens[i].Text(sql));
+                    }
+
+                    i++;
+                }
+
+                if (i >= tokens.Count)
+                {
+                    return false;
+                }
+
+                i++;
+            }
+
+            if (i >= tokens.Count || !tokens[i].Is(sql, "AS"))
+            {
+                return false;
+            }
+
+            i++;
+            if (i < tokens.Count && tokens[i].Is(sql, "NOT"))
+            {
+                i++;
+            }
+
+            if (i < tokens.Count && tokens[i].Is(sql, "MATERIALIZED"))
+            {
+                i++;
+            }
+
+            if (i >= tokens.Count || !IsSymbolChar(sql, tokens[i], '('))
+            {
+                return false;
+            }
+
+            var end = MatchingParenthesis(sql, tokens, i);
+            if (end < 0)
+            {
+                return false;
+            }
+
+            var body = sql[(tokens[i].Start + 1)..tokens[end].Start];
+            PgWireSql.RewriteWithOutcome(body, out var bodyRewrite);
+            if (PgWireSql.IsSkipLocked(bodyRewrite))
+            {
+                if (SingleColumnName(body, cteColumns) is not { } name)
+                {
+                    return false;
+                }
+
+                open = tokens[i].Start;
+                close = tokens[end].Start;
+                column = name;
+                return true;
+            }
+
+            i = end + 1;
+            if (i < tokens.Count && IsSymbolChar(sql, tokens[i], ','))
+            {
+                i++;
+                continue;
+            }
+
+            return false;   // the statement's own command starts here: none of its CTEs locks rows
+        }
+
+        return false;
+    }
+
+    /// <summary>The token index of the parenthesis that closes the one at <paramref name="openIndex"/>, or -1.</summary>
+    private static int MatchingParenthesis(string sql, List<PgToken> tokens, int openIndex)
+    {
+        var depth = 0;
+        for (var j = openIndex; j < tokens.Count; j++)
+        {
+            if (IsSymbolChar(sql, tokens[j], '('))
+            {
+                depth++;
+            }
+            else if (IsSymbolChar(sql, tokens[j], ')'))
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    return j;
+                }
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// The one column a CTE body yields: its column list's single name, or the name of its single select item — the
+    /// last word of <c>id</c>, <c>j.id</c> or <c>id AS key</c>. <see langword="null"/> when the body yields several
+    /// columns or none can be named.
+    /// </summary>
+    private static string? SingleColumnName(string body, List<string>? cteColumns)
+    {
+        if (cteColumns is { Count: 1 })
+        {
+            return cteColumns[0];
+        }
+
+        if (cteColumns is { Count: > 1 })
+        {
+            return null;
+        }
+
+        var tokens = PgWireSql.Significant(body);
+        if (tokens.Count == 0 || !tokens[0].Is(body, "SELECT"))
+        {
+            return null;
+        }
+
+        List<PgToken> item = [];
+        var depth = 0;
+        for (var i = 1; i < tokens.Count; i++)
+        {
+            var token = tokens[i];
+            if (token.Kind == PgTokenKind.Symbol)
+            {
+                if (body[token.Start] == '(')
+                {
+                    depth++;
+                }
+                else if (body[token.Start] == ')')
+                {
+                    depth--;
+                }
+                else if (depth == 0 && body[token.Start] == ',')
+                {
+                    return null;   // more than one select item
+                }
+            }
+
+            if (depth == 0 && token.Is(body, "FROM"))
+            {
+                break;
+            }
+
+            item.Add(token);
+        }
+
+        if (item.Count == 0)
+        {
+            return null;
+        }
+
+        var last = item[^1];
+        return last.Kind is PgTokenKind.Word or PgTokenKind.QuotedName ? last.Text(body) : null;
+    }
+
+    /// <summary>Whether a token is the single-character symbol <paramref name="symbol"/>.</summary>
+    private static bool IsSymbolChar(string sql, PgToken token, char symbol) =>
+        token.Kind == PgTokenKind.Symbol && token.Length > 0 && sql[token.Start] == symbol;
 
     /// <summary>The SQL literal of a value the lifted subquery named, or <see langword="null"/> when it is not one.</summary>
     private static string? LiteralOf(object? value) => value switch
