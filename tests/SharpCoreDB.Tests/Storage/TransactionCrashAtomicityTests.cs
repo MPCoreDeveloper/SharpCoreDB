@@ -184,6 +184,32 @@ public sealed class TransactionCrashAtomicityTests : IDisposable
     }
 
     [Fact]
+    public void BetweenTransactions_TheLogHoldsNothing_AndTheFileIsGoneAfterClose()
+    {
+        using (var connection = Open(SingleFilePath))
+        {
+            Seed(connection);
+            Exec(connection, "BEGIN");
+            Exec(connection, "UPDATE acc SET n = 5 WHERE id = 1");
+
+            // Inside the transaction the log holds the pre-images of the pages the UPDATE moved.
+            Assert.True(new FileInfo(SingleFilePath + ".txn.bak").Length > 28);
+
+            Exec(connection, "COMMIT");
+
+            // The log file is reused, not deleted, so it is still there — with nothing in it to undo.
+            string logPath = SingleFilePath + ".txn.bak";
+            Assert.True(!File.Exists(logPath) || new FileInfo(logPath).Length == 0);
+        }
+
+        // A cleanly closed database leaves no log behind (issue #930: the per-transaction create/delete is gone).
+        Assert.False(File.Exists(SingleFilePath + ".txn.bak"));
+
+        using var reopened = Open(SingleFilePath);
+        Assert.Equal(5L, Scalar(reopened, "SELECT n FROM acc WHERE id = 1"));
+    }
+
+    [Fact]
     public void AOneRowTransaction_LogsOnlyThePagesItChanged()
     {
         var random = new Random(930);
@@ -430,7 +456,7 @@ public sealed class TransactionCrashAtomicityTests : IDisposable
     }
 
     [Fact]
-    public void ARolledBackSingleFileTransaction_LeavesNoLogAndTheOldValue()
+    public void ARolledBackSingleFileTransaction_LeavesNoUndoWorkAndTheOldValue()
     {
         using (var connection = Open(SingleFilePath))
         {
@@ -440,8 +466,14 @@ public sealed class TransactionCrashAtomicityTests : IDisposable
             Exec(connection, "INSERT INTO acc (id, n) VALUES (2, 200)");
             Exec(connection, "ROLLBACK");
 
-            Assert.False(File.Exists(SingleFilePath + ".txn.bak"));
+            // The log file is opened once per handle and reused, so it exists while the database is open — but a rolled
+            // back transaction leaves nothing in it for the next open to undo (issue #930: the file is truncated instead
+            // of deleted, which was the per-transaction cost the reporter's 6 MB measurement paid).
+            string logPath = SingleFilePath + ".txn.bak";
+            Assert.True(!File.Exists(logPath) || new FileInfo(logPath).Length == 0);
         }
+
+        Assert.False(File.Exists(SingleFilePath + ".txn.bak"));
 
         using var reopened = Open(SingleFilePath);
 

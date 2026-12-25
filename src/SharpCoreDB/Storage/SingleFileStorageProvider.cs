@@ -2489,7 +2489,17 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             _fileStream.Flush();
 
             var pageSize = (int)(_header.PageSize > 0 ? _header.PageSize : ScdbFileHeader.DEFAULT_PAGE_SIZE);
-            _undoLog = TransactionUndoLog.Create(_filePath, _fileStream.Length, pageSize);
+
+            // The log file is opened once per database handle and reused: every transaction truncates it to its header
+            // instead of creating a file and deleting it again (the fixed cost the reporter's 6 MB run measured).
+            if (_undoLog is null)
+            {
+                _undoLog = TransactionUndoLog.Open(_filePath, _fileStream.Length, pageSize);
+            }
+            else
+            {
+                _undoLog.Begin(_fileStream.Length, pageSize);
+            }
         }
     }
 
@@ -2517,20 +2527,9 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
     /// </summary>
     internal void DiscardTransactionUndoImage()
     {
-        TransactionUndoLog? log;
-        lock (_transactionLock)
-        {
-            log = _undoLog;
-            _undoLog = null;
-        }
-
-        log?.Dispose();
-
-        var logPath = _filePath + TransactionUndoLog.Suffix;
-        if (DatabaseFileLock.LockFileExists(logPath))
-        {
-            File.Delete(logPath);
-        }
+        // Truncated, not deleted: the file handle is reused by the next transaction (the delete per transaction was the
+        // cost), and a crash after this line finds an empty log, which the open removes without restoring anything.
+        _undoLog?.Clear();
     }
 
     /// <inheritdoc/>
@@ -2574,11 +2573,10 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             _walManager.RollbackTransaction();
             _isInTransaction = false;
 
-            // Capture stops with the transaction; the log itself stays until the rollback has put its restored state
-            // on disk (DiscardTransactionUndoImage), because until then it is the only thing that can undo the pages
-            // the transaction wrote.
-            _undoLog?.Dispose();
-            _undoLog = null;
+            // Capture stops with the transaction; the entries stay until the rollback has put its restored state on disk
+            // (DiscardTransactionUndoImage), because until then they are the only thing that can undo the pages the
+            // transaction wrote.
+            _undoLog?.StopCapture();
         }
     }
 
@@ -2690,8 +2688,31 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 _freeSpaceManager?.Dispose();
                 _walManager?.Dispose();
                 _tableDirectoryManager?.Dispose();
-                _undoLog?.Dispose();   // release the handle; an unfinished transaction's log stays for the next open
+                // The undo log's handle is released here; an empty log (the last transaction committed or rolled back)
+                // is removed too, so a cleanly closed database leaves no log behind. A log that still holds entries is
+                // kept: an open transaction died with this handle and the next open has to undo it.
+                var undoLog = _undoLog;
                 _undoLog = null;
+                if (undoLog is not null)
+                {
+                    var logIsEmpty = undoLog.IsEmpty;
+                    undoLog.Dispose();
+                    if (logIsEmpty)
+                    {
+                        var logPath = _filePath + TransactionUndoLog.Suffix;
+                        if (DatabaseFileLock.LockFileExists(logPath))
+                        {
+                            try
+                            {
+                                File.Delete(logPath);
+                            }
+                            catch (IOException)
+                            {
+                                // Left behind, the empty log is removed by the next open without restoring anything.
+                            }
+                        }
+                    }
+                }
                 _memoryMappedFile?.Dispose();
             }
             finally

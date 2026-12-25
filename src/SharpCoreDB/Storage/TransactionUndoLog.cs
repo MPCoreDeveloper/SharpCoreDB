@@ -56,48 +56,47 @@ internal sealed class TransactionUndoLog : IDisposable
 
     private readonly FileStream _stream;
     private readonly HashSet<long> _capturedPages = [];
-    private readonly int _pageSize;
+    private int _pageSize;
+    private bool _capturing;
     private bool _disposed;
 
-    private TransactionUndoLog(FileStream stream, long originalLength, int pageSize)
+    private TransactionUndoLog(FileStream stream)
     {
         _stream = stream;
-        _pageSize = pageSize;
-        OriginalLength = originalLength;
     }
 
     /// <summary>The database file's length when the transaction began; a restore truncates back to it.</summary>
-    internal long OriginalLength { get; }
+    internal long OriginalLength { get; private set; }
 
     /// <summary>How many pages the transaction changed so far — the log's whole footprint.</summary>
     internal int CapturedPageCount => _capturedPages.Count;
 
+    /// <summary>True when the file holds nothing: the transaction committed or rolled back and left no undo work.</summary>
+    internal bool IsEmpty => _stream.Length == 0;
+
     /// <summary>
-    /// Starts a transaction's undo log: the file is created empty under <see cref="Suffix"/> and its header is handed
-    /// to the OS before the transaction can write anything.
+    /// Opens the undo log for the database and starts the first transaction's log in it (issue #930, follow-up): the
+    /// file is opened <b>once</b> per database handle and reused by every transaction, which is truncated to its header
+    /// at <see cref="Begin"/> and to nothing at <see cref="Clear"/>. A create and a delete per transaction was the
+    /// fixed cost the reporter's 6 MB measurement was paying (file-system and anti-virus work, not data).
     /// </summary>
     /// <param name="databasePath">The database file the transaction belongs to (without suffix).</param>
     /// <param name="originalLength">The database file's length now.</param>
     /// <param name="pageSize">The database's page size.</param>
     /// <returns>The open log.</returns>
-    internal static TransactionUndoLog Create(string databasePath, long originalLength, int pageSize)
+    internal static TransactionUndoLog Open(string databasePath, long originalLength, int pageSize)
     {
         var stream = new FileStream(
             databasePath + Suffix,
-            FileMode.Create,
-            FileAccess.Write,
+            FileMode.OpenOrCreate,
+            FileAccess.ReadWrite,
             FileShare.Read,
             bufferSize: 0);
 
         try
         {
-            var log = new TransactionUndoLog(stream, originalLength, pageSize);
-            Span<byte> header = stackalloc byte[HeaderLength];
-            Magic.CopyTo(header);
-            BinaryPrimitives.WriteInt64LittleEndian(header[OriginalLengthOffset..], originalLength);
-            BinaryPrimitives.WriteInt32LittleEndian(header[PageSizeOffset..], pageSize);
-            stream.Write(header);
-            stream.Flush();   // into the OS page cache: a kill from here on keeps a header that names the file's length
+            var log = new TransactionUndoLog(stream);
+            log.Begin(originalLength, pageSize);
             return log;
         }
         catch
@@ -106,6 +105,57 @@ internal sealed class TransactionUndoLog : IDisposable
             throw;
         }
     }
+
+    /// <summary>
+    /// Starts a transaction's log in the open file: the file is truncated to its header and the header is handed to the
+    /// OS before the transaction can write anything.
+    /// </summary>
+    /// <param name="originalLength">The database file's length now.</param>
+    /// <param name="pageSize">The database's page size.</param>
+    internal void Begin(long originalLength, int pageSize)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        OriginalLength = originalLength;
+        _pageSize = pageSize;
+        _capturedPages.Clear();
+
+        _stream.SetLength(0);
+        Span<byte> header = stackalloc byte[HeaderLength];
+        Magic.CopyTo(header);
+        BinaryPrimitives.WriteInt64LittleEndian(header[OriginalLengthOffset..], originalLength);
+        BinaryPrimitives.WriteInt32LittleEndian(header[PageSizeOffset..], pageSize);
+        _stream.Write(header);
+        _stream.Flush();   // into the OS page cache: a kill from here on keeps a header that names the file's length
+        _capturing = true;
+    }
+
+    /// <summary>
+    /// Ends the transaction's log: the transaction committed (its data is flushed) or was fully rolled back (the file
+    /// matches the restored state), so nothing in the log is undo work any more — it is truncated to nothing and kept
+    /// open for the next transaction. A kill before this line leaves the entries, and the next open restores them.
+    /// </summary>
+    internal void Clear()
+    {
+        _capturing = false;
+        _capturedPages.Clear();
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            _stream.SetLength(0);
+        }
+        catch (IOException)
+        {
+            // A handle that is already gone leaves the entries on disk: the next open restores them, never loses data.
+        }
+    }
+
+    /// <summary>Stops logging the pre-images — the transaction rolled back; the entries stay until <see cref="Clear"/>.</summary>
+    internal void StopCapture() => _capturing = false;
 
     /// <summary>
     /// Records the pre-image of every page <paramref name="incoming"/> changes, for a write of
@@ -122,7 +172,7 @@ internal sealed class TransactionUndoLog : IDisposable
     /// <param name="incoming">The bytes about to be written.</param>
     internal void CaptureRange(SafeFileHandle handle, long fileLength, long position, ReadOnlySpan<byte> incoming)
     {
-        if (incoming.Length == 0 || _disposed)
+        if (incoming.Length == 0 || !_capturing || _disposed)
         {
             return;
         }
@@ -194,6 +244,19 @@ internal sealed class TransactionUndoLog : IDisposable
         var logPath = databaseFile + Suffix;
         if (!DatabaseFileLock.LockFileExists(logPath))
         {
+            return;
+        }
+
+        if (IsEmptyLog(logPath))
+        {
+            // The log exists but holds nothing: the transaction that opened it committed or rolled back (the file is
+            // truncated at that point and reused by the next transaction, so a kill between the truncate and the close
+            // leaves an empty file). Nothing to undo — the file only has to go.
+            if (!isReadOnly)
+            {
+                File.Delete(Recompose(logPath));
+            }
+
             return;
         }
 
@@ -441,6 +504,22 @@ internal sealed class TransactionUndoLog : IDisposable
             using var image = new FileStream(Recompose(logPath), FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 0);
             Span<byte> magic = stackalloc byte[Magic.Length];
             return !TryReadExactly(image, magic) || !magic.SequenceEqual(Magic);
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>True when the log file holds no bytes at all — nothing was captured, nothing can be undone.</summary>
+    /// <param name="logPath">The log beside the database.</param>
+    /// <returns><see langword="true"/> for an empty log.</returns>
+    private static bool IsEmptyLog(string logPath)
+    {
+        try
+        {
+            using var log = new FileStream(Recompose(logPath), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            return log.Length == 0;
         }
         catch (IOException)
         {
