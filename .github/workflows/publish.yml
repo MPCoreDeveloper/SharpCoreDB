@@ -32,6 +32,10 @@ on:
         description: 'Why this manual publish is needed (recorded in the run summary).'
         required: false
         default: 'Manual publish'
+      unlist_version:
+        description: 'Unlist this version of every package of this repository on NuGet.org (e.g. 2.3.20). Empty = a normal publish run.'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -50,8 +54,9 @@ jobs:
     name: Publish to NuGet.org
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    # An automatic run publishes only after a green CI run; a manual dispatch always runs.
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    # An automatic run publishes only after a green CI run; a manual dispatch always runs — except a dispatch that
+    # asks for an unlist, which the `unlist` job below handles instead (never publish and unlist in one run).
+    if: (github.event_name != 'workflow_dispatch' || inputs.unlist_version == '') && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
 
     steps:
     - name: Checkout
@@ -274,4 +279,69 @@ jobs:
           fi
           echo "### Skipped (already on NuGet.org)"
           sed 's/^/- /' /tmp/skipped.txt
+        } >> "$GITHUB_STEP_SUMMARY"
+
+  # Unlisting a version (issue #930's 2.3.20 mitigation): `dotnet nuget delete` on nuget.org only *hides* the version —
+  # it stays restorable for anyone who already references it and can be relisted from the package page — which is
+  # exactly the "consider a warning, or unlisting it" the report asked for. It runs from this file because the
+  # nuget.org policy `SharpCoreDBPolicy` is bound to the workflow file name: the OIDC key exchange is refused from
+  # any other workflow.
+  unlist:
+    name: Unlist a version on NuGet.org
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: github.event_name == 'workflow_dispatch' && inputs.unlist_version != ''
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+
+    - name: Setup .NET 11 (GA)
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+
+    - name: Log in to NuGet.org (trusted publishing)
+      id: nuget-login
+      # Same pinned action as the publish job: this is the step that handles the credentials.
+      uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
+      with:
+        user: ${{ vars.NUGET_USER || 'MPCoreDeveloper' }}
+
+    - name: Unlist every package at this version
+      shell: bash
+      env:
+        NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+        VERSION: ${{ inputs.unlist_version }}
+      run: |
+        set -euo pipefail
+
+        # Every package id this repository packs: the csproj's PackageId, or the project name when it declares none.
+        ids=$(for project in src/*/*.csproj; do
+                grep -oPm1 '(?<=<PackageId>)[^<]+' "$project" || basename "$project" .csproj
+              done | sort -u)
+
+        unlisted=0
+        for id in $ids; do
+          id_lower="$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')"
+          code="$(curl -s -o /tmp/nuget-versions.json -w '%{http_code}' \
+            "https://api.nuget.org/v3-flatcontainer/${id_lower}/index.json")"
+          if [ "$code" != "200" ] || ! grep -qi "\"$VERSION\"" /tmp/nuget-versions.json; then
+            echo "  skip   $id $VERSION (not on NuGet.org)"
+            continue
+          fi
+          echo "  unlist $id $VERSION"
+          dotnet nuget delete "$id" "$VERSION" \
+            --source "$NUGET_SOURCE" \
+            --api-key "$NUGET_API_KEY" \
+            --non-interactive
+          unlisted=$((unlisted + 1))
+        done
+        echo "Unlisted ${unlisted} package(s) at ${VERSION}."
+        {
+          echo "## NuGet unlist (trusted publishing)"
+          echo ""
+          echo "- Version: \`${VERSION}\`"
+          echo "- Trigger: by @${{ github.actor }}"
+          echo "- **${unlisted} package(s) unlisted** — hidden from search and version lists, still restorable, relistable."
         } >> "$GITHUB_STEP_SUMMARY"
