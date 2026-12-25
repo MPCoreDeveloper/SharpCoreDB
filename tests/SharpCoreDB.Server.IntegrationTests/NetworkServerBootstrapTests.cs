@@ -90,6 +90,12 @@ public sealed class NetworkServerBootstrapTests : IAsyncLifetime
             _servedDatabase,
             sp.GetRequiredService<TenantSecurityAuditService>(),
             sp.GetRequiredService<ILogger<DatabaseGrantsRepository>>()));
+        // Issue #916: the row-level policy engine and its catalog repository, as Program.cs registers them.
+        services.AddSingleton(sp => new RowLevelPolicyEngine(sp.GetRequiredService<ILogger<RowLevelPolicyEngine>>()));
+        services.AddSingleton(sp => new RowLevelPolicyRepository(
+            _servedDatabase,
+            sp.GetRequiredService<RowLevelPolicyEngine>(),
+            sp.GetRequiredService<ILogger<RowLevelPolicyRepository>>()));
 
         services.AddSingleton<NetworkServer>();
 

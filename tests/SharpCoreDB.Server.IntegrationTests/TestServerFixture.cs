@@ -45,6 +45,12 @@ public sealed class TestServerFixture : IAsyncLifetime
     /// <summary>Gets tenant security audit store for test assertions.</summary>
     public TenantSecurityAuditStore? TenantSecurityAuditStore { get; private set; }
 
+    /// <summary>Gets the row-level policy engine the binary protocol handler enforces with (issue #916).</summary>
+    public RowLevelPolicyEngine? PolicyEngine { get; private set; }
+
+    /// <summary>Gets the row-level policy repository (the master database's catalog) the SQL surface writes to (issue #916).</summary>
+    public RowLevelPolicyRepository? PolicyRepository { get; private set; }
+
     /// <summary>
     /// Gets the MetricsCollector instance for observability assertions.
     /// </summary>
@@ -168,6 +174,16 @@ public sealed class TestServerFixture : IAsyncLifetime
         // Initialize databases
         await DatabaseRegistry.InitializeAsync(CancellationToken.None);
 
+        // Issue #916: the row-level policy engine and its catalog repository (the master database), wired the way the
+        // server host wires them, so CREATE POLICY / DROP POLICY / ALTER TABLE … ENABLE ROW LEVEL SECURITY work over
+        // the binary protocol the same way.
+        PolicyEngine = new RowLevelPolicyEngine(_serviceProvider.GetRequiredService<ILogger<RowLevelPolicyEngine>>());
+        PolicyRepository = new RowLevelPolicyRepository(
+            DatabaseRegistry.GetDatabase("master")!,
+            PolicyEngine,
+            _serviceProvider.GetRequiredService<ILogger<RowLevelPolicyRepository>>());
+        await PolicyRepository.InitializePolicySchemaAsync(CancellationToken.None);
+
         // Create a test session for convenience
         var session = await SessionManager.CreateSessionAsync(
             "testdb",
@@ -211,7 +227,9 @@ public sealed class TestServerFixture : IAsyncLifetime
             _serviceProvider!.GetRequiredService<TenantAuthorizationPolicyService>(),
             _serviceProvider!.GetRequiredService<PgCatalogService>(),
             _serviceProvider!.GetRequiredService<MetricsCollector>(),
-            _serviceProvider!.GetRequiredService<ILogger<BinaryProtocolHandler>>());
+            _serviceProvider!.GetRequiredService<ILogger<BinaryProtocolHandler>>(),
+            rowLevelPolicyEngine: PolicyEngine,
+            rowLevelPolicyRepository: PolicyRepository);
     }
 
     /// <summary>

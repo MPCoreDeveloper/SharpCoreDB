@@ -35,7 +35,8 @@ public sealed class BinaryProtocolHandler(
     ILogger<BinaryProtocolHandler> logger,
     DatabaseAuthorizationService? databaseAuthorizationService = null,
     RowLevelPolicyEngine? rowLevelPolicyEngine = null,
-    TenantQuotaEnforcementService? tenantQuotaEnforcementService = null) : IAsyncDisposable
+    TenantQuotaEnforcementService? tenantQuotaEnforcementService = null,
+    RowLevelPolicyRepository? rowLevelPolicyRepository = null) : IAsyncDisposable
 {
     private readonly DatabaseRegistry _databaseRegistry = databaseRegistry;
     private readonly SessionManager _sessionManager = sessionManager;
@@ -46,6 +47,7 @@ public sealed class BinaryProtocolHandler(
     private readonly DatabaseAuthorizationService? _databaseAuthorizationService = databaseAuthorizationService;
     private readonly RowLevelPolicyEngine? _rowLevelPolicyEngine = rowLevelPolicyEngine;
     private readonly TenantQuotaEnforcementService? _tenantQuotaEnforcementService = tenantQuotaEnforcementService;
+    private readonly RowLevelPolicyRepository? _rowLevelPolicyRepository = rowLevelPolicyRepository;
     private readonly ILogger<BinaryProtocolHandler> _logger = logger;
 
     // PostgreSQL protocol constants
@@ -844,7 +846,7 @@ public sealed class BinaryProtocolHandler(
             var returning = PgWireSql.ReturnsRows(statement);
             if (IsRowReturningStatement(statement) || returning)
             {
-                if (returning && !await AllowWriteAsync(session, statement, writer, cancellationToken))
+                if (returning && !await AllowWriteAsync(session, transaction, statement, writer, cancellationToken))
                 {
                     return StatementOutcome.Failed;
                 }
@@ -862,7 +864,7 @@ public sealed class BinaryProtocolHandler(
                         result = _rowLevelPolicyEngine.FilterRows(
                             session.DatabaseInstance.Configuration.Name,
                             queryTable,
-                            session.TenantId,
+                            PolicyTenant(session, transaction),
                             result);
                     }
                 }
@@ -894,7 +896,7 @@ public sealed class BinaryProtocolHandler(
                     var writeDecision = _rowLevelPolicyEngine.ValidateWriteStatement(
                         session.DatabaseInstance.Configuration.Name,
                         statement,
-                        session.TenantId);
+                        PolicyTenant(session, transaction));
 
                     if (!writeDecision.IsAllowed)
                     {
@@ -1165,7 +1167,7 @@ public sealed class BinaryProtocolHandler(
             var returning = PgWireSql.ReturnsRows(sql);
             if (IsRowReturningStatement(sql) || returning)
             {
-                if (returning && !await AllowWriteAsync(session, sql, writer, cancellationToken))
+                if (returning && !await AllowWriteAsync(session, transaction, sql, writer, cancellationToken))
                 {
                     return;
                 }
@@ -1173,7 +1175,7 @@ public sealed class BinaryProtocolHandler(
                 // A SELECT Describe already ran is not run again; a write that returns rows is still a write.
                 var write = returning || (locksRows && session.HasActiveTransaction);
                 var result = describedRows
-                    ?? await transaction.RunAsync(connection, write, () => QueryPortal(session, connection.Database, sql, parameters), cancellationToken);
+                    ?? await transaction.RunAsync(connection, write, () => QueryPortal(session, transaction, connection.Database, sql, parameters), cancellationToken);
 
                 // A dropped row-locking clause is said out loud before the rows (issue #912): one notice per statement.
                 await WriteLockingNoticeAsync(rewrite, transaction, writer, cancellationToken);
@@ -1198,7 +1200,7 @@ public sealed class BinaryProtocolHandler(
                     var writeDecision = _rowLevelPolicyEngine.ValidateWriteStatement(
                         session.DatabaseInstance.Configuration.Name,
                         sql,
-                        session.TenantId);
+                        PolicyTenant(session, transaction));
 
                     if (!writeDecision.IsAllowed)
                     {
@@ -1407,7 +1409,7 @@ public sealed class BinaryProtocolHandler(
                         : await transaction.RunAsync(
                             connection,
                             write: describedLocks && session.HasActiveTransaction, // a locking SELECT locks here, where it runs
-                            () => QueryPortal(session, connection.Database, describedSql, portal.Parameters ?? new Dictionary<string, object?>()),
+                            () => QueryPortal(session, transaction, connection.Database, describedSql, portal.Parameters ?? new Dictionary<string, object?>()),
                             cancellationToken);
                     portal.DescribedRows = result;
                 }
@@ -1493,7 +1495,7 @@ public sealed class BinaryProtocolHandler(
     /// the rows for Execute, and Execute, so both see the same rows.
     /// </summary>
     private List<Dictionary<string, object>> QueryPortal(
-        ClientSession session, SharpCoreDB.Interfaces.IDatabase database, string sql, Dictionary<string, object?> parameters)
+        ClientSession session, PgWireTransaction transaction, SharpCoreDB.Interfaces.IDatabase database, string sql, Dictionary<string, object?> parameters)
     {
         var result = database.ExecuteQuery(sql, parameters);
 
@@ -1506,7 +1508,7 @@ public sealed class BinaryProtocolHandler(
                 result = _rowLevelPolicyEngine.FilterRows(
                     session.DatabaseInstance.Configuration.Name,
                     queryTable,
-                    session.TenantId,
+                    PolicyTenant(session, transaction),
                     result);
             }
         }
@@ -1665,6 +1667,11 @@ public sealed class BinaryProtocolHandler(
             return notified;
         }
 
+        if (await TryRunPolicyStatementAsync(sql, session, writer, cancellationToken) is { } policy)
+        {
+            return policy;
+        }
+
         if (settings.TryRun(sql, transaction.InTransaction, transaction.InTransaction && !transaction.Implicit, out var outcome))
         {
             if (outcome.ErrorCode is not null)
@@ -1797,6 +1804,111 @@ public sealed class BinaryProtocolHandler(
     }
 
     /// <summary>
+    /// Answers the row-level security statements of the wire endpoint (issue #916 — the bridge onto the
+    /// discriminator-column policy model): <c>CREATE POLICY name ON table USING (column = current_tenant())</c> (or
+    /// <c>current_setting('app.tenant')</c>), <c>DROP POLICY [IF EXISTS] name ON table</c> and
+    /// <c>ALTER TABLE table ENABLE | DISABLE ROW LEVEL SECURITY</c>. A policy lives in the repository's catalog (the
+    /// master database), so it survives a restart; there is one policy per table, and a predicate outside the
+    /// supported shape is refused with SQLSTATE 0A000 naming what is supported rather than accepted silently.
+    /// </summary>
+    /// <returns><see langword="null"/> when the statement is not a row-level security statement; otherwise whether it
+    /// completed, its result or error already written.</returns>
+    private async Task<bool?> TryRunPolicyStatementAsync(
+        string sql,
+        ClientSession session,
+        BinaryProtocolWriter writer,
+        CancellationToken cancellationToken)
+    {
+        if (!PgPolicySql.TryParse(sql, out var call))
+        {
+            return null;
+        }
+
+        if (_rowLevelPolicyEngine is null || _rowLevelPolicyRepository is null)
+        {
+            await writer.WriteErrorResponseAsync(
+                "0A000",
+                "row-level security policies need the server's policy repository, which this deployment did not load",
+                cancellationToken);
+            return false;
+        }
+
+        if (!call.IsSupported)
+        {
+            await writer.WriteErrorResponseAsync("0A000", call.ErrorMessage ?? "unsupported row-level security statement", cancellationToken);
+            return false;
+        }
+
+        var databaseName = session.DatabaseInstance.Configuration.Name;
+        var policies = await _rowLevelPolicyRepository.GetPoliciesAsync(databaseName, cancellationToken);
+        var existing = policies.FirstOrDefault(p => string.Equals(p.TableName, call.TableName, StringComparison.OrdinalIgnoreCase));
+
+        switch (call.Command)
+        {
+            case PgPolicyCommand.CreatePolicy:
+                if (existing is not null)
+                {
+                    await writer.WriteErrorResponseAsync(
+                        "42710",
+                        string.Equals(existing.PolicyName, call.PolicyName, StringComparison.OrdinalIgnoreCase)
+                            ? $"policy \"{call.PolicyName}\" for table \"{call.TableName}\" already exists"
+                            : $"table \"{call.TableName}\" already has a row-level policy; one policy per table is supported",
+                        cancellationToken);
+                    return false;
+                }
+
+                if (!await ValidatePolicyTargetAsync(session, call, writer, cancellationToken))
+                {
+                    return false;
+                }
+
+                _ = await _rowLevelPolicyRepository.CreatePolicyAsync(
+                    "*", databaseName, call.TableName, call.DiscriminatorColumn, RowLevelPolicyMode.Enforced, call.PolicyName, cancellationToken);
+                await writer.WriteCommandCompleteAsync("CREATE POLICY", cancellationToken);
+                return true;
+
+            case PgPolicyCommand.DropPolicy:
+                if (existing is null || (existing.PolicyName is not null && !string.Equals(existing.PolicyName, call.PolicyName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (call.IfExists)
+                    {
+                        await writer.WriteCommandCompleteAsync("DROP POLICY", cancellationToken);
+                        return true;
+                    }
+
+                    await writer.WriteErrorResponseAsync("42704", $"policy \"{call.PolicyName}\" for table \"{call.TableName}\" does not exist", cancellationToken);
+                    return false;
+                }
+
+                await _rowLevelPolicyRepository.RemovePolicyAsync(databaseName, call.TableName, cancellationToken);
+                await writer.WriteCommandCompleteAsync("DROP POLICY", cancellationToken);
+                return true;
+
+            default:
+                var enable = call.Command == PgPolicyCommand.EnableRowSecurity;
+                if (existing is null)
+                {
+                    if (!enable)
+                    {
+                        await writer.WriteCommandCompleteAsync("ALTER TABLE", cancellationToken); // nothing to disable, as PostgreSQL allows
+                        return true;
+                    }
+
+                    await writer.WriteErrorResponseAsync(
+                        "0A000",
+                        $"row-level security for table \"{call.TableName}\" needs a policy: run CREATE POLICY first",
+                        cancellationToken);
+                    return false;
+                }
+
+                _ = await _rowLevelPolicyRepository.SetPolicyModeAsync(
+                    databaseName, call.TableName, enable ? RowLevelPolicyMode.Enforced : RowLevelPolicyMode.Disabled, cancellationToken);
+                await writer.WriteCommandCompleteAsync("ALTER TABLE", cancellationToken);
+                return true;
+        }
+    }
+
+    /// <summary>
     /// Answers the LISTEN/NOTIFY statements of the wire endpoint (issue #915): <c>LISTEN channel</c>,
     /// <c>UNLISTEN channel</c>, <c>UNLISTEN *</c>, <c>NOTIFY channel [, 'payload']</c> and
     /// <c>SELECT pg_notify('channel' [, 'payload'])</c>. Like SET and the advisory locks they are answered before the
@@ -1903,15 +2015,50 @@ public sealed class BinaryProtocolHandler(
         }
     }
 
+    /// <summary>
+    /// Checks that a CREATE POLICY names a table and a discriminator column the session's database has (issue #916):
+    /// a table that does not exist is refused with 42P01, a column the table does not have with 42703.
+    /// </summary>
+    private static async Task<bool> ValidatePolicyTargetAsync(
+        ClientSession session,
+        PgPolicyCall call,
+        BinaryProtocolWriter writer,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await session.DatabaseInstance.GetConnectionAsync(cancellationToken);
+        if (!connection.Database.TryGetTable(call.TableName, out _))
+        {
+            await writer.WriteErrorResponseAsync("42P01", $"relation \"{call.TableName}\" does not exist", cancellationToken);
+            return false;
+        }
+
+        var columns = connection.Database.GetColumns(call.TableName);
+        if (!columns.Any(c => c.Name.Equals(call.DiscriminatorColumn, StringComparison.OrdinalIgnoreCase)))
+        {
+            await writer.WriteErrorResponseAsync("42703", $"column \"{call.DiscriminatorColumn}\" of relation \"{call.TableName}\" does not exist", cancellationToken);
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// The tenant a row-level policy compares against (issue #916): the session's <c>app.tenant</c> setting when the
+    /// connection set one (<c>SET app.tenant = 'acme'</c>, per transaction with <c>SET LOCAL</c> — what a pooled
+    /// PostgreSQL connection sets per transaction), else the tenant the session's JWT gave it.
+    /// </summary>
+    private static string PolicyTenant(ClientSession session, PgWireTransaction transaction) =>
+        transaction.Settings.GetValue(PgPolicySql.TenantSetting) is { Length: > 0 } tenant ? tenant : session.TenantId;
+
     /// <summary>Applies the row-level write policy to a write that returns rows, writing its denial; <c>true</c> when allowed.</summary>
-    private async Task<bool> AllowWriteAsync(ClientSession session, string sql, BinaryProtocolWriter writer, CancellationToken cancellationToken)
+    private async Task<bool> AllowWriteAsync(ClientSession session, PgWireTransaction transaction, string sql, BinaryProtocolWriter writer, CancellationToken cancellationToken)
     {
         if (_rowLevelPolicyEngine is null)
         {
             return true;
         }
 
-        var decision = _rowLevelPolicyEngine.ValidateWriteStatement(session.DatabaseInstance.Configuration.Name, sql, session.TenantId);
+        var decision = _rowLevelPolicyEngine.ValidateWriteStatement(session.DatabaseInstance.Configuration.Name, sql, PolicyTenant(session, transaction));
         if (decision.IsAllowed)
         {
             return true;

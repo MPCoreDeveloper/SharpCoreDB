@@ -9,6 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **PostgreSQL wire: row-level security through SQL — `CREATE POLICY` / `DROP POLICY` /
+  `ALTER TABLE … ENABLE | DISABLE ROW LEVEL SECURITY` (issue #916).** Option A of the design: the statements are
+  recognised by `PgPolicySql` and answered by the endpoint before the database's transaction gate, as a bridge onto
+  the discriminator-column policy model (`RowLevelPolicy`, `RowLevelPolicyEngine`, `RowLevelPolicyRepository`), which
+  the server host now wires for the binary protocol and gRPC (the engine comes from DI; `NetworkServer` initialises
+  the `row_level_policies` catalog in the master database at startup and the repository loads the policies into the
+  engine — a policy lives in the catalog and survives a restart; `RowLevelPolicy` gained an optional `PolicyName` and
+  the catalog a `policy_name` column, added to an existing table with `ALTER TABLE … ADD COLUMN`).
+  `CREATE POLICY name ON table USING (<column> = current_tenant())` — or `current_setting('app.tenant')`, with an
+  optional `WITH CHECK` of the same shape — creates the table's policy (tenant `*`, enforced): one policy per table,
+  a duplicate name or a second policy answers 42710, a table or column the database does not have answers 42P01 /
+  42703, and a predicate or clause outside the shape is refused with 0A000 naming the supported shape rather than
+  accepted silently. `DROP POLICY [IF EXISTS] name ON table` removes it (42704 when it is not there, `IF EXISTS`
+  answers `DROP POLICY`). `ALTER TABLE … DISABLE | ENABLE ROW LEVEL SECURITY` switches the persisted policy off and
+  on (ENABLE without a policy answers 0A000, DISABLE is a no-op). The session tenant a policy compares against is
+  `SET app.tenant = …` when the connection set one — the SET parser now joins a dotted custom setting name back
+  together (`SET app.tenant` was answered 42704 before), and a `SET LOCAL` of a setting that had no value before (a
+  custom setting) now removes it at the transaction's end — else the session's JWT tenant. The read filter compares
+  each row's discriminator column, so a result without that column is filtered out entirely (fail-closed;
+  `SELECT *` or a projection that includes the column is filtered per tenant). Pinned by `PgPolicySqlTests` (25: 8
+  recognised statements, 11 refused shapes with a message, 6 left to the engine), `PgWireTenantSettingTests` (4:
+  `SET app.tenant` stores the custom setting, `SET app.tenant TO` too, `SET LOCAL` scopes it to the transaction and its
+  end removes or restores the value) and `PgWireRowLevelSecurityTests` (6 wire tests over Npgsql: the migration
+  statement accepted and its refusals, two sessions seeing only their own tenant's rows, INSERT/UPDATE of another
+  tenant refused with 42501 while own rows pass, the policy reloaded from the catalog by a fresh engine, DROP POLICY
+  and IF EXISTS, ALTER TABLE switching enforcement off and on) — 35 tests, green. **Red on the previous sources: with
+  the handler's policy hook disabled all 6 wire tests fail.** Documented in `docs/server/SECURITY.md` (the supported
+  predicate shape and every refusal) and `docs/server/BINARY_PROTOCOL_SPEC.md`.
 - **PostgreSQL wire: `LISTEN` / `NOTIFY` — with transactional delivery and the listener woken while idle (issue #915).**
   `LISTEN channel`, `UNLISTEN channel`, `UNLISTEN *`, `NOTIFY channel [, 'payload']` and
   `SELECT pg_notify('channel' [, 'payload'])` are recognised by `PgNotifySql` and answered by the endpoint before the

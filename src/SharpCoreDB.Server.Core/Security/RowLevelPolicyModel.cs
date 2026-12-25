@@ -29,6 +29,8 @@ public enum RowLevelPolicyMode
 /// <param name="DiscriminatorColumn">Column that holds the tenant identifier in each row.</param>
 /// <param name="Mode">Whether the policy is enforced or disabled.</param>
 /// <param name="CreatedAt">Policy creation timestamp.</param>
+/// <param name="PolicyName">The policy's PostgreSQL name when it was created with <c>CREATE POLICY</c> (issue #916);
+/// <see langword="null"/> for a policy registered without one.</param>
 public sealed record RowLevelPolicy(
     string PolicyId,
     string TenantId,
@@ -36,7 +38,8 @@ public sealed record RowLevelPolicy(
     string TableName,
     string DiscriminatorColumn,
     RowLevelPolicyMode Mode,
-    DateTime CreatedAt)
+    DateTime CreatedAt,
+    string? PolicyName = null)
 {
     /// <summary>
     /// Creates a new row-level policy with a generated identifier.
@@ -46,7 +49,8 @@ public sealed record RowLevelPolicy(
         string databaseName,
         string tableName,
         string discriminatorColumn,
-        RowLevelPolicyMode mode = RowLevelPolicyMode.Enforced)
+        RowLevelPolicyMode mode = RowLevelPolicyMode.Enforced,
+        string? policyName = null)
     {
         return new RowLevelPolicy(
             PolicyId: Guid.NewGuid().ToString("N"),
@@ -55,7 +59,8 @@ public sealed record RowLevelPolicy(
             TableName: tableName,
             DiscriminatorColumn: discriminatorColumn,
             Mode: mode,
-            CreatedAt: DateTime.UtcNow);
+            CreatedAt: DateTime.UtcNow,
+            PolicyName: policyName);
     }
 }
 

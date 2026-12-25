@@ -33,7 +33,9 @@ public sealed class NetworkServer(
     PgCatalogService pgCatalogService,
     MetricsCollector metricsCollector,
     TenantCatalogRepository catalogRepository,
-    DatabaseGrantsRepository grantsRepository) : IAsyncDisposable
+    DatabaseGrantsRepository grantsRepository,
+    RowLevelPolicyEngine rowLevelPolicyEngine,
+    RowLevelPolicyRepository rowLevelPolicyRepository) : IAsyncDisposable
 {
     private readonly ServerConfiguration _config = configuration.Value;
     private readonly ILogger<NetworkServer> _logger = logger;
@@ -46,6 +48,8 @@ public sealed class NetworkServer(
     private readonly MetricsCollector _metricsCollector = metricsCollector;
     private readonly TenantCatalogRepository _catalogRepository = catalogRepository;
     private readonly DatabaseGrantsRepository _grantsRepository = grantsRepository;
+    private readonly RowLevelPolicyEngine _rowLevelPolicyEngine = rowLevelPolicyEngine;
+    private readonly RowLevelPolicyRepository _rowLevelPolicyRepository = rowLevelPolicyRepository;
     private readonly ConcurrentDictionary<string, ClientConnection> _connections = new();
     private readonly Lock _lifecycleLock = new();
     private bool _isRunning;
@@ -279,6 +283,10 @@ public sealed class NetworkServer(
         await _catalogRepository.InitializeCatalogAsync(cancellationToken);
         await _grantsRepository.InitializeGrantsSchemaAsync(cancellationToken);
 
+        // Issue #916: the row-level policy catalog in the master database, and the policies it holds into the engine —
+        // the SQL surface (CREATE POLICY …) writes through the same repository, so a policy survives a restart.
+        await _rowLevelPolicyRepository.InitializePolicySchemaAsync(cancellationToken);
+
         // Initialize binary protocol handler
         _binaryProtocolHandler = new BinaryProtocolHandler(
             _databaseRegistry,
@@ -287,7 +295,9 @@ public sealed class NetworkServer(
             _tenantAuthorizationPolicyService,
             _pgCatalogService,
             _metricsCollector,
-            _loggerFactory.CreateLogger<BinaryProtocolHandler>());
+            _loggerFactory.CreateLogger<BinaryProtocolHandler>(),
+            rowLevelPolicyEngine: _rowLevelPolicyEngine,
+            rowLevelPolicyRepository: _rowLevelPolicyRepository);
 
         if (_config.EnableBinaryProtocol)
         {

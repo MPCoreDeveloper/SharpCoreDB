@@ -32,6 +32,7 @@ public sealed class RowLevelPolicyRepository(
             lock (_policyLock)
             {
                 EnsurePolicyTableExists();
+                EnsurePolicyNameColumn();
                 CreateIndexIfMissing("idx_rlp_tenant", "CREATE INDEX idx_rlp_tenant ON row_level_policies(tenant_id)");
                 CreateIndexIfMissing("idx_rlp_database", "CREATE INDEX idx_rlp_database ON row_level_policies(database_name)");
                 CreateIndexIfMissing("idx_rlp_table", "CREATE INDEX idx_rlp_table ON row_level_policies(table_name)");
@@ -58,6 +59,7 @@ public sealed class RowLevelPolicyRepository(
         string tableName,
         string discriminatorColumn,
         RowLevelPolicyMode mode = RowLevelPolicyMode.Enforced,
+        string? policyName = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
@@ -69,7 +71,7 @@ public sealed class RowLevelPolicyRepository(
             "Creating row-level policy for {Database}.{Table} (tenant={TenantId}, discriminator={Column}, mode={Mode})",
             databaseName, tableName, tenantId, discriminatorColumn, mode);
 
-        var policy = RowLevelPolicy.Create(tenantId, databaseName, tableName, discriminatorColumn, mode);
+        var policy = RowLevelPolicy.Create(tenantId, databaseName, tableName, discriminatorColumn, mode, policyName);
 
         lock (_policyLock)
         {
@@ -85,7 +87,8 @@ public sealed class RowLevelPolicyRepository(
                         { "table_name", policy.TableName },
                         { "discriminator_column", policy.DiscriminatorColumn },
                         { "mode", (int)policy.Mode },
-                        { "created_at", policy.CreatedAt.ToString("O", CultureInfo.InvariantCulture) }
+                        { "created_at", policy.CreatedAt.ToString("O", CultureInfo.InvariantCulture) },
+                        { "policy_name", policy.PolicyName ?? (object)DBNull.Value }
                     };
 
                     table.Insert(row);
@@ -105,6 +108,46 @@ public sealed class RowLevelPolicyRepository(
                 logger.LogError(ex, "Failed to create row-level policy");
                 throw;
             }
+        }
+    }
+
+    /// <summary>
+    /// Switches a table's persisted policy between enforced and disabled — what <c>ALTER TABLE … ENABLE / DISABLE ROW
+    /// LEVEL SECURITY</c> runs (issue #916).
+    /// </summary>
+    /// <param name="databaseName">Target database name.</param>
+    /// <param name="tableName">Target table name.</param>
+    /// <param name="mode">The mode to persist.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The updated policy, or <see langword="null"/> when the table has no policy.</returns>
+    public Task<RowLevelPolicy?> SetPolicyModeAsync(
+        string databaseName,
+        string tableName,
+        RowLevelPolicyMode mode,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(databaseName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        lock (_policyLock)
+        {
+            var policy = policyEngine.GetAllPolicies().FirstOrDefault(p =>
+                string.Equals(p.DatabaseName, databaseName, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(p.TableName, tableName, StringComparison.OrdinalIgnoreCase));
+            if (policy is null || policy.Mode == mode)
+            {
+                return Task.FromResult(policy);
+            }
+
+            logger.LogInformation(
+                "Switching row-level policy for {Database}.{Table} to {Mode}",
+                databaseName, tableName, mode);
+
+            var sql = $"UPDATE row_level_policies SET mode = {(int)mode} WHERE database_name = '{EscapeSql(databaseName)}' AND table_name = '{EscapeSql(tableName)}'";
+            masterDatabase.Database.ExecuteSQL(sql);
+            var updated = policy with { Mode = mode };
+            policyEngine.RegisterPolicy(updated);
+            return Task.FromResult<RowLevelPolicy?>(updated);
         }
     }
 
@@ -220,7 +263,8 @@ public sealed class RowLevelPolicyRepository(
             TableName: ReadString(row, "table_name") ?? string.Empty,
             DiscriminatorColumn: ReadString(row, "discriminator_column") ?? "tenant_id",
             Mode: ReadPolicyMode(row, "mode"),
-            CreatedAt: ReadDateTime(row, "created_at", DateTime.UtcNow));
+            CreatedAt: ReadDateTime(row, "created_at", DateTime.UtcNow),
+            PolicyName: ReadString(row, "policy_name"));
     }
 
     private void EnsurePolicyTableExists()
@@ -231,7 +275,22 @@ public sealed class RowLevelPolicyRepository(
         }
 
         masterDatabase.Database.ExecuteSQL(
-            "CREATE TABLE row_level_policies (policy_id TEXT PRIMARY KEY, tenant_id TEXT, database_name TEXT, table_name TEXT, discriminator_column TEXT, mode INTEGER, created_at TEXT)");
+            "CREATE TABLE row_level_policies (policy_id TEXT PRIMARY KEY, tenant_id TEXT, database_name TEXT, table_name TEXT, discriminator_column TEXT, mode INTEGER, created_at TEXT, policy_name TEXT)");
+    }
+
+    /// <summary>
+    /// Adds the <c>policy_name</c> column to a <c>row_level_policies</c> table created before SQL-created policies
+    /// carried their name (issue #916); an existing master database keeps its rows.
+    /// </summary>
+    private void EnsurePolicyNameColumn()
+    {
+        if (!masterDatabase.Database.TryGetTable("row_level_policies", out var table) ||
+            table.Columns.Any(static c => c.Equals("policy_name", StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        masterDatabase.Database.ExecuteSQL("ALTER TABLE row_level_policies ADD COLUMN policy_name TEXT");
     }
 
     private void CreateIndexIfMissing(string indexName, string createIndexSql)

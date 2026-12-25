@@ -366,6 +366,13 @@ builder.Services.AddSingleton(sp => new DatabaseGrantsRepository(
     ResolveMasterDatabase(sp),
     sp.GetRequiredService<TenantSecurityAuditService>(),
     sp.GetRequiredService<ILogger<DatabaseGrantsRepository>>()));
+// Issue #916: the row-level policy engine and its catalog repository (the master database) — the SQL surface
+// (CREATE POLICY …) and the endpoint enforcement share this one engine, and the catalog keeps policies across restarts.
+builder.Services.AddSingleton(sp => new RowLevelPolicyEngine(sp.GetRequiredService<ILogger<RowLevelPolicyEngine>>()));
+builder.Services.AddSingleton(sp => new RowLevelPolicyRepository(
+    ResolveMasterDatabase(sp),
+    sp.GetRequiredService<RowLevelPolicyEngine>(),
+    sp.GetRequiredService<ILogger<RowLevelPolicyRepository>>()));
 builder.Services.AddSingleton<DatabaseAuthorizationService>();
 
 TryConfigureProjectionRuntime(builder.Services, serverConfig);

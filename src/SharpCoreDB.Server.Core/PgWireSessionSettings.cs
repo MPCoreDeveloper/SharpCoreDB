@@ -134,14 +134,25 @@ internal sealed class PgWireSessionSettings
 
     private readonly Dictionary<string, string> _values = new(Defaults, StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>The values <c>SET LOCAL</c> replaced, restored when the transaction ends.</summary>
-    private readonly Dictionary<string, string> _local = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>
+    /// The values <c>SET LOCAL</c> replaced — or <see langword="null"/> when there was none (a custom setting such as
+    /// <c>app.tenant</c>) — put back when the transaction ends.
+    /// </summary>
+    private readonly Dictionary<string, string?> _local = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Gets the read-only mode the open transaction declared, or <see langword="null"/> when it declared none.</summary>
     public bool? TransactionReadOnly { get; private set; }
 
     /// <summary>Gets a value indicating whether the connection refuses writes now.</summary>
     public bool ReadOnly => TransactionReadOnly ?? IsOn(_values[ReadOnlySetting]);
+
+    /// <summary>
+    /// Gets the value of one setting, custom settings (a name with a dot) included, or <see langword="null"/> when this
+    /// connection never set it — what the row-level policy's session tenant reads (<c>app.tenant</c>, issue #916).
+    /// </summary>
+    /// <param name="name">The setting's name.</param>
+    /// <returns>The value, or <see langword="null"/>.</returns>
+    public string? GetValue(string name) => _values.TryGetValue(name, out var value) ? value : null;
 
     /// <summary>The levels <c>client_min_messages</c> ranks, lowest first, as PostgreSQL ranks them.</summary>
     private static readonly string[] MessageLevels =
@@ -271,7 +282,14 @@ internal sealed class PgWireSessionSettings
         TransactionReadOnly = null;
         foreach (var (name, value) in _local)
         {
-            _values[name] = value;
+            if (value is null)
+            {
+                _values.Remove(name);
+            }
+            else
+            {
+                _values[name] = value;
+            }
         }
 
         _local.Clear();
@@ -372,17 +390,27 @@ internal sealed class PgWireSessionSettings
             return (null, i);
         }
 
-        var to = i + 1 < words.Count && (words[i + 1] == "=" || words[i + 1].Equals("TO", StringComparison.OrdinalIgnoreCase));
-        return (Unquote(words[i]), to ? i + 2 : i + 1);
+        // A custom setting's name has a dot (app.tenant, issue #916): the tokenizer splits on it, so the parts are
+        // joined back before the TO / = separator is looked for.
+        var name = Unquote(words[i]);
+        var next = i + 1;
+        while (next + 1 < words.Count && words[next] == ".")
+        {
+            name += "." + Unquote(words[next + 1]);
+            next += 2;
+        }
+
+        var to = next < words.Count && (words[next] == "=" || words[next].Equals("TO", StringComparison.OrdinalIgnoreCase));
+        return (name, to ? next + 1 : next);
     }
 
     /// <summary>Keeps a setting's value from before the transaction's first <c>SET LOCAL</c> of it, to restore at its end.</summary>
     private void KeepUntilTransactionEnds(string name)
     {
         var canonical = CanonicalName(name);
-        if (!_local.ContainsKey(canonical) && _values.TryGetValue(name, out var was))
+        if (!_local.ContainsKey(canonical))
         {
-            _local[canonical] = was;
+            _local[canonical] = _values.TryGetValue(name, out var was) ? was : null;
         }
     }
 

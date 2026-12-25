@@ -330,6 +330,61 @@ opened appears as `Database 'x' could not be opened`, with the exception written
 
 ---
 
+## Row-level security (tenant isolation) through SQL
+
+The server enforces row-level tenant isolation at the endpoint with a **discriminator-column policy**: one
+`RowLevelPolicy` per table names the column that holds each row's tenant and whether the policy is enforced
+(`RowLevelPolicyEngine`, `RowLevelPolicyRepository`, issue #916). The policy lives in the master database's catalog
+(`row_level_policies`), so it survives a restart, and it can be managed from a migration script through the
+PostgreSQL endpoint:
+
+```sql
+CREATE POLICY tenant_isolation ON orders USING (tenant_id = current_tenant());
+DROP POLICY [IF EXISTS] tenant_isolation ON orders;
+ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE orders DISABLE ROW LEVEL SECURITY;
+```
+
+### The supported predicate shape
+
+`USING (<column> = current_tenant())` — or the setting form `USING (<column> = current_setting('app.tenant'))` — with
+an optional `WITH CHECK` of the same shape (it must name the same column). `<column>` is the table's discriminator
+column. A statement that is one of the three above but carries another predicate or another clause is **refused** with
+SQLSTATE `0A000` and a message that names the supported shape; it is never accepted silently. The other refusals:
+
+| Case | SQLSTATE |
+|---|---|
+| `CREATE POLICY` for a table that does not exist | `42P01` |
+| `CREATE POLICY` naming a column the table does not have | `42703` |
+| A second `CREATE POLICY` with the same name, or another policy for a table that already has one (one policy per table) | `42710` |
+| `DROP POLICY` of a policy (or name) that is not there | `42704` (`IF EXISTS` answers `DROP POLICY` instead) |
+| `ALTER TABLE … ENABLE ROW LEVEL SECURITY` on a table with no policy | `0A000` — run `CREATE POLICY` first (`DISABLE` is a no-op) |
+
+### The session tenant
+
+A policy compares each row's discriminator with the session's tenant. For a PostgreSQL connection that is
+`SET app.tenant = '<tenant>'` when the connection set it (per transaction with `SET LOCAL app.tenant = …`, which a
+pooled connection can use), and otherwise the tenant the session's JWT carries (`default` when there is none).
+
+### What is enforced
+
+- **Reads**: the rows of a table with an enforced policy are filtered to the session tenant's discriminator value
+  (`SELECT` over the pg-wire endpoint; gRPC/REST use the same engine). The filter compares each row's discriminator
+  column, so the column has to be in the result: `SELECT *` (or a projection that includes it) is filtered per
+  tenant, while a result without it has nothing to compare and is filtered out entirely — fail-closed.
+- **Writes**: an `INSERT`/`UPDATE`/`DELETE` against a policy-protected table must carry the session tenant's
+  discriminator value in the statement; a write that does not is refused with `42501`.
+- `ALTER TABLE … DISABLE ROW LEVEL SECURITY` switches the policy off (`Mode = Disabled`), `ENABLE` switches it back
+  on; both are persisted.
+
+### Boundary with PostgreSQL
+
+This is the bridge onto the discriminator-column model (option A of issue #916): predicates are not arbitrary
+expressions evaluated per row — that is the v2.5 column/row-level security work inside the SQL execution engine.
+`CREATE POLICY` accepts only the shape above, and everything else is refused with a clear error rather than
+approximated. DDL does not track dependencies: dropping a table leaves its policy row in the catalog (run
+`DROP POLICY` first), and a later table of the same name inherits the policy.
+
 ## Failed-login lockout
 
 Request rate limiting is per client IP, which does not stop a slow or distributed password guess against one

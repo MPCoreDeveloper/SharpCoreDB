@@ -379,6 +379,14 @@ statement that writes, `SELECT … FOR UPDATE` included, is then refused with SQ
   `LISTEN` and `UNLISTEN` take effect at once (PostgreSQL defers them to the commit), and `pg_notify` answers one void
   text column with the `SELECT 1` tag. Only the one-call `SELECT` form is recognised; parameters and expressions go to
   the engine.
+- `CREATE POLICY name ON table USING (column = current_tenant())` (or `current_setting('app.tenant')`), an optional
+  `WITH CHECK` of the same shape, `DROP POLICY [IF EXISTS] name ON table`, and
+  `ALTER TABLE table ENABLE | DISABLE ROW LEVEL SECURITY` are answered by the endpoint (issue #916): they manage the
+  table's discriminator-column row-level policy, which is stored in the master database's catalog and therefore
+  survives a restart. One policy per table; a statement outside the supported shape, and a policy on a table or
+  column that is not there, is refused with a clear SQLSTATE (`0A000` / `42P01` / `42703` / `42710` / `42704`), never
+  accepted silently. The tenant a policy compares against is `SET app.tenant` when the connection set one, else the
+  session's JWT tenant. See `docs/server/SECURITY.md`.
 
 ## Sequences in the catalog
 
