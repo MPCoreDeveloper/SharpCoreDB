@@ -338,6 +338,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **On a multi-writer database a bound `LIMIT`, `SKIP LOCKED` inside a subquery, a computed `SET` and a `DELETE`
+  through a subquery all work (issue #917, the reporter's second real-server pass).** Three gaps beside the fixed
+  committed-write conflict: `SELECT … LIMIT $1 FOR UPDATE SKIP LOCKED` slipped past the detach (it only read a literal
+  count), so the engine's limit cut the result before the locks and the second worker saw no row at all —
+  `PgWireSql` now reads the LIMIT/OFFSET tail as a `PgLimitOffset` (literal or the 1-based `?` placeholder, also inside
+  `CAST(? AS bigint)`) and the handler resolves the bound number from the portal's parameters before detaching it.
+  The usual one-statement claim `UPDATE … WHERE id IN (SELECT … LIMIT 2 FOR UPDATE SKIP LOCKED) RETURNING id` did not
+  skip — the engine's subquery has no row locks, so the second worker collided with the first one's write (40001; 60
+  jobs took 122-131 refused attempts on four workers) — the endpoint now lifts that subquery
+  (`LiftSkipLockedSubquery`): it runs it as its own locking SELECT, which claims what it returns and skips what another
+  session holds, and names the rows it chose (`IN (1, 2)`, or `IN (NULL)` when none is free); a subquery with
+  parameters, more than one column, a `NOT IN` or a locking clause anywhere else keeps the old behaviour. And
+  `MvccTable` refused the shapes SQL sends for an expression: `UPDATE t SET n = n + 1`, `WITH … UPDATE … FROM` (its
+  rewrite produces a computed SET) and `DELETE … WHERE id IN (SELECT …)` (the interface's row-predicate default) now
+  run on the store — the matched rows are read first, every value is computed from the row as it was before the first
+  write, and then each row is written as a new version. Pinned by
+  `PgWireMvccRowLockTests.SkipLocked_WithABoundLimit_LimitsAfterTheLocks`,
+  `SkipLockedInsideASubquery_SkipsTheRowsTheOtherSessionHolds` and `MvccDatabaseTests`
+  (`AnUpdateWithAComputedSetExpression_RunsOnTheStore`, `ADeleteThroughASubquery_RunsOnTheStore`,
+  `AWithUpdateFrom_RunsOnTheStore`).
 - **Advisory locks: a hash over a concatenated key is a different lock per value, the int4 pair takes `hashtext(…)` and
   parameters in both halves, a column alias names the answer, and an unsupported argument form says so (issue #914
   follow-up).** `hashtextextended('jobs|' || $1 || '|run', 0)` took the same lock for every value of `$1` — the text was

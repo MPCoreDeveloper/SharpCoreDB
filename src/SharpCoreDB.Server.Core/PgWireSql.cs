@@ -201,22 +201,82 @@ internal static class PgWireSql
         outcome.LockingClauses.Any(static clause => clause.Contains("SKIP LOCKED", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
+    /// The <c>LIMIT</c>/<c>OFFSET</c> a statement carried once it has been taken off its text (issue #917): a literal
+    /// count, or the 1-based <c>?</c> placeholder that names it — batch sizes are usually parameters, and a bound
+    /// <c>LIMIT $1</c> used to slip past the detach and cut the result before the row locks (the reporter's follow-up).
+    /// </summary>
+    /// <param name="Limit">The literal row limit, or -1 when there is none or it is a placeholder.</param>
+    /// <param name="LimitPlaceholder">The 1-based placeholder number of a bound limit, or 0.</param>
+    /// <param name="Offset">The literal offset.</param>
+    /// <param name="OffsetPlaceholder">The 1-based placeholder number of a bound offset, or 0.</param>
+    internal readonly record struct PgLimitOffset(int Limit, int LimitPlaceholder, int Offset, int OffsetPlaceholder)
+    {
+        /// <summary>Neither a limit nor an offset.</summary>
+        public static PgLimitOffset None => new(-1, 0, 0, 0);
+
+        /// <summary>
+        /// Reads the limit and offset with the portal's bound parameters: a placeholder takes the number it was bound
+        /// to. Answers <see langword="false"/> when a placeholder has no integer bound to it.
+        /// </summary>
+        /// <param name="parameters">The portal's bound parameters, keyed by the placeholder's number less one.</param>
+        /// <param name="limit">The row limit, or -1.</param>
+        /// <param name="offset">The offset.</param>
+        /// <returns><see langword="true"/> when both numbers are known.</returns>
+        public bool TryResolve(IReadOnlyDictionary<string, object?>? parameters, out int limit, out int offset)
+        {
+            limit = Limit;
+            offset = Offset;
+            return (LimitPlaceholder == 0 || TryBound(parameters, LimitPlaceholder, out limit)) &&
+                   (OffsetPlaceholder == 0 || TryBound(parameters, OffsetPlaceholder, out offset));
+        }
+
+        private static bool TryBound(IReadOnlyDictionary<string, object?>? parameters, int placeholder, out int value)
+        {
+            value = 0;
+            if (parameters is null ||
+                !parameters.TryGetValue((placeholder - 1).ToString(System.Globalization.CultureInfo.InvariantCulture), out var bound) ||
+                bound is null)
+            {
+                return false;
+            }
+
+            switch (bound)
+            {
+                case int i:
+                    value = i;
+                    return true;
+                case long l when l is >= int.MinValue and <= int.MaxValue:
+                    value = (int)l;
+                    return true;
+                case short s:
+                    value = s;
+                    return true;
+                case byte b:
+                    value = b;
+                    return true;
+                case string text:
+                    return int.TryParse(text, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out value);
+                default:
+                    return false;
+            }
+        }
+    }
+
+    /// <summary>
     /// Takes a statement's top-level <c>LIMIT</c> / <c>OFFSET</c> off it (issue #917, the reporter's finding 2): a
     /// locking clause with <c>SKIP LOCKED</c> has to be applied while the rows are scanned, before the LIMIT cuts the
     /// result — applying it afterwards answered no row where PostgreSQL answers the next unlocked ones. Only the plain
-    /// <c>LIMIT count|ALL</c> and <c>OFFSET count</c> tails are taken off; anything else in the tail leaves the
+    /// <c>LIMIT count|ALL|?</c> and <c>OFFSET count|?</c> tails are taken off; anything else in the tail leaves the
     /// statement as it is.
     /// </summary>
     /// <param name="sql">The statement (the rewritten one, without its locking clause).</param>
     /// <param name="withoutLimit">The statement without the LIMIT/OFFSET clause.</param>
-    /// <param name="limit">The row limit, or -1 when there is none.</param>
-    /// <param name="offset">The offset, or 0 when there is none.</param>
+    /// <param name="limitOffset">The numbers that were taken off: literals or placeholder numbers.</param>
     /// <returns><see langword="true"/> when a LIMIT/OFFSET tail was taken off.</returns>
-    public static bool TryDetachLimitOffset(string sql, out string withoutLimit, out int limit, out int offset)
+    public static bool TryDetachLimitOffset(string sql, out string withoutLimit, out PgLimitOffset limitOffset)
     {
         withoutLimit = sql;
-        limit = -1;
-        offset = 0;
+        limitOffset = PgLimitOffset.None;
         if (!sql.Contains("LIMIT", StringComparison.OrdinalIgnoreCase) && !sql.Contains("OFFSET", StringComparison.OrdinalIgnoreCase))
         {
             return false;
@@ -224,6 +284,7 @@ internal static class PgWireSql
 
         var tokens = Tokenize(sql);
         var meaning = tokens.Where(static t => t.Kind != PgTokenKind.Blank).ToList();
+        var placeholders = PlaceholderNumbers(sql, meaning);
         var depth = 0;
         var clauseStart = -1;
         for (var m = 0; m < meaning.Count; m++)
@@ -251,7 +312,11 @@ internal static class PgWireSql
             return false;
         }
 
-        // Read the tail: LIMIT {count | ALL} and OFFSET count, in either order, nothing else.
+        // Read the tail: LIMIT {count | ALL | ?} and OFFSET {count | ?}, in either order, nothing else.
+        var limit = -1;
+        var limitPlaceholder = 0;
+        var offset = 0;
+        var offsetPlaceholder = 0;
         var sawLimit = false;
         var sawOffset = false;
         for (var m = clauseStart; m < meaning.Count; m++)
@@ -260,22 +325,24 @@ internal static class PgWireSql
             if (token.Is(sql, "LIMIT") && !sawLimit)
             {
                 sawLimit = true;
-                if (!TryReadLimitTail(sql, meaning, ref m, allowAll: true, out var count))
+                if (!TryReadLimitTail(sql, meaning, placeholders, ref m, allowAll: true, out var count, out var countPlaceholder))
                 {
                     return false;
                 }
 
                 limit = count;
+                limitPlaceholder = countPlaceholder;
             }
             else if (token.Is(sql, "OFFSET") && !sawOffset)
             {
                 sawOffset = true;
-                if (!TryReadLimitTail(sql, meaning, ref m, allowAll: false, out var start))
+                if (!TryReadLimitTail(sql, meaning, placeholders, ref m, allowAll: false, out var start, out var startPlaceholder))
                 {
                     return false;
                 }
 
                 offset = start;
+                offsetPlaceholder = startPlaceholder;
             }
             else if (token.Kind == PgTokenKind.Symbol && sql[token.Start] == ';' && m == meaning.Count - 1)
             {
@@ -296,13 +363,46 @@ internal static class PgWireSql
 
         var terminated = sql.TrimEnd().EndsWith(';');
         withoutLimit = sql[..cut].TrimEnd() + (terminated ? ";" : string.Empty);
+        limitOffset = new PgLimitOffset(limit, limitPlaceholder, offset, offsetPlaceholder);
         return true;
     }
 
-    /// <summary>Reads the number after <c>LIMIT</c> / <c>OFFSET</c> (or <c>ALL</c> for LIMIT); -1 for <c>ALL</c>.</summary>
-    private static bool TryReadLimitTail(string sql, List<PgToken> meaning, ref int m, bool allowAll, out int value)
+    /// <summary>
+    /// The 1-based number of the <c>?</c> placeholder each token is, or 0 for a token that is not one (issue #917: a
+    /// bound <c>LIMIT $1</c> reaches the endpoint as <c>LIMIT ?</c>, and its value is the portal's parameter of that
+    /// number).
+    /// </summary>
+    private static int[] PlaceholderNumbers(string sql, List<PgToken> meaning)
+    {
+        var numbers = new int[meaning.Count];
+        var next = 1;
+        for (var m = 0; m < meaning.Count; m++)
+        {
+            var token = meaning[m];
+            if (token.Kind == PgTokenKind.Symbol && sql[token.Start] == '?')
+            {
+                numbers[m] = next++;
+            }
+        }
+
+        return numbers;
+    }
+
+    /// <summary>
+    /// Reads the count after <c>LIMIT</c> / <c>OFFSET</c>: a number, <c>ALL</c> for a limit, a <c>?</c> placeholder, or
+    /// a <c>CAST(? AS bigint)</c> around one.
+    /// </summary>
+    private static bool TryReadLimitTail(
+        string sql,
+        List<PgToken> meaning,
+        int[] placeholders,
+        ref int m,
+        bool allowAll,
+        out int value,
+        out int placeholder)
     {
         value = -1;
+        placeholder = 0;
         if (m + 1 >= meaning.Count)
         {
             return false;
@@ -321,6 +421,28 @@ internal static class PgWireSql
             m++;
             value = number;
             return true;
+        }
+
+        if (placeholders[m + 1] > 0)
+        {
+            placeholder = placeholders[m + 1];
+            m++;
+            return true;
+        }
+
+        // CAST(? AS bigint): the cast rewrite around a bound limit.
+        if (next.Is(sql, "CAST") && m + 3 < meaning.Count &&
+            IsSymbol(sql, meaning[m + 2], '(') && placeholders[m + 3] > 0)
+        {
+            for (var close = m + 4; close < meaning.Count; close++)
+            {
+                if (IsSymbol(sql, meaning[close], ')'))
+                {
+                    placeholder = placeholders[m + 3];
+                    m = close;
+                    return true;
+                }
+            }
         }
 
         return false;

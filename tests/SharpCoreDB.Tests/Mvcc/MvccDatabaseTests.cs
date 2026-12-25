@@ -311,4 +311,58 @@ public sealed class MvccDatabaseTests : IDisposable
         var listed = db.ExecuteQuery("SELECT index_name FROM information_schema.indexes WHERE table_name = 'items'");
         Assert.DoesNotContain(listed, row => Convert.ToString(row["index_name"]) == "ix_items_v");
     }
+
+    [Fact]
+    public void AnUpdateWithAComputedSetExpression_RunsOnTheStore()
+    {
+        // Issue #917, the reporter's real-server gap: `UPDATE t SET n = n + 1 WHERE id = 1` was refused on a
+        // multi-writer table ("MvccTable does not support an UPDATE whose SET value is an expression"); the same
+        // message appeared for the WITH … UPDATE … FROM rewrite, which produces a computed SET as well.
+        using var db = Open();
+        db.ExecuteSQL("CREATE TABLE counters (id INTEGER PRIMARY KEY, n INTEGER)");
+        db.ExecuteSQL("INSERT INTO counters (id, n) VALUES (1, 0), (2, 10)");
+
+        db.ExecuteSQL("UPDATE counters SET n = n + 1 WHERE id = 1");
+        db.ExecuteSQL("UPDATE counters SET n = n + 1");
+        db.ExecuteSQL("UPDATE counters SET n = n * 2 WHERE id = 2");
+
+        var rows = db.ExecuteQuery("SELECT id, n FROM counters ORDER BY id");
+        Assert.Equal(2, Convert.ToInt64(rows[0]["n"], System.Globalization.CultureInfo.InvariantCulture));
+        // 10 → +1 (all rows) → 11 → ×2 → 22.
+        Assert.Equal(22, Convert.ToInt64(rows[1]["n"], System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public void ADeleteThroughASubquery_RunsOnTheStore()
+    {
+        // Issue #917, the reporter's real-server gap: `DELETE … WHERE id IN (SELECT …)` reached the interface's
+        // default (a row predicate) and threw on a multi-writer table.
+        using var db = Open();
+        db.ExecuteSQL("CREATE TABLE jobs (id INTEGER PRIMARY KEY, state TEXT)");
+        db.ExecuteSQL("INSERT INTO jobs (id, state) VALUES (1, 'done'), (2, 'pending'), (3, 'done')");
+
+        var deleted = db.ExecuteQuery("DELETE FROM jobs WHERE id IN (SELECT id FROM jobs WHERE state = 'done') RETURNING id");
+
+        Assert.Equal(2, deleted.Count);
+        var left = db.ExecuteQuery("SELECT id FROM jobs");
+        Assert.Equal(2L, Convert.ToInt64(Assert.Single(left)["id"], System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public void AWithUpdateFrom_RunsOnTheStore()
+    {
+        // Issue #917, the reporter's real-server gap: the WITH … UPDATE … FROM rewrite turns the FROM into a computed
+        // SET, so it failed with the expression message on a multi-writer table.
+        using var db = Open();
+        db.ExecuteSQL("CREATE TABLE jobs (id INTEGER PRIMARY KEY, state TEXT)");
+        db.ExecuteSQL("INSERT INTO jobs (id, state) VALUES (1, 'pending'), (2, 'pending'), (3, 'pending')");
+
+        var updated = db.ExecuteQuery(
+            "WITH due AS (SELECT id FROM jobs WHERE state = 'pending' ORDER BY id LIMIT 2) " +
+            "UPDATE jobs SET state = 'claimed' FROM due WHERE jobs.id = due.id RETURNING jobs.id");
+
+        Assert.Equal(2, updated.Count);
+        var claimed = db.ExecuteQuery("SELECT id FROM jobs WHERE state = 'claimed' ORDER BY id");
+        Assert.Equal([1L, 2L], claimed.Select(row => Convert.ToInt64(row["id"], System.Globalization.CultureInfo.InvariantCulture)));
+    }
 }

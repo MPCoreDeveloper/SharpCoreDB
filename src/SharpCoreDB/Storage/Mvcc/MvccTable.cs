@@ -260,14 +260,56 @@ internal sealed class MvccTable : ITable
     }
 
     /// <inheritdoc />
-    public void Update(string? where, Dictionary<string, object> updates)
+    public void Update(string? where, Dictionary<string, object> updates) =>
+        _ = UpdateAffectedCount(where, updates);
+
+    /// <inheritdoc />
+    public int UpdateAffectedCount(string? where, Dictionary<string, object> updates) =>
+        RunUpdate(row => MatchesPredicate(row, where), updates, []);
+
+    /// <inheritdoc />
+    public int UpdateAffectedCount(
+        string? where,
+        Dictionary<string, object> updates,
+        IReadOnlyList<KeyValuePair<string, Func<Dictionary<string, object>, object?>>> computed) =>
+        RunUpdate(row => MatchesPredicate(row, where), updates, computed);
+
+    /// <inheritdoc />
+    public int UpdateAffectedCount(Func<Dictionary<string, object>, bool> rowPredicate, Dictionary<string, object> updates) =>
+        RunUpdate(rowPredicate, updates, []);
+
+    /// <inheritdoc />
+    public int UpdateAffectedCount(
+        Func<Dictionary<string, object>, bool> rowPredicate,
+        Dictionary<string, object> updates,
+        IReadOnlyList<KeyValuePair<string, Func<Dictionary<string, object>, object?>>> computed) =>
+        RunUpdate(rowPredicate, updates, computed);
+
+    /// <summary>
+    /// The one UPDATE path of the table (issue #917, the reporter's real-server gaps on MultiWriter): the rows the
+    /// predicate matches are read first, every value — the plain assignments and the per-row computed ones
+    /// (<c>SET n = n + 1</c>, <c>SET state = (SELECT …)</c> of a <c>WITH … UPDATE … FROM</c> rewrite) is computed from
+    /// the row as it was before the first write, and only then is each row written as a new version under its key.
+    /// </summary>
+    /// <param name="rowPredicate">The predicate a row must satisfy.</param>
+    /// <param name="updates">The SET values that are the same for every row.</param>
+    /// <param name="computed">The SET columns whose value is computed from the row, with the function computing it.</param>
+    /// <returns>The number of affected rows.</returns>
+    private int RunUpdate(
+        Func<Dictionary<string, object>, bool> rowPredicate,
+        Dictionary<string, object> updates,
+        IReadOnlyList<KeyValuePair<string, Func<Dictionary<string, object>, object?>>> computed)
     {
+        ArgumentNullException.ThrowIfNull(rowPredicate);
         ArgumentNullException.ThrowIfNull(updates);
+
+        var affected = 0;
         RunWrite(transaction =>
         {
+            List<(string OldKey, Dictionary<string, object> Row)> writes = [];
             foreach (var row in Decode(transaction.Scan(Name)))
             {
-                if (!MatchesPredicate(row, where))
+                if (!rowPredicate(row))
                 {
                     continue;
                 }
@@ -278,7 +320,16 @@ internal sealed class MvccTable : ITable
                     updated[column] = value;
                 }
 
-                var oldKey = RowKey(row);
+                foreach (var (column, compute) in computed)
+                {
+                    updated[column] = compute(row) ?? DBNull.Value;
+                }
+
+                writes.Add((RowKey(row), updated));
+            }
+
+            foreach (var (oldKey, updated) in writes)
+            {
                 var newKey = RowKey(updated);
                 transaction.Write(Name, newKey, Encode(updated));
                 if (!string.Equals(newKey, oldKey, StringComparison.Ordinal))
@@ -286,24 +337,38 @@ internal sealed class MvccTable : ITable
                     transaction.Write(Name, oldKey, null);
                 }
             }
+
+            affected = writes.Count;
         });
         _cachedRowCount = -1;
+        return affected;
     }
 
     /// <inheritdoc />
-    public void Delete(string? where)
+    public void Delete(string? where) => _ = DeleteAffectedRows(where);
+
+    /// <inheritdoc />
+    public List<Dictionary<string, object>> DeleteAffectedRows(string? where) =>
+        DeleteAffectedRows(row => MatchesPredicate(row, where));
+
+    /// <inheritdoc />
+    public List<Dictionary<string, object>> DeleteAffectedRows(Func<Dictionary<string, object>, bool> rowPredicate)
     {
+        ArgumentNullException.ThrowIfNull(rowPredicate);
+        List<Dictionary<string, object>> deleted = [];
         RunWrite(transaction =>
         {
-            foreach (var row in Decode(transaction.Scan(Name)))
+            // The rows are collected before the first tombstone is written: the caller gets the pre-delete values, and
+            // the predicate reads the state before the statement (issue #917: a DELETE through a subquery, as in
+            // `DELETE … WHERE id IN (SELECT …)`, reached the interface's default and threw on MultiWriter).
+            deleted = Decode(transaction.Scan(Name)).FindAll(row => rowPredicate(row));
+            foreach (var row in deleted)
             {
-                if (MatchesPredicate(row, where))
-                {
-                    transaction.Write(Name, RowKey(row), null);
-                }
+                transaction.Write(Name, RowKey(row), null);
             }
         });
         _cachedRowCount = -1;
+        return deleted;
     }
 
     /// <inheritdoc />

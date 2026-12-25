@@ -126,6 +126,68 @@ public sealed class PgWireMvccRowLockTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SkipLocked_WithABoundLimit_LimitsAfterTheLocks()
+    {
+        // Issue #917, the reporter's follow-up: batch sizes are usually parameters — `LIMIT $1` must not cut the
+        // result before the locks either. It did, silently: the second worker saw no row and could conclude that the
+        // queue is empty.
+        await using var workerOne = await OpenAsync();
+        await using var workerTwo = await OpenAsync();
+
+        await ExecAsync(workerOne, "BEGIN");
+        await ExecAsync(workerTwo, "BEGIN");
+
+        async Task<List<long>> ClaimAsync(NpgsqlConnection connection, int batch)
+        {
+            List<long> ids = [];
+            await using var command = new NpgsqlCommand(
+                $"SELECT id FROM {Table} WHERE state = 'open' ORDER BY id LIMIT @n FOR UPDATE SKIP LOCKED", connection);
+            command.Parameters.Add(new NpgsqlParameter("n", batch));
+            await using var reader = await command.ExecuteReaderAsync(Token);
+            while (await reader.ReadAsync(Token))
+            {
+                ids.Add(Convert.ToInt64(reader.GetValue(0), System.Globalization.CultureInfo.InvariantCulture));
+            }
+
+            return ids;
+        }
+
+        Assert.Equal(new long[] { 1 }, await ClaimAsync(workerOne, 1));
+        Assert.Equal(new long[] { 2 }, await ClaimAsync(workerTwo, 1));
+        await ExecAsync(workerOne, "COMMIT");
+        await ExecAsync(workerTwo, "ROLLBACK");
+    }
+
+    [Fact]
+    public async Task SkipLockedInsideASubquery_SkipsTheRowsTheOtherSessionHolds()
+    {
+        // Issue #917, the reporter's follow-up 2: the usual one-statement claim
+        // `UPDATE … WHERE id IN (SELECT … LIMIT 2 FOR UPDATE SKIP LOCKED) RETURNING id`. The engine's subquery did not
+        // skip the rows another session holds, so the second worker collided with the first one's write (40001)
+        // instead of taking the next free rows.
+        await _fixture.ExecuteSetupSqlAsync($"INSERT INTO {Table} VALUES (3, 'open')");
+        await _fixture.ExecuteSetupSqlAsync($"INSERT INTO {Table} VALUES (4, 'open')");
+
+        await using var workerOne = await OpenAsync();
+        await using var workerTwo = await OpenAsync();
+        await ExecAsync(workerOne, "BEGIN");
+        await ExecAsync(workerTwo, "BEGIN");
+
+        const string Claim =
+            $"UPDATE {Table} SET state = 'claimed' WHERE id IN " +
+            $"(SELECT id FROM {Table} WHERE state = 'open' ORDER BY id LIMIT 2 FOR UPDATE SKIP LOCKED) RETURNING id";
+
+        Assert.Equal(new long[] { 1, 2 }, await IdsAsync(workerOne, Claim));
+        Assert.Equal(new long[] { 3, 4 }, await IdsAsync(workerTwo, Claim));
+
+        // All four rows are taken now: the same claim finds nothing left.
+        Assert.Empty(await IdsAsync(workerOne, Claim));
+
+        await ExecAsync(workerOne, "ROLLBACK");
+        await ExecAsync(workerTwo, "ROLLBACK");
+    }
+
+    [Fact]
     public async Task ForUpdateNowait_OnARowAnotherSessionHolds_Answers55P03()
     {
         await using var holder = await OpenAsync();

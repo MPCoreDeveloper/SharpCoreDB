@@ -909,6 +909,10 @@ public sealed class BinaryProtocolHandler(
     /// <param name="session">The session running the statement.</param>
     /// <param name="rewrite">What the PostgreSQL rewrite dropped (its locking clauses).</param>
     /// <param name="sql">The rewritten statement.</param>
+    /// <param name="parameters">
+    /// The portal's bound parameters: a bound <c>LIMIT $1</c> (the reporter's follow-up — batch sizes are usually
+    /// parameters) takes its number from them.
+    /// </param>
     /// <param name="unlimitedSql">The statement without its LIMIT/OFFSET clause.</param>
     /// <param name="limit">The limit to apply after the locks, or -1.</param>
     /// <param name="offset">The offset to apply after the locks.</param>
@@ -917,6 +921,7 @@ public sealed class BinaryProtocolHandler(
         ClientSession session,
         PgWireSql.PgRewriteOutcome rewrite,
         string sql,
+        IReadOnlyDictionary<string, object?>? parameters,
         out string unlimitedSql,
         out int limit,
         out int offset)
@@ -924,9 +929,17 @@ public sealed class BinaryProtocolHandler(
         unlimitedSql = sql;
         limit = -1;
         offset = 0;
-        return session.DatabaseInstance.IsMultiWriter
-            && PgWireSql.IsSkipLocked(rewrite)
-            && PgWireSql.TryDetachLimitOffset(sql, out unlimitedSql, out limit, out offset);
+        if (!session.DatabaseInstance.IsMultiWriter || !PgWireSql.IsSkipLocked(rewrite) ||
+            !PgWireSql.TryDetachLimitOffset(sql, out var detachedSql, out var detached) ||
+            !detached.TryResolve(parameters, out limit, out offset))
+        {
+            limit = -1;
+            offset = 0;
+            return false;
+        }
+
+        unlimitedSql = detachedSql;
+        return true;
     }
 
     /// <summary>
@@ -939,6 +952,152 @@ public sealed class BinaryProtocolHandler(
     /// <returns>The claim budget for <see cref="ApplyRowLocksAsync"/>.</returns>
     private static int ClaimBudget(bool detachLimit, int limit, int offset) =>
         detachLimit && limit >= 0 ? limit + offset : -1;
+
+    /// <summary>
+    /// Lifts a write statement's <c>IN (SELECT … FOR UPDATE SKIP LOCKED)</c> out of the statement and names the rows
+    /// it chose (issue #917, the reporter's follow-up 2). PostgreSQL runs that subquery with the row locks, so the rows
+    /// another session holds are skipped and the statement takes the next free ones; the engine's subquery does not
+    /// skip, so a worker collided with the other session's write (<c>40001</c>) instead of taking the next rows — the
+    /// result was safe (no job was claimed twice) but 60 jobs took 122 to 131 refused attempts on four workers.
+    /// <para>
+    /// The subquery is run here, as its own locking SELECT — which claims the rows it returns and skips the ones
+    /// another session holds — and the statement then names them (<c>id IN (1, 2)</c>, or <c>id IN (NULL)</c> when
+    /// none is free). Only that shape is lifted: a subquery with parameters (the placeholders would shift), more than
+    /// one column, a <c>NOT IN</c>, or a locking clause somewhere else in the statement keeps today's behaviour.
+    /// </para>
+    /// </summary>
+    /// <param name="session">The session running the statement.</param>
+    /// <param name="transaction">The session's transaction (for the row-level policy of the inner query).</param>
+    /// <param name="database">The database.</param>
+    /// <param name="clientSql">The statement as the client wrote it — the locking clause is still in it here.</param>
+    /// <param name="rewrittenSql">The statement the engine would run: what this answers when nothing is lifted.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The statement to run: the engine's form of it, lifted when the shape allowed it.</returns>
+    private string LiftSkipLockedSubquery(
+        ClientSession session,
+        PgWireTransaction transaction,
+        SharpCoreDB.Interfaces.IDatabase database,
+        string clientSql,
+        string rewrittenSql,
+        CancellationToken cancellationToken)
+    {
+        if (!session.DatabaseInstance.IsMultiWriter || !TryFindSkipLockedSubquery(clientSql, out var inStart, out var open, out var close))
+        {
+            return rewrittenSql;
+        }
+
+        var inner = clientSql[(open + 1)..close];
+        if (inner.Contains('?', StringComparison.Ordinal))
+        {
+            return rewrittenSql;   // the placeholders of the outer statement would shift
+        }
+
+        var innerSql = PgWireSql.RewriteWithOutcome(inner, out var innerRewrite);
+        var detach = SkipLockedLimitToApplyLater(session, innerRewrite, innerSql, null, out var unlimited, out var limit, out var offset);
+        var rows = QueryPortal(session, transaction, database, detach ? unlimited : innerSql, []);
+        rows = ApplyRowLocksAsync(session, innerSql, innerRewrite, rows, cancellationToken, ClaimBudget(detach, limit, offset))
+            .GetAwaiter().GetResult();
+        if (detach)
+        {
+            rows = PgWireSql.Slice(rows, limit, offset);
+        }
+
+        List<string> literals = [];
+        foreach (var row in rows)
+        {
+            if (row.Count != 1 || LiteralOf(row.Values.First()) is not { } literal)
+            {
+                return rewrittenSql;   // not a single-column subquery of literal values: leave the statement alone
+            }
+
+            literals.Add(literal);
+        }
+
+        var lifted = literals.Count == 0
+            ? clientSql[..inStart] + "IN (NULL)" + clientSql[(close + 1)..]   // no free row: the IN matches nothing
+            : clientSql[..open] + "(" + string.Join(", ", literals) + ")" + clientSql[(close + 1)..];
+        return PgWireSql.RewriteWithOutcome(lifted, out _);
+    }
+
+    /// <summary>
+    /// Finds the <c>[NOT] IN (SELECT … FOR UPDATE … SKIP LOCKED …)</c> construct of a statement: where the <c>IN</c>
+    /// starts, and the parentheses around its subquery. Answers <see langword="false"/> for anything else.
+    /// </summary>
+    private static bool TryFindSkipLockedSubquery(string sql, out int inStart, out int open, out int close)
+    {
+        inStart = -1;
+        open = -1;
+        close = -1;
+        PgWireSql.RewriteWithOutcome(sql, out var whole);
+        if (!whole.LocksRows || !PgWireSql.IsSkipLocked(whole))
+        {
+            return false;
+        }
+
+        var tokens = PgWireSql.Significant(sql);
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            if (!tokens[i].Is(sql, "IN") || i + 2 >= tokens.Count)
+            {
+                continue;
+            }
+
+            // NOT IN: the negation would have to be lifted with it.
+            if (i > 0 && tokens[i - 1].Is(sql, "NOT"))
+            {
+                continue;
+            }
+
+            if (!(tokens[i + 1].Kind == PgTokenKind.Symbol && sql[tokens[i + 1].Start] == '(') ||
+                !tokens[i + 2].Is(sql, "SELECT"))
+            {
+                continue;
+            }
+
+            var depth = 0;
+            var end = -1;
+            for (var j = i + 1; j < tokens.Count; j++)
+            {
+                if (tokens[j].Kind != PgTokenKind.Symbol)
+                {
+                    continue;
+                }
+
+                depth += sql[tokens[j].Start] switch { '(' => 1, ')' => -1, _ => 0 };
+                if (depth == 0)
+                {
+                    end = j;
+                    break;
+                }
+            }
+
+            if (end < 0)
+            {
+                return false;
+            }
+
+            var inner = sql[(tokens[i + 1].Start + 1)..tokens[end].Start];
+            PgWireSql.RewriteWithOutcome(inner, out var innerRewrite);
+            if (PgWireSql.IsSkipLocked(innerRewrite))
+            {
+                inStart = tokens[i].Start;
+                open = tokens[i + 1].Start;
+                close = tokens[end].Start;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The SQL literal of a value the lifted subquery named, or <see langword="null"/> when it is not one.</summary>
+    private static string? LiteralOf(object? value) => value switch
+    {
+        null or DBNull => "NULL",
+        int or long or short or byte or sbyte or ushort or uint => Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture),
+        string text => "'" + text.Replace("'", "''", StringComparison.Ordinal) + "'",
+        _ => null,
+    };
 
     /// <summary>The locking mode a rewritten statement asked for: NOWAIT, SKIP LOCKED, or the plain (waiting) form.</summary>
     private static RowLockMode RowLockModeOf(PgWireSql.PgRewriteOutcome rewrite)
@@ -1030,6 +1189,7 @@ public sealed class BinaryProtocolHandler(
 
         // The engine's names for what a PostgreSQL client writes: "public"."t" is t, and a locking clause is dropped,
         // the statement then run as a write in a transaction, which locks the database for it.
+        var clientStatement = statement;   // the statement as the client wrote it, for the unlock of a SKIP LOCKED subquery (issue #917)
         statement = PgWireSql.RewriteWithOutcome(statement, out var rewrite);
         var locksRows = rewrite.LocksRows;
 
@@ -1049,9 +1209,11 @@ public sealed class BinaryProtocolHandler(
 
                 // SKIP LOCKED claims the rows as the statement scans them, so the LIMIT must not cut the result before
                 // the locks are applied (issue #917, the reporter's finding 2).
-                var detachLimit = SkipLockedLimitToApplyLater(session, rewrite, statement, out var unlimitedSql, out var limit, out var offset);
+                var detachLimit = SkipLockedLimitToApplyLater(session, rewrite, statement, null, out var unlimitedSql, out var limit, out var offset);
                 var result = await transaction.RunAsync(
-                    connection, write, () => connection.Database.ExecuteQuery(detachLimit ? unlimitedSql : statement, []), cancellationToken);
+                    connection, write, () => connection.Database.ExecuteQuery(
+                        LiftSkipLockedSubquery(session, transaction, connection.Database, clientStatement, detachLimit ? unlimitedSql : statement, cancellationToken),
+                        []), cancellationToken);
 
                 // Row-level policy: filter results by tenant discriminator
                 if (_rowLevelPolicyEngine is not null && result.Count > 0)
@@ -1368,7 +1530,8 @@ public sealed class BinaryProtocolHandler(
 
         try
         {
-            var sql = PgWireSql.RewriteWithOutcome(portal.Sql.Trim(), out var rewrite);
+            var clientSql = portal.Sql.Trim();
+            var sql = PgWireSql.RewriteWithOutcome(clientSql, out var rewrite);
             var locksRows = rewrite.LocksRows;
             var parameters = portal.Parameters ?? new Dictionary<string, object?>();
             var returning = PgWireSql.ReturnsRows(sql);
@@ -1390,9 +1553,12 @@ public sealed class BinaryProtocolHandler(
                 var limit = -1;
                 var offset = 0;
                 var detachLimit = describedRows is null
-                    && SkipLockedLimitToApplyLater(session, rewrite, sql, out unlimitedSql, out limit, out offset);
+                    && SkipLockedLimitToApplyLater(session, rewrite, sql, parameters, out unlimitedSql, out limit, out offset);
                 var result = describedRows
-                    ?? await transaction.RunAsync(connection, write, () => QueryPortal(session, transaction, connection.Database, detachLimit ? unlimitedSql : sql, parameters), cancellationToken);
+                    ?? await transaction.RunAsync(connection, write, () => QueryPortal(
+                        session, transaction, connection.Database,
+                        LiftSkipLockedSubquery(session, transaction, connection.Database, clientSql, detachLimit ? unlimitedSql : sql, cancellationToken),
+                        parameters), cancellationToken);
 
                 // Requirement R-CW (R6): the rows the statement locked are claimed for the session.
                 result = await ApplyRowLocksAsync(
@@ -1640,7 +1806,7 @@ public sealed class BinaryProtocolHandler(
                     // other statement does (#706); a statement is not bound yet and is described from the schema (#704).
                     // A SKIP LOCKED statement is scanned, locked and only then limited here, because that is where its
                     // rows are decided (issue #917, the reporter's finding 2); Execute re-claims the same rows.
-                    var detachLimit = SkipLockedLimitToApplyLater(session, describedRewrite, describedSql, out var unlimitedSql, out var limit, out var offset);
+                    var detachLimit = SkipLockedLimitToApplyLater(session, describedRewrite, describedSql, portal.Parameters, out var unlimitedSql, out var limit, out var offset);
                     result = transaction.Failed
                         ? []
                         : await transaction.RunAsync(
