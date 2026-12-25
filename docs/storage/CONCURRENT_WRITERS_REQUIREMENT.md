@@ -109,6 +109,6 @@ machinery.
 - [`../server/PER_SESSION_TRANSACTION_ISOLATION.md`](../server/PER_SESSION_TRANSACTION_ISOLATION.md) — why
   per-session isolation needs a storage-engine change (slice 1 of `#564`).
 - [`../server/SLICE2_OVERLAY_DESIGN.md`](../server/SLICE2_OVERLAY_DESIGN.md) — the buffered-INSERT overlay (`#613`).
-- Issues: `#564` (per-session transactions), `#613` (slice 2 overlay), `#912` (row-locking clauses dropped),
-  `#913` (kill-9 durability), `#914` (advisory locks).
+- Issues: `#917` (this requirement), `#564` (per-session transactions), `#613` (slice 2 overlay),
+  `#912` (row-locking clauses dropped), `#913` (kill-9 durability), `#914` (advisory locks).
 
