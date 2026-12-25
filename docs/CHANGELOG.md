@@ -338,6 +338,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A UTC `DateTime` saved through EF Core comes back as the instant it was, with its milliseconds (issue #922).** A
+  `DateTime` with `Kind = Utc` and milliseconds was stored shifted by the machine's own UTC offset — 12:00Z written as
+  14:00 on a UTC+2 machine — and read back without its milliseconds (directory layout: local time, `Kind = Unspecified`,
+  ms lost), so `Count(e => e.At == at)` answered 0 and a lease such as `WHERE LockedAt IS NULL OR LockedAt < @cutoff`
+  always looked expired. Three places agreed on the wrong reading: the text → `DateTime` conversions
+  (`SqlParser.ParseDateTime` and the `DateTime.Parse(…, InvariantCulture)` sites in `Table.QueryHelpers`,
+  `Table.BTreeIndexing`, `Table.Serialization`, `Database.Batch`, `InsertBatchOptimized`, `PageBasedDataWriter`,
+  `SqlScalarExpression`'s temporal `CAST` and `SqlParser.Helpers.EvaluateOperator`) used `DateTimeStyles.None`, which
+  turns a trailing `Z` into *local* time, and then relabelled the result `Utc` — they all read through
+  `SqlLiteralFormatter.TryParseUtc` / `ParseUtc` now (text with `Z` or an offset keeps its instant; text without an
+  offset is UTC, what a `DATETIME` column stores); `SqlTemporalArithmetic.FormatForResult` rendered a result column as
+  `yyyy-MM-dd HH:mm:ss`, so `.250` was gone before EF Core's value converter saw the text (the fraction is kept when it
+  is non-zero, a whole-second value renders as before); and `SqlScalarExpression.TryCompare` turned the `DateTime` into
+  text and compared the two spellings (`'2026-06-01 12:00:00.25'` against `'2026-06-01T12:00:00.2500000Z'`), so
+  `WHERE At = @p` matched nothing — a temporal value against date/time text now compares the UTC instants. Two
+  supporting fixes: a single-file legacy-JSON `DATETIME` column comes back as a `DateTime` after a reopen like the
+  other layouts do (the JSON row held the ISO string), and EF Core's `DateTime`/`DateTimeOffset` converters and
+  `SharpCoreDBDataReader.GetDateTime` read offset-less stored text as UTC (`RoundtripKind` alone leaves it
+  `Unspecified`), so the value returns with `Kind = Utc`. Pinned by `UtcDateTimeRoundTripTests` (EF Core, 6 cases, both
+  layouts — save/reload, `Count(e => e.At == at)`, `At < at.AddHours(-1)`, `ExecuteUpdate`; all 6 fail on the previous
+  sources) and `UtcDateTimeStorageTests` (6 cases at the SQL layer on both layouts: a `'…Z'` text and a `DateTime`
+  parameter keep the instant and the milliseconds, `WHERE at = @v` and `WHERE at = '…Z'` match, a `TEXT` column still
+  stores the text verbatim; the four `DATETIME` cases fail on the previous sources).
 - **The affected-row count belongs to the caller's own statement again: the winner of a conditional `UPDATE` claim sees
   `1`, not `0` (issue #923).** Eight connections running `UPDATE t SET owner = 'w<n>' WHERE id = 1 AND owner IS NULL` on
   a single-file database updated the row exactly once, as it should, and every one of them got `0` affected rows (15

@@ -266,7 +266,8 @@ public class PageBasedDataWriter : IDisposable
                 break;
 
             case DataType.DateTime:
-                var dateTime = value is DateTime dt ? dt : DateTime.Parse(value.ToString() ?? string.Empty, System.Globalization.CultureInfo.InvariantCulture);
+                // issue #922: the UTC instant the text denotes ('…Z' / offsets included), not local time
+                var dateTime = value is DateTime dt ? dt : Services.SqlLiteralFormatter.ParseUtc(value.ToString() ?? string.Empty);
                 
                 // ✅ EFFICIENT BINARY: Use ToBinary() format instead of ISO8601
                 if (dateTime.Kind != DateTimeKind.Utc)

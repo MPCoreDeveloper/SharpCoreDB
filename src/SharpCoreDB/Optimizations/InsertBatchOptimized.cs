@@ -253,7 +253,8 @@ public static class InsertBatchOptimized
                         {
                             dateVal = dtV;
                         }
-                        else if (value is string strDt && DateTime.TryParse(strDt, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var parsedDt))
+                        // issue #922: the UTC instant the text denotes ('…Z' / offsets included), not local time
+                        else if (value is string strDt && SqlLiteralFormatter.TryParseUtc(strDt, out var parsedDt))
                         {
                             dateVal = parsedDt;
                         }

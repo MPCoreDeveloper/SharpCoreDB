@@ -617,6 +617,12 @@ public partial class SqlParser
     /// <summary>
     /// Parses DateTime from string with support for multiple formats.
     /// Handles: 'yyyy-MM-dd HH:mm:ss', 'yyyy-MM-dd', ISO8601, etc.
+    /// <para>
+    /// A <c>DATETIME</c> column stores the UTC instant, so the text is read as UTC: <c>'…Z'</c> and <c>'…+02:00'</c>
+    /// denote the instant they name and text without an offset is UTC. Reading with
+    /// <see cref="System.Globalization.DateTimeStyles.None"/> and then relabelling the result UTC — what this method did
+    /// — turned <c>'2026-06-01T12:00:00.25Z'</c> into 14:00 on a UTC+2 machine (issue #922).
+    /// </para>
     /// </summary>
     private static DateTime ParseDateTime(string val)
     {
@@ -629,18 +635,17 @@ public partial class SqlParser
             "yyyy-MM-dd HH:mm:ss.fff"  // With milliseconds
         ];
 
-        if (DateTime.TryParseExact(val, formats, 
-            System.Globalization.CultureInfo.InvariantCulture, 
-            System.Globalization.DateTimeStyles.None, 
+        if (DateTime.TryParseExact(val, formats,
+            System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal,
             out var result))
         {
-            // âœ… FIX: Always specify UTC kind for consistent storage
+            // ✅ FIX: Always specify UTC kind for consistent storage
             return DateTime.SpecifyKind(result, DateTimeKind.Utc);
         }
 
-        // Fallback to general parse
-        var parsed = DateTime.Parse(val, System.Globalization.CultureInfo.InvariantCulture);
-        return DateTime.SpecifyKind(parsed, DateTimeKind.Utc);
+        // Fallback to general parse (the same UTC reading: '…Z', fractional seconds, offsets)
+        return Services.SqlLiteralFormatter.ParseUtc(val);
     }
 
     /// <summary>
@@ -968,7 +973,8 @@ public partial class SqlParser
                 else if (targetType == typeof(double)) rhs = double.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
                 else if (targetType == typeof(decimal)) rhs = decimal.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
                 else if (targetType == typeof(bool)) rhs = (value.Equals("1") || value.Equals("true", StringComparison.OrdinalIgnoreCase));
-                else if (targetType == typeof(DateTime)) rhs = DateTime.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
+                // issue #922: the text is the UTC instant it denotes ('…Z' and offsets included), not local time
+                else if (targetType == typeof(DateTime)) rhs = Services.SqlLiteralFormatter.ParseUtc(value);
             }
             catch
             {

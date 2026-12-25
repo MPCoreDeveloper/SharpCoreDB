@@ -246,7 +246,8 @@ public partial class Table
                 DataType.Real => double.Parse(value),
                 DataType.Decimal => decimal.Parse(value),
                 DataType.String => value,
-                DataType.DateTime => DateTime.Parse(value, System.Globalization.CultureInfo.InvariantCulture),
+                // issue #922: UTC instant the text denotes — DateTime.Parse(…, InvariantCulture) reads '…Z' as local time
+                DataType.DateTime => SqlLiteralFormatter.ParseUtc(value),
                 _ => value
             };
         }

@@ -4174,7 +4174,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         return result;
     }
 
-    /// <summary>Converts a non-vector JSON element back to its CLR value, restoring ULID columns to <see cref="Ulid"/>.</summary>
+    /// <summary>Converts a non-vector JSON element back to its CLR value, restoring ULID and DATETIME columns to their CLR types.</summary>
     private object ConvertJsonElement(JsonElement element, string key, object fallback)
     {
         int typeIndex = Columns.IndexOf(key);
@@ -4184,6 +4184,12 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         {
             JsonValueKind.Number => ConvertJsonNumber(element, columnType),
             JsonValueKind.String when isUlidColumn => ToUlid(element.GetString()),
+            // issue #922: a DATETIME column comes back as a DateTime, as it does from every other layout. JSON holds
+            // the value as its ISO text, so a reopened legacy-JSON row used to carry a string where the other
+            // layouts carry a DateTime — and then a comparison with a timestamp parameter only matched the two
+            // spellings by luck. The text is the UTC instant it denotes (SqlLiteralFormatter.TryParseUtc).
+            JsonValueKind.String when columnType == DataType.DateTime &&
+                                       Services.SqlLiteralFormatter.TryParseUtc(element.GetString() ?? string.Empty, out var instant) => instant,
             JsonValueKind.String => element.GetString() ?? string.Empty,
             JsonValueKind.True => true,
             JsonValueKind.False => false,

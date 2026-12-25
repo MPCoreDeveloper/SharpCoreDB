@@ -334,7 +334,8 @@ public partial class Database
                 DataType.Real => double.TryParse(value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0.0,
                 DataType.Decimal => decimal.TryParse(value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var m) ? m : 0m,
                 DataType.Boolean => ParseBooleanFast(value),
-                DataType.DateTime => DateTime.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var dt) ? dt : DateTime.MinValue,
+                // issue #922: the UTC instant the text denotes ('…Z' / offsets included), not local time
+                DataType.DateTime => SqlLiteralFormatter.TryParseUtc(value, out var dt) ? dt : DateTime.MinValue,
                 DataType.String => value.ToString(),
                 _ => value.ToString()
             };

@@ -594,7 +594,8 @@ public partial class Table
                 DataType.Real => Convert.ToDouble(value),
                 DataType.Decimal => Convert.ToDecimal(value),
                 DataType.String => value.ToString(),
-                DataType.DateTime => value is DateTime dt ? dt : DateTime.Parse(value.ToString(), System.Globalization.CultureInfo.InvariantCulture),
+                // issue #922: the UTC instant the text denotes ('…Z' / offsets included), not local time
+                DataType.DateTime => value is DateTime dt ? dt : SqlLiteralFormatter.ParseUtc(value.ToString()),
                 _ => value
             };
         }

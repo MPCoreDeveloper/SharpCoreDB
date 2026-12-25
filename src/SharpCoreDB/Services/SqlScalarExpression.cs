@@ -2916,9 +2916,10 @@ internal static class SqlScalarExpression
             return (string?)normalized;
         }
 
-        // A timestamp casts to its date or time part.
+        // A timestamp casts to its date or time part. issue #922: the UTC instant it denotes ('…Z' and offsets
+        // included) — DateTimeStyles.None read the text as local time and could even roll a date over.
         if (kind is "DATE" or "TIME" &&
-            DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
+            SqlLiteralFormatter.TryParseUtc(text, out var parsed))
         {
             return FormatTemporalValue(parsed, kind);
         }
@@ -3410,6 +3411,13 @@ internal static class SqlScalarExpression
             return false;
         }
 
+        // issue #922: a temporal value compared with date/time text compares the instants, not the two spellings —
+        // '2026-06-01 12:00:00.25', '2026-06-01T12:00:00.2500000Z' and the DateTime 12:00:00.25 UTC are one instant.
+        if (TryCompareTemporal(left, right, out comparison))
+        {
+            return true;
+        }
+
         if (left is DateTime or DateTimeOffset or Guid)
         {
             left = ToText(left);
@@ -3448,6 +3456,62 @@ internal static class SqlScalarExpression
             ? Math.Sign(string.Compare(ToText(left), ToText(right), StringComparison.OrdinalIgnoreCase))
             : Math.Sign(string.CompareOrdinal(ToText(left), ToText(right)));
         return true;
+    }
+
+    /// <summary>
+    /// Compares two operands as instants when at least one of them is a temporal value and the other is date/time text
+    /// (issue #922). A <c>DATETIME</c> column holds a <see cref="DateTime"/>, while a parameter or a literal arrives as
+    /// text — EF Core's value converter sends <c>'2026-06-01T12:00:00.2500000Z'</c>, the engine's own result text is
+    /// <c>'2026-06-01 12:00:00.25'</c> — and comparing those two as strings said "not equal" for the same instant, so
+    /// <c>WHERE At = @p</c> matched nothing. Returns <see langword="false"/> when either side is not temporal.
+    /// </summary>
+    /// <param name="left">The left value (normalized).</param>
+    /// <param name="right">The right value (normalized).</param>
+    /// <param name="comparison">The comparison result when both sides are temporal.</param>
+    /// <returns><see langword="true"/> when both sides are temporal values.</returns>
+    private static bool TryCompareTemporal(object left, object right, out int comparison)
+    {
+        comparison = 0;
+        if (left is not (DateTime or DateTimeOffset) && right is not (DateTime or DateTimeOffset))
+        {
+            return false;
+        }
+
+        if (!TryAsUtcInstant(left, out var leftInstant) || !TryAsUtcInstant(right, out var rightInstant))
+        {
+            return false;
+        }
+
+        comparison = leftInstant.CompareTo(rightInstant);
+        return true;
+    }
+
+    /// <summary>
+    /// Reads an operand as the UTC instant it denotes: a <see cref="DateTime"/> or <see cref="DateTimeOffset"/> carries
+    /// one, and date/time text (a parameter or a literal) is read through <see cref="SqlLiteralFormatter.TryParseUtc"/>
+    /// — text without an offset is UTC, as a <c>DATETIME</c> column stores.
+    /// </summary>
+    /// <param name="value">The operand.</param>
+    /// <param name="instant">The UTC instant.</param>
+    /// <returns><see langword="true"/> when the operand denotes an instant.</returns>
+    private static bool TryAsUtcInstant(object value, out DateTime instant)
+    {
+        switch (value)
+        {
+            case DateTime dateTime:
+                instant = dateTime.Kind == DateTimeKind.Local
+                    ? dateTime.ToUniversalTime()
+                    : DateTime.SpecifyKind(dateTime, DateTimeKind.Utc);
+                return true;
+            case DateTimeOffset offset:
+                instant = offset.UtcDateTime;
+                return true;
+            case string text:
+                return SqlLiteralFormatter.TryParseUtc(text, out instant);
+            default:
+                instant = default;
+                return false;
+        }
     }
 
     /// <summary>

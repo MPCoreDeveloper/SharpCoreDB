@@ -214,9 +214,26 @@ public class SharpCoreDBDataReader : DbDataReader
         {
             DateTime dt => dt,
             DateTimeOffset dto => dto.UtcDateTime,
-            string str => DateTime.Parse(str, null, System.Globalization.DateTimeStyles.RoundtripKind),
+            // issue #922: the engine returns a DATETIME column as ISO text without an offset, which is UTC here
+            string str => ReadUtcDateTime(str),
             long ticks => new DateTime(ticks, DateTimeKind.Utc),
             _ => Convert.ToDateTime(value)
+        };
+    }
+
+    /// <summary>
+    /// Reads date/time text as the UTC instant it denotes (issue #922): a <c>DATETIME</c> column holds UTC, so text
+    /// without an offset is UTC and one with <c>Z</c> or an offset is converted. <see cref="DateTimeStyles.RoundtripKind"/>
+    /// on its own leaves offset-less text <see cref="DateTimeKind.Unspecified"/> and turns a <c>Z</c> into local time.
+    /// </summary>
+    private static DateTime ReadUtcDateTime(string text)
+    {
+        var parsed = DateTime.Parse(text, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind);
+        return parsed.Kind switch
+        {
+            DateTimeKind.Utc => parsed,
+            DateTimeKind.Local => parsed.ToUniversalTime(),
+            _ => DateTime.SpecifyKind(parsed, DateTimeKind.Utc),
         };
     }
 

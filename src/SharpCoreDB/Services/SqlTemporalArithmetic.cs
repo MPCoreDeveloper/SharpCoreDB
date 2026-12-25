@@ -159,11 +159,23 @@ internal static class SqlTemporalArithmetic
         return true;
     }
 
-    /// <summary>The ISO-8601 text a result row shows for a DateTime value (a date alone at midnight).</summary>
-    public static string FormatForResult(DateTime value) =>
-        value.TimeOfDay == TimeSpan.Zero
-            ? value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
-            : value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+    /// <summary>
+    /// The ISO-8601 text a result row shows for a DateTime value (a date alone at midnight). The fractional seconds
+    /// belong to the value: a <c>DATETIME</c> column stores ticks, and formatting <c>12:00:00.250</c> as
+    /// <c>12:00:00</c> lost them on the way out (issue #922 — a timestamp written with milliseconds read back
+    /// without). The fraction is dropped only when it is zero, so the text for a whole-second value is unchanged.
+    /// </summary>
+    public static string FormatForResult(DateTime value)
+    {
+        if (value.TimeOfDay == TimeSpan.Zero)
+        {
+            return value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+
+        return value.Ticks % TimeSpan.TicksPerSecond == 0
+            ? value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
+            : value.ToString("yyyy-MM-dd HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture);
+    }
 
     private static string Format(DateTime value, bool dateOnly) =>
         (dateOnly && value.TimeOfDay == TimeSpan.Zero)

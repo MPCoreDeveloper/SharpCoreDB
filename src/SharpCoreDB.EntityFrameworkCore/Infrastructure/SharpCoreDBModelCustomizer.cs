@@ -45,13 +45,16 @@ public sealed class SharpCoreDBModelCustomizer(ModelCustomizerDependencies depen
 
         // Harden DateTime support: convert DateTime <-> ISO-8601 string for storage.
         // This ensures reliable comparisons and avoids coercion/NRE issues in the provider.
+        // Issue #922: the stored text is the UTC instant — a DATETIME column holds UTC, and the value read back
+        // from such a column is the engine's ISO text without an offset ('2026-06-01 12:00:00.25'), which
+        // RoundtripKind alone reads as Kind=Unspecified. Reading with ReadUtcDateTime keeps the instant AND the kind.
         var dateTimeConverter = new ValueConverter<DateTime, string>(
             v => v.ToUniversalTime().ToString("o"),
-            v => DateTime.Parse(v, null, System.Globalization.DateTimeStyles.RoundtripKind));
+            v => ReadUtcDateTime(v));
 
         var dateTimeOffsetConverter = new ValueConverter<DateTimeOffset, string>(
             v => v.UtcDateTime.ToString("o"),
-            v => DateTimeOffset.Parse(v, null, System.Globalization.DateTimeStyles.RoundtripKind));
+            v => ReadUtcDateTimeOffset(v));
 
         foreach (var entityType in modelBuilder.Model.GetEntityTypes())
         {
@@ -76,6 +79,28 @@ public sealed class SharpCoreDBModelCustomizer(ModelCustomizerDependencies depen
 
         ApplyTemporalPeriods(modelBuilder);
     }
+
+    /// <summary>
+    /// Reads the date/time text a SharpCoreDB column returns as the UTC instant it denotes (issue #922). The engine
+    /// stores a <c>DATETIME</c> value as UTC ticks and renders it as ISO text without an offset
+    /// (<c>2026-06-01 12:00:00.25</c>); text that does carry an offset or a <c>Z</c> is converted to UTC. Without the
+    /// <see cref="DateTimeKind.Unspecified"/> → <see cref="DateTimeKind.Utc"/> step a stored UTC value came back as
+    /// an unspecified one, and <c>DateTime.UtcNow</c> read back never compared equal to what was saved.
+    /// </summary>
+    private static DateTime ReadUtcDateTime(string value)
+    {
+        var parsed = DateTime.Parse(value, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind);
+        return parsed.Kind switch
+        {
+            DateTimeKind.Utc => parsed,
+            DateTimeKind.Local => parsed.ToUniversalTime(),
+            _ => DateTime.SpecifyKind(parsed, DateTimeKind.Utc),
+        };
+    }
+
+    /// <summary>The <see cref="DateTimeOffset"/> form of <see cref="ReadUtcDateTime"/>: offset-less text is UTC.</summary>
+    private static DateTimeOffset ReadUtcDateTimeOffset(string value) =>
+        new(ReadUtcDateTime(value), TimeSpan.Zero);
 
     /// <summary>
     /// Completes the period mapping declared with <c>HasPeriodStart()</c>/<c>HasPeriodEnd()</c> (issue #802): both

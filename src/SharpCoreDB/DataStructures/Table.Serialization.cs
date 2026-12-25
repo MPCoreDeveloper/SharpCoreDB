@@ -2026,11 +2026,13 @@ public partial class Table
                     break;
                     
                 case DataType.DateTime:
-                    if (value is string strDateTime && DateTime.TryParse(strDateTime, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var dateTimeVal))
+                    // issue #922: the text is the UTC instant it denotes ('…Z' and offsets included) — reading it with
+                    // DateTimeStyles.None and relabelling it UTC moved a '…Z' value by the machine's own offset.
+                    if (value is string strDateTime && SqlLiteralFormatter.TryParseUtc(strDateTime, out var dateTimeVal))
                     {
                         // ✅ FIX: Ensure DateTime has UTC kind and use ToBinary() for storage
                         // ToBinary() requires a specific Kind, so always normalize to UTC
-                        coercedValue = DateTime.SpecifyKind(dateTimeVal, DateTimeKind.Utc);
+                        coercedValue = dateTimeVal;
                         return true;
                     }
                     break;

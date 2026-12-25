@@ -18,9 +18,24 @@ using System.Globalization;
 /// <c>DateTime</c>'s milliseconds, sv-SE wrote a negative number with U+2212 instead of '-', and a comma-decimal
 /// culture wrote <c>1,5</c>. Dates use SQLite's canonical time-string form, which its date functions read.
 /// </para>
+/// <para>
+/// The read side of the same contract is <see cref="TryParseUtc"/>: a <c>DATETIME</c> column is stored and compared as
+/// the UTC instant the text denotes, so a timestamp written with <c>Z</c> or an offset keeps its instant instead of
+/// being moved by the machine's own UTC offset (issue #922).
+/// </para>
 /// </summary>
 internal static class SqlLiteralFormatter
 {
+    /// <summary>
+    /// The styles every date/time text is read with: text without an offset is UTC (a <c>DATETIME</c> column holds
+    /// UTC, which is what <c>Table.Serialization</c> has always written), and text with <c>Z</c> or an offset is
+    /// converted to the UTC instant it denotes. <see cref="DateTimeStyles.None"/> — the old behaviour — reads
+    /// <c>…Z</c> as <em>local</em> time and then relabels it UTC, which moves the value by the machine's offset
+    /// behind UTC (issue #922: 12:00Z stored as 14:00 on a UTC+2 machine).
+    /// </summary>
+    private const DateTimeStyles UtcParseStyles =
+        DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal;
+
     /// <summary>SQLite's canonical date-time text, with milliseconds.</summary>
     internal const string DateTimeFormat = "yyyy-MM-dd HH:mm:ss.fff";
 
@@ -46,4 +61,36 @@ internal static class SqlLiteralFormatter
     /// <summary>Unquoted, culture-invariant text of any other value (numbers, Guids, enums, …).</summary>
     internal static string Invariant(object value) =>
         Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
+
+    /// <summary>
+    /// Parses date/time text to the UTC instant it denotes: <c>'…Z'</c> and <c>'…+02:00'</c> keep their instant, text
+    /// without an offset is taken to be UTC (the zone a <c>DATETIME</c> column stores), and the result is always
+    /// <see cref="DateTimeKind.Utc"/>.
+    /// </summary>
+    /// <param name="text">The date/time text.</param>
+    /// <param name="value">The UTC value when the text is a date/time.</param>
+    /// <returns><see langword="true"/> when the text parsed.</returns>
+    internal static bool TryParseUtc(string text, out DateTime value) => TryParseUtc(text.AsSpan(), out value);
+
+    /// <inheritdoc cref="TryParseUtc(string, out DateTime)"/>
+    internal static bool TryParseUtc(ReadOnlySpan<char> text, out DateTime value)
+    {
+        if (DateTime.TryParse(text, CultureInfo.InvariantCulture, UtcParseStyles, out var parsed))
+        {
+            value = DateTime.SpecifyKind(parsed, DateTimeKind.Utc);
+            return true;
+        }
+
+        value = default;
+        return false;
+    }
+
+    /// <summary>The throwing form of <see cref="TryParseUtc"/>.</summary>
+    /// <param name="text">The date/time text.</param>
+    /// <returns>The UTC value.</returns>
+    /// <exception cref="FormatException">The text is not a date/time.</exception>
+    internal static DateTime ParseUtc(string text) =>
+        TryParseUtc(text, out var value)
+            ? value
+            : throw new FormatException($"'{text}' is not a valid date/time value.");
 }
