@@ -341,6 +341,14 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
         string s => $"'{s.Replace("'", "''")}'",
         DateTime dt => $"'{dt:O}'",
         Guid g => $"'{g}'",
+        // Issue #924: the temporal types beside DateTime, written as the quoted ISO text their value converter reads
+        // back. The fallback arm below formatted them with the culture's own ToString() and no quotes: a DateOnly
+        // went into the VALUES tuple as 06/01/2026, which the parser evaluated as a division (0), a TimeOnly as 12:30,
+        // and a DateTimeOffset as 06/01/2026 09:00:00 +00:00 — milliseconds and offset lost.
+        DateTimeOffset dto => $"'{dto.UtcDateTime:O}'",
+        DateOnly day => $"'{day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}'",
+        TimeOnly time => $"'{time.ToString("HH:mm:ss.fffffff", System.Globalization.CultureInfo.InvariantCulture)}'",
+        TimeSpan span => $"'{span.ToString("c", System.Globalization.CultureInfo.InvariantCulture)}'",
         _ => value is IFormattable formattable
             ? formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture)
             : value.ToString()

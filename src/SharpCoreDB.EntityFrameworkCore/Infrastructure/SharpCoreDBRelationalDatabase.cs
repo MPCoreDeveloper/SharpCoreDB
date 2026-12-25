@@ -179,6 +179,12 @@ public class SharpCoreDBRelationalDatabase : RelationalDatabase
         string s => $"'{s.Replace("'", "''")}'",
         DateTime dt => $"'{dt:O}'",
         Guid g => $"'{g}'",
+        // Issue #924: the temporal types beside DateTime, written as the quoted ISO text their value converter reads
+        // back — see the same arm in SharpCoreDBDatabaseProvider.FormatSqlValue.
+        DateTimeOffset dto => $"'{dto.UtcDateTime:O}'",
+        DateOnly day => $"'{day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}'",
+        TimeOnly time => $"'{time.ToString("HH:mm:ss.fffffff", System.Globalization.CultureInfo.InvariantCulture)}'",
+        TimeSpan span => $"'{span.ToString("c", System.Globalization.CultureInfo.InvariantCulture)}'",
         _ => value is IFormattable formattable
             ? formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture)
             : value.ToString()

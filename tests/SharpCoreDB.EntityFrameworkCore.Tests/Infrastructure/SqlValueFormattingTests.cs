@@ -45,6 +45,13 @@ public sealed class SqlValueFormattingTests
         ("O'Brien", "'O''Brien'"),
         (Guid.Parse("00000000-0000-0000-0000-000000000001"), "'00000000-0000-0000-0000-000000000001'"),
         (new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc), "'2026-01-02T03:04:05.0000000Z'"),
+        // Issue #924: the temporal types beside DateTime. Before they had an arm here, the IFormattable fallback
+        // wrote an unquoted culture-formatted value: a DateOnly 06/01/2026 was parsed as a division (0) and a
+        // DateTimeOffset lost its milliseconds and its offset.
+        (new DateTimeOffset(2026, 6, 1, 12, 0, 0, 250, TimeSpan.FromHours(3)), "'2026-06-01T09:00:00.2500000Z'"),
+        (new DateOnly(2026, 6, 1), "'2026-06-01'"),
+        (new TimeOnly(12, 30, 15, 250), "'12:30:15.2500000'"),
+        (new TimeSpan(1, 2, 3, 4, 500), "'1.02:03:04.5000000'"),
     ];
 
     [Theory]

@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -43,42 +44,122 @@ public sealed class SharpCoreDBModelCustomizer(ModelCustomizerDependencies depen
             }
         }
 
-        // Harden DateTime support: convert DateTime <-> ISO-8601 string for storage.
+        // Harden DateTime support: convert the temporal CLR types <-> ISO-8601 string for storage.
         // This ensures reliable comparisons and avoids coercion/NRE issues in the provider.
         // Issue #922: the stored text is the UTC instant — a DATETIME column holds UTC, and the value read back
         // from such a column is the engine's ISO text without an offset ('2026-06-01 12:00:00.25'), which
         // RoundtripKind alone reads as Kind=Unspecified. Reading with ReadUtcDateTime keeps the instant AND the kind.
-        var dateTimeConverter = new ValueConverter<DateTime, string>(
-            v => v.ToUniversalTime().ToString("o"),
-            v => ReadUtcDateTime(v));
-
-        var dateTimeOffsetConverter = new ValueConverter<DateTimeOffset, string>(
-            v => v.UtcDateTime.ToString("o"),
-            v => ReadUtcDateTimeOffset(v));
-
+        // Issue #924: the temporal neighbours need the same treatment, each in its plain AND its nullable form. A
+        // nullable value type is a different CLR type, so a converter registered for DateTimeOffset never applied to
+        // DateTimeOffset? — the property kept the provider's raw mapping, the engine's text came back as a string,
+        // and reading threw (InvalidCastException: String to DateTimeOffset / DateOnly / TimeOnly / TimeSpan).
+        // DateOnly, TimeOnly and TimeSpan had no converter at all, which is how they hit the same cast.
         foreach (var entityType in modelBuilder.Model.GetEntityTypes())
         {
             foreach (var property in entityType.GetProperties())
             {
-                if (property.ClrType == typeof(DateTime) && property.GetValueConverter() is null)
+                if (property.GetValueConverter() is not null)
                 {
-                    modelBuilder.Entity(entityType.ClrType)
-                        .Property(property.Name)
-                        .HasConversion(dateTimeConverter)
-                        .HasColumnType("TEXT"); // Reliable TEXT (ISO-8601) storage like SQLite
+                    continue;
                 }
-                else if (property.ClrType == typeof(DateTimeOffset) && property.GetValueConverter() is null)
+
+                var converter = TemporalConverterFor(property.ClrType);
+                if (converter is null)
                 {
-                    modelBuilder.Entity(entityType.ClrType)
-                        .Property(property.Name)
-                        .HasConversion(dateTimeOffsetConverter)
-                        .HasColumnType("TEXT");
+                    continue;
                 }
+
+                modelBuilder.Entity(entityType.ClrType)
+                    .Property(property.Name)
+                    .HasConversion(converter)
+                    .HasColumnType("TEXT"); // Reliable TEXT (ISO-8601) storage like SQLite
             }
         }
 
         ApplyTemporalPeriods(modelBuilder);
     }
+
+    /// <summary>
+    /// The value converter for a temporal CLR type — the plain form or its <see cref="Nullable{T}"/> (issues #922
+    /// and #924), or <c>null</c> for any other type. The text written is ISO-8601: the UTC instant for
+    /// <see cref="DateTime"/> and <see cref="DateTimeOffset"/>, <c>yyyy-MM-dd</c> for <see cref="DateOnly"/>,
+    /// <c>HH:mm:ss.fffffff</c> for <see cref="TimeOnly"/> and the invariant round-trip form for
+    /// <see cref="TimeSpan"/>. Text keeps every digit the value had, so milliseconds survive where a DATETIME column
+    /// would round them.
+    /// </summary>
+    private static ValueConverter? TemporalConverterFor(Type clrType)
+    {
+        var underlying = Nullable.GetUnderlyingType(clrType);
+        var nullable = underlying is not null;
+        var type = underlying ?? clrType;
+
+        if (type == typeof(DateTime))
+        {
+            return nullable ? NullableDateTimeConverter : DateTimeConverter;
+        }
+
+        if (type == typeof(DateTimeOffset))
+        {
+            return nullable ? NullableDateTimeOffsetConverter : DateTimeOffsetConverter;
+        }
+
+        if (type == typeof(DateOnly))
+        {
+            return nullable ? NullableDateOnlyConverter : DateOnlyConverter;
+        }
+
+        if (type == typeof(TimeOnly))
+        {
+            return nullable ? NullableTimeOnlyConverter : TimeOnlyConverter;
+        }
+
+        if (type == typeof(TimeSpan))
+        {
+            return nullable ? NullableTimeSpanConverter : TimeSpanConverter;
+        }
+
+        return null;
+    }
+
+    private static readonly ValueConverter<DateTime, string> DateTimeConverter = new(
+        v => v.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture),
+        v => ReadUtcDateTime(v));
+
+    private static readonly ValueConverter<DateTime?, string?> NullableDateTimeConverter = new(
+        v => v.HasValue ? v.Value.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture) : null,
+        v => v == null ? null : ReadUtcDateTime(v));
+
+    private static readonly ValueConverter<DateTimeOffset, string> DateTimeOffsetConverter = new(
+        v => v.UtcDateTime.ToString("o", CultureInfo.InvariantCulture),
+        v => ReadUtcDateTimeOffset(v));
+
+    private static readonly ValueConverter<DateTimeOffset?, string?> NullableDateTimeOffsetConverter = new(
+        v => v.HasValue ? v.Value.UtcDateTime.ToString("o", CultureInfo.InvariantCulture) : null,
+        v => v == null ? null : ReadUtcDateTimeOffset(v));
+
+    private static readonly ValueConverter<DateOnly, string> DateOnlyConverter = new(
+        v => v.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+        v => DateOnly.Parse(v, CultureInfo.InvariantCulture));
+
+    private static readonly ValueConverter<DateOnly?, string?> NullableDateOnlyConverter = new(
+        v => v.HasValue ? v.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null,
+        v => v == null ? null : DateOnly.Parse(v, CultureInfo.InvariantCulture));
+
+    private static readonly ValueConverter<TimeOnly, string> TimeOnlyConverter = new(
+        v => v.ToString("HH:mm:ss.fffffff", CultureInfo.InvariantCulture),
+        v => TimeOnly.Parse(v, CultureInfo.InvariantCulture));
+
+    private static readonly ValueConverter<TimeOnly?, string?> NullableTimeOnlyConverter = new(
+        v => v.HasValue ? v.Value.ToString("HH:mm:ss.fffffff", CultureInfo.InvariantCulture) : null,
+        v => v == null ? null : TimeOnly.Parse(v, CultureInfo.InvariantCulture));
+
+    private static readonly ValueConverter<TimeSpan, string> TimeSpanConverter = new(
+        v => v.ToString("c", CultureInfo.InvariantCulture),
+        v => TimeSpan.Parse(v, CultureInfo.InvariantCulture));
+
+    private static readonly ValueConverter<TimeSpan?, string?> NullableTimeSpanConverter = new(
+        v => v.HasValue ? v.Value.ToString("c", CultureInfo.InvariantCulture) : null,
+        v => v == null ? null : TimeSpan.Parse(v, CultureInfo.InvariantCulture));
 
     /// <summary>
     /// Reads the date/time text a SharpCoreDB column returns as the UTC instant it denotes (issue #922). The engine

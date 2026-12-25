@@ -30,11 +30,17 @@ dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.17
 
 ## DateTime Handling (Reliable Pattern)
 
-`SharpCoreDB.EntityFrameworkCore` handles `DateTime` / `DateTimeOffset` using the same proven approach as the official SQLite provider and LiteDB:
+`SharpCoreDB.EntityFrameworkCore` handles the temporal CLR types using the same proven approach as the official SQLite provider and LiteDB:
 
-- Automatic `ValueConverter` that stores values as **ISO-8601 round-trip strings** (`"o"` format)
+- Automatic `ValueConverter` per temporal type, plain and `Nullable<T>` (issue #924), storing values as **ISO-8601 text**:
+  - `DateTime` / `DateTimeOffset` → the UTC instant in round-trip format (`"o"`)
+  - `DateOnly` → `yyyy-MM-dd`, `TimeOnly` → `HH:mm:ss.fffffff`, `TimeSpan` → the invariant round-trip form (`"c"`)
 - Column type forced to `TEXT`
 - Global registration via `SharpCoreDBModelCustomizer` + per-entity fallback
+
+A `DATETIME` column holds UTC, so a `DateTimeOffset` comes back as the **same instant with its milliseconds** in UTC
+(`+00:00`): the original offset is not stored. Compare `DateTimeOffset` values by instant (`==` / `Equals`), which is
+what EF Core sends to the engine.
 
 **Recommended pattern for DateTime filters:**
 

@@ -338,6 +338,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A closed PostgreSQL-wire connection gives its session back, and a tenant at its session quota is refused with
+  `53300` instead of a failed login (issue #925).** `BinaryProtocolHandler` created the session with
+  `CreateSessionAsync` but never removed it: on close it only rolled an open transaction back, so every closed
+  connection stayed in `SessionManager` until `SessionReaperService` expired it 30 minutes later, still counting
+  against the tenant's active-session quota. With the default quota of 100 the server refused every login from the
+  101st connection on — a client opening and closing one connection at a time reached it — and the refusal reached the
+  client as `08006 connection failure`, with `TENANT_MAX_ACTIVE_SESSIONS_EXCEEDED` and `Authentication failed for user
+  …` in the log. The handler now removes its session in its `finally` (the WebSocket, REST and gRPC paths already
+  did), and a `TenantQuotaExceededException` during startup is answered as `FATAL 53300` — "sorry, too many clients
+  already" — with the quota code in the log. Pinned by `PgWireSessionLifecycleTests`: 120 open/close cycles with the
+  default quota on one Npgsql connection at a time, `53300` surfacing to Npgsql as `PostgresException.SqlState`, and
+  the wire error plus log line for a refused login.
+- **`DateTimeOffset`, `DateOnly`, `TimeOnly` and `TimeSpan` round-trip through EF Core, plain and nullable (issue
+  #924, follow-up of #922).** Only `DateTimeOffset` in its non-nullable form had a value converter —
+  `SharpCoreDBModelCustomizer` matched `property.ClrType == typeof(DateTimeOffset)`, and a nullable value type is a
+  different CLR type — while `DateOnly`, `TimeOnly` and `TimeSpan` had none at all, so reading them threw
+  `InvalidCastException: String to …`. The customizer now registers an ISO-8601 text converter for every temporal type
+  in its plain and `Nullable<T>` form (`DateTime` and `DateTimeOffset` as the UTC instant, `DateOnly` as
+  `yyyy-MM-dd`, `TimeOnly` as `HH:mm:ss.fffffff`, `TimeSpan` in the invariant round-trip form), and `FormatSqlValue`
+  in `SharpCoreDBDatabaseProvider` (and its `SharpCoreDBRelationalDatabase` copy) writes those values as quoted ISO
+  literals: the `IFormattable` fallback had written an unquoted `06/01/2026` — which the parser evaluated as a
+  division and stored as `0` — and a `DateTimeOffset` as `06/01/2026 09:00:00 +00:00`, losing milliseconds and offset.
+  A `DateTimeOffset` keeps its instant with milliseconds; its offset is not kept (a DATETIME column holds UTC), which
+  the README documents. Pinned by `TemporalTypesRoundTripTests` (save, read and `Where` equality for all ten
+  properties on both layouts, nulls included) and the new `SqlValueFormattingTests` cases for both formatters.
 - **`SELECT CHANGES()` answers the connection's last statement again — and on whichever thread it ran (issue #923
   follow-up).** The #923 fix made the affected-row count per thread, which restored the ADO.NET return value but broke
   `CHANGES()` on one connection: after an `await` the next command often runs on another thread and read that thread's
