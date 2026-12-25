@@ -676,6 +676,41 @@ public sealed class MvccStoreTests : IDisposable
     }
 
     [Fact]
+    public void TheLogIsTheWal_EveryCommitCarriesItsTransactionIdAndCommitLsn_AcrossAReopen()
+    {
+        using (var store = new MvccStore(_logPath))
+        {
+            using (var first = store.Begin())
+            {
+                Assert.Equal(1, first.Id);
+                Assert.Equal(0, first.SnapshotLsn);
+                first.Write("jobs", "1", Utf8("a"));
+                Assert.Equal(1, first.Commit());
+                Assert.Equal(1, store.LastCommitLsn);
+            }
+
+            using var second = store.Begin();
+            Assert.Equal(2, second.Id);
+            Assert.Equal(1, second.SnapshotLsn);
+            second.Write("jobs", "2", Utf8("b"));
+            Assert.Equal(2, second.Commit());
+            Assert.Equal(2, store.LastCommitLsn);
+        }
+
+        // The watermark, the next transaction id and the next LSN all come back from the log itself: the log is the
+        // write-ahead record of every commit, not a side file.
+        using var reopened = new MvccStore(_logPath);
+        Assert.Equal(2, reopened.LastCommitLsn);
+        using var third = reopened.Begin();
+        Assert.Equal(3, third.Id);
+        Assert.Equal(2, third.SnapshotLsn);
+        third.Write("jobs", "3", Utf8("c"));
+        Assert.Equal(3, third.Commit());
+        Assert.Equal("a", ReadAtLatest(reopened, "jobs", "1"));
+        Assert.Equal("c", ReadAtLatest(reopened, "jobs", "3"));
+    }
+
+    [Fact]
     public void DropTable_WithAnOpenTransactionOrLease_IsRefused()
     {
         using var store = new MvccStore(_logPath);

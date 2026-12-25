@@ -5,11 +5,12 @@
 snapshots open) and phase 2b-2 slices 1–7 (**`MvccTable`** — the `ITable` the SQL layer speaks, on the store; the
 public contracts `IMvccStore`/`IMvccTransaction`/`IMvccSnapshot` + DI; the **`Database` seam**: a database opened with
 `ConcurrencyMode.MultiWriter` keeps its tables on the store; a durable `DROP TABLE`; secondary indexes; the reopen
-round-trip matrix on the multi-writer layout; the shared `SqlWhereEvaluator`) are done, and **phase 3 is complete**:
+round-trip matrix on the multi-writer layout; the shared `SqlWhereEvaluator`; the store's log as the WAL, no second
+WAL opened) are done — **phase 2b-2 is complete** — and **phase 3 is complete**:
 the server hosts a multi-writer database — a session's transaction is its own `IMvccTransaction` — with the acceptance
 tests R0–R6 green. The default stays `SingleWriter` for every configured database and the single-writer engine is
-untouched. What remains of phase 2b-2 is the WAL txid/LSN through `GroupCommitWAL`; phase 4 is `MultiWriter` as the
-default for new databases (§6). Requirement:
+untouched. What remains is phase 4: `MultiWriter` as the default for new databases, with the write-path performance
+gate (§6). Requirement:
 [`CONCURRENT_WRITERS_REQUIREMENT.md`](CONCURRENT_WRITERS_REQUIREMENT.md) (issue `#917`).
 
 ---
@@ -358,9 +359,9 @@ with the commit (row 1 free again); `NOWAIT` on a row another session holds answ
 on a different row does not wait for the other open transaction; and `pg_try_advisory_xact_lock` answers beside an open
 write transaction.
 
-With R0–R6 met, the requirement's functional surface is complete; slices 5–7 below land the durable `DROP TABLE`, the
-reopen matrix on the multi-writer layout, the store-backed secondary indexes and the shared `SqlWhereEvaluator`. What
-remains of phase 2b-2 is the WAL txid/LSN through `GroupCommitWAL`, then phase 4 (opt-in then default `MultiWriter` per
+With R0–R6 met, the requirement's functional surface is complete; slices 5–8 below land the durable `DROP TABLE`, the
+reopen matrix on the multi-writer layout, the store-backed secondary indexes, the shared `SqlWhereEvaluator` and the
+store's log as the WAL. Phase 2b-2 is complete; what remains is phase 4 (opt-in then default `MultiWriter` per
 database).
 
 ### Phase 2b-2, slice 5 — durable `DROP TABLE` and the reopen matrix on the multi-writer layout (done)
@@ -402,6 +403,26 @@ Pinned by `MvccTableTests.Where_IsTheEnginesSharedEvaluator_NoInjectedEvaluatorA
 range, `LIKE`, `IN`, `IS NULL`, compound `AND`/`OR` on a table that was handed no evaluator at all) — 16 tests in the
 class, 54 MVCC tests green; the single-writer path keeps its own suite (WHERE/collation/SqlParser filters green).
 
+### Phase 2b-2, slice 8 — the store's log *is* the WAL (done; closes phase 2b-2)
+
+Decision: a multi-writer database is not given a second WAL. `<db>/mvcc.log` already is one — every commit writes its
+write set and a commit record carrying the transaction id and the commit LSN, checksummed, and `Flush(flushToDisk:
+true)` before the commit is acknowledged; recovery replays exactly that log (torn tail cut at the first bad record) and
+restores the watermark, the next transaction id and the next LSN from it. `GroupCommitWAL` (the single-writer engine's
+optional async batching WAL, `UseGroupCommitWal`) has a different record format, no LSN semantics and a background
+flusher, so routing the store's log through it would be a rewrite of the durability path for no correctness gain.
+
+| Piece | What it does |
+|---|---|
+| `Database` | `UseGroupCommitWal` no longer creates a `GroupCommitWAL` when `ConcurrencyMode == MultiWriter` — a multi-writer database directory has `mvcc.log` and no `wal-<instance>.log`; the rows' durability never depended on that file and nothing replays it |
+| the contract | the WAL's identity is on the public surface: `IMvccTransaction.Id` (the transaction id the records carry), `IMvccTransaction.SnapshotLsn`/`IMvccSnapshot.SnapshotLsn`, and `IMvccStore.LastCommitLsn` (the durable watermark) |
+| pinned | `MvccStoreTests.TheLogIsTheWal_EveryCommitCarriesItsTransactionIdAndCommitLsn_AcrossAReopen` (ids 1→2→3, LSNs 1→2→3, `LastCommitLsn` and the next LSN and id restored from the log after a reopen) and `MvccDatabaseTests.AMultiWriterDatabase_DoesNotOpenTheEngineWal_ItsOwnLogIsTheWal` (`mvcc.log` present, no `wal-*.log`, data intact after a reopen with `UseGroupCommitWal = true`) — 56 MVCC tests green |
+
+Open performance item (not a correctness gap, recorded so it is not lost): **group commit** — batching concurrent
+commits' fsyncs into one `Flush(true)`. Today each commit pays its own fsync; the log's record order (LSN) is the order
+of the flushes, and the kill-9 harness (R5) pins the durability. Batching needs an ordered apply phase (a commit whose
+LSN is n must not become visible before n−1), which is why it is a separate, measured change rather than a pass-by.
+
 ## 6. How it would land (phases, no dates)
 
 | Phase | Work | Gate |
@@ -409,7 +430,7 @@ class, 54 MVCC tests green; the single-writer path keeps its own suite (WHERE/co
 | 1 — **done** (spike) | model + rules + crash recovery, proven in the test tree | 9 green spike tests; nothing in `src/` |
 | 2a — **done** | `MvccStore`: log-structured version records on disk, commit records + fsync, version-aware index, RW locks, length+checksum torn-tail recovery, checkpoint | 18 green `MvccStoreTests`; `internal` in `src/`, not wired |
 | 2b-1 — **done** | snapshots in sessions: `AcquireSnapshot`/`MvccSnapshotLease`, `OldestActiveSnapshot`, `Purge()`, a checkpoint with snapshots open (log record types 3/4) | 21 green `MvccStoreTests` (4 new) |
-| 2b-2 — in progress (slices 1–7 **done**) | slice 1: `MvccTable : ITable` on the store, ambient scope, `Scan`/`ScanAt`. Slice 2: the public engine contracts `IMvccStore`/`IMvccTransaction`/`IMvccSnapshot` (+ `MvccRow`, `MvccWriteConflictException`, `MvccContext`, `AddMvccStore` DI). Slice 3: the `Database` seam — `ConcurrencyMode.MultiWriter`, `IMultiWriterDatabase`, `MvccTableFactory`, `MvccTable.ApplySchema`, metadata persist/reopen on the store. Slice 4 (follow-up): no record-file placeholder, `NULL` round-trips, `Database_Index_Lookup_FasterThanScan` de-flaked. Slice 5: durable `DROP TABLE` (drop record type 5 + recovery), `DROP TABLE` in the DDL path, the reopen round-trip matrix variant `directory-mvcc-multi-writer`. Slice 6: secondary indexes on `MvccTable` — declared definitions (`CREATE INDEX`, `information_schema.indexes`, descriptor persistence), a per-reader value → row keys map rebuilt after writes, `FindByIndex`/`GetHashIndexStatistics`, `UNIQUE`/multi-column/vector refused. Slice 7: the shared `SqlWhereEvaluator` — the predicate semantics move out of `Table` into one class both layouts call, `MvccTable` takes no injected evaluator and `MvccTableFactory` creates no schema-only shadow `Table`. Remaining: WAL with txid/LSN through `GroupCommitWAL` | slice 1: 12 `MvccTableTests`; slice 2: `MvccStoreTests` 23 + `MvccTableTests` 13; slice 3: 10 `MvccDatabaseTests`; slice 5: `MvccStoreTests` 25 + `MvccDatabaseTests` 11 (49 MVCC tests) + `ReopenRoundTripMatrixTests` 6; slice 6: `MvccTableTests` 16 + `MvccDatabaseTests` 13 (54 MVCC tests); slice 7: same 54 + the WHERE/collation/SqlParser single-writer filters |
+| 2b-2 — **done** (slices 1–8) | slice 1: `MvccTable : ITable` on the store, ambient scope, `Scan`/`ScanAt`. Slice 2: the public engine contracts `IMvccStore`/`IMvccTransaction`/`IMvccSnapshot` (+ `MvccRow`, `MvccWriteConflictException`, `MvccContext`, `AddMvccStore` DI). Slice 3: the `Database` seam — `ConcurrencyMode.MultiWriter`, `IMultiWriterDatabase`, `MvccTableFactory`, `MvccTable.ApplySchema`, metadata persist/reopen on the store. Slice 4 (follow-up): no record-file placeholder, `NULL` round-trips, `Database_Index_Lookup_FasterThanScan` de-flaked. Slice 5: durable `DROP TABLE` (drop record type 5 + recovery), `DROP TABLE` in the DDL path, the reopen round-trip matrix variant `directory-mvcc-multi-writer`. Slice 6: secondary indexes on `MvccTable` — declared definitions (`CREATE INDEX`, `information_schema.indexes`, descriptor persistence), a per-reader value → row keys map rebuilt after writes, `FindByIndex`/`GetHashIndexStatistics`, `UNIQUE`/multi-column/vector refused. Slice 7: the shared `SqlWhereEvaluator` — the predicate semantics move out of `Table` into one class both layouts call, `MvccTable` takes no injected evaluator and `MvccTableFactory` creates no schema-only shadow `Table`. Slice 8: the store's log **is** the WAL — no `GroupCommitWAL` for a multi-writer database, txid/LSN pinned across a reopen; group commit (fsync batching) recorded as a measured perf follow-up | slice 1: 12 `MvccTableTests`; slice 2: `MvccStoreTests` 23 + `MvccTableTests` 13; slice 3: 10 `MvccDatabaseTests`; slice 5: `MvccStoreTests` 25 + `MvccDatabaseTests` 11 (49 MVCC tests) + `ReopenRoundTripMatrixTests` 6; slice 6: `MvccTableTests` 16 + `MvccDatabaseTests` 13 (54 MVCC tests); slice 7: same 54 + 701 WHERE/collation/SqlParser single-writer tests; slice 8: `MvccStoreTests` 26 + `MvccDatabaseTests` 14 (56 MVCC tests) |
 | 3 — server (slices 1–4 **done**) | slice 1: the server hosts a multi-writer database — `DatabaseInstanceConfiguration.ConcurrencyMode`, `DatabaseInstance.IsMultiWriter`/`MvccStore`, `ClientSession.MvccTransaction`, `MvccSessionTransactions`, hooks in `DatabaseService`, `PgWireTransaction`, `SessionManager`; the acceptance fixture moved to `MultiWriter` and the `Category=Manual` trait came off. Slice 2: the conflict is a retryable answer (gRPC `Aborted`, SQLSTATE `40001`), R4 in the acceptance file, the pg-wire path pinned. Slice 3: R5 — the #913 kill-9 harness on the multi-writer database. Slice 4: R6 — row locks on the store (`RowLockRegistry`: `FOR UPDATE`/`NOWAIT`/`SKIP LOCKED`, released with the transaction or the session) and advisory locks pinned beside an open write transaction | slice 1: 4 `MvccServerTransactionsTests` + `ConcurrentWriterRequirementTests` R0–R3; slice 2: R4 + 2 `PgWireMvccTransactionsTests`; slice 3: `DurabilityKill9Tests.FullSync_MultiWriter_…` (Manual); slice 4: 4 `PgWireMvccRowLockTests` |
 | 4 — default | opt-in `ConcurrencyMode = MultiWriter` per database, then default for new databases; single-writer stays a mode | write-path gate, format compatibility, docs |
 

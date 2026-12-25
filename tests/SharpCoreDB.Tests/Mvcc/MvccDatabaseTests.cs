@@ -20,13 +20,13 @@ public sealed class MvccDatabaseTests : IDisposable
 {
     private readonly string _dbPath = Path.Combine(Path.GetTempPath(), $"scdb_mvcc_db_{Guid.NewGuid():N}");
 
-    private Database Open(bool isReadOnly = false, ConcurrencyMode mode = ConcurrencyMode.MultiWriter) =>
+    private Database Open(bool isReadOnly = false, ConcurrencyMode mode = ConcurrencyMode.MultiWriter, bool useGroupCommitWal = false) =>
         new(
             new ServiceCollection().AddSharpCoreDB().BuildServiceProvider(),
             _dbPath,
             "test_password",
             isReadOnly: isReadOnly,
-            config: new DatabaseConfig { ConcurrencyMode = mode });
+            config: new DatabaseConfig { ConcurrencyMode = mode, UseGroupCommitWal = useGroupCommitWal });
 
     public void Dispose()
     {
@@ -276,6 +276,25 @@ public sealed class MvccDatabaseTests : IDisposable
         var afterReopen = reopened.ExecuteQuery(
             "SELECT index_name FROM information_schema.indexes WHERE table_name = 'items'");
         Assert.Contains(afterReopen, row => Convert.ToString(row["index_name"]) == "ix_items_v");
+    }
+
+    [Fact]
+    public void AMultiWriterDatabase_DoesNotOpenTheEngineWal_ItsOwnLogIsTheWal()
+    {
+        using (var db = Open(useGroupCommitWal: true))
+        {
+            db.ExecuteSQL("CREATE TABLE items (id INTEGER PRIMARY KEY, v TEXT)");
+            db.ExecuteSQL("INSERT INTO items (id, v) VALUES (1, 'a')");
+
+            var files = Directory.GetFiles(_dbPath).Select(Path.GetFileName).ToArray();
+            Assert.Contains(Database.MvccLogFileName, files);
+            // No wal-<instance>.log beside it: the store's log carries the transactions and their commit LSNs, and
+            // nothing would replay a second WAL.
+            Assert.DoesNotContain(files, name => name!.StartsWith("wal-", StringComparison.OrdinalIgnoreCase));
+        }
+
+        using var reopened = Open(useGroupCommitWal: true);
+        Assert.Equal("a", Assert.Single(reopened.ExecuteQuery("SELECT v FROM items"))["v"]);
     }
 
     [Fact]

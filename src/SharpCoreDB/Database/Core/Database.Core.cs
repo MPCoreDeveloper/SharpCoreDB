@@ -257,8 +257,12 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
                 _dbPath);
             
             // ✅ OPTIONAL: Create GroupCommitWAL instance if UseGroupCommitWal is enabled
-            // This provides instance-specific WAL files for concurrent database instances
-            if (this.config.UseGroupCommitWal)
+            // This provides instance-specific WAL files for concurrent database instances.
+            // Requirement R-CW: a multi-writer database's WAL is its MVCC store log (<db>/mvcc.log) — every commit
+            // writes its write set and a commit record carrying the transaction id and the commit LSN, checksummed and
+            // flushed to disk before the commit is acknowledged, and recovery replays exactly that log. Opening the
+            // single-writer WAL beside it would write records no durability depends on and that nothing replays.
+            if (this.config.UseGroupCommitWal && ConcurrencyMode != ConcurrencyMode.MultiWriter)
             {
                 groupCommitWal = new Services.GroupCommitWAL(
                     _dbPath,

@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **MVCC phase 2b-2, slice 8: the store's log *is* the WAL for a multi-writer database (requirement R-CW, issue #917).**
+  `UseGroupCommitWal` no longer opens a `GroupCommitWAL` when `ConcurrencyMode == MultiWriter`: `<db>/mvcc.log` already
+  writes each commit's write set and a commit record carrying the transaction id and the commit LSN, checksummed and
+  flushed to disk before the commit is acknowledged, and recovery replays exactly that log (restoring the watermark, the
+  next transaction id and the next LSN). A second WAL would only hold records no durability depends on and that nothing
+  replays. The WAL's identity is on the public contract — `IMvccTransaction.Id`, `IMvccTransaction.SnapshotLsn`,
+  `IMvccSnapshot.SnapshotLsn`, `IMvccStore.LastCommitLsn`. Pinned by
+  `MvccStoreTests.TheLogIsTheWal_EveryCommitCarriesItsTransactionIdAndCommitLsn_AcrossAReopen` and
+  `MvccDatabaseTests.AMultiWriterDatabase_DoesNotOpenTheEngineWal_ItsOwnLogIsTheWal` — 56 MVCC tests green. Group commit
+  (batching concurrent commits' fsyncs) is recorded in the design doc as a measured performance follow-up, not a
+  correctness gap. With this slice **phase 2b-2 is complete**; what remains is phase 4 (`MultiWriter` as the default for
+  new databases).
 - **MVCC phase 2b-2, slice 7: one shared `WHERE` evaluator for both layouts — no shadow `Table` (requirement R-CW,
   issue #917).** The engine's predicate semantics moved out of `Table` into `SqlWhereEvaluator` (`Services`, internal):
   three-valued `NOT`, bare truth tests, computed operands (`strftime(...) = ...`), `IN`/`NOT IN`, `LIKE`/`BETWEEN`/
