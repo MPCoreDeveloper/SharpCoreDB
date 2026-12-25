@@ -68,7 +68,7 @@ public sealed class RandomKillLoopTests : IDisposable
     [Theory]
     [InlineData("single-file")]
     [InlineData("directory")]
-    public void TheReportersRandomKillLoop_KeepsTheInvariantOnEveryReopen(string layout)
+    public async Task TheReportersRandomKillLoop_KeepsTheInvariantOnEveryReopen(string layout)
     {
         string path = Path.Combine(_root, layout == "single-file" ? "bank.scdb" : "bank");
         using (var connection = Open(path))
@@ -82,7 +82,7 @@ public sealed class RandomKillLoopTests : IDisposable
         for (int run = 1; run <= Kills; run++)
         {
             RunTheLoopUntilItKillsItself(path, layout, run);
-            Thread.Sleep(50);   // let the killed process's handles go before the reopen
+            await Task.Delay(50);   // let the killed process's handles go before the reopen
 
             using var reopened = Open(path);
             long counter = Scalar(reopened, "SELECT n FROM acc WHERE id = 1");
@@ -183,12 +183,15 @@ public sealed class RandomKillLoopProbe
         }
 
         File.WriteAllText(sentinel, "reached");
+        Assert.True(File.Exists(sentinel), "the probe could not write its sentinel");
 
-        new Thread(() =>
-        {
-            Thread.Sleep(delay);
-            Process.GetCurrentProcess().Kill();
-        }).Start();
+        // The random kill: a timer instead of a sleeping thread, so the loop starts immediately and the process dies
+        // at an arbitrary moment inside it.
+        using var killTimer = new Timer(
+            static _ => Process.GetCurrentProcess().Kill(),
+            null,
+            delay,
+            Timeout.Infinite);
 
         while (true)   // each transaction adds 1 to the counter and one log row
         {
