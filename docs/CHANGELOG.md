@@ -73,6 +73,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Single-file `DROP TABLE` left the table's blocks behind: rows came back and refused inserts after `CREATE TABLE`
+  re-created the name (issue #919).** `DROP TABLE t` removed the directory entry and the catalog entry but not the
+  table's name-keyed blocks (`table:t:data`, `…:overflow`, `…:columns`, `…:indexes`), so `CREATE TABLE t` read the
+  dropped rows back — `SELECT COUNT(*)` answered 1 — and the first insert failed with
+  `UNIQUE constraint failed: t.id`, on the same connection and after a reopen; directory storage was not affected.
+  `ExecuteDropTableInternal` now deletes the table's blocks after the directory is flushed (the same blocks the
+  RENAME path already drops for the old name), so a re-created table starts empty and does not inherit the dropped
+  table's columns or indexes. Pinned by `SingleFileDropTableTests` — 6 tests: the reporter's statements, reopen
+  after the drop, the dropped indexes not inherited, a different column shape, a digested block name (a 30-character
+  table name) and the fixed-width layout — **all 6 fail on the previous sources**.
 - **EF Core: two live `DbContext` instances on one database lost rows or corrupted the file (issue #918).**
   `SharpCoreDBConnection.Open()` in the EF Core provider created a database engine per connection
   (`DatabaseFactory.Create`), so every context was its own engine writing one file — the ADO.NET provider shares one

@@ -2519,6 +2519,21 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             _tableDirectoryManager.DeleteTable(tableName);
             _tableDirectoryManager.Flush();
 
+            // Issue #919: the table's name-keyed blocks are the table. Deleting only the directory entry and the
+            // catalog left `table:<name>:data` (and the overflow, column and index blocks) in the file, so a table
+            // created again under the same name read the dropped rows back — SELECT COUNT(*) answered 1 and the first
+            // insert was refused with "UNIQUE constraint failed" — and inherited the dropped table's indexes and
+            // columns. Deleted after the directory is flushed, so a crash between the two cannot leave the directory
+            // pointing at a deleted block. The same blocks the RENAME path drops for the old name.
+            foreach (var suffix in new[] { "data", "overflow", "columns", "indexes" })
+            {
+                var blockName = BlockNames.Table(tableName, suffix);
+                if (_storageProvider.BlockExists(blockName))
+                {
+                    _storageProvider.DeleteBlockAsync(blockName).GetAwaiter().GetResult();
+                }
+            }
+
             // The table's table-level CHECK expressions go with it; a view that referenced it stays, as in SQLite.
             _catalog.RemoveTable(tableName);
             _catalog.Save();
