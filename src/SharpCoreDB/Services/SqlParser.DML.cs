@@ -726,7 +726,7 @@ public partial class SqlParser
         string sql, IWAL? wal, AstExecutor? withExecutor = null, InsertConflictPolicy conflictPolicy = InsertConflictPolicy.None)
     {
         if (this.isReadOnly) throw new ReadOnlyDatabaseException("Cannot insert in readonly mode");
-        _lastChanges = 0;
+        LastChanges = 0;
         var returningColumns = TryExtractReturningColumns(sql, out var sqlWithoutReturning);
         // SQLite's trailing upsert clause (ON CONFLICT [(columns)] DO NOTHING | DO UPDATE SET … [WHERE …]); the
         // statement is parsed without it so the VALUES/SELECT source reads clean. The AST parser already read the
@@ -808,7 +808,7 @@ public partial class SqlParser
             FireTriggers(tableName, TriggerTiming.Before, TriggerEvent.Insert, newRow: defaultRow);
             table.Insert(defaultRow);
             FireTriggers(tableName, TriggerTiming.After, TriggerEvent.Insert, newRow: defaultRow);
-            _lastChanges = 1;
+            LastChanges = 1;
             _totalChanges += 1;
             int defaultRowIdColumn = -1;
             for (int i = 0; i < table.ColumnTypes.Count; i++)
@@ -954,7 +954,7 @@ public partial class SqlParser
                 }
             }
             int changedFromSelect = insertedFromSelectCount + updatedFromSelectCount;
-            _lastChanges = changedFromSelect;
+            LastChanges = changedFromSelect;
             _totalChanges += changedFromSelect;
             if (insertedFromSelectCount > 0) _lastInsertRowId++;
             if (returningColumns is not null)
@@ -1243,7 +1243,7 @@ public partial class SqlParser
             }
         }
         int totalChanged = insertedCount + updatedCount;
-        _lastChanges = totalChanged;
+        LastChanges = totalChanged;
         _totalChanges += totalChanged;
         if (insertedCount > 0)
         {
@@ -4780,7 +4780,7 @@ public partial class SqlParser
         if (isReadOnly)
             throw new ReadOnlyDatabaseException("Cannot update in readonly mode");
 
-        _lastChanges = 0;
+        LastChanges = 0;
         var returningColumns = TryExtractReturningColumns(sql, out var sqlWithoutReturning);
 
         // Parse UPDATE SQL: UPDATE table [[AS] alias] SET col=val WHERE condition
@@ -4907,7 +4907,7 @@ public partial class SqlParser
         var affectedCount = computed is null
             ? table.UpdateAffectedCount(whereClause, updates)
             : table.UpdateAffectedCount(whereClause, updates!, computed);
-        _lastChanges = affectedCount;
+        LastChanges = affectedCount;
         _totalChanges += affectedCount;
 
         // RETURNING: query updated rows after update
@@ -4987,7 +4987,7 @@ public partial class SqlParser
         if (isReadOnly)
             throw new ReadOnlyDatabaseException("Cannot delete in readonly mode");
 
-        _lastChanges = 0;
+        LastChanges = 0;
         var returningColumns = TryExtractReturningColumns(sql, out var sqlWithoutReturning);
 
         // Parse DELETE SQL: DELETE FROM table [[AS] alias] [WHERE condition]
@@ -5033,7 +5033,7 @@ public partial class SqlParser
             _pendingQueryResults = ProjectReturningRows(affectedRows, returningColumns);
         }
 
-        _lastChanges = affectedCount;
+        LastChanges = affectedCount;
         _totalChanges += affectedCount;
 
         wal?.Log(sqlWithoutReturning);

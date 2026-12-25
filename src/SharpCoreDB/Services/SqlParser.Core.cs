@@ -92,15 +92,36 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     }
 
     /// <summary>
-    /// Number of rows changed by the last DML statement (for CHANGES() function).
+    /// Number of rows changed by the last DML statement <b>this thread ran on this parser</b> (for CHANGES() and for
+    /// <c>IDatabase.GetLastChanges</c> — the ADO.NET / EF Core affected-row count).
+    /// <para>
+    /// Issue #923: eight connections running the same conditional <c>UPDATE … WHERE id = 1 AND owner IS NULL</c>
+    /// updated the row once and every one of them got <c>0</c> affected rows (single-file; the directory layout had the
+    /// same race, it just lost it less often). The counter was one plain field on the parser — and the parser is one
+    /// instance per database engine, shared by every connection in the process (#918, <c>SharedDatabasePool</c>) — so
+    /// the reader of <c>GetLastChanges()</c> read whatever statement ran last in the whole process, not its own. The
+    /// caller reads the count after its statement returns, outside the statement lock, so the winner's
+    /// <c>1</c> was overwritten by the next loser's <c>0</c> before it could be read.
+    /// </para>
+    /// <para>
+    /// The count is therefore per thread: the statement's own critical section (the single-file statement lock, the
+    /// directory layout's WAL lock) is held by one thread, which writes the value it computed, and the same thread
+    /// reads it back. SQLite's <c>changes()</c> is per connection for the same reason; here the closest thing to a
+    /// connection on this shared engine is the thread a connection's statement runs on, which is also the unit
+    /// ADO.NET itself assumes.
+    /// </para>
     /// </summary>
-    private int _lastChanges;
+    private readonly ThreadLocal<int> _lastChanges = new(static () => 0);
 
     /// <summary>
-    /// Gets the number of rows affected by the most recently executed DML statement
+    /// Gets the number of rows affected by the most recently executed DML statement on this thread
     /// (INSERT/UPDATE/DELETE). Returns 0 for DDL and for statements that affected no rows.
     /// </summary>
-    public int LastChanges => _lastChanges;
+    public int LastChanges
+    {
+        get => _lastChanges.Value;
+        private set => _lastChanges.Value = value;
+    }
 
     /// <summary>
     /// Cumulative number of rows changed since the connection was opened (for TOTAL_CHANGES() function).

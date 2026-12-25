@@ -157,7 +157,7 @@ public partial class SqlParser
         var affected = table.UpdateAffectedCount(
             row => executor.MatchesWhere(where, row, tableName), updates, computed);
 
-        _lastChanges = affected;
+        LastChanges = affected;
         _totalChanges += affected;
 
         if (returningColumns is not null && matchedRows is not null)

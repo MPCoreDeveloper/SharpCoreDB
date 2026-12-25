@@ -338,6 +338,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The affected-row count belongs to the caller's own statement again: the winner of a conditional `UPDATE` claim sees
+  `1`, not `0` (issue #923).** Eight connections running `UPDATE t SET owner = 'w<n>' WHERE id = 1 AND owner IS NULL` on
+  a single-file database updated the row exactly once, as it should, and every one of them got `0` affected rows (15
+  runs out of 15); the directory layout had the same race and just lost it less often. The counter was one field on the
+  shared `SqlParser` (`_lastChanges`) — one parser per database engine, and the engine is one instance per file per
+  process (#918 `SharedDatabasePool`) — and the ADO.NET / EF Core provider reads it *after* the statement returns, i.e.
+  outside the statement lock, so the winner's `1` was overwritten by the next connection's `0` before it could be read.
+  `SqlParser.LastChanges` is a per-thread value now (`ThreadLocal<int>`): the thread that ran the statement inside its
+  critical section (the single-file statement lock, the directory layout's WAL lock) writes the count it computed and
+  reads it back — SQLite's per-connection `changes()` in the shape a shared engine has. `CHANGES()` keeps reading the
+  same value. Pinned by `ConcurrentAffectedRowCountTests` (6 cases, both layouts: the reporter's eight-task claim on one
+  row — one winner sees `1` and the row names that winner — two connections one after the other answering 1 then 0, and
+  eight workers on their own rows answering 8; the one-row case fails on the previous sources, where no winner sees `1`).
 - **`DatabaseTests.Database_Index_Lookup_FasterThanScan` flaked on a loaded runner: the guard compared two single timed
   loops (12 ms against 91 ms, ratio 7.58x, on windows-latest in CI run 51765397506 — same code on both sides).** Each
   side is now the fastest of three rounds (`FastestRound`) with the same `ratio < 5.0` bound, so a GC pause or a disk

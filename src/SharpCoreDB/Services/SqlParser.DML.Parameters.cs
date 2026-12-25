@@ -75,12 +75,12 @@ public partial class SqlParser
             if (!this.tables.TryGetValue(node.TableName, out var defaultTable))
                 return false;
 
-            _lastChanges = 0;
+            LastChanges = 0;
             var defaultRow = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
             FireTriggers(node.TableName, TriggerTiming.Before, TriggerEvent.Insert, newRow: defaultRow);
             defaultTable.Insert(defaultRow);
             FireTriggers(node.TableName, TriggerTiming.After, TriggerEvent.Insert, newRow: defaultRow);
-            _lastChanges = 1;
+            LastChanges = 1;
             _totalChanges += 1;
 
             int defaultIntColumn = -1;
@@ -164,13 +164,13 @@ public partial class SqlParser
             row[columns[i]] = ConvertParameterValue(value, table.ColumnTypes[colIndex]);
         }
 
-        _lastChanges = 0;
+        LastChanges = 0;
         FireTriggers(node.TableName, TriggerTiming.Before, TriggerEvent.Insert, newRow: row);
         SqlForeignKeyEnforcement.ValidateInsert(tables, table, row);
         table.Insert(row);
         FireTriggers(node.TableName, TriggerTiming.After, TriggerEvent.Insert, newRow: row);
 
-        _lastChanges = 1;
+        LastChanges = 1;
         _totalChanges += 1;
 
         // SQLite compatibility, the rule ExecuteInsert applies: last_insert_rowid reports the first INTEGER/Long column of
@@ -233,7 +233,7 @@ public partial class SqlParser
             updates[column] = ConvertParameterValue(value, table.ColumnTypes[colIndex]);
         }
 
-        _lastChanges = 0;
+        LastChanges = 0;
 
         int affected;
         if (node.Where?.Condition is null)
@@ -249,7 +249,7 @@ public partial class SqlParser
                 row => executor.MatchesWhere(node.Where, row, node.TableName), updates);
         }
 
-        _lastChanges = affected;
+        LastChanges = affected;
         _totalChanges += affected;
         wal?.Log(sql);
         return true;
