@@ -95,6 +95,47 @@ public sealed class DurabilityKill9Tests
             Token);
     }
 
+    /// <summary>
+    /// R5 of requirement R-CW: the same contract on a <b>multi-writer</b> database (the MVCC store). Four wire writers
+    /// insert rows as fast as the server acknowledges them; the process is killed (no graceful shutdown, no flush)
+    /// after a fixed number of acknowledged commits and again at a random instant under load; after each restart the
+    /// database opens cleanly — the store's log recovers its committed state, the schema comes back from the metadata
+    /// descriptor — every acknowledged row is present exactly once and whole, and a further write works.
+    /// </summary>
+    [Fact]
+    public async Task FullSync_MultiWriter_EveryAcknowledgedCommitSurvives_TwoKillPoints()
+    {
+        await using var server = await Kill9Server.StartAsync("FullSync", Token, concurrencyMode: "MultiWriter");
+        server.Output = _output;
+        await CreateTableAsync(server, Token);
+
+        var acknowledged = new ConcurrentBag<int>();
+
+        // Kill point 1 — after a fixed number of acknowledged commits.
+        await RunRoundAsync(server, acknowledged, firstWriterSlot: 0, async (writers, ct) =>
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (writers.AcknowledgedCount < FixedAckKillPoint && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(20, ct);
+            }
+
+            Assert.True(
+                writers.AcknowledgedCount >= FixedAckKillPoint,
+                $"the writers acknowledged {writers.AcknowledgedCount} rows, not {FixedAckKillPoint}");
+        }, expectFullDurability: true, verifyIndex: 0, Token);
+
+        // Kill point 2 — at a random instant while every writer is still writing.
+        await RunRoundAsync(server, acknowledged, firstWriterSlot: WriterCount, async (_, ct) =>
+            await Task.Delay(Random.Shared.Next(300, 900), ct),
+            expectFullDurability: true, verifyIndex: 1, Token);
+
+        Assert.NotEmpty(acknowledged);
+        await server.WriteResultAsync(
+            $"FullSync/MultiWriter: {acknowledged.Count} acknowledged commits across two kill points, all present after restart (MVCC store)",
+            Token);
+    }
+
     [Fact]
     public async Task Async_OpensCleanly_AndLosesOnlyUnflushedCommits()
     {
@@ -320,7 +361,12 @@ public sealed class DurabilityKill9Tests
         public int LastLost { get; set; }
 
         /// <summary>Prepares the temporary data directory, certificate and config, then starts the server.</summary>
-        public static async Task<Kill9Server> StartAsync(string durability, CancellationToken ct)
+        /// <param name="durability">The database's <c>DurabilityMode</c> (<c>FullSync</c> or <c>Async</c>).</param>
+        /// <param name="ct">Cancellation token.</param>
+        /// <param name="concurrencyMode">The database's <c>ConcurrencyMode</c>, or <see langword="null"/> for the
+        /// server's default (single writer). <c>MultiWriter</c> hosts a directory database on the MVCC store, so the
+        /// data path is then a directory rather than the <c>.scdb</c> file.</param>
+        public static async Task<Kill9Server> StartAsync(string durability, CancellationToken ct, string? concurrencyMode = null)
         {
             var repo = FindRepositoryRoot();
             var serverDirectory = Path.Combine(repo, "src", "SharpCoreDB.Server", "bin", "Release", "net11.0");
@@ -356,8 +402,12 @@ public sealed class DurabilityKill9Tests
             server["Security"]!["TlsCertificatePath"] = Forward(certificate);
             server["Security"]!["TlsCertificatePassword"] = "kill9pass";
             var database = server["Databases"]!.AsArray()[0]!;
-            database["DatabasePath"] = Forward(Path.Combine(root, "data", "kill9db.scdb"));
+            database["DatabasePath"] = Forward(Path.Combine(root, "data", concurrencyMode is null ? "kill9db.scdb" : "kill9db"));
             database["DurabilityMode"] = durability;
+            if (concurrencyMode is not null)
+            {
+                database["ConcurrencyMode"] = concurrencyMode;
+            }
 
             var configPath = Path.Combine(root, "appsettings.kill9.json");
             await File.WriteAllTextAsync(configPath, config.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), ct);

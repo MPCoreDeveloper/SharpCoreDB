@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **MVCC phase 3, slice 3 — R5: the kill-9 / restart durability harness on a multi-writer database (requirement R-CW,
+  issue #917; #913 harness).** `DurabilityKill9Tests` gains `FullSync_MultiWriter_EveryAcknowledgedCommitSurvives_TwoKillPoints`
+  and `Kill9Server.StartAsync(durability, ct, concurrencyMode: "MultiWriter")`, which puts `"ConcurrencyMode": "MultiWriter"`
+  in the hosted database's config and points it at a directory path (the mode is the directory layout's). Four
+  PostgreSQL-wire writers insert rows as fast as the server acknowledges them; the process is killed twice — once after
+  a fixed number of acknowledged commits, once at a random instant under load, with no graceful shutdown — and after
+  each restart every acknowledged row is present exactly once and whole, the database opens without recovery errors and
+  a further write works. Measured: **941 acknowledged commits across two kill points, all present**; the data directory
+  holds `meta.dat` (the schema descriptor, so the table comes back as an `MvccTable`) and `mvcc.log` (the store,
+  recovered from its log — a torn tail is cut off at the last good record and an uncommitted transaction is ignored).
+  `Category=Manual`, as the #913 harness is: it needs the server built in Release.
 - **MVCC phase 3, slice 2: a write conflict is a retryable answer — gRPC `Aborted`, SQLSTATE `40001` on the wire — and
   R4 joins the acceptance file (requirement R-CW, issue #917).** On a multi-writer database a second writer of a row
   another open transaction owns is refused instead of blocking the database; the answer is now the one a client
