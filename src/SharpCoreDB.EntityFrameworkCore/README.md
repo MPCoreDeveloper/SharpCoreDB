@@ -136,7 +136,8 @@ Common settings:
 
 - `Data Source` - database file or directory path
 - `Password` - encryption password for secured databases
-- `Pooling` - enables provider-side pooling behavior when supported
+- `Pooling` - accepted for compatibility; the provider always shares one database engine per file per process (the
+  same per-process pool the ADO.NET provider uses, issue #918), so `Pooling=true` and `Cache=Shared` change nothing
 
 ## Temporal tables (period mappings)
 

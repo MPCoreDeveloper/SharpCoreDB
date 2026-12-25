@@ -1,4 +1,3 @@
-using Microsoft.Extensions.DependencyInjection;
 using SharpCoreDB.Interfaces;
 using SharpCoreDB.Services;
 using System.Data;
@@ -10,14 +9,19 @@ namespace SharpCoreDB.EntityFrameworkCore.Storage;
 /// <summary>
 /// Represents a SharpCoreDB database connection for Entity Framework Core.
 /// Modern C# 15 implementation with improved resource management.
+/// <para>
+/// The database engine behind the connection is the process-wide one of <see cref="SharedDatabasePool"/> (issue #918):
+/// one engine per file, shared with every other connection of this process — EF Core contexts and ADO.NET connections
+/// alike — so two live <c>DbContext</c> instances share the engine's statement lock, caches and WAL instead of writing
+/// one file as two engines.
+/// </para>
 /// </summary>
 public class SharpCoreDBConnection : DbConnection
 {
-    private readonly IServiceProvider _services;
-    private IDatabase? _database;
     private readonly ConnectionStringBuilder _connectionStringBuilder;
+    private IDatabase? _database;
+    private IDisposable? _ownedServices;
     private ConnectionState _state = ConnectionState.Closed;
-    private DatabasePool? _pool;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SharpCoreDBConnection"/> class.
@@ -28,11 +32,17 @@ public class SharpCoreDBConnection : DbConnection
     {
         ArgumentNullException.ThrowIfNull(services); // ? C# 15
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString); // ? C# 15
-        
-        _services = services;
+
         _connectionStringBuilder = new ConnectionStringBuilder(connectionString);
         ConnectionString = connectionString;
     }
+
+    /// <summary>
+    /// Gets the password the shared pool is keyed by: the caller's password, or the "default" the provider opens with
+    /// when none is given. Release uses the same value, so the reference count cannot leak on a password-less
+    /// connection.
+    /// </summary>
+    private string PoolKeyPassword => _connectionStringBuilder.Password ?? "default";
 
     /// <inheritdoc />
     [AllowNull]
@@ -67,11 +77,7 @@ public class SharpCoreDBConnection : DbConnection
         if (_state == ConnectionState.Closed)
             return;
 
-        if (_database is not null && _pool is not null) // ? C# 15: not pattern
-        {
-            _pool.ReturnDatabase(_database);
-        }
-
+        ReleaseDatabase();
         _state = ConnectionState.Closed;
     }
 
@@ -86,13 +92,33 @@ public class SharpCoreDBConnection : DbConnection
     /// Used aggressively by the EF transaction to ensure the next operation
     /// gets a fresh Database that sees the committed/rolled-back storage state.
     /// </summary>
-    internal void ResetDatabaseInstance()
+    internal void ResetDatabaseInstance() => ReleaseDatabase();
+
+    /// <summary>
+    /// Gives the engine back: a borrowed pooled instance is released (issue #918 — the shared pool disposes it when the
+    /// last connection lets go), an owned one — a read-only open — is disposed here. The field is cleared, so the next
+    /// <see cref="Open"/> acquires again rather than using an instance another connection may have released.
+    /// </summary>
+    private void ReleaseDatabase()
     {
-        if (_database is not null && _pool is not null)
+        if (_database is null)
         {
-            _pool.ReturnDatabase(_database);
-            _database = null;
+            return;
         }
+
+        if (_ownedServices is not null)
+        {
+            _database.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            _ownedServices.Dispose();
+            _ownedServices = null;
+        }
+        else if (!string.IsNullOrWhiteSpace(_connectionStringBuilder.DataSource))
+        {
+            SharedDatabasePool.Instance.ReleaseInstance(
+                _connectionStringBuilder.DataSource, PoolKeyPassword, _connectionStringBuilder.ReadOnly, BuildDatabaseConfig());
+        }
+
+        _database = null;
     }
 
     /// <inheritdoc />
@@ -101,38 +127,7 @@ public class SharpCoreDBConnection : DbConnection
         if (_state == ConnectionState.Open)
             return;
 
-        ArgumentException.ThrowIfNullOrWhiteSpace(_connectionStringBuilder.DataSource, nameof(DataSource)); // ? C# 15
-
-        // ✅ CRITICAL FIX: Reuse existing database instance if available.
-        // EF Core opens/closes the connection multiple times during a single DbContext lifecycle
-        // (e.g., EnsureCreated, SaveChanges, queries). Creating a new Database instance on each
-        // Open() discards in-memory state (inserted rows, table definitions), causing data loss.
-        if (_database is not null)
-        {
-            _state = ConnectionState.Open;
-            return;
-        }
-
-        // Check if pooling is enabled
-        var usePooling = _connectionStringBuilder.Cache?.Equals("Shared", StringComparison.OrdinalIgnoreCase) == true;
-
-        if (usePooling)
-        {
-            _pool = _services.GetService<DatabasePool>();
-            _pool ??= new DatabasePool(_services, maxPoolSize: 10); // ? C# 15: ??= operator
-
-            _database = _pool.GetDatabase(ConnectionString);
-        }
-        else
-        {
-            var factory = _services.GetRequiredService<DatabaseFactory>();
-            _database = factory.Create(
-                _connectionStringBuilder.DataSource,
-                _connectionStringBuilder.Password ?? "default",
-                _connectionStringBuilder.ReadOnly,
-                config: BuildDatabaseConfig());
-        }
-
+        _database = AcquireOpenDatabase();
         _state = ConnectionState.Open;
     }
 
@@ -142,36 +137,35 @@ public class SharpCoreDBConnection : DbConnection
         if (_state == ConnectionState.Open)
             return;
 
+        cancellationToken.ThrowIfCancellationRequested();
+        _database = await Task.Run(AcquireOpenDatabase, cancellationToken).ConfigureAwait(false);
+        _state = ConnectionState.Open;
+    }
+
+    /// <summary>
+    /// Takes the engine for an open (issue #918): the process-wide instance of <see cref="SharedDatabasePool"/> for a
+    /// read-write connection — the same pool the ADO.NET provider uses, so a file has one engine however many contexts
+    /// are open — and a fresh, unpooled instance for a read-only connection, so a reader always sees the data as it is
+    /// now. <c>Cache=Shared</c> needs no special case: the shared pool is always the engine.
+    /// </summary>
+    private IDatabase AcquireOpenDatabase()
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(_connectionStringBuilder.DataSource, nameof(DataSource)); // ? C# 15
 
-        // ✅ CRITICAL FIX: Reuse existing database instance if available.
-        if (_database is not null)
+        if (_connectionStringBuilder.ReadOnly)
         {
-            _state = ConnectionState.Open;
-            return;
+            var (database, services) = SharedDatabasePool.CreateUnpooled(
+                _connectionStringBuilder.DataSource, PoolKeyPassword, readOnly: true, BuildDatabaseConfig());
+            _ownedServices = services;
+            return database;
         }
 
-        // Check if pooling is enabled
-        var usePooling = _connectionStringBuilder.Cache?.Equals("Shared", StringComparison.OrdinalIgnoreCase) == true;
-
-        if (usePooling)
-        {
-            _pool = _services.GetService<DatabasePool>();
-            _pool ??= new DatabasePool(_services, maxPoolSize: 10);
-
-            _database = await Task.Run(() => _pool.GetDatabase(ConnectionString), cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            var factory = _services.GetRequiredService<DatabaseFactory>();
-            _database = await Task.Run(() => factory.Create(
-                _connectionStringBuilder.DataSource,
-                _connectionStringBuilder.Password ?? "default",
-                _connectionStringBuilder.ReadOnly,
-                config: BuildDatabaseConfig()), cancellationToken).ConfigureAwait(false);
-        }
-
-        _state = ConnectionState.Open;
+        return SharedDatabasePool.Instance.AcquireInstance(
+            _connectionStringBuilder.DataSource,
+            PoolKeyPassword,
+            ConnectionString,
+            readOnly: false,
+            BuildDatabaseConfig());
     }
 
     /// <inheritdoc />

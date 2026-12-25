@@ -178,6 +178,8 @@
     <!-- The wire protocol uses SqlLiteralScanner (internal) so its '$1' marker translation reads literals with the
          same rules as the parser instead of keeping a second copy. -->
     <InternalsVisibleTo Include="SharpCoreDB.Server.Core" />
+    <InternalsVisibleTo Include="SharpCoreDB.Data.Provider" />
+    <InternalsVisibleTo Include="SharpCoreDB.EntityFrameworkCore" />
   </ItemGroup>
   <ItemGroup>
     <Folder Include="Database\Caching\" />

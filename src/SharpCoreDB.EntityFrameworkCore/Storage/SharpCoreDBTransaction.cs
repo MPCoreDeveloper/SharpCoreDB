@@ -16,20 +16,33 @@ public class SharpCoreDBTransaction : IDbContextTransaction, IInfrastructure<DbT
     private readonly IRelationalConnection _connection;
     private readonly DbTransaction _dbTransaction;
     private readonly IDiagnosticsLogger<DbLoggerCategory.Database.Connection> _logger;
+    private readonly bool _ownsOpen;
     private bool _disposed;
 
     /// <summary>
     /// Initializes a new instance of the SharpCoreDBTransaction class.
     /// </summary>
+    /// <param name="connection">The connection the transaction runs on.</param>
+    /// <param name="dbTransaction">The underlying store transaction.</param>
+    /// <param name="logger">The connection logger.</param>
+    /// <param name="transactionId">The transaction's id, or a new one.</param>
+    /// <param name="ownsOpen">
+    /// Whether this transaction holds the connection open it was begun with: <see cref="SharpCoreDBRelationalConnection.BeginTransaction()"/>
+    /// opens the connection and passes <see langword="true"/>, so disposing the transaction closes it again — the pair
+    /// EF Core's own relational transaction keeps. Adopting an existing transaction (<c>UseTransaction</c>) does not
+    /// open anything and passes <see langword="false"/>.
+    /// </param>
     public SharpCoreDBTransaction(
         IRelationalConnection connection,
         DbTransaction dbTransaction,
         IDiagnosticsLogger<DbLoggerCategory.Database.Connection> logger,
-        Guid? transactionId = null)
+        Guid? transactionId = null,
+        bool ownsOpen = false)
     {
         _connection = connection ?? throw new ArgumentNullException(nameof(connection));
         _dbTransaction = dbTransaction ?? throw new ArgumentNullException(nameof(dbTransaction));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _ownsOpen = ownsOpen;
         TransactionId = transactionId ?? Guid.NewGuid();
     }
 
@@ -73,6 +86,15 @@ public class SharpCoreDBTransaction : IDbContextTransaction, IInfrastructure<DbT
         if (!_disposed)
         {
             _dbTransaction.Dispose();
+
+            // The open BeginTransaction/Async added to the connection's open count is closed with the transaction, so
+            // a context that ends its transaction lets the connection go (and with it the shared database engine once
+            // no other connection holds it — issue #918).
+            if (_ownsOpen)
+            {
+                _connection.Close();
+            }
+
             _disposed = true;
         }
     }
@@ -83,6 +105,12 @@ public class SharpCoreDBTransaction : IDbContextTransaction, IInfrastructure<DbT
         if (!_disposed)
         {
             await _dbTransaction.DisposeAsync().ConfigureAwait(false);
+
+            if (_ownsOpen)
+            {
+                await _connection.CloseAsync().ConfigureAwait(false);
+            }
+
             _disposed = true;
         }
     }

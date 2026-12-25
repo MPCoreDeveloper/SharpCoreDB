@@ -73,6 +73,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **EF Core: two live `DbContext` instances on one database lost rows or corrupted the file (issue #918).**
+  `SharpCoreDBConnection.Open()` in the EF Core provider created a database engine per connection
+  (`DatabaseFactory.Create`), so every context was its own engine writing one file — the ADO.NET provider shares one
+  engine per file through its instance pool, the EF provider did not (and its `Cache=Shared` pool was constructed
+  per connection, so it shared nothing either). The report: single-file `two` (one thread, two contexts) gave 6 of 10
+  rows every run, parallel saves threw `ScdbCorruptionException` and left the table unreadable, the directory layout
+  lost rows under parallel saves. The per-process pool now lives in core as `SharedDatabasePool`
+  (`src/SharpCoreDB/Services/`, `InternalsVisibleTo` the two providers; the ADO provider's `SharpCoreDBInstancePool`
+  moved into it, same key rules — path, password, read-only, dialect — including the GHSA-64x6-xm68-562m ones) and
+  the EF Core provider takes its engine from the same pool: one engine per file per process, EF and ADO.NET
+  connections alike. `Cache=Shared` is no longer a special case; a read-only connection stays unpooled. Two
+  supporting fixes the pooling exposed: `SharpCoreDBRelationalConnection` counts Open/Close the way EF Core's own
+  `RelationalConnection` does — EF's `RelationalCommand.CleanupCommandAsync` closes after every command and relies
+  on the connection to count the opens; without the count each command closed the connection and released the shared
+  engine mid-transaction — and `SharpCoreDBTransaction` (returned by `BeginTransaction`/`BeginTransactionAsync`)
+  closes the open it began with on dispose. Pinned by `MultiContextWriteTests` — 8 tests: two live contexts saving
+  in turn (10 of 10 rows, both layouts), one context seeing the other's committed row, 20 parallel contexts (all 20
+  rows, both layouts) and the `Cache=Shared` spelling — **6 of the 8 fail on the previous sources** (the parallel
+  single-file run throws `ScdbCorruptionException`) — plus the existing `EfCoreCommonCallTests` rollback cases. EF
+  Core suite **160 / 0 / 0**.
 - **A `DELETE` that gives the table a row alias ignored its `WHERE` and deleted every row (issue #908).**
   `DELETE FROM t AS a WHERE a.id = 1` — the statement EF Core's `ExecuteDelete` writes — matched the table in
   `DeleteRegex` (`src/SharpCoreDB/Services/SqlParser.DML.cs`), did not match the optional `WHERE` group (the regex had

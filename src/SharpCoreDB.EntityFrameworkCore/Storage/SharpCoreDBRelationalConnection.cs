@@ -17,6 +17,7 @@ public class SharpCoreDBRelationalConnection : IRelationalConnection
 {
     private DbConnection? _connection;
     private IDbContextTransaction? _currentTransaction;
+    private int _openCount;
     private readonly SemaphoreSlim _semaphore = new(1);
     private int? _commandTimeout;
     private readonly IDbContextOptions _options;
@@ -121,7 +122,7 @@ public class SharpCoreDBRelationalConnection : IRelationalConnection
         }
 
         var dbTransaction = _connection.BeginTransaction(isolationLevel);
-        _currentTransaction = new SharpCoreDBTransaction(this, dbTransaction, _logger);
+        _currentTransaction = new SharpCoreDBTransaction(this, dbTransaction, _logger, ownsOpen: true);
         return _currentTransaction;
     }
 
@@ -143,7 +144,7 @@ public class SharpCoreDBRelationalConnection : IRelationalConnection
         }
 
         var dbTransaction = await _connection.BeginTransactionAsync(isolationLevel, cancellationToken).ConfigureAwait(false);
-        _currentTransaction = new SharpCoreDBTransaction(this, dbTransaction, _logger);
+        _currentTransaction = new SharpCoreDBTransaction(this, dbTransaction, _logger, ownsOpen: true);
         return _currentTransaction;
     }
 
@@ -220,64 +221,69 @@ public class SharpCoreDBRelationalConnection : IRelationalConnection
     /// <inheritdoc />
     public bool Open(bool errorsExpected = false)
     {
-        if (_connection == null)
-        {
-            var extension = _options.FindExtension<SharpCoreDBOptionsExtension>();
-            if (extension == null)
-            {
-                throw new InvalidOperationException("SharpCoreDB options not configured");
-            }
-            _connection = new SharpCoreDBConnection(_serviceProvider, extension.ConnectionString ?? string.Empty);
-        }
+        _ = EnsureConnectionInitialized();
 
-        if (_connection.State != ConnectionState.Open)
+        // EF Core pairs every command with an Open/Close of this connection (RelationalCommand.CleanupCommandAsync
+        // closes unconditionally) and relies on the connection to count the opens: the open an explicit transaction
+        // begins must survive the commands inside it. Without the count each command closed the connection — and with
+        // the database engine now shared per process (issue #918) that released the engine after every command and
+        // lost the transaction's batch.
+        _openCount++;
+        if (_connection!.State != ConnectionState.Open)
         {
             _connection.Open();
             return true;
         }
+
         return false;
     }
 
     /// <inheritdoc />
     public async Task<bool> OpenAsync(CancellationToken cancellationToken, bool errorsExpected = false)
     {
-        if (_connection == null)
-        {
-            var extension = _options.FindExtension<SharpCoreDBOptionsExtension>();
-            if (extension == null)
-            {
-                throw new InvalidOperationException("SharpCoreDB options not configured");
-            }
-            _connection = new SharpCoreDBConnection(_serviceProvider, extension.ConnectionString ?? string.Empty);
-        }
+        _ = EnsureConnectionInitialized();
 
-        if (_connection.State != ConnectionState.Open)
+        _openCount++;
+        if (_connection!.State != ConnectionState.Open)
         {
             await _connection.OpenAsync(cancellationToken).ConfigureAwait(false);
             return true;
         }
+
         return false;
     }
 
     /// <inheritdoc />
     public bool Close()
     {
-        if (_connection?.State == ConnectionState.Open)
+        if (_openCount > 0)
+        {
+            _openCount--;
+        }
+
+        if (_openCount == 0 && _connection?.State == ConnectionState.Open)
         {
             _connection.Close();
             return true;
         }
+
         return false;
     }
 
     /// <inheritdoc />
     public async Task<bool> CloseAsync()
     {
-        if (_connection?.State == ConnectionState.Open)
+        if (_openCount > 0)
+        {
+            _openCount--;
+        }
+
+        if (_openCount == 0 && _connection?.State == ConnectionState.Open)
         {
             await _connection.CloseAsync().ConfigureAwait(false);
             return true;
         }
+
         return false;
     }
 

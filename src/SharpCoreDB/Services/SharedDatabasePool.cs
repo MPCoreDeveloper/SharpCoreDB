@@ -1,5 +1,5 @@
-// <copyright file="SharpCoreDBInstancePool.cs" company="MPCoreDeveloper">
-// Copyright (c) 2025-2026 MPCoreDeveloper and GitHub Copilot. All rights reserved.
+// <copyright file="SharedDatabasePool.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper. All rights reserved.
 // Licensed under the MIT License. See LICENSE file in the project root for full license information.
 // </copyright>
 
@@ -8,46 +8,32 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
-using SharpCoreDB;
 using SharpCoreDB.Interfaces;
 
-namespace SharpCoreDB.Data.Provider;
+namespace SharpCoreDB.Services;
 
 /// <summary>
-/// Provides a thread-safe pool/cache of SharpCoreDB database instances.
-/// Multiple connections can share the same database instance, with reference counting
-/// to ensure proper cleanup when all connections are closed.
-/// This solves the file locking issue where each connection tried to create its own
-/// database instance, causing "file is being used by another process" errors.
+/// The process-wide pool of database engines: one engine per database file, shared by every connection of this
+/// process (issue #918). The ADO.NET provider (<c>SharpCoreDB.Data.Provider</c>) and the EF Core provider
+/// (<c>SharpCoreDB.EntityFrameworkCore</c>) both take their <see cref="IDatabase"/> from here, so a file has one
+/// engine — its statement lock, its caches, its WAL — however many connections or <c>DbContext</c> instances are
+/// open on it. Before this type existed each EF Core connection created its own engine
+/// (<c>DatabaseFactory.Create</c>), so two live contexts were two engines writing one file: lost rows and
+/// <c>ScdbCorruptionException</c>.
+/// <para>
+/// Two connections that name the same database, mode and password share one instance and count up; a second
+/// read-write connection with a different password is refused rather than given a second writer; a read-only
+/// connection is not pooled at all (<see cref="CreateUnpooled"/>), because a pooled reader would answer from the
+/// state it opened instead of the data as it is now.
+/// </para>
 /// </summary>
-internal sealed class SharpCoreDBInstancePool
+internal sealed class SharedDatabasePool
 {
-    /// <summary>
-    /// Represents a pooled database instance with reference counting.
-    /// </summary>
-    private sealed class PooledInstance
-    {
-        public required IDatabase Database { get; init; }
-        public required string ConnectionString { get; init; }
-        public required string Password { get; init; }
-
-        /// <summary>Gets whether this instance was opened read-only; a reader and a writer are two instances.</summary>
-        public required bool ReadOnly { get; init; }
-
-        /// <summary>Gets the full, normalised path this instance was opened for.</summary>
-        public required string NormalizedPath { get; init; }
-
-        public int ReferenceCount { get; set; } = 1;
-        public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
-    }
-
-    private static readonly Lazy<SharpCoreDBInstancePool> _instance = 
-        new(() => new SharpCoreDBInstancePool());
+    private static readonly Lazy<SharedDatabasePool> _instance = new(() => new SharedDatabasePool());
 
     // Ordinal, not OrdinalIgnoreCase: the key carries the password, and a password is case-sensitive. The path part is
     // lower-cased on Windows inside GenerateCacheKey, where the file system ignores case.
-    private readonly ConcurrentDictionary<string, PooledInstance> _pool = 
-        new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, PooledInstance> _pool = new(StringComparer.Ordinal);
 
     private readonly Lock _lockObject = new();
 
@@ -60,10 +46,28 @@ internal sealed class SharpCoreDBInstancePool
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
 
-    /// <summary>
-    /// Gets the singleton instance of the pool.
-    /// </summary>
-    public static SharpCoreDBInstancePool Instance => _instance.Value;
+    /// <summary>Gets the singleton instance of the pool.</summary>
+    public static SharedDatabasePool Instance => _instance.Value;
+
+    /// <summary>Represents a pooled database instance with reference counting.</summary>
+    private sealed class PooledInstance
+    {
+        public required IDatabase Database { get; init; }
+
+        public required string ConnectionString { get; init; }
+
+        public required string Password { get; init; }
+
+        /// <summary>Gets whether this instance was opened read-only; a reader and a writer are two instances.</summary>
+        public required bool ReadOnly { get; init; }
+
+        /// <summary>Gets the full, normalised path this instance was opened for.</summary>
+        public required string NormalizedPath { get; init; }
+
+        public int ReferenceCount { get; set; } = 1;
+
+        public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
+    }
 
     /// <summary>
     /// Acquires a database instance from the pool.
@@ -75,7 +79,7 @@ internal sealed class SharpCoreDBInstancePool
     /// <param name="connectionString">The full connection string (kept for diagnostics).</param>
     /// <param name="readOnly">Whether the database should be opened in read-only mode.</param>
     /// <param name="config">Optional dialect/rowid configuration selected by the connection string.</param>
-    /// <returns>A database instance that must be released via ReleaseInstance.</returns>
+    /// <returns>A database instance that must be released via <see cref="ReleaseInstance"/>.</returns>
     /// <exception cref="InvalidOperationException">
     /// The path is already open with a password that differs from this one.
     /// </exception>
@@ -134,7 +138,7 @@ internal sealed class SharpCoreDBInstancePool
             }
 
             // Create new instance
-            var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+            var services = new ServiceCollection();
             services.AddSharpCoreDB();
             var serviceProvider = services.BuildServiceProvider();
 
@@ -149,7 +153,7 @@ internal sealed class SharpCoreDBInstancePool
                     ConnectionString = connectionString,
                     Password = password,
                     ReadOnly = readOnly,
-                    NormalizedPath = normalizedPath
+                    NormalizedPath = normalizedPath,
                 };
 
                 _pool.TryAdd(cacheKey, instance);
@@ -161,6 +165,7 @@ internal sealed class SharpCoreDBInstancePool
                 {
                     disposable.Dispose();
                 }
+
                 throw;
             }
         }
@@ -192,7 +197,7 @@ internal sealed class SharpCoreDBInstancePool
                 if (pooled.ReferenceCount <= 0)
                 {
                     _pool.TryRemove(cacheKey, out _);
-                    
+
                     try
                     {
                         // Attempt to force save and close
@@ -256,10 +261,6 @@ internal sealed class SharpCoreDBInstancePool
     }
 
     /// <summary>
-    /// Generates a cache key from connection string and password.
-    /// Uses a hash to normalize the key and hide sensitive information.
-    /// </summary>
-    /// <summary>
     /// Creates a database instance that is not kept in the pool, for a read-only connection.
     /// </summary>
     /// <remarks>
@@ -278,7 +279,7 @@ internal sealed class SharpCoreDBInstancePool
         bool readOnly,
         DatabaseConfig? config = null)
     {
-        var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+        var services = new ServiceCollection();
         services.AddSharpCoreDB();
         var provider = services.BuildServiceProvider();
 

@@ -189,12 +189,12 @@ public sealed class SharpCoreDBConnection : DbConnection
                 // A read-only connection is deliberately not pooled. A pooled instance answers from the state it opened,
                 // so a second open would hand back a stale snapshot once another instance has written. One fresh
                 // instance per open costs a schema read and always shows the data as it is now.
-                (_database, _ownedServices) = SharpCoreDBInstancePool.CreateUnpooled(
+                (_database, _ownedServices) = SharedDatabasePool.CreateUnpooled(
                     _dataSource, password, readOnly: true, config);
             }
             else
             {
-                _database = SharpCoreDBInstancePool.Instance.AcquireInstance(
+                _database = SharedDatabasePool.Instance.AcquireInstance(
                     _dataSource,
                     password,
                     _connectionString,
@@ -319,7 +319,7 @@ public sealed class SharpCoreDBConnection : DbConnection
             }
             else if (_database != null && !string.IsNullOrWhiteSpace(_dataSource))
             {
-                SharpCoreDBInstancePool.Instance.ReleaseInstance(_dataSource, PoolKeyPassword, _readOnly, BuildConfig());
+                SharedDatabasePool.Instance.ReleaseInstance(_dataSource, PoolKeyPassword, _readOnly, BuildConfig());
             }
             
             _database = null;
