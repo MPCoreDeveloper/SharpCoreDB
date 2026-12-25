@@ -38,6 +38,13 @@ internal sealed class TransactionUndoLog : IDisposable
     /// <summary>Suffix of the log, kept from the image it replaces so the files on disk stay recognisable.</summary>
     internal const string Suffix = ".txn.bak";
 
+    /// <summary>
+    /// Suffix of the copy a 2.3.20 image restore keeps of the database it replaces (issue #930 follow-up): the image is
+    /// moved into place only after the database has been renamed aside, so a wrong restore costs one rename and never
+    /// the data. The copy is removed again once the restored file has been verified block by block.
+    /// </summary>
+    internal const string RestoreBackupSuffix = ".before-restore";
+
     /// <summary>Identifies a page log. A file without it is a 2.3.20 whole-file image (see <see cref="Recover"/>).</summary>
     private static readonly byte[] Magic = "SCDB-TXN-UNDO-1\n"u8.ToArray();
 
@@ -200,20 +207,86 @@ internal sealed class TransactionUndoLog : IDisposable
 
         if (IsLegacyWholeFileImage(logPath))
         {
-            // A 2.3.20 image: a copy of the whole database. Restore it when the copy is a complete database file, and
-            // delete it when the kill caught the copy half way — that fragment is what used to be copied over the good
-            // database (issue #930). A fragment protects nothing, so it is never restored.
-            if (IsCompleteDatabaseFile(logPath))
+            if (!HasValidHeader(logPath))
             {
-                File.Copy(Recompose(logPath), databaseFile, overwrite: true);
+                // Not even a database header: a copy killed inside its first block. It cannot be a database, so the
+                // database it sits beside is left alone and the fragment is removed.
+                File.Delete(Recompose(logPath));
+                return;
             }
 
-            File.Delete(Recompose(logPath));
+            // A database header is the start of the proof, not the proof: the provider verifies every block after the
+            // restore and puts the database back when the image turns out to be a prefix of one (issue #930 follow-up).
+            RestoreLegacyImage(databaseFile, logPath);
             return;
         }
 
         ApplyPageLog(databaseFile, logPath);
         File.Delete(Recompose(logPath));
+    }
+
+    /// <summary>
+    /// The path of the copy a legacy-image restore keeps of the database it replaced.
+    /// </summary>
+    /// <param name="databasePath">The database file (without suffix).</param>
+    /// <returns>The backup path.</returns>
+    internal static string RestoreBackupPath(string databasePath) => Recompose(databasePath) + RestoreBackupSuffix;
+
+    /// <summary>
+    /// Puts a 2.3.20 whole-file image in place of the database (issue #930 follow-up). The database is <b>renamed
+    /// aside</b> first, never overwritten: the provider then verifies the restored file block by block
+    /// (<c>IsRestoredLegacyImageComplete</c>) and keeps or drops the copy on that verdict, so an image that is only a
+    /// fragment costs one rename instead of the database. The image's header alone proves nothing — a copy that was
+    /// killed half way has a valid header as soon as its first block was written.
+    /// </summary>
+    /// <param name="databaseFile">The recomposed database path.</param>
+    /// <param name="logPath">The image beside it.</param>
+    private static void RestoreLegacyImage(string databaseFile, string logPath)
+    {
+        var backup = databaseFile + RestoreBackupSuffix;
+        var hasDatabase = DatabaseFileLock.LockFileExists(databaseFile);
+        if (hasDatabase)
+        {
+            File.Move(databaseFile, backup, overwrite: true);
+        }
+
+        try
+        {
+            File.Move(Recompose(logPath), databaseFile);
+        }
+        catch
+        {
+            if (hasDatabase)
+            {
+                File.Move(backup, databaseFile, overwrite: true);   // the database goes back exactly as it was
+            }
+
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Undoes a legacy-image restore the provider rejected: the fragment is removed and the copy that was renamed
+    /// aside is put back in its place (issue #930 follow-up).
+    /// </summary>
+    /// <param name="databasePath">The database file (without suffix).</param>
+    /// <returns><see langword="true"/> when an original database was put back.</returns>
+    internal static bool RollBackLegacyRestore(string databasePath)
+    {
+        var databaseFile = Recompose(databasePath);
+        var backup = databaseFile + RestoreBackupSuffix;
+        if (!DatabaseFileLock.LockFileExists(backup))
+        {
+            return false;   // the image was the only copy: there is nothing better to put back
+        }
+
+        if (DatabaseFileLock.LockFileExists(databaseFile))
+        {
+            File.Delete(Recompose(databaseFile));
+        }
+
+        File.Move(backup, databaseFile, overwrite: true);
+        return true;
     }
 
     /// <summary>
@@ -375,10 +448,13 @@ internal sealed class TransactionUndoLog : IDisposable
         }
     }
 
-    /// <summary>True when a whole-file image is a complete database file (its header parses and passes validation).</summary>
+    /// <summary>
+    /// True when the file starts with a database header that parses and passes validation — the least a usable copy
+    /// must have. The blocks behind it are what the provider verifies after the restore (issue #930 follow-up).
+    /// </summary>
     /// <param name="imagePath">The image file.</param>
-    /// <returns><see langword="true"/> when the image can be restored over the database.</returns>
-    private static bool IsCompleteDatabaseFile(string imagePath)
+    /// <returns><see langword="true"/> for a file that can be a database copy.</returns>
+    private static bool HasValidHeader(string imagePath)
     {
         try
         {

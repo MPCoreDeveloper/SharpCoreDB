@@ -6,6 +6,7 @@
 using SharpCoreDB.Constants;
 using SharpCoreDB.Data.Provider;
 using SharpCoreDB.Services;
+using SharpCoreDB.Storage;
 
 namespace SharpCoreDB.Tests.Storage;
 
@@ -138,6 +139,48 @@ public sealed class TransactionCrashAtomicityTests : IDisposable
 
         Assert.Equal(1L, Scalar(reopened, "SELECT COUNT(*) FROM acc"));
         Assert.False(File.Exists(SingleFilePath + ".txn.bak"));
+        Assert.False(
+            File.Exists(SingleFilePath + TransactionUndoLog.RestoreBackupSuffix),
+            "a successful restore must not leave its copy of the replaced database behind");
+    }
+
+    [Fact]
+    public void APartialWholeFileImageWithAValidHeader_IsRolledBack_TheDatabaseStillOpens()
+    {
+        var random = new Random(932);
+        using (var connection = Open(SingleFilePath))
+        {
+            Seed(connection);
+            Exec(connection, "CREATE TABLE ballast (id INTEGER PRIMARY KEY, payload TEXT)");
+            Exec(connection, "BEGIN");
+            for (int i = 1; i <= 300; i++)
+            {
+                var payload = Convert.ToHexString(
+                    Enumerable.Range(0, 256).Select(_ => (byte)random.Next(256)).ToArray());
+                Exec(connection, $"INSERT INTO ballast (id, payload) VALUES ({i}, '{payload}')");
+            }
+
+            Exec(connection, "COMMIT");
+        }
+
+        // What the published 2.3.20 left behind when its image copy was killed: a prefix of the database file. Its
+        // header is valid (the header comes first), its last blocks are not there — the reporter's 26 MB database next
+        // to a 1.1 MB image.
+        byte[] database = File.ReadAllBytes(SingleFilePath);
+        Assert.True(database.Length > 64 * 1024, $"the fixture database is too small: {database.Length} bytes");
+        byte[] fragment = database[..(database.Length * 6 / 10)];
+        File.WriteAllBytes(SingleFilePath + ".txn.bak", fragment);
+
+        using (var connection = Open(SingleFilePath))
+        {
+            Assert.Equal(300L, Scalar(connection, "SELECT COUNT(*) FROM ballast"));
+            Assert.Equal(1L, Scalar(connection, "SELECT COUNT(*) FROM acc"));
+        }
+
+        Assert.False(File.Exists(SingleFilePath + ".txn.bak"));
+        Assert.False(
+            File.Exists(SingleFilePath + TransactionUndoLog.RestoreBackupSuffix),
+            "the copy the restore kept of the replaced database was never removed");
     }
 
     [Fact]

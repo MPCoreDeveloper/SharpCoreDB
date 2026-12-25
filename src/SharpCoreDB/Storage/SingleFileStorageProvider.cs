@@ -687,20 +687,32 @@ public sealed class SingleFileStorageProvider : IStorageProvider
         // Issue #675: two processes writing one file silently lose each other's rows (separate block caches, separate
         // free-space maps, one file), so a database belongs to one process at a time. The lock is taken before the file
         // is touched; a read-only open passes mayCreate: false because it must not create anything.
-        var fileLock = DatabaseFileLock.Acquire(
-            DatabaseFileLock.ForFile(filePath),
-            filePath,
-            mayCreate: !options.IsReadOnly);
+        //
+        // Issue #930 follow-up: the second pass is the one after a 2.3.20 whole-file image turned out to be a fragment.
+        // The first attempt put the image in place, found it incomplete block by block, rolled the original database
+        // back and asked for a retry — so the caller opens its database without ever seeing the rejected image.
+        for (var attempt = 0; ; attempt++)
+        {
+            var fileLock = DatabaseFileLock.Acquire(
+                DatabaseFileLock.ForFile(filePath),
+                filePath,
+                mayCreate: !options.IsReadOnly);
 
-        try
-        {
-            return OpenLocked(filePath, options, fileLock);
-        }
-        catch
-        {
-            // Nothing was opened, so the lock must not be left behind by this attempt.
-            fileLock.Dispose();
-            throw;
+            try
+            {
+                return OpenLocked(filePath, options, fileLock);
+            }
+            catch (RejectedTransactionImageException) when (attempt == 0)
+            {
+                // The original database is back in place and the lock was released with the provider: try again.
+                fileLock.Dispose();
+            }
+            catch
+            {
+                // Nothing was opened, so the lock must not be left behind by this attempt.
+                fileLock.Dispose();
+                throw;
+            }
         }
     }
 
@@ -800,9 +812,10 @@ public sealed class SingleFileStorageProvider : IStorageProvider
             }
         }
 
+        SingleFileStorageProvider provider;
         try
         {
-            return new SingleFileStorageProvider(filePath, options, fileStream, mmf, header, fileLock, bootstrap);
+            provider = new SingleFileStorageProvider(filePath, options, fileStream, mmf, header, fileLock, bootstrap);
         }
         catch
         {
@@ -818,7 +831,109 @@ public sealed class SingleFileStorageProvider : IStorageProvider
             fileStream.Dispose();
             throw;
         }
+
+        // Issue #930 follow-up: a 2.3.20 whole-file image that was moved into place is checked here, block by block,
+        // and only then is the copy of the database it replaced thrown away. A fragment (the kill caught the copy half
+        // way — its header is valid, its blocks are not) puts the original database back and asks for a retry instead
+        // of handing the caller a database that is a piece of one.
+        if (!provider.ConfirmRestoredImage(filePath))
+        {
+            provider.Dispose();   // releases the fragment's handles and the lock, so the files can be renamed
+            TransactionUndoLog.RollBackLegacyRestore(filePath);
+            throw new RejectedTransactionImageException(filePath);
+        }
+
+        return provider;
     }
+
+    /// <summary>
+    /// Confirms a legacy-image restore (issue #930 follow-up): true when the file that is open now holds every block its
+    /// registry names, with the checksum that block was written with — the copy of the replaced database is then spent
+    /// and removed. Also true when there was nothing to confirm (no image restore happened, or the image was the only
+    /// copy). False when the restored file is a fragment.
+    /// </summary>
+    /// <param name="filePath">The database file that was just opened.</param>
+    /// <returns><see langword="false"/> when the restored image is not a complete database.</returns>
+    private bool ConfirmRestoredImage(string filePath)
+    {
+        var backup = TransactionUndoLog.RestoreBackupPath(filePath);
+        if (!DatabaseFileLock.LockFileExists(backup))
+        {
+            return true;   // no legacy image was restored for this open (or there was no database to replace)
+        }
+
+        if (!HasEveryBlockItsBytes())
+        {
+            return false;
+        }
+
+        try
+        {
+            File.Delete(TransactionUndoLog.RestoreBackupPath(filePath));
+        }
+        catch (IOException)
+        {
+            // Leaving the copy costs disk space, not data: the restored image verified block for block.
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// True when every block the registry names lies inside the file and — for the blocks that carry one — matches the
+    /// SHA-256 it was written with. A killed copy is a prefix of the real database, so its header parses and its
+    /// registry loads; the blocks are what is missing, and this is what finds them (issue #930 follow-up).
+    /// </summary>
+    /// <returns><see langword="true"/> when every block is present and intact.</returns>
+    private bool HasEveryBlockItsBytes()
+    {
+        long fileLength = _fileStream.Length;
+        int blocks = 0;
+        foreach (var blockName in _blockRegistry.EnumerateBlockNames())
+        {
+            if (!_blockRegistry.TryGetBlock(blockName, out var entry) || entry.Length == 0)
+            {
+                continue;
+            }
+
+            blocks++;
+
+            if (entry.Offset > (ulong)fileLength || entry.Length > (ulong)fileLength - entry.Offset)
+            {
+                return false;   // the block reaches past the end of the file: this is a fragment
+            }
+
+            byte[]? stored;
+            try
+            {
+                stored = ReadStoredBlockBytes(blockName);
+            }
+            catch (Exception ex) when (ex is IOException or EndOfStreamException or OverflowException)
+            {
+                return false;
+            }
+
+            if (stored is null)
+            {
+                return false;
+            }
+
+            if (HasStoredChecksum(entry) && !ValidateChecksum(entry, stored))
+            {
+                return false;   // the bytes are there but they are not the block: interrupted or damaged
+            }
+        }
+
+        // A database always names at least its free-space map. No block at all means the registry itself was cut off —
+        // the fragment's metadata, not a database.
+        return blocks > 0;
+    }
+
+    /// <summary>True when the registry entry carries a checksum (the metadata blocks are written without one).</summary>
+    /// <param name="entry">The registry entry.</param>
+    /// <returns><see langword="true"/> when a checksum is stored.</returns>
+    private static unsafe bool HasStoredChecksum(BlockEntry entry) =>
+        new ReadOnlySpan<byte>(entry.Checksum, 32).IndexOfAnyExcept((byte)0) >= 0;
 
     /// <summary>
     /// Bootstraps a new single-file database (header bootstrap + initial metadata regions) or loads
@@ -4059,6 +4174,17 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             : default;
         _freeSpaceManager.Reload(reloadedFsmEntry.Offset, reloadedFsmEntry.Length);
         _walManager.Reload(_header.WalOffset, _header.WalLength);
+    }
+
+    /// <summary>
+    /// The signal that a 2.3.20 whole-file image turned out to be a fragment: the original database has been put back
+    /// and the same open is retried on it (issue #930 follow-up). It never reaches a caller — <see cref="Open"/> catches
+    /// it — so it is not an <see cref="IOException"/> and cannot be confused with a real failure.
+    /// </summary>
+    /// <param name="databasePath">The database the rejected image sat beside.</param>
+    private sealed class RejectedTransactionImageException(string databasePath)
+        : Exception($"The transaction image beside '{databasePath}' was an incomplete copy and was rolled back.")
+    {
     }
 }
 
