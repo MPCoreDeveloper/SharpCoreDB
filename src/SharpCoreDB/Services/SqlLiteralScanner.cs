@@ -26,7 +26,7 @@ using System.Collections.Generic;
 /// scanner that lets it suppress the closing quote cannot represent that value in a statement at all.
 /// </para>
 /// </summary>
-internal static class SqlLiteralScanner
+public static class SqlLiteralScanner
 {
     /// <summary>
     /// Finds the closing quote of the literal that begins at <paramref name="start"/> (which must be the quote
@@ -38,7 +38,7 @@ internal static class SqlLiteralScanner
     /// <param name="start">Index of the opening quote.</param>
     /// <param name="hasDoubledQuote">Set when the literal contains <c>''</c> (or the doubled form of the quote in use).</param>
     /// <returns>The closing quote index, or <c>-1</c>.</returns>
-    internal static int FindClosingQuote(ReadOnlySpan<char> text, int start, out bool hasDoubledQuote)
+    public static int FindClosingQuote(ReadOnlySpan<char> text, int start, out bool hasDoubledQuote)
     {
         hasDoubledQuote = false;
         char quote = text[start];
@@ -67,7 +67,7 @@ internal static class SqlLiteralScanner
     }
 
     /// <summary>String overload of <see cref="FindClosingQuote(ReadOnlySpan{char}, int, out bool)"/>.</summary>
-    internal static int FindClosingQuote(string text, int start, out bool hasDoubledQuote)
+    public static int FindClosingQuote(string text, int start, out bool hasDoubledQuote)
         => FindClosingQuote(text.AsSpan(), start, out hasDoubledQuote);
 
     /// <summary>
@@ -75,7 +75,7 @@ internal static class SqlLiteralScanner
     /// <paramref name="start"/>, or <c>-1</c> when it is unterminated. Callers that only need to know where a
     /// literal ends (splitters, parenthesis matching, parameter extraction) use this.
     /// </summary>
-    internal static int SkipLiteral(ReadOnlySpan<char> text, int start)
+    public static int SkipLiteral(ReadOnlySpan<char> text, int start)
     {
         int closing = FindClosingQuote(text, start, out _);
         return closing < 0 ? -1 : closing + 1;
@@ -90,7 +90,7 @@ internal static class SqlLiteralScanner
     /// </summary>
     /// <param name="sql">The statement text.</param>
     /// <returns>The words of the statement, in order.</returns>
-    internal static string[] SplitStatement(string sql)
+    public static string[] SplitStatement(string sql)
     {
         var text = sql.AsSpan().Trim();
         if (text.IndexOf('\'') < 0)
@@ -156,7 +156,7 @@ internal static class SqlLiteralScanner
     /// </summary>
     /// <param name="text">The condition text.</param>
     /// <returns>The top-level tokens, in order.</returns>
-    internal static List<string> SplitTopLevelWhitespace(string text)
+    public static List<string> SplitTopLevelWhitespace(string text)
     {
         var tokens = new List<string>();
         int depth = 0;
@@ -239,7 +239,7 @@ internal static class SqlLiteralScanner
     /// </summary>
     /// <param name="value">A literal (with quotes) or a bare value.</param>
     /// <returns>The unquoted value.</returns>
-    internal static string Unquote(string value)
+    public static string Unquote(string value)
     {
         if (value.Length < 2)
         {

@@ -197,6 +197,26 @@ growth is bounded by the oldest open reader — a session's own transaction.
    block layout or a new `StorageFormatSwitcher` format when it lands in a database file). Existing `.scdb` files and
    the directory layout keep the single-writer engine; `ConcurrencyMode` is per database (phase 4).
 
+### Layering — which package owns what (SoC)
+
+Server mode is a host on top of the engine, not a mode inside it: a capability that only exists because there is a
+server (sessions, wire protocol, per-session coordination, retry policy) belongs in `SharpCoreDB.Server.Core`, and the
+engine offers the store and the table it needs through its **public** API. The boundary for this work:
+
+| Piece | Package | Why |
+|---|---|---|
+| `MvccStore`, `MvccTransaction`, `MvccSnapshotLease`, `MvccWriteConflictException` | `SharpCoreDB` (`Storage/Mvcc/`) | the version store: log, LSNs, visibility, per-row first-committer-wins — the same for an embedded database and a server |
+| `MvccTable : ITable`, `MvccSession` | `SharpCoreDB` (`Storage/Mvcc/`) | the table the SQL layer speaks and the transaction scope a statement runs in |
+| the `Database` seam: `ConcurrencyMode`, catalog metadata, the table factory at `LoadMetadata` | `SharpCoreDB` | the database format and catalog are the engine's |
+| the session registry, the snapshot/lock manager that replaces `DatabaseTransactionGate`, `session.HasActiveTransaction`, the retry policy that maps a conflict to SQLSTATE `40001`, advisory locks, pg-wire `FOR UPDATE` row locks, pg catalogs, RLS/tenant settings | `SharpCoreDB.Server.Core` | server mode: sessions and wire — nothing of it is needed by an embedded `Database` |
+| `ConcurrentWriterRequirementTests`, `#913` harness | `tests/` | the acceptance side |
+
+The server consumes the engine through public API only. `InternalsVisibleTo("SharpCoreDB.Server.Core")` was removed:
+the three engine SQL utilities the wire layer genuinely needs — `QualifiedName` (schema-qualified identifier
+splitting), `SqlLiteralScanner` (the parser's literal rules, so `$n` translation reads quotes the same way) and
+`SqlParser.InformationSchemaViewColumns` — are public engine API now; everything else the server calls was already
+public.
+
 ## 6. How it would land (phases, no dates)
 
 | Phase | Work | Gate |

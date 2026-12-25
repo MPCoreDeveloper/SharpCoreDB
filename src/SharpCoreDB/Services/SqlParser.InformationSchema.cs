@@ -313,7 +313,7 @@ public partial class SqlParser
     /// <see langword="null"/> for a view the engine does not have. The PostgreSQL endpoint reads them to keep a view's
     /// shape when it has no rows.
     /// </summary>
-    internal static IReadOnlyList<string>? InformationSchemaViewColumns(string viewName) =>
+    public static IReadOnlyList<string>? InformationSchemaViewColumns(string viewName) =>
         viewName.ToLowerInvariant() switch
         {
             "tables" => InformationSchemaTablesColumns,

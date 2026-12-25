@@ -185,6 +185,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tests fail** with the emission taken out (the three that pass are the "no notice expected" ones); the eleven unit
   cases pin the new report and its text.
 
+### Changed
+
+- **The server package no longer reaches into the engine's internals (`InternalsVisibleTo("SharpCoreDB.Server.Core")`
+  removed) — separation of concerns: the engine offers public SQL API, server mode stays in the server package.** The
+  server's boundary was an assembly-internals grant; the three engine SQL utilities the wire layer actually used are
+  now public engine API — `QualifiedName` (splitting a schema-qualified identifier the way the catalog does),
+  `SqlLiteralScanner` (the parser's own literal rules, so the wire's `$n` marker translation reads quotes and doubled
+  quotes identically instead of carrying a second copy) and `SqlParser.InformationSchemaViewColumns` — and nothing else
+  the server calls needed internals. `SharpCoreDB.Server.Core` builds against the public surface; the
+  `InternalsVisibleTo` grants that remain are the test and provider assemblies. Where each piece of the concurrent-
+  writer work lives (engine: `MvccStore`/`MvccSession`/`MvccTable` + the `Database` seam; server: sessions, the
+  snapshot/lock manager, retry policy, row locks, catalogs) is recorded in `docs/storage/MVCC_ENGINE_DESIGN.md` §5
+  "Layering — which package owns what".
+
 ### Fixed
 
 - **Single-file `DROP TABLE` left the table's blocks behind: rows came back and refused inserts after `CREATE TABLE`
