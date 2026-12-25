@@ -1,7 +1,8 @@
 # MVCC engine design — the model for requirement R-CW
 
-**Status:** design record with a proven spike. Not in the product code: the spike lives in the test tree
-(`tests/SharpCoreDB.Tests/Mvcc/`) and nothing in `src/` is touched. Requirement:
+**Status:** design record; phase 1 (spike) and phase 2a (**`MvccStore`**, a disk-backed MVCC store) are done. The
+store lives in `src/SharpCoreDB/Storage/Mvcc/`, is `internal` and is **not called by SQL, the server or `Database`**
+— the existing single-writer engine is untouched; wiring it into the row store is phase 2b (§6). Requirement:
 [`CONCURRENT_WRITERS_REQUIREMENT.md`](CONCURRENT_WRITERS_REQUIREMENT.md) (issue `#917`).
 
 ---
@@ -46,8 +47,7 @@ ends — Repeatable Read inside the transaction; an autocommit statement uses th
 
 **Conflicts** are per row, first-committer-wins: a row is claimed by the transaction that writes it; a second open
 transaction that writes *the same row* is refused with a conflict that names the row — **not the database**. Writes to
-other rows are untouched (R1, R4). Whether the second writer is refused at once (the spike) or waits and re-checks
-(READ COMMITTED behaviour) is an open question in §6.
+other rows are untouched (R1, R4). The refusal is immediate — decision 1 in §5.
 
 **Commit** = assign `commitLsn` → append the write set + a commit record to the WAL → `Flush(flushToDisk: true)` →
 only then make the versions visible and advance the watermark. When `Commit` returns, the commit is durable; when it
@@ -57,37 +57,62 @@ does not return (kill), no record is on disk and nothing is visible after a reop
 ignored, a committed one is applied at its commit LSN. A torn tail is terminated before new records are appended, or
 the next record would be glued to it (the spike's crash test found exactly that).
 
-## 3. The spike — what it proves, and what it does not
+## 3. The proven model — the spike, promoted to `MvccStore`
 
-`tests/SharpCoreDB.Tests/Mvcc/MvccSpikeEngine.cs` is a ~370-line prototype of exactly the rules above: an in-memory
-version list with commit-LSN visibility, per-row claims, and a text WAL with a commit record, flushed on commit.
-`MvccSpikeEngineTests` is its proof — **9 tests, green in 0.31 s** (Windows, Release, net11.0):
+Phase 1 proved the rules of §2 in the test tree: `MvccSpikeEngine` (in-memory versions, text WAL) with 9 tests green
+in 0.31 s. Phase 2a **promoted** it: `src/SharpCoreDB/Storage/Mvcc/MvccStore.cs` is now the one implementation
+(`internal`, `InternalsVisibleTo` the test project) and the spike files are gone — two copies of the same rules would
+drift apart.
+
+What the store adds over the spike:
+
+| Concern | Spike | `MvccStore` |
+|---|---|---|
+| Versions | in-memory list | **log-structured on disk**: append-only log of version records (`W`) plus one commit record (`C`) per transaction |
+| Record framing | newline-terminated text | `[int32 payloadLength][payload][uint64 FNV-1a]`; a torn tail is found by its length or its checksum and **truncated** at recovery, so the next append is clean |
+| Durability | `Flush(flushToDisk: true)` on commit | same: write set + commit record are written and flushed before anything becomes visible; `Commit` returns after the flush |
+| Lookup | list scan | **version-aware index**: one chain per `(table, key)`; the visible version is the chain member with `beginLsn <= S < endLsn` |
+| Concurrency | one lock | `ReaderWriterLockSlim` over the in-memory state (readers in parallel; a commit's apply is one short write lock) + a log lock so `commitLsn` order == log order; a reader never waits for an open transaction |
+| Growth | none | `Checkpoint()` compacts the log to the live rows (one version per row, tombstones dropped) into `.compact`, flushed and moved over the log atomically; refused while a transaction is open |
+| Values | UTF-8 string | `byte[]?` (`null` = the row is deleted) — the shape the row store uses |
+
+`MvccStoreTests` (Windows, Release, net11.0) — **18 tests, green in 0.49 s**:
 
 | Test | What it shows |
 |---|---|
 | `R1_TwoTransactionsWritingDifferentRows_BothMakeProgressAndCommit` | two open transactions write and commit without touching each other |
-| `R1_TwentyConcurrentTransactions_EachOnItsOwnRow_AllCommitAndAllAreVisible` | 20 parallel writers, 20 commit LSNs, every row visible |
+| `R1_TwentyConcurrentTransactions_EachOnItsOwnRow_AllCommitAndAllAreVisible` | 20 parallel writers on one store, 20 commit LSNs, every row visible |
 | `R2_AReaderIsNotBlockedByAnOpenWriter_AndSeesItsSnapshot` | a reader behind an open writer reads the old committed value; after the commit its snapshot still sees it; a later transaction sees the new one |
-| `R3_CommitOfOneTransaction_DoesNotWaitForAnotherOpenTransaction` | a commit lands while another transaction is open; the open one's write stays invisible |
+| `R3_CommitOfOneTransaction_DoesNotWaitForAnotherOpenTransaction` | a commit lands (and is flushed) while another transaction is open; the open one's write stays invisible |
 | `R4_WritersOfTheSameRow_ConflictIsConfinedToThatRow` | the conflicting writer is refused with the row named; its other rows still commit; the row frees when the holder ends |
 | `Rollback_DiscardsTheWrites_AndReleasesTheRow` | nothing is left behind, the version count returns, the row is free |
-| `Crash_ACommittedTransactionIsOnDisk_AnOpenOneIsNot` | after a "kill" (instance dropped) a reopen finds the acknowledged commit and not the open write, and the watermark resumes |
-| `Crash_ATornLastRecord_IsDiscarded_AndTheNextWriteStillLands` | a half-written record is ignored, recovery terminates it, and the next commit survives the next reopen |
-| `Reopen_AppliesCommitsInLsnOrder_SoTheLatestVersionWins` | two commits on the same row: the reopen returns the later version |
+| `Delete_IsAVersion_SoAnEarlierSnapshotStillSeesTheRow` | a delete is a null version: a snapshot older than the delete still reads the row |
+| `Reopen_AfterADelete_StillSeesTheRowAsDeleted` | the tombstone survives a reopen |
+| `Reopen_AppliesCommitsInLsnOrder_SoTheLatestVersionWins` | three commits on one row plus an open transaction dropped: the reopen returns the third version, ignores the open one, and the log keeps accepting commits |
+| `Reopen_ATornLastRecord_IsDiscarded_AndTheStoreStillOpens` | a half-written record is cut off, the store opens at the last good record, and a new commit lands |
+| `Reopen_AfterATornTailRecovery_TheNextCommitIsOnDiskToo` | the commit after a torn-tail recovery survives the next reopen |
+| `Reopen_ACorruptedRecord_IsRejectedByItsChecksum` | a flipped byte with an intact length is caught by the checksum and the replay stops before it |
+| `Reopen_RestoresManyRows` | 250 rows in one transaction come back after a reopen |
+| `Crash_ACommittedTransactionIsOnDisk_AnOpenOneIsNot` | after a "kill" (instance dropped) the reopen finds the acknowledged commit and not the open write |
+| `Checkpoint_CompactsTheLogToTheLiveRows` | 6 versions become 2 live rows, the log shrinks, state and LSN continue |
+| `Checkpoint_StateAndLsnSurviveReopen` | a checkpointed store reopens with its rows and watermark and keeps committing |
+| `Checkpoint_WithAnOpenTransaction_IsRefused` | the one rule a checkpoint has |
+| `Checkpoint_OnAnEmptyStore_KeepsTheWatermarkAcrossReopen` | an empty checkpoint and a commit with no writes still advance the watermark, and a reopen finds it |
 
-It does **not** prove, and the production work still has to:
+What is **not** in the store yet (phase 2b):
 
-- the **buffer/page layout** (this spike holds all versions in memory — a real store needs a version record on disk and
-  a way to find the visible one without a full scan: a per-row version chain or an index that is version-aware);
+- **the row store itself**: `Database`/`Table` still write the directory layout; the store's log is its own format
+  until the version record moves into the layout (`Table.IsCurrentRecordVersion` + `beginLsn`/`endLsn`) and the WAL
+  goes through `GroupCommitWAL`;
 - **indexes** (hash/B-tree entries are not versioned today);
-- **statement atomicity** (the spike commits whole transactions; a multi-row statement's intermediate states and
-  savepoints are not modelled);
+- **statement atomicity inside a transaction** (the transaction is the unit; intermediate states of a multi-row
+  statement and savepoints are not modelled);
 - **DDL**, catalog and schema changes;
-- **performance** (the write-path gate has to show the cost of LSN + versions + purge);
+- **performance** (the write-path gate has to show the cost of LSN + versions + purge/checkpoint);
 - the server side: `DatabaseTransactionGate` becomes a snapshot/lock manager and the `session.HasActiveTransaction`
   semantics get reworked — that is where R1–R3 of `ConcurrentWriterRequirementTests` flip to green.
 
-## 4. Purge (designed here, not built in the spike)
+## 4. Purge and checkpoints
 
 A version whose `endLsn` is at or below the **oldest active snapshot** can never be visible again. Purge = drop those.
 The rules to keep it out of PostgreSQL's trouble:
@@ -98,31 +123,48 @@ The rules to keep it out of PostgreSQL's trouble:
 - A bounded version store: a long-lived snapshot is the only thing that keeps versions alive, and that is a session's
   own transaction — end it and the next compaction reclaims.
 
-## 5. Open questions (to settle before production)
+The store's first form of this is `Checkpoint()`: with no transaction open it rewrites the log to the live rows only
+(one version per row, tombstones dropped), writes the rewrite to `.compact`, flushes it and moves it over the log
+atomically — a kill during a checkpoint leaves either the old log or the new one. The "oldest active snapshot" rule
+arrives with phase 2b, when snapshots live in the server's sessions and a checkpoint can run while transactions are
+open.
 
-1. **Conflict policy for the second writer of a row**: refuse at once (spike) or wait until the holder commits and then
-   re-check (PostgreSQL READ COMMITTED)? Refusal is simpler and deadlock-free; waiting matches client expectations
-   more closely.
-2. **Statement-level snapshots** for autocommit: watermark at statement start (Read Committed) — as designed — or the
-   transaction's snapshot everywhere (the spike)?
-3. **Where the version chain lives**: a per-row chain pointer in the PK index, or the index pointing at the "current"
-   version plus rule §2 (the engine's `IsCurrentRecordVersion` is one `beginLsn` away from it).
-4. **DDL**: schema lock (Sch-M in SQL Server terms) over a database, or keep DDL on a (now rarely held) gate?
-5. **Single-file layout**: its pages/blocks could carry the same per-version LSN, or the new engine starts as a new
-   format version (`StorageFormatSwitcher`) and old files keep the single-writer engine.
+## 5. Decisions (the open questions, settled)
+
+1. **Conflict policy — refuse at once.** A second writer of the same row gets `MvccWriteConflictException` naming the
+   row; nothing waits and no deadlock is possible, and the refused transaction keeps every other row it wrote. A
+   blocking variant (wait for the holder to commit, re-check) is a server-layer retry policy on top of the same
+   first-committer-wins rule and needs no engine change; mapping the refusal to a retryable SQLSTATE (`40001`
+   serialization failure) belongs to the server.
+2. **Autocommit snapshots — one transaction per statement.** `Begin()` takes the watermark of its moment: an autocommit
+   statement is Read Committed by construction, an explicit transaction is Repeatable Read at its BEGIN snapshot. No
+   second snapshot mode.
+3. **Version chain — a per-row chain in the store's index**, rebuilt from the log on open; the log records carry
+   `(tx, table, key, value)` and the commit record the LSN. When phase 2b puts the version into the row store, the PK
+   index points at the row's newest version and the chain hangs off it — the existing `IsCurrentRecordVersion` shape
+   plus `beginLsn`/`endLsn`.
+4. **DDL — stays exclusive.** No DDL inside the store. When the server gate becomes a snapshot/lock manager (phase 3),
+   a DDL statement takes an exclusive lock on the database; MVCC transactions run between DDL statements, not during
+   one.
+5. **Single-file layout — untouched for now.** The new engine has its own format (the `.mvcc` log today; a versioned
+   block layout or a new `StorageFormatSwitcher` format when it lands in a database file). Existing `.scdb` files and
+   the directory layout keep the single-writer engine; `ConcurrencyMode` is per database (phase 4).
 
 ## 6. How it would land (phases, no dates)
 
 | Phase | Work | Gate |
 |---|---|---|
-| 1 — **done (spike)** | model + rules + crash recovery, proven in the test tree | 9 green spike tests; nothing in `src/` |
-| 2 — engine | version records on disk in one storage layout, version-aware PK index, WAL with txid/LSN through the existing `GroupCommitWAL`, recovery | reopen round-trip matrix + the #913 harness on the new mode |
+| 1 — **done** (spike) | model + rules + crash recovery, proven in the test tree | 9 green spike tests; nothing in `src/` |
+| 2a — **done** | `MvccStore`: log-structured version records on disk, commit records + fsync, version-aware index, RW locks, length+checksum torn-tail recovery, checkpoint | 18 green `MvccStoreTests`; `internal` in `src/`, not wired |
+| 2b — remaining | the version record in the directory layout (`Table`, PK index), WAL with txid/LSN through `GroupCommitWAL`, indexes | reopen round-trip matrix on the directory layout + the #913 harness on the new mode |
 | 3 — server | `DatabaseTransactionGate` → snapshot/lock manager; `session.HasActiveTransaction` reworked; pg-wire row locks (`FOR UPDATE`/`NOWAIT`/`SKIP LOCKED`) on top | `ConcurrentWriterRequirementTests` R1–R3 turn green, trait off |
 | 4 — default | opt-in `ConcurrencyMode = MultiWriter` per database, then default for new databases; single-writer stays a mode | write-path gate, format compatibility, docs |
 
 ## 7. References
 
-- `tests/SharpCoreDB.Tests/Mvcc/MvccSpikeEngine.cs`, `MvccSpikeEngineTests.cs` — the spike and its proof.
+- `src/SharpCoreDB/Storage/Mvcc/MvccStore.cs`, `MvccTransaction.cs` (transaction, version, conflict exception) — the
+  disk-backed store; `tests/SharpCoreDB.Tests/Mvcc/MvccStoreTests.cs` — its proof. The phase-1 spike files were
+  promoted into the store and removed.
 - [`CONCURRENT_WRITERS_REQUIREMENT.md`](CONCURRENT_WRITERS_REQUIREMENT.md) — R-CW, the requirement and its red
   acceptance tests (`tests/SharpCoreDB.Server.IntegrationTests/ConcurrentWriterRequirementTests.cs`).
 - Engine pieces the production work builds on: `Table.IsCurrentRecordVersion`, `GroupCommitWAL.Batching`

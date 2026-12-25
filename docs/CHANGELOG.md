@@ -112,6 +112,18 @@ Suites on the build that carries these six (Windows, Release, `net11.0`): core *
   engine is allowed, cherry-picking from PostgreSQL / InnoDB / SQL Server / SQLite / Firebird / Oracle while designing
   out the problems those engines found later (VACUUM bloat, lock escalation, version-store growth, sweep stalls).
   Run by hand: `SharpCoreDB.Server.IntegrationTests.exe -filterVSTest "FullyQualifiedName~ConcurrentWriterRequirementTests"`.
+- **MVCC store on disk — phase 2a of R-CW: the spike is promoted to `MvccStore`.** `src/SharpCoreDB/Storage/Mvcc/`
+  now holds the one implementation of the model in [`docs/storage/MVCC_ENGINE_DESIGN.md`](storage/MVCC_ENGINE_DESIGN.md):
+  `MvccStore` (log-structured version records on disk, a commit record and `Flush(flushToDisk: true)` per commit, a
+  version-aware per-row chain index, `ReaderWriterLockSlim` so readers run in parallel, and `Checkpoint()` that
+  compacts the log to the live rows via `.compact` + atomic move), `MvccTransaction`/`MvccVersion` and
+  `MvccWriteConflictException`. The log is framed `[length][payload][FNV-1a]`: a torn record is caught by its length or
+  its checksum and the file is truncated at recovery, so the next append is clean. The five open questions are settled
+  in §5 of the design record (row conflicts refused at once, one transaction per statement, per-row chains, DDL stays
+  exclusive, existing formats untouched). `internal`, and not called from SQL, the server or `Database` — the
+  single-writer engine is untouched. Pinned by `MvccStoreTests` — **18 tests, green in 0.49 s** — which replace the
+  9-test spike (its files were removed, not kept beside the store): R1–R4, rollback, delete versions, torn-tail and
+  checksum recovery, 250-row reopen, crash with an open transaction, and four checkpoint tests.
 - **MVCC engine design for R-CW — commit-LSN snapshots — proven by a spike in the test tree.**
   [`docs/storage/MVCC_ENGINE_DESIGN.md`](storage/MVCC_ENGINE_DESIGN.md) records the choice (MVCC rather than an
   SQL Server-style lock manager: the storage already writes append-only row versions and compacts them), the

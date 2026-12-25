@@ -149,8 +149,9 @@ and password change, single-file parity, the dependency policy and the projectio
 - `storage/SINGLE_FILE_SQL_LIMITATIONS.md` — what `.scdb` single-file SQL does and does not support
 - `storage/CONCURRENT_WRITERS_REQUIREMENT.md` — R-CW: concurrent write transactions on one database, the reproducible
   problem and its acceptance tests (R0–R3 in `ConcurrentWriterRequirementTests`)
-- `storage/MVCC_ENGINE_DESIGN.md` — the model chosen for R-CW (MVCC commit-LSN snapshots), rules, purge, open
-  questions, and the spike that proves them (`tests/SharpCoreDB.Tests/Mvcc/`)
+- `storage/MVCC_ENGINE_DESIGN.md` — the model chosen for R-CW (MVCC commit-LSN snapshots), rules, settled
+  decisions, purge/checkpoints, and `MvccStore` (`src/SharpCoreDB/Storage/Mvcc/`, proof in
+  `tests/SharpCoreDB.Tests/Mvcc/MvccStoreTests.cs`)
 - `serialization/SERIALIZATION_FAQ.md` — common serialization questions
 
 ## 6. Engine Implementation Notes

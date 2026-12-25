@@ -76,8 +76,10 @@ Why, in the code:
 ## 4. Design freedom — build what meets the requirement
 
 **The model chosen is MVCC with commit-LSN snapshots**, written down in
-[`MVCC_ENGINE_DESIGN.md`](MVCC_ENGINE_DESIGN.md) together with the spike that proves its rules
-(`tests/SharpCoreDB.Tests/Mvcc/`, 9 green tests: R1–R4, rollback, crash recovery).
+[`MVCC_ENGINE_DESIGN.md`](MVCC_ENGINE_DESIGN.md) together with the disk-backed `MvccStore` that implements its rules
+(`src/SharpCoreDB/Storage/Mvcc/`; proof in `tests/SharpCoreDB.Tests/Mvcc/MvccStoreTests.cs` — 18 green tests: R1–R4,
+rollback, delete versions, torn-tail/checksum recovery, reopen, checkpoint). The store is `internal` and not wired
+into `Database`/SQL/the server yet (phase 2b/3); R1–R3 of the acceptance tests stay red until phase 3.
 
 The requirement is engine-agnostic. **A new storage/transaction engine is allowed** — a new `IStorageEngine`
 implementation (`StorageEngineType` already sits beside `AppendOnly` and `PageBased`), a new format version (there is a
