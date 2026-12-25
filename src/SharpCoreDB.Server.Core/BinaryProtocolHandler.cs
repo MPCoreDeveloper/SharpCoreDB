@@ -74,6 +74,7 @@ public sealed class BinaryProtocolHandler(
         _logger.LogInformation("Binary protocol connection from {ClientAddress}", clientAddress);
         _metricsCollector.RecordConnectionOpened("binary");
         PgWireTransaction? transaction = null;
+        ClientSession? session = null;
 
         try
         {
@@ -89,7 +90,7 @@ public sealed class BinaryProtocolHandler(
             }
 
             // Authenticate and create session
-            var session = await AuthenticateAndCreateSessionAsync(startupMessage, writer, cancellationToken);
+            session = await AuthenticateAndCreateSessionAsync(startupMessage, writer, cancellationToken);
             if (session == null)
             {
                 return; // Authentication failed
@@ -168,9 +169,39 @@ public sealed class BinaryProtocolHandler(
         finally
         {
             await EndTransactionOnCloseAsync(transaction);
+            await RemoveSessionOnCloseAsync(session);
             _metricsCollector.RecordConnectionClosed("binary");
             client.Close();
             _logger.LogInformation("Binary protocol connection closed for {ClientAddress}", clientAddress);
+        }
+    }
+
+    /// <summary>
+    /// Removes the session this connection created when it closes (issue #925). A closed PostgreSQL client's
+    /// session used to stay in <see cref="SessionManager"/> until <c>SessionReaperService</c> expired it 30 minutes
+    /// later, still counting against the tenant's active-session quota, so a server with the default quota of 100
+    /// connections refused every login from the 101st connection on. The WebSocket, REST and gRPC paths already
+    /// removed their session on disconnect; this closes the gap for the PostgreSQL wire.
+    /// </summary>
+    private async Task RemoveSessionOnCloseAsync(ClientSession? session)
+    {
+        if (session is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _sessionManager.RemoveSessionAsync(session.SessionId, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // The connection is gone; a removal failure must not skip the rest of the cleanup or escape the
+            // handler's finally block.
+            _logger.LogWarning(
+                ex,
+                "Removing the session of a closed binary protocol connection {SessionId} failed",
+                LogText.OneLine(session.SessionId));
         }
     }
 
@@ -493,6 +524,20 @@ public sealed class BinaryProtocolHandler(
                 "42501",
                 $"permission denied for database \"{startup.Database}\"",
                 cancellationToken);
+            return null;
+        }
+        catch (TenantQuotaExceededException ex)
+        {
+            // Issue #925: a tenant at its active-session quota is a refused connection, not a failed login.
+            // Answering 53300 (too_many_connections) with the PostgreSQL text tells the client why, instead of the
+            // 08006 "connection failure" that made the log read "Authentication failed for user …".
+            _logger.LogWarning(
+                "Binary protocol connection refused for user '{User}': {Code} — {Message}",
+                LogText.OneLine(startup.User),
+                ex.Code,
+                ex.Message);
+            await writer.WriteFatalErrorResponseAsync(
+                "53300", "sorry, too many clients already", cancellationToken);
             return null;
         }
         catch (Exception ex)
