@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **MVCC phase 2b-2 slice 1: the row table on the store — `MvccTable : ITable`, the ambient transaction, and scanning
+  a table's visible rows (requirement R-CW, issue #917).** `MvccTable` (`internal`, not yet created by `Database` or
+  called by the server) is the `ITable` the SQL layer already speaks — `SqlParser` calls `Insert`/`Update`/`Delete`/
+  `Select`/`FindByPrimaryKey` and reads a scan through `Select(where: null, orderBy: null, asc: true, …)` — backed by
+  `MvccStore` instead of the single-writer record files: a row is `BinaryRowSerializer` bytes under its primary key as
+  invariant text (the store's chain key), a write is a new version and never an in-place change, and `Select` filters
+  with the injected `WHERE` evaluator (with none, a non-empty `WHERE` is refused rather than matching every row) and
+  sorts `ORDER BY`. Because `ITable` carries no transaction parameter, the transaction a statement belongs to is an
+  `AsyncLocal` scope, `MvccSession.Use(tx)` / `Use(lease)`: with no scope a write is an autocommit transaction of its
+  own and a read looks through a fresh snapshot lease, so a reader never waits for a writer (R2). `MvccStore` gains
+  `Scan(tx, table)` (own uncommitted writes first, latest wins, then the snapshot's version per chain; a deleted row
+  is absent) and `ScanAt(lsn, table)`. Secondary hash/B-tree indexes, constraints beyond the primary key, generated
+  columns, `ALTER TABLE` and `InsertBatchFromBuffer` are refused with `NotSupportedException`. Pinned by
+  `MvccTableTests` — 12 tests, including the R1/R2/R4 shapes at the table level: an open writer does not block a
+  reader and its value appears on commit, two transactions on different rows both commit, and the conflict is the
+  contested row (`MvccWriteConflictException` naming table and key). The remaining 2b-2 work (the `Database` seam for
+  a multi-writer database, the engine's predicate evaluator shared with the table, WAL txid/LSN through
+  `GroupCommitWAL`, versioned indexes, the reopen matrix) and phase 3 (the server gate becomes a snapshot/lock
+  manager) are still open in #917.
 - **MVCC phase 2b-1: snapshots in the sessions — reader leases, the oldest-active-snapshot horizon, `Purge()` and a
   checkpoint that runs with snapshots open (requirement R-CW, issue #917).** `MvccStore` (`internal`, still not wired
   into SQL or the server) gains what §4 of `docs/storage/MVCC_ENGINE_DESIGN.md` needs before concurrent transactions

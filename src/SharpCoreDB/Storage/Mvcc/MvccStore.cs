@@ -299,14 +299,96 @@ internal sealed class MvccStore : IDisposable
         }
     }
 
-    /// <summary>The visibility rule at a snapshot: begin LSN at or below it, no end LSN at or below it; latest wins.</summary>
-    private byte[]? ReadVisibleLocked(string table, string key, long snapshotLsn)
+    /// <summary>
+    /// Every row of <paramref name="table"/> visible to <paramref name="transaction"/>: its own uncommitted writes
+    /// first, then the state at its snapshot. A row the transaction deleted is absent.
+    /// </summary>
+    /// <param name="transaction">The reading transaction.</param>
+    /// <param name="table">The table to scan.</param>
+    /// <returns>The visible rows — key and value bytes.</returns>
+    public List<(string Key, byte[] Value)> Scan(MvccTransaction transaction, string table)
     {
-        if (!_chains.TryGetValue((table, key), out var chain))
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentException.ThrowIfNullOrWhiteSpace(table);
+
+        _stateLock.EnterReadLock();
+        try
         {
-            return null;
+            ThrowIfFinished(transaction);
+            var rows = new Dictionary<string, byte[]?>(StringComparer.Ordinal);
+            foreach (var ((chainTable, key), chain) in _chains)
+            {
+                if (chainTable == table)
+                {
+                    rows[key] = VisibleValueLocked(chain, transaction.SnapshotLsn);
+                }
+            }
+
+            foreach (var write in transaction.Writes)
+            {
+                if (write.Table == table)
+                {
+                    rows[write.Key] = write.Value;
+                }
+            }
+
+            return Collect(rows);
+        }
+        finally
+        {
+            _stateLock.ExitReadLock();
+        }
+    }
+
+    /// <summary>Every row of <paramref name="table"/> visible at a snapshot LSN (a reader lease) — no own writes.</summary>
+    /// <param name="snapshotLsn">The snapshot (a lease's commit LSN).</param>
+    /// <param name="table">The table to scan.</param>
+    /// <returns>The visible rows — key and value bytes.</returns>
+    public List<(string Key, byte[] Value)> ScanAt(long snapshotLsn, string table)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(table);
+
+        _stateLock.EnterReadLock();
+        try
+        {
+            var rows = new Dictionary<string, byte[]?>(StringComparer.Ordinal);
+            foreach (var ((chainTable, key), chain) in _chains)
+            {
+                if (chainTable == table)
+                {
+                    rows[key] = VisibleValueLocked(chain, snapshotLsn);
+                }
+            }
+
+            return Collect(rows);
+        }
+        finally
+        {
+            _stateLock.ExitReadLock();
+        }
+    }
+
+    private static List<(string Key, byte[] Value)> Collect(Dictionary<string, byte[]?> rows)
+    {
+        List<(string Key, byte[] Value)> visible = [];
+        foreach (var (key, value) in rows)
+        {
+            if (value is not null)
+            {
+                visible.Add((key, value));
+            }
         }
 
+        return visible;
+    }
+
+    /// <summary>The visibility rule at a snapshot: begin LSN at or below it, no end LSN at or below it; latest wins.</summary>
+    private byte[]? ReadVisibleLocked(string table, string key, long snapshotLsn) =>
+        _chains.TryGetValue((table, key), out var chain) ? VisibleValueLocked(chain, snapshotLsn) : null;
+
+    /// <summary>The value a version chain shows at <paramref name="snapshotLsn"/>, or <see langword="null"/>.</summary>
+    private static byte[]? VisibleValueLocked(List<MvccVersion> chain, long snapshotLsn)
+    {
         MvccVersion? visible = null;
         foreach (var version in chain)
         {

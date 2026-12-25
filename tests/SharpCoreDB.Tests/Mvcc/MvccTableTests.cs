@@ -1,0 +1,286 @@
+// <copyright file="MvccTableTests.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+// </copyright>
+
+using SharpCoreDB.Storage.Mvcc;
+
+namespace SharpCoreDB.Tests.Mvcc;
+
+/// <summary>
+/// The proof of <see cref="MvccTable"/> — the <c>ITable</c> the SQL layer speaks, on the MVCC row store
+/// (phase 2b-2 of requirement R-CW, <c>docs/storage/MVCC_ENGINE_DESIGN.md</c>): a transaction's writes are visible
+/// to it and hidden from everyone else until it commits, a reader is never blocked by an open writer, two
+/// transactions on different rows both commit, and the conflict is the contested row.
+/// </summary>
+public sealed class MvccTableTests : IDisposable
+{
+    private readonly string _logPath =
+        Path.Combine(Path.GetTempPath(), $"scdb_mvcc_table_{Guid.NewGuid():N}.mvcc");
+
+    public void Dispose()
+    {
+        foreach (var path in new[] { _logPath, _logPath + ".compact" })
+        {
+            try
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch (IOException)
+            {
+                // best effort
+            }
+        }
+    }
+
+    /// <summary>A tiny WHERE evaluator for the tests: <c>col = literal</c>, the shape these cases use.</summary>
+    private static bool Matches(Dictionary<string, object> row, string? where)
+    {
+        if (string.IsNullOrEmpty(where))
+        {
+            return true;
+        }
+
+        var parts = where.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 3 || parts[1] != "=")
+        {
+            throw new NotSupportedException($"test evaluator: {where}");
+        }
+
+        var cell = row.TryGetValue(parts[0], out var value) ? value?.ToString() : null;
+        return string.Equals(cell, parts[2].Trim('\''), StringComparison.Ordinal);
+    }
+
+    private static Dictionary<string, object> Row(long id, string value) =>
+        new(StringComparer.OrdinalIgnoreCase) { ["id"] = id, ["v"] = value };
+
+    private static MvccTable CreateTable(MvccStore store) =>
+        new(store, "items", ["id", "v"], [DataType.Integer, DataType.String], primaryKeyIndex: 0, Matches);
+
+    [Fact]
+    public void Insert_OutsideATransaction_CommitsAtOnceAndIsReadBack()
+    {
+        using var store = new MvccStore(_logPath);
+        var table = CreateTable(store);
+
+        table.Insert(Row(1, "a"));
+
+        var row = Assert.Single(table.Select());
+        Assert.Equal("a", row["v"]);
+        Assert.Equal(1L, Convert.ToInt64(table.FindByPrimaryKey(1L)!["id"]));
+        Assert.Equal(1L, table.GetCachedRowCount());
+    }
+
+    [Fact]
+    public void InATransaction_WritesAreVisibleToIt_AndHiddenFromEveryoneElseUntilCommit()
+    {
+        using var store = new MvccStore(_logPath);
+        var table = CreateTable(store);
+        var transaction = store.Begin();
+
+        using (MvccSession.Use(transaction))
+        {
+            table.Insert(Row(1, "a"));
+            Assert.Single(table.Select());
+            Assert.NotNull(table.FindByPrimaryKey(1L));
+        }
+
+        // Outside the scope the row is not there yet: it is uncommitted.
+        Assert.Empty(table.Select());
+        Assert.Null(table.FindByPrimaryKey(1L));
+
+        // And another transaction that began before the commit does not see it either.
+        var other = store.Begin();
+        using (MvccSession.Use(other))
+        {
+            Assert.Empty(table.Select());
+        }
+
+        store.Commit(transaction);
+        store.Rollback(other);
+
+        Assert.Single(table.Select());
+        Assert.NotNull(table.FindByPrimaryKey(1L));
+    }
+
+    [Fact]
+    public void SnapshotIsolation_AReaderTransactionKeepsItsSnapshotAfterALaterCommit()
+    {
+        using var store = new MvccStore(_logPath);
+        var table = CreateTable(store);
+        table.Insert(Row(1, "a"));
+
+        var reader = store.Begin();
+        table.Update("id = 1", new Dictionary<string, object> { ["v"] = "b" });
+
+        using (MvccSession.Use(reader))
+        {
+            var row = Assert.Single(table.Select());
+            Assert.Equal("a", row["v"]);
+        }
+
+        // A new read (its own lease) sees the commit.
+        Assert.Equal("b", Assert.Single(table.Select())["v"]);
+        store.Rollback(reader);
+    }
+
+    [Fact]
+    public void R2_AnOpenWriter_DoesNotBlockAReader_AndItsWriteAppearsOnCommit()
+    {
+        using var store = new MvccStore(_logPath);
+        var table = CreateTable(store);
+        table.Insert(Row(1, "a"));
+
+        var writer = store.Begin();
+        using (MvccSession.Use(writer))
+        {
+            table.Update("id = 1", new Dictionary<string, object> { ["v"] = "uncommitted" });
+            Assert.Equal("uncommitted", Assert.Single(table.Select())["v"]);
+        }
+
+        // The reader runs while the writer is still open: no lock, and no uncommitted value.
+        Assert.Equal("a", Assert.Single(table.Select())["v"]);
+
+        store.Commit(writer);
+        Assert.Equal("uncommitted", Assert.Single(table.Select())["v"]);
+    }
+
+    [Fact]
+    public void R1_TwoTransactionsOnDifferentRows_BothCommit()
+    {
+        using var store = new MvccStore(_logPath);
+        var table = CreateTable(store);
+        table.Insert(Row(1, "one"));
+        table.Insert(Row(2, "two"));
+
+        var first = store.Begin();
+        var second = store.Begin();
+
+        using (MvccSession.Use(first))
+        {
+            table.Update("id = 1", new Dictionary<string, object> { ["v"] = "first" });
+        }
+
+        using (MvccSession.Use(second))
+        {
+            table.Update("id = 2", new Dictionary<string, object> { ["v"] = "second" });
+        }
+
+        store.Commit(first);
+        store.Commit(second);
+
+        var rows = table.Select(orderBy: "id");
+        Assert.Equal(new[] { "first", "second" }, rows.Select(row => (string)row["v"]));
+    }
+
+    [Fact]
+    public void R4_TwoTransactionsOnTheSameRow_TheSecondWriteIsTheRowConflict()
+    {
+        using var store = new MvccStore(_logPath);
+        var table = CreateTable(store);
+        table.Insert(Row(1, "a"));
+
+        var first = store.Begin();
+        var second = store.Begin();
+        using (MvccSession.Use(first))
+        {
+            table.Update("id = 1", new Dictionary<string, object> { ["v"] = "first" });
+        }
+
+        using (MvccSession.Use(second))
+        {
+            var conflict = Assert.Throws<MvccWriteConflictException>(
+                () => table.Update("id = 1", new Dictionary<string, object> { ["v"] = "second" }));
+            Assert.Equal("items", conflict.Table);
+            Assert.Equal("1", conflict.Key);
+        }
+
+        store.Rollback(second);
+        store.Commit(first);
+        Assert.Equal("first", Assert.Single(table.Select())["v"]);
+    }
+
+    [Fact]
+    public void Delete_AndDeleteByPrimaryKey_RemoveTheRow()
+    {
+        using var store = new MvccStore(_logPath);
+        var table = CreateTable(store);
+        table.InsertBatch([Row(1, "a"), Row(2, "b"), Row(3, "c")]);
+
+        table.Delete("v = 'b'");
+        Assert.True(table.DeleteByPrimaryKey(3L));
+        Assert.False(table.DeleteByPrimaryKey(3L));
+
+        var remaining = Assert.Single(table.Select());
+        Assert.Equal("a", remaining["v"]);
+    }
+
+    [Fact]
+    public void UpdateByPrimaryKey_RewritesTheRow_AndReportsWhetherItExisted()
+    {
+        using var store = new MvccStore(_logPath);
+        var table = CreateTable(store);
+        table.Insert(Row(1, "a"));
+
+        Assert.True(table.UpdateByPrimaryKey(1L, new Dictionary<string, object> { ["v"] = "b" }));
+        Assert.False(table.UpdateByPrimaryKey(99L, new Dictionary<string, object> { ["v"] = "x" }));
+        Assert.Equal("b", table.FindByPrimaryKey(1L)!["v"]);
+    }
+
+    [Fact]
+    public void Rollback_DiscardsWhatTheTransactionWrote()
+    {
+        using var store = new MvccStore(_logPath);
+        var table = CreateTable(store);
+        table.Insert(Row(1, "a"));
+
+        var transaction = store.Begin();
+        using (MvccSession.Use(transaction))
+        {
+            table.Insert(Row(2, "b"));
+            table.Delete("id = 1");
+            Assert.Single(table.Select());
+        }
+
+        store.Rollback(transaction);
+
+        var row = Assert.Single(table.Select());
+        Assert.Equal("a", row["v"]);
+    }
+
+    [Fact]
+    public void Select_FiltersWithTheEvaluator_AndOrdersByAColumn()
+    {
+        using var store = new MvccStore(_logPath);
+        var table = CreateTable(store);
+        table.Insert(Row(1, "b"));
+        table.Insert(Row(2, "b"));
+        table.Insert(Row(3, "c"));
+
+        Assert.Equal(2, table.Select(where: "v = 'b'").Count);
+        Assert.Equal(new[] { "c", "b" }, table.Select(orderBy: "v", asc: false).Select(row => (string)row["v"]).Take(2));
+        Assert.Equal(new[] { "b", "b", "c" }, table.Select(orderBy: "v").Select(row => (string)row["v"]));
+    }
+
+    [Fact]
+    public void Where_WithoutAnEvaluator_IsRefusedInsteadOfMatchingEveryRow()
+    {
+        using var store = new MvccStore(_logPath);
+        var table = new MvccTable(store, "items", ["id", "v"], [DataType.Integer, DataType.String], primaryKeyIndex: 0);
+        table.Insert(Row(1, "a"));
+
+        Assert.Single(table.Select());
+        Assert.Throws<NotSupportedException>(() => table.Select(where: "id = 1"));
+    }
+
+    [Fact]
+    public void ATableWithoutAnExplicitPrimaryKey_IsRefusedAtConstruction()
+    {
+        using var store = new MvccStore(_logPath);
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => new MvccTable(store, "items", ["id", "v"], [DataType.Integer, DataType.String], primaryKeyIndex: -1));
+    }
+}
