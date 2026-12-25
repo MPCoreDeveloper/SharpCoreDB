@@ -22,6 +22,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refusal the `Database` constructor has, instead of returning a `SingleFileDatabase` that silently ignored the
   mode. Pinned by `MultiWriterProviderTests` (builder parsing, directory open on the MVCC store with a reopen,
   single-file refusal).
+- **A multi-writer database records its layout, and a single-writer open of one is refused (requirement R-CW, phase 4
+  readiness).** The mode was a config choice only: a single-writer open of a multi-writer directory loaded the table
+  descriptors, found no record files (a multi-writer table has none) and reported an empty database — a silent "no
+  data". `Database.EnsureConcurrencyLayout` now writes `mvcc.layout` into a multi-writer database's directory and
+  refuses a single-writer open of a directory that holds that marker (or the store's `mvcc.log`, for a directory from
+  before the marker) with an `InvalidOperationException` naming `ConcurrencyMode.MultiWriter`. Pinned by
+  `MvccDatabaseTests` (`AMultiWriterDatabase_RecordsItsLayout_AndASingleWriterOpenOfItIsRefused`,
+  `ADirectoryWithTheMvccLogOnly_IsRefusedAsSingleWriterToo`,
+  `ASingleWriterDatabase_IsNotRefused_AndGetsNoLayoutMarker`); the remaining phase-4 gaps are listed in
+  `docs/storage/MVCC_ENGINE_DESIGN.md` §6.
 
 ### Fixed
 

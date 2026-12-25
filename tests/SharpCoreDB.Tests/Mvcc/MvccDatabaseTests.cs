@@ -365,4 +365,61 @@ public sealed class MvccDatabaseTests : IDisposable
         var claimed = db.ExecuteQuery("SELECT id FROM jobs WHERE state = 'claimed' ORDER BY id");
         Assert.Equal([1L, 2L], claimed.Select(row => Convert.ToInt64(row["id"], System.Globalization.CultureInfo.InvariantCulture)));
     }
+
+    [Fact]
+    public void AMultiWriterDatabase_RecordsItsLayout_AndASingleWriterOpenOfItIsRefused()
+    {
+        // Requirement R-CW, phase 4 readiness (docs/storage/MVCC_ENGINE_DESIGN.md §6): the mode is a config choice, so
+        // a single-writer open of a multi-writer directory used to load the table descriptors, find no record files
+        // (a multi-writer table has none) and report an empty database — a silent "no data". The layout marker and
+        // the store's log turn that into a refusal that names the mode.
+        using (var db = Open())
+        {
+            db.ExecuteSQL("CREATE TABLE items (id INTEGER PRIMARY KEY, v TEXT)");
+            db.ExecuteSQL("INSERT INTO items (id, v) VALUES (1, 'kept')");
+        }
+
+        Assert.True(
+            File.Exists(Path.Combine(_dbPath, Database.MvccLayoutMarkerFileName)),
+            "a multi-writer database must record its layout in its directory");
+
+        var refused = Assert.Throws<InvalidOperationException>(() => Open(mode: ConcurrencyMode.SingleWriter));
+        Assert.Contains("MultiWriter", refused.Message, StringComparison.Ordinal);
+
+        // The refusal did not cost the data: opened the way its layout says, the row is there.
+        using var reopened = Open();
+        Assert.Equal("kept", Convert.ToString(reopened.ExecuteQuery("SELECT v FROM items WHERE id = 1")[0]["v"]));
+    }
+
+    [Fact]
+    public void ADirectoryWithTheMvccLogOnly_IsRefusedAsSingleWriterToo()
+    {
+        // A directory from before the marker: the store's log alone says the rows are in the MVCC store.
+        using (var db = Open())
+        {
+            db.ExecuteSQL("CREATE TABLE items (id INTEGER PRIMARY KEY, v TEXT)");
+            db.ExecuteSQL("INSERT INTO items (id, v) VALUES (1, 'kept')");
+        }
+
+        File.Delete(Path.Combine(_dbPath, Database.MvccLayoutMarkerFileName));
+
+        var refused = Assert.Throws<InvalidOperationException>(() => Open(mode: ConcurrencyMode.SingleWriter));
+        Assert.Contains(Database.MvccLogFileName, refused.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ASingleWriterDatabase_IsNotRefused_AndGetsNoLayoutMarker()
+    {
+        using (var db = Open(mode: ConcurrencyMode.SingleWriter))
+        {
+            db.ExecuteSQL("CREATE TABLE items (id INTEGER PRIMARY KEY, v TEXT)");
+            db.ExecuteSQL("INSERT INTO items (id, v) VALUES (1, 'kept')");
+        }
+
+        Assert.False(File.Exists(Path.Combine(_dbPath, Database.MvccLayoutMarkerFileName)));
+
+        // Reopened as the default (SingleWriter, no marker present) — the ordinary path is untouched.
+        using var reopened = Open(mode: ConcurrencyMode.SingleWriter);
+        Assert.Equal("kept", Convert.ToString(reopened.ExecuteQuery("SELECT v FROM items WHERE id = 1")[0]["v"]));
+    }
 }

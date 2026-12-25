@@ -203,6 +203,11 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         // lock. The lock file sits beside the directory (see DatabaseFileLock.ForDirectory), so it cannot make
         // Directory.Delete on an open database fail; a read-only open takes the shared holder when one exists and never
         // creates the file.
+        // Requirement R-CW, phase 4 readiness: a multi-writer directory records its layout (and a single-writer open
+        // of one is refused before anything is read or written), so the mode can never be lost into an empty database.
+        // Checked before the lock is taken: a refusal must not leave the lock behind.
+        EnsureConcurrencyLayout();
+
         if (storageProvider is null)
         {
             _databaseFileLock = DatabaseFileLock.Acquire(

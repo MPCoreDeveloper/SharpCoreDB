@@ -21,7 +21,55 @@ public partial class Database
     /// <summary>The MVCC log's file name inside a multi-writer database directory.</summary>
     internal const string MvccLogFileName = "mvcc.log";
 
+    /// <summary>
+    /// The layout marker of a multi-writer database directory (requirement R-CW, phase 4 readiness): its presence says
+    /// the database's rows live in the MVCC store, so a single-writer open is refused instead of reading the
+    /// single-writer record files — which hold none of the rows — and reporting an empty database.
+    /// </summary>
+    internal const string MvccLayoutMarkerFileName = "mvcc.layout";
+
+    /// <summary>What the layout marker says about the database.</summary>
+    internal const string MvccLayoutMarkerText = "SharpCoreDB concurrency=MultiWriter layout=mvcc-log-1\n";
+
     private IMvccStore? _mvccStore;
+
+    /// <summary>
+    /// Records a multi-writer database's layout in its directory, and refuses to open one as SingleWriter (requirement
+    /// R-CW, phase 4 readiness — <c>docs/storage/MVCC_ENGINE_DESIGN.md</c> §6 "Phase 4 readiness").
+    /// <para>
+    /// The mode is a config choice, not something the single-writer engine can read back from the data files: a
+    /// multi-writer table has no record file, so a build (or a config) that opens the directory as SingleWriter would
+    /// load the table descriptors, find no rows, and report an empty database. The marker — and the store's log beside
+    /// it, for a directory that predates the marker — turns that silent "no data" into a refusal that names the mode.
+    /// </para>
+    /// </summary>
+    private void EnsureConcurrencyLayout()
+    {
+        if (_storageProvider is not null)
+        {
+            return;   // single-file: MultiWriter was refused in the constructor, and the layout has no directory
+        }
+
+        var marker = Path.Combine(_dbPath, MvccLayoutMarkerFileName);
+        if (ConcurrencyMode == ConcurrencyMode.MultiWriter)
+        {
+            if (!isReadOnly && !File.Exists(marker))
+            {
+                File.WriteAllText(marker, MvccLayoutMarkerText);
+            }
+
+            return;
+        }
+
+        if (File.Exists(marker) || File.Exists(Path.Combine(_dbPath, MvccLogFileName)))
+        {
+            throw new InvalidOperationException(
+                $"The database at '{_dbPath}' is a ConcurrencyMode.MultiWriter database — its rows live in the MVCC " +
+                $"store ('{MvccLogFileName}'), not in single-writer record files. Open it with " +
+                "DatabaseConfig.ConcurrencyMode = ConcurrencyMode.MultiWriter; opened as SingleWriter it would read " +
+                "an empty database.");
+        }
+    }
 
     /// <inheritdoc />
     public ConcurrencyMode ConcurrencyMode => config?.ConcurrencyMode ?? ConcurrencyMode.SingleWriter;

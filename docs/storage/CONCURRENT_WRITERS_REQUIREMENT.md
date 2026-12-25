@@ -1,6 +1,6 @@
 # Requirement R-CW — concurrent write transactions on one database
 
-**Status:** met (opt-in), issue open until the work ships in a release. R0–R6 are green on the MVCC engine: a database
+**Status:** met (opt-in) — shipped in **2.3.18**; issue #917 closed. R0–R6 are green on the MVCC engine: a database
 opened with `ConcurrencyMode.MultiWriter` keeps its tables on the `MvccStore` log, a session's transaction is its own
 `IMvccTransaction`, two writers on different rows both commit, a reader never waits for a writer, a conflict is the
 contested row (gRPC `Aborted` / SQLSTATE `40001`), every acknowledged commit survives kill -9, and `FOR UPDATE` locks

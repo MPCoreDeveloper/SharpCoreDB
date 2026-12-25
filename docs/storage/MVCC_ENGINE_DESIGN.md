@@ -448,7 +448,7 @@ refuses, with `NotSupportedException` (never silently), the DDL a default databa
 | `ALTER TABLE` (add/drop/rename column) | the schema is fixed for the life of a table's descriptor; DDL is exclusive |
 | `InsertBatchFromBuffer` | the batch import path writes the record files, not the store |
 | group commit (fsync batching) | each commit pays its own `Flush(true)`; the write-path performance gate has to be measured before a default moves |
-| a format marker for the layout | a database's mode is a config choice today; a default flip needs the layout recorded in the database so an older build refuses instead of reading `mvcc.log` as "no data" |
+| ~~a format marker for the layout~~ — **landed** (unreleased, after 2.3.18) | a multi-writer directory now carries `mvcc.layout` (`Database.EnsureConcurrencyLayout`), and a single-writer open of a directory holding that marker — or the store's `mvcc.log`, for a directory that predates it — is refused with an `InvalidOperationException` that names `ConcurrencyMode.MultiWriter`, instead of reading the single-writer record files (which hold none of the rows) and reporting an empty database. Pinned by `MvccDatabaseTests` (marker written, single-writer open refused, log-only directory refused, single-writer database untouched) |
 
 Until those land, `MultiWriter` stays opt-in per database and `SingleWriter` stays the default — which keeps the
 single-writer engine, its format and its performance exactly as they are.
