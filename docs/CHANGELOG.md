@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **MVCC phase 2b-2, slice 7: one shared `WHERE` evaluator for both layouts — no shadow `Table` (requirement R-CW,
+  issue #917).** The engine's predicate semantics moved out of `Table` into `SqlWhereEvaluator` (`Services`, internal):
+  three-valued `NOT`, bare truth tests, computed operands (`strftime(...) = ...`), `IN`/`NOT IN`, `LIKE`/`BETWEEN`/
+  `GLOB`, collation- and locale-aware string comparison, affinity-aware numeric comparison and the memoized top-level
+  tokenization. The schema is read through the delegates the owner hands in (column order, collations, locale names),
+  so the evaluator follows the owner's schema as it changes. `Table.EvaluateWhere` and the public
+  `EvaluateConditionWithCollation`/`EvaluateConditionWithLocale` delegate to it; `MvccTable` builds the same evaluator
+  over its **own** schema — its constructor no longer takes an injected `matches`/`evaluator`, and `MvccTableFactory`
+  (`MvccTableFactory(IMvccStore)`) creates no schema-only `Table` per table any more. Pinned by
+  `MvccTableTests.Where_IsTheEnginesSharedEvaluator_NoInjectedEvaluatorAndNoShadowTable`; 54 MVCC tests green, plus the
+  single-writer WHERE/collation/SqlParser filters.
 - **MVCC phase 2b-2, slice 6: secondary indexes on a multi-writer table (requirement R-CW, issue #917).** `MvccTable`
   now declares, persists and serves indexes: `CREATE INDEX` (hash or B-tree, one column) lands in the same
   `PersistedIndexDto` shape a single-writer table uses — visible in `information_schema.indexes`, carried in the table

@@ -35,7 +35,7 @@ public partial class Database
                 ? new SqlParser(
                     tables,
                     _dbPath,
-                    new SharpCoreDB.Storage.Mvcc.MvccTableFactory(MvccStore, storage, config),
+                    new SharpCoreDB.Storage.Mvcc.MvccTableFactory(MvccStore),
                     isReadOnly,
                     queryCache,
                     config)

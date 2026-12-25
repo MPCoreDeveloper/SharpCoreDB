@@ -36,29 +36,14 @@ public sealed class MvccTableTests : IDisposable
         }
     }
 
-    /// <summary>A tiny WHERE evaluator for the tests: <c>col = literal</c>, the shape these cases use.</summary>
-    private static bool Matches(Dictionary<string, object> row, string? where)
-    {
-        if (string.IsNullOrEmpty(where))
-        {
-            return true;
-        }
-
-        var parts = where.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length != 3 || parts[1] != "=")
-        {
-            throw new NotSupportedException($"test evaluator: {where}");
-        }
-
-        var cell = row.TryGetValue(parts[0], out var value) ? value?.ToString() : null;
-        return string.Equals(cell, parts[2].Trim('\''), StringComparison.Ordinal);
-    }
-
     private static Dictionary<string, object> Row(long id, string value) =>
         new(StringComparer.OrdinalIgnoreCase) { ["id"] = id, ["v"] = value };
 
+    // The table evaluates WHERE with the engine's shared SqlWhereEvaluator over its own schema (no injected
+    // evaluator, no shadow Table): these helpers only build the table.
     private static MvccTable CreateTable(MvccStore store) =>
-        new(store, "items", ["id", "v"], [DataType.Integer, DataType.String], primaryKeyIndex: 0, Matches);
+        new(store, "items", ["id", "v"], [DataType.Integer, DataType.String], primaryKeyIndex: 0);
+
 
     [Fact]
     public void Insert_OutsideATransaction_CommitsAtOnceAndIsReadBack()
@@ -287,14 +272,21 @@ public sealed class MvccTableTests : IDisposable
     }
 
     [Fact]
-    public void Where_WithoutAnEvaluator_IsRefusedInsteadOfMatchingEveryRow()
+    public void Where_IsTheEnginesSharedEvaluator_NoInjectedEvaluatorAndNoShadowTable()
     {
         using var store = new MvccStore(_logPath);
         var table = new MvccTable(store, "items", ["id", "v"], [DataType.Integer, DataType.String], primaryKeyIndex: 0);
-        table.Insert(Row(1, "a"));
+        table.Insert(Row(1, "alpha"));
+        table.Insert(Row(2, "beta"));
+        table.Insert(Row(3, "gamma"));
 
-        Assert.Single(table.Select());
-        Assert.Throws<NotSupportedException>(() => table.Select(where: "id = 1"));
+        // The shapes the single-writer table answers, answered here by the same code (SqlWhereEvaluator): comparison,
+        // a range on the key, LIKE, IN, IS NULL and a compound AND/OR.
+        Assert.Equal("alpha", Assert.Single(table.Select(where: "v = 'alpha'"))["v"]);
+        Assert.Equal(2, table.Select(where: "id >= 2").Count);
+        Assert.Equal(2, table.Select(where: "v LIKE 'b%' OR v LIKE 'g%'").Count);
+        Assert.Equal("beta", Assert.Single(table.Select(where: "id IN (2, 9)"))["v"]);
+        Assert.Empty(table.Select(where: "v IS NULL"));
     }
 
     [Fact]

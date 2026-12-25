@@ -30,83 +30,10 @@ public partial class Table
         Dictionary<string, object> row,
         string columnName,
         string operatorStr,
-        object value)
-    {
-        ArgumentNullException.ThrowIfNull(row);
-        ArgumentNullException.ThrowIfNull(columnName);
-        ArgumentNullException.ThrowIfNull(operatorStr);
-
-        // ✅ OPTIMIZATION: Get column index once
-        if (!row.TryGetValue(columnName, out var rowValue))
-            return false;
-
-        // Get column collation
-        int colIdx = this.Columns.IndexOf(columnName);
-        var collation = colIdx >= 0 && colIdx < this.ColumnCollations.Count
-            ? this.ColumnCollations[colIdx]
-            : CollationType.Binary;
-
-        // Convert both values to strings for comparison (or use typed comparison if applicable)
-        string? rowValueStr = rowValue?.ToString();
-        string? valueStr = value?.ToString();
-
-        // Normalize operator (handle case variations)
-        var op = operatorStr.ToUpperInvariant().Trim();
-
-        return op switch
-        {
-            // Equality operators
-            "=" => CollationComparator.Equals(rowValueStr, valueStr, collation),
-            "<>" or "!=" => !CollationComparator.Equals(rowValueStr, valueStr, collation),
-
-            // Comparison operators
-            ">" => CollationComparator.Compare(rowValueStr, valueStr, collation) > 0,
-            "<" => CollationComparator.Compare(rowValueStr, valueStr, collation) < 0,
-            ">=" => CollationComparator.Compare(rowValueStr, valueStr, collation) >= 0,
-            "<=" => CollationComparator.Compare(rowValueStr, valueStr, collation) <= 0,
-
-            // LIKE operator - pattern matching with collation
-            "LIKE" => CollationComparator.Like(rowValueStr, valueStr, collation),
-            "NOT LIKE" => !CollationComparator.Like(rowValueStr, valueStr, collation),
-
-            // REGEXP operator
-            "REGEXP" => rowValueStr is not null && valueStr is not null
-                && System.Text.RegularExpressions.Regex.IsMatch(rowValueStr, valueStr, System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1)),
-            "NOT REGEXP" => rowValueStr is null || valueStr is null
-                || !System.Text.RegularExpressions.Regex.IsMatch(rowValueStr, valueStr, System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1)),
-
-            // IN operator - check if value is in a comma-separated list
-            "IN" => EvaluateInOperator(rowValueStr, valueStr, collation),
-            "NOT IN" => !EvaluateInOperator(rowValueStr, valueStr, collation),
-
-            _ => false
-        };
-    }
-
-    /// <summary>
-    /// Evaluates the IN operator: "column IN (val1, val2, val3)"
-    /// Respects collation for each comparison.
-    /// </summary>
-    private static bool EvaluateInOperator(string? rowValue, string? listStr, CollationType collation)
-    {
-        if (string.IsNullOrEmpty(listStr))
-            return false;
-
-        // Parse comma-separated list (remove parentheses, spaces). SplitTopLevelComma keeps a comma inside a
-        // quoted item together, and Unquote reads the item with SQL's rules ('' is one quote).
-        var list = SqlInPredicate.SplitTopLevelComma(listStr.Trim('(', ')'))
-            .Select(s => SqlLiteralScanner.Unquote(s.Trim()))
-            .ToList();
-
-        // Check if rowValue equals any item in the list
-        foreach (var item in list)
-        {
-            if (CollationComparator.Equals(rowValue, item, collation))
-                return true;
-        }
-
-        return false;
-    }
+        object value) =>
+        // The implementation is the shared SqlWhereEvaluator (phase 2b-2 slice 7): the multi-writer table evaluates a
+        // predicate with the same code, so the two layouts cannot drift apart.
+        WhereEvaluator.EvaluateConditionWithCollation(row, columnName, operatorStr, value);
 
     /// <summary>
     /// Performs collation-aware DISTINCT operation on the result set.
@@ -327,66 +254,9 @@ public partial class Table
         string columnName,
         string operatorStr,
         object value,
-        string? localeName = null)
-    {
-        // If no locale specified, fall back to standard evaluation
-        if (string.IsNullOrEmpty(localeName))
-        {
-            return EvaluateConditionWithCollation(row, columnName, operatorStr, value);
-        }
-
-        ArgumentNullException.ThrowIfNull(row);
-        ArgumentNullException.ThrowIfNull(columnName);
-        ArgumentNullException.ThrowIfNull(operatorStr);
-
-        if (!row.TryGetValue(columnName, out var rowValue))
-            return false;
-
-        string? rowValueStr = rowValue?.ToString();
-        string? valueStr = value?.ToString();
-
-        var op = operatorStr.ToUpperInvariant().Trim();
-
-        return op switch
-        {
-            "=" => CollationComparator.Equals(rowValueStr, valueStr, localeName),
-            "<>" or "!=" => !CollationComparator.Equals(rowValueStr, valueStr, localeName),
-
-            ">" => CollationComparator.Compare(rowValueStr, valueStr, localeName) > 0,
-            "<" => CollationComparator.Compare(rowValueStr, valueStr, localeName) < 0,
-            ">=" => CollationComparator.Compare(rowValueStr, valueStr, localeName) >= 0,
-            "<=" => CollationComparator.Compare(rowValueStr, valueStr, localeName) <= 0,
-
-            "LIKE" => CollationComparator.Like(rowValueStr, valueStr, localeName),
-            "NOT LIKE" => !CollationComparator.Like(rowValueStr, valueStr, localeName),
-
-            "IN" => EvaluateInOperatorWithLocale(rowValueStr, valueStr, localeName),
-            "NOT IN" => !EvaluateInOperatorWithLocale(rowValueStr, valueStr, localeName),
-
-            _ => false
-        };
-    }
-
-    /// <summary>
-    /// Evaluates the IN operator with locale-aware comparison.
-    /// </summary>
-    private static bool EvaluateInOperatorWithLocale(string? rowValue, string? listStr, string localeName)
-    {
-        if (string.IsNullOrEmpty(listStr))
-            return false;
-
-        var list = SqlInPredicate.SplitTopLevelComma(listStr.Trim('(', ')'))
-            .Select(s => SqlLiteralScanner.Unquote(s.Trim()))
-            .ToList();
-
-        foreach (var item in list)
-        {
-            if (CollationComparator.Equals(rowValue, item, localeName))
-                return true;
-        }
-
-        return false;
-    }
+        string? localeName = null) =>
+        // The implementation is the shared SqlWhereEvaluator (phase 2b-2 slice 7).
+        WhereEvaluator.EvaluateConditionWithLocale(row, columnName, operatorStr, value, localeName);
 
     /// <summary>
     /// Performs locale-aware ORDER BY (sorting) with named locale.

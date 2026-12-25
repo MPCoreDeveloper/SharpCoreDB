@@ -50,7 +50,7 @@ public partial class Database
     /// <returns>The table on the database's MVCC store.</returns>
     private MvccTable CreateMvccTable(Table descriptor)
     {
-        var factory = new MvccTableFactory(MvccStore, storage, config);
+        var factory = new MvccTableFactory(MvccStore);
         var table = (MvccTable)factory.CreateTable(descriptor.Name, isReadOnly, config);
         table.Name = descriptor.Name;
         table.CreateSql = descriptor.CreateSql;

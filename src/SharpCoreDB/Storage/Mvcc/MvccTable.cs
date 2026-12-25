@@ -28,8 +28,10 @@ internal sealed class MvccTable : ITable
         "MvccTable: a UNIQUE index arrives with a later phase — the primary key is the enforced key.";
 
     private readonly IMvccStore _store;
-    private readonly Func<Dictionary<string, object>, string?, bool>? _matches;
-    private readonly Table? _evaluator;
+
+    // The engine's WHERE evaluator, shared with the single-writer Table (phase 2b-2 slice 7): the predicate semantics
+    // live in SqlWhereEvaluator, which reads this table's schema through the delegates below — no shadow table.
+    private readonly SqlWhereEvaluator _whereEvaluator;
     private readonly Dictionary<string, long> _columnUsage = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, object> _metadata = new(StringComparer.Ordinal);
 
@@ -52,23 +54,20 @@ internal sealed class MvccTable : ITable
     private readonly List<List<string>> _uniqueConstraints;
     private long _cachedRowCount = -1;
 
-    /// <summary>Creates a table over <paramref name="store"/>; the schema is applied by <see cref="ApplySchema"/>.</summary>
+    /// <summary>Creates a table over <paramref name="store"/>; the schema is applied by <see cref="ApplySchema"/>.
+    /// A <c>WHERE</c> clause is evaluated by the engine's shared <see cref="SqlWhereEvaluator"/> over this table's own
+    /// schema, so a predicate means the same here as it does on a single-writer table.</summary>
     /// <param name="store">The row store the table's versions live in.</param>
     /// <param name="name">The table name.</param>
     /// <param name="columns">The column names, in order (empty until the DDL path applies the schema).</param>
     /// <param name="columnTypes">The column types, in the same order.</param>
     /// <param name="primaryKeyIndex">The primary key column's index — a multi-writer table needs an explicit key.</param>
-    /// <param name="matches">The engine's WHERE evaluator, or <see langword="null"/> to use <paramref name="evaluator"/>.</param>
-    /// <param name="evaluator">The engine's schema-and-predicate table (a schema-only <c>Table</c> the factory hands in):
-    /// its <c>MatchesPredicate</c> is this table's WHERE evaluator, so a predicate means the same in both layouts.</param>
     public MvccTable(
         IMvccStore store,
         string name,
         IReadOnlyList<string> columns,
         IReadOnlyList<DataType> columnTypes,
-        int primaryKeyIndex,
-        Func<Dictionary<string, object>, string?, bool>? matches = null,
-        Table? evaluator = null)
+        int primaryKeyIndex)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
@@ -90,8 +89,6 @@ internal sealed class MvccTable : ITable
         _columns = [.. columns];
         _columnTypes = [.. columnTypes];
         PrimaryKeyIndex = primaryKeyIndex;
-        _matches = matches;
-        _evaluator = evaluator;
         _isAuto = [.. Enumerable.Repeat(false, columns.Count)];
         _isNotNull = [.. Enumerable.Repeat(false, columns.Count)];
         _defaultValues = [.. Enumerable.Repeat<object?>(null, columns.Count)];
@@ -99,6 +96,7 @@ internal sealed class MvccTable : ITable
         _columnLocaleNames = [.. Enumerable.Repeat<string?>(null, columns.Count)];
         _foreignKeys = [];
         _uniqueConstraints = [];
+        _whereEvaluator = new SqlWhereEvaluator(() => _columns, () => _columnCollations, () => _columnLocaleNames);
     }
 
     /// <inheritdoc />
@@ -144,22 +142,7 @@ internal sealed class MvccTable : ITable
     public List<string?> ColumnLocaleNames => _columnLocaleNames;
 
     /// <inheritdoc />
-    public bool MatchesPredicate(Dictionary<string, object> row, string? where)
-    {
-        if (string.IsNullOrEmpty(where))
-        {
-            return true;
-        }
-
-        if (_evaluator is not null)
-        {
-            return _evaluator.MatchesPredicate(row, where);
-        }
-
-        return _matches is null
-            ? throw new NotSupportedException("MvccTable: a WHERE clause needs the engine's predicate evaluator, which was not given to this table.")
-            : _matches(row, where);
-    }
+    public bool MatchesPredicate(Dictionary<string, object> row, string? where) => _whereEvaluator.Matches(row, where);
 
     /// <summary>
     /// Applies the schema the DDL path parsed (<c>CREATE TABLE</c>, and the persisted descriptor on a reopen). A
@@ -216,7 +199,6 @@ internal sealed class MvccTable : ITable
         _columnCollations.AddRange(schema.ColumnCollations);
         _columnLocaleNames.Clear();
         _columnLocaleNames.AddRange(schema.ColumnLocaleNames);
-        _evaluator?.ApplySchema(schema);
         _cachedRowCount = -1;
         _indexesDirty = true;
     }
