@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A grouped query's ORDER BY reads `NULLS FIRST|LAST` and `COLLATE` (found by the seeded SQLite oracle).** `SELECT a, count(*) FROM t GROUP BY a ORDER BY a NULLS LAST` threw `ORDER BY term is not supported: a NULLS LAST` and `ORDER BY b COLLATE NOCASE` failed the same way on both layouts, while `ORDER BY a DESC` placed NULLs first instead of last: the aggregate query's ORDER BY key parser read only `ASC|DESC` and the comparer always sorted NULLs first. The key parser now strips SQLite's key suffixes (`COLLATE name`, `ASC|DESC`, `NULLS FIRST|LAST`) and orders with `AggregateValues.OrderComparer` — collation aware, with the NULL placement independent of the key's direction. Pinned by `SqlAggregateOrderByTests` (8 statements on both layouts, each expected answer taken from live SQLite) and by `SqliteGeneratedOracleTests` seed 1, the first case the generator produced.
+
 ## [2.3.20] - 2026-12-25
 
 ### Added

@@ -5200,18 +5200,21 @@ public partial class SqlParser
             IOrderedEnumerable<(Dictionary<string, object> Result, List<Dictionary<string, object>> Rows)>? ordered = null;
             foreach (var term in SqlInPredicate.SplitTopLevelComma(orderText))
             {
-                var (key, descending) = AggregateOrderKey(term.Trim(), items);
+                var (key, descending, collation, nullsFirst) = AggregateOrderKey(term.Trim(), items, ColumnCollationReader(table));
+                // OrderByDescending inverts the comparer, so the comparer's NULL placement is the opposite of the
+                // direction's own: SQLite keeps NULLS FIRST/LAST independent of ASC/DESC.
+                var comparer = AggregateValues.OrderComparer(collation, descending ? !nullsFirst : nullsFirst);
                 if (ordered is null)
                 {
                     ordered = descending
-                        ? grouped.OrderByDescending(key, AggregateValues.Comparer)
-                        : grouped.OrderBy(key, AggregateValues.Comparer);
+                        ? grouped.OrderByDescending(key, comparer)
+                        : grouped.OrderBy(key, comparer);
                 }
                 else
                 {
                     ordered = descending
-                        ? ordered.ThenByDescending(key, AggregateValues.Comparer)
-                        : ordered.ThenBy(key, AggregateValues.Comparer);
+                        ? ordered.ThenByDescending(key, comparer)
+                        : ordered.ThenBy(key, comparer);
                 }
             }
 
@@ -5302,40 +5305,83 @@ public partial class SqlParser
 
     /// <summary>
     /// An ORDER BY key of an aggregate query: a position (ORDER BY 2), an aggregate call (ORDER BY COUNT(*)), an output
-    /// name or alias, or an expression over the group's first row and its output.
+    /// name or alias, or an expression over the group's first row and its output — with SQLite's key suffixes
+    /// <c>COLLATE name</c>, <c>ASC|DESC</c> and <c>NULLS FIRST|LAST</c>. The NULLS clause used to reach the value
+    /// reader as part of the expression, so <c>GROUP BY a ORDER BY a NULLS LAST</c> failed as an unsupported term.
     /// </summary>
-    private static (Func<(Dictionary<string, object> Result, List<Dictionary<string, object>> Rows), object?> Key, bool Descending) AggregateOrderKey(
+    private static (
+        Func<(Dictionary<string, object> Result, List<Dictionary<string, object>> Rows), object?> Key,
+        bool Descending,
+        CollationType Collation,
+        bool NullsFirst) AggregateOrderKey(
+        string term,
+        List<AggregateSelectItem> items,
+        Func<string, CollationType> columnCollation)
+    {
+        var tokens = SqlLiteralScanner.SplitTopLevelWhitespace(term);
+        int end = tokens.Count;
+        bool? nullsFirst = null;
+        bool descending = false;
+
+        if (end >= 2 && tokens[end - 2].Equals("NULLS", StringComparison.OrdinalIgnoreCase) &&
+            (tokens[end - 1].Equals("FIRST", StringComparison.OrdinalIgnoreCase) ||
+             tokens[end - 1].Equals("LAST", StringComparison.OrdinalIgnoreCase)))
+        {
+            nullsFirst = tokens[end - 1].Equals("FIRST", StringComparison.OrdinalIgnoreCase);
+            end -= 2;
+        }
+
+        if (end >= 1 &&
+            (tokens[end - 1].Equals("ASC", StringComparison.OrdinalIgnoreCase) ||
+             tokens[end - 1].Equals("DESC", StringComparison.OrdinalIgnoreCase)))
+        {
+            descending = tokens[end - 1].Equals("DESC", StringComparison.OrdinalIgnoreCase);
+            end--;
+        }
+
+        int keyEnd = end;
+        if (keyEnd >= 2 && tokens[keyEnd - 2].Equals("COLLATE", StringComparison.OrdinalIgnoreCase))
+        {
+            keyEnd -= 2;
+        }
+
+        if (keyEnd == 0)
+        {
+            throw new InvalidOperationException($"ORDER BY term is not supported: {term}");
+        }
+
+        // SQLite: NULL is the smallest value, so it leads an ascending sort and trails a descending one.
+        bool effectiveNullsFirst = nullsFirst ?? !descending;
+        var collation = AggregateSelectItem.CollationOf(string.Join(" ", tokens.Take(end)), columnCollation);
+        var key = ResolveAggregateOrderKey(string.Join(" ", tokens.Take(keyEnd)), items);
+        return (key, descending, collation, effectiveNullsFirst);
+    }
+
+    /// <summary>The value reader of an aggregate query's ORDER BY key after its <c>COLLATE</c>/<c>ASC|DESC</c>/<c>NULLS</c> suffixes are stripped.</summary>
+    private static Func<(Dictionary<string, object> Result, List<Dictionary<string, object>> Rows), object?> ResolveAggregateOrderKey(
         string term,
         List<AggregateSelectItem> items)
     {
-        bool descending = false;
-        var direction = System.Text.RegularExpressions.Regex.Match(term, @"\s+(ASC|DESC)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-        if (direction.Success)
-        {
-            descending = direction.Groups[1].Value.Equals("DESC", StringComparison.OrdinalIgnoreCase);
-            term = term[..direction.Index].TrimEnd();
-        }
-
         if (int.TryParse(term, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var position) &&
             position >= 1 && position <= items.Count)
         {
             var name = items[position - 1].OutputName;
-            return (g => g.Result[name], descending);
+            return g => g.Result[name];
         }
 
         var output = items.Find(i => i.OutputName.Equals(term.Trim('`', '"', '[', ']'), StringComparison.OrdinalIgnoreCase));
         if (output is not null)
         {
-            return (g => g.Result[output.OutputName], descending);
+            return g => g.Result[output.OutputName];
         }
 
         if (AggregateSelectItem.TryParseAggregate(term) is { } call)
         {
-            return (g => call.Evaluate(g.Rows), descending);
+            return g => call.Evaluate(g.Rows);
         }
 
         var reader = AggregateSelectItem.ValueReader(term) ?? throw new InvalidOperationException($"ORDER BY term is not supported: {term}");
-        return (g =>
+        return g =>
         {
             var lookup = g.Rows.Count > 0
                 ? new Dictionary<string, object>(g.Rows[0], StringComparer.OrdinalIgnoreCase)
@@ -5346,7 +5392,7 @@ public partial class SqlParser
             }
 
             return reader(lookup);
-        }, descending);
+        };
     }
 
     /// <summary>An aggregate call inside a HAVING clause: the function, and <c>*</c> or the bare column name.</summary>

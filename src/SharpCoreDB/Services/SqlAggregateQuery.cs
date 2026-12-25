@@ -449,6 +449,33 @@ internal static class AggregateValues
     /// <summary>Gets SQLite's order: NULL, then numbers by value, then text by code point, then blobs.</summary>
     public static IComparer<object?> Comparer { get; } = Comparer<object?>.Create(Compare);
 
+    /// <summary>
+    /// The comparer of one aggregate-query ORDER BY key: SQLite's value order with <paramref name="collation"/> for
+    /// text, placing NULL first when <paramref name="nullsFirst"/> and last otherwise. The grouped-query key parser
+    /// did not read <c>NULLS FIRST|LAST</c>, so <c>GROUP BY a ORDER BY a NULLS LAST</c> failed as an unsupported term
+    /// instead of sorting like SQLite.
+    /// </summary>
+    /// <param name="collation">The collation text compares with.</param>
+    /// <param name="nullsFirst">Whether NULL sorts before the values.</param>
+    /// <returns>The comparer.</returns>
+    internal static IComparer<object?> OrderComparer(CollationType collation, bool nullsFirst) =>
+        Comparer<object?>.Create((left, right) =>
+        {
+            bool leftNull = left is null or DBNull;
+            bool rightNull = right is null or DBNull;
+            if (leftNull || rightNull)
+            {
+                if (leftNull && rightNull)
+                {
+                    return 0;
+                }
+
+                return leftNull == nullsFirst ? -1 : 1;
+            }
+
+            return Compare(left, right, collation);
+        });
+
     /// <summary>The key two values share when SQLite counts them as equal: 1 and 1.0 group together, 1 and '1' do not.</summary>
     /// <param name="value">A non-NULL value.</param>
     /// <returns>The key.</returns>

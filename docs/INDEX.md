@@ -249,6 +249,7 @@ and password change, single-file parity, the dependency policy and the projectio
 - `../.github/SIMD_STANDARDS.md`
 - `quality/SONAR_AND_COVERAGE.md` — SonarCloud gate and coverage state; the "a project is only finished when Sonar is green" rule lives in `.clinerules/40-definition-of-done.md`
 - `quality/MUTATION_TESTING.md` — Stryker.NET setup, calibrated baselines per slice, and the engine-project scope (runnable since 2026-11-13 with a `test-case-filter`)
+- `quality/PROMISE_LEDGER.md` — every public promise mapped to the exact quote in its source document and the test class that would fail without it; `PromiseLedgerTests` gates it, and the seeded SQLite oracle (`SqliteGeneratedOracleTests`) plus `tools/untested-public-api.ps1` are the companion hunters for the next issue
 
 ## Documentation Governance
 
