@@ -393,3 +393,21 @@ abort path takes that startup catch, Windows took the other path. Reverted in `9
 again on it (Build and Test ubuntu/windows/macos, Coverage, Server Compatibility Smoke, SonarCloud Code Analysis
 — gate **OK**, 248 open new-code findings, 0 bug/vuln).
 
+## State 2026-12-25 — issue #930: `S6640` (unsafe) in `SingleFileStorageProvider.HasStoredChecksum` is WONTFIX
+
+`csharpsquid:S6640` ("Avoid using this unsafe code block", MAJOR, vulnerability type) fired once on new code for
+`HasStoredChecksum(BlockEntry)` in `src/SharpCoreDB/Storage/SingleFileStorageProvider.cs` — the block-by-block check
+that confirms a 2.3.20 transaction image before it replaces a database (issue #930 follow-up, `f2539de0`).
+
+The block is **kept on purpose** (owner decision, 2026-12-25): it reads the entry's fixed 32-byte checksum buffer in
+place (`new ReadOnlySpan<byte>(entry.Checksum, 32)`). The managed alternative — the file's own `GetChecksum(entry)` —
+allocates a 64-byte array per block per restore, and the restore is a hot loop over every block of the file. It is the
+same trade the file already makes for `GetChecksum`, `SetChecksum` and `ValidateChecksum`, whose `S6640` findings are
+resolved `WONTFIX` (101 of them across the repository). Safety is bounded by construction: the span is the entry's own
+fixed-size buffer, the length is the compile-time constant 32, and nothing is indexed by a caller-supplied value.
+
+Evidence: the finding (`AaKvSH0XS03wN1qeKqUH`, analysis of `650e0c29`) was closed as FIXED by `2f5890f7`, which
+replaced the unsafe read with `GetChecksum` — gate **OK** again on `2f5890f7` (0 new-code vulnerabilities). The owner
+asked for the zero-allocation version back, so the unsafe block returns and the finding is resolved `WONTFIX` instead.
+Gate read after the change: see the commit that carries this paragraph.
+

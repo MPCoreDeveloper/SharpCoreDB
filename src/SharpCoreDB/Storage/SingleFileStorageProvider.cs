@@ -690,22 +690,19 @@ public sealed class SingleFileStorageProvider : IStorageProvider
         //
         // Issue #930 follow-up: the second pass is the one after a 2.3.20 whole-file image turned out to be a fragment.
         // The first attempt put the image in place, found it incomplete block by block, rolled the original database
-        // back and asked for a retry — so the caller opens its database without ever seeing the rejected image.
-        for (var attempt = 0; ; attempt++)
+        // back and returned "nothing opened" — so the caller opens its database without ever seeing the rejected image.
+        var retryAllowed = true;
+        while (true)
         {
             var fileLock = DatabaseFileLock.Acquire(
                 DatabaseFileLock.ForFile(filePath),
                 filePath,
                 mayCreate: !options.IsReadOnly);
 
+            SingleFileStorageProvider? provider;
             try
             {
-                return OpenLocked(filePath, options, fileLock);
-            }
-            catch (RejectedTransactionImageException) when (attempt == 0)
-            {
-                // The original database is back in place and the lock was released with the provider: try again.
-                fileLock.Dispose();
+                provider = OpenLocked(filePath, options, fileLock);
             }
             catch
             {
@@ -713,13 +710,30 @@ public sealed class SingleFileStorageProvider : IStorageProvider
                 fileLock.Dispose();
                 throw;
             }
+
+            if (provider is not null)
+            {
+                return provider;
+            }
+
+            // The image was a fragment: the database has been put back in its place, so this open starts over on it.
+            fileLock.Dispose();
+            if (!retryAllowed)
+            {
+                throw new InvalidOperationException(
+                    $"The database '{filePath}' could not be opened: the transaction image beside it was rejected twice.");
+            }
+
+            retryAllowed = false;
         }
     }
 
     /// <summary>
-    /// Opens the provider for a caller that already holds the database lock; the returned provider owns it.
+    /// Opens the provider for a caller that already holds the database lock; the returned provider owns it. Returns
+    /// <see langword="null"/> when a 2.3.20 image beside the database turned out to be a fragment and was rolled back
+    /// (issue #930 follow-up): the caller then retries on the database that is back in place.
     /// </summary>
-    private static SingleFileStorageProvider OpenLocked(
+    private static SingleFileStorageProvider? OpenLocked(
         string filePath, DatabaseOptions options, DatabaseFileLock fileLock)
     {
         // Issue #928/#930: a transaction that died with its process left its undo log beside the file. Replay it
@@ -840,7 +854,7 @@ public sealed class SingleFileStorageProvider : IStorageProvider
         {
             provider.Dispose();   // releases the fragment's handles and the lock, so the files can be renamed
             TransactionUndoLog.RollBackLegacyRestore(filePath);
-            throw new RejectedTransactionImageException(filePath);
+            return null;          // the original database is back in place: the caller opens it again
         }
 
         return provider;
@@ -932,8 +946,14 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     /// <summary>True when the registry entry carries a checksum (the metadata blocks are written without one).</summary>
     /// <param name="entry">The registry entry.</param>
     /// <returns><see langword="true"/> when a checksum is stored.</returns>
-    private static bool HasStoredChecksum(BlockEntry entry) =>
-        GetChecksum(entry).AsSpan().IndexOfAnyExcept((byte)0) >= 0;
+    /// <remarks>
+    /// Reads the entry's fixed 32-byte buffer in place: the managed alternative allocates a 64-byte array for every block
+    /// of every restore. The <c>unsafe</c> block is deliberate — SonarCloud's S6640 is resolved as WONTFIX for this
+    /// file's neighbours (<see cref="GetChecksum(BlockEntry)"/>, <see cref="SetChecksum"/>,
+    /// <see cref="ValidateChecksum"/>) for the same reason.
+    /// </remarks>
+    private static unsafe bool HasStoredChecksum(BlockEntry entry) =>
+        new ReadOnlySpan<byte>(entry.Checksum, 32).IndexOfAnyExcept((byte)0) >= 0;
 
     /// <summary>
     /// Bootstraps a new single-file database (header bootstrap + initial metadata regions) or loads
@@ -4176,16 +4196,6 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         _walManager.Reload(_header.WalOffset, _header.WalLength);
     }
 
-    /// <summary>
-    /// The signal that a 2.3.20 whole-file image turned out to be a fragment: the original database has been put back
-    /// and the same open is retried on it (issue #930 follow-up). It never reaches a caller — <see cref="Open"/> catches
-    /// it — so it is not an <see cref="IOException"/> and cannot be confused with a real failure.
-    /// </summary>
-    /// <param name="databasePath">The database the rejected image sat beside.</param>
-    private sealed class RejectedTransactionImageException(string databasePath)
-        : Exception($"The transaction image beside '{databasePath}' was an incomplete copy and was rolled back.")
-    {
-    }
 }
 
 /// <summary>
