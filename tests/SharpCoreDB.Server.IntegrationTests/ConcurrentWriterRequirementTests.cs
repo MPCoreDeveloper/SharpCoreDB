@@ -169,6 +169,40 @@ public sealed class ConcurrentWriterRequirementTests : IAsyncLifetime
         }
     }
 
+    /// <summary>
+    /// R4: a conflict is confined to what the transactions touch. Two writers of the same row do not wait for each
+    /// other — the second is refused with the retryable status (SQLSTATE 40001 on the wire), and the session keeps
+    /// every other row it wrote.
+    /// </summary>
+    [Fact]
+    public async Task R4_TheContestedRowIsRefused_NotTheDatabase()
+    {
+        var sessionTwo = await _fixture.CreateSessionAsync();
+        var first = await BeginAsync(_sessionOne);
+        var second = await BeginAsync(sessionTwo);
+        try
+        {
+            await NonQueryAsync(_sessionOne, "UPDATE cw_req SET v = 'owner' WHERE id = 1");
+            await NonQueryAsync(sessionTwo, "UPDATE cw_req SET v = 'other' WHERE id = 2");
+
+            var conflict = await Assert.ThrowsAsync<RpcException>(
+                () => NonQueryAsync(sessionTwo, "UPDATE cw_req SET v = 'challenger' WHERE id = 1"));
+            Assert.Equal(StatusCode.Aborted, conflict.StatusCode);
+            Assert.Contains("cw_req.1", conflict.Status.Detail, StringComparison.Ordinal);
+
+            await CommitAsync(_sessionOne, first.TransactionId);
+            await CommitAsync(sessionTwo, second.TransactionId);
+
+            Assert.Equal(1, await QueryRowCountAsync(_sessionOne, "SELECT id FROM cw_req WHERE id = 1 AND v = 'owner'"));
+            Assert.Equal(1, await QueryRowCountAsync(_sessionOne, "SELECT id FROM cw_req WHERE id = 2 AND v = 'other'"));
+        }
+        finally
+        {
+            await RollbackQuietlyAsync(sessionTwo, second.TransactionId);
+            await RollbackQuietlyAsync(_sessionOne, first.TransactionId);
+        }
+    }
+
     private Task<BeginTxResponse> BeginAsync(string sessionId) =>
         _service.BeginTransaction(
             new BeginTxRequest { SessionId = sessionId, IsolationLevel = IsolationLevel.ReadCommitted },
@@ -193,7 +227,7 @@ public sealed class ConcurrentWriterRequirementTests : IAsyncLifetime
         }
     }
 
-    private Task<NonQueryResponse> NonQueryAsync(string sessionId, string sql, CancellationToken token) =>
+    private Task<NonQueryResponse> NonQueryAsync(string sessionId, string sql, CancellationToken token = default) =>
         _service.ExecuteNonQuery(
             new NonQueryRequest { SessionId = sessionId, Sql = sql },
             TestServerCallContext.Create(token));

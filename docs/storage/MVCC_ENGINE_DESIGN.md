@@ -311,10 +311,22 @@ The acceptance file is flipped with this slice: `ConcurrentWriterRequirementTest
 `ConcurrencyMode.MultiWriter`, the `Category=Manual` trait is off, and **R0–R3 pass unchanged (4/4)** — the default CI
 run enforces them.
 
-Still to do for phase 3: R4–R6 in the acceptance file (R4 already passes on the multi-writer path in
-`MvccServerTransactionsTests`); mapping `MvccWriteConflictException` to a retryable SQLSTATE (`40001`) instead of an
-`Internal` RPC error; advisory-lock and `FOR UPDATE` row locks on the store (R6); `PgWireTransaction`'s pg-wire path is
-wired the same way but its session-level shapes are not yet pinned by a dedicated test.
+Still to do for phase 3 (after slice 2 below): R5 (the `#913` kill-9 harness on the multi-writer database) and R6
+(pg-wire `FOR UPDATE` / `NOWAIT` / `SKIP LOCKED` row locks and the advisory locks on the store); `PgWireTransaction`'s
+pg-wire shapes are pinned for the concurrent-writer cases by `PgWireMvccTransactionsTests`.
+
+### Phase 3, slice 2 — the conflict as a retryable answer, R4 in the acceptance file, the wire pinned (done)
+
+| Piece | What it does |
+|---|---|
+| the conflict on gRPC | `DatabaseService.ExecuteNonQuery` maps `MvccWriteConflictException` to `RpcException(StatusCode.Aborted, …)` — the retryable status, the gRPC counterpart of SQLSTATE `40001` — instead of the generic `Internal` |
+| the conflict on the wire | `BinaryProtocolHandler.ErrorCode` maps it to SQLSTATE `40001` (`serialization_failure`), beside the gate's `55P03` |
+| R4 in the acceptance file | `ConcurrentWriterRequirementTests.R4_TheContestedRowIsRefused_NotTheDatabase`: the second writer of the same row gets `Aborted` with `cw_req.1` in the detail, the session keeps its other row, and both transactions commit |
+| the wire path pinned | `PgWireMvccTransactionsTests` (Npgsql loopback, multi-writer fixture): two open transactions on different rows commit while a reader sees the committed state and each writer its own uncommitted write; a contested row answers SQLSTATE `40001` with the row named |
+
+The acceptance file now runs R0–R4 in the default CI run. What remains for phase 3 is R5 (the `#913` kill-9 harness on
+the multi-writer database) and R6 (pg-wire `FOR UPDATE` / `NOWAIT` / `SKIP LOCKED` row locks and the advisory locks on
+the store), plus the pg-wire transaction-shape cases beyond these two.
 
 ## 6. How it would land (phases, no dates)
 
@@ -324,7 +336,7 @@ wired the same way but its session-level shapes are not yet pinned by a dedicate
 | 2a — **done** | `MvccStore`: log-structured version records on disk, commit records + fsync, version-aware index, RW locks, length+checksum torn-tail recovery, checkpoint | 18 green `MvccStoreTests`; `internal` in `src/`, not wired |
 | 2b-1 — **done** | snapshots in sessions: `AcquireSnapshot`/`MvccSnapshotLease`, `OldestActiveSnapshot`, `Purge()`, a checkpoint with snapshots open (log record types 3/4) | 21 green `MvccStoreTests` (4 new) |
 | 2b-2 — in progress (slices 1–3 **done**) | slice 1: `MvccTable : ITable` on the store, ambient scope, `Scan`/`ScanAt`. Slice 2: the public engine contracts `IMvccStore`/`IMvccTransaction`/`IMvccSnapshot` (+ `MvccRow`, `MvccWriteConflictException`, `MvccContext`, `AddMvccStore` DI). Slice 3: the `Database` seam — `ConcurrencyMode.MultiWriter`, `IMultiWriterDatabase`, `MvccTableFactory`, `MvccTable.ApplySchema`, metadata persist/reopen on the store. Remaining: the engine's predicate evaluator shared with the table (a schema-only `Table` is the evaluator today), WAL with txid/LSN through `GroupCommitWAL`, versioned secondary indexes | slice 1: 12 `MvccTableTests`; slice 2: `MvccStoreTests` 23 + `MvccTableTests` 13; slice 3: 10 `MvccDatabaseTests` (46 MVCC tests); remaining: reopen round-trip matrix + the #913 harness on the new mode |
-| 3 — server (slice 1 **done**) | slice 1: the server hosts a multi-writer database — `DatabaseInstanceConfiguration.ConcurrencyMode`, `DatabaseInstance.IsMultiWriter`/`MvccStore`, `ClientSession.MvccTransaction`, `MvccSessionTransactions` (`Begin`/`WriteAsync`/`ReadAsync`/`Run`/`End`), hooks in `DatabaseService`, `PgWireTransaction`, `SessionManager`; the single-writer gate path unchanged; the acceptance fixture moved to `MultiWriter` and the `Category=Manual` trait came off. Remaining: R4–R6 in the acceptance file, the conflict mapped to a retryable SQLSTATE (`40001`), pg-wire row locks (`FOR UPDATE`/`NOWAIT`/`SKIP LOCKED`), advisory locks on the store | slice 1: 4 `MvccServerTransactionsTests` + `ConcurrentWriterRequirementTests` (R0–R3) green in the default CI run; server suite 954/954 |
+| 3 — server (slices 1–2 **done**) | slice 1: the server hosts a multi-writer database — `DatabaseInstanceConfiguration.ConcurrencyMode`, `DatabaseInstance.IsMultiWriter`/`MvccStore`, `ClientSession.MvccTransaction`, `MvccSessionTransactions` (`Begin`/`WriteAsync`/`ReadAsync`/`Run`/`End`), hooks in `DatabaseService`, `PgWireTransaction`, `SessionManager`; the acceptance fixture moved to `MultiWriter` and the `Category=Manual` trait came off. Slice 2: the conflict is a retryable answer (gRPC `Aborted`, SQLSTATE `40001` on the wire), R4 is in the acceptance file, the pg-wire path is pinned by `PgWireMvccTransactionsTests`. Remaining: R5 (`#913` harness on the new mode), R6 (pg-wire row locks `FOR UPDATE`/`NOWAIT`/`SKIP LOCKED`, advisory locks on the store) | slice 1: 4 `MvccServerTransactionsTests` + `ConcurrentWriterRequirementTests` R0–R3; slice 2: R4 + 2 `PgWireMvccTransactionsTests`; server suite 961/961 (phase 3 slices 1–2) |
 | 4 — default | opt-in `ConcurrencyMode = MultiWriter` per database, then default for new databases; single-writer stays a mode | write-path gate, format compatibility, docs |
 
 ## 7. References

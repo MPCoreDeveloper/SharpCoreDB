@@ -133,7 +133,8 @@ public sealed class MvccServerTransactionsTests : IAsyncLifetime
 
             var conflict = await Assert.ThrowsAsync<RpcException>(
                 () => NonQueryAsync(sessionTwo, "UPDATE cw_mvcc SET v = 'challenger' WHERE id = 1"));
-            Assert.Contains("cw_mvcc.1", conflict.Message, StringComparison.Ordinal);
+            Assert.Equal(StatusCode.Aborted, conflict.StatusCode); // retryable, as SQLSTATE 40001 is on the wire
+            Assert.Contains("cw_mvcc.1", conflict.Status.Detail, StringComparison.Ordinal);
 
             // The refused row did not take session two's other work with it: both transactions still commit.
             await CommitAsync(_sessionOne, first.TransactionId);

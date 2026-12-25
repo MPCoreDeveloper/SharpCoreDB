@@ -840,6 +840,13 @@ public sealed class DatabaseService(
         {
             throw;
         }
+        catch (SharpCoreDB.Storage.Mvcc.MvccWriteConflictException ex)
+        {
+            // Requirement R-CW (R4): the row is owned by another open transaction. Retryable — gRPC's Aborted, the
+            // status a client retries (PostgreSQL answers the same situation with SQLSTATE 40001, serialization_failure).
+            _metricsCollector.RecordFailedRequest(method, "SERIALIZATION_FAILURE");
+            throw new RpcException(new Status(StatusCode.Aborted, ex.Message));
+        }
         catch (TenantQuotaExceededException ex)
         {
             _metricsCollector.RecordFailedRequest(method, ex.Code);

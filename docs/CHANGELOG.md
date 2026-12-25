@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **MVCC phase 3, slice 2: a write conflict is a retryable answer — gRPC `Aborted`, SQLSTATE `40001` on the wire — and
+  R4 joins the acceptance file (requirement R-CW, issue #917).** On a multi-writer database a second writer of a row
+  another open transaction owns is refused instead of blocking the database; the answer is now the one a client
+  retries: `DatabaseService.ExecuteNonQuery` maps `MvccWriteConflictException` to `RpcException(StatusCode.Aborted)`
+  (it used to fall into the generic `Internal`), and the PostgreSQL wire answers SQLSTATE `40001`
+  (`serialization_failure`) beside the single-writer gate's `55P03` (`BinaryProtocolHandler.ErrorCode`). The acceptance
+  file gains `ConcurrentWriterRequirementTests.R4_TheContestedRowIsRefused_NotTheDatabase` — the refusal is `Aborted`
+  with `cw_req.1` in the detail, the session keeps its other row, both transactions commit — so R0–R4 run in the default
+  CI run. The wire path is pinned by `PgWireMvccTransactionsTests` (Npgsql loopback, multi-writer fixture):
+  `TwoOpenTransactionsOnDifferentRows_Commit_WhileTheReaderSeesTheCommittedState` (each writer reads its own uncommitted
+  write, the reader sees the committed rows and is not blocked) and
+  `TheContestedRow_IsRefusedWithSerializationFailure40001`. Still open for phase 3: R5 (the `#913` kill-9 harness on the
+  multi-writer database) and R6 (pg-wire `FOR UPDATE` / `NOWAIT` / `SKIP LOCKED` row locks and advisory locks on the
+  store).
 - **MVCC phase 3, slice 1: the server hosts a multi-writer database — a session's transaction is its own handle on the
   MVCC store (requirement R-CW, issue #917).** `DatabaseInstanceConfiguration.ConcurrencyMode`
   (`SharpCoreDB.ConcurrencyMode.MultiWriter`, server config, default `SingleWriter`) opens the hosted database on the
@@ -26,8 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other open transaction (R3); the contested row is refused — the RPC error names `cw_mvcc.1` — and the session's other
   row still commits (R4). The acceptance file is flipped with it: `ConcurrentWriterRequirementTests` hosts its database
   `ConcurrencyMode.MultiWriter`, the `Category=Manual` trait is off, and R0–R3 pass unchanged (4/4) — the default CI run
-  enforces them now. Still open for phase 3: R4–R6 in the acceptance file, the conflict mapped to a retryable SQLSTATE
-  (`40001`) instead of an `Internal` RPC error, and the pg-wire row locks / advisory locks on the store.
+  enforces them now. R4, the retryable conflict answer and the wire path landed in slice 2 (above); the pg-wire row
+  locks and advisory locks on the store stay open.
 - **MVCC phase 2b-2 slice 3: a database can be opened multi-writer — `ConcurrencyMode.MultiWriter` puts its tables on
   the MVCC store, and ordinary SQL runs on it (requirement R-CW, issue #917).** `ConcurrencyMode` (`SingleWriter` —
   the default, every existing database — or `MultiWriter`) on `DatabaseConfig`; `IMultiWriterDatabase` (`ConcurrencyMode`,

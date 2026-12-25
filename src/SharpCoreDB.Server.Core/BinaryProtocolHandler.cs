@@ -683,7 +683,15 @@ public sealed class BinaryProtocolHandler(
         "current transaction is aborted, commands ignored until end of transaction block";
 
     /// <summary>The SQLSTATE for a statement's failure: 55P03 when another transaction held the database too long.</summary>
-    private static string ErrorCode(Exception exception) => exception is PgTransactionBusyException ? "55P03" : "42601";
+    private static string ErrorCode(Exception exception) => exception switch
+    {
+        // Issue #564: the single-writer gate answered busy — PostgreSQL's lock_not_available.
+        PgTransactionBusyException => "55P03",
+        // Requirement R-CW (R4): another open transaction owns the row — PostgreSQL's serialization_failure, the
+        // retryable conflict the client is expected to see on a multi-writer database.
+        SharpCoreDB.Storage.Mvcc.MvccWriteConflictException => "40001",
+        _ => "42601",
+    };
 
     /// <summary>
     /// Handles a simple query message.
