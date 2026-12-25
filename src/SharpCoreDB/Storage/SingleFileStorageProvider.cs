@@ -114,6 +114,13 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     private bool _disposed;
     private ScdbFileHeader _header;
 
+    /// <summary>
+    /// The suffix of a transaction's crash image (issue #928): the file as it was when the transaction began. Written
+    /// at <see cref="BeginTransaction"/>, deleted at commit (after the data is flushed) and after a completed
+    /// rollback; an open that finds it restores it.
+    /// </summary>
+    internal const string TransactionUndoImageSuffix = ".txn.bak";
+
     // Issue #675: exclusive, cross-process access to this file, held for as long as the provider is open.
     private readonly DatabaseFileLock _fileLock;
 
@@ -704,6 +711,11 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     private static SingleFileStorageProvider OpenLocked(
         string filePath, DatabaseOptions options, DatabaseFileLock fileLock)
     {
+        // Issue #928: a transaction that died with its process left its pre-transaction image beside the file. Restore
+        // it before anything (header, registry, free-space map, table directory) is read, so the uncommitted
+        // transaction is undone as a whole.
+        RestoreTransactionUndoImage(filePath, options);
+
         // Create or open the file. `CreateImmediately` means "a fresh file when there is none", which used to be decided
         // by asking File.Exists first: that both races another process (the file can appear between the check and the
         // create) and answers a caller who supplies the path whether an arbitrary file exists. The create is attempted
@@ -2206,6 +2218,22 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         for (var pass = 0; pass < 4 && (_writeQueue.Reader.Count > 0 || _blockRegistry.HasDirtyEntries); pass++)
         {
             await FlushPendingWritesAsync(cancellationToken, flushToDisk: flushToDisk).ConfigureAwait(false);
+
+            // Issue #921 follow-up: a write the tail drained can leave the registry dirty again (the tail's own
+            // FlushPendingWritesAsync runs with flushToDisk: false, and a concurrent registry flush can clear the
+            // dirty flag just before the entry lands). Persist it here, so a flush that returns has left both the
+            // data AND the registry naming it on disk — the pin test caught this window under load.
+            if (_blockRegistry.HasDirtyEntries)
+            {
+                if (flushToDisk)
+                {
+                    await _blockRegistry.ForceFlushAsync(cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await _blockRegistry.FlushAsync(cancellationToken).ConfigureAwait(false);
+                }
+            }
         }
 
         if (_writeQueue.Reader.Count == 0 && !_blockRegistry.HasDirtyEntries)
@@ -2280,6 +2308,82 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
 
             _isInTransaction = true;
             _walManager.BeginTransaction();
+            CreateTransactionUndoImage();
+        }
+    }
+
+    /// <summary>
+    /// Restores the pre-transaction image a killed process left behind (issue #928): the whole file, so every region a
+    /// transaction can touch — data pages, block registry, free-space map, table directory — comes back as one.
+    /// </summary>
+    /// <param name="filePath">The database file being opened.</param>
+    /// <param name="options">The open options; a read-only open cannot restore and says so.</param>
+    private static void RestoreTransactionUndoImage(string filePath, DatabaseOptions options)
+    {
+        var imagePath = filePath + TransactionUndoImageSuffix;
+        if (!DatabaseFileLock.LockFileExists(imagePath))
+        {
+            return;
+        }
+
+        if (options.IsReadOnly)
+        {
+            throw new InvalidOperationException(
+                $"The single-file database '{filePath}' carries an unfinished transaction image " +
+                $"('{Path.GetFileName(imagePath)}'): a transaction was open when its process ended. Open the database " +
+                "read-write once so the uncommitted transaction can be undone; a read-only open cannot restore it.");
+        }
+
+        File.Copy(imagePath, filePath, overwrite: true);
+        File.Delete(imagePath);
+    }
+
+    /// <summary>
+    /// Captures the file as it is now as the transaction's crash image (issue #928). The image is deleted when the
+    /// transaction commits (after its data is flushed) or is fully rolled back (after the restored state is on disk);
+    /// until then it is what an open after a killed process restores. A process kill keeps the written image in the OS
+    /// page cache; a power loss is outside what this image promises.
+    /// </summary>
+    private void CreateTransactionUndoImage()
+    {
+        var imagePath = _filePath + TransactionUndoImageSuffix;
+        lock (_writeBatchLock)
+        {
+            DrainWriteQueueLocked();   // every earlier queued write must be in the file the image copies
+            _fileStream.Flush();
+
+            var length = _fileStream.Length;
+            using var image = new FileStream(imagePath, FileMode.Create, FileAccess.Write, FileShare.Read);
+            var buffer = new byte[81920];
+            _fileStream.Position = 0;
+            long remaining = length;
+            while (remaining > 0)
+            {
+                var read = _fileStream.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
+                if (read <= 0)
+                {
+                    break;
+                }
+
+                image.Write(buffer, 0, read);
+                remaining -= read;
+            }
+
+            image.Flush();
+            _fileStream.Position = length;
+        }
+    }
+
+    /// <summary>
+    /// Removes the transaction's crash image: the transaction committed (its data is flushed) or was fully rolled back
+    /// (the file matches the restored state), so the image is no longer an undo (issue #928).
+    /// </summary>
+    internal void DiscardTransactionUndoImage()
+    {
+        var imagePath = _filePath + TransactionUndoImageSuffix;
+        if (DatabaseFileLock.LockFileExists(imagePath))
+        {
+            File.Delete(imagePath);
         }
     }
 
@@ -2303,6 +2407,10 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         {
             _isInTransaction = false;
         }
+
+        // Issue #928: committed and flushed — the crash image is no longer an undo. A kill before this line leaves the
+        // image, and the next open restores it: the commit was never acknowledged, so losing it keeps atomicity.
+        DiscardTransactionUndoImage();
     }
 
     /// <inheritdoc/>

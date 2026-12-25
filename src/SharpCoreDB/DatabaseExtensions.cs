@@ -959,6 +959,19 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 }
 
                 _storageProvider.RollbackTransaction();
+
+                // Issue #928: make the file match the rolled-back state, then drop the crash image — a failed commit
+                // must not leave the transaction's writes visible on the next open, nor leave its image stale.
+                foreach (var table in _tables.Values)
+                {
+                    if (table is SingleFileTable sft)
+                    {
+                        sft.PersistRestoredStateAfterRollback();
+                    }
+                }
+
+                (_storageProvider as SharpCoreDB.Storage.SingleFileStorageProvider)?.DiscardTransactionUndoImage();
+
                 _isBatchUpdateActive = false;
                 throw;
             }
@@ -998,6 +1011,10 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                     sft.PersistRestoredStateAfterRollback();
                 }
             }
+
+            // Issue #928: the file matches the rolled-back state now, so the transaction's crash image is no longer an
+            // undo — drop it, or a later open would restore this pre-transaction state over later commits.
+            (_storageProvider as SharpCoreDB.Storage.SingleFileStorageProvider)?.DiscardTransactionUndoImage();
 
             _isBatchUpdateActive = false;
         }

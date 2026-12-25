@@ -242,6 +242,10 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
             queryCache = new(this.config.QueryCacheSize);
         }
 
+        // Issue #928: a batch transaction that died with its process left its inserted rows in the record files; the
+        // undo journal names them and they are tombstoned here, before Load() builds the indexes over them.
+        RecoverBatchUndoJournal();
+
         // ✅ CRITICAL FIX: Load tables BEFORE initializing StorageEngine
         // This ensures tables dictionary is populated before any operations
         Load();
@@ -1309,6 +1313,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         storageEngine?.Dispose();
         groupCommitWal?.Dispose();  // ✅ Dispose GroupCommitWAL if it was created
         DisposeMvccStore();  // requirement R-CW: the multi-writer store's log, when this database opened one
+        CloseBatchUndoJournal(deleteFile: false);  // issue #928: releases the handle; an uncommitted journal stays for the next open
         pageCache?.Clear(false, null);
         queryCache?.Clear();
         ClearPlanCache();  // ✅ Clear query plan cache on disposal

@@ -13,6 +13,13 @@ public static class PersistenceConstants
     /// <summary>The name of the metadata file (binary format).</summary>
     public const string MetaFileName = "meta.dat";  // ✅ Changed from .json to .dat
 
+    /// <summary>
+    /// The batch transaction's undo journal (issue #928): the rows an open batch transaction inserted, which reach
+    /// the record file before the transaction commits. Present only while a transaction is open or died with the
+    /// process; an open finds it and tombstones the rows.
+    /// </summary>
+    public const string BatchUndoFileName = "batch.undo";
+
     /// <summary>The name of the write-ahead log file.</summary>
     public const string WalFileName = "wal.log";
 

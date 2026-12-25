@@ -241,6 +241,10 @@ internal static class SingleFileDatabaseBatchExtension
                     if (!isInTransactionBefore)
                     {
                         storageProvider.RollbackTransaction();
+
+                        // Issue #928: a failed batch leaves no completed transaction, so its crash image must not stay
+                        // behind — an image left here would later undo commits made after this one.
+                        (storageProvider as SingleFileStorageProvider)?.DiscardTransactionUndoImage();
                     }
                 }
                 catch { /* Intentionally empty */ }

@@ -12,6 +12,7 @@ namespace SharpCoreDB;
 
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using SharpCoreDB.Storage;
 
 /// <summary>
 /// Database implementation - Batch UPDATE transaction support.
@@ -74,6 +75,13 @@ public partial class Database
         => GetBatchState().InsertedRows;
 
     /// <summary>
+    /// The undo journal of the active batch transaction (issue #928). A batch transaction's INSERTs reach the record
+    /// file before the transaction commits; the journal names them (data file + storage position) so an open after a
+    /// killed process can tombstone them. Deleted on commit and on a completed rollback; still there after a kill.
+    /// </summary>
+    private FileStream? _batchUndoJournal;
+
+    /// <summary>
     /// Begins a batch UPDATE transaction.
     /// All index updates are deferred until EndBatchUpdate().
     /// </summary>
@@ -107,6 +115,7 @@ public partial class Database
 
             storage.BeginTransaction();
             _batchInsertedRows.Clear();
+            OpenBatchUndoJournal();
             _batchUpdateActive = true;
         }
     }
@@ -135,6 +144,7 @@ public partial class Database
 
             storage.BeginTransaction();
             _batchInsertedRows.Clear();
+            OpenBatchUndoJournal();
             _batchUpdateActive = true;
         }
     }
@@ -161,6 +171,7 @@ public partial class Database
                 return;
 
             storage.CommitAsync().GetAwaiter().GetResult();
+            CloseBatchUndoJournal(deleteFile: true);   // issue #928: committed — the journal is no longer an undo
             _batchUpdateActive = false;
         }
     }
@@ -192,6 +203,7 @@ public partial class Database
             RemoveInsertedRowsForRollback();
 
             storage.Rollback();
+            CloseBatchUndoJournal(deleteFile: true);   // issue #928: the inserts are tombstoned — the journal is done
             _batchUpdateActive = false;
         }
     }
@@ -309,11 +321,13 @@ public partial class Database
                     }
                 }
 
+                CloseBatchUndoJournal(deleteFile: true);   // issue #928: committed and flushed — the journal is no longer an undo
                 _batchUpdateActive = false;
             }
             catch
             {
                 storage.Rollback();
+                CloseBatchUndoJournal(deleteFile: false);   // the file may still hold the inserts: let the next open undo them
                 _batchUpdateActive = false;
                 throw;
             }
@@ -364,6 +378,7 @@ public partial class Database
                 }
 
                 _batchInsertedRows.Clear();
+                CloseBatchUndoJournal(deleteFile: true);   // issue #928: the rows are tombstoned — the journal is done
                 _batchUpdateActive = false;
             }
             catch
@@ -398,5 +413,164 @@ public partial class Database
             _batchInsertedRows[tableName] = rows;
         }
         rows.Add((primaryKey, storagePosition));
+        AppendBatchUndoEntry(tableName, storagePosition);
+    }
+
+    /// <summary>
+    /// Opens the batch transaction's undo journal (issue #928): <c>batch.undo</c> in the database directory, created or
+    /// truncated for the transaction that begins now. A row this transaction inserts reaches the record file before the
+    /// commit, so the journal is the only thing that can name it after the process dies —
+    /// <see cref="RecordBatchInsert"/> appends one line per row and flushes it to the OS at once (a process kill keeps
+    /// the OS page cache; a power loss is outside what this journal promises).
+    /// </summary>
+    private void OpenBatchUndoJournal()
+    {
+        if (_storageProvider is not null)
+        {
+            return;   // single-file: the provider keeps its own transaction image
+        }
+
+        CloseBatchUndoJournal(deleteFile: false);
+
+        var journal = new FileStream(
+            Path.Combine(_dbPath, PersistenceConstants.BatchUndoFileName),
+            FileMode.Create,
+            FileAccess.Write,
+            FileShare.Read,
+            bufferSize: 1);
+        var header = System.Text.Encoding.UTF8.GetBytes("SCDB-BATCH-UNDO-1\n");
+        journal.Write(header);
+        journal.Flush();
+        _batchUndoJournal = journal;
+    }
+
+    /// <summary>Closes the batch undo journal; <paramref name="deleteFile"/> also removes it (the transaction ended).</summary>
+    /// <param name="deleteFile">Whether the transaction committed or rolled back — the journal is no longer an undo.</param>
+    private void CloseBatchUndoJournal(bool deleteFile)
+    {
+        var journal = _batchUndoJournal;
+        _batchUndoJournal = null;
+        if (journal is null)
+        {
+            return;
+        }
+
+        try
+        {
+            journal.Dispose();
+        }
+        catch (IOException)
+        {
+            // A closed handle is all that is needed; the file is deleted below when the transaction ended.
+        }
+
+        if (deleteFile && _storageProvider is null)
+        {
+            try
+            {
+                File.Delete(Path.Combine(_dbPath, PersistenceConstants.BatchUndoFileName));
+            }
+            catch (IOException)
+            {
+                // A leftover journal is a no-op: an open tombstones positions that are already gone.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Appends one undo entry (data file | storage position) to the transaction's journal and hands it to the OS.
+    /// </summary>
+    /// <param name="tableName">The table the row was inserted into.</param>
+    /// <param name="storagePosition">The position the record was written at.</param>
+    private void AppendBatchUndoEntry(string tableName, long storagePosition)
+    {
+        var journal = _batchUndoJournal;
+        if (journal is null || storagePosition < 0)
+        {
+            return;
+        }
+
+        // The data file name only: the journal lives inside the database directory, so a moved database still undoes.
+        var fileName = tables.TryGetValue(tableName, out var table) && table is Table t
+            ? Path.GetFileName(t.DataFile)
+            : tableName + PersistenceConstants.TableFileExtension;
+        if (string.IsNullOrEmpty(fileName))
+        {
+            return;
+        }
+
+        var line = System.Text.Encoding.UTF8.GetBytes($"{fileName}|{storagePosition}\n");
+        journal.Write(line);
+        journal.Flush();   // into the OS page cache before the caller sees the insert: a process kill keeps it
+    }
+
+    /// <summary>
+    /// Issue #928: an uncommitted batch transaction that died with its process left its inserted rows in the record
+    /// files. The journal names them; this runs on open — before <c>Load</c> builds the indexes — tombstones every
+    /// position through the storage engine (the same tombstone <see cref="CancelBatchUpdate"/> writes) and removes the
+    /// journal. A database without a journal pays one open probe.
+    /// </summary>
+    private void RecoverBatchUndoJournal()
+    {
+        if (_storageProvider is not null)
+        {
+            return;   // single-file: the provider restores its transaction image on open
+        }
+
+        var journalPath = Path.Combine(_dbPath, PersistenceConstants.BatchUndoFileName);
+        if (!DatabaseFileLock.LockFileExists(journalPath))
+        {
+            return;
+        }
+
+        var positionsByFile = new Dictionary<string, List<long>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var line in File.ReadLines(journalPath))
+        {
+            if (line.Length == 0 || line.StartsWith("SCDB-BATCH-UNDO", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var separator = line.LastIndexOf('|');
+            if (separator <= 0 || !long.TryParse(line.AsSpan(separator + 1), out var position) || position < 0)
+            {
+                continue;
+            }
+
+            var fileName = line[..separator];
+            if (fileName.Length == 0 || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            {
+                continue;   // a journal names a file inside the database directory, never a path
+            }
+
+            if (!positionsByFile.TryGetValue(fileName, out var positions))
+            {
+                positions = [];
+                positionsByFile[fileName] = positions;
+            }
+
+            positions.Add(position);
+        }
+
+        foreach (var (fileName, positions) in positionsByFile)
+        {
+            try
+            {
+                storage.TombstoneRecords(Path.Combine(_dbPath, fileName), [.. positions]);
+            }
+            catch (Exception)
+            {
+                // A file that is no longer there has nothing to undo; a failure must not keep the database closed.
+            }
+        }
+
+        try
+        {
+            File.Delete(journalPath);
+        }
+        catch (IOException)
+        {
+            // Leaving the journal only repeats the (idempotent) tombstone on the next open.
+        }
     }
 }
