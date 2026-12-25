@@ -27,6 +27,8 @@
   [SINGLE_FILE_SQL_LIMITATIONS.md](SINGLE_FILE_SQL_LIMITATIONS.md)
 - **Concurrent write transactions — the requirement and its reproducible acceptance tests**:
   [CONCURRENT_WRITERS_REQUIREMENT.md](CONCURRENT_WRITERS_REQUIREMENT.md)
+- **MVCC engine design — the chosen model (commit-LSN snapshots) with a proven spike**:
+  [MVCC_ENGINE_DESIGN.md](MVCC_ENGINE_DESIGN.md)
 - **Serialization & binary formats**:
   [`../serialization/README.md`](../serialization/README.md) ·
   [`../serialization/SERIALIZATION_AND_STORAGE_GUIDE.md`](../serialization/SERIALIZATION_AND_STORAGE_GUIDE.md)

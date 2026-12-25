@@ -112,6 +112,15 @@ Suites on the build that carries these six (Windows, Release, `net11.0`): core *
   engine is allowed, cherry-picking from PostgreSQL / InnoDB / SQL Server / SQLite / Firebird / Oracle while designing
   out the problems those engines found later (VACUUM bloat, lock escalation, version-store growth, sweep stalls).
   Run by hand: `SharpCoreDB.Server.IntegrationTests.exe -filterVSTest "FullyQualifiedName~ConcurrentWriterRequirementTests"`.
+- **MVCC engine design for R-CW — commit-LSN snapshots — proven by a spike in the test tree.**
+  [`docs/storage/MVCC_ENGINE_DESIGN.md`](storage/MVCC_ENGINE_DESIGN.md) records the choice (MVCC rather than an
+  SQL Server-style lock manager: the storage already writes append-only row versions and compacts them), the
+  visibility rules (`beginLsn`/`endLsn`; snapshot = committed watermark at BEGIN; first-committer-wins per row; WAL
+  flush before a commit returns; torn tail discarded and terminated on recovery), purge piggybacked on the existing
+  compaction (64-bit LSN, no freeze pass), the open questions and a four-phase landing plan. The spike
+  `tests/SharpCoreDB.Tests/Mvcc/MvccSpikeEngine.cs` implements those rules and `MvccSpikeEngineTests` — **9 tests,
+  green in 0.31 s** — prove R1–R4, rollback and crash recovery (an acknowledged commit survives a reopen; an open
+  transaction and a torn last record do not; the next write after recovery still lands). Nothing in `src/` changed.
 
 ## [2.3.17] - 2026-12-24
 

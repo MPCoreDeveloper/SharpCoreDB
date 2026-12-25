@@ -75,6 +75,10 @@ Why, in the code:
 
 ## 4. Design freedom — build what meets the requirement
 
+**The model chosen is MVCC with commit-LSN snapshots**, written down in
+[`MVCC_ENGINE_DESIGN.md`](MVCC_ENGINE_DESIGN.md) together with the spike that proves its rules
+(`tests/SharpCoreDB.Tests/Mvcc/`, 9 green tests: R1–R4, rollback, crash recovery).
+
 The requirement is engine-agnostic. **A new storage/transaction engine is allowed** — a new `IStorageEngine`
 implementation (`StorageEngineType` already sits beside `AppendOnly` and `PageBased`), a new format version (there is a
 `StorageFormatSwitcher` and a format-version check for the migration path), a new `ConcurrencyMode` per database.
