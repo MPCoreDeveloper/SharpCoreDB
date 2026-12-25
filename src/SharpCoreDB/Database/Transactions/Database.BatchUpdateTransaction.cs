@@ -526,21 +526,9 @@ public partial class Database
         var positionsByFile = new Dictionary<string, List<long>>(StringComparer.OrdinalIgnoreCase);
         foreach (var line in File.ReadLines(journalPath))
         {
-            if (line.Length == 0 || line.StartsWith("SCDB-BATCH-UNDO", StringComparison.Ordinal))
+            if (!TryReadUndoEntry(line, out var fileName, out var position))
             {
                 continue;
-            }
-
-            var separator = line.LastIndexOf('|');
-            if (separator <= 0 || !long.TryParse(line.AsSpan(separator + 1), out var position) || position < 0)
-            {
-                continue;
-            }
-
-            var fileName = line[..separator];
-            if (fileName.Length == 0 || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-            {
-                continue;   // a journal names a file inside the database directory, never a path
             }
 
             if (!positionsByFile.TryGetValue(fileName, out var positions))
@@ -572,5 +560,39 @@ public partial class Database
         {
             // Leaving the journal only repeats the (idempotent) tombstone on the next open.
         }
+    }
+
+    /// <summary>
+    /// Parses one journal line (<c>data file|storage position</c>) into its parts. A header, a malformed line and a
+    /// name that could name a path outside the database directory are rejected.
+    /// </summary>
+    /// <param name="line">The journal line.</param>
+    /// <param name="fileName">The data file name.</param>
+    /// <param name="position">The storage position.</param>
+    /// <returns><see langword="true"/> when the line names an undo entry.</returns>
+    private static bool TryReadUndoEntry(string line, out string fileName, out long position)
+    {
+        fileName = string.Empty;
+        position = 0;
+
+        if (line.Length == 0 || line.StartsWith("SCDB-BATCH-UNDO", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var separator = line.LastIndexOf('|');
+        if (separator <= 0 || !long.TryParse(line.AsSpan(separator + 1), out position) || position < 0)
+        {
+            return false;
+        }
+
+        var name = line[..separator];
+        if (name.Length == 0 || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            return false;   // a journal names a file inside the database directory, never a path
+        }
+
+        fileName = name;
+        return true;
     }
 }

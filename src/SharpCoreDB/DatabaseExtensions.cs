@@ -959,23 +959,29 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 }
 
                 _storageProvider.RollbackTransaction();
-
-                // Issue #928: make the file match the rolled-back state, then drop the crash image — a failed commit
-                // must not leave the transaction's writes visible on the next open, nor leave its image stale.
-                foreach (var table in _tables.Values)
-                {
-                    if (table is SingleFileTable sft)
-                    {
-                        sft.PersistRestoredStateAfterRollback();
-                    }
-                }
-
-                (_storageProvider as SharpCoreDB.Storage.SingleFileStorageProvider)?.DiscardTransactionUndoImage();
+                PersistRollbackAfterFailedCommit();
 
                 _isBatchUpdateActive = false;
                 throw;
             }
         }
+    }
+
+    /// <summary>
+    /// After a failed single-file commit: make the file match the rolled-back tables and drop the transaction's crash
+    /// image (issue #928), so the transaction's writes are not visible on the next open and no image goes stale.
+    /// </summary>
+    private void PersistRollbackAfterFailedCommit()
+    {
+        foreach (var table in _tables.Values)
+        {
+            if (table is SingleFileTable sft)
+            {
+                sft.PersistRestoredStateAfterRollback();
+            }
+        }
+
+        (_storageProvider as SharpCoreDB.Storage.SingleFileStorageProvider)?.DiscardTransactionUndoImage();
     }
 
     public void CancelBatchUpdate()

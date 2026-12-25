@@ -192,9 +192,17 @@ public sealed class UncommittedTransactionKillProbe
             insert.ExecuteNonQuery();
         }
 
+        // Read-your-writes inside the transaction, before the process dies: the baseline row plus the new one.
+        using var count = connection.CreateCommand();
+        count.CommandText = "SELECT COUNT(*) FROM acc";
+        Assert.Equal(2L, Convert.ToInt64(count.ExecuteScalar()));
+
         // Everything the transaction wrote is on disk now; the kill comes before the commit — the reporter's scenario.
         File.WriteAllText(sentinel, "reached");
         Process.GetCurrentProcess().Kill();
-        Thread.Sleep(-1);
+
+        // Kill() stops this process; the wait handle only keeps the thread from returning while the kill lands.
+        using var halt = new ManualResetEventSlim(false);
+        halt.Wait();
     }
 }

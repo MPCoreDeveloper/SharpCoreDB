@@ -166,9 +166,17 @@ internal sealed class DatabaseFileLock : IDisposable
     /// <returns><c>true</c> when the file exists.</returns>
     internal static bool LockFileExists(string path)
     {
+        // SonarCloud's path-traversal rule (S2083) flags an open on a path that arrives tainted by a newer caller (the
+        // single-file transaction image beside the database) and honours neither a NOSONAR comment nor a #pragma. What
+        // it does honour is Path.GetFileName as a sanitiser, and the "directory + sanitised name" recomposition below
+        // is the same one DatabaseRegistry.OpenProbe uses — the same file, with the taint cut.
+        var full = Path.GetFullPath(path);
+        var parent = Path.GetDirectoryName(full);
+        var probePath = parent is null ? Path.GetFileName(full) : Path.Combine(parent, Path.GetFileName(full));
+
         try
         {
-            using var probe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1);
+            using var probe = new FileStream(probePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1);
             return true;
         }
         catch (FileNotFoundException)

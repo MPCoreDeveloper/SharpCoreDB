@@ -2162,32 +2162,9 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         // ✅ Issue #345: entries can be added to the registry while a flush is writing (the
         // background worker updates data + registry under _writeBatchLock). Loop a bounded
         // number of times so the final registry write is never missing trailing entries.
-        for (var i = 0; i < 4 && _blockRegistry.HasDirtyEntries; i++)
-        {
-            if (flushToDisk)
-            {
-                await _blockRegistry.ForceFlushAsync(cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                await _blockRegistry.FlushAsync(cancellationToken).ConfigureAwait(false);
-            }
-        }
+        await FlushRegistryAsync(cancellationToken, flushToDisk, passes: 4).ConfigureAwait(false);
 
-        if (_freeSpaceManager.IsDirty)
-        {
-            await _freeSpaceManager.FlushAsync(cancellationToken).ConfigureAwait(false);
-        }
-
-        if (_tableDirectoryManager.IsDirty)
-        {
-            _tableDirectoryManager.Flush();
-        }
-
-        if (_walManager.HasPendingEntries)
-        {
-            await _walManager.CheckpointAsync(cancellationToken).ConfigureAwait(false);
-        }
+        await FlushAuxiliaryMetadataAsync(cancellationToken).ConfigureAwait(false);
 
         await FlushPendingWritesAsync(cancellationToken, flushToDisk: false).ConfigureAwait(false);
 
@@ -2223,22 +2200,71 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             // FlushPendingWritesAsync runs with flushToDisk: false, and a concurrent registry flush can clear the
             // dirty flag just before the entry lands). Persist it here, so a flush that returns has left both the
             // data AND the registry naming it on disk — the pin test caught this window under load.
-            if (_blockRegistry.HasDirtyEntries)
-            {
-                if (flushToDisk)
-                {
-                    await _blockRegistry.ForceFlushAsync(cancellationToken).ConfigureAwait(false);
-                }
-                else
-                {
-                    await _blockRegistry.FlushAsync(cancellationToken).ConfigureAwait(false);
-                }
-            }
+            await FlushRegistryIfDirtyAsync(cancellationToken, flushToDisk).ConfigureAwait(false);
         }
 
         if (_writeQueue.Reader.Count == 0 && !_blockRegistry.HasDirtyEntries)
         {
             Volatile.Write(ref _hasPendingWrites, 0);
+        }
+    }
+
+    /// <summary>Flushes the block registry while it holds dirty entries — bounded passes, because a concurrent writer can add entries while a flush runs (issue #345).</summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="flushToDisk">Whether the registry flush must reach the disk (fsync) or only the OS.</param>
+    /// <param name="passes">The upper bound on passes.</param>
+    private async Task FlushRegistryAsync(CancellationToken cancellationToken, bool flushToDisk, int passes)
+    {
+        for (var i = 0; i < passes && _blockRegistry.HasDirtyEntries; i++)
+        {
+            if (flushToDisk)
+            {
+                await _blockRegistry.ForceFlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await _blockRegistry.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>Flushes the block registry once when it holds dirty entries.</summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="flushToDisk">Whether the registry flush must reach the disk (fsync) or only the OS.</param>
+    private async Task FlushRegistryIfDirtyAsync(CancellationToken cancellationToken, bool flushToDisk)
+    {
+        if (!_blockRegistry.HasDirtyEntries)
+        {
+            return;
+        }
+
+        if (flushToDisk)
+        {
+            await _blockRegistry.ForceFlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            await _blockRegistry.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Flushes the free-space map, the table directory and the WAL when any of them holds pending state.</summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    private async Task FlushAuxiliaryMetadataAsync(CancellationToken cancellationToken)
+    {
+        if (_freeSpaceManager.IsDirty)
+        {
+            await _freeSpaceManager.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (_tableDirectoryManager.IsDirty)
+        {
+            _tableDirectoryManager.Flush();
+        }
+
+        if (_walManager.HasPendingEntries)
+        {
+            await _walManager.CheckpointAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 

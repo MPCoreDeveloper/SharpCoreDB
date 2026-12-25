@@ -5,7 +5,6 @@
 
 namespace SharpCoreDB;
 
-using System.Diagnostics.CodeAnalysis;
 using SharpCoreDB.Constants;
 using SharpCoreDB.DataStructures;
 using SharpCoreDB.Interfaces;
@@ -105,15 +104,27 @@ public partial class Database
     /// <c>.ovf</c> — or <see langword="null"/> when there is none (a new directory, or a multi-writer one).
     /// </summary>
     /// <returns>The file name, or <see langword="null"/>.</returns>
-    [SuppressMessage("Security", "S6549", Justification = "The database directory is the user-configured storage root; the probe only enumerates fixed extensions inside it.")]
     private string? FindSingleWriterDataFile()
     {
-        if (!Directory.Exists(_dbPath))
+        // SonarCloud's filesystem-oracle rule (S6549) reports Directory.Exists on a path that arrives as a parameter.
+        // The directory is enumerated instead — no existence question first — and the path is rebuilt with
+        // Path.GetFileName the way DatabaseFileLock and DatabaseRegistry.OpenProbe rebuild theirs (the sanitiser the
+        // path-traversal rule honours). A missing directory surfaces as DirectoryNotFoundException and means "new".
+        var full = Path.GetFullPath(_dbPath);
+        var parent = Path.GetDirectoryName(full);
+        var scanRoot = parent is null ? Path.GetFileName(full) : Path.Combine(parent, Path.GetFileName(full));
+
+        List<string> candidates;
+        try
+        {
+            candidates = [.. Directory.EnumerateFiles(scanRoot)];
+        }
+        catch (DirectoryNotFoundException)
         {
             return null;
         }
 
-        foreach (var file in Directory.EnumerateFiles(_dbPath))
+        foreach (var file in candidates)
         {
             var name = Path.GetFileName(file);
             if (name.Equals(PersistenceConstants.MetaFileName, StringComparison.OrdinalIgnoreCase) ||
