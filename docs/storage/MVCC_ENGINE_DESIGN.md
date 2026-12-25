@@ -434,6 +434,25 @@ LSN is n must not become visible before n−1), which is why it is a separate, m
 | 3 — server (slices 1–4 **done**) | slice 1: the server hosts a multi-writer database — `DatabaseInstanceConfiguration.ConcurrencyMode`, `DatabaseInstance.IsMultiWriter`/`MvccStore`, `ClientSession.MvccTransaction`, `MvccSessionTransactions`, hooks in `DatabaseService`, `PgWireTransaction`, `SessionManager`; the acceptance fixture moved to `MultiWriter` and the `Category=Manual` trait came off. Slice 2: the conflict is a retryable answer (gRPC `Aborted`, SQLSTATE `40001`), R4 in the acceptance file, the pg-wire path pinned. Slice 3: R5 — the #913 kill-9 harness on the multi-writer database. Slice 4: R6 — row locks on the store (`RowLockRegistry`: `FOR UPDATE`/`NOWAIT`/`SKIP LOCKED`, released with the transaction or the session) and advisory locks pinned beside an open write transaction | slice 1: 4 `MvccServerTransactionsTests` + `ConcurrentWriterRequirementTests` R0–R3; slice 2: R4 + 2 `PgWireMvccTransactionsTests`; slice 3: `DurabilityKill9Tests.FullSync_MultiWriter_…` (Manual); slice 4: 4 `PgWireMvccRowLockTests` |
 | 4 — default | opt-in `ConcurrencyMode = MultiWriter` per database, then default for new databases; single-writer stays a mode | write-path gate, format compatibility, docs |
 
+### Phase 4 readiness — what a default flip still needs
+
+The opt-in path is complete and in use by the server (`DatabaseInstanceConfiguration.ConcurrencyMode`); flipping the
+**default** for new databases is held back by feature parity, not by the concurrency core. A multi-writer table
+refuses, with `NotSupportedException` (never silently), the DDL a default database would hit every day:
+
+| Gap | Why it blocks the default |
+|---|---|
+| `AUTOINCREMENT` / `IDENTITY`, a table without an explicit `PRIMARY KEY` (the hidden `_rowid`) | the store's chain key *is* the primary key text; `id INTEGER PRIMARY KEY` is required today |
+| `UNIQUE` constraints and `UNIQUE` / multi-column / vector indexes | only the primary key is an enforced key |
+| `CHECK`, `FOREIGN KEY`, generated columns | not evaluated on the store |
+| `ALTER TABLE` (add/drop/rename column) | the schema is fixed for the life of a table's descriptor; DDL is exclusive |
+| `InsertBatchFromBuffer` | the batch import path writes the record files, not the store |
+| group commit (fsync batching) | each commit pays its own `Flush(true)`; the write-path performance gate has to be measured before a default moves |
+| a format marker for the layout | a database's mode is a config choice today; a default flip needs the layout recorded in the database so an older build refuses instead of reading `mvcc.log` as "no data" |
+
+Until those land, `MultiWriter` stays opt-in per database and `SingleWriter` stays the default — which keeps the
+single-writer engine, its format and its performance exactly as they are.
+
 ## 7. References
 
 - `src/SharpCoreDB/Storage/Mvcc/`: `IMvccStore.cs`, `IMvccTransaction.cs`, `IMvccSnapshot.cs`, `MvccRow.cs`,
