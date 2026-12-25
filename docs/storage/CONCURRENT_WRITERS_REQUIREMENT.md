@@ -86,8 +86,10 @@ including the R1/R2/R4 shapes at the table level (an open writer does not block 
 rows both commit; the conflict is the contested row). Phase 2b-2 slice 2 turns the engine's surface into contracts —
 `IMvccStore`, `IMvccTransaction`, `IMvccSnapshot`, `MvccRow`, `MvccWriteConflictException`, `MvccContext` and the DI
 registration `AddMvccStore` — so a host depends on interfaces and the composition root decides the implementation.
-The store and the table are not wired into `Database`/SQL/the server yet (the rest of phase 2b-2, then phase 3);
-R1–R3 of the acceptance tests stay red until phase 3.
+Phase 2b-2 slice 3 lands the `Database` seam: `DatabaseConfig.ConcurrencyMode = ConcurrencyMode.MultiWriter` puts a
+database's tables on the store (`MvccTableFactory` via the existing `ITableFactory` seam, `MvccTable.ApplySchema` for
+the DDL schema, the store log `<database>/mvcc.log`, schema persisted in the metadata descriptor and rebuilt on reopen);
+`IMultiWriterDatabase` (`ConcurrencyMode`, `MvccStore`) is the engine-side host contract. `tests/SharpCoreDB.Tests/Mvcc/MvccDatabaseTests.cs` — 8 green tests: SQL on the store, reopen, a transaction's write isolated until commit while a reader never waits, two transactions on different rows both commit, the contested row is the conflict, and the refused schemas. **The default is still `SingleWriter` and the server does not use the store yet** (phase 3); R1–R3 of the acceptance tests stay red until phase 3.
 
 The requirement is engine-agnostic. **A new storage/transaction engine is allowed** — a new `IStorageEngine`
 implementation (`StorageEngineType` already sits beside `AppendOnly` and `PageBased`), a new format version (there is a

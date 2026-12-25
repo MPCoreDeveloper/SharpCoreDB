@@ -1,0 +1,203 @@
+// <copyright file="MvccDatabaseTests.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+// </copyright>
+
+using Microsoft.Extensions.DependencyInjection;
+using SharpCoreDB.Interfaces;
+using SharpCoreDB.Storage.Mvcc;
+
+namespace SharpCoreDB.Tests.Mvcc;
+
+/// <summary>
+/// The proof of the multi-writer database seam (phase 2b-2 slice 3 of requirement R-CW,
+/// <c>docs/storage/MVCC_ENGINE_DESIGN.md</c>): a database opened with <see cref="ConcurrencyMode.MultiWriter"/> keeps
+/// its tables as <see cref="MvccTable"/>s on its <see cref="IMvccStore"/>, so ordinary SQL — CREATE TABLE, INSERT,
+/// SELECT, UPDATE, DELETE — runs on the MVCC store and survives a reopen, and a transaction opened on the store
+/// isolates its writes until commit while a reader never waits for it (R2).
+/// </summary>
+public sealed class MvccDatabaseTests : IDisposable
+{
+    private readonly string _dbPath = Path.Combine(Path.GetTempPath(), $"scdb_mvcc_db_{Guid.NewGuid():N}");
+
+    private Database Open(bool isReadOnly = false, ConcurrencyMode mode = ConcurrencyMode.MultiWriter) =>
+        new(
+            new ServiceCollection().AddSharpCoreDB().BuildServiceProvider(),
+            _dbPath,
+            "test_password",
+            isReadOnly: isReadOnly,
+            config: new DatabaseConfig { ConcurrencyMode = mode });
+
+    public void Dispose()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        try
+        {
+            if (Directory.Exists(_dbPath))
+            {
+                Directory.Delete(_dbPath, recursive: true);
+            }
+        }
+        catch (IOException)
+        {
+            // best effort
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // best effort
+        }
+    }
+
+    [Fact]
+    public void SqlRunsOnTheMvccStore_CreateInsertSelectUpdateDelete()
+    {
+        using var db = Open();
+        db.ExecuteSQL("CREATE TABLE items (id INTEGER PRIMARY KEY, v TEXT)");
+        db.ExecuteSQL("INSERT INTO items (id, v) VALUES (1, 'a'), (2, 'b')");
+
+        var rows = db.ExecuteQuery("SELECT id, v FROM items ORDER BY id");
+        Assert.Equal(2, rows.Count);
+        Assert.Equal("a", rows[0]["v"]);
+        Assert.Equal("b", rows[1]["v"]);
+
+        db.ExecuteSQL("UPDATE items SET v = 'z' WHERE id = 2");
+        Assert.Equal("z", Assert.Single(db.ExecuteQuery("SELECT v FROM items WHERE id = 2"))["v"]);
+
+        db.ExecuteSQL("DELETE FROM items WHERE id = 1");
+        Assert.Equal("z", Assert.Single(db.ExecuteQuery("SELECT v FROM items"))["v"]);
+    }
+
+    [Fact]
+    public void AReopenedMultiWriterDatabase_KeepsItsSchemaAndRows()
+    {
+        using (var db = Open())
+        {
+            db.ExecuteSQL("CREATE TABLE items (id INTEGER PRIMARY KEY, v TEXT)");
+            db.ExecuteSQL("INSERT INTO items (id, v) VALUES (1, 'kept')");
+        }
+
+        using var reopened = Open();
+        Assert.Equal("kept", Assert.Single(reopened.ExecuteQuery("SELECT v FROM items"))["v"]);
+
+        // The schema came back too: an INSERT without the column list works again.
+        reopened.ExecuteSQL("INSERT INTO items VALUES (2, 'after-reopen')");
+        Assert.Equal(2, reopened.ExecuteQuery("SELECT v FROM items").Count);
+    }
+
+    [Fact]
+    public void ATransactionOnTheStore_IsolatesItsWrite_UntilCommit_AndTheReaderNeverWaits()
+    {
+        using var db = Open();
+        db.ExecuteSQL("CREATE TABLE jobs (id INTEGER PRIMARY KEY, state TEXT)");
+        db.ExecuteSQL("INSERT INTO jobs (id, state) VALUES (1, 'open')");
+
+        var store = ((IMultiWriterDatabase)db).MvccStore;
+        using var transaction = store.Begin();
+        using (MvccContext.Use(transaction))
+        {
+            db.ExecuteSQL("UPDATE jobs SET state = 'claimed' WHERE id = 1");
+            Assert.Equal("claimed", Assert.Single(db.ExecuteQuery("SELECT state FROM jobs WHERE id = 1"))["state"]);
+        }
+
+        // The writer is still open: its write is not visible and the reader does not wait for it.
+        Assert.Equal("open", Assert.Single(db.ExecuteQuery("SELECT state FROM jobs WHERE id = 1"))["state"]);
+
+        transaction.Commit();
+        Assert.Equal("claimed", Assert.Single(db.ExecuteQuery("SELECT state FROM jobs WHERE id = 1"))["state"]);
+    }
+
+    [Fact]
+    public void TwoTransactionsOnDifferentRows_BothCommit_AndTheSameRowIsTheConflict()
+    {
+        using var db = Open();
+        db.ExecuteSQL("CREATE TABLE jobs (id INTEGER PRIMARY KEY, state TEXT)");
+        db.ExecuteSQL("INSERT INTO jobs (id, state) VALUES (1, 'one'), (2, 'two')");
+
+        var store = ((IMultiWriterDatabase)db).MvccStore;
+        using var first = store.Begin();
+        using var second = store.Begin();
+
+        using (MvccContext.Use(first))
+        {
+            db.ExecuteSQL("UPDATE jobs SET state = 'first' WHERE id = 1");
+        }
+
+        using (MvccContext.Use(second))
+        {
+            db.ExecuteSQL("UPDATE jobs SET state = 'second' WHERE id = 2");
+        }
+
+        first.Commit();
+        second.Commit();
+        Assert.Equal("first", Assert.Single(db.ExecuteQuery("SELECT state FROM jobs WHERE id = 1"))["state"]);
+        Assert.Equal("second", Assert.Single(db.ExecuteQuery("SELECT state FROM jobs WHERE id = 2"))["state"]);
+
+        // The contested row: the second writer is refused the row by name, and nothing waits.
+        using var holder = store.Begin();
+        using (MvccContext.Use(holder))
+        {
+            db.ExecuteSQL("UPDATE jobs SET state = 'holder' WHERE id = 1");
+        }
+
+        using var challenger = store.Begin();
+        using (MvccContext.Use(challenger))
+        {
+            var conflict = Assert.Throws<MvccWriteConflictException>(
+                () => db.ExecuteSQL("UPDATE jobs SET state = 'challenger' WHERE id = 1"));
+            Assert.Equal("jobs", conflict.Table);
+            Assert.Equal("1", conflict.Key);
+        }
+
+        holder.Commit();
+    }
+
+    [Fact]
+    public void AKeylessTable_IsRefused()
+    {
+        using var db = Open();
+        Assert.Throws<NotSupportedException>(() => db.ExecuteSQL("CREATE TABLE notes (body TEXT)"));
+    }
+
+    [Fact]
+    public void ATableWithAUniqueConstraint_IsRefused()
+    {
+        using var db = Open();
+        Assert.Throws<NotSupportedException>(
+            () => db.ExecuteSQL("CREATE TABLE t (id INTEGER PRIMARY KEY, code TEXT UNIQUE)"));
+    }
+
+    [Fact]
+    public void ASingleWriterDatabase_HasNoMvccStore()
+    {
+        using var db = Open(mode: ConcurrencyMode.SingleWriter);
+        var mvcc = Assert.IsAssignableFrom<IMultiWriterDatabase>(db);
+        Assert.Equal(ConcurrencyMode.SingleWriter, mvcc.ConcurrencyMode);
+        Assert.Throws<InvalidOperationException>(() => mvcc.MvccStore);
+
+        // ... and it is still the single-writer engine: SQL works as it always did.
+        db.ExecuteSQL("CREATE TABLE plain (id INTEGER PRIMARY KEY, v TEXT)");
+        db.ExecuteSQL("INSERT INTO plain (id, v) VALUES (1, 'x')");
+        Assert.Equal("x", Assert.Single(db.ExecuteQuery("SELECT v FROM plain"))["v"]);
+    }
+
+    [Fact]
+    public void ASingleFileDatabase_RefusesTheMultiWriterMode()
+    {
+        var services = new ServiceCollection().AddSharpCoreDB().BuildServiceProvider();
+        var provider = new Moq.Mock<SharpCoreDB.Storage.IStorageProvider>().Object;
+        var error = Assert.Throws<NotSupportedException>(() =>
+        {
+            using var db = new Database(
+                services,
+                _dbPath,
+                "test_password",
+                isReadOnly: false,
+                config: new DatabaseConfig { ConcurrencyMode = ConcurrencyMode.MultiWriter },
+                storageProvider: provider);
+        });
+        Assert.Contains("directory layout", error.Message);
+    }
+}

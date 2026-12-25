@@ -140,6 +140,17 @@ public class DatabaseConfig
     public SqlDialectKind SqlDialect { get; init; } = SqlDialectKind.Native;
 
     /// <summary>
+    /// Gets how this database admits writer transactions (requirement R-CW, design in
+    /// <c>docs/storage/MVCC_ENGINE_DESIGN.md</c>). The default, <see cref="SharpCoreDB.ConcurrencyMode.SingleWriter"/>,
+    /// is the existing engine (directory or single-file layout): one writer at a time.
+    /// <see cref="SharpCoreDB.ConcurrencyMode.MultiWriter"/> puts this database's tables on the MVCC row store —
+    /// overlapping transactions, per-row first-committer-wins
+    /// (<see cref="Storage.Mvcc.MvccWriteConflictException"/>), snapshot readers that never wait for a writer — in the
+    /// directory layout only: a single-file database refuses the mode.
+    /// </summary>
+    public ConcurrencyMode ConcurrencyMode { get; init; } = ConcurrencyMode.SingleWriter;
+
+    /// <summary>
     /// Gets the SQLite rowid compatibility mode for keyless tables. Default: <see cref="SqliteRowIdMode.NativeUlid"/>.
     /// The setting is applied when a table is created; tables with an <c>INTEGER PRIMARY KEY</c> are unaffected.
     /// Existing tables keep their recorded schema (a table only has the virtual rowid mapping if its schema holds

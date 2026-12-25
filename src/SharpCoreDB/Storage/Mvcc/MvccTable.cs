@@ -29,6 +29,7 @@ internal sealed class MvccTable : ITable
 
     private readonly IMvccStore _store;
     private readonly Func<Dictionary<string, object>, string?, bool>? _matches;
+    private readonly Table? _evaluator;
     private readonly Dictionary<string, long> _columnUsage = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, object> _metadata = new(StringComparer.Ordinal);
     private readonly List<string> _columns;
@@ -42,20 +43,23 @@ internal sealed class MvccTable : ITable
     private readonly List<List<string>> _uniqueConstraints;
     private long _cachedRowCount = -1;
 
-    /// <summary>Creates a table over <paramref name="store"/>: the schema is fixed at creation (no DDL yet).</summary>
+    /// <summary>Creates a table over <paramref name="store"/>; the schema is applied by <see cref="ApplySchema"/>.</summary>
     /// <param name="store">The row store the table's versions live in.</param>
     /// <param name="name">The table name.</param>
-    /// <param name="columns">The column names, in order.</param>
+    /// <param name="columns">The column names, in order (empty until the DDL path applies the schema).</param>
     /// <param name="columnTypes">The column types, in the same order.</param>
     /// <param name="primaryKeyIndex">The primary key column's index — a multi-writer table needs an explicit key.</param>
-    /// <param name="matches">The engine's WHERE evaluator.</param>
+    /// <param name="matches">The engine's WHERE evaluator, or <see langword="null"/> to use <paramref name="evaluator"/>.</param>
+    /// <param name="evaluator">The engine's schema-and-predicate table (a schema-only <c>Table</c> the factory hands in):
+    /// its <c>MatchesPredicate</c> is this table's WHERE evaluator, so a predicate means the same in both layouts.</param>
     public MvccTable(
         IMvccStore store,
         string name,
         IReadOnlyList<string> columns,
         IReadOnlyList<DataType> columnTypes,
         int primaryKeyIndex,
-        Func<Dictionary<string, object>, string?, bool>? matches = null)
+        Func<Dictionary<string, object>, string?, bool>? matches = null,
+        Table? evaluator = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
@@ -66,7 +70,7 @@ internal sealed class MvccTable : ITable
             throw new ArgumentException("columns and columnTypes must have the same length.", nameof(columnTypes));
         }
 
-        if (primaryKeyIndex < 0 || primaryKeyIndex >= columns.Count)
+        if (columns.Count > 0 && (primaryKeyIndex < 0 || primaryKeyIndex >= columns.Count))
         {
             throw new ArgumentOutOfRangeException(
                 nameof(primaryKeyIndex), "A multi-writer table needs an explicit primary key column.");
@@ -78,6 +82,7 @@ internal sealed class MvccTable : ITable
         _columnTypes = [.. columnTypes];
         PrimaryKeyIndex = primaryKeyIndex;
         _matches = matches;
+        _evaluator = evaluator;
         _isAuto = [.. Enumerable.Repeat(false, columns.Count)];
         _isNotNull = [.. Enumerable.Repeat(false, columns.Count)];
         _defaultValues = [.. Enumerable.Repeat<object?>(null, columns.Count)];
@@ -100,7 +105,10 @@ internal sealed class MvccTable : ITable
     public string DataFile { get; set; } = string.Empty;
 
     /// <inheritdoc />
-    public int PrimaryKeyIndex { get; }
+    public string? CreateSql { get; set; }
+
+    /// <inheritdoc />
+    public int PrimaryKeyIndex { get; private set; }
 
     /// <inheritdoc />
     public bool HasInternalRowId => false;
@@ -134,9 +142,79 @@ internal sealed class MvccTable : ITable
             return true;
         }
 
+        if (_evaluator is not null)
+        {
+            return _evaluator.MatchesPredicate(row, where);
+        }
+
         return _matches is null
             ? throw new NotSupportedException("MvccTable: a WHERE clause needs the engine's predicate evaluator, which was not given to this table.")
             : _matches(row, where);
+    }
+
+    /// <summary>
+    /// Applies the schema the DDL path parsed (<c>CREATE TABLE</c>, and the persisted descriptor on a reopen). A
+    /// multi-writer table needs an explicit primary key — the store's chain key is the key value — and refuses what it
+    /// does not implement yet instead of silently ignoring it.
+    /// </summary>
+    /// <param name="schema">The parsed schema.</param>
+    /// <exception cref="NotSupportedException">The schema needs a feature this table does not implement yet.</exception>
+    public void ApplySchema(TableSchemaDefinition schema)
+    {
+        ArgumentNullException.ThrowIfNull(schema);
+        if (schema.HasInternalRowId || schema.PrimaryKeyIndex < 0 || schema.PrimaryKeyIndex >= schema.Columns.Count)
+        {
+            throw new NotSupportedException(
+                $"MvccTable '{Name}': a multi-writer table needs an explicit PRIMARY KEY — a row is keyed by it. " +
+                "(The hidden _rowid fallback is the single-writer engine's.)");
+        }
+
+        if (schema.IsAuto.Exists(static isAuto => isAuto))
+        {
+            throw new NotSupportedException(
+                $"MvccTable '{Name}': AUTOINCREMENT / IDENTITY arrives with a later phase — give the key explicitly.");
+        }
+
+        if (schema.GeneratedColumnExpressions?.Exists(static expression => expression is not null) == true)
+        {
+            throw new NotSupportedException($"MvccTable '{Name}': generated columns arrive with a later phase.");
+        }
+
+        if (schema.ColumnCheckExpressions.Exists(static expression => expression is not null) ||
+            schema.TableCheckConstraints.Count > 0)
+        {
+            throw new NotSupportedException($"MvccTable '{Name}': CHECK constraints arrive with a later phase.");
+        }
+
+        if (schema.UniqueConstraints.Count > 0 || schema.ForeignKeys.Count > 0)
+        {
+            throw new NotSupportedException(
+                $"MvccTable '{Name}': UNIQUE and FOREIGN KEY constraints arrive with a later phase — only the PRIMARY KEY is enforced.");
+        }
+
+        _columns.Clear();
+        _columns.AddRange(schema.Columns);
+        _columnTypes.Clear();
+        _columnTypes.AddRange(schema.ColumnTypes);
+        PrimaryKeyIndex = schema.PrimaryKeyIndex;
+        _isAuto.Clear();
+        _isAuto.AddRange(schema.IsAuto);
+        _isNotNull.Clear();
+        _isNotNull.AddRange(schema.IsNotNull);
+        _defaultValues.Clear();
+        _defaultValues.AddRange(schema.DefaultValues);
+        _columnCollations.Clear();
+        _columnCollations.AddRange(schema.ColumnCollations);
+        _columnLocaleNames.Clear();
+        _columnLocaleNames.AddRange(schema.ColumnLocaleNames);
+        _evaluator?.ApplySchema(schema);
+        _cachedRowCount = -1;
+    }
+
+    /// <inheritdoc />
+    public void InitializeStorageEngine()
+    {
+        // Nothing to open: a multi-writer table's rows live in the store's already-recovered log.
     }
 
     /// <inheritdoc />

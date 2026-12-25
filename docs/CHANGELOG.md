@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **MVCC phase 2b-2 slice 3: a database can be opened multi-writer — `ConcurrencyMode.MultiWriter` puts its tables on
+  the MVCC store, and ordinary SQL runs on it (requirement R-CW, issue #917).** `ConcurrencyMode` (`SingleWriter` —
+  the default, every existing database — or `MultiWriter`) on `DatabaseConfig`; `IMultiWriterDatabase` (`ConcurrencyMode`,
+  `MvccStore`) is the engine-side host contract and `Database` implements it — the store's log is
+  `<database>/mvcc.log`, created lazily and disposed with the database, and asking a single-writer database for it
+  throws. `CREATE TABLE` keeps its existing factory seam (`ITableFactory`): for a multi-writer database
+  `MvccTableFactory` builds an `MvccTable` instead of a `Table`, and `MvccTable.ApplySchema` fills the schema the DDL
+  parsed — refusing, with `NotSupportedException`, what it does not implement yet (no explicit `PRIMARY KEY`,
+  `AUTOINCREMENT`/`IDENTITY`, generated columns, `CHECK`, `UNIQUE`, `FOREIGN KEY`) instead of ignoring it. The `WHERE`
+  evaluator is still the engine's own (a schema-only `Table`, never initialised for storage, receives the same schema).
+  A multi-writer table persists its schema in the metadata descriptor; on reopen the table is rebuilt from it and the
+  rows come back from the MVCC log. A single-file database refuses the mode. Pinned by `MvccDatabaseTests` — 8 tests:
+  SQL on the store (`CREATE`/`INSERT`/`SELECT`/`UPDATE`/`DELETE`), reopen keeps schema and rows, a transaction opened
+  on the store isolates its write until commit while the reader never waits (R2) and sees the value on commit, two
+  transactions on different rows both commit and the same row is the conflict (`MvccWriteConflictException` naming
+  `jobs.1`), keyless and `UNIQUE` tables refused, a single-writer database has no store and still works as before, a
+  single-file database refuses the mode — 44 MVCC tests in all. Remaining for 2b-2: the shared predicate evaluator,
+  WAL txid/LSN through `GroupCommitWAL`, versioned secondary indexes, the reopen matrix; then phase 3 (server).
 - **MVCC phase 2b-2 slice 2: the engine's MVCC surface is public interfaces, registered through DI (requirement R-CW, issue
   #917).** The engine now publishes contracts instead of handles: `IMvccStore` (`Begin` → `IMvccTransaction`,
   `AcquireSnapshot` → `IMvccSnapshot`, `Purge`, `Checkpoint`, the LSN/version counters), `IMvccTransaction` (`Read`,

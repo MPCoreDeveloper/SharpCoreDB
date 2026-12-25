@@ -31,7 +31,7 @@ using System.Threading;
 /// Purpose: Core initialization, field declarations, Load/Save metadata, Dispose pattern
 /// Dependencies: IStorage, IUserService, tables dictionary, caches
 /// </summary>
-public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserStoreHost
+public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserStoreHost, IMultiWriterDatabase
 {
     // Diagnostics: number of DELETE statements routed through the canonical structured batch path
     // (proves the scanner/batch fast paths are engaged; 0 means everything fell back to regex).
@@ -181,6 +181,15 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         this.config = config ?? DatabaseConfig.Default;
         SharpCoreDB.Services.DialectProfile.EnsureImplemented(this.config.SqlDialect);
         _storageProvider = storageProvider;  // ✅ SCDB Phase 1: Store storage provider
+
+        // Requirement R-CW: the MVCC row store is the directory layout's; a single-file (.scdb) database keeps the
+        // single-writer engine, so the mode is refused here instead of opening a database that could not honour it.
+        if (this.config.ConcurrencyMode == ConcurrencyMode.MultiWriter && storageProvider is not null)
+        {
+            throw new NotSupportedException(
+                "ConcurrencyMode.MultiWriter is available for the directory layout only — a single-file (.scdb) " +
+                "database keeps the single-writer engine.");
+        }
 
         // A read-only open must not touch the file system: it creates neither the directory nor the salt below. That is
         // what makes the mode safe to point at a read-only volume, and what lets a second, reader instance live beside a
@@ -454,6 +463,14 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
                 MetadataJsonOptions.GetTypeInfo<Table>());
             if (table is not null)  // ✅ C# 15: is not null pattern
             {
+                if (ConcurrencyMode == ConcurrencyMode.MultiWriter)
+                {
+                    // A multi-writer database keeps its rows on the MVCC store: rebuild the table from the persisted
+                    // descriptor instead of opening the single-writer record files (there are none to open).
+                    tables[table.Name] = CreateMvccTable(table);
+                    continue;
+                }
+
                 // The table's data file belongs to the directory that was opened, not to the location that was recorded
                 // when the table was created. Metadata stores an absolute path, so a folder that was copied or moved
                 // would otherwise point at the old directory: reading the original's file (or nothing, once it is gone)
@@ -694,6 +711,27 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
             // historical layout, so this is backward compatible.
             FixedWidthInlineValueBytes = t.FixedWidthInlineValueBytes,
         }).ToList();
+
+        // A multi-writer database's tables are MvccTables: the schema travels in the same descriptor shape, so a
+        // reopen rebuilds them (Database.CreateMvccTable) from what the DDL created.
+        tablesList.AddRange(tables.Values.OfType<SharpCoreDB.Storage.Mvcc.MvccTable>().Select(mvcc => new TableMetadataDto
+        {
+            Name = mvcc.Name,
+            Columns = [.. mvcc.Columns],
+            ColumnTypes = [.. mvcc.ColumnTypes],
+            PrimaryKeyIndex = mvcc.PrimaryKeyIndex,
+            HasInternalRowId = mvcc.HasInternalRowId,
+            DataFile = string.Empty,
+            StorageMode = SharpCoreDB.Storage.Hybrid.StorageMode.Columnar,
+            IsAuto = [.. mvcc.IsAuto],
+            IsNotNull = [.. mvcc.IsNotNull],
+            DefaultValues = [.. mvcc.DefaultValues],
+            ColumnCollations = [.. mvcc.ColumnCollations],
+            ColumnLocaleNames = [.. mvcc.ColumnLocaleNames],
+            UniqueConstraints = [.. mvcc.UniqueConstraints],
+            ForeignKeys = [.. mvcc.ForeignKeys],
+            CreateSql = mvcc.CreateSql,
+        }));
         
         var meta = new Dictionary<string, object> { [PersistenceConstants.TablesKey] = tablesList };
         // ✅ 1.9.5: Persist the ULID-spec marker so reopened databases know whether they were created
@@ -1250,6 +1288,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         // This ensures all resources are released properly
         storageEngine?.Dispose();
         groupCommitWal?.Dispose();  // ✅ Dispose GroupCommitWAL if it was created
+        DisposeMvccStore();  // requirement R-CW: the multi-writer store's log, when this database opened one
         pageCache?.Clear(false, null);
         queryCache?.Clear();
         ClearPlanCache();  // ✅ Clear query plan cache on disposal
