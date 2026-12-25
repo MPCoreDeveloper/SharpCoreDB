@@ -56,6 +56,7 @@ internal sealed class TransactionUndoLog : IDisposable
 
     private readonly FileStream _stream;
     private readonly HashSet<long> _capturedPages = [];
+    private readonly MemoryStream _pending = new();
     private int _pageSize;
     private bool _capturing;
     private bool _disposed;
@@ -119,6 +120,7 @@ internal sealed class TransactionUndoLog : IDisposable
         OriginalLength = originalLength;
         _pageSize = pageSize;
         _capturedPages.Clear();
+        _pending.SetLength(0);
 
         _stream.SetLength(0);
         Span<byte> header = stackalloc byte[HeaderLength];
@@ -139,6 +141,7 @@ internal sealed class TransactionUndoLog : IDisposable
     {
         _capturing = false;
         _capturedPages.Clear();
+        _pending.SetLength(0);
         if (_disposed)
         {
             return;
@@ -219,6 +222,8 @@ internal sealed class TransactionUndoLog : IDisposable
                     : before.AsSpan(pageStartInBuffer, existing));
                 _capturedPages.Add(page);
             }
+
+            FlushPendingEntries();   // the entries reach the OS before the caller writes the pages they protect
         }
         finally
         {
@@ -384,7 +389,7 @@ internal sealed class TransactionUndoLog : IDisposable
         }
     }
 
-    /// <summary>Writes one page entry and hands it to the OS before the caller's write lands.</summary>
+    /// <summary>Stages one page entry; <see cref="FlushPendingEntries"/> hands it to the OS before the write lands.</summary>
     /// <param name="pageOffset">The page's file offset.</param>
     /// <param name="before">The page's bytes before the write — possibly shorter than a page at the file's old end.</param>
     private void AppendEntry(long pageOffset, ReadOnlySpan<byte> before)
@@ -392,15 +397,31 @@ internal sealed class TransactionUndoLog : IDisposable
         Span<byte> header = stackalloc byte[EntryHeaderLength];
         BinaryPrimitives.WriteInt64LittleEndian(header, pageOffset);
         BinaryPrimitives.WriteInt32LittleEndian(header[8..], before.Length);
-        _stream.Write(header);
+        _pending.Write(header);
         if (!before.IsEmpty)
         {
-            _stream.Write(before);
+            _pending.Write(before);
         }
 
         Span<byte> footer = stackalloc byte[EntryFooterLength];
         BinaryPrimitives.WriteUInt32LittleEndian(footer, EntryChecksum(pageOffset, before));
-        _stream.Write(footer);
+        _pending.Write(footer);
+    }
+
+    /// <summary>
+    /// Writes the entries one <see cref="CaptureRange"/> call staged in one go and hands them to the OS before the
+    /// caller's write lands. One write and one flush per range instead of three writes and a flush per page — the
+    /// sixteen pages a one-row transaction moves cost two syscalls rather than sixty-four.
+    /// </summary>
+    private void FlushPendingEntries()
+    {
+        if (_pending.Length == 0)
+        {
+            return;
+        }
+
+        _stream.Write(_pending.GetBuffer(), 0, (int)_pending.Length);
+        _pending.SetLength(0);
         _stream.Flush();   // into the OS page cache: a kill keeps it, the write it protects has not happened yet
     }
 
