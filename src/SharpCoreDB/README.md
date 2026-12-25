@@ -24,7 +24,7 @@ If you mainly need unencrypted SQLite on a single process, SQLite remains the sm
 ## Quick start
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.18
+dotnet add package SharpCoreDB --version 2.3.19
 ```
 
 ```csharp
@@ -101,18 +101,15 @@ Each package has its own `README.md` and `NuGet.README.md` under `src/`.
 
 ## Current release
 
-**v2.3.18 (2026-12-25)** — the .NET 11 / C# 15 line on `master`.
+**v2.3.19 (2026-12-25)** — the .NET 11 / C# 15 line on `master`.
 
-The **concurrent-writers** release (requirement R-CW, issue #917) plus a PostgreSQL-wire feature pass:
+A patch on top of the concurrent-writers release:
 
-- **Multi-writer databases** — `ConcurrencyMode.MultiWriter` puts a database's tables on an MVCC store: commit-LSN snapshots, append-only row versions with per-row first-committer-wins conflicts, a crash-safe log that is its own WAL, durable `DROP TABLE`, secondary indexes, one shared `WHERE` evaluator for both layouts, and the server hosting that layout (a session's transaction is its own handle on the store, a write conflict answers retryable `40001`).
-- **Row locks over the wire** — `SELECT … FOR UPDATE [NOWAIT | SKIP LOCKED]` locks rows, not the database; a write statement's `IN (SELECT … FOR UPDATE SKIP LOCKED)` (literal or bound `LIMIT $n`) and a `WITH` CTE body carrying the clause claim the rows they chose, so queue workers skip each other's rows instead of colliding.
-- **PostgreSQL wire** — advisory locks (`pg_advisory_xact_lock`/`pg_advisory_lock`, the shared variants, `pg_advisory_unlock_all()`, `hashtext`/`hashtextextended` keys), `LISTEN`/`NOTIFY` with transactional delivery, row-level security through `CREATE POLICY`/`DROP POLICY`, a `NoticeResponse` when a row-locking clause is dropped, and the kill -9 durability suite (#912–#916, #920). A closed connection now gives its session back, and a tenant at its session quota is refused with `53300` (#925).
-- **EF Core** — `DateTime` UTC instants, `DateTimeOffset`, `DateOnly`, `TimeOnly` and `TimeSpan` round-trip, plain and nullable (#922, #924); two live `DbContext`s on one file share the process-wide engine pool (#918).
-- **Queue-safe writes** — a `WITH … UPDATE … RETURNING` answers its rows instead of breaking the connection, and `SELECT CHANGES()` / `ExecuteNonQuery()` report the connection's own last statement on any thread (#923).
-- **Single-file storage** — `DROP TABLE` takes the table's blocks with it, so a table created again under the same name starts empty (#919).
+- **Multi-writer from the ADO.NET provider** — `ConcurrencyMode` is a connection-string option (`SingleWriter` default, `MultiWriter`), carried into `DatabaseConfig`; the connection pools key it, so a single-writer and a multi-writer handle of one path never share an instance. A `.scdb` path opened as `MultiWriter` is refused with `NotSupportedException` (issue #917).
+- **A multi-writer database records its layout** — `mvcc.layout` is written beside the store, and a single-writer open of a multi-writer directory is refused with an `InvalidOperationException` naming `ConcurrencyMode.MultiWriter` instead of reporting an empty database (requirement R-CW, phase 4 readiness).
+- **Single-file flush race** — a write queued while a flush is in its tail is persisted by that flush: the pending flag is raised after the enqueue, and a flush clears it only when the queue is empty and the registry holds nothing dirty, re-draining anything that arrived meanwhile. Pinned in a fixed order by `SingleFileWriteQueueFlushTests` (issue #921).
 
-See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) for the full record and [`ROADMAP.md`](ROADMAP.md) for direction. The previous release, **v2.3.17 (2026-12-24)**, was the schema and metadata contract (issue #874) with the PostgreSQL-wire catalog pass and the single-file durability fixes.
+See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) for the full record and [`ROADMAP.md`](ROADMAP.md) for direction. The previous release, **v2.3.18 (2026-12-25)**, was the concurrent-writers release (requirement R-CW, issue #917) with the PostgreSQL-wire feature pass, temporal and queue fixes.
 
 The v2.0 line remains parked on the `release/v2.0` branch for net10.0 consumers.
 

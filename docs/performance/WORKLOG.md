@@ -8158,3 +8158,46 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   integration 999, Provider.Sync 137, Analytics 393, CQRS 99, EventSourcing 90, Functional 98, Functional.Dapper 3,
   Functional.EntityFrameworkCore 3, HybridSearch 20, Projections 44, Search 272 — **12 800 tests, 0 failed**).
 - Commit: release commit on `master`, pushed to `origin/master`.
+
+
+### 2026-12-25 — release 2.3.19: multi-writer through the ADO.NET provider, the layout marker, the #921 flush race pinned in a fixed order
+
+- Release content: everything in `docs/CHANGELOG.md` › `[2.3.19]` — `ConcurrencyMode` as an ADO.NET connection-string
+  option (builder parsing, `DatabaseConfig`, both connection pools keyed by the mode, a `.scdb` path refused with
+  `NotSupportedException`; #917, `MultiWriterProviderTests` 4), the `mvcc.layout` marker and the single-writer refusal
+  of a multi-writer directory (`MvccDatabaseTests` 3 new cases), and the single-file flush race (#921).
+- #921, the last open issue: the flush-tail window is now pinned in a fixed order instead of by hoping for the race.
+  `SingleFileStorageProvider` gains an internal `FlushTailForTesting` seam (precedent `SetUlidSpecForTesting`), awaited
+  after the write queue is drained and before the pending flag is decided;
+  `SingleFileWriteQueueFlushTests.AWriteQueuedWhileAFlushIsInItsTail_IsPersistedByThatFlush` queues a write in that
+  window and asserts that the flush which returns persisted it (the file's own registry names the block, and a reopened
+  provider reads it). Proved red: with only the two behavioural hunks of `5c79b40d` reverted (flag raised before the
+  enqueue, unconditional flag clear) the test fails 4/4 runs on exactly that assertion; restored, it passes 3/3 and
+  the racing guard next to it (`FlushesRacingConcurrentWrites_LeaveNoQueuedWriteBehind`) stays green.
+- Reporter's case: the CI `Coverage (net11.0)` job — green on `3b141ac6` (run 51821578483) and on `df7c8cf1` (run
+  51822057163), the first green coverage runs after the fix.
+- Version metadata: the 28 packable `src/*` projects move 2.3.18 → 2.3.19 with the 2.3.19 `PackageReleaseNotes`;
+  `Directory.Packages.props` `<SharpCoreDBVersion>` 2.3.18 → 2.3.19; the core package's
+  `PackageValidationBaselineVersion` advances 2.3.17 → 2.3.18 (the published baseline). `docs/CHANGELOG.md` gains
+  `## [2.3.19] - 2026-12-25` directly under `[Unreleased]`.
+- Front-door docs: `README.md`, `NuGet.README.md`, `src/SharpCoreDB/README.md` and `src/SharpCoreDB/NuGet.README.md`
+  carry the v2.3.19 current-release block; `ROADMAP.md` (Last updated 2.3.19 · 2026-12-25, a new v2.3.19 section above
+  the 2.3.18 one); `docs/PROJECT_STATUS.md` (version, the 2.3.19 current-release paragraph, 2.3.18 as the previous
+  release, 0 open issues); `docs/FEATURE_MATRIX.md` (header, the measured 10 000 core tests / 12 809 in 15 projects,
+  the 2.3.19 paragraph); `docs/INDEX.md` (status line and the `[2.3.19]` + `[2.3.18]` changelog pointers); the
+  package READMEs and NuGet READMEs (stamps, install snippets, the "inherits the core 2.3.19 engine changes" bullets,
+  with the 2.3.18 provider content kept as history on the EF Core and Provider.Sync pages) and the server NuGet page
+  (a 2.3.19 bullet above the restored 2.3.18 and 2.3.17 ones).
+- Verified on the release tree: `dotnet build SharpCoreDB.CI.slnf -c Release` 0 errors; core suite 10 000 / 0 failed /
+  1 skipped (the documented `UniqueConstraintTests` single-file UNIQUE skip); documentation consistency 9/9 inside the
+  core suite. One intermediate core run failed `AnsiPhase4iTests.SchemasAndQualifiedTables_SurviveReopen(singleFile:
+  True)` with `DatabaseInUseException` on a freshly created `%TEMP%` `.lock` — the documented environmental lock-file
+  flake (WORKLOG 2026-12-17); the class passes 10/10 in isolation (4.9 s) and the rerun is green.
+- Side note: the second worktree `SharpCoreDB-provider` (branch `feat/provider-concurrency-mode`, commit `3b141ac6`)
+  came from the SCDMS chat session (owner: "ja doe dat" at 18:07), which pushed its provider work straight to
+  `origin/master`; `df7c8cf1` was rebased on top of it and both are part of this release.
+- Sonar gate read before the release: `master` was `ERROR` on `new_security_rating = 3` with 3 open `VULNERABILITY`
+  findings, all `S6549` (filesystem oracle) on the `File.Exists` probes of `Database.EnsureConcurrencyLayout` (the
+  layout marker and the store's log, lines 56 and 64, from `df7c8cf1`). Fixed at the sink: `DatabaseFileLock.LockFileExists`
+  (the reviewed open probe, now `internal` and parameterised on the path) is called from the layout check instead, so
+  there is one probe in the repository and no `File.Exists` on a path derived from the caller's database path.

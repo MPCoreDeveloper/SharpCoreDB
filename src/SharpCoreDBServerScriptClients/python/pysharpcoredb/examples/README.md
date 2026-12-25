@@ -14,9 +14,9 @@ Examples for the Python SharpCoreDB client.
 - Connection pooling usage
 - Latency and error handling checks
 
-## Changes in v2.3.18
+## Changes in v2.3.19
 
-- Example docs aligned with the `v2.3.18` release line
+- Example docs aligned with the `v2.3.19` release line
 - Notes updated for the current in-progress Python transport parity status
 
 ## Run examples

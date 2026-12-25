@@ -2,15 +2,15 @@
 
 Entity Framework Core 10 provider for `SharpCoreDB`.
 
-**Version:** `v2.3.18`
+**Version:** `v2.3.19`
 **Target framework:** `.NET 11`
 **Status:** Production-ready provider package
 
-## Patch updates in v2.3.18
+## Patch updates in v2.3.19
 
 -  **Culture-invariant SQL literals**: `FormatSqlValue` writes `IFormattable` values with `CultureInfo.InvariantCulture`, so a machine with a decimal comma sends `2.5` instead of `2,5` in the VALUES tuple of an INSERT. `SqlValueFormattingTests` pins the contract for both formatter copies.
 -  **A generated (computed) column stays out of the statements SaveChanges writes** - the database computes it, as SQLite does, and a statement that assigns one is refused.
--  Aligned package metadata and version references to the synchronized 2.3.18 release line.
+-  Aligned package metadata and version references to the synchronized 2.3.19 release line.
 
 ## What this package covers
 
@@ -25,7 +25,7 @@ Entity Framework Core 10 provider for `SharpCoreDB`.
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.18
+dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.19
 ```
 
 ## DateTime Handling (Reliable Pattern)

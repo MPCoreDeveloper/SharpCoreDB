@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.19] - 2026-12-25
+
 ### Added
 
 - **The ADO.NET provider can open a multi-writer database (requirement R-CW, issue #917).** `ConcurrencyMode` was
@@ -43,10 +45,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (and `ForceFlushAsync()`) early-returned on "nothing pending", the registry was never persisted with the new block
   offset, and a reopen read the previous block. The flag is now raised after the enqueue, and `FlushInternalAsync` only
   clears it when the queue is empty and the registry holds nothing dirty, re-draining (bounded) anything that arrived
-  while it ran. The hazard is pinned by `SingleFileWriteQueueFlushTests` (four writers and a flusher racing, then one
-  flush and a reopen that must read every writer's last value) — a regression guard: the race window itself is too
-  narrow to reproduce deterministically, so the original CI flake stays tracked on the issue until a red coverage run
-  pins it.
+  while it ran. Pinned in a fixed order by
+  `SingleFileWriteQueueFlushTests.AWriteQueuedWhileAFlushIsInItsTail_IsPersistedByThatFlush` — an internal
+  `FlushTailForTesting` seam suspends the flush after its queue is drained and before the pending flag is decided, a
+  write is queued there, and the flush that returns must have persisted it (the file's registry names the block and a
+  reopened provider reads it). The test is red on the pre-fix logic (4/4 runs, on exactly that assertion) and green with
+  the fix (3/3); the racing guard
+  `SingleFileWriteQueueFlushTests.FlushesRacingConcurrentWrites_LeaveNoQueuedWriteBehind` (four writers and a flusher,
+  then one flush and a reopen that must read every writer's last value) stays beside it. The CI `Coverage (net11.0)`
+  job — the reporter's case — has been green on the commits that carry the fix.
 
 ## [2.3.18] - 2026-12-25
 

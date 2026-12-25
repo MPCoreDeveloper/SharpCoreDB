@@ -2,15 +2,14 @@
 
 Dotmim.Sync provider package for `SharpCoreDB`.
 
-**Version:** `v2.3.18`
+**Version:** `v2.3.19`
 **Package:** `SharpCoreDB.Provider.Sync`
 
-## Patch updates in v2.3.18
+## Patch updates in v2.3.19
 
--  **Dotmim.Sync change tracking records changes again** - every insert, update or delete on a tracked table failed.
--  **A Sync database name given as a Windows path is read on Linux and macOS.**
--  Inherits the core 2.3.18 engine changes: multi-writer databases, the PostgreSQL-wire feature set and the temporal, queue and EF Core fixes.
--  Aligned package metadata and version references to the synchronized 2.3.18 release line.
+-  **No Dotmim.Sync provider change in 2.3.19** - the provider fixes that shipped in 2.3.18 (change tracking records changes again; a Sync database name given as a Windows path is read on Linux and macOS) stand.
+-  Inherits the core 2.3.19 engine changes: `ConcurrencyMode` as an ADO.NET connection-string option (a single-writer and a multi-writer handle of one path never share a pool instance), a multi-writer database's layout marker (a single-writer open of one is refused with the mode named), and the single-file flush race fix (#921).
+-  Aligned package metadata and version references to the synchronized 2.3.19 release line.
 
 ## Features
 
@@ -18,16 +17,16 @@ Dotmim.Sync provider package for `SharpCoreDB`.
 - Sync metadata/schema support for SharpCoreDB
 - Builder/adaptor abstractions for sync pipelines
 
-## Changes in v2.3.18
+## Changes in v2.3.19
 
-- Package/docs synchronized to `v2.3.18`
+- Package/docs synchronized to `v2.3.19`
 - Documentation aligned with current provider components
 - Guidance updated for modern sync and local-first scenarios
 
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Provider.Sync --version 2.3.18
+dotnet add package SharpCoreDB.Provider.Sync --version 2.3.19
 ```
 
 ## Documentation

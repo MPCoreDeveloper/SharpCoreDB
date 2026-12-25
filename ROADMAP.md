@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**Last updated: 2.3.18 · 2026-12-25 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
+**Last updated: 2.3.19 · 2026-12-25 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
 
 </div>
 
@@ -210,6 +210,30 @@ databases and the per-tenant databases a tenant gets provisioned with.
 - ✅ **2.3.5 (2026-12-05)** — the **#563** fix: an abandoned session no longer leaves the storage transaction
   open — every session-removal path rolls it back, and a reaper now runs the expiry sweep that nothing
   scheduled before.
+
+### v2.3.19 — multi-writer through the ADO.NET provider, the layout marker, the single-file flush race (2026-12-25)
+
+**A patch on the concurrent-writers release.** `ConcurrencyMode` is now an ADO.NET connection-string option
+(`SingleWriter` default, `MultiWriter`; an unknown value throws) that `SharpCoreDBConnection` passes into
+`DatabaseConfig` and that both connection pools key on, so a single-writer and a multi-writer handle of one path never
+share an instance; a `.scdb` path opened as `MultiWriter` is refused by the factory with `NotSupportedException`
+instead of silently returning a single-writer database (#917).
+
+**The multi-writer layout is recorded.** `Database.EnsureConcurrencyLayout` writes `mvcc.layout` into a multi-writer
+database's directory, and a single-writer open of a directory that carries that marker (or the store's `mvcc.log`, for
+a directory from before the marker) is refused with an `InvalidOperationException` naming
+`ConcurrencyMode.MultiWriter` — instead of loading the table descriptors, finding no record files and reporting an
+empty database (requirement R-CW, phase 4 readiness).
+
+**The single-file flush race (#921).** A flush that ran between `WriteBlockAsync` raising the pending flag and queueing
+the write cleared the flag on an empty queue, so the write that landed right after it sat in the queue with the flag
+down: the following `FlushAsync()` early-returned, the registry snapshot kept the previous block offset, and a reopen
+read the previous block (an `UPDATE t SET tag = ''` coming back as the old `'c3'`). The flag is raised after the
+enqueue, and a flush clears it only when the queue is empty and the registry holds nothing dirty, re-draining anything
+that arrived meanwhile. Pinned in a fixed order by
+`SingleFileWriteQueueFlushTests.AWriteQueuedWhileAFlushIsInItsTail_IsPersistedByThatFlush` (red on the pre-fix logic,
+green with the fix).
+Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.19]`.
 
 ### v2.3.18 — concurrent writers (R-CW, #917), PostgreSQL-wire feature pass, temporal and queue fixes (2026-12-25)
 
@@ -488,9 +512,9 @@ chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule
   `ShardRoundTripTests`, `ShardLexicalTests`, `ShardGraphTests` and `ShardProbeTests`; VectorSearch suite 372/0.
   Not included (separate follow-ups): catalog/GC, tenant-scope prefixing beyond the store root, remote stores.
 
-### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.18)
+### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.19)
 >> **Branch model:** **`master` is the net11.0 / C# 15 line** (promoted 2026-10-10 —
->> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.18**. The v2.0 stable packages stay on
+>> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.19**. The v2.0 stable packages stay on
 >> **net10.0 / C# 14**, parked on `release/v2.0` and built by `ci-net10.yml`.
 
 - ✅ Runtime Async enabled on **every** net11.0 project (one definition in `Directory.Build.targets`)

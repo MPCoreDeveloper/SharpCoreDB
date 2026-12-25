@@ -1,16 +1,15 @@
-# SharpCoreDB.Provider.Sync 2.3.18
+# SharpCoreDB.Provider.Sync 2.3.19
 
-> Current package version **2.3.18**; the release notes below describe the version they name.
+> Current package version **2.3.19**; the release notes below describe the version they name.
 **Dotmim.Sync Provider for SharpCoreDB**
 
 Bidirectional synchronization with SQL Server, PostgreSQL, MySQL, and SQLite - Phase 10.1 complete with enterprise conflict resolution.
 
-## Patch updates in v2.3.18
+## Patch updates in v2.3.19
 
--  **Dotmim.Sync change tracking records changes again** - every insert, update or delete on a tracked table failed.
--  **A Sync database name given as a Windows path is read on Linux and macOS.**
--  Inherits the core 2.3.18 engine changes: multi-writer databases, the PostgreSQL-wire feature set and the temporal, queue and EF Core fixes.
--  Aligned package metadata and version references to the synchronized 2.3.18 release line.
+-  **No Dotmim.Sync provider change in 2.3.19** - the provider fixes that shipped in 2.3.18 (change tracking records changes again; a Sync database name given as a Windows path is read on Linux and macOS) stand.
+-  Inherits the core 2.3.19 engine changes: `ConcurrencyMode` as an ADO.NET connection-string option (a single-writer and a multi-writer handle of one path never share a pool instance), a multi-writer database's layout marker (a single-writer open of one is refused with the mode named), and the single-file flush race fix (#921).
+-  Aligned package metadata and version references to the synchronized 2.3.19 release line.
 
 ## Features
 
@@ -68,12 +67,12 @@ Console.WriteLine($"Synced {result.TotalChangesDownloaded} changes from cloud");
 ##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.Provider.Sync --version 2.3.18
+dotnet add package SharpCoreDB.Provider.Sync --version 2.3.19
 ```
 
-**Requires:** SharpCoreDB v2.3.18+, Dotmim.Sync.Core v1.3.0+
+**Requires:** SharpCoreDB v2.3.19+, Dotmim.Sync.Core v1.3.0+
 
 ---
 
-**Version:** 2.3.18 | **Status:**  Production Ready | **Phase:** 10.1 Complete
+**Version:** 2.3.19 | **Status:**  Production Ready | **Phase:** 10.1 Complete
 

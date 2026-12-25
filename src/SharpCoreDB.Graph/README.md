@@ -2,13 +2,13 @@
 
 Graph traversal and pathfinding extension for `SharpCoreDB`.
 
-**Version:** `v2.3.18`
+**Version:** `v2.3.19`
 **Package:** `SharpCoreDB.Graph`
 
-## Patch updates in v2.3.18
+## Patch updates in v2.3.19
 
--  **Aligned package metadata and version references to the synchronized 2.3.18 release line.**
--  Inherits the core 2.3.18 engine changes: multi-writer databases (requirement R-CW: MVCC with commit-LSN snapshots, ConcurrencyMode.MultiWriter, row locks FOR UPDATE / SKIP LOCKED), the PostgreSQL-wire feature set (advisory locks including the shared forms and pg_advisory_unlock_all(), LISTEN/NOTIFY, CREATE POLICY row-level security) and the temporal, queue and EF Core fixes.
+-  **Aligned package metadata and version references to the synchronized 2.3.19 release line.**
+-  Inherits the core 2.3.19 engine changes: `ConcurrencyMode` as an ADO.NET connection-string option (a single-writer and a multi-writer handle of one path never share a pool instance), a multi-writer database's layout marker (a single-writer open of one is refused with the mode named), and the single-file flush race fix (#921).
 -  No public API removed and no breaking change from 2.3.16.
 
 ## Features
@@ -18,17 +18,17 @@ Graph traversal and pathfinding extension for `SharpCoreDB`.
 - Traversal strategy optimization and metrics components
 - Hybrid graph/vector optimization integration points
 
-## Changes in v2.3.18
+## Changes in v2.3.19
 
-- Package release aligned to `v2.3.18`
+- Package release aligned to `v2.3.19`
 - Documentation updated to current graph package scope
-- Inherits the v2.3.18 engine improvements
+- Inherits the v2.3.19 engine improvements
 - Companion package `SharpCoreDB.Graph.Advanced` added for analytics + GraphRAG workflows
 
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Graph --version 2.3.18
+dotnet add package SharpCoreDB.Graph --version 2.3.19
 ```
 
 ## Documentation
