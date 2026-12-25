@@ -188,6 +188,45 @@ public sealed class PgWireMvccRowLockTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SkipLockedInsideASubquery_WithABoundLimit_SkipsTheRowsTheOtherSessionHolds()
+    {
+        // Issue #917, the reporter's third pass: the same one-statement claim, with the batch size bound as a
+        // parameter (`LIMIT $1` — the form most clients send). The lift skipped any subquery with a placeholder, so
+        // the second worker collided with the first one's write (40001) instead of taking rows 3 and 4.
+        await _fixture.ExecuteSetupSqlAsync($"INSERT INTO {Table} VALUES (3, 'open')");
+        await _fixture.ExecuteSetupSqlAsync($"INSERT INTO {Table} VALUES (4, 'open')");
+
+        await using var workerOne = await OpenAsync();
+        await using var workerTwo = await OpenAsync();
+        await ExecAsync(workerOne, "BEGIN");
+        await ExecAsync(workerTwo, "BEGIN");
+
+        async Task<List<long>> ClaimAsync(NpgsqlConnection connection, int batch)
+        {
+            List<long> ids = [];
+            await using var command = new NpgsqlCommand(
+                $"UPDATE {Table} SET state = 'claimed' WHERE id IN " +
+                $"(SELECT id FROM {Table} WHERE state = 'open' ORDER BY id LIMIT @n FOR UPDATE SKIP LOCKED) RETURNING id",
+                connection);
+            command.Parameters.Add(new NpgsqlParameter("n", batch));
+            await using var reader = await command.ExecuteReaderAsync(Token);
+            while (await reader.ReadAsync(Token))
+            {
+                ids.Add(Convert.ToInt64(reader.GetValue(0), System.Globalization.CultureInfo.InvariantCulture));
+            }
+
+            return ids;
+        }
+
+        Assert.Equal(new long[] { 1, 2 }, await ClaimAsync(workerOne, 2));
+        Assert.Equal(new long[] { 3, 4 }, await ClaimAsync(workerTwo, 2));
+        Assert.Empty(await ClaimAsync(workerOne, 2));
+
+        await ExecAsync(workerOne, "ROLLBACK");
+        await ExecAsync(workerTwo, "ROLLBACK");
+    }
+
+    [Fact]
     public async Task ForUpdateNowait_OnARowAnotherSessionHolds_Answers55P03()
     {
         await using var holder = await OpenAsync();

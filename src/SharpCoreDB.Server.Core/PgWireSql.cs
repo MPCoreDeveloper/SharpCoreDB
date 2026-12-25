@@ -389,6 +389,17 @@ internal static class PgWireSql
     }
 
     /// <summary>
+    /// The character offsets of a statement's <c>?</c> placeholders, in the order the engine binds them — each one's key
+    /// in the portal's parameter dictionary is its index here, as text ('0', '1' …) (issue #917): the endpoint hands a
+    /// statement to the engine with its <c>$n</c> markers translated to <c>?</c>, so a subquery it runs on its own
+    /// takes the parameters of just its own placeholders.
+    /// </summary>
+    /// <param name="sql">The statement.</param>
+    /// <returns>The offsets of the placeholders, in text order.</returns>
+    public static List<int> PlaceholderOffsets(string sql)
+        => [.. Significant(sql).Where(t => t.Kind == PgTokenKind.Symbol && sql[t.Start] == '?').Select(t => t.Start)];
+
+    /// <summary>
     /// Reads the count after <c>LIMIT</c> / <c>OFFSET</c>: a number, <c>ALL</c> for a limit, a <c>?</c> placeholder, or
     /// a <c>CAST(? AS bigint)</c> around one.
     /// </summary>
@@ -566,9 +577,50 @@ internal static class PgWireSql
         }
 
         var tokens = Significant(sql);
-        return tokens.Count > 0
-            && Array.Exists(RowWriteWords, word => tokens[0].Is(sql, word))
-            && TopLevelWord(sql, tokens, "RETURNING") is not null;
+        if (tokens.Count == 0 || TopLevelWord(sql, tokens, "RETURNING") is null)
+        {
+            return false;
+        }
+
+        // Issue #917: a WITH that writes returns its rows like any other write —
+        // `WITH due AS (…) UPDATE jobs … RETURNING jobs.id`. Only a statement *starting* with INSERT/UPDATE/DELETE
+        // counted, so Describe answered NoData for the CTE form and Execute then sent DataRows: Npgsql aborted the
+        // connection ("Received unexpected backend message DataRow") after the write had already committed.
+        return Array.Exists(RowWriteWords, word => tokens[0].Is(sql, word)) || MainWriteWordIndex(sql, tokens) > 0;
+    }
+
+    /// <summary>
+    /// The index of the INSERT, UPDATE, DELETE or MERGE a <c>WITH</c> clause introduces — the statement's own command,
+    /// at the top level, not a CTE body one parentheses deeper (issue #917). A <c>WITH … UPDATE … RETURNING</c> is
+    /// described from the columns after its own keyword, which is where this points.
+    /// </summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="tokens">Its significant tokens.</param>
+    /// <returns>The token index of that keyword, or -1 when the statement is not a <c>WITH</c> that writes.</returns>
+    public static int MainWriteWordIndex(string sql, List<PgToken> tokens)
+    {
+        if (tokens.Count == 0 || !tokens[0].Is(sql, "WITH"))
+        {
+            return -1;
+        }
+
+        var depth = 0;
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var token = tokens[i];
+            if (token.Kind == PgTokenKind.Symbol)
+            {
+                depth += Depth(sql, token);
+                continue;
+            }
+
+            if (depth == 0 && Array.Exists(DataModifyingWords, word => token.Is(sql, word)))
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     /// <summary>Where the statement an EXPLAIN explains starts, after <c>EXPLAIN</c> and its options.</summary>

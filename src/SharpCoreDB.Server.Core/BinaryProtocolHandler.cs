@@ -999,6 +999,12 @@ public sealed class BinaryProtocolHandler(
         detachLimit && limit >= 0 ? limit + offset : -1;
 
     /// <summary>
+    /// A statement to run and the parameters that go with it: a lifted <c>SKIP LOCKED</c> subquery takes the
+    /// parameters of its own placeholders out of the statement, so the outer one's are renumbered (issue #917).
+    /// </summary>
+    private readonly record struct LiftedStatement(string Sql, Dictionary<string, object?>? Parameters);
+
+    /// <summary>
     /// Lifts a write statement's <c>IN (SELECT … FOR UPDATE SKIP LOCKED)</c> out of the statement and names the rows
     /// it chose (issue #917, the reporter's follow-up 2). PostgreSQL runs that subquery with the row locks, so the rows
     /// another session holds are skipped and the statement takes the next free ones; the engine's subquery does not
@@ -1016,30 +1022,61 @@ public sealed class BinaryProtocolHandler(
     /// <param name="database">The database.</param>
     /// <param name="clientSql">The statement as the client wrote it — the locking clause is still in it here.</param>
     /// <param name="rewrittenSql">The statement the engine would run: what this answers when nothing is lifted.</param>
+    /// <param name="parameters">The portal's bound parameters, keyed by the placeholder's index as text, or <see langword="null"/> for a simple query.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>The statement to run: the engine's form of it, lifted when the shape allowed it.</returns>
-    private string LiftSkipLockedSubquery(
+    /// <returns>The statement to run — the engine's form of it, lifted when the shape allowed it — and the parameters that go with it.</returns>
+    private LiftedStatement LiftSkipLockedSubquery(
         ClientSession session,
         PgWireTransaction transaction,
         SharpCoreDB.Interfaces.IDatabase database,
         string clientSql,
         string rewrittenSql,
+        Dictionary<string, object?>? parameters,
         CancellationToken cancellationToken)
     {
         if (!session.DatabaseInstance.IsMultiWriter || !TryFindSkipLockedSubquery(clientSql, out var inStart, out var open, out var close))
         {
-            return rewrittenSql;
+            return new LiftedStatement(rewrittenSql, parameters);
         }
 
+        // Issue #917, the reporter's third pass: the subquery's LIMIT is usually a parameter (`LIMIT $1`), and that
+        // form was left alone so the workers collided (40001). The subquery is run here with its *own* parameters —
+        // the placeholders inside it keep their text order, so they are '0'..'k-1' of its own statement — and the ones
+        // the outer statement keeps are renumbered to follow.
         var inner = clientSql[(open + 1)..close];
-        if (inner.Contains('?', StringComparison.Ordinal))
+        var placeholders = PgWireSql.PlaceholderOffsets(clientSql);
+        List<int> innerOrdinals = [];
+        for (var i = 0; i < placeholders.Count; i++)
         {
-            return rewrittenSql;   // the placeholders of the outer statement would shift
+            if (placeholders[i] > open && placeholders[i] < close)
+            {
+                innerOrdinals.Add(i);
+            }
+        }
+
+        if (innerOrdinals.Count > 0 && parameters is null)
+        {
+            return new LiftedStatement(rewrittenSql, parameters);   // nothing bound to resolve them with
+        }
+
+        Dictionary<string, object?>? innerParameters = null;
+        if (innerOrdinals.Count > 0)
+        {
+            innerParameters = [];
+            for (var k = 0; k < innerOrdinals.Count; k++)
+            {
+                if (!parameters!.TryGetValue(innerOrdinals[k].ToString(CultureInfo.InvariantCulture), out var bound))
+                {
+                    return new LiftedStatement(rewrittenSql, parameters);   // a placeholder with no parameter: leave it
+                }
+
+                innerParameters[k.ToString(CultureInfo.InvariantCulture)] = bound;
+            }
         }
 
         var innerSql = PgWireSql.RewriteWithOutcome(inner, out var innerRewrite);
-        var detach = SkipLockedLimitToApplyLater(session, innerRewrite, innerSql, null, out var unlimited, out var limit, out var offset);
-        var rows = QueryPortal(session, transaction, database, detach ? unlimited : innerSql, []);
+        var detach = SkipLockedLimitToApplyLater(session, innerRewrite, innerSql, innerParameters, out var unlimited, out var limit, out var offset);
+        var rows = QueryPortal(session, transaction, database, detach ? unlimited : innerSql, innerParameters ?? []);
         rows = ApplyRowLocksAsync(session, innerSql, innerRewrite, rows, cancellationToken, ClaimBudget(detach, limit, offset))
             .GetAwaiter().GetResult();
         if (detach)
@@ -1052,7 +1089,7 @@ public sealed class BinaryProtocolHandler(
         {
             if (row.Count != 1 || LiteralOf(row.Values.First()) is not { } literal)
             {
-                return rewrittenSql;   // not a single-column subquery of literal values: leave the statement alone
+                return new LiftedStatement(rewrittenSql, parameters);   // not a single-column subquery of literal values: leave the statement alone
             }
 
             literals.Add(literal);
@@ -1061,7 +1098,40 @@ public sealed class BinaryProtocolHandler(
         var lifted = literals.Count == 0
             ? clientSql[..inStart] + "IN (NULL)" + clientSql[(close + 1)..]   // no free row: the IN matches nothing
             : clientSql[..open] + "(" + string.Join(", ", literals) + ")" + clientSql[(close + 1)..];
-        return PgWireSql.RewriteWithOutcome(lifted, out _);
+        return new LiftedStatement(PgWireSql.RewriteWithOutcome(lifted, out _), RenumberParameters(placeholders, innerOrdinals, parameters));
+    }
+
+    /// <summary>
+    /// The parameters of a lifted statement: the ones whose placeholder the statement still has, renumbered in text
+    /// order (the engine binds a statement's <c>?</c> placeholders '0', '1' …) — the placeholders of the subquery that
+    /// was lifted out are gone (issue #917).
+    /// </summary>
+    private static Dictionary<string, object?>? RenumberParameters(
+        List<int> placeholders, List<int> liftedOut, Dictionary<string, object?>? parameters)
+    {
+        if (parameters is null)
+        {
+            return null;
+        }
+
+        Dictionary<string, object?> remaining = [];
+        var next = 0;
+        for (var i = 0; i < placeholders.Count; i++)
+        {
+            if (liftedOut.Contains(i))
+            {
+                continue;
+            }
+
+            if (parameters.TryGetValue(i.ToString(CultureInfo.InvariantCulture), out var bound))
+            {
+                remaining[next.ToString(CultureInfo.InvariantCulture)] = bound;
+            }
+
+            next++;
+        }
+
+        return remaining;
     }
 
     /// <summary>
@@ -1257,7 +1327,7 @@ public sealed class BinaryProtocolHandler(
                 var detachLimit = SkipLockedLimitToApplyLater(session, rewrite, statement, null, out var unlimitedSql, out var limit, out var offset);
                 var result = await transaction.RunAsync(
                     connection, write, () => connection.Database.ExecuteQuery(
-                        LiftSkipLockedSubquery(session, transaction, connection.Database, clientStatement, detachLimit ? unlimitedSql : statement, cancellationToken),
+                        LiftSkipLockedSubquery(session, transaction, connection.Database, clientStatement, detachLimit ? unlimitedSql : statement, null, cancellationToken).Sql,
                         []), cancellationToken);
 
                 // Row-level policy: filter results by tenant discriminator
@@ -1599,11 +1669,17 @@ public sealed class BinaryProtocolHandler(
                 var offset = 0;
                 var detachLimit = describedRows is null
                     && SkipLockedLimitToApplyLater(session, rewrite, sql, parameters, out unlimitedSql, out limit, out offset);
-                var result = describedRows
-                    ?? await transaction.RunAsync(connection, write, () => QueryPortal(
-                        session, transaction, connection.Database,
-                        LiftSkipLockedSubquery(session, transaction, connection.Database, clientSql, detachLimit ? unlimitedSql : sql, cancellationToken),
-                        parameters), cancellationToken);
+                var result = describedRows;
+                if (result is null)
+                {
+                    // The lift runs inside the transaction (as the whole statement does): its own locking SELECT has to
+                    // see the session's uncommitted writes, and claim in the session's transaction.
+                    result = await transaction.RunAsync(connection, write, () =>
+                    {
+                        var lifted = LiftSkipLockedSubquery(session, transaction, connection.Database, clientSql, detachLimit ? unlimitedSql : sql, parameters, cancellationToken);
+                        return QueryPortal(session, transaction, connection.Database, lifted.Sql, lifted.Parameters ?? parameters);
+                    }, cancellationToken);
+                }
 
                 // Requirement R-CW (R6): the rows the statement locked are claimed for the session.
                 result = await ApplyRowLocksAsync(
@@ -2564,7 +2640,15 @@ public sealed class BinaryProtocolHandler(
     private static FieldDescription[] ReturningFields(string sql, SharpCoreDB.Interfaces.IDatabase database, IReadOnlyList<short> formats)
     {
         var tokens = PgWireSql.Significant(sql);
-        var nameAt = tokens[0].Is(sql, "UPDATE") ? 1 : 2;
+        // The write keyword that owns the RETURNING list: the statement's first token, or — for a CTE that writes
+        // (`WITH due AS (…) UPDATE jobs … RETURNING jobs.id`, issue #917) — the top-level UPDATE/INSERT/DELETE.
+        var writeAt = tokens.Count > 0 && tokens[0].Is(sql, "WITH") ? PgWireSql.MainWriteWordIndex(sql, tokens) : 0;
+        if (writeAt < 0 || writeAt >= tokens.Count)
+        {
+            return [];
+        }
+
+        var nameAt = tokens[writeAt].Is(sql, "UPDATE") ? writeAt + 1 : writeAt + 2;
         if (nameAt < tokens.Count && tokens[nameAt].Is(sql, "ONLY"))
         {
             nameAt++;

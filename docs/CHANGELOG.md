@@ -338,6 +338,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A `WITH … UPDATE … RETURNING` answers its rows instead of breaking the connection, and a `SKIP LOCKED` subquery
+  with a bound `LIMIT` skips too (issue #917, the reporter's third real-server pass).** `PgWireSql.ReturnsRows` only
+  counted a statement that *starts* with INSERT/UPDATE/DELETE, so for
+  `WITH due AS (SELECT …) UPDATE jobs … RETURNING jobs.id` Describe answered NoData while Execute — which treats any
+  WITH as row-returning — sent DataRows: Npgsql aborted the connection ("Received unexpected backend message DataRow")
+  after the write had already committed, so the caller got no ids and the rows were marked as taken. `ReturnsRows` now
+  also reads the top-level write of a CTE (`MainWriteWordIndex`) and `ReturningFields` describes the RETURNING list
+  from that statement's table. The `IN (SELECT … LIMIT $1 FOR UPDATE SKIP LOCKED)` lift no longer skips subqueries
+  with placeholders — the usual client form — the subquery runs with the parameters of its own `?` placeholders, the
+  outer statement's are renumbered (`RenumberParameters`), and the lift runs inside the session's transaction so its
+  locking SELECT sees the session's own writes. Pinned by `PgWireWithReturningTests` (both concurrency modes, through
+  Npgsql, with and without the locking CTE, autocommit and in a transaction) and
+  `PgWireMvccRowLockTests.SkipLockedInsideASubquery_WithABoundLimit_SkipsTheRowsTheOtherSessionHolds`.
 - **A closed PostgreSQL-wire connection gives its session back, and a tenant at its session quota is refused with
   `53300` instead of a failed login (issue #925).** `BinaryProtocolHandler` created the session with
   `CreateSessionAsync` but never removed it: on close it only rolled an open transaction back, so every closed
