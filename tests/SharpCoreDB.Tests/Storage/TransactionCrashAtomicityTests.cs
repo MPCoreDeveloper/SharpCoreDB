@@ -1,0 +1,296 @@
+// <copyright file="TransactionCrashAtomicityTests.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+// </copyright>
+
+using SharpCoreDB.Constants;
+using SharpCoreDB.Data.Provider;
+using SharpCoreDB.Services;
+
+namespace SharpCoreDB.Tests.Storage;
+
+/// <summary>
+/// Issue #930: a process kill during a transaction could destroy data on both layouts.
+/// <list type="bullet">
+/// <item>Single-file: the pre-transaction image was written under its final name, so a kill during the copy left a
+/// fragment there and the next open copied that fragment over the good database. The image is now a page log, written
+/// entry by entry with each entry flushed before the write it protects, and a 2.3.20 whole-file image is only restored
+/// when it is a complete database file.</item>
+/// <item>Directory: the storage commit and the deletion of <c>batch.undo</c> were two steps, so a kill in between left
+/// a committed transaction's inserts behind a journal that the next open tombstoned (the report's "counter 17, log
+/// rows 16"). The commit now has one point — <c>batch.commit</c>, whose end marker decides whether the transaction
+/// committed — and a committed transaction's journal is deleted, never replayed.</item>
+/// </list>
+/// <para>
+/// These tests pin the two mechanisms deterministically, each with the case that failed before the fix; the reporter's
+/// random-kill loop is the same scenario run repeatedly against both layouts.
+/// </para>
+/// </summary>
+public sealed class TransactionCrashAtomicityTests : IDisposable
+{
+    private const string Password = "crash-atomicity-password";
+
+    private readonly string _root = Path.Combine(Path.GetTempPath(), $"scdb_tx_atomicity_{Guid.NewGuid():N}");
+
+    public TransactionCrashAtomicityTests() => Directory.CreateDirectory(_root);
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_root))
+            {
+                Directory.Delete(_root, true);
+            }
+        }
+        catch (IOException)
+        {
+            // cleanup best-effort
+        }
+    }
+
+    private string SingleFilePath => Path.Combine(_root, "bank.scdb");
+
+    private string DirectoryPath => Path.Combine(_root, "dirbank");
+
+    private static SharpCoreDBConnection Open(string path)
+    {
+        var connection = new SharpCoreDBConnection($"Path={path};Password={Password}");
+        connection.Open();
+        return connection;
+    }
+
+    private static void Exec(SharpCoreDBConnection connection, string sql)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
+
+    private static long Scalar(SharpCoreDBConnection connection, string sql)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        return Convert.ToInt64(command.ExecuteScalar());
+    }
+
+    private static void Seed(SharpCoreDBConnection connection)
+    {
+        Exec(connection, "CREATE TABLE acc (id INTEGER PRIMARY KEY, n INTEGER)");
+        Exec(connection, "INSERT INTO acc (id, n) VALUES (1, 100)");
+    }
+
+    /// <summary>Offset of the first record in a table data file: the encrypted files carry an 8-byte magic first.</summary>
+    /// <param name="dataFile">The table's <c>.dat</c> file.</param>
+    /// <returns>The offset of the first record's 4-byte length prefix.</returns>
+    private static long FirstRecordOffset(string dataFile)
+    {
+        using var stream = new FileStream(dataFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        var magic = new byte[PersistenceConstants.EncryptedTableMagicLength];
+        if (stream.Read(magic) != magic.Length)
+        {
+            return 0;
+        }
+
+        return magic.AsSpan().SequenceEqual(PersistenceConstants.EncryptedTableMagic) ? magic.Length : 0;
+    }
+
+    [Fact]
+    public void APartialWholeFileImageBesideTheDatabase_IsDiscarded_TheDatabaseStillOpens()
+    {
+        using (var connection = Open(SingleFilePath))
+        {
+            Seed(connection);
+        }
+
+        // What a kill during the 2.3.20 image copy left behind: a fragment under the final name. The next open copied it
+        // over the good database and the database could not be opened again (the report's "no such table: acc").
+        File.WriteAllBytes(SingleFilePath + ".txn.bak", new byte[4096]);
+
+        using var reopened = Open(SingleFilePath);
+
+        Assert.Equal(1L, Scalar(reopened, "SELECT COUNT(*) FROM acc"));
+        Assert.Equal(100L, Scalar(reopened, "SELECT n FROM acc WHERE id = 1"));
+        Assert.False(File.Exists(SingleFilePath + ".txn.bak"));
+    }
+
+    [Fact]
+    public void ACompleteWholeFileImage_IsStillRestored()
+    {
+        using (var connection = Open(SingleFilePath))
+        {
+            Seed(connection);
+        }
+
+        byte[] beforeTransaction = File.ReadAllBytes(SingleFilePath);
+
+        using (var connection = Open(SingleFilePath))
+        {
+            Exec(connection, "INSERT INTO acc (id, n) VALUES (2, 200)");
+        }
+
+        // A 2.3.20 image written by a process that was then killed: the whole database as it was when the transaction
+        // began, beside the file its transaction has already written. Restoring it is still the right answer — the
+        // uncommitted transaction is undone as a whole.
+        File.WriteAllBytes(SingleFilePath + ".txn.bak", beforeTransaction);
+
+        using var reopened = Open(SingleFilePath);
+
+        Assert.Equal(1L, Scalar(reopened, "SELECT COUNT(*) FROM acc"));
+        Assert.False(File.Exists(SingleFilePath + ".txn.bak"));
+    }
+
+    [Fact]
+    public void AOneRowTransaction_LogsOnlyThePagesItChanged()
+    {
+        var random = new Random(930);
+        using (var connection = Open(SingleFilePath))
+        {
+            Exec(connection, "CREATE TABLE big (id INTEGER PRIMARY KEY, payload TEXT)");
+            Exec(connection, "BEGIN");
+            for (int i = 1; i <= 1200; i++)
+            {
+                // Random payload: incompressible, so the file really holds this many bytes.
+                var payload = Convert.ToHexString(
+                    Enumerable.Range(0, 256).Select(_ => (byte)random.Next(256)).ToArray());
+                Exec(connection, $"INSERT INTO big (id, payload) VALUES ({i}, '{payload}')");
+                if (i % 100 == 0)
+                {
+                    Exec(connection, "COMMIT");
+                    Exec(connection, "BEGIN");
+                }
+            }
+
+            Exec(connection, "COMMIT");
+        }
+
+        long databaseSize = new FileInfo(SingleFilePath).Length;
+        Assert.True(
+            databaseSize > 512 * 1024,
+            $"the fixture database is too small to tell a page log from a copy: {databaseSize} bytes");
+
+        using (var connection = Open(SingleFilePath))
+        {
+            Exec(connection, "BEGIN");
+            Exec(connection, "UPDATE big SET payload = 'changed' WHERE id = 1");
+
+            // 2.3.20 copied the whole file here (the report measured 27.7 ms for 6 MB against 5.7 ms before); a page log
+            // holds the pages this one-row transaction moved and nothing else.
+            long logSize = new FileInfo(SingleFilePath + ".txn.bak").Length;
+            Assert.True(
+                logSize < databaseSize / 4,
+                $"the transaction's log is {logSize} bytes for a {databaseSize}-byte database — it is a copy, not an undo log");
+
+            Exec(connection, "COMMIT");
+        }
+
+        Assert.False(File.Exists(SingleFilePath + ".txn.bak"));
+    }
+
+    private static SharpCoreDB.Services.Storage NewStorage() => new(new CryptoService(), new byte[32], config: null, pageCache: null);
+
+    [Fact]
+    public void ReplayCommitLog_FinishesTheCommitTheKillInterrupted()
+    {
+        var dataFile = Path.Combine(_root, "records.dat");
+        var commitLog = Path.Combine(_root, PersistenceConstants.BatchCommitFileName);
+        byte[] first = [1, 1, 1, 1];
+        byte[] second = [2, 2, 2, 2];
+        byte[] third = [3, 3, 3, 3];
+
+        var storage = NewStorage();
+        long firstOffset = storage.AppendBytes(dataFile, first);
+        storage.AppendBytes(dataFile, second);
+        byte[] committed = File.ReadAllBytes(dataFile);
+
+        // A transaction: one append and one tombstone, then its commit log is written and the process is killed before
+        // the record file is flushed (issue #930: the commit had no single point, so half of it could land).
+        storage.BeginTransaction();
+        storage.AppendBytes(dataFile, third);
+        storage.BufferTombstoneForCommit(dataFile, firstOffset);
+        storage.WriteCommitLog(commitLog);
+
+        Assert.Equal(committed, File.ReadAllBytes(dataFile));
+        byte[] logBytes = File.ReadAllBytes(commitLog);
+
+        Assert.True(SharpCoreDB.Services.Storage.ReplayCommitLog(commitLog, _root));
+        Assert.False(File.Exists(commitLog));
+
+        // The commit log is idempotent: a kill during the replay itself repeats it without changing anything.
+        File.WriteAllBytes(commitLog, logBytes);
+        Assert.True(SharpCoreDB.Services.Storage.ReplayCommitLog(commitLog, _root));
+
+        var reader = NewStorage();
+        var records = reader.ReadAllRecords(dataFile).Select(record => record.Data).ToList();
+        Assert.Equal(2, records.Count);
+        Assert.Equal(second, records[0]);
+        Assert.Equal(third, records[1]);
+    }
+
+    [Fact]
+    public void ReplayCommitLog_DiscardsALogWhoseEndMarkerNeverLanded()
+    {
+        var dataFile = Path.Combine(_root, "records.dat");
+        var commitLog = Path.Combine(_root, PersistenceConstants.BatchCommitFileName);
+
+        var storage = NewStorage();
+        storage.AppendBytes(dataFile, [1, 1, 1, 1]);
+        byte[] committed = File.ReadAllBytes(dataFile);
+
+        storage.BeginTransaction();
+        storage.AppendBytes(dataFile, [3, 3, 3, 3]);
+        storage.WriteCommitLog(commitLog);
+
+        // A kill inside the end marker: the write set is there, the commit is not.
+        using (var log = new FileStream(commitLog, FileMode.Open, FileAccess.Write, FileShare.None))
+        {
+            log.SetLength(log.Length - 5);
+        }
+
+        Assert.False(SharpCoreDB.Services.Storage.ReplayCommitLog(commitLog, _root));
+        Assert.False(File.Exists(commitLog));
+        Assert.Equal(committed, File.ReadAllBytes(dataFile));
+    }
+
+    [Fact]
+    public void ACommittedCommitLogBesideTheUndoJournal_KeepsTheRows()
+    {
+        using (var connection = Open(DirectoryPath))
+        {
+            Seed(connection);
+        }
+
+        // The state a kill inside the commit left behind: the commit log with its end marker (the transaction
+        // committed) beside the undo journal that names the row it inserted.
+        string journalPath = Path.Combine(DirectoryPath, PersistenceConstants.BatchUndoFileName);
+        string commitLogPath = Path.Combine(DirectoryPath, PersistenceConstants.BatchCommitFileName);
+        long rowOffset = FirstRecordOffset(Path.Combine(DirectoryPath, "acc.dat"));
+        File.WriteAllText(journalPath, $"SCDB-BATCH-UNDO-1\nacc.dat|{rowOffset}\n");
+        NewStorage().WriteCommitLog(commitLogPath);
+
+        using var reopened = Open(DirectoryPath);
+
+        Assert.Equal(1L, Scalar(reopened, "SELECT COUNT(*) FROM acc"));
+        Assert.False(File.Exists(journalPath));
+        Assert.False(File.Exists(commitLogPath));
+    }
+
+    [Fact]
+    public void AnUndoJournalWithoutACommitLog_StillUndoesTheRows()
+    {
+        using (var connection = Open(DirectoryPath))
+        {
+            Seed(connection);
+        }
+
+        // The same journal with no commit log: the transaction never committed, so its row is undone (issue #928).
+        string journalPath = Path.Combine(DirectoryPath, PersistenceConstants.BatchUndoFileName);
+        long rowOffset = FirstRecordOffset(Path.Combine(DirectoryPath, "acc.dat"));
+        File.WriteAllText(journalPath, $"SCDB-BATCH-UNDO-1\nacc.dat|{rowOffset}\n");
+
+        using var reopened = Open(DirectoryPath);
+
+        Assert.Equal(0L, Scalar(reopened, "SELECT COUNT(*) FROM acc"));
+        Assert.False(File.Exists(journalPath));
+    }
+}

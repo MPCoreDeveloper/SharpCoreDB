@@ -170,9 +170,28 @@ public partial class Database
             if (!_batchUpdateActive)
                 return;
 
-            storage.CommitAsync().GetAwaiter().GetResult();
-            CloseBatchUndoJournal(deleteFile: true);   // issue #928: committed — the journal is no longer an undo
-            _batchUpdateActive = false;
+            var flushStarted = false;
+            try
+            {
+                WriteBatchCommitLog();                                  // issue #930: the commit point, before any record is touched
+                flushStarted = true;
+                storage.CommitAsync().GetAwaiter().GetResult();
+                CloseBatchUndoJournal(deleteFile: true);                // issue #928: committed — the journal is no longer an undo
+                DeleteBatchCommitLog();                                 // the data is on disk: the log is spent
+            }
+            catch
+            {
+                if (!flushStarted)
+                {
+                    DeleteBatchCommitLog();   // nothing was applied; an unterminated log would only repeat this
+                }
+
+                throw;
+            }
+            finally
+            {
+                _batchUpdateActive = false;
+            }
         }
     }
 
@@ -203,6 +222,7 @@ public partial class Database
             RemoveInsertedRowsForRollback();
 
             storage.Rollback();
+            DeleteBatchCommitLog();                    // issue #930: a rollback never commits, so no commit log may survive
             CloseBatchUndoJournal(deleteFile: true);   // issue #928: the inserts are tombstoned — the journal is done
             _batchUpdateActive = false;
         }
@@ -291,9 +311,14 @@ public partial class Database
             if (!_batchUpdateActive)
                 throw new InvalidOperationException("No batch update active. Call BeginBatchUpdate() first.");
 
+            var flushStarted = false;
+            var committed = false;
             try
             {
+                WriteBatchCommitLog();                                  // issue #930: the commit point, before any record is touched
+                flushStarted = true;
                 storage.CommitAsync().GetAwaiter().GetResult();
+                committed = true;
 
                 // Ensure data pages are flushed before index rebuild so subsequent
                 // queries (including those after connection close) see the committed inserts.
@@ -322,12 +347,31 @@ public partial class Database
                 }
 
                 CloseBatchUndoJournal(deleteFile: true);   // issue #928: committed and flushed — the journal is no longer an undo
+                DeleteBatchCommitLog();                    // issue #930: the data is on disk, so the commit log is spent
                 _batchUpdateActive = false;
             }
             catch
             {
-                storage.Rollback();
-                CloseBatchUndoJournal(deleteFile: false);   // the file may still hold the inserts: let the next open undo them
+                if (committed)
+                {
+                    // The records reached the disk: the transaction stands, so its journal must not undo the inserts —
+                    // a failure in the index rebuild after the commit is not a rollback (issue #930).
+                    CloseBatchUndoJournal(deleteFile: true);
+                    DeleteBatchCommitLog();
+                }
+                else if (flushStarted)
+                {
+                    // The flush of the record files began and was interrupted: the commit log carries the end marker, so
+                    // the next open finishes the commit instead of leaving the transaction half applied (issue #930).
+                    CloseBatchUndoJournal(deleteFile: false);
+                }
+                else
+                {
+                    storage.Rollback();
+                    DeleteBatchCommitLog();                    // nothing was applied: the undo journal rolls back
+                    CloseBatchUndoJournal(deleteFile: false);  // the file may still hold the inserts: let the next open undo them
+                }
+
                 _batchUpdateActive = false;
                 throw;
             }
@@ -378,6 +422,7 @@ public partial class Database
                 }
 
                 _batchInsertedRows.Clear();
+                DeleteBatchCommitLog();                    // issue #930: a cancelled transaction never commits
                 CloseBatchUndoJournal(deleteFile: true);   // issue #928: the rows are tombstoned — the journal is done
                 _batchUpdateActive = false;
             }
@@ -414,6 +459,101 @@ public partial class Database
         }
         rows.Add((primaryKey, storagePosition));
         AppendBatchUndoEntry(tableName, storagePosition);
+    }
+
+    /// <summary>
+    /// The directory layout's commit log (issue #930): the transaction's whole write set with a commit marker, written
+    /// before the record files are flushed and deleted once they are.
+    /// </summary>
+    private string BatchCommitLogPath => Path.Combine(_dbPath, PersistenceConstants.BatchCommitFileName);
+
+    /// <summary>
+    /// Writes the commit log for the open batch transaction (issue #930). A no-op on the single-file layout, whose
+    /// provider keeps its own page undo log — there the commit is one flush of one file.
+    /// </summary>
+    private void WriteBatchCommitLog()
+    {
+        if (_storageProvider is not null)
+        {
+            return;
+        }
+
+        storage.WriteCommitLog(BatchCommitLogPath);
+    }
+
+    /// <summary>Deletes the commit log once the transaction's records are on disk (issue #930).</summary>
+    private void DeleteBatchCommitLog()
+    {
+        if (_storageProvider is not null)
+        {
+            return;
+        }
+
+        var commitLogPath = BatchCommitLogPath;
+        if (!DatabaseFileLock.LockFileExists(commitLogPath))
+        {
+            return;
+        }
+
+        try
+        {
+            File.Delete(commitLogPath);
+        }
+        catch (IOException)
+        {
+            // A leftover log only repeats the (idempotent) replay on the next open.
+        }
+    }
+
+    /// <summary>
+    /// Finishes a commit a killed process left half applied (issue #930): replays the commit log when it carries the
+    /// end marker, and then drops the undo journal, because a transaction that committed has no rows to undo. An
+    /// unterminated log means the record files were never touched, so it is only deleted and the undo journal does its
+    /// work. Runs in the constructor, before <c>Load</c> builds the indexes.
+    /// </summary>
+    /// <returns><see langword="true"/> when a committed transaction was replayed — the undo journal is then spent.</returns>
+    private bool RecoverBatchCommitLog()
+    {
+        if (_storageProvider is not null)
+        {
+            return false;   // single-file: the provider replays its page undo log on open
+        }
+
+        var commitLogPath = BatchCommitLogPath;
+        if (!DatabaseFileLock.LockFileExists(commitLogPath))
+        {
+            return false;
+        }
+
+        if (!Services.Storage.IsCommitLogCommitted(commitLogPath))
+        {
+            // The record files were never touched: the log is only deleted and the undo journal below rolls back.
+            Services.Storage.DiscardCommitLog(commitLogPath);
+            return false;
+        }
+
+
+        // The journal is removed while the commit log is still there: if this delete fails, the log survives and the
+        // next open repeats this path, instead of seeing a spent commit with an undo journal beside it (which would
+        // tombstone the rows the transaction committed — the data loss of issue #930).
+        var journalPath = Path.Combine(_dbPath, PersistenceConstants.BatchUndoFileName);
+        if (DatabaseFileLock.LockFileExists(journalPath))
+        {
+            try
+            {
+                File.Delete(journalPath);
+            }
+            catch (IOException ex)
+            {
+                throw new IOException(
+                    $"The database '{_dbPath}' committed a transaction but could not remove its undo journal " +
+                    $"('{Path.GetFileName(journalPath)}'): replaying that journal would delete committed rows " +
+                    "(issue #930). Free the file (another process may hold it) and open the database again.", ex);
+            }
+        }
+
+        Services.Storage.ReplayCommitLog(commitLogPath, _dbPath);
+        return true;
     }
 
     /// <summary>

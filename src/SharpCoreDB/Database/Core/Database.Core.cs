@@ -242,9 +242,14 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
             queryCache = new(this.config.QueryCacheSize);
         }
 
-        // Issue #928: a batch transaction that died with its process left its inserted rows in the record files; the
-        // undo journal names them and they are tombstoned here, before Load() builds the indexes over them.
-        RecoverBatchUndoJournal();
+        // Issue #930: a commit a killed process left half applied is finished here — the commit log's end marker is the
+        // single commit point, and a transaction that passed it has no rows to undo. Only an uncommitted transaction
+        // falls through to the undo journal (issue #928): the rows it inserted are tombstoned here, before Load()
+        // builds the indexes over them.
+        if (!RecoverBatchCommitLog())
+        {
+            RecoverBatchUndoJournal();
+        }
 
         // ✅ CRITICAL FIX: Load tables BEFORE initializing StorageEngine
         // This ensures tables dictionary is populated before any operations

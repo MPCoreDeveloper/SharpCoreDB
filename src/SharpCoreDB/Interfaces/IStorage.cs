@@ -34,6 +34,15 @@ public interface IStorage
     void Rollback();
 
     /// <summary>
+    /// Writes the open transaction's whole write set to <paramref name="commitLogPath"/> and marks it committed
+    /// (issue #930): the directory layout's single commit point, written <b>before</b> <see cref="CommitAsync"/> so a
+    /// process killed during the flush of the record files is finished by the next open instead of leaving the
+    /// transaction half applied. The default is a no-op (storage that does not flush its commit across several files).
+    /// </summary>
+    /// <param name="commitLogPath">The log to write, inside the database directory.</param>
+    void WriteCommitLog(string commitLogPath) { }
+
+    /// <summary>
     /// Flushes transaction buffer to disk without committing the transaction.
     /// Used for intermediate flushes during bulk insert operations to prevent excessive memory buildup.
     /// </summary>

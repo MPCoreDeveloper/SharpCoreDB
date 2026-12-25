@@ -115,11 +115,11 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     private ScdbFileHeader _header;
 
     /// <summary>
-    /// The suffix of a transaction's crash image (issue #928): the file as it was when the transaction began. Written
-    /// at <see cref="BeginTransaction"/>, deleted at commit (after the data is flushed) and after a completed
-    /// rollback; an open that finds it restores it.
+    /// The undo log of the transaction that is open (issue #930): one entry per page the transaction overwrites,
+    /// written before the page itself is. Created by <see cref="BeginTransaction"/>, dropped at commit (after the data
+    /// is flushed) and after a completed rollback; an open that finds it replays it (see <see cref="TransactionUndoLog"/>).
     /// </summary>
-    internal const string TransactionUndoImageSuffix = ".txn.bak";
+    private TransactionUndoLog? _undoLog;
 
     // Issue #675: exclusive, cross-process access to this file, held for as long as the provider is open.
     private readonly DatabaseFileLock _fileLock;
@@ -532,8 +532,7 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     {
         lock (_writeBatchLock)
         {
-            _fileStream.Position = position;
-            _fileStream.Write(data);
+            WriteRangeLocked(position, data);
         }
     }
 
@@ -711,10 +710,10 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     private static SingleFileStorageProvider OpenLocked(
         string filePath, DatabaseOptions options, DatabaseFileLock fileLock)
     {
-        // Issue #928: a transaction that died with its process left its pre-transaction image beside the file. Restore
-        // it before anything (header, registry, free-space map, table directory) is read, so the uncommitted
-        // transaction is undone as a whole.
-        RestoreTransactionUndoImage(filePath, options);
+        // Issue #928/#930: a transaction that died with its process left its undo log beside the file. Replay it
+        // before anything (header, registry, free-space map, table directory) is read, so the uncommitted transaction
+        // is undone as a whole.
+        TransactionUndoLog.Recover(filePath, options.IsReadOnly);
 
         // Create or open the file. `CreateImmediately` means "a fresh file when there is none", which used to be decided
         // by asking File.Exists first: that both races another process (the file can appear between the check and the
@@ -1479,8 +1478,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             {
                 DrainWriteQueueLocked();
 
-                _fileStream.Position = (long)absoluteOffset;
-                _fileStream.Write(data.Span);
+                WriteRangeLocked((long)absoluteOffset, data.Span);
 
                 // Issue #899: the delta is written as raw bytes, so the Compressed flag must go with it — left set,
                 // the next read would try to decompress plain bytes.
@@ -1588,8 +1586,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 // ✅ Write only the dirty region (NOT the entire block!)
                 lock (_writeBatchLock)
                 {
-                    _fileStream.Position = (long)absoluteOffset;
-                    _fileStream.Write(dirtyData.Span);
+                    WriteRangeLocked((long)absoluteOffset, dirtyData.Span);
                 }
                 
                 totalBytesWritten += length;
@@ -1871,8 +1868,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             batch.Sort(static (a, b) => a.Entry.Offset.CompareTo(b.Entry.Offset));
             foreach (var op in batch)
             {
-                _fileStream.Position = (long)op.Entry.Offset;
-                _fileStream.Write(op.Data.AsSpan());
+                WriteRangeLocked((long)op.Entry.Offset, op.Data.AsSpan());
             }
 
             foreach (var op in batch)
@@ -1917,8 +1913,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             if (coalesced.IsFullBlock)
             {
                 // Full block write - write entire data
-                _fileStream.Position = (long)coalesced.Entry.Offset;
-                _fileStream.Write(coalesced.Data.AsSpan());
+                WriteRangeLocked((long)coalesced.Entry.Offset, coalesced.Data.AsSpan());
             }
             else
             {
@@ -1926,8 +1921,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 foreach (var (offset, length) in coalesced.DirtyRanges)
                 {
                     var absoluteOffset = coalesced.Entry.Offset + (ulong)offset;
-                    _fileStream.Position = (long)absoluteOffset;
-                    _fileStream.Write(coalesced.Data.AsSpan((int)offset, length));
+                    WriteRangeLocked((long)absoluteOffset, coalesced.Data.AsSpan((int)offset, length));
                 }
             }
         }
@@ -2332,84 +2326,66 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 throw new InvalidOperationException("Transaction already in progress");
             }
 
-            _isInTransaction = true;
             _walManager.BeginTransaction();
-            CreateTransactionUndoImage();
+            StartTransactionUndoLog();
+            _isInTransaction = true;
         }
     }
 
     /// <summary>
-    /// Restores the pre-transaction image a killed process left behind (issue #928): the whole file, so every region a
-    /// transaction can touch — data pages, block registry, free-space map, table directory — comes back as one.
+    /// Opens the transaction's undo log (issue #930). Queued writes are drained first: they were made before the
+    /// transaction and must be in the file before the first pre-image is taken, or the log would undo a write the
+    /// caller had already been told about.
     /// </summary>
-    /// <param name="filePath">The database file being opened.</param>
-    /// <param name="options">The open options; a read-only open cannot restore and says so.</param>
-    private static void RestoreTransactionUndoImage(string filePath, DatabaseOptions options)
+    private void StartTransactionUndoLog()
     {
-        var imagePath = filePath + TransactionUndoImageSuffix;
-        if (!DatabaseFileLock.LockFileExists(imagePath))
-        {
-            return;
-        }
-
-        if (options.IsReadOnly)
-        {
-            throw new InvalidOperationException(
-                $"The single-file database '{filePath}' carries an unfinished transaction image " +
-                $"('{Path.GetFileName(imagePath)}'): a transaction was open when its process ended. Open the database " +
-                "read-write once so the uncommitted transaction can be undone; a read-only open cannot restore it.");
-        }
-
-        File.Copy(imagePath, filePath, overwrite: true);
-        File.Delete(imagePath);
-    }
-
-    /// <summary>
-    /// Captures the file as it is now as the transaction's crash image (issue #928). The image is deleted when the
-    /// transaction commits (after its data is flushed) or is fully rolled back (after the restored state is on disk);
-    /// until then it is what an open after a killed process restores. A process kill keeps the written image in the OS
-    /// page cache; a power loss is outside what this image promises.
-    /// </summary>
-    private void CreateTransactionUndoImage()
-    {
-        var imagePath = _filePath + TransactionUndoImageSuffix;
         lock (_writeBatchLock)
         {
-            DrainWriteQueueLocked();   // every earlier queued write must be in the file the image copies
+            DrainWriteQueueLocked();
             _fileStream.Flush();
 
-            var length = _fileStream.Length;
-            using var image = new FileStream(imagePath, FileMode.Create, FileAccess.Write, FileShare.Read);
-            var buffer = new byte[81920];
-            _fileStream.Position = 0;
-            long remaining = length;
-            while (remaining > 0)
-            {
-                var read = _fileStream.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
-                if (read <= 0)
-                {
-                    break;
-                }
-
-                image.Write(buffer, 0, read);
-                remaining -= read;
-            }
-
-            image.Flush();
-            _fileStream.Position = length;
+            var pageSize = (int)(_header.PageSize > 0 ? _header.PageSize : ScdbFileHeader.DEFAULT_PAGE_SIZE);
+            _undoLog = TransactionUndoLog.Create(_filePath, _fileStream.Length, pageSize);
         }
     }
 
     /// <summary>
-    /// Removes the transaction's crash image: the transaction committed (its data is flushed) or was fully rolled back
-    /// (the file matches the restored state), so the image is no longer an undo (issue #928).
+    /// Writes <paramref name="data"/> at <paramref name="position"/> under the write-batch lock, logging the pre-image
+    /// of every page it changes first (issue #930).
+    /// <para>
+    /// This is the single place where the file is written: data blocks, in-place block updates, the block registry,
+    /// the free-space map, the table directory, the WAL and the header all come through here, so a transaction's undo
+    /// log cannot miss a write — and a page the transaction changes twice is logged once.
+    /// </para>
+    /// </summary>
+    /// <param name="position">The file offset to write at.</param>
+    /// <param name="data">The bytes to write.</param>
+    private void WriteRangeLocked(long position, ReadOnlySpan<byte> data)
+    {
+        _undoLog?.CaptureRange(_fileStream.SafeFileHandle, _fileStream.Length, position, data);
+        _fileStream.Position = position;
+        _fileStream.Write(data);
+    }
+
+    /// <summary>
+    /// Removes the transaction's undo log: the transaction committed (its data is flushed) or was fully rolled back
+    /// (the file matches the restored state), so the log is no longer an undo (issues #928, #930).
     /// </summary>
     internal void DiscardTransactionUndoImage()
     {
-        var imagePath = _filePath + TransactionUndoImageSuffix;
-        if (DatabaseFileLock.LockFileExists(imagePath))
+        TransactionUndoLog? log;
+        lock (_transactionLock)
         {
-            File.Delete(imagePath);
+            log = _undoLog;
+            _undoLog = null;
+        }
+
+        log?.Dispose();
+
+        var logPath = _filePath + TransactionUndoLog.Suffix;
+        if (DatabaseFileLock.LockFileExists(logPath))
+        {
+            File.Delete(logPath);
         }
     }
 
@@ -2434,8 +2410,8 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             _isInTransaction = false;
         }
 
-        // Issue #928: committed and flushed — the crash image is no longer an undo. A kill before this line leaves the
-        // image, and the next open restores it: the commit was never acknowledged, so losing it keeps atomicity.
+        // Issue #928/#930: committed and flushed — the log is no longer an undo. A kill before this line leaves the
+        // log, and the next open replays it: the commit was never acknowledged, so losing it keeps atomicity.
         DiscardTransactionUndoImage();
     }
 
@@ -2453,6 +2429,12 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
 
             _walManager.RollbackTransaction();
             _isInTransaction = false;
+
+            // Capture stops with the transaction; the log itself stays until the rollback has put its restored state
+            // on disk (DiscardTransactionUndoImage), because until then it is the only thing that can undo the pages
+            // the transaction wrote.
+            _undoLog?.Dispose();
+            _undoLog = null;
         }
     }
 
@@ -2564,6 +2546,8 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 _freeSpaceManager?.Dispose();
                 _walManager?.Dispose();
                 _tableDirectoryManager?.Dispose();
+                _undoLog?.Dispose();   // release the handle; an unfinished transaction's log stays for the next open
+                _undoLog = null;
                 _memoryMappedFile?.Dispose();
             }
             finally
@@ -3161,10 +3145,9 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
     {
         lock (_writeBatchLock)
         {
-            _fileStream.Position = 0;
             var buffer = new byte[ScdbFileHeader.HEADER_SIZE];
             _header.WriteTo(buffer);
-            _fileStream.Write(buffer);
+            WriteRangeLocked(0, buffer);
         }
     }
 

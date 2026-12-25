@@ -20,6 +20,14 @@ public static class PersistenceConstants
     /// </summary>
     public const string BatchUndoFileName = "batch.undo";
 
+    /// <summary>
+    /// The batch transaction's commit log (issue #930): the directory layout's single commit point. The transaction's
+    /// whole write set (appends, in-place overwrites, tombstone markers) is written here and flushed, and then the end
+    /// marker is written — that marker is what makes the transaction committed. An open replays a log that carries it
+    /// (the commit finished or was interrupted half way) and deletes a log that does not (the flush never started).
+    /// </summary>
+    public const string BatchCommitFileName = "batch.commit";
+
     /// <summary>The name of the write-ahead log file.</summary>
     public const string WalFileName = "wal.log";
 
